@@ -29104,6 +29104,7 @@ function handleWait(args: string[], projectDir: string | undefined): void {
       const request = openReviewRequests(rows).find((open) => canonicalPathKey(join(pd, prefix, ...open.reviewFile.split("/"))) === waited);
       const sent = request && latestReviewerRowAfter(rows, "SUBAGENT_DISPATCHED", request.reviewer, request.row);
       if (unreadable.length > 0 || !request || !sent || latestReviewerRowAfter(rows, "SUBAGENT_COMPLETED", request.reviewer, sent) !== null ||
+        latestReviewerRowAfter(rows, "SUBAGENT_START_FAILED", request.reviewer, sent) !== null ||
         unrecordedFinishSince(hooksHealthReadDir(pd, intent, space), rows, request.row) ||
         personSpokeSinceReviewRequest(pd, request.stage, request.reviewer, request.unit ?? undefined, intent, space) ||
         Math.abs(Date.now() - statSync(path).mtimeMs) >= WAIT_REVIEW_QUIET_MS) return null;

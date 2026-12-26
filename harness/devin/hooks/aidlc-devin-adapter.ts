@@ -2104,7 +2104,7 @@ export async function run(
       // SubagentStop pair, per the classifier helpers above:
       //   run_subagent + success:false     → failed start (the host refused
       //     (host refused the launch)        the launch — 3000.11.3 R1/R1b):
-      //                                      no SubagentStop; a background
+      //                                      SubagentStartFailed; a background
       //                                      dispatch's un-annotated in-flight
       //                                      entry is discarded + a
       //                                      log-subagent trace line
@@ -2162,6 +2162,12 @@ export async function run(
             "log-subagent",
             "run_subagent failed to start; no completion recorded",
           );
+          runCore("aidlc-log-subagent.ts", JSON.stringify({
+            hook_event_name: "SubagentStartFailed",
+            ...(devin.session_id ? { session_id: devin.session_id } : {}),
+            ...(profile ? { agent_type: profile } : {}),
+            reason: "The host refused the launch.",
+          }));
           return 0;
         }
         // A resume always runs foreground under the resumed agent id; an

@@ -148,12 +148,23 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    then: the retry and the fallback are for a review that stopped with no
    person involved (its turn cap, a session that died).
 
-   If that dispatch fails, times out, or ends without a recorded verdict - the
-   session died, or the reviewer returned an incomplete attempt (step 3: no
-   review file, or one without a single canonical verdict) - return to the
+   If the host says the reviewer could not start, retry the launch once with
+   `--retry-pending`. If it still cannot start, ask one question: try again,
+   fix the environment first, or go on without this review? When the person
+   asks to try again, rerun the retry with `--person-asked --message <id>`.
+   When they choose to go on, record `--verdict NOT-READY --person-asked --message <id>`
+   without a review file. A recorded failed launch does not spend the review's
+   retry. When the host leaves no record of whether the reviewer started and
+   the retry is spent, only retry again if the person asks; give the same
+   `--person-asked --message <id>` proof. Do not claim the reviewer never started.
+
+   If the dispatch times out or ends without a recorded verdict (the session
+   died, or the reviewer returned an incomplete attempt: no
+   review file, or one without a single canonical verdict), return to the
    start of this step and rerun the same request command with `--retry-pending`
-   immediately before dispatching again. The logger accepts it exactly once,
-   only while that exact request is unmatched and the review manifest and
+   immediately before dispatching again. The logger accepts it until two
+   attempts may have started (subject to the person's choice above), only
+   while that exact request is unmatched and the review manifest and
    workspace source exactly match the original request; it reuses those
    original fingerprints and request id instead of rebaselining current bytes,
    marks the retry in the audit, reopens the review slot, and does not consume
@@ -191,8 +202,8 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
 
    **On an incomplete attempt:** no verdict exists to record, so the step-1
    request is still unmatched. When the person has written since the dispatch,
-   step 1's rule comes first. If the ledger does not yet mark a retry on this
-   request, re-dispatch it exactly once - return to step 1 and rerun the same
+   step 1's rule comes first. If the request has not spent its retry,
+   re-dispatch it once: return to step 1 and rerun the same
    request command with `--retry-pending` immediately before dispatch, and add
    this line to the dispatch as written: `Previous attempt: no review could be
    recorded. Write the whole review again with both findings report tables
@@ -207,8 +218,8 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    but only while its recorded artifact fingerprint still matches; the reviewer
    MUST then be freshly dispatched. A field-light historical
    `Retry: pending-request` marker is not a modern binding and therefore does
-   not block that one modernization, while the modern upgrade row itself spends
-   the retry and blocks every later retry. A structurally malformed request row
+   not block that one modernization. The modern upgrade counts as an
+   attempt unless the launch is recorded as failed. A structurally malformed request row
    has no authority and is ignored, so a fresh normal request may reuse its
    ordinal. Once the retry is spent, an attempt whose only defect is its
    findings report is not incomplete: its verdict records normally, the record keeps the review text,
@@ -220,8 +231,9 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    text taken from the reviewed artifacts. Proceed as that verdict directs.
    If the retried attempt is ALSO incomplete, stop retrying: record the
    terminal receipt with `--verdict NOT-READY` and no `--review-file`; the
-   logger accepts a missing or incomplete review only for this retried
-   NOT-READY fallback, records none of an incomplete file's text, and
+   logger accepts a missing or incomplete review for this retried
+   NOT-READY fallback, or a missing review after a recorded failed launch
+   when the person chose to go on (step 1). It records none of an incomplete file's text and
    writes an empty review record for it. That receipt is no reviewer's
    verdict, and the person's approval over it is recorded as
    `Review: not finished`. The person hears that the review did not finish,

@@ -1,4 +1,4 @@
-// SubagentStop records a completion; an empty Devin report records failure instead.
+// A helper can finish, return an empty report, or fail to start.
 //
 // Receives JSON on stdin with subagent info. Audits only while a workflow is
 // running or a stage run on its own is open on it, or with no work while such a
@@ -54,7 +54,7 @@ function recordsHelpers(projectDir: string, selection: ReturnType<typeof resolve
 
 /**
  * Record that helpers were sent (SUBAGENT_DISPATCHED) in the workflow the
- * sending chat has joined; a completion of the same agent closes it
+ * sending chat has joined; a completion or failed start of the same agent closes it
  * (subagentDispatchesShowNoReviewer). One row per dispatch: a crew's roles are
  * one row, as sent, and a dispatch that names no agent is `unknown`. A
  * reviewer copy (Kiro) is recorded under its request's reviewer, as its
@@ -122,11 +122,12 @@ export async function run(input: string): Promise<number> {
       : null;
 
   const emptyReport = parsed.hook_event_name === "SubagentEmptyReport";
+  const startFailed = parsed.hook_event_name === "SubagentStartFailed";
   let completionError = "";
   try {
     // An empty report closes its own annotated entry, never an unrelated
     // unannotated background launch under the same Devin session.
-    completeSubagentInflight(projectDir, rawSessionId, parsed.agent_id || undefined, emptyReport);
+    if (!startFailed) completeSubagentInflight(projectDir, rawSessionId, parsed.agent_id || undefined, emptyReport);
   } catch (error) {
     completionError = errorMessage(error);
   }
@@ -147,7 +148,7 @@ export async function run(input: string): Promise<number> {
   const space = intent ? selection.space : undefined;
 
   const healthDir = hooksHealthDir(projectDir, intent, space);
-  writeHookStatusFile(healthDir, "log-subagent.last", isoTimestamp());
+  if (!startFailed) writeHookStatusFile(healthDir, "log-subagent.last", isoTimestamp());
 
   if (completionError) {
     recordHookDrop(
@@ -197,6 +198,16 @@ export async function run(input: string): Promise<number> {
   };
   if (dispatchAgent !== null) fields["Dispatch Agent"] = dispatchAgent;
   if (agentId) fields["Agent ID"] = agentId;
+  if (startFailed) {
+    fields.Reason = (typeof parsed.reason === "string" && parsed.reason.trim().slice(0, 200)) ||
+      "The host refused the launch.";
+    try {
+      appendAuditEntry("SUBAGENT_START_FAILED", fields, projectDir, intent, space);
+    } catch (e) {
+      recordHookDrop(projectDir, "log-subagent", `failed start not recorded: ${errorMessage(e)}`, intent, space);
+    }
+    return 0;
+  }
   if (emptyReport) {
     try {
       appendAuditEntry("SUBAGENT_EMPTY_REPORT", fields, projectDir, intent, space);

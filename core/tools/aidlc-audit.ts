@@ -193,6 +193,7 @@ const VALID_EVENT_TYPES = new Set([
   "SUBAGENT_DISPATCHED",
   "SUBAGENT_COMPLETED",
   "SUBAGENT_EMPTY_REPORT",
+  "SUBAGENT_START_FAILED",
   // Advisory, never a HUMAN_TURN: a Copilot prompt arrived right after a
   // subagent started in that chat and matched no recorded subagent brief.
   "SUBAGENT_PROMPT_UNMATCHED",
@@ -438,6 +439,7 @@ const EVENT_HEADINGS: Record<string, string> = {
   SUBAGENT_DISPATCHED: "Subagent Dispatched",
   SUBAGENT_COMPLETED: "Subagent Completed",
   SUBAGENT_EMPTY_REPORT: "Subagent Empty Report",
+  SUBAGENT_START_FAILED: "Subagent Start Failed",
   SUBAGENT_PROMPT_UNMATCHED: "Subagent Prompt Unmatched",
   REVIEW_VERDICT_DICTATED: "Review Verdict Dictated",
   REVIEWER_SCOPE_BLOCKED: "Reviewer Scope Blocked",
@@ -551,6 +553,7 @@ const CLI_RESERVED_EVENT_TYPES = new Set([
   // SubagentStop hook that saw the host's completion may write it.
   "SUBAGENT_COMPLETED",
   "SUBAGENT_EMPTY_REPORT",
+  "SUBAGENT_START_FAILED",
   // Its pair: the record that a helper was sent, which a completion closes, so
   // only the hooks that saw the dispatch may write it.
   "SUBAGENT_DISPATCHED",

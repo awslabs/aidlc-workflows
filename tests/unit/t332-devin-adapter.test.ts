@@ -4251,7 +4251,7 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
     }, unattended);
   }
 
-  test("1: a foreground failed start mints no completion and leaves a trace line", () => {
+  test("1: a foreground failed start is recorded without a completion and leaves a trace line", () => {
     const dir = scratchProject(true);
     try {
       const session = "v113-fgfail";
@@ -4262,6 +4262,9 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
       );
       expect(r.code).toBe(0);
       expect(subagentCompletedRows(dir)).toBe(0);
+      expect(readAudit(dir)).toMatch(
+        /\*\*Event\*\*: SUBAGENT_START_FAILED\n\*\*Agent Type\*\*: no_such_profile_probe\n\*\*Reason\*\*: The host refused the launch\./,
+      );
       expect(hookTraces(dir, "log-subagent")).toContain(
         "run_subagent failed to start; no completion recorded",
       );
@@ -4308,6 +4311,7 @@ describe("t332 devin adapter — 3000.11.3 failed starts and foreground child St
         },
       ]);
       expect(subagentCompletedRows(dir)).toBe(0);
+      expect(readAudit(dir)).toContain("**Event**: SUBAGENT_START_FAILED");
       expect(hookTraces(dir, "log-subagent")).toContain(
         "run_subagent failed to start; no completion recorded",
       );

@@ -73,7 +73,7 @@ it would be without it. The rows that carry it:
   with `Source: you`.
 - `CHANGE_ACCEPTED` that carries the person's `Message Id`.
 
-## Event Registry (146 events, 27 categories)
+## Event Registry (147 events, 27 categories)
 
 ### Workflow Lifecycle (10 events)
 
@@ -327,13 +327,14 @@ the active space's shared `codekb/<repo>/` tree.
 | `ARTIFACT_UPDATED` | Existing artifact modified in either tree | Timestamp, Tool, File, Context, optional Summary Authorization Id (as for `ARTIFACT_CREATED`) | `hooks/aidlc-write-audit-log.ts` (PostToolUse; Edit, or Write overwriting existing) |
 | `ARTIFACT_REUSED` | Re-use decision on backward jump or per-repo pipeline reuse evidence; only `Decision=keep` grants the pipeline exemption; reserved from the public audit CLI | Timestamp, Stage, Decision, Artifacts, optional Repo, optional Workflow (`single-stage:<slug>` for isolated freshness-bound reuse), optional Unit (the Unit a per-Unit Keep names, or with Source `Redo on re-entry`: the person's Redo answered the question for that Unit's step), and on a `keep` under an active summary confirmation `Summary Authorization Id` and `Kept Outputs` (`<sha256> <record-relative path>; ...`) | `tools/aidlc-state.ts reuse-artifact`, `tools/aidlc-jump.ts reopen --via redo` |
 
-### Subagent Events (4 events - hook-emitted)
+### Subagent Events (5 events - hook-emitted)
 
 | Event | When | Required Fields | Emitter |
 |-------|------|-----------------|---------|
 | `SUBAGENT_DISPATCHED` | A helper is sent; reserved from the public audit CLI | Timestamp, Agent Type (a crew's roles as one value, `unknown` when the dispatch names none), optional Dispatch Agent (a Kiro reviewer copy, recorded under its request's reviewer) | `hooks/aidlc-deliver-stage-rules.ts` (PreToolUse, on the paths that let the dispatch go); `hooks/aidlc-log-subagent.ts` for a SubagentStart forwarded by Cursor's and Kiro IDE's adapters |
 | `SUBAGENT_COMPLETED` | Subagent task finishes; reserved from the public audit CLI | Timestamp, Agent Type, optional Agent ID, optional Message | `hooks/aidlc-log-subagent.ts` (SubagentStop; on Devin, the adapter's synthesized equivalent) |
 | `SUBAGENT_EMPTY_REPORT` | A Devin helper returns without a report; not a completed report | Timestamp, Agent Type, optional Agent ID, optional Dispatch Agent | `hooks/aidlc-log-subagent.ts` (the Devin adapter's SubagentEmptyReport) |
+| `SUBAGENT_START_FAILED` | The host refused a helper's launch; closes the dispatch without a completion; reserved from the public audit CLI | Timestamp, Agent Type, Reason, optional Dispatch Agent | `hooks/aidlc-log-subagent.ts` (SubagentStartFailed) |
 | `SUBAGENT_PROMPT_UNMATCHED` | Advisory, never a human turn: a Copilot prompt arrived within seconds of a subagent start in the same chat and matched no recorded subagent brief, so it was not counted | Timestamp, optional Session, Agent, Counted (always `no`), Reason (no brief matched, or the brief record could not be read) | `tools/aidlc-audit.ts appendSubagentPromptUnmatched` (Copilot adapter `record-human-turn`) |
 | `REVIEW_VERDICT_DICTATED` | No longer written. Earlier releases had the plan-approval guard record a reviewer dispatch whose brief carried a rendered `**Verdict:**` line; the reviewer now says so itself in its review file (`**Verdict Dictated:** yes\|no`, recorded on `REVIEW_COMPLETED` as `Review Verdict Dictated`). Kept registered so audits and worktree deltas written before still read and merge | Timestamp, Agent Type (the reviewer), Verdict, Tool, Request Id | reserved (no longer written; historical rows only) |
 

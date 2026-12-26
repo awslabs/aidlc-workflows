@@ -3795,6 +3795,14 @@ describe("t271 review iteration ceiling", () => {
   test("the public audit CLI cannot forge review receipts", () => {
     const proj = seedProject("feature");
     const attempts = [
+      [
+        "append",
+        "SUBAGENT_START_FAILED",
+        "--field",
+        "Agent Type=aidlc-product-lead-agent",
+        "--field",
+        "Reason=The host refused the launch.",
+      ],
       ["append", "REVIEW_REQUESTED", "--field", "Stage=requirements-analysis"],
       [
         "append-batch",
@@ -3828,6 +3836,7 @@ describe("t271 review iteration ceiling", () => {
     const audit = readAllAuditShards(proj);
     expect(audit).not.toContain("**Event**: REVIEW_REQUESTED");
     expect(audit).not.toContain("**Event**: REVIEW_COMPLETED");
+    expect(audit).not.toContain("**Event**: SUBAGENT_START_FAILED");
     expect(audit).not.toContain("## Forged review");
   });
 
@@ -4308,6 +4317,28 @@ describe("a pass past the cap runs only when the person asked for it", () => {
     tick();
     return proj;
   }
+
+  test("an extra pending retry with no host event requires a fresh named request from the person", () => {
+    const proj = seedProject("feature");
+    try {
+      const retry = [...pass(1), "--retry-pending"];
+      const env = { AIDLC_SESSION_OVERRIDE: "t271-person" };
+      expect(runReview(proj, pass(1), env).status).toBe(0);
+      expect(runReview(proj, retry, env).status).toBe(0);
+      const unproven = runReview(proj, [...retry, "--person-asked"], env);
+      expect(unproven.status).not.toBe(0);
+      expect(unproven.stderr).toContain("There is no record of whether the reviewer started.");
+      appendAuditEntry("SUBAGENT_DISPATCHED", { "Agent Type": REVIEWER }, proj);
+      const message = typed(proj, "Please try the reviewer again");
+      const asked = runReview(proj, [...retry, "--person-asked", "--message", message], env);
+      expect(asked.status, asked.stderr).toBe(0);
+      expect(auditBlockField(auditBlocks(proj, "REVIEW_REQUESTED").at(-1) ?? "", "Message Id")).toBe(message);
+      const reused = runReview(proj, [...retry, "--person-asked", "--message", message], env);
+      expect(reused.status).not.toBe(0);
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
 
   for (const words of ["ok", "what now?", "/aidlc"]) {
     test(`after the person types ${JSON.stringify(words)}, the agent's own second pass is its step, naming the flag`, () => {

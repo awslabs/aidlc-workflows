@@ -157,8 +157,17 @@ function finishes(p: string): void {
   expect(r.status, r.out).toBe(0);
 }
 
+function launches(p: string, event: "SubagentStart" | "SubagentStartFailed"): void {
+  const r = spawn([SUBAGENT_HOOK], { CLAUDE_PROJECT_DIR: p }, JSON.stringify({
+    hook_event_name: event,
+    agent_type: REVIEWER,
+    reason: "The host refused the launch.",
+  }));
+  expect(r.status, r.out).toBe(0);
+}
+
 /** What the person types, through the real prompt hook every harness forwards to. */
-function says(p: string, prompt: string): void {
+function says(p: string, prompt: string): string {
   const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_UNATTENDED: "0", AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p };
   delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
   delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
@@ -170,6 +179,8 @@ function says(p: string, prompt: string): void {
     input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: CLAUDE_SHELL.CLAUDE_CODE_SESSION_ID, prompt }),
   });
   expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+  const turn = readAllAuditShards(p).split("\n---\n").findLast((block) => block.includes("**Event**: HUMAN_TURN"));
+  return auditBlockField(turn ?? "", "Message Id") ?? "";
 }
 
 function completions(p: string): string[] {
@@ -206,6 +217,84 @@ function expectMovesOn(p: string): void {
   expect(after).not.toContain("--verdict");
   expect(after).not.toContain("--retry-pending");
 }
+
+describe("a recorded failure to launch does not spend a review retry", () => {
+  const retry = ["--retry-pending"];
+
+  function failsToStart(p: string): void {
+    launches(p, "SubagentStart");
+    launches(p, "SubagentStartFailed");
+  }
+
+  test("several failed launches leave the request able to record a real review", () => {
+    const p = project();
+    let requested = logReview(p, []);
+    expect(requested.status).toBe(0);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      failsToStart(p);
+      requested = logReview(p, retry);
+      expect(requested.status, requested.out).toBe(0);
+    }
+    const { reviewFile } = JSON.parse(requested.out) as { reviewFile: string };
+    launches(p, "SubagentStart");
+    writes(join(p, reviewFile), wholeReview("READY"));
+    finishes(p);
+    const recorded = logReview(p, ["--verdict", "READY"]);
+    expect(recorded.status, recorded.out).toBe(0);
+    expect(recordOf(p, completions(p)[0]).verdict).toBe("READY");
+  });
+
+  test("a failed launch leaves one retry after a real incomplete review, not two", () => {
+    const p = project();
+    expect(logReview(p, []).status).toBe(0);
+    failsToStart(p);
+    const first = logReview(p, retry);
+    expect(first.status, first.out).toBe(0);
+    const file = join(p, (JSON.parse(first.out) as { reviewFile: string }).reviewFile);
+    launches(p, "SubagentStart");
+    writes(file, NOT_WHOLE["no verdict line"]);
+    finishes(p);
+    const second = logReview(p, retry);
+    expect(second.status, second.out).toBe(0);
+    expect(existsSync(file)).toBe(false);
+    launches(p, "SubagentStart");
+    writes(file, NOT_WHOLE["no verdict line"]);
+    finishes(p);
+    const refused = logReview(p, retry);
+    expect(refused.status).not.toBe(0);
+    expect(refused.out).toContain("already used its one pending-request retry");
+  });
+
+  test("one failed launch cannot close two dispatches", () => {
+    const p = project();
+    expect(logReview(p, []).status).toBe(0);
+    launches(p, "SubagentStart");
+    failsToStart(p);
+    expect(logReview(p, retry).status).toBe(0);
+    const refused = logReview(p, retry);
+    expect(refused.status).not.toBe(0);
+    expect(refused.out).toContain("already used its one pending-request retry");
+  });
+
+  test("the person can go on without a review after failed launches", () => {
+    const p = project();
+    const notReady = ["--verdict", "NOT-READY", "--person-asked"];
+    expect(logReview(p, []).status).toBe(0);
+    failsToStart(p);
+    expect(logReview(p, retry).status).toBe(0);
+    failsToStart(p);
+    const unproven = logReview(p, notReady);
+    expect(unproven.status).not.toBe(0);
+    expect(unproven.out).toContain("the reviewer did not start");
+    const message = says(p, "Go on without this review");
+    expect(message).not.toBe("");
+    const recorded = logReview(p, [...notReady, "--message", message]);
+    expect(recorded.status, recorded.out).toBe(0);
+    const completion = completions(p)[0];
+    expectFallback(p, completion);
+    expect(auditBlockField(completion, "Message Id")).toBe(message);
+  });
+});
 
 describe("a retried review whose file is not a whole review records the NOT-READY fallback", () => {
   for (const [shape, body] of Object.entries(NOT_WHOLE)) {

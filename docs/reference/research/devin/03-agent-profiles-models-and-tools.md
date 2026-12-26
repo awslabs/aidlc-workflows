@@ -42,6 +42,7 @@ The explicit list is generated for the manifest's core profile roster. Do not ex
 | Non-delegating core profiles | Every listed core profile excludes direct subagent and skill tools; other harnesses remain unchanged | t331 tests 19–20 |
 | Model advisory | Doctor reads each installed profile's `model:` and checks pins against `devin models list`; `model: inherit` follows the parent (undocumented path — guarded live) | t331 tests 9c, 21–22 + doctor-row seam cases; t-exec-devin-subagent-model live test; aidlc-model-policy |
 | Host profile schema update | Recheck supported fields, warnings, tools, nesting, and model precedence against the new CLI | Live profile/organization verification NOT RUN |
+| Refused profile launch | A host refusal records a failed start, not a reviewer completion | t332 foreground and background cases; see [DEVIN-07](07-subagent-lifecycle-and-ensemble.md) |
 | Plugin profile | Independently review its grants and model rather than assuming the core allowlist applies | Plugin-host acceptance gap |
 
 ## Superseded approaches and history

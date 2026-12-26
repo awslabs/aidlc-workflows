@@ -17766,8 +17766,8 @@ export function hostRecordsAgentFinishes(): boolean {
 
 /**
  * Off a host that records every finish: true only when a helper was sent since
- * `request`, every one sent since came back (a completion of the same agent,
- * any case, closes its earliest open dispatch) and none was the reviewer,
+ * `request`, every one sent since closed (a completion or failed start of
+ * the same agent, any case, closes its earliest open dispatch) and none was the reviewer,
  * nameless or a crew. Nothing sent (no proof this chat records what it sends)
  * or a helper still out (a failed or cancelled task, a row still to land) reads
  * as false.
@@ -17784,7 +17784,7 @@ export function subagentDispatchesShowNoReviewer(
     if (row.event === "SUBAGENT_DISPATCHED") {
       open.set(agentOf(row), [...(open.get(agentOf(row)) ?? []), row]);
       if (!attemptEventDefinitelyBefore(row, request.row)) sent.push(row);
-    } else if (row.event === "SUBAGENT_COMPLETED") {
+    } else if (row.event === "SUBAGENT_COMPLETED" || row.event === "SUBAGENT_START_FAILED") {
       open.get(agentOf(row))?.shift();
     }
   }
@@ -18866,6 +18866,8 @@ export function reviewAttemptWindow(
   };
 }
 
+type ReviewLaunchEvidence = "failed-start" | "no-event" | "may-have-started";
+
 export interface ReviewAttemptAccounting {
   floor: string;
   requestCount: number;
@@ -18881,6 +18883,7 @@ export interface ReviewAttemptAccounting {
     {
       binding: ReviewRequestBinding | null;
       retried: boolean;
+      launchEvidence: ReviewLaunchEvidence;
       // The request row names its own review file (rows recorded before
       // per-request review files do not).
       ownReviewFile: boolean;
@@ -19183,15 +19186,45 @@ export function reviewAttemptAccounting(
   let recoveryIteration: number | null = null;
   let recoverySpent = false;
   const pendingIterations = new Set<number>();
-  const pendingRequests = new Map<
-    number,
-    {
-      binding: ReviewRequestBinding | null;
-      retried: boolean;
-      ownReviewFile: boolean;
-      personAsked: boolean;
+  const pendingRequests: ReviewAttemptAccounting["pendingRequests"] = new Map();
+  const countedAttempts = new Map<number, number>();
+  const reviewerName = reviewer.toLowerCase();
+  const launchAgent = (row: AuditShardEvent): string => (auditBlockField(row.block, "Agent Type") ?? "").trim().toLowerCase();
+  const reviewerLaunchRows = sortAttemptEvents(attemptView.allEvents.filter((row) => {
+    if (!["SUBAGENT_DISPATCHED", "SUBAGENT_START_FAILED", "SUBAGENT_COMPLETED", "SUBAGENT_EMPTY_REPORT"].includes(row.event)) {
+      return false;
     }
-  >();
+    const agent = launchAgent(row);
+    return agent === "" || agent === "unknown" || agent.split(",").some((name) => name.trim() === reviewerName);
+  }));
+  const launchEvidence = (request: AuditShardEvent, rawIteration: string): ReviewLaunchEvidence => {
+    const next = events.find((row) =>
+      row !== request && !attemptEventDefinitelyBefore(row, request) &&
+      (row.event === "REVIEW_REQUESTED" || row.event === "REVIEW_COMPLETED") &&
+      auditBlockField(row.block, "Stage") === stage.slug &&
+      auditBlockField(row.block, "Reviewer") === reviewer &&
+      (auditBlockField(row.block, "Unit") || undefined) === unit &&
+      auditBlockField(row.block, "Workflow") === auditBlockField(request.block, "Workflow") &&
+      auditBlockField(row.block, "Iteration") === rawIteration);
+    let previous = request;
+    let open = 0;
+    let failed = false;
+    for (const row of reviewerLaunchRows) {
+      if (attemptEventDefinitelyBefore(row, request) || (next && attemptEventDefinitelyBefore(next, row))) continue;
+      if (
+        launchAgent(row) !== reviewerName || !attemptEventDefinitelyBefore(previous, row) ||
+        (next && !attemptEventDefinitelyBefore(row, next))
+      ) return "may-have-started";
+      previous = row;
+      if (row.event === "SUBAGENT_DISPATCHED") open++;
+      else if (row.event === "SUBAGENT_START_FAILED") {
+        if (open > 0) open--;
+        failed = true;
+      } else return "may-have-started";
+    }
+    if (!failed) return "no-event";
+    return open === 0 ? "failed-start" : "may-have-started";
+  };
   for (let i = floor + 1; i < events.length; i++) {
     const entry = events[i];
     if (
@@ -19240,14 +19273,18 @@ export function reviewAttemptAccounting(
         recoverySpent = true;
       }
       pendingIterations.add(iteration);
-      const modernBinding = reviewRequestBindingIsModern(binding, stage);
+      const launch = launchEvidence(entry, rawIteration);
+      // A fieldless legacy retry can still be modernized once.
+      const isRetry = auditBlockField(entry.block, "Retry") === "pending-request";
+      const countable = !isRetry || reviewRequestBindingIsModern(binding, stage);
+      const priorCount = replacement ? 0 : previous === undefined ? Number(isRetry) : countedAttempts.get(iteration) ?? 0;
+      const counted = priorCount +
+        (launch === "failed-start" || !countable ? 0 : 1);
+      countedAttempts.set(iteration, counted);
       pendingRequests.set(iteration, {
         binding,
-        retried:
-          !replacement &&
-          (previous?.retried === true ||
-            (auditBlockField(entry.block, "Retry") === "pending-request" &&
-              modernBinding)),
+        retried: counted >= 2,
+        launchEvidence: launch,
         ownReviewFile: auditBlockField(entry.block, "Review File") !== null,
         personAsked: auditBlockField(entry.block, "Person Asked") === "true",
       });

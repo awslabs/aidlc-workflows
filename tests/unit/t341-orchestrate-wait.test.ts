@@ -493,6 +493,16 @@ describe("t341 orchestrate wait: a review holds until its reviewer has finished"
     settles(file.rel);
   });
 
+  test("exit: a failed start closes the reviewer's dispatch without a completion", () => {
+    project = reviewProject();
+    const file = reviewerOutWithReview();
+    holds(file.abs, file.rel);
+    handsBack({ hook_event_name: "SubagentStartFailed", agent_type: REVIEWER, reason: "The host refused the launch." });
+    expect(blocks("SUBAGENT_START_FAILED")).toHaveLength(1);
+    expect(blocks("SUBAGENT_COMPLETED")).toHaveLength(0);
+    settles(file.rel);
+  });
+
   test("exit: the completion hook ran since the request and left no row, or left a beat that does not read", () => {
     project = reviewProject();
     const file = reviewerOutWithReview();

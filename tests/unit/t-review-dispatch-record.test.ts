@@ -154,12 +154,12 @@ function starts(tree: Tree, p: string, agent: string): void {
 }
 
 /** The helper comes back: the tree's own SubagentStop hook. */
-function finishes(tree: Tree, p: string, agent: string): void {
+function finishes(tree: Tree, p: string, agent: string, event = "SubagentStop"): void {
   const r = spawn(
     tree,
     [join(tree.hooks, "aidlc-log-subagent.ts")],
     HOOK_ENV(p),
-    JSON.stringify({ hook_event_name: "SubagentStop", session_id: SESSION, agent_type: agent, agent_id: `${agent}-1` }),
+    JSON.stringify({ hook_event_name: event, session_id: SESSION, agent_type: agent, agent_id: `${agent}-1` }),
   );
   expect(r.status, r.out).toBe(0);
 }
@@ -245,6 +245,16 @@ describe("off Claude Code: another agent's review is marked when the record prov
     sends(OPENCODE, p, { subagent_type: OTHER, prompt: "Review the requirements." });
     writes(file, review(REVIEWER));
     finishes(OPENCODE, p, OTHER.toUpperCase());
+    marked(OPENCODE, p);
+  });
+
+  test("another helper's failed start closes its dispatch without a completion", () => {
+    const p = project();
+    const file = request(OPENCODE, p);
+    sends(OPENCODE, p, { subagent_type: OTHER, prompt: "Review the requirements." });
+    finishes(OPENCODE, p, OTHER, "SubagentStartFailed");
+    expect(blocks(p, "SUBAGENT_COMPLETED")).toHaveLength(0);
+    writes(file, review(REVIEWER));
     marked(OPENCODE, p);
   });
 });

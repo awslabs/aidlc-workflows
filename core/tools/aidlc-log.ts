@@ -4360,6 +4360,19 @@ function handleReview(args: string[]): void {
   }
   if (flags.single === "true") fields.Workflow = `single-stage:${flags.stage}`;
   const retryPending = flags["retry-pending"] === "true";
+  const askedInNamedMessage = () => {
+    if (flags["person-asked"] !== "true" || flags.message === undefined) return null;
+    const proof = proveMessage(pd, flags.message, "request", { request: true });
+    if ("refusal" in proof) error(proof.refusal);
+    return messageSinceReviewRequest(
+      pd, flags.stage as string, flags.reviewer as string, flags.unit, proof.message, intent, space,
+    ) ? proof.message : null;
+  };
+  const recordPersonChoice = (message: NonNullable<ReturnType<typeof askedInNamedMessage>>): void => {
+    fields["Message Id"] = message.id;
+    const words = personsWordsText(message.words ?? message.text);
+    if (words) fields["Person Reply"] = words;
+  };
 
   const loadContext = (
     scanReceipts: boolean,
@@ -4853,29 +4866,18 @@ function handleReview(args: string[]): void {
         let spoke: boolean | null = null;
         const personSpoke = (): boolean =>
           (spoke ??= personSpokeSinceReviewRequest(pd, flags.stage as string, flags.reviewer as string, flags.unit, intent, space));
-        const saysPersonAsked = flags["person-asked"] === "true";
-        let asked: boolean | null = null;
-        const askedInNamedMessage = (): boolean => {
-          if (asked === null) {
-            if (!saysPersonAsked || flags.message === undefined) {
-              asked = false;
-            } else {
-              const proof = proveMessage(pd, flags.message, "request", { request: true });
-              if ("refusal" in proof) error(proof.refusal);
-              asked = messageSinceReviewRequest(
-                pd, flags.stage as string, flags.reviewer as string, flags.unit, proof.message, intent, space,
-              );
-            }
-          }
-          return asked;
+        let checkedChoice: ReturnType<typeof askedInNamedMessage> | undefined;
+        const personChoice = () => {
+          if (checkedChoice === undefined) checkedChoice = askedInNamedMessage();
+          return checkedChoice;
         };
         let lifted = false;
         const boundStands = (): boolean => {
-          if (!askedInNamedMessage()) return true;
+          if (!personChoice()) return true;
           lifted = true;
           return false;
         };
-        const personMayHaveAsked = (): boolean => !askedInNamedMessage() && personSpoke();
+        const personMayHaveAsked = (): boolean => !personChoice() && personSpoke();
         // `inPlaceOf` names a flag the retry drops: kept, it would land here again.
         const personAskedRetry = (inPlaceOf?: string): string | null =>
           !personMayHaveAsked()
@@ -5039,12 +5041,19 @@ function handleReview(args: string[]): void {
             );
           }
           if (pendingRequest.retried) {
-            refuseReview(
-              `Refusing review retry for "${flags.stage}": REVIEW_REQUESTED ` +
-                `iteration ${iteration} already used its one pending-request retry. ` +
-                "Do not dispatch it again; record the bounded incomplete-review " +
-                "NOT-READY fallback or start the next permitted review iteration.",
-            );
+            const choice = pendingRequest.launchEvidence === "no-event" ? personChoice() : null;
+            if (!choice) {
+              refuseReview(
+                `Refusing review retry for "${flags.stage}": REVIEW_REQUESTED ` +
+                  `iteration ${iteration} already used its one pending-request retry. ` +
+                  (pendingRequest.launchEvidence === "no-event"
+                    ? "There is no record of whether the reviewer started. If the person asked to try again, add " +
+                      `--person-asked --message <id>${messageFill(pd)}. Otherwise, record --verdict NOT-READY without a review.`
+                    : "The recorded attempts may have started. Do not dispatch again; record --verdict NOT-READY " +
+                      "without a finished review or start the next permitted review iteration."),
+              );
+            }
+            recordPersonChoice(choice);
           }
           const snapshot = reviewArtifactSnapshot(pd, node, flags.unit, {
             requireRequiredArtifacts,
@@ -5665,23 +5674,30 @@ function handleReview(args: string[]): void {
           );
         }
       }
-      const incompleteFallback = retriedFallback && (body === null || incompleteFile);
+      const skipFailedStart = !appendedAfterRequest && body === null && verdict === "NOT-READY" &&
+        pendingRequest.launchEvidence === "failed-start" && !pendingRequest.retried
+        ? askedInNamedMessage() : null;
+      if (skipFailedStart) recordPersonChoice(skipFailedStart);
+      const incompleteFallback = (retriedFallback && (body === null || incompleteFile)) || skipFailedStart !== null;
       const embeddedLegacy = body === null && !incompleteFallback && appendedAfterRequest;
       if (body === null && !incompleteFallback && !embeddedLegacy) {
         // After a retry the slot was reopened, so a review written before the
         // retry is not there any more: the step is a fresh dispatch, not a
         // search for the earlier file.
         refuseReview(
-          pendingRequest.retried
-            ? `Cannot record review for "${flags.stage}": no review was written for ` +
-              `iteration ${iteration} since the request was retried. The retry reopened the review ` +
-              `slot, so dispatch the reviewer to write ${readFrom.reviewerPath} again, then record ` +
-              "the verdict; a retried attempt that ends with no review records --verdict NOT-READY " +
-              "without one."
-            : `Cannot record review for "${flags.stage}": no review was written for ` +
-              `iteration ${iteration}. The reviewer writes its review to ` +
-              `${readFrom.reviewerPath}; a retried ` +
-              "incomplete attempt records --verdict NOT-READY without a review.",
+          pendingRequest.launchEvidence === "failed-start"
+            ? `Cannot record review for "${flags.stage}": the reviewer did not start. Retry the launch once; ` +
+              "if it still does not start, ask whether to try again, fix the environment first, or go on without this review. " +
+              `If the person chose to go on, use --verdict NOT-READY --person-asked --message <id>${messageFill(pd)}.`
+            : pendingRequest.retried
+              ? `Cannot record review for "${flags.stage}": no review was written for ` +
+                `iteration ${iteration} since the request was retried. The review belongs at ${readFrom.reviewerPath}. ` +
+                "Its one retry is spent; " +
+                "record --verdict NOT-READY without a review."
+              : `Cannot record review for "${flags.stage}": no review was written for ` +
+                `iteration ${iteration}. The reviewer writes its review to ` +
+                `${readFrom.reviewerPath}; a retried ` +
+                "incomplete attempt records --verdict NOT-READY without a review.",
         );
       }
       // A review signed by another agent is that agent's (a live run: the
