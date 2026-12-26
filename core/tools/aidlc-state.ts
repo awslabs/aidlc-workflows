@@ -8360,6 +8360,8 @@ function handleGateStart(args: string[]): void {
   try {
     const fields: Record<string, string> = {
       Stage: slug,
+      // The engine approves this gate itself: no person is asked it.
+      ...(personAnswers ? {} : { Autonomous: "true" }),
       ...approvesTogetherFields(together),
       ...gateAskFields(pd, stage, content, undefined, together),
     };
@@ -8938,6 +8940,8 @@ function handleApprove(args: string[]): void {
       Object.assign(gateFields, personsWordsFields(pd, slug, message), approvesTogetherFields(listedTogether));
     }
     const theirs = together !== null || !autonomousDecision;
+    // Named as the Unit and swarm checkpoints name a gate no person answered.
+    if (!theirs) gateFields.Autonomous = "true";
     if (reviewFindingDispositions) {
       gateFields[REVIEW_FINDING_DISPOSITIONS_FIELD] =
         reviewFindingDispositions;
