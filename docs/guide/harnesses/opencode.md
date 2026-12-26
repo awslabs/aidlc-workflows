@@ -110,7 +110,7 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
 
    The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
 
-   the workspace shell - a sibling of .aidlc/, not inside it
+   The aidlc/ folder is the workspace shell: a sibling of .aidlc/, not inside it.
 
    ```bash
    cp -R "$RUNTIME_ROOT/opencode/.aidlc/."    your-project/.aidlc/

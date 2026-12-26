@@ -109,9 +109,9 @@ recorded. Any other copied project follows
 
    The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
 
-   the workspace shell - a sibling of .aidlc/, not inside it
+   The aidlc/ folder is the workspace shell: a sibling of .aidlc/, not inside it.
 
-   MERGE - everything is aidlc-prefixed, nothing of yours is overwritten
+   The .github/ copy merges with what you have: everything in it is aidlc-prefixed, so nothing of yours there is overwritten.
 
    ```bash
    mkdir -p your-project/.aidlc your-project/aidlc your-project/.github

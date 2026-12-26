@@ -139,7 +139,7 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
 
    The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
 
-   the workspace shell (spaces/default/memory) - a sibling of .codex/, not inside it
+   The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .codex/, not inside it.
 
    ```bash
    mkdir -p your-project/.codex/before-aidlc
