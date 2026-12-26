@@ -15,6 +15,7 @@ import { inflateRawSync } from "node:zlib";
 export const OOXML_ENTRIES_MAX = 4096;
 export const OOXML_ENTRY_INFLATE_MAX = 64 * 1024 * 1024;
 export const OOXML_TOTAL_INFLATE_MAX = 128 * 1024 * 1024;
+export const XLSX_COLUMNS_MAX = 16_384;
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
@@ -359,6 +360,10 @@ export function xlsxText(parts: Map<string, string>): string {
       for (const c of elements(r.body ?? "", cellTags, /<\/(?:[\w.-]+:)?c>/g, (tag) => tag[2] === "/")) {
         const attrs = c.tag[1];
         const at = columnIndex(attr(attrs, "r") ?? "") ?? next;
+        if (at >= XLSX_COLUMNS_MAX) {
+          next = at;
+          continue;
+        }
         const body = c.body ?? "";
         const type = attr(attrs, "t");
         const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;

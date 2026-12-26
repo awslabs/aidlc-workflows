@@ -33,7 +33,7 @@ import {
   writeIndex,
   XLSX_MIME,
 } from "../../core/tools/aidlc-knowledge.ts";
-import { listZip, officeText, OoxmlError, readParts } from "../../core/tools/aidlc-ooxml.ts";
+import { listZip, officeText, OoxmlError, readParts, XLSX_COLUMNS_MAX } from "../../core/tools/aidlc-ooxml.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -419,6 +419,41 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     expect(text(proj, "tags.docx")).toContain("WALLABY-4298");
     expect(text(proj, "rels.xlsx")).toContain("BILBY-4298");
     expect(row(proj, "rules.md").extraction.state).toBe("extracted");
+  });
+
+  const sheetText = (cells: string) => officeText(excelFile({ sheet: sheetOf(`<row>${cells}</row>`) }), "excel");
+
+  test("a cell in Excel's last column, XFD, is read in its place", () => {
+    const columns = sheetText('<c r="XFD1"><v>7</v></c>').split("\n")[2].slice(2, -2).split(" | ");
+    expect(columns.length).toBe(XLSX_COLUMNS_MAX);
+    expect(columns.at(-1)).toBe("7");
+  });
+
+  test("a cell whose reference is missing or has no column letters takes the next column", () => {
+    const t = sheetText('<c r="B1"><v>1</v></c><c><v>2</v></c><c r=""><v>3</v></c><c r="1"><v>4</v></c><c r="?"><v>5</v></c>');
+    expect(t).toContain("|  | 1 | 2 | 3 | 4 | 5 |");
+  });
+
+  for (const [name, cells, line] of [
+    ["XFE, the first column past it", '<c r="A1"><v>1</v></c><c r="XFE1"><v>7</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["xfe in lower case", '<c r="A1"><v>1</v></c><c r="xfe1"><v>7</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["ZZZZ", '<c r="A1"><v>1</v></c><c r="ZZZZ1"><v>7</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["an empty cell at XFE", '<c r="A1"><v>1</v></c><c r="XFE1"/><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["a cell with no reference after XFE", '<c r="A1"><v>1</v></c><c r="XFE1"><v>7</v></c><c><v>8</v></c><c r="C1"><v>3</v></c>', "| 1 |  | 3 |"],
+    ["a cell with no reference after XFD", '<c r="XFD1"><v>7</v></c><c><v>8</v></c>', `|${"  |".repeat(XLSX_COLUMNS_MAX - 1)} 7 |`],
+  ] as const) {
+    test(`a cell past Excel's last column is skipped and the others keep their places: ${name}`, () => {
+      expect(sheetText(cells).split("\n")[2]).toBe(line);
+    });
+  }
+
+  test("onboard reads the rest of a workbook with a cell past column XFD", () => {
+    const proj = project();
+    const sheet = sheetOf('<row><c r="A1"><v>1</v></c><c r="ZZZZ1"><v>7</v></c></row><row><c r="B2"><v>2</v></c></row>');
+    put(proj, "wide.xlsx", excelFile({ sheet }));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "wide.xlsx").extraction.state).toBe("extracted");
+    expect(text(proj, "wide.xlsx")).toContain("| 1 |  |\n| --- | --- |\n|  | 2 |");
   });
 
   test("the child's text is cut at the output cap and recorded as truncated, as the in-process reader cut it", () => {
