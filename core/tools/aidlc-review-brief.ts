@@ -67,6 +67,7 @@ import {
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
+import { findingChangedAfterReview } from "./aidlc-review-finding-changed.ts";
 import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import {
   checkpointGateStages,
@@ -95,8 +96,6 @@ export interface ReviewArtifactContext {
   reviewerResolvedCount?: number;
   // The latest review is the retried incomplete fallback: it re-checked nothing.
   incompleteReview?: boolean;
-  // The gate brief's open findings, by ID, that Approve records as `Changed
-  // after review` (reviewedWorkChanged).
   changedAfterReview?: string[];
 }
 
@@ -1467,19 +1466,20 @@ function latestUnitApproval(
   };
 }
 
-// Whether the work a context's review covered changed after that review and no
-// finished review has seen the change: Approve then records its open findings
-// as `Changed after review`, and the gate's brief shows them that way.
-function reviewedWorkChanged(
+function openFindingsChangedAfterReview(
   projectDir: string,
   stage: ReviewFingerprintStage,
   context: ReviewArtifactContext,
-): boolean {
-  return acceptedReviewChanges(
+): Set<ReviewFinding> {
+  const changes = acceptedReviewChanges(
     projectDir,
     stage.slug,
     stage.for_each === "unit-of-work" ? context.unit : undefined,
-  ).length > 0;
+  );
+  if (changes.length === 0) return new Set();
+  return new Set(context.findings.filter((finding) =>
+    findingIsOpen(finding) && findingChangedAfterReview(projectDir, finding, changes)
+  ));
 }
 
 interface ReviewedContext {
@@ -1713,9 +1713,10 @@ export function namedFindingsByStage(
 
 // What an approval records for each open finding: `Left open` when the person
 // approved without naming it, `Approved autonomously` when nobody approved, and,
-// whoever approved, `Changed after review` when the work its review covered
-// changed afterwards and no finished review has seen the change (the change the
-// brief names), so a finding the work was changed to fix never reads as decided.
+// whoever approved, `Changed after review` when a path its Location names
+// changed afterwards and no finished review has seen the change
+// (openFindingsChangedAfterReview, the same answer the brief shows), so a
+// finding the work was changed to fix never reads as decided.
 // A finding the person named (`named`, the four finding flags) records what they
 // said whatever else holds: `Fix requested`, `Accepted risk`, `Rejected:` or, for
 // one the reviewer marked fixed, `Reopened:`. Only an acceptance and a rejection
@@ -1778,7 +1779,7 @@ function approvalDecisions(
         : [];
     });
     if (open.length === 0) return picked;
-    const changed = reviewedWorkChanged(projectDir, stage, context);
+    const changed = openFindingsChangedAfterReview(projectDir, stage, context);
     const own = units === undefined && decider === "nobody" &&
         stage.for_each === "unit-of-work" && context.unit !== undefined
       ? latestUnitApproval(unitApprovals(), stage.slug, context.unit)
@@ -1803,7 +1804,7 @@ function approvalDecisions(
         artifact: finding.artifact,
         id: finding.id,
         fingerprint: finding.fingerprint,
-        status: changed
+        status: changed.has(finding)
           ? "Changed after review"
           : decidedBy === "person"
             ? "Left open"
@@ -2759,7 +2760,7 @@ export function acceptedReviewChanges(
     accepted.push({
       notice: auditBlockField(event.block, "Details") ?? "Reviewed content changed after it was reviewed.",
       changed:
-        changed === null || changed === "(paths unavailable)"
+        changed === null || changed === "(paths unavailable)" || / \(and \d+ more\)$/.test(changed)
           ? null
           : changed.split(", ").map((path) => path.trim()).filter((path) => path.length > 0),
     });
@@ -2816,10 +2817,12 @@ export function renderReviewBrief(
   // Approve records it. The change itself was said once, as change_notices,
   // when it was recorded, so the brief does not say it again. Marked before the
   // brief adds its own finding below, which no approval records.
-  const marked = ({ stage: of, context }: ReviewedContext): ReviewArtifactContext =>
-    reviewedWorkChanged(projectDir, of, context)
-      ? { ...context, changedAfterReview: context.findings.filter(findingIsOpen).map((finding) => finding.id) }
+  const marked = ({ stage: of, context }: ReviewedContext): ReviewArtifactContext => {
+    const changed = openFindingsChangedAfterReview(projectDir, of, context);
+    return changed.size > 0
+      ? { ...context, changedAfterReview: [...changed].map((finding) => finding.id) }
       : context;
+  };
   // The incomplete fallback re-checked nothing: the record says the review did
   // not finish, and the conductor's --fallback-finding, given only when what
   // the reviewer returned says why, follows it; that is this stage's reviewer,
