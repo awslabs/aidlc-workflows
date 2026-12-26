@@ -1,7 +1,7 @@
 // t-claude-guard-group: on Claude Code the checks before a tool call run in ONE
 // process, not four.
 //
-// covers: file:harness/claude/settings.json, file:tools/aidlc.ts, function:hookGroupMembers, hook:aidlc-state-transition-guard, hook:aidlc-reviewer-scope, hook:aidlc-review-freeze, hook:aidlc-plan-approval-guard
+// covers: file:harness/claude/settings.json, file:tools/aidlc.ts, file:tools/aidlc-refusal-streak.ts, function:hookGroupMembers, function:noteRefusal, function:clearRefusalStreak, hook:aidlc-record-human-turn, hook:aidlc-state-transition-guard, hook:aidlc-reviewer-scope, hook:aidlc-review-freeze, hook:aidlc-plan-approval-guard
 //
 // WHAT. Claude Code starts the hooks of every matching PreToolUse group at
 // once, each one its own engine load, so one Bash call started four guard
@@ -69,11 +69,12 @@ function scratchProject(): string {
   return project;
 }
 
-/** Run the shipped group command, as Claude Code's settings.json runs it. */
+/** Run the shipped group command (or another engine hook), as Claude Code's settings.json runs it. */
 function runGroup(
   project: string,
   payload: Record<string, unknown>,
   traceDir?: string,
+  hook: string = PRE_TOOL_USE_GROUP_TARGET,
 ): { stdout: string; stderr: string; code: number; pid: number } {
   const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: project };
   if (traceDir) env.AIDLC_HOOK_TRACE_DIR = traceDir;
@@ -88,7 +89,7 @@ function runGroup(
       join(project, ".claude", "tools", "aidlc.ts"),
       "engine",
       "hook",
-      PRE_TOOL_USE_GROUP_TARGET,
+      hook,
     ],
     {
       cwd: project,
@@ -368,6 +369,174 @@ describe("t-claude-guard-group the release check reads the group as a hook that 
       const r = runGroup(project, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } }, trace);
       expect(r.code).toBe(2);
       expect([...hooksTracedToCompletion(trace)]).toEqual([]);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("t-claude-guard-group the same refusal over and over stops the turn", () => {
+  // #1344: an agent that retries a refused call instead of reading the refusal
+  // burns tokens until someone notices. The fifth identical refusal in a row
+  // in one chat stops Claude Code's turn (`continue: false`) and tells the
+  // person why; anything in between starts the count over.
+  const SESSION = "refusal-streak-session";
+
+  /** Every member lets the call through, but review-freeze refuses any command naming REFUSE. */
+  function refusingFreeze(project: string): void {
+    for (const member of MEMBERS) {
+      standIn(project, member.hook, join(project, "members.ndjson"), { code: 0 });
+    }
+    writeFileSync(
+      join(project, ".claude", "hooks", "aidlc-review-freeze.ts"),
+      [
+        "export async function run(input: string): Promise<number> {",
+        "  const command = String(JSON.parse(input).tool_input?.command ?? \"\");",
+        "  if (!command.includes(\"REFUSE\")) return 0;",
+        "  process.stderr.write(\"STANDIN-FREEZE: that file is frozen.\\n\");",
+        "  return 2;",
+        "}",
+        "if (import.meta.main) process.exit(await run(await Bun.stdin.text()));",
+      ].join("\n"),
+      "utf-8",
+    );
+  }
+
+  function call(project: string, command: string, session: string | null = SESSION, description?: string) {
+    const r = runGroup(project, {
+      hook_event_name: "PreToolUse",
+      ...(session === null ? {} : { session_id: session }),
+      tool_name: "Bash",
+      tool_input: { command, ...(description === undefined ? {} : { description }) },
+    });
+    const decision = r.stdout.trim()
+      ? JSON.parse(r.stdout) as {
+        continue?: boolean;
+        stopReason?: string;
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+      }
+      : null;
+    return { code: r.code, stderr: r.stderr, decision };
+  }
+
+  test("the fifth identical refusal in a row stops the turn with a line for the person, and the count starts over", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      for (let i = 1; i <= 4; i++) {
+        const r = call(project, "touch REFUSE");
+        expect(r.code, r.stderr).toBe(2);
+        expect(r.decision?.hookSpecificOutput?.permissionDecision, `refusal ${i}`).toBe("deny");
+        expect(r.decision?.continue, `refusal ${i}`).toBeUndefined();
+      }
+      const fifth = call(project, "touch REFUSE");
+      expect(fifth.code).toBe(2);
+      expect(fifth.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
+      expect(fifth.decision?.hookSpecificOutput?.permissionDecisionReason).toContain("STANDIN-FREEZE");
+      expect(fifth.decision?.continue).toBe(false);
+      expect(fifth.decision?.stopReason).toContain("the same Bash call 5 times in a row");
+      // After the stop the person decides; the agent's next try is counted from one.
+      const sixth = call(project, "touch REFUSE");
+      expect(sixth.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
+      expect(sixth.decision?.continue).toBeUndefined();
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a message the person writes starts the count over, so the agent's first try after it never stops the turn", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      for (let i = 0; i < 4; i++) expect(call(project, "touch REFUSE").decision?.continue).toBeUndefined();
+      // The agent ends its turn asking in prose; the person answers.
+      const said = runGroup(project, {
+        hook_event_name: "UserPromptSubmit",
+        session_id: SESSION,
+        prompt: "Leave that file alone and carry on with the rest.",
+      }, undefined, "record-human-turn");
+      expect(said.code, said.stderr).toBe(0);
+      for (let i = 1; i <= 4; i++) {
+        const r = call(project, "touch REFUSE");
+        expect(r.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
+        expect(r.decision?.continue, `refusal ${i} after the person wrote`).toBeUndefined();
+      }
+      // The agent's own loop after their answer still stops at five.
+      expect(call(project, "touch REFUSE").decision?.continue).toBe(false);
+      // A message in another chat leaves this chat's count alone.
+      for (let i = 0; i < 4; i++) call(project, "touch REFUSE");
+      runGroup(project, { hook_event_name: "UserPromptSubmit", session_id: `${SESSION}-other`, prompt: "hello" }, undefined, "record-human-turn");
+      expect(call(project, "touch REFUSE").decision?.continue).toBe(false);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a call let through between refusals starts the count over", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      for (let i = 0; i < 4; i++) expect(call(project, "touch REFUSE").decision?.continue).toBeUndefined();
+      const allowed = call(project, "ls");
+      expect(allowed.code, allowed.stderr).toBe(0);
+      for (let i = 0; i < 4; i++) {
+        const r = call(project, "touch REFUSE");
+        expect(r.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
+        expect(r.decision?.continue, `refusal ${i + 1} after the allowed call`).toBeUndefined();
+      }
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("the usage fold that runs beside the group on every call, and a reworded description, do not start the count over", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      let last: ReturnType<typeof call> | null = null;
+      for (let i = 1; i <= 5; i++) {
+        const fold = runGroup(project, {
+          hook_event_name: "PreToolUse",
+          session_id: SESSION,
+          tool_name: "Bash",
+          tool_input: { command: "touch REFUSE" },
+        }, undefined, "fold-usage");
+        expect(fold.code, fold.stderr).toBe(0);
+        last = call(project, "touch REFUSE", SESSION, `try number ${i}`);
+        if (i < 5) expect(last.decision?.continue, `refusal ${i}`).toBeUndefined();
+      }
+      expect(last?.decision?.continue).toBe(false);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("different refused calls, or calls from another chat, do not add up", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      for (let i = 0; i < 6; i++) {
+        const r = call(project, i % 2 === 0 ? "touch REFUSE-a" : "touch REFUSE-b");
+        expect(r.decision?.continue, `alternating refusal ${i + 1}`).toBeUndefined();
+      }
+      for (let i = 0; i < 6; i++) {
+        const r = call(project, "touch REFUSE", `${SESSION}-${i % 2}`);
+        expect(r.decision?.continue, `two chats, refusal ${i + 1}`).toBeUndefined();
+      }
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a payload with no chat to count in never stops", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      for (let i = 0; i < 6; i++) {
+        const r = call(project, "touch REFUSE", null);
+        expect(r.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
+        expect(r.decision?.continue, `refusal ${i + 1}`).toBeUndefined();
+      }
     } finally {
       rmSync(project, { recursive: true, force: true });
     }

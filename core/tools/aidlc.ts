@@ -3005,9 +3005,13 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
 // that decision, with the words it wrote to stderr. Exit 2 blocks on its own,
 // so the call stays refused if the JSON is ever not read. Adapters pin their
 // own harness name and read stderr, so nothing changes for them.
+// `countRefusals` is set only for the guard group, the one registration that
+// both refuses and lets calls through: the usage fold runs beside it on every
+// call and must not start the refusal count over.
 async function runHookModule(
   run: (input: string) => number | Promise<number>,
   input: string,
+  countRefusals = false,
 ): Promise<number> {
   let event: unknown;
   try {
@@ -3044,9 +3048,22 @@ async function runHookModule(
     process.stdout.write = stdoutWrite;
   }
   const reason = written.join("").trim();
+  // The same call refused for the same reason REPEATED_REFUSAL_LIMIT times in
+  // a row stops the turn (`continue: false`), with a line for the person.
+  let stopReason: string | null = null;
+  // A hook that answered on stdout itself has no deny line to carry the stop.
+  if (countRefusals && !(code === 2 && wroteStdout)) {
+    try {
+      const { noteRefusal } = await import("./aidlc-refusal-streak.ts");
+      stopReason = noteRefusal(runtimeProjectDir(), input, code, reason);
+    } catch {
+      // No streak to keep: the refusal stands as it is.
+    }
+  }
   // A hook that already answered on stdout keeps its own answer.
   if (code === 2 && reason && !wroteStdout) {
     process.stdout.write(`${JSON.stringify({
+      ...(stopReason ? { continue: false, stopReason } : {}),
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
@@ -3179,7 +3196,7 @@ async function runHookGroup(
   action: Extract<Action, { type: "hook-group" }>,
 ): Promise<number> {
   const input = await readStdin();
-  const code = await runHookModule(() => runGroupMembers(action, input), input);
+  const code = await runHookModule(() => runGroupMembers(action, input), input, true);
   // The group's own run ended, with the code the host reads. A reader of the
   // phase trace (the release check's hooksTracedToCompletion among them) sees
   // the same begin/load/end shape here as for a hook that runs on its own.
