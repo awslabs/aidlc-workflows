@@ -26,7 +26,9 @@
 //     guard switch, another chat's words, a message over the bound) the row is
 //     the conductor's text;
 //   - a decision (an approval, a Construction checkpoint's, a unit merge
-//     gate's, an earlier change request) ends what the next one stands on;
+//     gate's, an earlier change request, a grant of autonomous Construction)
+//     ends what the next one stands on, and an answer under autonomous
+//     Construction names the reply it stood on, as one outside it does;
 //   - the words the hook keeps for a Unit's checkpoint are cleared once a gate
 //     is presented or answered.
 
@@ -564,6 +566,107 @@ describe("Request Changes records the person's own words", () => {
     expect(rejected).toHaveLength(2);
     expect(auditBlockField(rejected[0].block, "Feedback")).toBe("Rename the list command.");
     expect(auditBlockField(rejected[1].block, "Feedback")).toBe(`While you revise: also check the help text.\\n${TYPED}`);
+  });
+});
+
+// Issue #4562, observed on 2.12.0: at a Unit's gate under "Continue
+// automatically", a Request Changes recorded the autonomy answer and the "done"
+// replies to the questions files as part of the change request. The grant uses
+// up the message it was set on, and an answer under autonomy names the reply it
+// stood on, so neither is the gate's.
+describe("under Continue automatically, a reply that answered something is not the gate's feedback", () => {
+  let proj: string;
+  const STAGE = "functional-design";
+  const AUTONOMY = "1 - Continue automatically.";
+  const DONE = "done. The functional-design questions file is answered.";
+  const log = (args: string[]) => run(LOG, [...args, "--project-dir", proj], SESSION);
+  const grant = () => {
+    says(proj, AUTONOMY);
+    const granted = run(join(AIDLC_SRC, "tools", "aidlc-bolt.ts"),
+      ["set-autonomy", "--mode", "autonomous", "--message", latestMessageId(proj) as string, "--project-dir", proj], SESSION);
+    expect(granted.rc, granted.out).toBe(0);
+  };
+  const answerInTheFile = (said: string) => {
+    expect(log(["decision", "--stage", STAGE, "--decision", "Which store?", "--options", "A,B"]).rc).toBe(0);
+    says(proj, said);
+    const answered = log(["answer", "--stage", STAGE, "--details", "Answered in the file: A"]);
+    expect(answered.rc, answered.out).toBe(0);
+  };
+
+  beforeEach(() => {
+    resetAidlcEnv();
+    proj = createTestProject();
+    seedStateFile(proj, "state-construction.md");
+    state(proj, ["checkbox", `${STAGE}=in-progress`]);
+  });
+  afterEach(() => cleanupTestProject(proj));
+
+  test("the autonomy answer and a \"done\" reply stay out; the change request is the Feedback", () => {
+    grant();
+    answerInTheFile(DONE);
+    const done = latestMessageId(proj);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBe(done);
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+    expect(field(proj, "GATE_REJECTED", "Message Id")).toBe(latestMessageId(proj));
+    expect(field(proj, "GATE_REJECTED", "Message Ids")).toBeNull();
+  });
+
+  test("the autonomy answer alone before the change request stays out", () => {
+    grant();
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+    expect(field(proj, "GATE_REJECTED", "Message Ids")).toBeNull();
+  });
+
+  test("a remark after the last reply that answered something rides along with the change request", () => {
+    grant();
+    answerInTheFile(DONE);
+    says(proj, "While you are at it: keep the names short.");
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`While you are at it: keep the names short.\\n${TYPED}`);
+  });
+
+  test("a remark before a question the agent answers by itself is not that answer's: it rides along", () => {
+    grant();
+    answerInTheFile(DONE);
+    says(proj, "rename the store to Ledger");
+    expect(log(["decision", "--stage", STAGE, "--decision", "Which queue?", "--options", "A,B"]).rc).toBe(0);
+    const answered = log(["answer", "--stage", STAGE, "--details", "A"]);
+    expect(answered.rc, answered.out).toBe(0);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBeNull();
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`rename the store to Ledger\\n${TYPED}`);
+  });
+
+  test("a \"done\" answered with no question logged is that answer's, not the gate's", () => {
+    grant();
+    says(proj, DONE);
+    const done = latestMessageId(proj);
+    const answered = log(["answer", "--stage", STAGE, "--details", "Answered in the file: A"]);
+    expect(answered.rc, answered.out).toBe(0);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBe(done);
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+  });
+
+  test("an answer under autonomy with no reply since its question names none", () => {
+    grant();
+    answerInTheFile(DONE);
+    expect(log(["decision", "--stage", STAGE, "--decision", "Which queue?", "--options", "A,B"]).rc).toBe(0);
+    const answered = log(["answer", "--stage", STAGE, "--details", "A"]);
+    expect(answered.rc, answered.out).toBe(0);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBeNull();
   });
 });
 

@@ -28711,10 +28711,8 @@ export function stageStartFloorRefusal(
 }
 
 // What the person said to a stage gate, for its record: every reply turn of
-// theirs in `session` on this clone's shard after the later of the last
-// decision that spent a reply (MESSAGE_SPENDING_EVENTS) and the stage's latest
-// start (stageReplyFloor), in the order they came. A reply an answer on record
-// already names (its Message Id or Message Ids) was said for that question and
+// theirs in `session` in unspentStageTurns' window, in order. A reply an answer
+// on record names (its Message Id or Message Ids) was said for that question and
 // is left to it, unless it is their latest, which may answer this one too: an
 // answer spends no reply, but its words are not this decision's. With
 // `asked`, an answer's own question row on this clone's shard, their latest is
@@ -28743,21 +28741,23 @@ export interface GateReply {
 }
 // The person's turns on this clone's shard that a decision at a stage gate may
 // stand on: after the later of the stage's floor (stageReplyFloor) and the last
-// decision that spent a reply here, and not spent by a decision on another
-// clone, which is ordered by its time (a turn in the same second is not spent
-// by it, as the message record reads a tie). `from` is where that window
-// starts in `mine`.
+// decision that spent a reply here (an autonomous grant too, as humanTurnState
+// reads it), and not spent by one on another clone, by its time (a turn in the
+// same second is not, as the message record reads a tie). `from` is where that
+// window starts in `mine`.
 function unspentStageTurns(
   mine: readonly AuditShardEvent[],
   others: readonly AuditShardEvent[],
   stage: string,
 ): { from: number; unspent: AuditShardEvent[] } {
+  const spends = (row: AuditShardEvent) => MESSAGE_SPENDING_EVENTS.has(row.event) ||
+    (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous");
   let from = stageReplyFloor(mine, stage);
   mine.forEach((row, index) => {
-    if (MESSAGE_SPENDING_EVENTS.has(row.event) && index > from) from = index;
+    if (spends(row) && index > from) from = index;
   });
   const spentElsewhere = others.reduce<string | null>((latest, row) =>
-    MESSAGE_SPENDING_EVENTS.has(row.event) && (latest === null || row.timestamp > latest) ? row.timestamp : latest, null);
+    spends(row) && (latest === null || row.timestamp > latest) ? row.timestamp : latest, null);
   const unspent = mine.slice(from + 1).filter((row) =>
     row.event === "HUMAN_TURN" && (spentElsewhere === null || row.timestamp >= spentElsewhere));
   return { from, unspent };

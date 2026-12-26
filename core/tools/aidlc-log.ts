@@ -3320,7 +3320,10 @@ function handleAnswer(args: string[]): void {
     // logged after the reply that answers it records on that reply, unless
     // another answer already names it: the question's own row says which, the
     // latest on this clone's shard, where the reply turns are read (a
-    // teammate's shard can sort after it and hold an older one).
+    // teammate's shard can sort after it and hold an older one). Under
+    // autonomous Construction too: no reply is needed there, but one that came
+    // ("done", the questions file is answered) is named, so a gate's window
+    // after it leaves it to this answer.
     const { mine } = ownShardRows(pd);
     const ownQuestion = decisionRowsInScope(mine, flags.stage, flags.unit).at(-1);
     if (onStanding) {
@@ -3330,7 +3333,20 @@ function handleAnswer(args: string[]): void {
       fields["Message Id"] = named.id;
       const namedWords = named.words === null ? null : personsWordsText(named.words);
       if (namedWords && !isNonAnswer(namedWords)) fields["Person Reply"] = namedWords;
-    } else if (!autonomousDecision) {
+    } else if (autonomousDecision) {
+      // Only the replies since its question and since the last answer here, in
+      // a chat the engine can name: an earlier remark answered nothing, and a
+      // Bolt's chat has no reply of theirs. The words stay on the person's
+      // messages; the ids are what a gate's window leaves to this answer.
+      const chat = invokingChat(pd);
+      const floor = Math.max(ownQuestion?.pos ?? -1, mine.findLast((row) => row.event === "QUESTION_ANSWERED")?.pos ?? -1);
+      const since = new Set(mine.filter((row) => row.pos > floor && row.event === "HUMAN_TURN")
+        .map((row) => auditBlockField(row.block, "Message Id")));
+      const stood = chat === null ? [] : personsGateReply(pd, chat, flags.stage, ownQuestion).replies
+        .filter((entry) => since.has(entry.id));
+      if (stood.length > 0) fields["Message Id"] = stood[stood.length - 1].id;
+      Object.assign(fields, windowMessageIds({ replies: stood }));
+    } else {
       const reply = personsGateReply(pd, invokingChat(pd), flags.stage, ownQuestion);
       if (reply.words) fields["Person Reply"] = reply.words;
       if (reply.messageId) fields["Message Id"] = reply.messageId;
