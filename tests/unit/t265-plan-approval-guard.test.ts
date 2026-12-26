@@ -527,6 +527,7 @@ function scratchProject(): string {
     "aidlc-runtime-budget.ts",
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
+    "aidlc-review-reads.ts",
     "aidlc-guard-fences.ts",
     // repos.json, and the rule that a repo the person mapped counts as the project.
     "aidlc-workspace-manifest.ts",

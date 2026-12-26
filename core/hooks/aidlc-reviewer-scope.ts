@@ -74,6 +74,8 @@ import {
   recordGuardBlockedRow,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { readSpanOf, recordReviewReads, reviewReadsPath } from "../tools/aidlc-review-reads.ts";
+import { runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
 import { scopeStampLanded } from "../tools/aidlc-unit-landing.ts";
 import {
   RG_SHORT_VALUE_OPTIONS,
@@ -942,6 +944,20 @@ export function startsBelow(
   return { unitFolder, folders: folders.slice(0, FOLDERS_NAMED), more: Math.max(0, folders.length - FOLDERS_NAMED), onlyUnit: false };
 }
 
+export function searchFromUnitFolder(
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+  dispatch: Pick<ReviewerDispatch, "unit" | "exempt">,
+  context: ScopeContext,
+): Record<string, unknown> | null {
+  if (toolName !== "Grep" && toolName !== "Glob") return null;
+  const pattern = toolInput?.pattern;
+  // landmine: an absolute Glob pattern ignores path, so rewriting it would sweep every unit
+  if (toolName === "Glob" && (typeof pattern !== "string" || isAbsolute(pattern))) return null;
+  const input = { ...toolInput, path: toPosix(resolve(context.recordRoot ?? "", "construction", dispatch.unit)) };
+  return evaluateReviewerScope(toolName, input, dispatch, context).block ? null : input;
+}
+
 /**
  * Whether the reviewer read-scope fence stands aside instead of refusing.
  * Only `off`, its per-work switch, or its environment escape hatch lowers it;
@@ -1198,8 +1214,10 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
   }
 
   let dispatch: ReviewerDispatch | null = null;
+  let dispatched = 0;
   try {
-    const ageMs = Date.now() - statSync(recordPath).mtimeMs;
+    dispatched = statSync(recordPath).mtimeMs;
+    const ageMs = Date.now() - dispatched;
     if (ageMs > REVIEWER_DISPATCH_TTL_MS) {
       // Orphaned record (a session crashed between dispatch and verdict):
       // ignore it and best-effort janitor it so a stale window cannot keep
@@ -1242,7 +1260,22 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
   const scopedRegistration = parsed.scoped_registration === true;
   const isDispatchedReviewer =
     agentType.length > 0 ? agentType === dispatch.reviewer : scopedRegistration;
-  if (!isDispatchedReviewer) return 0;
+  const cwdField = (parsed as { cwd?: unknown }).cwd;
+  const toolCwd = typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir;
+  const watch = { reviewer: dispatch.reviewer, stage: dispatch.stage, unit: dispatch.unit, dispatched };
+  const observe = (read: boolean): void => {
+    if (runtimeHarnessName(projectDir) !== "claude") return;
+    try {
+      const span = read && (toolName === "Read" || toolName === "NotebookRead") ? readSpanOf(toolInput, toolCwd) : null;
+      recordReviewReads(reviewReadsPath(recordPath), watch, span === null ? [] : [span]);
+    } catch (e) {
+      recordHookDrop(projectDir, HOOK_NAME, errorMessage(e));
+    }
+  };
+  if (!isDispatchedReviewer) {
+    observe(false);
+    return 0;
+  }
 
   // Each recorded checkout's real folder, and its path as typed while that
   // still leads to it (a checkout named through a link). Read outside the
@@ -1258,10 +1291,9 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
   }
 
   let verdict: ScopeVerdict;
-  const cwdField = (parsed as { cwd?: unknown }).cwd;
   const scopeContext: ScopeContext = {
     recordRoot: dirname(dirname(recordPath)),
-    cwd: typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir,
+    cwd: toolCwd,
     checkouts,
   };
   try {
@@ -1270,9 +1302,21 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
     recordHookDrop(projectDir, HOOK_NAME, errorMessage(e));
     return 0; // matcher failure - fail open
   }
-  if (!verdict.block) return 0;
+  if (!verdict.block) {
+    observe(true);
+    return 0;
+  }
 
   if (reviewerScopeStandsAside(projectDir, parsed, toolName, dispatch.unit, verdict.target ?? "", dispatch.stage)) {
+    observe(true);
+    return 0;
+  }
+  const rewritten = verdict.defaulted && runtimeHarnessName(projectDir) === "claude"
+    ? searchFromUnitFolder(toolName, toolInput, dispatch, scopeContext)
+    : null;
+  if (rewritten !== null) {
+    observe(false);
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: rewritten } })}\n`);
     return 0;
   }
   let starts: StartsBelow | undefined;
@@ -1283,6 +1327,7 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
       // The refusal stands, in the other wording.
     }
   }
+  observe(false);
   process.stderr.write(
     `${blockReason(verdict.target ?? "", dispatch, verdict.defaulted, starts)}\n`,
   );
