@@ -10438,6 +10438,14 @@ function composeDispatchDirective(
   return directive;
 }
 
+// The note on a piece of work built by teams: how many of its Units a person
+// can take now. The count is the one the join offer counts; "open to take" is
+// its words too.
+function openToTakeNote(open: number): string {
+  if (open === 0) return "built by teams, no Unit open to take";
+  return `built by teams, ${open} ${open === 1 ? "Unit" : "Units"} open to take`;
+}
+
 type UnselectedRecords = {
   space: string;
   intents: ReturnType<typeof listIntents>;
@@ -10494,7 +10502,8 @@ function unselectedRecords(
       const parkedAt = (getField(state, "Parked At Stage") ?? "").trim();
       const currentStage = (getField(state, "Current Stage") ?? "").trim();
       if (parked && parkedAt && parkedAt === currentStage) {
-        annotation = `parked at ${parkedAt}`;
+        const place = workStanding(state);
+        annotation = place ? `paused ${place}` : "paused";
       } else if (
         intent.dirName &&
         intent.uuid &&
@@ -10511,10 +10520,9 @@ function unselectedRecords(
             stateContent: state,
             dependencyBody,
           });
-          annotation =
-            `team construction, ${overview.claimable.length} units claimable`;
+          annotation = openToTakeNote(overview.claimable.length);
         } catch {
-          annotation = "team construction, claim status unavailable";
+          annotation = "built by teams, cannot tell which Units are open to take";
         }
       }
     }
