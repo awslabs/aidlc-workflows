@@ -25,6 +25,7 @@ import {
   fenceCheckName,
   aidlcOwnedSourceKey,
   isLinkTargetListingKey,
+  isTeamUnitOwnership,
   attemptEventDefinitelyBefore,
   assertNoSymlinkInChainOrThrow,
   auditBlockField,
@@ -188,6 +189,7 @@ import {
   planApprovalAskIsOpen,
   TESTING_POSTURE_SUBCOMMANDS,
   hooksNeverRanHere,
+  humanPresenceGuardDisabled,
   CEREMONY_ENV,
   resolveProjectFlag,
   readWorkspaceSourceSnapshot,
@@ -2078,7 +2080,11 @@ export function briefHandedAtStart(projectDir: string): boolean {
 export function briefHandedByTool(projectDir: string): boolean {
   if (hooksNeverRanHere(projectDir)) return false;
   return briefHandedAtStart(projectDir) || (BRIEF_REWRITE_HARNESSES.has(runtimeHarnessName(projectDir)) &&
-    resolveProjectFlag(CEREMONY_ENV.plan_approval, process.env, projectDir) !== "1");
+    !localPlanApprovalHookDisabled(projectDir));
+}
+
+function localPlanApprovalHookDisabled(projectDir: string): boolean {
+  return resolveProjectFlag(CEREMONY_ENV.plan_approval, process.env, projectDir) === "1";
 }
 
 /** The sentence the rewrite's copy of the brief opens with. */
@@ -2574,6 +2580,57 @@ function stepHeadings(steps: PlanStep[]): string[] | null {
   if (steps.length === 0 || steps.some((step) => step.heading === undefined)) return null;
   const headings = [...new Set(steps.map((step) => step.heading as string))];
   return headings.length < steps.length ? headings : null;
+}
+
+/**
+ * Whether starting this build clears the plan's ticks: a fresh approval, or an
+ * approval the person's change request carried into this attempt and not yet
+ * started in it. A worktree delegation and a swarm batch keep their own
+ * continuation rule. The one rule `beginCodeGenerationBatch` applies and
+ * `log review` checks before it binds the plan.
+ */
+function startClearsPlanTicks(
+  receipt: PlanApprovalRuntimeReceipt,
+  authority: CodeGenerationAuthority,
+  carried: boolean,
+  swarm: boolean,
+): boolean {
+  if (receipt.delegation !== undefined || swarm) return false;
+  return receipt.status !== "generation" || (carried && receipt.carriedInto !== authority.runFloor);
+}
+
+/**
+ * The routed solo Code Generation Unit has an approval its build has not
+ * started on yet. That start clears the plan's ticks, so a review must not
+ * bind the plan's bytes beforehand. The local hook-off switch turns off
+ * both start recording and this check. The supported no-hook terminal path
+ * also has no start record; changing only the work's plan setting does not
+ * disable the check.
+ */
+export function approvedUnitBuildHasNotStarted(
+  projectDir: string,
+  unit: string,
+  state: string,
+): boolean {
+  // A team Unit is built in its teammate's own checkout; this record does not
+  // see that start, so the check is for the target this chat builds itself.
+  if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
+  // On the supported terminal path there is no hook to record the start.
+  if (humanPresenceGuardDisabled(projectDir) && hooksNeverRanHere(projectDir)) return false;
+  const marker = readActiveDirectiveMarker(projectDir, state);
+  if (
+    marker?.stage !== CODE_GENERATION_STAGE ||
+    (marker.kind !== "run-stage" && marker.kind !== "load-steering") ||
+    marker.unit !== unit
+  ) return false;
+
+  try {
+    const earlier = earlierPlanApproval(projectDir, { unit });
+    return earlier !== null &&
+      startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -6716,8 +6773,7 @@ export function beginCodeGenerationBatch(
           // steps unticked, so the ticks a later resume reads are this build's
           // own (see "Picking up an interrupted build"). They are cleared before
           // the start is published. A swarm batch and a worktree delegation keep
-          // their own continuation rule.
-          const pickUp = started.receipt.delegation === undefined && !swarm;
+          // their own continuation rule (startClearsPlanTicks).
           // An approval the person's change request carried into this attempt
           // was already spent by the build their rejection closed, so its
           // receipt stands at `generation` with that build's ticks on the plan.
@@ -6729,7 +6785,7 @@ export function beginCodeGenerationBatch(
           // build has made since.
           const carriedFresh = started.continuation?.carried === true &&
             started.receipt.carriedInto !== started.authority.runFloor;
-          if ((started.receipt.status !== "generation" || carriedFresh) && pickUp) {
+          if (startClearsPlanTicks(started.receipt, started.authority, started.continuation?.carried === true, swarm)) {
             clearPlanFileTicks(projectDir, started.authority.stageDir);
           }
           if (carriedFresh) {

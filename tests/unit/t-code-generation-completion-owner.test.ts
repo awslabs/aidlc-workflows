@@ -540,6 +540,8 @@ describe("a testing practice kept at the gate is for the next build", () => {
     expect(answer(proj, "Approve Plan", ["--session", SESSION]).status).toBe(0);
     expect(next(proj).plan_approval?.status).toBe("approved");
     expect(runNamed(proj, "bun .claude/tools/aidlc.ts engine state unit start --stage code-generation --unit alpha").status).toBe(0);
+    const begun = runNamed(proj, "bun .claude/tools/aidlc.ts engine testing-posture begin --unit alpha");
+    expect(begun.status, begun.stdout + begun.stderr).toBe(0);
     reviewed(proj, 1, { unit: "alpha" });
     if (earlier) {
       expect(readFileSync(join(stageDir(proj, "alpha"), "code-generation-plan.md"), "utf-8"))

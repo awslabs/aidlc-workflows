@@ -1263,7 +1263,8 @@ This stage has a **two-part structure**: planning followed by generation.
    `stage-protocol-reviewer.md`. The review is recorded against
    `code-generation-plan`, the stage's `review_artifact`; that names where the
    review is filed, not a review of the plan before it is built. For a Unit the
-   engine refuses the review request until the Step 5 files exist. Then verify
+   engine refuses the review request until the Step 5 files exist and, when the build-start check applies, the approved
+   build has started. Then verify
    the unit's code and summary artifacts. Do not edit state; report the gate
    outcome through `aidlc-orchestrate.ts`.
 
