@@ -92,7 +92,7 @@ export {
 } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { committedTreeModes, gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { committedTreeModes, gitCommonDirOf, gitIgnoredPaths, hasRealGitEntry, indexTree, isWindowsDeviceName, stageTrackedIgnored, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import {
   INTENT_VERBS,
@@ -4518,7 +4518,7 @@ export function gitAlternateEntry(path: string): string {
 // <paths>`. Hashes what is actually on disk (uncommitted edits included), so
 // rebases/squashes/amends that vaporise a recorded commit hash cannot break
 // the comparison, and reverting an edit restores the original fingerprint.
-// Ignored files stay excluded (git add semantics). Callers may exclude generated
+// Ignored files stay excluded unless git tracks them. Callers may exclude generated
 // paths that live inside an analyzed root, such as the codekb being fingerprinted;
 // exclusions outside every analyzed root are omitted before invoking git.
 // Returns null when repoDir is not a git work tree, git is unavailable, or any
@@ -4528,6 +4528,7 @@ export function codekbScopeFingerprint(
   repoDir: string,
   paths: string[],
   excludedPaths: string[] = [],
+  recorded: string | null = null,
 ): string | null {
   if (paths.length === 0) return null;
   const normalizePath = (path: string): string => normalizeScopePath(path.replaceAll("\\", "/"));
@@ -4557,18 +4558,9 @@ export function codekbScopeFingerprint(
   // `add` already leaves ignored paths out, and naming one, even as an
   // exclusion, makes it fail, so only exclusions it would otherwise add are
   // named. The temporary index starts empty, so ignore rules also cover paths
-  // the real index tracks (--no-index).
-  let ignoredExclusions = new Set<string>();
-  if (candidateExclusions.length > 0) {
-    const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin", "-z"], {
-      cwd: repoDir,
-      input: candidateExclusions.map((path) => `${path}\0`).join(""),
-      encoding: "utf-8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (ignored.status !== 0 && ignored.status !== 1) return null;
-    ignoredExclusions = new Set(ignored.stdout.split("\0").filter(Boolean));
-  }
+  // the real index tracks.
+  const ignoredExclusions = gitIgnoredPaths(repoDir, candidateExclusions);
+  if (ignoredExclusions === null) return null;
   const exclusions = candidateExclusions
     .filter((path) => !ignoredExclusions.has(path))
     .map((exclusion) => `:(exclude,literal)${exclusion}`);
@@ -4619,18 +4611,21 @@ export function codekbScopeFingerprint(
   };
   try {
     // Not read: add can warn per path, past any spawn buffer.
-    const add = spawnSync("git", ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" });
-    if (add.status !== 0) return null;
-    for (const batch of sourceSnapshotPathBatches(repoDir, outputs) ?? [null]) {
-      if (batch === null) return null;
-      const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });
-      if (removed.status !== 0) return null;
-    }
-    const wt = spawnSync("git", ["write-tree"], { cwd: repoDir, env, encoding: "utf-8" });
-    const emptyTree = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: repoDir, env, input: "", encoding: "utf-8" });
-    if (wt.status !== 0 || emptyTree.status !== 0) return null;
-    const hash = wt.stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(hash) && hash !== emptyTree.stdout.trim() ? hash : null;
+    const added = spawnSync("git", ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" }).status === 0;
+    const tree = (): string | null => {
+      for (const batch of sourceSnapshotPathBatches(repoDir, outputs) ?? [null]) {
+        if (batch === null) return null;
+        const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });
+        if (removed.status !== 0) return null;
+      }
+      return indexTree(repoDir, env);
+    };
+    // Made without tracked ignored files, as it once was: a `recorded` one that
+    // equals it holds until the next scan.
+    const asBefore = added ? tree() : null;
+    if (asBefore !== null && asBefore === recorded) return asBefore;
+    const more = stageTrackedIgnored(repoDir, env, survivingPaths, candidateExclusions, added);
+    return more ? tree() : more === false ? asBefore : null;
   } finally {
     try {
       unlinkSync(indexFile);
@@ -5000,6 +4995,7 @@ export function codekbStoreIsCurrent(
     sourceRoot,
     parsed.scope.analyzedPaths,
     codekbFingerprintExcludes(projectDir, sourceRoot),
+    parsed.scope.fingerprint,
   );
   return current !== null && current === parsed.scope.fingerprint;
 }

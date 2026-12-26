@@ -14238,7 +14238,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   }
   const currentFingerprint =
     store.analyzedPaths.length > 0
-      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes)
+      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes, store.fingerprint)
       : null;
   const scopeLines = store.analyzedPaths.map((p) => `  - ${p}`).join("\n");
   if (store.fingerprint === null || currentFingerprint === null) {
