@@ -4,11 +4,11 @@
 // or too much never stalls the engine itself.
 //
 // Objects are found by scanning (the last definition wins, as after an incremental update) and inside object
-// streams; streams decode FlateDecode, ASCIIHex and ASCII85; text comes from the page content streams and their
+// streams; streams decode FlateDecode, LZW, RunLength, ASCIIHex and ASCII85; text comes from the page content streams and their
 // form XObjects, mapped through each font's ToUnicode CMap or, for a simple font without one, its encoding and
 // glyph names, and through marked-content ActualText. A gap between positioned glyphs becomes a space, a move to a
 // new baseline a new line. The standard security handler is opened with the empty user password (RC4 and AES-128,
-// revisions 2 to 4). Known limits: AES-256 (revision 6), LZW and RunLength streams, images (no OCR), a composite
+// revisions 2 to 4). Known limits: AES-256 (revision 6), images (no OCR), a composite
 // font without ToUnicode, word spacing in scripts with combining marks (Thai, Hindi), and reading order beyond the
 // order the writer drew each column in.
 import { createDecipheriv, createHash } from "node:crypto";
@@ -136,6 +136,79 @@ function parse(s: string, i: number, depth = 0): [Val, number] {
 }
 
 // --- Decoding ---------------------------------------------------------------------------------------------------
+/** Collects decoded bytes, and stops at `max` so a small file cannot unpack into more than the reader holds. */
+class ByteSink {
+  private buf = Buffer.alloc(4096);
+  length = 0;
+  constructor(private readonly max: number) {}
+  /** Makes room for `n` more bytes and returns the buffer to write them to, from `length` on. */
+  room(n: number): Buffer {
+    const need = this.length + n;
+    if (need > this.max) throw new PdfError("it is too large to read");
+    if (need > this.buf.length) {
+      const grown = Buffer.alloc(Math.min(this.max, Math.max(need, this.buf.length * 2)));
+      this.buf.copy(grown, 0, 0, this.length);
+      this.buf = grown;
+    }
+    return this.buf;
+  }
+  done(): Buffer { return this.buf.subarray(0, this.length); }
+}
+
+/** LZW as PDF writes it: codes of 9 to 12 bits, high bit first; 256 clears the table and 257 ends the data. A
+ *  stream cut short, or with a code the table does not hold yet, still gives what came before. */
+function lzw(b: Buffer, early: boolean, max: number): Buffer {
+  const out = new ByteSink(max);
+  // Every entry is a run of bytes already written: where it starts, and how long it is.
+  const start = new Uint32Array(4096), size = new Uint32Array(4096);
+  let next = 258, width = 9, bits = 0, held = 0;
+  let lastStart = 0, lastSize = 0;
+  for (const byte of b) {
+    held = (held << 8) | byte;
+    bits += 8;
+    if (bits < width) continue;
+    bits -= width;
+    const code = held >>> bits;
+    held &= (1 << bits) - 1;
+    if (code === 257) break;
+    if (code === 256) { next = 258; width = 9; lastSize = 0; continue; }
+    // The new entry is the previous string and the byte after it, which is the first byte written now.
+    if (lastSize > 0 && next < 4096) { start[next] = lastStart; size[next] = lastSize + 1; next++; }
+    if (code > 257 && code >= next) break;
+    const n = code < 256 ? 1 : size[code];
+    const buf = out.room(n);
+    const at = out.length;
+    if (code < 256) buf[at] = code;
+    // Byte by byte: an entry can reach into what is being written.
+    else for (let k = 0; k < n; k++) buf[at + k] = buf[start[code] + k];
+    out.length += n;
+    lastStart = at;
+    lastSize = n;
+    const used = next + (early ? 1 : 0) + 1;
+    width = used > 2048 ? 12 : used > 1024 ? 11 : used > 512 ? 10 : 9;
+  }
+  return out.done();
+}
+
+/** RunLength: a byte under 128 copies the bytes after it, one over 128 repeats the next byte, 128 ends the data. */
+function runLength(b: Buffer, max: number): Buffer {
+  const out = new ByteSink(max);
+  for (let i = 0; i < b.length && b[i] !== 128; ) {
+    const n = b[i++];
+    if (n < 128) {
+      const part = b.subarray(i, i + n + 1);
+      part.copy(out.room(part.length), out.length);
+      out.length += part.length;
+      i += n + 1;
+    } else if (i < b.length) {
+      const count = 257 - n;
+      out.room(count).fill(b[i++], out.length, out.length + count);
+      out.length += count;
+    }
+  }
+  return out.done();
+}
+
 function a85(b: Buffer): Buffer {
   const t = b.toString("latin1").replace(/^\s*<~/, "").replace(/~>[\s\S]*$/, "").replace(/\s+/g, "");
   const out: number[] = [];
@@ -328,11 +401,18 @@ class Doc {
     return parse(text, first + head[2 * where[1] + 1])[0];
   }
 
+  /** Whether the LZW filter at `at` widens its codes one code early, which is the default. */
+  private earlyChange(dict: Dict, at: number): boolean {
+    const all = this.resolve(dict.get("DecodeParms"));
+    const parms = Array.isArray(all) ? this.resolve(all[at]) : all;
+    return !(parms instanceof Map) || this.resolve(parms.get("EarlyChange")) !== 0;
+  }
+
   decode(dict: Dict, raw: Buffer): Buffer {
     const f = this.resolve(dict.get("Filter"));
     const filters = (Array.isArray(f) ? f : f === undefined ? [] : [f]).map((x) => (x instanceof PName ? x.n : ""));
     let data = raw;
-    for (const name of filters) {
+    for (const [at, name] of filters.entries()) {
       if (name === "FlateDecode" || name === "Fl") {
         const max = Math.min(PDF_STREAM_INFLATE_MAX, this.budget);
         try {
@@ -343,12 +423,16 @@ class Doc {
           data = inflateSync(data, { maxOutputLength: max, finishFlush: constants.Z_SYNC_FLUSH });
         }
         this.budget -= data.length;
+      } else if (name === "LZWDecode" || name === "LZW" || name === "RunLengthDecode" || name === "RL") {
+        const max = Math.min(PDF_STREAM_INFLATE_MAX, this.budget);
+        data = name.startsWith("L") ? lzw(data, this.earlyChange(dict, at), max) : runLength(data, max);
+        this.budget -= data.length;
       } else if (name === "ASCIIHexDecode" || name === "AHx") data = hex(`<${data.toString("latin1")}`, 0)[0];
       else if (name === "ASCII85Decode" || name === "A85") data = a85(data);
       else if (name === "Crypt") continue;
       // Image codecs: such a stream holds no text.
       else if (["DCTDecode", "DCT", "JPXDecode", "CCITTFaxDecode", "CCF", "JBIG2Decode"].includes(name)) return Buffer.alloc(0);
-      else throw new PdfError(`it is compressed with ${name}, which AI-DLC's reader does not decode (pdftotext does)`);
+      else throw new PdfError(`it is compressed with ${name}, which AI-DLC's reader does not decode (pdftotext may)`);
     }
     return data;
   }
