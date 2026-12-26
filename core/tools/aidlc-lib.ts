@@ -17526,6 +17526,54 @@ export function subagentDispatchesShowNoReviewer(
 }
 
 /**
+ * Whether the record shows that a review request's retry went to no reviewer
+ * (#4693): a helper was recorded as sent since the request, so this record
+ * holds what is sent, and no row since the retry could be the reviewer: no
+ * dispatch or completion naming it in any case, a Kiro review copy, with no
+ * name, or naming a crew, and no trace since the retry of a helper's row the
+ * log-subagent hook could not write. A worktree, whose reviewers' rows land in
+ * another record, reads as false, as does every doubt.
+ * shortcut: a chat that is not the workflow's participant writes no dispatch
+ * row, so a reviewer it sends reads as not sent; the second retry is spent
+ * either way. Upgrade if such sends get their own trace.
+ */
+function retryReachedNoReviewer(
+  projectDir: string,
+  events: ReadonlyArray<AuditShardEvent>,
+  reviewer: string,
+  request: AuditShardEvent,
+  retry: AuditShardEvent,
+): boolean {
+  try {
+    if (existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) return false;
+    const name = reviewer.toLowerCase();
+    let recordsSends = false;
+    for (const row of events) {
+      if (row.event !== "SUBAGENT_DISPATCHED" && row.event !== "SUBAGENT_COMPLETED") continue;
+      if (row.event === "SUBAGENT_DISPATCHED" && !attemptEventDefinitelyBefore(row, request)) recordsSends = true;
+      if (attemptEventDefinitelyBefore(row, retry)) continue;
+      const agent = (auditBlockField(row.block, "Agent Type") ?? "").trim().toLowerCase();
+      if (
+        agent === "" || agent === "unknown" || agent.includes(",") || agent.includes(name) ||
+        isScopedReviewCopy(agent)
+      ) return false;
+    }
+    if (!recordsSends) return false;
+    const retried = Date.parse(retry.timestamp);
+    if (!Number.isFinite(retried)) return false;
+    const drops = join(hooksHealthReadDir(projectDir), "log-subagent.drops");
+    if (!existsSync(drops)) return true;
+    return readFileSync(drops, "utf-8").split("\n").every((line) => {
+      if (line.trim() === "") return true;
+      const at = Date.parse(line.split("\t", 1)[0]);
+      return Number.isFinite(at) && at < retried;
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether the record shows that the reviewer `request` named has not finished
  * its review since the request. On a host that records every finish before the
  * result (hostRecordsAgentFinishes, Claude Code) a missing completion row means
@@ -18920,6 +18968,8 @@ export function reviewAttemptAccounting(
       personAsked: boolean;
     }
   >();
+  // Each pending request's own row and its retry rows, for retryReachedNoReviewer.
+  const requestRows = new Map<number, { request: AuditShardEvent; retries: AuditShardEvent[] }>();
   for (let i = floor + 1; i < events.length; i++) {
     const entry = events[i];
     if (
@@ -18968,6 +19018,9 @@ export function reviewAttemptAccounting(
         recoverySpent = true;
       }
       pendingIterations.add(iteration);
+      const tracked = (replacement ? undefined : requestRows.get(iteration)) ?? { request: entry, retries: [] };
+      requestRows.set(iteration, tracked);
+      if (auditBlockField(entry.block, "Retry") === "pending-request" && !replacement) tracked.retries.push(entry);
       const modernBinding = reviewRequestBindingIsModern(binding, stage);
       pendingRequests.set(iteration, {
         binding,
@@ -18991,7 +19044,22 @@ export function reviewAttemptAccounting(
       ) {
         pendingIterations.delete(iteration);
         pendingRequests.delete(iteration);
+        requestRows.delete(iteration);
       }
+    }
+  }
+  // A request's first retry that the record shows went to no reviewer is not
+  // spent (#4693); a second retry is spent whatever the rows say, so a reviewer
+  // that never starts cannot keep the review from ending.
+  for (const [iteration, pending] of pendingRequests) {
+    const rows = requestRows.get(iteration);
+    if (
+      pending.retried && rows?.retries.length === 1 &&
+      // The legacy upgrade row spends the retry as the protocol says.
+      auditBlockField(rows.retries[0].block, "Upgrade") !== "legacy-request" &&
+      retryReachedNoReviewer(projectDir, attemptView.allEvents, reviewer, rows.request, rows.retries[0])
+    ) {
+      pending.retried = false;
     }
   }
   return {
