@@ -23,6 +23,12 @@ consumes:
     required: false
   - artifact: components
     required: true
+  - artifact: architecture
+    required: false
+    conditional_on: brownfield
+  - artifact: component-inventory
+    required: false
+    conditional_on: brownfield
   - artifact: unit-of-work
     required: true
   - artifact: unit-of-work-dependency
@@ -44,7 +50,7 @@ scopes:
   - mvp
   - classic
   - workshop
-inputs: All Inception artifacts (requirements, stories, mockups, architecture, units)
+inputs: All Inception artifacts (requirements, stories, mockups, architecture, units), brownfield code knowledge (architecture and component inventory)
 outputs: bolt-plan.md, team-allocation.md, risk-and-sequencing-rationale.md, external-dependency-map.md, delivery-planning-questions.md (under this stage's record dir, engine-resolved)
 ---
 
@@ -57,10 +63,12 @@ outputs: bolt-plan.md, team-allocation.md, risk-and-sequencing-rationale.md, ext
 Read all Inception phase artifacts:
 - Requirements from `<record>/inception/requirements-analysis/`
 - User stories from `<record>/inception/user-stories/`
-- Domain design (component catalogue) from `<record>/inception/domain-design/components.md`
+- Domain design (component catalogue) from `<record>/inception/domain-design/components.md` (if produced)
 - Units from `<record>/inception/units-generation/`
 - Inter-unit contracts from `<record>/inception/contract-design/contract-summary.md` (if produced) — contract ownership and open contract questions map onto Bolt sequencing and the walking skeleton
 - Team formation from `<record>/ideation/team-formation/` (if exists)
+
+When Domain Design was skipped because the changes modify only existing components, its catalogue is absent by design. Work from the requirements and the reverse-engineered code knowledge base at `aidlc/spaces/<active-space>/codekb/<repo>/` (the directory `codekb-path --repo <repo>` prints). Read the architecture and component inventory if present, and treat the existing code structure as the de-facto domain design. Never invent the content of a missing artifact.
 
 **If practices-discovery executed**, resolve three sections from
 `aidlc/spaces/<active-space>/memory/{project,team,org}.md` using the
