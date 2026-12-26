@@ -1495,10 +1495,8 @@ export interface UnitResult {
   own_settings?: Record<string, string>;
 }
 
-// Every call here reads commits, never the folder: with this setting off, git
-// on macOS looks a name up as the commit has it, not with its accents joined.
 function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
-  const result = spawnSync("git", ["-c", "core.precomposeUnicode=false", ...args], { cwd: dir, encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", args, { cwd: dir, encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
   return { ok: result.status === 0, out: result.stdout ?? "", err: result.stderr || result.error?.message || "" };
 }
 
