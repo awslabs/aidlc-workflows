@@ -1504,7 +1504,10 @@ with the aidlc-devsecops-agent providing security testing expertise.
        (`aidlc-common/protocols/stage-protocol-loopback.md`) -- the
        impact-estimated 3-option variant (Retry with fix [estimated impact] /
        Accept failure / Abort) when a candidate fix exists, or the no-fix
-       2-option variant (Accept failure / Abort) when rung 2 found none.
+       2-option variant (Accept failure / Abort) when rung 2 found none. A reply
+       that neither says which option nor leaves it to the agent ("please
+       continue", "ok", a question back) is asked about once, in plain words,
+       with what the agent recommends.
 
     **Loop-back replay routing:** If Construction checkpoints are off and Code
     Generation never used unit lifecycle receipts, preserved artifacts can take

@@ -1,4 +1,4 @@
-// covers: function:parseReScope, function:codekbScopeFingerprint, function:gitAlternateEntry, function:scopePathCovered, function:codekbFingerprintExcludes, function:aidlcRootIntegrations, subcommand:aidlc-utility:codekb-scope-diff
+// covers: function:parseReScope, function:codekbScopeFingerprint, function:codekbStoreIsCurrent, function:gitIgnoredPaths, function:indexTree, function:stageTrackedIgnored, function:gitAlternateEntry, function:scopePathCovered, function:codekbFingerprintExcludes, function:aidlcRootIntegrations, subcommand:aidlc-utility:codekb-scope-diff
 //
 // t248 — codekb scope guard (deterministic, no-LLM). Pins the reverse-
 // engineering rerun guard at two layers:
@@ -30,7 +30,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, join, relative, resolve } from "node:path";
 import {
   cleanupTestProject,
@@ -321,6 +321,209 @@ describe("t248 codekbScopeFingerprint — scoped write-tree", () => {
     const fp2 = codekbScopeFingerprint(proj, ["./"], [".\\aidlc\\"]);
     expect(fp2).not.toBeNull();
     expect(fp2).not.toBe(fp1);
+  });
+
+  // A file committed with `git add -f`, or before the rule that ignores it was
+  // written, is code like any other tracked file (#4645).
+  function trackedIgnoredProject(): string {
+    const proj = freshProject();
+    gitInit(proj);
+    const files: Record<string, string> = {
+      ".gitignore": "*.xml\n.clang-format\ngen/\n!keep.xml\n",
+      "src/a.cpp": "int a;\n",
+      "src/.clang-format": "ColumnLimit: 80\n",
+      "fixtures/case.xml": "<a/>\n",
+      "gen/deep/table.c": "int t;\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(proj, path)), { recursive: true });
+      writeFileSync(join(proj, path), text);
+    }
+    git(proj, "add", "-f", "--", ...Object.keys(files));
+    return proj;
+  }
+
+  test("an edit to a tracked file an ignore rule matches moves the fingerprint, and a revert restores it (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    const cases: Array<[string, string]> = [
+      ["src", "src/.clang-format"],
+      ["src/", "src/.clang-format"],
+      ["./", "src/.clang-format"],
+      ["fixtures", "fixtures/case.xml"],
+      ["fixtures/case.xml", "fixtures/case.xml"],
+      ["gen", "gen/deep/table.c"],
+      ["gen/deep/", "gen/deep/table.c"],
+    ];
+    for (const [scope, file] of cases) {
+      const before = codekbScopeFingerprint(proj, [scope]);
+      expect(before, scope).toMatch(/^[0-9a-f]{40,64}$/);
+      const text = readFileSync(join(proj, file), "utf-8");
+      writeFileSync(join(proj, file), `${text}changed\n`);
+      expect(codekbScopeFingerprint(proj, [scope]), scope).not.toBe(before);
+      writeFileSync(join(proj, file), text);
+      expect(codekbScopeFingerprint(proj, [scope]), scope).toBe(before);
+    }
+    // A named ignored file beside an ordinary folder takes neither away.
+    const mixed = codekbScopeFingerprint(proj, ["src", "fixtures/case.xml"]);
+    expect(mixed).not.toBe(codekbScopeFingerprint(proj, ["src"]));
+    // Over exactly the tracked files, the fingerprint is git's own tree.
+    expect(codekbScopeFingerprint(proj, [".gitignore", "src", "fixtures", "gen"])).toBe(git(proj, "write-tree").trim());
+  });
+
+  test("an untracked ignored file stays out, and a named one is still a failure (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    const scopes = ["./", "src", "fixtures", "gen"];
+    const before = scopes.map((scope) => codekbScopeFingerprint(proj, [scope]));
+    for (const path of ["src/local.xml", "fixtures/local.xml", "gen/deep/local.c", "gen/local.c"]) {
+      writeFileSync(join(proj, path), "local\n");
+    }
+    expect(scopes.map((scope) => codekbScopeFingerprint(proj, [scope]))).toEqual(before);
+    expect(codekbScopeFingerprint(proj, ["src/local.xml"])).toBeNull();
+    expect(codekbScopeFingerprint(proj, ["fixtures/case.xml", "src/local.xml"])).toBeNull();
+    // An excluded folder keeps its tracked files out too.
+    expect(codekbScopeFingerprint(proj, ["./"], ["gen"])).not.toBe(before[0]);
+    expect(codekbScopeFingerprint(proj, ["gen"], ["gen/deep"])).toBeNull();
+  });
+
+  test("where git cannot stage the scope, tracked ignored files do not make a fingerprint of their own (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    // `git add` stops at a repository with no commit, and stages nothing.
+    mkdirSync(join(proj, "src", "nested"));
+    gitInit(join(proj, "src", "nested"));
+    expect(spawnSync("git", ["add", "-A", "--dry-run", "--", "src"], { cwd: proj }).status).not.toBe(0);
+    for (const scope of [["./"], ["src"], ["src", "fixtures/case.xml"]]) {
+      expect(codekbScopeFingerprint(proj, scope), scope.join()).toBeNull();
+    }
+    expect(codekbScopeFingerprint(proj, ["fixtures/case.xml"])).toMatch(/^[0-9a-f]{40,64}$/);
+  });
+
+  test("a long list of tracked ignored files counts to the last one (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    const files = Array.from({ length: 1500 }, (_, at) => `fixtures/a-rather-long-folder-name-for-a-fixture/case-${at}.xml`);
+    mkdirSync(dirname(join(proj, files[0])));
+    for (const file of files) writeFileSync(join(proj, file), "<a/>\n");
+    git(proj, "add", "-f", "--", "fixtures");
+    expect(codekbScopeFingerprint(proj, [".gitignore", "src", "fixtures", "gen"])).toBe(git(proj, "write-tree").trim());
+    const before = codekbScopeFingerprint(proj, ["./"]);
+    writeFileSync(join(proj, files[files.length - 1]), "<b/>\n");
+    expect(codekbScopeFingerprint(proj, ["./"])).not.toBe(before);
+  });
+
+  test("a tracked ignored file that is deleted, or replaced by a folder, is left out without failing the scope (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    rmSync(join(proj, "src", ".clang-format"));
+    const deleted = codekbScopeFingerprint(proj, ["src"]);
+    expect(deleted).toMatch(/^[0-9a-f]{40,64}$/);
+    mkdirSync(join(proj, "src", ".clang-format"));
+    writeFileSync(join(proj, "src", ".clang-format", "note.txt"), "note\n");
+    expect(codekbScopeFingerprint(proj, ["src"])).toBe(deleted);
+    rmSync(join(proj, "fixtures", "case.xml"));
+    expect(codekbScopeFingerprint(proj, ["fixtures/case.xml"])).toBeNull();
+  });
+
+  test.skipIf(process.platform === "win32")("a tracked ignored file now reached through a link is left out without failing the scope (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    renameSync(join(proj, "gen", "deep"), join(proj, "moved"));
+    symlinkSync("../moved", join(proj, "gen", "deep"));
+    expect(codekbScopeFingerprint(proj, ["./"])).toMatch(/^[0-9a-f]{40,64}$/);
+  });
+
+  test("a person's own ignore list does not change the fingerprint of tracked files (#4645)", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, ".vscode"));
+    mkdirSync(join(proj, "src"));
+    writeFileSync(join(proj, ".vscode", "tasks.json"), "{}\n");
+    writeFileSync(join(proj, "src", "a.ts"), "export const a = 1;\n");
+    git(proj, "add", "-A");
+    const before = codekbScopeFingerprint(proj, ["./"]);
+    const theirs = join(proj, ".git", "their-global-ignore");
+    writeFileSync(theirs, ".vscode/\n");
+    git(proj, "config", "core.excludesFile", theirs);
+    expect(codekbScopeFingerprint(proj, ["./"])).toBe(before);
+  });
+
+  test("with no tracked ignored file the fingerprint is the tree of `git add -A` into an empty index (#4645)", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src"));
+    writeFileSync(join(proj, ".gitignore"), "*.log\n");
+    writeFileSync(join(proj, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(proj, "src", "run.log"), "local\n");
+    git(proj, "add", "-A", "--", "src");
+    const scratch = join(proj, ".git", "empty-index");
+    const env = { ...process.env, GIT_INDEX_FILE: scratch };
+    expect(spawnSync("git", ["add", "-A", "--", "src"], { cwd: proj, env }).status).toBe(0);
+    const tree = spawnSync("git", ["write-tree"], { cwd: proj, env, encoding: "utf-8" }).stdout.trim();
+    expect(codekbScopeFingerprint(proj, ["src"])).toBe(tree);
+  });
+
+  test("a project in a folder of its repository counts its tracked ignored files too (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    for (const [folder, scope, file] of [
+      ["src", "./", ".clang-format"],
+      ["src", ".clang-format", ".clang-format"],
+      ["fixtures", "case.xml", "case.xml"],
+    ]) {
+      const inner = join(proj, folder);
+      const before = codekbScopeFingerprint(inner, [scope]);
+      expect(before, `${folder}: ${scope}`).toMatch(/^[0-9a-f]{40,64}$/);
+      appendFileSync(join(inner, file), "changed\n");
+      expect(codekbScopeFingerprint(inner, [scope]), `${folder}: ${scope}`).not.toBe(before);
+    }
+  });
+
+  test("a store scanned before tracked ignored files counted is compared the way it was made, until its next scan (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    // What an install made before: `git add -A` into an empty index.
+    const env = { ...process.env, GIT_INDEX_FILE: join(proj, ".git", "empty-index") };
+    expect(spawnSync("git", ["add", "-A", "--", "src"], { cwd: proj, env }).status).toBe(0);
+    const old = spawnSync("git", ["write-tree"], { cwd: proj, env, encoding: "utf-8" }).stdout.trim();
+    const verdict = () => JSON.parse(runVerb(proj, "--json").stdout).verdict;
+    const scan = (fingerprint: string) => seedStore(proj, timestampBody({ fingerprint, analyzedPaths: ["src"] }));
+    scan(old);
+    expect(verdict()).toBe("CURRENT");
+    expect(codekbStoreIsCurrent(proj)).toBe(true);
+    writeFileSync(join(proj, "src", ".clang-format"), "ColumnLimit: 100\n");
+    expect(verdict()).toBe("CURRENT");
+    writeFileSync(join(proj, "src", "a.cpp"), "int b;\n");
+    expect(verdict()).toBe("STALE");
+    expect(codekbStoreIsCurrent(proj)).toBe(false);
+    // The next scan counts them.
+    scan(runVerb(proj, "--mint", "--paths", "src").stdout.trim());
+    expect(verdict()).toBe("CURRENT");
+    writeFileSync(join(proj, "src", ".clang-format"), "ColumnLimit: 120\n");
+    expect(verdict()).toBe("STALE");
+    expect(codekbStoreIsCurrent(proj)).toBe(false);
+  });
+
+  test.skipIf(process.platform === "win32")("a link in the place of the folder of a tracked ignored file counts as the link (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    renameSync(join(proj, "fixtures"), join(proj, "moved"));
+    mkdirSync(join(proj, "other"));
+    symlinkSync("moved", join(proj, "fixtures"));
+    const before = codekbScopeFingerprint(proj, ["./"]);
+    expect(before).toMatch(/^[0-9a-f]{40,64}$/);
+    rmSync(join(proj, "fixtures"));
+    symlinkSync("other", join(proj, "fixtures"));
+    expect(codekbScopeFingerprint(proj, ["./"])).not.toBe(before);
+  });
+
+  test("a named folder with nothing to stage does not take the fingerprint away (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    mkdirSync(join(proj, "docs"));
+    expect(codekbScopeFingerprint(proj, ["src", "docs"])).toBe(codekbScopeFingerprint(proj, ["src"]));
+    writeFileSync(join(proj, "docs", "local.xml"), "<local/>\n");
+    expect(codekbScopeFingerprint(proj, ["src", "docs"])).toBe(codekbScopeFingerprint(proj, ["src"]));
+  });
+
+  test("codekb-scope-diff turns STALE on an edit to a tracked ignored file (#4645)", () => {
+    const proj = trackedIgnoredProject();
+    const fingerprint = runVerb(proj, "--mint", "--paths", "src").stdout.trim();
+    seedStore(proj, timestampBody({ fingerprint, analyzedPaths: ["src"] }));
+    expect(JSON.parse(runVerb(proj, "--json").stdout).verdict).toBe("CURRENT");
+    writeFileSync(join(proj, "src", ".clang-format"), "ColumnLimit: 100\n");
+    expect(JSON.parse(runVerb(proj, "--json").stdout).verdict).toBe("STALE");
   });
 
   test("a root scope containing only its excluded directory stages nothing", () => {
