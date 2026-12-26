@@ -2135,6 +2135,8 @@ gh attestation verify "$tmp/$runtime_asset" \
 tar -xzf "$tmp/$runtime_asset" -C "$tmp"
 RUNTIME_ROOT="$tmp/runtime"
 # The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+# It also replaces a .claude/settings.json you already have: save it first and add your own lines back after, never the whole old file, since AI-DLC's hooks are in the new one.
+# It replaces a .claude/CLAUDE.md you already have too: save it first and put your own notes in aidlc/spaces/default/memory/project.md after (make that file if it is not there yet; if you have chosen another space, its name goes in place of default).
 cp -R "$RUNTIME_ROOT/claude/." your-project/
 cd your-project && bun .claude/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness claude
 ```

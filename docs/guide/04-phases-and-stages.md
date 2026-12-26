@@ -472,7 +472,7 @@ At each phase boundary (Ideation → Inception, Inception → Construction, Cons
 - No orphaned artifacts or missing references
 - Consistency between related artifacts
 
-If verification fails, the conductor reports the issues and asks whether to proceed or go back to fix them.
+If the check at the end of Inception or Construction finds a problem, the next phase does not start yet: the agent first goes back to the stage the problem belongs to.
 
 ---
 
