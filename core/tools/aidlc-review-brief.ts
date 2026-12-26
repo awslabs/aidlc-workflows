@@ -27,6 +27,7 @@ import {
   isAutonomousConstructionGate,
   isTeamUnitOwnership,
   isUnreadableFindingsTableFinding,
+  nextInScopeStage,
   pairedReviewCompletions,
   pairedReviewRecordForCompletion,
   parseReviewSection,
@@ -67,7 +68,7 @@ import {
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
-import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
+import { buildWaitsForPush, soloUnitsProgress, unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import {
   checkpointGateStages,
   constructionCheckpointKind,
@@ -1846,18 +1847,47 @@ export function revisionCycleOffer(
 // The marks a point's severity gets in the line: the words the table shows.
 const SEVERITY_MARK: Readonly<Record<string, string>> = { Critical: "critical: ", Major: "major: " };
 
+// What comes after a gate's Approve: Code Generation is still to run, or other
+// steps come but nothing is built any more, or the work is complete.
+type AfterApproval = "builds" | "moves on" | "ends";
+
+// Read from the plan as it stands, after the last stage the Approve covers. As
+// handleApprove (aidlc-state.ts) reads it, a Unit's build at the end of its plan
+// is complete only once its push is settled.
+function afterApproval(state: string, lastCovered: string): AfterApproval {
+  const scope = getField(state, "Scope") ?? "";
+  let next = nextInScopeStage(lastCovered, scope, state);
+  if (next === null && !buildWaitsForPush(state)) return "ends";
+  while (next !== null && next.slug !== "code-generation") next = nextInScopeStage(next.slug, scope, state);
+  return next === null ? "moves on" : "builds";
+}
+
+// Whether every Unit of the plan has finished Code Generation. In a walk that
+// takes a Unit through all its stages, the per-Unit stages' own approvals come
+// after that, while the plan still shows Code Generation to come. A Unit built
+// before a jump back counts too, which only leaves the line shorter.
+function everyUnitBuilt(projectDir: string): boolean {
+  const dag = resolveBoltDag(projectDir);
+  if (dag.state !== "ok" || dag.units.length === 0) return false;
+  const { done } = soloUnitsProgress(readAuditShardEvents(projectDir), "code-generation");
+  return dag.units.every((unit) => done.has(unit));
+}
+
 // How the open points stand after a plain Approve, and the three ways to decide
 // one as they approve, in the words the person reads (they type them in their
-// own; the agent passes the flags). It says only that they are still open as the
-// work moves on, never that nothing is decided about them: the work that follows
-// often has to answer one. `asIs` covers the gate's Accept as-is.
-function leaveOpenSentence(one: boolean, asIs: boolean): string {
+// own; the agent passes the flags). It never says that nothing is decided about
+// them: the code plan often has to answer one, so while code is still to be
+// built it says that the agent may. `asIs` covers the gate's Accept as-is.
+function leaveOpenSentence(one: boolean, asIs: boolean, after: AfterApproval): string {
   const choice = asIs ? "approve or accept as is" : "approve";
+  const then = after === "ends" ? "the work ends" : "I'll move on";
+  const mayAnswer = (which: string): string =>
+    after === "builds" ? `; if ${which} comes up while I build, I may choose an answer myself` : "";
   return one
-    ? `If you just ${choice}, I'll move on with it still open. ` +
+    ? `If you just ${choice}, ${then} with it still open${mayAnswer("it")}. ` +
       "Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, " +
       "or that it doesn't apply (and why)."
-    : `If you just ${choice}, I'll move on with them still open. ` +
+    : `If you just ${choice}, ${then} with them still open${mayAnswer("one")}. ` +
       "Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply " +
       "(and why).";
 }
@@ -1902,14 +1932,20 @@ function openPointsLine(
     approvalDecisions(projectDir, of, unit, "person", {})
       .filter(({ disposition }) => disposition.status === "Left open");
   let followers: StageEntry[] = [];
+  // A team Unit's own gate stays at this: its code is built, and whether other
+  // Units are still to be built is not in the plan's stages.
+  let after: AfterApproval = "moves on";
   if (unitGate === undefined) {
+    const together = togetherFollowers(projectDir, stage);
     try {
       const state = readFileSync(stateFilePath(projectDir), "utf-8");
       if (isAutonomousConstructionGate(state, stage, projectDir)) return null;
+      after = afterApproval(state, together.at(-1)?.slug ?? stage.slug);
+      if (after === "builds" && stage.for_each === "unit-of-work" && everyUnitBuilt(projectDir)) after = "moves on";
     } catch {
       // No state to read: nothing is approving on its own or with this stage.
     }
-    followers = togetherFollowers(projectDir, stage).filter((follower) => follower.reviewer !== undefined);
+    followers = together.filter((follower) => follower.reviewer !== undefined);
   }
   const later = followers.flatMap((follower) => leftOpen(follower));
   const open = unitGate === undefined
@@ -1926,7 +1962,7 @@ function openPointsLine(
       finding.id,
     ].join(" ");
   const one = open.length === 1;
-  const said = leaveOpenSentence(one, asIs);
+  const said = leaveOpenSentence(one, asIs, after);
   if (open.length >= 4) {
     return `The review left ${open.length} points open: ${listed(open.map(label))} (${severityCounts(open)}), ` +
       `each described above. ${said}`;

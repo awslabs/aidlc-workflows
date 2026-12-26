@@ -40,8 +40,9 @@ const FINDINGS = [
 const REASON = "an acceptance check is not needed for this fix";
 const LINE =
   "The review left one point open: R-01 (A title of only spaces is not said to be blank). If you just approve, " +
-  "I'll move on with it still open. Or type your approval and add what " +
-  "you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
+  "I'll move on with it still open; if it comes up while I build, I may choose an answer myself. Or type your " +
+  "approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't " +
+  "apply (and why).";
 
 interface Directive {
   kind?: string;
