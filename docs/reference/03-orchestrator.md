@@ -1248,6 +1248,11 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
+The sign-off names what the result changed in each repository (`signoff.files`, `resultFiles`), and `viewWithWord`
+takes it off the view once a pushed result changed something else, so the question comes once more and says why
+(`signedBeforeLine`; `signOff` cleared the question's mark); one with no
+`files` (an earlier release wrote it, or the lead named a pull request) holds for the take. A turn-down and a
+send-back take it off the plan.
 `intent delete <name>` (Branch 1b, `deleteStep`) runs the delete handler's read-only look (`aidlc-utility intent
 delete <name> --dry-run`) with the yes the command carries (`--yes`, `--expect-shown`, `--message`): when the
 command as given would delete, the step runs it; otherwise the step is `ask_type: intent-delete`, whose Delete it

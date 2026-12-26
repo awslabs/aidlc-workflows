@@ -650,6 +650,7 @@ import {
   leadSignOffOn,
   ownSettingsLine,
   signOffAskName,
+  signedBeforeLine,
   waitsForSignOffLine,
   switchSoloToTeams,
   belowRepoTop,
@@ -21361,12 +21362,16 @@ function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable
 // A check as the take line names it: the setter's own name for it.
 const checkNamed = (fence: Parameters<typeof checksNamed>[0][number]): string => checksNamed([fence]);
 
-// The board's offer of a Unit's sign-off: the question once more in the board's words, with what the build ran with
-// otherwise than the plan (ownSettingsLine), and its command.
+// What the sign-off's question says before it asks: why it comes once more, where it does (signedBeforeLine), and what
+// the build ran with otherwise than the plan (ownSettingsLine).
+const beforeSignOff = (projectDir: string, claim: UnitClaimView): string =>
+  [signedBeforeLine(projectDir, claim), ownSettingsLine(projectDir, claim, "it", checkNamed)].filter(Boolean).map((line) => ` ${line}`).join("");
+
+// The board's offer of a Unit's sign-off: the question once more in the board's words, with what is said before it
+// (beforeSignOff), and its command.
 function signOffOffer(projectDir: string, claim: UnitClaimView): StepOffer {
-  const own = ownSettingsLine(projectDir, claim, "it", checkNamed);
   return {
-    question: `${claim.unit} came back from ${builderOf(claim)}.${own === "" ? "" : ` ${own}`} Sign it off?`,
+    question: `${claim.unit} came back from ${builderOf(claim)}.${beforeSignOff(projectDir, claim)} Sign it off?`,
     choices: [
       { label: "Sign it off", command: `${aidlcToolInvocation("unit")} sign-off ${shellArg(claim.unit)} ${unitWordsArg("sign-off", claim.unit)}` },
       { label: "Not now" },
@@ -21412,14 +21417,12 @@ function leadSignOffAsk(
     offersOnce(projectDir, [signOffOffer(projectDir, toSignOff)]);
     // Joined as the board's row is where a repo is not read here.
     const unread = resultReposNotHere(projectDir, toSignOff.payload, reading.verdicts);
-    // What the build ran with otherwise than the plan, said where the lead judges the Unit.
-    const own = ownSettingsLine(projectDir, toSignOff, "it", checkNamed);
     return {
       kind: "ask",
       ask_type: "unit-signoff",
       response_route: "command",
       question: `${toSignOff.unit} came back from ${builderOf(toSignOff)}${unread.length > 0 ? "," : ":"} ` +
-        `${mergedOrNotHere(reading.verdicts, unread)}.${own === "" ? "" : ` ${own}`} Sign it off?`,
+        `${mergedOrNotHere(reading.verdicts, unread)}.${beforeSignOff(projectDir, toSignOff)} Sign it off?`,
       choices: [
         {
           label: "Sign it off",

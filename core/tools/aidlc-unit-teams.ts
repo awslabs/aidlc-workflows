@@ -602,7 +602,8 @@ function isWord(word: unknown): boolean {
       isObject(down.heads) &&
       Object.entries(down.heads).every(([repo, head]) => isWordRepo(repo) && isLine(head)) && isString(down.words) && isLine(down.at) &&
       may(down.from, (from) => from === "build-and-test") && may(down.person_reply, isString)) &&
-    may(word.signoff, (signoff) => isObject(signoff) && isString(signoff.words) && isLine(signoff.at)) &&
+    may(word.signoff, (signoff) => isObject(signoff) && isString(signoff.words) && isLine(signoff.at) &&
+      may(signoff.files, (files) => isObject(files) && Object.entries(files).every(([repo, digest]) => isWordRepo(repo) && isLine(digest)))) &&
     each(word.said_merged, (entry) => isWordRepo(entry.repo) && may(entry.head, isLine) && isString(entry.words) && isLine(entry.at)) &&
     // An answer's time is the proposal's, as its builder's record gave it.
     each(word.answers, (entry) => isLine(entry.input) && isString(entry.at) &&
