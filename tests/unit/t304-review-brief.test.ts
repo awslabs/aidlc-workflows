@@ -5579,7 +5579,7 @@ describe("t304 a Unit's own checkpoint with one open finding changed and one not
     const own = renderReviewBrief(proj, findStageBySlug("code-generation")!, "first", "u2-note-tags");
     expect(own).toContain(
       "- **Approve** - move on with the work as it is now, including what was changed after the review (the review has not " +
-        "seen those changes); the other open points stay as they are: not fixed, and nothing decided about them.",
+        "seen those changes), and with the other points still open.",
     );
   });
 });
