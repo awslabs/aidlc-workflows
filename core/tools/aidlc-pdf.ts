@@ -536,8 +536,58 @@ const ID: M = [1, 0, 0, 1, 0, 0];
 interface G { ch: string; x0: number; x1: number; size: number }
 interface Run { x0: number; x1: number; y: number; size: number; glyphs: G[]; exact: boolean }
 interface Line { y: number; size: number; runs: Run[] }
-const RTL = /[\u0591-\u05f4\u0600-\u065f\u066a-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]+(?:[ \u0640]+[\u0591-\u05f4\u0600-\u065f\u066a-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]+)*/g;
+const RTL = /[\u0591-\u05f4\u0600-\u065f\u066a-\u06ef\u06fa-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
 const WORD_GAP = 0.12;
+
+// Glyphs come in the order they are drawn, left to right. A line with right-to-left text is put back in reading
+// order with one letter per glyph for what it is: R right-to-left, L left-to-right, N a digit, A an Arabic-Indic
+// digit; other marks stand for themselves or are ".". A glyph moves whole, so a ligature keeps its letters' order.
+function glyphKind(ch: string): string {
+  if (RTL.test(ch)) return "R";
+  if (/[\u0660-\u0669\u06f0-\u06f9]/.test(ch)) return "A";
+  if (/[0-9]/.test(ch)) return "N";
+  if (/[\p{L}\p{M}]/u.test(ch)) return "L";
+  if (/^[ :%]$/.test(ch)) return ch;
+  return /^[.,/]$/.test(ch) ? "," : /^[+-]$/.test(ch) ? "-" : ".";
+}
+
+// The side a line starts from: the script at both its ends, else the side its label ("Name: ...") is on, else the
+// script it has more of.
+function startsRight(kinds: string): boolean {
+  const strong = kinds.replace(/[^RL]/g, "");
+  if (strong[0] === strong[strong.length - 1]) return strong[0] === "R";
+  if (/^[^RA:]*L: /.test(kinds)) return false;
+  if (/ :R[^L:]*$/.test(kinds)) return true;
+  return strong.replace(/L/g, "").length * 2 > strong.length;
+}
+
+const MIRROR: Record<string, string> = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "\u00ab": "\u00bb", "\u00bb": "\u00ab" };
+
+// Reads a right-to-left stretch from its right end; the Latin words and the numbers in it still read left to right.
+// Some writers map a bracket to the shape drawn, others to the character meant: a stretch that would open with a
+// closing bracket has the shapes.
+function readFromRight(glyphs: string[], kinds: string): string[] {
+  const out = [...glyphs].reverse();
+  const back = [...kinds].reverse().join("");
+  for (const m of back.matchAll(/[LN][^RA]*L|L|%*N+(?:[:,-]N+)*%*|A+(?:[:,]A+)*/g)) {
+    out.splice(m.index, m[0].length, ...out.slice(m.index, m.index + m[0].length).reverse());
+  }
+  const bracket = out.find((ch) => ch in MIRROR);
+  return bracket !== undefined && ")]}\u00bb".includes(bracket) ? out.map((ch) => MIRROR[ch] ?? ch) : out;
+}
+
+function readingOrder(glyphs: string[]): string {
+  const kinds = glyphs.map(glyphKind).join("");
+  if (!kinds.includes("R")) return glyphs.join("");
+  // Letters stored as the shape drawn (initial, final, ligature) are read as the letters themselves.
+  const letters = glyphs.map((ch) => (/[\ufb1d-\ufdff\ufe70-\ufefc]/.test(ch) ? ch.normalize("NFKC").trim() : ch));
+  if (startsRight(kinds)) return readFromRight(letters, kinds).join("");
+  for (const m of kinds.matchAll(/[RA](?:[^L]*[RA])?/g)) {
+    const end = m.index + m[0].length;
+    letters.splice(m.index, m[0].length, ...readFromRight(letters.slice(m.index, end), m[0]));
+  }
+  return letters.join("");
+}
 
 class TextSink {
   private lines: Line[] = [];
@@ -571,7 +621,7 @@ class TextSink {
       const overlap = runs.some((r, k) => k > 0 && r.x0 < runs[k - 1].x1 - 0.1 * r.size);
       const glyphs = runs.flatMap((r) => r.glyphs);
       if (overlap && runs.every((r) => r.exact)) glyphs.sort((a, b) => a.x0 - b.x0);
-      let s = "";
+      const drawn: string[] = [];
       let prev: G | null = null;
       for (const g of glyphs) {
         if (prev !== null) {
@@ -580,13 +630,12 @@ class TextSink {
           const gap = g.x0 - prev.x1;
           const em = Math.min(g.size, prev.size);
           const jump = Math.abs(g.size - prev.size) > 0.25 * Math.max(g.size, prev.size);
-          if (!s.endsWith(" ") && g.ch !== " " && (gap > em * WORD_GAP || (jump && gap > em * 0.05))) s += " ";
+          if (!drawn[drawn.length - 1].endsWith(" ") && g.ch !== " " && (gap > em * WORD_GAP || (jump && gap > em * 0.05))) drawn.push(" ");
         }
-        s += g.ch;
+        drawn.push(g.ch);
         prev = g;
       }
-      // Right-to-left runs come out in visual order; read them back in logical order.
-      s = s.replace(RTL, (m) => [...m].reverse().join("")).replace(/\s+/g, " ").trim();
+      const s = readingOrder(drawn).replace(/\s+/g, " ").trim();
       if (s) out.push(s);
     }
     // A word broken at a line end with a hyphen, and a lowercase letter starting the next line, is joined.

@@ -81,6 +81,25 @@ function minimalPdf(pages: string[], image?: number, filter?: string): Buffer {
   return Buffer.concat(parts);
 }
 
+/** A one-page PDF whose glyphs, drawn from left to right, map to the strings given through ToUnicode. */
+function drawnPdf(glyphs: string[]): Buffer {
+  const hex = (n: number, digits: number) => n.toString(16).padStart(digits, "0");
+  const utf16 = (ch: string) => Array.from({ length: ch.length }, (_, k) => hex(ch.charCodeAt(k), 4)).join("");
+  const cmap = `1 begincodespacerange\n<0000> <ffff>\nendcodespacerange\n${glyphs.length} beginbfchar\n${glyphs.map((ch, k) => `<${hex(k + 1, 4)}> <${utf16(ch)}>`).join("\n")}\nendbfchar`;
+  const content = `BT /F1 12 Tf 72 720 Td <${glyphs.map((_, k) => hex(k + 1, 4)).join("")}> Tj ET`;
+  const stream = (body: string) => `<< /Length ${body.length} >>\nstream\n${body}\nendstream`;
+  const objs = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>",
+    stream(content),
+    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Test /DW 500 >>",
+    stream(cmap),
+  ];
+  return Buffer.from(`%PDF-1.4\n${objs.map((o, k) => `${k + 1} 0 obj\n${o}\nendobj\n`).join("")}trailer\n<< /Root 1 0 R /Size 8 >>\n%%EOF\n`, "latin1");
+}
+
 /** Runs `body` (with the knowledge module as `kb`) in a child whose PATH is empty, so no pdftotext is on it on
  *  any machine; returns what `body` returns. */
 function withoutPdftotext<T>(p: string, body: string, extraEnv: Record<string, string> = {}): T {
@@ -264,7 +283,23 @@ describe("t-knowledge-pdf-fallback: the reader itself", () => {
     expect(text).toContain("Greek: \u039f \u03bb\u03bf\u03b3\u03b1\u03c1\u03b9\u03b1\u03c3\u03bc\u03cc\u03c2 \u03ba\u03bb\u03b5\u03af\u03bd\u03b5\u03b9 \u03c3\u03c4\u03b9\u03c2 \u03c0\u03ad\u03bd\u03c4\u03b5. \u039a\u03c9\u03b4\u03b9\u03ba\u03cc\u03c2 \u0391\u039b\u03a6\u0391-2201.");
     expect(text).toContain("Cyrillic: \u0421\u0447\u0451\u0442 \u0437\u0430\u043a\u0440\u044b\u0432\u0430\u0435\u0442\u0441\u044f \u0432 \u043f\u044f\u0442\u044c \u0447\u0430\u0441\u043e\u0432. \u041a\u043e\u0434 \u0411\u0415\u0422\u0410-3302.");
     expect(text).toContain("\u53e3\u5ea7\u306f\u4e94\u6642\u306b\u7de0\u3081\u5207\u3089\u308c\u307e\u3059\u3002");
-    expect(text).toContain("\u064a\u063a\u0644\u0642 \u0627\u0644\u062d\u0633\u0627\u0628 \u0641\u064a \u0627\u0644\u0633\u0627\u0639\u0629 \u0627\u0644\u062e\u0627\u0645\u0633\u0629");
+    expect(text).toContain("Arabic: \u064a\u063a\u0644\u0642 \u0627\u0644\u062d\u0633\u0627\u0628 \u0641\u064a \u0627\u0644\u0633\u0627\u0639\u0629 \u0627\u0644\u062e\u0627\u0645\u0633\u0629. \u0627\u0644\u0631\u0645\u0632 \u062c\u064a\u0645-\u0664\u0664\u0660\u0663.");
+  });
+
+  // Each line is given as it is drawn, one string per glyph from left to right; a ligature is one glyph.
+  test.each([
+    ["a number inside Arabic", [..."\u0645\u0648\u064a \u0644\u0643 17:30 \u0629\u0639\u0627\u0633\u0644\u0627 \u064a\u0641"], "\u0641\u064a \u0627\u0644\u0633\u0627\u0639\u0629 17:30 \u0643\u0644 \u064a\u0648\u0645"],
+    ["a Latin name inside Arabic", [..."\u0644\u0628\u0642 Alpha Team \u0642\u064a\u0631\u0641"], "\u0641\u0631\u064a\u0642 Alpha Team \u0642\u0628\u0644"],
+    ["a number inside Hebrew", [..."\u05e8\u05d7\u05de 4521 \u05d4\u05e0\u05de\u05d6\u05d4"], "\u05d4\u05d6\u05de\u05e0\u05d4 4521 \u05de\u05d7\u05e8"],
+    ["the lam-alef ligature", ["2026", " ", "\u0628", "\u0644", "\u0637", " ", "\u0644\u0627"], "\u0644\u0627 \u0637\u0644\u0628 2026"],
+    ["letters stored as the shapes drawn", ["\ufe94", "\ufecb", "\ufe8e", "\ufeb3", " ", "\ufefb"], "\u0644\u0627 \u0633\u0627\u0639\u0629"],
+    ["brackets mapped to the shape drawn", [..."(\u0631\u0627\u0646\u064a\u062f 150) \u0639\u0648\u0645\u062c\u0645"], "\u0645\u062c\u0645\u0648\u0639 (150 \u062f\u064a\u0646\u0627\u0631)"],
+    ["brackets mapped to the character meant", [...")\u0631\u0627\u0646\u064a\u062f 150( \u0639\u0648\u0645\u062c\u0645"], "\u0645\u062c\u0645\u0648\u0639 (150 \u062f\u064a\u0646\u0627\u0631)"],
+    ["an English label before Arabic", [..."Status: \u0662\u0660 \u0645\u0642\u0631 \u0642\u0644\u063a\u0645"], "Status: \u0645\u063a\u0644\u0642 \u0631\u0642\u0645 \u0662\u0660"],
+    ["an Arabic label before English", [..."Orders Service Team :\u0645\u0633\u0627"], "\u0627\u0633\u0645: Orders Service Team"],
+    ["Arabic inside English", [..."Branch \u0639\u0631\u0641 opens at 9"], "Branch \u0641\u0631\u0639 opens at 9"],
+  ])("right-to-left lines read in logical order: %s", (_, drawn, expected) => {
+    expect(pdfText(drawnPdf(drawn)).text.trim()).toBe(expected);
   });
 
   test("a page cap leaves the later pages out and says so", () => {
