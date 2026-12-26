@@ -311,6 +311,10 @@ describe("t296 first-run config setup walk", () => {
     );
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("recorded: other; default");
+    expect(result.stdout).toContain(
+      "  Configure the selected non-Bedrock provider in the harness.\n  Is this done? [y/N]:",
+    );
+    expect(result.stdout).not.toContain("non-bedrock-provider-configuration");
     expect(readConfigDiagnosticRecords(join(path, ".claude")).providers).toEqual({
       schemaVersion: 1,
       provider: "other",
@@ -777,6 +781,91 @@ describe("t296 first-run config setup walk", () => {
       .toEqual(beforeRecord);
     expect(readFileSync(settingsPath)).toEqual(beforeSettings);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  describe("a pending provider step is named by what it asks, not by its id", () => {
+    const label =
+      "Verify Amazon Bedrock model access in the recorded region and confirm the AWS principal has bedrock:InvokeModel permission.";
+
+    test.each([
+      { answer: "n", status: "pending" },
+      { answer: "y", status: "done" },
+    ])("Bedrock on Claude Code, answered $answer: the step is $status", ({ answer, status }) => {
+      const path = project("aidlc-t296-step-words-");
+      const env = hookPathEnv("aidlc", true);
+      expect(run(scaffoldArgs(path), path, env).status).toBe(0);
+      // Provider, region, profile, the step, then the apply question.
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--harness", "claude"],
+        path,
+        env,
+        `2\nus-west-2\ndev\n${answer}\ny\n`,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(`  ${label}\n  Is this done? [y/N]:`);
+      expect(result.stdout).not.toContain("bedrock-model-access");
+      if (status === "pending") expect(result.stdout).toContain(`  Note: ${label}\n`);
+      else expect(result.stdout).not.toContain(`Note: ${label}`);
+      expect(readConfigDiagnosticRecords(join(path, ".claude")).providers?.pendingActions)
+        .toEqual([{ id: "bedrock-model-access", status }]);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("Codex, manual setup not complete: the id is only in the command that completes it", () => {
+      const path = project("aidlc-t296-step-words-codex-");
+      const home = temp("aidlc-t296-step-words-codex-home-");
+      const env = hookPathEnv("aidlc", true, { HOME: home, CODEX_HOME: home });
+      expect(run(
+        ["config", "--project-dir", path, "--from", CODEX_RELEASE, "--harness", "codex", "--yes"],
+        path,
+        env,
+      ).status).toBe(0);
+      // No to the manual setup, no to the Bedrock step, then apply.
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--harness", "codex"],
+        path,
+        env,
+        "2\nus-west-2\ndev\nn\nn\ny\n",
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(
+        "  The manual provider setup stays open. Complete it with --acknowledge or --mark-done codex-provider-configuration.\n",
+      );
+      expect(result.stdout.match(/codex-provider-configuration/g)).toHaveLength(1);
+      // The manual step was just answered, so only the Bedrock step is asked.
+      expect(result.stdout.match(/Is this done\?/g)).toHaveLength(1);
+      expect(readConfigDiagnosticRecords(join(path, ".codex")).providers?.pendingActions)
+        .toEqual(expect.arrayContaining([
+          { id: "codex-provider-configuration", status: "pending" },
+          { id: "bedrock-model-access", status: "pending" },
+        ]));
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("a --yes run prints the note without the id", () => {
+      const path = project("aidlc-t296-step-words-yes-");
+      const env = hookPathEnv("aidlc", false);
+      expect(run(scaffoldArgs(path), path, env).status).toBe(0);
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--provider", "amazon-bedrock", "--region", "us-west-2", "--yes"],
+        path,
+        env,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(`  Note: ${label}\n`);
+      expect(result.stdout).not.toContain("bedrock-model-access");
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("--json keeps the id in its notes for a script", () => {
+      const path = project("aidlc-t296-step-words-json-");
+      const env = hookPathEnv("aidlc", false);
+      expect(run(scaffoldArgs(path), path, env).status).toBe(0);
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--provider", "amazon-bedrock", "--region", "us-west-2", "--yes", "--json"],
+        path,
+        env,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).data.diagnostics.notes).toContain(`bedrock-model-access: ${label}`);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  });
 
   test("non-TTY human output is byte-identical to the pre-walk completion", () => {
     // A short name: on Windows a project folder 75 characters deep gets
