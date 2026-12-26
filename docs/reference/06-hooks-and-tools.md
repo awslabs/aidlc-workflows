@@ -69,7 +69,12 @@ died mid-stage. Both now carry ONE PreToolUse registration for those checks:
 the matcher-free `adapter codex guard-tool-call` group on Codex. The members are
 the same hooks in the same order, each running for the tools its own matcher
 selected, so a read reaches exactly the checks it reached before and only a
-write, a shell command or a dispatch reaches the plan-approval guard. Every
+write, a shell command or a dispatch reaches the plan-approval guard. On
+Windows Claude Code also runs shell commands through its `PowerShell` tool: the
+Claude row and every member that reads `Bash` match it too, and the group hands
+each member such a call as `Bash` marked `aidlc_shell: "powershell"`, as the
+Kiro and Copilot adapters mark theirs, so each guard reads the command as
+PowerShell runs it (#4698). Every
 member runs even after one refuses, as the host ran every hook; the call is
 refused when any member refuses, carrying each refusal once; and a member that
 fails on its own refuses nothing, exactly as its own failed process did. The
