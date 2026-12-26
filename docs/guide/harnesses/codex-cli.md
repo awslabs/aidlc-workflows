@@ -135,9 +135,14 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
    repository** — Codex only discovers a project `.codex/hooks.json` inside
    one):
 
+   The copy replaces .codex/config.toml, hooks.json and rules/default.rules; keep the project's own first.
+
+   The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+   the workspace shell (spaces/default/memory) - a sibling of .codex/, not inside it
+
    ```bash
    mkdir -p your-project/.codex/before-aidlc
-   # The copy replaces .codex/config.toml, hooks.json and rules/default.rules; keep the project's own first.
    if [ -f your-project/.codex/config.toml ]; then
      cp your-project/.codex/config.toml your-project/.codex/before-aidlc/config.toml
    fi
@@ -151,8 +156,7 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
      cp your-project/.codex/before-aidlc/config.toml your-project/.codex/config.toml
    fi
    cp -R "$RUNTIME_ROOT/codex/.agents/." your-project/.agents/
-   # The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
-   cp -r "$RUNTIME_ROOT/codex/aidlc/"   your-project/aidlc/      # the workspace shell (spaces/default/memory) — a sibling of .codex/, not inside it
+   cp -r "$RUNTIME_ROOT/codex/aidlc/"   your-project/aidlc/
    ```
 
    The copy replaces `.codex/config.toml`, `.codex/hooks.json` and
