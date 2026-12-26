@@ -24,8 +24,8 @@
 // problem the engine hit is said once in any run: off Copilot at a turn end
 // that asks the engine, on Copilot from its retained step.
 // On Claude Code's interactive CLI a stop it lets
-// through that ends the turn also shows the chat's marked lines kept for the
-// reply, as the stop's one line (showKeptLines).
+// through that ends the turn also shows the chat's lines kept for the reply,
+// as the stop's one line (showKeptLines).
 //
 // The reason is ONE PLAIN LINE naming where the work carries on ("AI-DLC is
 // carrying on with Requirements Analysis."). Hosts show it to the person
@@ -332,8 +332,8 @@ const KNOWN_DIRECTIVE_KINDS = new Set([
   "rehydrate",
 ]);
 
-// Set when this stop is let through and ends the turn, so the chat's marked
-// lines kept for the reply are shown then (run); a block never shows them, and
+// Set when this stop is let through and ends the turn, so the chat's lines kept
+// for the reply are shown then (run); a block never shows them, and
 // neither does a stop the work carries on from by itself (`turnEnds` false).
 let turnEndsHere = false;
 function allowStop(turnEnds = true): number {
@@ -1720,7 +1720,7 @@ export async function run(input: string): Promise<number> {
   }
 }
 
-// On a stop it lets through, the chat's marked lines kept for the reply
+// On a stop it lets through, the chat's lines kept for the reply
 // (markedLinesMessage), as a `systemMessage` Claude Code draws when the turn
 // ends without carrying it on. It prints nothing else, so that line is the
 // stop's whole output. A chat with no waiting-lines record loads nothing more.

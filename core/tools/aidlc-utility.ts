@@ -7,6 +7,7 @@ import {
   proveMessage,
   requestMessageLead,
   requestMessageStep,
+  skipReasonWithTheirWords,
   type StoredMessage,
 } from "./aidlc-message-store.ts";
 import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
@@ -54,6 +55,7 @@ import {
   appendAuditEntry,
   appendAuditEntryAtPathUnlocked,
   appendAuditEntryUnlocked,
+  auditForkedWorktree,
   maskSecretShapes,
   saySecretMaskedOnce,
 } from "./aidlc-audit.ts";
@@ -594,8 +596,10 @@ import {
   asksForHelp,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
+import { unitRowMerged } from "./aidlc-unit-landing.ts";
 import {
   agentHostMark,
+  applicableTeamUnitScopeStamp,
   atATerminal,
   auditShardName,
   carriesAgentHostSign,
@@ -606,6 +610,7 @@ import {
   relativeRecordDirForSelection,
   UNIT_SCOPE_FILE,
   worktreesDir,
+  type UnitScopeStamp,
 } from "./aidlc-record-core.ts";
 import { forgetRecordQuestions } from "./aidlc-questions.ts";
 import { GUARD_POLICY_GLOSS, isSwitchableGuardFence, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
@@ -852,8 +857,9 @@ let errorSelection: { intent?: string; space?: string } = {};
 // outside the workspace is kept for the reply (forReply), so every AI-DLC step
 // the agent speaks from in that turn carries it, a decision log included, and
 // the reply the turn ends on says it once, with no age limit; the agent may not
-// pass the command's own output on. With no chat it is printed after the add's
-// line.
+// pass the command's own output on. On Claude Code's interactive CLI a hook shows
+// it instead (showReplyLinesWithThisCall). With no chat it is printed after the
+// add's line.
 let stagingLeftChat: string | null = null;
 
 function stagingLeftToSay(projectDir: string): string[] {
@@ -4128,6 +4134,20 @@ export function firingHooksLastFired(projectDir: string, now = Date.now()): stri
 // A hook failure this recent is a doctor warning; an older one is history.
 const HOOK_FAILURE_RECENT_MS = 24 * 60 * 60 * 1000;
 
+// The reasons `emit` (aidlc-orchestrate.ts) records under active-directive when a
+// step it worked out is set aside, not handed to the agent. Doctor reads each such
+// line as one time a step was not passed on, so these words are written only
+// there: a branch that hands the step over later must not write them. Every
+// release since each was added writes the same words, so an older record reads
+// the same.
+export const STEP_NOT_PASSED_REASONS = {
+  overtakenNext: "tracked fresh next attempt was superseded before publication",
+  overtakenContinue: "tracked continue attempt was superseded before publication",
+  resumeWaits: "fresh next arrived while the resume question waits",
+} as const;
+
+const STEP_NOT_PASSED_WORDS: ReadonlySet<string> = new Set(Object.values(STEP_NOT_PASSED_REASONS));
+
 // Before the Stop hook wrote its normal waits and its interactive
 // recursion-guard release to continue-workflow.trace it wrote them to its
 // .drops file, each carrying one of these fixed fragments, which none of its
@@ -4196,6 +4216,62 @@ function hookDropEntry(hook: string, lines: readonly string[]): string {
     .slice(0, 3)
     .map(([reason, { count }]) => `${count}x "${reason}"`);
   return `${hook} x${lines.length} (last ${lastTs})${top.length > 0 ? `, top reasons: ${top.join(", ")}` : ""}`;
+}
+
+// A step line has a whole time and one of the fixed reasons, exactly; a torn
+// line stays with the hook rows, which already name one.
+function stepNotPassedLine(line: string): boolean {
+  return Number.isFinite(hookDropStamp(line)) &&
+    STEP_NOT_PASSED_WORDS.has(line.split("\t").slice(1).join(" ").trim());
+}
+
+// The row for steps `emit` worked out and set aside. The record holds when and
+// which fixed reason, never the cause, so the row says what can cause it; a
+// line is one time, and a retry of the same step is another. The file is named
+// for deleting only when it holds no other line, which the hook rows send the
+// person to read.
+function stepsNotPassedRow(lines: readonly string[], file: string, shared: boolean, sinceMs: number): DoctorCheck {
+  const times = (count: number): string => `${count} time${count === 1 ? "" : "s"}`;
+  const latest = Math.max(...lines.map(hookDropStamp));
+  const when = `${new Date(latest).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const inDay = lines.filter((line) => hookDropStamp(line) >= sinceMs).length;
+  const head = "Steps not passed to the agent: ";
+  if (inDay === 0) {
+    return { pass: true, label: `${head}none in the last day (${times(lines.length)} earlier, the latest at ${when}; nothing to do)` };
+  }
+  const waited = lines.filter((line) =>
+    line.split("\t").slice(1).join(" ").trim() === STEP_NOT_PASSED_REASONS.resumeWaits
+  ).length;
+  const overtaken = lines.length - waited;
+  const canCause =
+    "can happen when working out a step takes longer than GitHub Copilot will wait, so GitHub Copilot stops waiting before the step is ready, " +
+    "or when the chat moves on first (for example you send a new message, or GitHub Copilot compacts a long chat).";
+  const typeContinue = "type continue in the chat you are working in, and let it answer before you send anything else.";
+  const gitWarning =
+    "look in this report for a Git start time warning: if there is one, this machine is slow to start git, which makes steps take longer, and that warning says what to do.";
+  const earlierChat = "an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet";
+  const closing = shared
+    ? "This warning goes away by itself a day after the latest one."
+    : `This warning goes away by itself a day after the latest one, or sooner if you delete ${file}.`;
+  const fix = waited === 0
+    ? "Each time, AI-DLC had worked out the next step, but by the time it was ready it could not be passed on any more, so it was set aside. " +
+      `That ${canCause} If the work carried on afterwards, there is nothing to do. If it stopped, ${typeContinue} ` +
+      `If it happens again after that, ${gitWarning} ${closing}`
+    : overtaken === 0
+    ? `Each time, AI-DLC had worked out the next step, but ${earlierChat}, so the step was held back. ` +
+      "If that chat is still open and still asking, answer it there. If you cannot find it, type /aidlc --resume in the chat you are working in. " +
+      closing
+    : `Each time, AI-DLC had worked out the next step and did not pass it on. Of the ${lines.length} in all: ` +
+      `${times(overtaken)} it could not be passed on any more by the time it was ready; ${times(waited)} ${earlierChat}. ` +
+      `The first ${canCause} ` +
+      "If the earlier chat is still open and still asking, answer it there first (if you cannot find it, type /aidlc --resume in the chat you are working in). " +
+      `Then, if the work has stopped, ${typeContinue} If steps still cannot be passed on after that, ${gitWarning} ${closing}`;
+  return {
+    pass: false,
+    severity: "warn",
+    label: `${head}${times(inDay)} in the last day${inDay === lines.length ? "" : ` (${lines.length} in all)`}, the latest at ${when}`,
+    fix,
+  };
 }
 
 function harnessTreeProduct(tree: ProjectHarness): string | undefined {
@@ -6082,8 +6158,10 @@ export async function collectDoctorReport(
   // a recent failure, so the person who runs doctor because
   // something went wrong today sees it without --verbose; it clears itself a
   // day later or when the file is deleted. A hook's normal decisions are in its
-  // .trace file, never counted.
+  // .trace file, never counted. Steps `emit` set aside (STEP_NOT_PASSED_REASONS)
+  // are not a hook's failures: they are counted apart, in a row of their own.
   const advisoryEntries: string[] = [];
+  let stepsNotPassed: { lines: string[]; file: string; shared: boolean } | null = null;
   const recentEntries: string[] = [];
   const recentFiles: string[] = [];
   const recentSinceMs = Date.now() - HOOK_FAILURE_RECENT_MS;
@@ -6094,9 +6172,12 @@ export async function collectDoctorReport(
       for (const f of dropFiles) {
         try {
           const hook = f.replace(".drops", "");
-          const lines = readFileSync(join(healthDir, f), "utf-8")
+          const read = readFileSync(join(healthDir, f), "utf-8")
             .split("\n")
             .filter((l) => l.trim().length > 0 && !legacyStopHookTraceLine(hook, l));
+          const steps = hook === "active-directive" ? read.filter(stepNotPassedLine) : [];
+          const lines = steps.length > 0 ? read.filter((l) => !stepNotPassedLine(l)) : read;
+          if (steps.length > 0) stepsNotPassed = { lines: steps, file: join(healthDir, f), shared: lines.length > 0 };
           if (lines.length === 0) continue;
           const reasons = lines.map((l) => l.split("\t").slice(1).join(" "));
           const degraded = reasons.filter((r) => r.includes("[degraded]"));
@@ -6157,6 +6238,9 @@ export async function collectDoctorReport(
         `${recentFiles.join(", ")} for every line and fix the cause; this warning clears 24 hours ` +
         `after the latest failure, or when you delete ${recentFiles.length === 1 ? "the file" : "the files"}`,
     });
+  }
+  if (stepsNotPassed) {
+    results.push(stepsNotPassedRow(stepsNotPassed.lines, stepsNotPassed.file, stepsNotPassed.shared, recentSinceMs));
   }
 
   // 6c. Workspace source boundary. Plan Approval binds a plan to the source
@@ -6470,20 +6554,25 @@ export async function collectDoctorReport(
         }
       })
     );
-  if (teamClaimDiagnostics) {
-    try {
-    const overviewForIdentity = (
-      space: string,
-      intentUuid: string,
-    ): ReturnType<typeof cachedUnitClaimOverview> | null => {
-      const intent = listIntents(projectDir, space).find(
-        (candidate) =>
-          candidate.uuid === intentUuid &&
-          candidate.dirName !== null,
-      );
-      if (!intent?.dirName) return null;
+  // One work's claims as this checkout has them, never fetched; null when they do
+  // not read. Read once a run: each read asks git for every claim of the work.
+  const overviews = new Map<string, ReturnType<typeof cachedUnitClaimOverview> | null>();
+  const overviewForIdentity = (
+    space: string,
+    intentUuid: string,
+  ): ReturnType<typeof cachedUnitClaimOverview> | null => {
+    const key = `${space}/${intentUuid}`;
+    const read = overviews.get(key);
+    if (read !== undefined) return read;
+    let overview: ReturnType<typeof cachedUnitClaimOverview> | null = null;
+    const intent = listIntents(projectDir, space).find(
+      (candidate) =>
+        candidate.uuid === intentUuid &&
+        candidate.dirName !== null,
+    );
+    if (intent?.dirName) {
       try {
-        return localUnitClaimOverviewForIntent(projectDir, {
+        overview = localUnitClaimOverviewForIntent(projectDir, {
           space,
           intentUuid,
           stateContent: readStateFile(projectDir, intent.dirName, space),
@@ -6493,32 +6582,33 @@ export async function collectDoctorReport(
           ),
         });
       } catch {
-        return null;
+        // They do not read: null.
       }
-    };
+    }
+    overviews.set(key, overview);
+    return overview;
+  };
+  // A claim's stamp in a checkout is over once this repository's own claims show
+  // the Unit released or claimed again. A claim that cannot be read says nothing.
+  const claimSuperseded = (stamp: UnitScopeStamp): boolean => {
+    const current = overviewForIdentity(stamp.space, stamp.intent_uuid)?.claims.get(stamp.unit);
+    return current !== undefined && (
+      current.status === "released" ||
+      current.generation !== stamp.generation ||
+      current.nonce !== stamp.nonce
+    );
+  };
+  if (teamClaimDiagnostics) {
+    try {
     const stamp = readUnitScopeStamp(projectDir);
-    if (stamp) {
-      const overview = overviewForIdentity(
-        stamp.space,
-        stamp.intent_uuid,
-      );
-      const current = overview?.claims.get(stamp.unit);
-      if (
-        current &&
-        (
-          current.status === "released" ||
-          current.generation !== stamp.generation ||
-          current.nonce !== stamp.nonce
-        )
-      ) {
-        results.push({
-          pass: false,
-          label:
-            `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
-          fix:
-            `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
-        });
-      }
+    if (stamp && claimSuperseded(stamp)) {
+      results.push({
+        pass: false,
+        label:
+          `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
+        fix:
+          `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
+      });
     }
 
     const claimCache = readUnitClaimRegistryCache(projectDir);
@@ -6641,12 +6731,13 @@ export async function collectDoctorReport(
     return m ? m[1].trim() : null;
   };
 
-  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null };
+  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null; state: string };
   const selectedBoltRecord: BoltDoctorRecord = {
     audit: auditMd,
     events: auditShardEvents,
     refs: boltRefs,
     recordPrefix: relativeRecordDir(projectDir, doctorIntent, doctorSelection.space),
+    state: stateMd,
   };
   // A slug is terminated only when the causal frontier of its own lifecycle rows
   // is a single WORKTREE_MERGED/WORKTREE_DISCARDED. A slug may be re-created, so
@@ -6656,6 +6747,33 @@ export async function collectDoctorReport(
       (row.event === "WORKTREE_CREATED" || row.event === "WORKTREE_MERGED" || row.event === "WORKTREE_DISCARDED") &&
       auditBlockField(row.block, "Bolt slug") === slug));
     return frontier.length === 1 && frontier[0].event !== "WORKTREE_CREATED";
+  };
+  // A worktree a Unit was claimed in (aidlc-worktree create, then a claim
+  // there) is that Unit's checkout while the claim is live. No Bolt Refs name it
+  // and no merge or discard closes it, and its local record keeps rows no
+  // commit carries, so it is in use, never an orphan to discard (#4618). A
+  // Bolt forked from a claimed checkout carries a copy of the stamp, so the
+  // fork row tells it apart: it stays an orphan once its Bolt Refs are gone. The
+  // claim is over once this project's state of the claimed work has the Unit
+  // merged (the worktree learns it only from a pull) or its claims show it
+  // released or claimed again; the worktree is then reported as any other left
+  // behind. A worktree with a claim whose log or claims cannot be read counts as
+  // in use: a discard is not offered on a guess.
+  const claimedWorktree = (record: BoltDoctorRecord, slug: string, wtDir: string): boolean => {
+    if (boltSlugTerminated(record, slug)) return false;
+    let stamp: UnitScopeStamp | null;
+    try {
+      stamp = applicableTeamUnitScopeStamp(wtDir);
+    } catch {
+      return false;
+    }
+    if (stamp === null || claimSuperseded(stamp)) return false;
+    if (unitRowMerged((boltDoctorRecord(stamp.intent_id8) ?? record).state, stamp.unit)) return false;
+    try {
+      return !auditForkedWorktree(wtDir);
+    } catch {
+      return true;
+    }
   };
   let boltIntentSelectors: Map<string, { intent: string; space: string } | null> | undefined;
   const boltRecords = new Map<string, BoltDoctorRecord | null>();
@@ -6688,6 +6806,7 @@ export async function collectDoctorReport(
       events: readAuditShardEvents(projectDir, selector.intent, selector.space),
       refs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
       recordPrefix: relativeRecordDir(projectDir, selector.intent, selector.space),
+      state,
     };
     boltRecords.set(intentId8, record);
     return record;
@@ -6718,6 +6837,7 @@ export async function collectDoctorReport(
     let observed = 0;
     const activeForks: string[] = [];
     const preservedByAbort: string[] = [];
+    const claimedHere: string[] = [];
     const orphanActive: string[] = []; // dir present but no audit/Bolt Refs trail
     const cleanupOrphans: string[] = []; // dir present, merge succeeded, cleanup failed
 
@@ -6763,6 +6883,10 @@ export async function collectDoctorReport(
           }
           continue;
         }
+        if (claimedWorktree(record, slug, join(worktreesDir, entry))) {
+          claimedHere.push(name);
+          continue;
+        }
 
         // Cleanup-orphan: a WORKTREE_MERGED landed (or ERROR_LOGGED carries
         // [merge-succeeded:<sha>] on a post-merge cleanup failure) but the
@@ -6797,6 +6921,7 @@ export async function collectDoctorReport(
       const segments: string[] = [];
       if (activeForks.length > 0) segments.push(`${activeForks.length} active fork${activeForks.length === 1 ? "" : "s"}: ${activeForks.join(", ")}`);
       if (preservedByAbort.length > 0) segments.push(`${preservedByAbort.length} preserved-by-abort (awaiting resume): ${preservedByAbort.join(", ")}`);
+      if (claimedHere.length > 0) segments.push(`${claimedHere.length} holding a Unit claim: ${claimedHere.join(", ")}`);
       label = `Orphan worktrees: 0 (${segments.join(", ")})`;
     } else {
       const parts: string[] = [];
@@ -6929,6 +7054,7 @@ export async function collectDoctorReport(
         if (!existsSync(wtStatePath)) continue;
         observed.push(name);
         if (record.refs.includes(slug)) continue;
+        if (claimedWorktree(record, slug, wtDir)) continue;
         if (findAllEvents(record.audit, "WORKTREE_DISCARDED", slug).length > 0) continue;
         orphan.push(name);
       }
@@ -14112,7 +14238,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   }
   const currentFingerprint =
     store.analyzedPaths.length > 0
-      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes)
+      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes, store.fingerprint)
       : null;
   const scopeLines = store.analyzedPaths.map((p) => `  - ${p}`).join("\n");
   if (store.fingerprint === null || currentFingerprint === null) {
@@ -15213,11 +15339,14 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
   // write, so one approval never leaves the plan half-applied.
   const settingKeys = new Set<ConfigKey>(["sensors", "learnings", "summary-confirmation", "collaborators", "review"]);
   const settings: IntentSettingsRequest = {};
-  // Why the plan changed, when the engine knows (a jump to a skipped stage).
+  // Why the plan changed, when the engine knows (a jump to a skipped stage, or
+  // the engine's own reason for a skip the person named).
   let reason: string | undefined;
   // The message of theirs that approved the settings, as the agent names it
-  // (--message): proved before the settings are recorded as theirs. Words from
-  // the form before it (--person-words, --person-words-file) are the agent's.
+  // (--message): proved before the settings are recorded as theirs. With no
+  // setting it is the message the person named their skip in, whose words the
+  // row keeps. Words from the form before it (--person-words,
+  // --person-words-file) are the agent's.
   const named: Record<string, string> = {};
   const allowed = new Set<string>([
     "skip", "add", "reason", "message", "person-words", "person-words-file", "intent", "space", "project-dir",
@@ -15254,7 +15383,12 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       settings[name as ConfigKey] = { value, source: "you" };
     }
   }
-  const asked = setterMessage(projectDir, named, false, { request: Object.keys(settings).length === 0 });
+  // With a setting, the message named proves the setting is theirs
+  // (setterMessage); with none, it only adds their words to the engine's reason
+  // for their skip (skipReasonWithTheirWords), which never refuses.
+  const noSettings = Object.keys(settings).length === 0;
+  const asked: ReturnType<typeof setterMessage> = noSettings ? {} : setterMessage(projectDir, named, false);
+  const recorded = reason !== undefined && noSettings ? skipReasonWithTheirWords(projectDir, reason, named.message) : reason;
   const skipList = [...flips.skip];
   const addList = [...flips.add];
   if (skipList.length === 0 && addList.length === 0) {
@@ -15485,7 +15619,7 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
           "Stages skipped": skipList.length > 0 ? skipList.join(", ") : "none",
           "Stages added": addList.length > 0 ? addList.join(", ") : "none",
           "Stages in Scope": String(executeStages.length),
-          ...(reason ? { Reason: reason } : {}),
+          ...(recorded ? { Reason: recorded } : {}),
           ...(isPersonAskedSkipReason(reason) || approvedAtCompose ? personGitNameField(projectDir) : {}),
         },
       },

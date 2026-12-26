@@ -104,6 +104,30 @@ const HARNESSES: Harness[] = [
   },
 ];
 const COPILOT = HARNESSES[2];
+// Copilot CLI marks every command its agent runs with COPILOT_CLI=1, in an
+// interactive session and under `copilot -p` alike, so one line serves both.
+const COPILOT_CLI = { COPILOT_CLI: "1" };
+const COPILOT_CLI_LINE = (entry: string) =>
+  "Quit Copilot if it is open, start copilot in this folder and trust the folder when it asks (choose to remember " +
+  `it if you use copilot -p here). Then type ${entry} to carry on, or run your copilot -p command again.`;
+const COPILOT_CLI_STEP = (entry: string) =>
+  `Copilot is not running AI-DLC's hooks in this folder. Show the person this line: "${COPILOT_CLI_LINE(entry)}" ` +
+  "Until the person has done their step, do not touch the project's files or the workflow. End your turn right " +
+  "after the line.";
+// The step every Copilot host is handed where the engine cannot tell it is the CLI.
+const COPILOT_STEP = (entry: string) =>
+  "Copilot is not running AI-DLC's hooks in this folder. In VS Code: open `.vscode/settings.json` by its path " +
+  "(VS Code's file search skips it, so do not search), set `\"chat.useHooks\": true`, keep every other key as it " +
+  "is, and create the file if it does not exist. Then show the person this line: \"Fixed. Send your next message " +
+  "here to carry on.\" If a question was waiting for their answer, show this line instead, then that question: " +
+  "\"Fixed. Answer the question below to carry on.\" If the file already said `true`, show this line instead: " +
+  "\"Your organization has switched off Chat: Use Hooks in VS Code. Ask your administrator to turn it on.\" In the " +
+  "Copilot CLI, change no file and show this line instead: \"Quit Copilot, start it again in this folder and trust " +
+  `the folder when it asks, then type ${entry} to carry on." In a headless \`copilot -p\` run, show this line ` +
+  "instead: \"Start copilot in this folder once, trust the folder when it asks and choose to remember it, then run " +
+  "copilot -p again.\" Until the person has done their step, do not touch the project's files or the workflow, and " +
+  "read any \"fix it\" as this setting. End your turn right after the line: your own next command in this turn " +
+  "would still run without the change.";
 const OPENCODE = HARNESSES[4];
 const KIRO_IDE = HARNESSES[5];
 const KIRO_IDE_LINE =
@@ -148,6 +172,7 @@ function attendedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     "AIDLC_COPILOT_SESSION_ID",
     "AIDLC_UNATTENDED",
     // The host the agent's shell is in is the case's own, never the runner's.
+    "COPILOT_CLI",
     "TERM_PROGRAM",
     "VSCODE_IPC_HOOK",
     "VSCODE_PID",
@@ -445,6 +470,24 @@ describe("next stops with the agent's step when the engine knows the hooks never
       expect(elsewhere.message).toContain(`Show the person this line: "${cliLine}" Then end your turn.`);
       expect(elsewhere.message).not.toContain("Reload Window");
     }
+  });
+
+  // Given every Copilot host's line, the agent under `copilot -p` in a folder
+  // Copilot CLI does not trust showed the interactive one, so the person was
+  // never told to remember the trust. The CLI's mark picks its one line.
+  test("copilot: in the Copilot CLI the agent gets only the one line for both kinds of run", () => {
+    const proj = installed(COPILOT);
+    intentCreate(proj, COPILOT);
+    const inCli = next(proj, COPILOT, COPILOT_CLI);
+    expect(isStop(inCli), JSON.stringify(inCli)).toBe(true);
+    expect(inCli.message).toBe(`${RULES} ${COPILOT_CLI_STEP("/aidlc")}`);
+  });
+
+  // VS Code agent mode marks none, so there the engine cannot tell.
+  test("copilot: without Copilot CLI's mark the agent gets the step every Copilot host was handed, word for word", () => {
+    const proj = installed(COPILOT);
+    intentCreate(proj, COPILOT);
+    expect(next(proj, COPILOT).message).toBe(`${RULES} ${COPILOT_STEP("/aidlc")}`);
   });
 
   test("Claude's step runs the engine's own next command again, so the waiting question shows again", () => {
@@ -862,6 +905,20 @@ describe("a next stopped inside a workflow is named in the restart line and runs
       expect(ran(next(proj, h, {}, ["--request", id]))).toBe(true);
     });
   }
+
+  test("copilot: in the Copilot CLI the one line names the stopped jump by its id, and that id runs it once", () => {
+    const proj = installed(COPILOT);
+    intentCreate(proj, COPILOT);
+    const stopped = next(proj, COPILOT, COPILOT_CLI, JUMP);
+    expect(isStop(stopped), JSON.stringify(stopped)).toBe(true);
+    const id = idIn(stopped);
+    expect(id, stopped.message).toMatch(/^[0-9a-f]{8}$/);
+    expect(stopped.message).toBe(`${RULES} ${COPILOT_CLI_STEP(`/aidlc --request ${id}`)}`);
+    beat(proj, "reviewer-scope");
+    const picked = next(proj, COPILOT, COPILOT_CLI, ["--request", id]);
+    expect(jumpedToRequirements(picked), JSON.stringify(picked)).toBe(true);
+    expect(ran(next(proj, COPILOT, COPILOT_CLI, ["--request", id]))).toBe(true);
+  });
 
   test("a step that carries on in the same chat keeps nothing under an id", () => {
     const h = HARNESSES[1];

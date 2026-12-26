@@ -142,7 +142,7 @@ How the tools read this block (everything you need to fill it):
   (omit `--repo` only for an unrecorded project-root repo) and paste its
   output verbatim.
 - The fingerprint covers the files under `analyzed.paths` as they are on disk,
-  committed or not. It leaves out ignored files, .NET `bin/`, `obj/` and `out/`
+  committed or not. It leaves out ignored files git does not track, .NET `bin/`, `obj/` and `out/`
   beside a project file, and, when the repository is the workspace root,
   AI-DLC's own workspace, install and settings. So `./` is right for a full
   scan that left build output unopened.

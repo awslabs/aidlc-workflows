@@ -9,6 +9,14 @@
 // change is made while the work stays parked, the one line the person reads
 // says so, and `/aidlc --resume` then picks the work up on the new plan.
 //
+// When the person paused the work themselves and then asks in plain words for
+// something else in the project, the agent gets one step: the work stays
+// paused and what they ask for is done as they asked, while words that ask to
+// pick the work back up, or answer a question it has open, go through the
+// resume, which lifts the pause and reads them there. So nobody asks the
+// person whether such a request is part of the paused work, separate work, or
+// a change to its plan.
+//
 // A real walk on the Claude tree under production guards: the person's turns
 // go through the record-human-turn hook, and every command the agent runs goes
 // through the Bash PreToolUse hooks first.
@@ -25,6 +33,7 @@ import {
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
+import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -36,6 +45,7 @@ setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS * 4);
 const BUN = process.execPath;
 const SEP = String.fromCharCode(0x2014);
 const SESSION = "01995000-7a11-7000-8000-000000000071";
+const SECOND_CHAT = "01995000-7a11-7000-8000-000000000072";
 const PRE_HOOKS = ["state-transition-guard", "reviewer-scope", "review-freeze", "plan-approval-guard"];
 
 type Json = Record<string, unknown> & { kind?: string; message?: string; stage?: string };
@@ -114,9 +124,20 @@ ${rows("OPERATION PHASE", [[" ", "deployment-pipeline", "EXECUTE"], ...skipped("
 - **Status**: Running
 `;
 
+// The same bugfix back at Reverse Engineering, whose approval question the walk opens.
+const AT_REVERSE_ENGINEERING = STATE
+  .replace("- **Inception**: Verified", "- **Inception**: Active")
+  .replace("- **Construction**: Active", "- **Construction**: Pending")
+  .replace(`- [x] reverse-engineering ${SEP}`, `- [-] reverse-engineering ${SEP}`)
+  .replace(`- [x] requirements-analysis ${SEP}`, `- [ ] requirements-analysis ${SEP}`)
+  .replace(`- [-] code-generation ${SEP}`, `- [ ] code-generation ${SEP}`)
+  .replace("- **Lifecycle Phase**: CONSTRUCTION", "- **Lifecycle Phase**: INCEPTION")
+  .replace("- **Current Stage**: code-generation", "- **Current Stage**: reverse-engineering")
+  .replace("- **Next Stage**: build-and-test", "- **Next Stage**: requirements-analysis");
+
 class Walk {
   readonly env: NodeJS.ProcessEnv;
-  constructor(readonly proj: string) {
+  constructor(readonly proj: string, readonly session = SESSION) {
     const env = testGuardEnvironment({ ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj }, "production");
     delete env.AWS_AIDLC_DEFAULT_SCOPE;
     env.AIDLC_UNATTENDED = "0";
@@ -125,10 +146,10 @@ class Walk {
     this.env = env;
   }
 
-  private spawn(argv: string[], input = ""): { code: number; stdout: string; stderr: string } {
+  private spawn(argv: string[], input = "", extra: Record<string, string> = {}): { code: number; stdout: string; stderr: string } {
     const r = spawnSync(argv[0], argv.slice(1), {
       cwd: this.proj,
-      env: this.env,
+      env: { ...this.env, ...extra },
       encoding: "utf-8",
       input,
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
@@ -136,10 +157,26 @@ class Walk {
     return { code: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   }
 
+  /** The state tool under the fixture switches: setup only, as a stage's own tools would leave the record. */
+  setup(args: string[]): void {
+    const r = this.spawn([BUN, join(this.proj, ".claude", "tools", "aidlc-state.ts"), ...args, "--project-dir", this.proj], "", {
+      AIDLC_SKIP_ARTIFACT_GUARD: "1", AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1", AIDLC_DISABLE_ENSEMBLE_EVIDENCE: "1",
+    });
+    expect(r.code, `${r.stdout}${r.stderr}`).toBe(0);
+  }
+
+  /** What the Stop hook's own look at the work sees. */
+  probe(): Json | null {
+    const r = this.spawn([BUN, join(this.proj, ".claude", "tools", "aidlc.ts"), "engine", "orchestrate", "next"], "", {
+      AIDLC_STOP_HOOK_PROBE: "1",
+    });
+    return parseJson(r.stdout);
+  }
+
   hook(name: string, payload: Record<string, unknown>): { code: number; stdout: string; stderr: string } {
     return this.spawn(
       [BUN, join(this.proj, ".claude", "tools", "aidlc.ts"), "engine", "hook", name],
-      JSON.stringify({ session_id: SESSION, cwd: this.proj, ...payload }),
+      JSON.stringify({ session_id: this.session, cwd: this.proj, ...payload }),
     );
   }
 
@@ -217,57 +254,78 @@ class Walk {
   parked(): boolean {
     return /^- \*\*Parked\*\*: \S/m.test(this.state());
   }
+
+  /** The record's rows of one event, each as its `field`. */
+  rows(event: string, field = "Details"): Array<string | null> {
+    return readAuditShardEvents(this.proj).filter((row) => row.event === event)
+      .map((row) => auditBlockField(row.block, field));
+  }
 }
 
-async function parkedProject(at: "stage" | "plan question" = "stage"): Promise<Walk> {
+async function parkedProject(
+  at: "stage" | "plan question" | "approval question" = "stage",
+  by: "agent" | "person" = "agent",
+): Promise<Walk> {
   const proj = setupIntegrationProject({ stripEnvScope: true });
   created.push(proj);
   mkdirSync(join(proj, "src"), { recursive: true });
   writeFileSync(join(proj, "package.json"), `${JSON.stringify({ name: "price-format", type: "module" }, null, 2)}\n`);
   writeFileSync(join(proj, "src", "price.js"), "export function formatPrice(cents) {\n  if (!cents) return \"\";\n  return `$${(cents / 100).toFixed(2)}`;\n}\n");
-  writeFileSync(seededStateFile(proj), STATE);
+  writeFileSync(seededStateFile(proj), at === "approval question" ? AT_REVERSE_ENGINEERING : STATE);
   const requirements = join(seededRecordDir(proj), "inception", "requirements-analysis");
   mkdirSync(requirements, { recursive: true });
   writeFileSync(join(requirements, "requirements.md"), "# Requirements\n\n`formatPrice(0)` must return `$0.00`.\n");
   const { appendAuditEntry } = await import("../../dist/claude/.claude/tools/aidlc-audit.ts");
   const { compileRuntime } = await import("../../dist/claude/.claude/tools/aidlc-runtime.ts");
   appendAuditEntry("WORKFLOW_STARTED", { Scope: "bugfix", Request: "Fix formatPrice(0)" }, proj);
-  for (const slug of ["workspace-scaffold", "workspace-detection", "state-init", "reverse-engineering", "requirements-analysis"]) {
+  const done = ["workspace-scaffold", "workspace-detection", "state-init"];
+  if (at !== "approval question") done.push("reverse-engineering", "requirements-analysis");
+  for (const slug of done) {
     appendAuditEntry("STAGE_STARTED", { Stage: slug }, proj);
     appendAuditEntry("STAGE_COMPLETED", { Stage: slug }, proj);
   }
-  appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", Agent: "aidlc-developer-agent" }, proj);
+  if (at === "approval question") appendAuditEntry("STAGE_STARTED", { Stage: "reverse-engineering" }, proj);
+  else appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", Agent: "aidlc-developer-agent" }, proj);
   const compiled = compileRuntime(proj);
   if (compiled.skipped) throw new Error(`runtime compilation skipped: ${compiled.skipped}`);
 
   const walk = new Walk(proj);
   walk.hook("session-start", { hook_event_name: "SessionStart", source: "startup" });
-  walk.say("/aidlc");
-  const first = walk.next([]);
-  expect(first.json?.kind, first.out).toBe("run-stage");
-  expect(first.json?.stage).toBe("code-generation");
-  if (at === "plan question") {
-    const produces = (first.json?.produces as string[] | undefined) ?? [];
-    const plan = produces.find((path) => path.endsWith("code-generation-plan.md"));
-    const instructions = produces.find((path) => path.endsWith("unit-test-instructions.md"));
-    expect(plan && instructions, first.out).toBeTruthy();
-    const contract = walk.bash("bun .claude/tools/aidlc-testing-posture.ts render");
-    expect(contract.code, contract.out).toBe(0);
-    walk.write(plan!, "# Code Generation Plan\n\n## Summary\n\n" +
-      "- Builds: `formatPrice(0)` returns `$0.00`\n- Touches: `src/price.js`, new `src/price.test.js`\n" +
-      "- Tests: 2 unit tests\n\n## Steps\n\n- [ ] Step 1: Fix the check in `src/price.js`\n" +
-      `- [ ] Step 2: Write \`src/price.test.js\`\n- [ ] Step 3: Run \`node --test src/price.test.js\`\n\n${contract.out.trim()}\n`);
-    walk.write(instructions!, "# Unit Test Instructions\n\n- Run: `node --test src/price.test.js`\n");
-    const ask = walk.next([]);
-    expect(ask.json?.ask_type, ask.out).toBe("plan-approval");
+  if (at === "approval question") {
+    walk.setup(["gate-start", "reverse-engineering"]);
+    expect(walk.row("reverse-engineering")).toContain("[?]");
+  } else {
+    walk.say("/aidlc");
+    const first = walk.next([]);
+    expect(first.json?.kind, first.out).toBe("run-stage");
+    expect(first.json?.stage).toBe("code-generation");
+    if (at === "plan question") preparePlanQuestion(walk, first);
   }
   walk.say("let's stop here for today");
-  const park = walk.bash("bun .claude/tools/aidlc.ts engine orchestrate park");
+  const park = walk.bash(`bun .claude/tools/aidlc.ts engine orchestrate park${by === "person" ? " --person-asked" : ""}`);
   expect(park.json?.kind, park.out).toBe("parked");
   expect(walk.parked()).toBe(true);
+  expect(walk.field("Parked By")).toBe(by === "person" ? "- **Parked By**: person" : "(no Parked By line)");
   // They come back in a new chat.
   walk.hook("session-start", { hook_event_name: "SessionStart", source: "startup" });
   return walk;
+}
+
+/** The code plan written for the step `first` handed out, and its question asked. */
+function preparePlanQuestion(walk: Walk, first: Ran): void {
+  const produces = (first.json?.produces as string[] | undefined) ?? [];
+  const plan = produces.find((path) => path.endsWith("code-generation-plan.md"));
+  const instructions = produces.find((path) => path.endsWith("unit-test-instructions.md"));
+  expect(plan && instructions, first.out).toBeTruthy();
+  const contract = walk.bash("bun .claude/tools/aidlc-testing-posture.ts render");
+  expect(contract.code, contract.out).toBe(0);
+  walk.write(plan!, "# Code Generation Plan\n\n## Summary\n\n" +
+    "- Builds: `formatPrice(0)` returns `$0.00`\n- Touches: `src/price.js`, new `src/price.test.js`\n" +
+    "- Tests: 2 unit tests\n\n## Steps\n\n- [ ] Step 1: Fix the check in `src/price.js`\n" +
+    `- [ ] Step 2: Write \`src/price.test.js\`\n- [ ] Step 3: Run \`node --test src/price.test.js\`\n\n${contract.out.trim()}\n`);
+  walk.write(instructions!, "# Unit Test Instructions\n\n- Run: `node --test src/price.test.js`\n");
+  const ask = walk.next([]);
+  expect(ask.json?.ask_type, ask.out).toBe("plan-approval");
 }
 
 function typeChange(walk: Walk, flags: string[]): Json {
@@ -397,5 +455,125 @@ describe("t-parked-work-takes-plan-changes: a change typed over parked work is m
     expect(said.json?.kind, said.out).toBe("print");
     expect(String(said.json?.message)).toMatch(/composer/i);
     expect(walk.parked()).toBe(true);
+  });
+});
+
+// What the person asks for in plain words while their own pause stands, as the
+// agent hands it on: the first command, their words in the file it names, the
+// command that reads them.
+const REQUEST_FILE = "aidlc/.aidlc-engine/request-text/request.txt";
+const EDIT = "Add a line to the README that says how to run the tests.";
+const README = "# price-format\n\nRun the tests with `node --test`.\n";
+const PAUSED = "The person paused this work themselves, and it is still paused.";
+
+function askedInPlainWords(walk: Walk, words: string): string {
+  walk.say(words);
+  const entry = walk.next(["--entry"]);
+  expect(entry.json?.kind, entry.out).toBe("print");
+  expect(String(entry.json?.message), entry.out).toContain(`--request-file ${REQUEST_FILE}`);
+  walk.write(REQUEST_FILE, words);
+  const read = walk.next(["--request-file", REQUEST_FILE]);
+  expect(read.json?.kind, read.out).toBe("print");
+  return String(read.json?.message);
+}
+
+// One word of a command the engine prints for the agent: a path, a flag or a
+// name, with nothing in it that a shell would read.
+const WORD = "[A-Za-z0-9./=_-]+";
+
+/** The resume that step names, as the agent runs it on its reading: the unpark, then the re-run with their words. */
+function resumedAsNamed(walk: Walk, message: string): Ran {
+  // Both printed strings run only as plain words, checked before they run.
+  const resume = /`(bun [^`]* next --resume --request-file [^`]+)`/.exec(message)?.[1];
+  expect(resume, message).toMatch(new RegExp(`^bun( ${WORD})* next --resume --request-file ${WORD}$`));
+  const lift = walk.bash(resume as string);
+  const step = String(lift.json?.message ?? "");
+  const rerun = /then re-run `next (--resume --request-file [^`]+)` to continue/.exec(step)?.[1];
+  expect(rerun, lift.out).toMatch(new RegExp(`^--resume --request-file ${WORD}$`));
+  const unparked = walk.rows("WORKFLOW_UNPARKED").length;
+  for (const ran of walk.runNamed(step)) expect(ran.code, ran.out).toBe(0);
+  expect(walk.parked()).toBe(false);
+  expect(walk.field("Parked By")).toBe("(no Parked By line)");
+  expect(walk.rows("WORKFLOW_UNPARKED").length).toBe(unparked + 1);
+  const read = walk.next((rerun as string).split(" "));
+  expect(read.json?.kind, read.out).toBe("print");
+  return read;
+}
+
+describe("t-parked-work-takes-plan-changes: what the person asks for while their own pause stands is done outside it", () => {
+  test("paused by the person at an approval question: a plain request is done as asked, in any chat, and the work stays paused", async () => {
+    const walk = await parkedProject("approval question", "person");
+    const asked = walk.rows("QUESTION_ASKED").length;
+    const said = askedInPlainWords(walk, EDIT);
+    expect(said).toStartWith(PAUSED);
+    expect(said).not.toMatch(/--request [0-9a-f]{8}/);
+    expect(walk.rows("QUESTION_ASKED").length).toBe(asked);
+    expect(walk.row("reverse-engineering")).toContain("[?]");
+    expect(walk.field("Parked By")).toBe("- **Parked By**: person");
+    expect(walk.probe()?.kind).toBe("parked");
+    // The agent makes the edit: its hooks let it through.
+    walk.write("README.md", README);
+    const second = new Walk(walk.proj, SECOND_CHAT);
+    second.hook("session-start", { hook_event_name: "SessionStart", source: "startup" });
+    expect(askedInPlainWords(second, EDIT)).toStartWith(PAUSED);
+    expect(walk.parked()).toBe(true);
+  });
+
+  test("an /aidlc line with a request over the person's own pause, and the request it keeps, are read against the work as before", async () => {
+    const walk = await parkedProject("approval question", "person");
+    walk.say(`/aidlc ${EDIT}`);
+    const read = walk.next(["--entry"]);
+    expect(read.json?.kind, read.out).toBe("print");
+    const message = String(read.json?.message);
+    expect(message).toStartWith('Stage "reverse-engineering" is waiting for the person\'s approval');
+    // The agent asks them once, they answer in plain words, and the request it kept is asked about as before.
+    const request = /`[^`]* next --request ([0-9a-f]{8})`/.exec(message)?.[1];
+    expect(request, message).toMatch(/^[0-9a-f]{8}$/);
+    walk.say("It is a separate piece of work.");
+    const asked = walk.next(["--request", request as string]);
+    expect(asked.json?.ask_type, asked.out).toBe("new-work-routing");
+  });
+
+  test("an approval in words while paused at an approval question goes through the resume: the pause lifts and the question reads them", async () => {
+    const walk = await parkedProject("approval question", "person");
+    const said = askedInPlainWords(walk, "Looks good to me, approve it.");
+    expect(said).toStartWith(PAUSED);
+    const read = resumedAsNamed(walk, said);
+    expect(String(read.json?.message), read.out).toStartWith('Stage "reverse-engineering" is waiting for the person\'s approval');
+  });
+
+  test("paused by the person at the code plan question: a plain request records nothing for it, and an approval in words reaches it", async () => {
+    const walk = await parkedProject("plan question", "person");
+    const answered = walk.rows("QUESTION_ANSWERED").length;
+    expect(askedInPlainWords(walk, EDIT)).toStartWith(PAUSED);
+    walk.write("README.md", README);
+    expect(walk.rows("QUESTION_ANSWERED").length).toBe(answered);
+    expect(walk.rows("PLAN_APPROVAL_RECORDED")).toEqual([]);
+    expect(walk.parked()).toBe(true);
+    const approval = "Looks good, approve the plan.";
+    const said = askedInPlainWords(walk, approval);
+    expect(said).toStartWith(PAUSED);
+    const read = String(resumedAsNamed(walk, said).json?.message);
+    expect(read).toStartWith("The code plan question is open, and the person's reply may answer it.");
+    expect(read).toContain("--checkpoint plan-approval");
+    expect(walk.rows("PLAN_APPROVAL_RECORDED")).toEqual([]);
+  });
+
+  test("words that ask to pick the work back up go through the resume: the pause lifts, their words are read, and the work goes on", async () => {
+    const walk = await parkedProject("stage", "person");
+    const said = askedInPlainWords(walk, "I am done with that, carry on with the work.");
+    expect(said).toStartWith(PAUSED);
+    const read = resumedAsNamed(walk, said);
+    expect(String(read.json?.message), read.out).toContain("or may only ask for it to go on");
+    const on = walk.next([]);
+    expect(on.json?.kind, on.out).toBe("run-stage");
+    expect(on.json?.stage).toBe("code-generation");
+  });
+
+  test("a pause the agent made on its own: a plain request is read against the work, as before", async () => {
+    const walk = await parkedProject("stage", "agent");
+    const said = askedInPlainWords(walk, EDIT);
+    expect(said).toContain("may ask to redo, jump to a stage, or start fresh");
+    expect(said).toMatch(/--request [0-9a-f]{8}/);
   });
 });

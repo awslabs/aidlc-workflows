@@ -1293,6 +1293,15 @@ describe("t295 project section", () => {
     );
   });
 
+  // GitHub Copilot's copy tree writes its launch's config argument in double quotes.
+  test("a GitHub Copilot copy tree's completion line names its own launch", () => {
+    const copilot = temp("aidlc-t295-copilot-completions-");
+    cpSync(join(DIST, "copilot"), copilot, { recursive: true });
+    expect(completionInstruction(copilot, ".aidlc", "bash")).toBe(
+      `eval "$(${withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts system completions bash", "copilot")})"`,
+    );
+  });
+
   test("MCP consent is rerunnable and --yes never adds defaults", () => {
     const project = install("claude", "none");
     const noConsent = run([

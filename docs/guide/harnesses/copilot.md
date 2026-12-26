@@ -107,11 +107,17 @@ recorded. Any other copied project follows
 
 1. Copy the distribution into your project:
 
+   The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+   the workspace shell - a sibling of .aidlc/, not inside it
+
+   MERGE - everything is aidlc-prefixed, nothing of yours is overwritten
+
    ```bash
    mkdir -p your-project/.aidlc your-project/aidlc your-project/.github
    cp -R "$RUNTIME_ROOT/copilot/.aidlc/."  your-project/.aidlc/
-   cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/    # the workspace shell — a sibling of .aidlc/, not inside it
-   cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/  # MERGE — everything is aidlc-prefixed, nothing of yours is overwritten
+   cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/
+   cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/
    ```
 
 2. Run the copy's own setup once:
@@ -186,12 +192,12 @@ then use the ignored local `dist/copilot/` output.
   it, so your request is on the record and reaches the work even when the
   agent's first command carries none of it. Anything that is not exactly that
   file is recorded as Copilot delivered it.
-- **AI-DLC's agents get the stage rules, and the builder waits for your plan
-  approval.** Whether the agent starts one of AI-DLC's agents with VS Code's
-  `runSubagent` tool or the CLI's `task` tool, AI-DLC hands it the current
-  stage's rules, and during Code Generation it does not start the developer
-  agent until you have approved the plan. The agent gets the same "approve the
-  plan first" refusal on both surfaces.
+- **AI-DLC's agents get the stage rules, and while plan approval is on the
+  builder waits for your plan approval.** Whether the agent starts one of
+  AI-DLC's agents with VS Code's `runSubagent` tool or the CLI's `task` tool,
+  AI-DLC hands it the current stage's rules, and during Code Generation, while
+  [plan approval](../13-customization.md#plan-approval) is on, it does not start
+  the developer agent until you have approved the plan.
 - **AI-DLC says when its hooks have not run.** Both surfaces skip repo hooks
   without a word in the chat (see Folder trust above), so AI-DLC watches for
   it. When no hook has run for your first message, or once a stage has
@@ -343,8 +349,11 @@ then use the ignored local `dist/copilot/` output.
   pass to it; anything else, typed by the agent or run with the hooks off,
   stops with the plain command to run instead, which Copilot then asks about.
   The commands that keep the prompt in VS Code keep it here, and so do the
-  agent's own commands. In a Windows terminal AI-DLC's commands are asked as
-  before.
+  agent's own commands. In a Windows terminal Copilot still asks before each
+  of AI-DLC's commands. On a copied Bun runtime they start with `bun`, so
+  Copilot's choice "Yes, and don't ask again for `bun` in this repo" is for
+  every `bun` command the agent runs in that folder, not only AI-DLC's; pick
+  Yes to keep being asked.
   - Copilot checks a shell rule against a command's first word, and these
     commands now start with the launcher, so your own `--deny-tool=shell(bun)`
     or `shell(aidlc)` no longer stops them. To stop them, deny the launcher too:

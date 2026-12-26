@@ -208,12 +208,18 @@ function commands(step: Step): string[] {
     .map((match) => match[1]);
 }
 
-const report = (stage: string, unit?: string): string =>
+// With the person's line said just before, a skip names the message it came in.
+const report = (stage: string, unit?: string, asked?: string): string =>
   withCopyLaunchOptions(
-    `bun .claude/tools/aidlc-orchestrate.ts report --stage ${stage}${unit ? ` --unit ${unit}` : ""} --result skipped --reason '${PERSON}'`,
+    `bun .claude/tools/aidlc-orchestrate.ts report --stage ${stage}${unit ? ` --unit ${unit}` : ""} --result skipped --reason '${PERSON}'` +
+      (asked === undefined ? "" : ` --message ${asked}`),
   );
-const recompose = (stage: string): string =>
-  withCopyLaunchOptions(`bun .claude/tools/aidlc.ts engine recompose --skip ${stage} --reason '${PERSON}'`);
+const recompose = (stage: string, asked?: string): string =>
+  withCopyLaunchOptions(
+    `bun .claude/tools/aidlc.ts engine recompose --skip ${stage} --reason '${PERSON}'${asked === undefined ? "" : ` --message ${asked}`}`,
+  );
+const lastMessageId = (proj: string): string =>
+  String(auditBlockField(readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1)?.block ?? "", "Message Id"));
 // alpha's team approval, given as the person gives it. After a reopen the
 // approval comes back through the step that records the revision first.
 const approveAlpha = (proj: string, stage: string): void => {
@@ -243,8 +249,8 @@ describe("a skip the person asks for on a team main that works every Unit itself
     const step = next(proj, ["--skip", "code-generation"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     const message = String(step.message);
-    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("code-generation", "alpha")]);
-    expect(named(segment(message, EVERY_FROM)), message).toEqual([recompose("code-generation")]);
+    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("code-generation", "alpha", lastMessageId(proj))]);
+    expect(named(segment(message, EVERY_FROM)), message).toEqual([recompose("code-generation", lastMessageId(proj))]);
     expect(message).toContain(
       '"Skipped Code Generation for the alpha Unit; the other Units still get it. It can still be run for that Unit with ' +
         '`/aidlc --stage code-generation --unit alpha`." and re-run `next`',
@@ -328,8 +334,8 @@ describe("a skip the person asks for on a team main that works every Unit itself
     const message = String(step.message);
     // Never the plan change recompose refuses for the current stage.
     expect(message).not.toContain("engine recompose --skip functional-design");
-    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("functional-design", "alpha")]);
-    expect(named(segment(message, EVERY_FROM)), message).toEqual([report("functional-design")]);
+    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("functional-design", "alpha", lastMessageId(proj))]);
+    expect(named(segment(message, EVERY_FROM)), message).toEqual([report("functional-design", undefined, lastMessageId(proj))]);
     expect(message).toContain(
       '"Skipped Functional Design for the alpha Unit; the other Units still get it. It can still be run for that Unit with ' +
         '`/aidlc --stage functional-design --unit alpha`."',

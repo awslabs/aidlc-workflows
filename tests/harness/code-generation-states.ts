@@ -221,7 +221,7 @@ export function latestHumanTurnWords(proj: string): string | null {
 /** Every engine command a text names in backticks, in the tree's own spelling. */
 export function namedCommands(text: string): string[] {
   const found: string[] = [];
-  for (const match of text.matchAll(/`((?:bun (?:--config=\S+ --no-env-file )?\.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
+  for (const match of text.matchAll(/`((?:bun (?:"?--config=\S+ --no-env-file )?\.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
     const command = match[1].trim();
     if (!found.includes(command)) found.push(command);
   }
@@ -1039,7 +1039,7 @@ export function copilotCommand(
 }
 
 export function copilotStep(proj: string, args: string): Step {
-  const ran = copilotRuns(proj, withCopyLaunchOptions(`bun .aidlc/tools/aidlc-orchestrate.ts ${args}`));
+  const ran = copilotRuns(proj, withCopyLaunchOptions(`bun .aidlc/tools/aidlc-orchestrate.ts ${args}`, "copilot"));
   expect(ran.refused).toBeNull();
   return JSON.parse(ran.stdout.trim()) as Step;
 }

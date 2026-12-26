@@ -71,6 +71,11 @@ less.
    - Not ready: a `Hook failures, the latest within the last day` warning
      means a hook ran into a failure it could not report at the time; the row
      names the reasons.
+   - Not ready (GitHub Copilot): a `Steps not passed to the agent` warning means steps AI-DLC worked out did
+     not reach the agent; the row says how many times, when, what can cause it, and what to do.
+   - Slow, not broken: a `Git start time` warning means this machine takes long to start git, so AI-DLC's steps
+     take longer on it. Run doctor again when the machine is quiet; if it still warns, allow more time on this
+     machine and show the row to whoever looks after it.
    - Not ready: a `Your replies are not being recorded: ...` warning means
      your answers are not reaching AI-DLC, so approvals will be refused later.
      Its fix line names the step for this tool.

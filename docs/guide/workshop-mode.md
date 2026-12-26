@@ -295,9 +295,10 @@ Normal scoped `next`, lifecycle, review, and gate work is offline-first. Network
 access is confined to explicit claim, share, publish, status, pin, and merge-ref
 verification operations, and to the board on a checkout that holds no Unit
 claim: each `/aidlc` there in team mode fetches the teams' claim refs, and only
-those, from the shared remote (best effort, a few seconds at most, no prompt;
-when the remote does not answer, the board says once that it shows what this
-clone last saw).
+those, from the shared remote (it waits up to five seconds for an answer, up to
+thirty on a computer where that remote has lately been slow or silent, and never
+asks you to sign in; when no answer comes in that time, the board says once that
+it shows what this clone last saw).
 
 ### Claim, build, and publish
 
@@ -421,7 +422,9 @@ with git object plumbing, not by merging or creating a worktree:
   open, under either verdict, with each finding's id, severity and what the
   approval recorded for it;
 - for a Unit that ran Code Generation, the plan fingerprint and either its
-  approval or the record that it was built with plan approval off;
+  approval or the record that it was built with plan approval off, a
+  `unit-test-instructions.md` that is not blank, and a Testing Contract in the
+  plan that still matches the project's current one;
 - the candidate state row;
 - the transportable team audit shard;
 - a merge with main that leaves no file in conflict, tried with
@@ -431,7 +434,8 @@ with git object plumbing, not by merging or creating a worktree:
   bring the owner nothing).
 
 **Trust model.** The claim-bound team shard may carry that team's own
-attempt-keyed `UNIT_COMPLETED`, team-gate, and reviewer receipts. Those rows are
+attempt-keyed `UNIT_COMPLETED`, team-gate, reviewer, and plan approval
+(`PLAN_APPROVAL_RECORDED`, `PLAN_APPROVAL_SKIPPED`) receipts. Those rows are
 team assertions: pin re-verifies required artifacts and fingerprints, and the
 human reviews the remaining trust at the pinned merge gate. A team shard may
 never carry `HUMAN_TURN`, `MERGE_DISPATCH_*`, `UNIT_MERGED`, a unit-merge gate,
@@ -1236,12 +1240,18 @@ new requirements?"
 A team that edited its own copy and never sent that edit to the lead keeps its copy as
 it left it: the new version is put beside it (`<file>.from-lead.md`), said once,
 and when its result comes to the lead's project the lead hears once that the team's copy has its
-own edit, made on the version before the change.
+own edit, made on the version before the change. The same goes for a turned-down
+text the team put back in its copy.
 A team whose Unit was
 already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
-words.
+words. If the team's copy still holds exactly the turned-down text, AI-DLC puts
+the approved version back, on the computer the change was sent from; a copy
+edited since stays as they left it. A stage made with that text meanwhile is
+named, with the way to have it redone: "Functional Design was made with your
+change to the requirements, and I've left it as it is. Ask me if you want it
+redone with the approved ones."
 
 The lead can also change a shared input themselves, with no team proposing it:
 at their project they say the change, or edit their copy and ask AI-DLC to send
@@ -1297,8 +1307,9 @@ it says in one line who took which Unit. Nothing is asked again. The lead's proj
 take once its Units are being built: once when a chat starts, and once at each
 boundary between Units, however many steps that takes, so the lead never fetches
 for it and never starts a Unit a teammate took; once every Unit is built there,
-it no longer looks. Each look takes a few seconds at
-most, and nothing is said when the remote cannot be reached. The board names each
+it no longer looks. Each look waits up to five seconds for an answer, up to
+thirty on a computer where the remote has lately been slow or silent, and
+nothing is said when the remote cannot be reached. The board names each
 teammate by their own git name.
 
 The lead's sign-off is off by default. With `aidlc unit lead-sign-off on` at

@@ -133,11 +133,11 @@ describe("t151 neutral and native onboarding", () => {
         for (const section of NEUTRAL_SECTIONS) expect(root, harness.name).toContain(section);
         for (const section of HARNESS_SECTIONS) expect(setup, harness.name).toContain(section);
         expect(setup, harness.name).toContain(
-          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`)} engine runtime summary --json`,
+          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`, harness.name)} engine runtime summary --json`,
         );
         expect(setup, harness.name).not.toContain(`${fills.invoke} engine`);
         expect(setup, harness.name).toContain(
-          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`)} engine knowledge <verb>`,
+          `${native ? "aidlc" : withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc.ts`, harness.name)} engine knowledge <verb>`,
         );
         expect(setup, harness.name).toContain(`\`${fills.invoke} --stage <slug> --single\``);
         if (harness.manifest.onboarding?.harnessDst) {
@@ -172,7 +172,7 @@ describe("t151 neutral and native onboarding", () => {
     for (const native of [false, true]) {
       const path = copilot?.harnessOnboardingDist ?? "";
       const setup = readFileSync(native ? releasePath(path) : path, "utf-8");
-      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts");
+      const invoke = native ? "aidlc" : withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts", "copilot");
       const bullet = setup.split("\n").find((line) => line.includes("workspace tree is harness-neutral")) ?? "";
       expect(bullet).not.toContain("packaging");
       expect(bullet).toContain(`\`${invoke} config --harness <name>\` (\`claude\`, \`copilot\`)`);

@@ -6,7 +6,8 @@
 // prompt, and its turn's own row (`turnOrigin: "scheduled"`, a slash command's
 // in Claude Code's own envelope) lands only after the hook returns.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import {
@@ -16,10 +17,12 @@ import {
   settleClaudeTurnsFirst,
 } from "../../core/tools/aidlc-claude-turn-pending.ts";
 import {
+  acquireAuditLock,
   auditMark,
   claudeTranscriptOrigin,
   humanRepliedSinceGate,
   personRepliedAfter,
+  releaseAuditLock,
   repliesAfter,
 } from "../../core/tools/aidlc-lib.ts";
 import {
@@ -155,6 +158,41 @@ describe("the pending folder", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // #4579: compose holds the workspace lock while the tools it runs (each told
+  // so by AIDLC_WORKSPACE_LOCK_OWNER_PID) work; a settle there would wait on it.
+  test("a tool its own parent runs under the parent's workspace lock settles nothing; any other process still waits for the lock", () => {
+    const dir = mkdtempSync(join(tmpdir(), "t-claude-turn-origin-"));
+    const pending = join(dir, CLAUDE_TURNS_PENDING_DIR, "chat-4579.json");
+    const LOCK_WAIT_MS = 10_000;
+    const settle = (env: Record<string, string>) => {
+      const started = Date.now();
+      const run = spawnSync(process.execPath, ["-e", [
+        `const { settleClaudeTurnsFirst } = await import(${JSON.stringify(join(REPO_ROOT, "core", "tools", "aidlc-claude-turn-pending.ts"))});`,
+        `settleClaudeTurnsFirst(${JSON.stringify(dir)});`,
+      ].join("\n")], { encoding: "utf-8", env: { ...process.env, AIDLC_AUDIT_LOCK_TIMEOUT_MS: String(LOCK_WAIT_MS), ...env }, timeout: 120_000 });
+      expect(run.status, run.stderr).toBe(0);
+      return Date.now() - started;
+    };
+    try {
+      mkdirSync(join(dir, CLAUDE_TURNS_PENDING_DIR), { recursive: true });
+      writeFileSync(pending, "[]\n");
+      expect(acquireAuditLock(dir)).toBe(true);
+      try {
+        expect(settle({ AIDLC_WORKSPACE_LOCK_OWNER_PID: String(process.pid) })).toBeLessThan(LOCK_WAIT_MS);
+        expect(readFileSync(pending, "utf-8")).toBe("[]\n");
+        // An owner that is not this process's parent is no inherited lock.
+        expect(settle({ AIDLC_WORKSPACE_LOCK_OWNER_PID: String(process.pid + 1) })).toBeGreaterThanOrEqual(LOCK_WAIT_MS);
+        expect(readFileSync(pending, "utf-8")).toBe("[]\n");
+      } finally {
+        releaseAuditLock(dir);
+      }
+      settle({});
+      expect(existsSync(pending)).toBe(false); // settled: nothing of that chat is pending
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 300_000);
 });
 
 describe("every entry that reads a person's turns settles first", () => {

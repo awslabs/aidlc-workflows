@@ -795,7 +795,7 @@ export class AgentStandIn {
   private named(dev: string, installed = dev): RegExp {
     const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
     const prefix = this.host.launcher === null
-      ? `bun (?:--config=\\S+ --no-env-file )?${literal(`${this.host.dir}/tools/`)}${dev}`
+      ? `bun (?:--config=\\S+ --no-env-file |"--config=[^"\\s]+" --no-env-file )?${literal(`${this.host.dir}/tools/`)}${dev}`
       : `${literal("aidlc ")}${installed}`;
     return new RegExp(`\`(${prefix})\``);
   }

@@ -102,8 +102,8 @@ first non-empty, non-conflicting section:
 1. **`aidlc/spaces/<active-space>/memory/project.md`** — project-specific
    specialisation.
 2. **`aidlc/spaces/<active-space>/memory/team.md`** — team-affirmed practices.
-3. **`aidlc/spaces/<active-space>/memory/org.md`** — framework defaults written
-   in team voice.
+3. **`aidlc/spaces/<active-space>/memory/org.md`** — your organization's
+   defaults (AI-DLC ships a starting file).
 4. **Hardcoded defaults** — used only when all three layers are empty
    (greenfield first run before practices-discovery has run, or when the
    project SKIPs practices-discovery).

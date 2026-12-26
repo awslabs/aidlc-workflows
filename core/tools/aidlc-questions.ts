@@ -10,15 +10,21 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { ANSWER_MODE_FIELD, resolveStageAnswerMode } from "./aidlc-answer-mode.ts";
 import {
+  attemptEventDefinitelyBefore,
   auditBlockField,
   auditFilePath,
+  auditRowWritesFile,
+  isAutonomousConstructionDecision,
+  isPerUnitStage,
   ownShardRows,
   planApprovalRuntimeFile,
   readActiveDirectiveMarker,
   readAuditShardEvents,
   readPlanApprovalRuntimeRecord,
   resolveInvokingSessionId,
+  sortAttemptEvents,
   stateFilePath,
   writePlanApprovalRuntimeRecord,
 } from "./aidlc-lib.ts";
@@ -116,6 +122,47 @@ export function commandChat(projectDir: string): string | null {
     return resolveInvokingSessionId(projectDir);
   } catch {
     return null;
+  }
+}
+
+// Rows that show a question was put to someone, or that someone wrote.
+const ASKED_OR_SAID: ReadonlySet<string> = new Set([
+  "HUMAN_TURN", "DECISION_RECORDED", "QUESTION_ANSWERED", "QUESTION_REPLIED",
+]);
+
+/**
+ * Whether the record shows that the agent answered a stage's questions with
+ * nobody asked. The person is told so, so every part has to be on record: the
+ * stage started once, on their message in this chat; since then nobody wrote
+ * and no question was logged, in any chat or clone; the agent's own write made
+ * the questions file; and they had not left the questions to the agent (their
+ * "Use your recommendations", Continue automatically). Their next message ends
+ * it, at the approval too: an answer in the file may be theirs from then on,
+ * and they were told once. False when any part is missing or cannot be read,
+ * and for a stage done per Unit, whose one start covers every Unit. An answer
+ * row is never matched to a question: its text is the agent's account.
+ */
+export function nobodyWasAsked(
+  projectDir: string, stage: { slug: string; phase: string; for_each?: string }, questionsPath: string,
+): boolean {
+  try {
+    const unreadable: string[] = [];
+    const rows = sortAttemptEvents(readAuditShardEvents(projectDir, undefined, undefined, unreadable));
+    if (unreadable.length > 0 || isPerUnitStage(stage)) return false;
+    const starts = rows.filter((row) => row.event === "STAGE_STARTED" && auditBlockField(row.block, "Stage") === stage.slug);
+    if (starts.length !== 1) return false;
+    const [start] = starts;
+    if (auditBlockField(start.block, ANSWER_MODE_FIELD)?.startsWith("recommended")) return false;
+    const since = rows.filter((row) => row !== start && !attemptEventDefinitelyBefore(row, start));
+    if (since.some((row) => ASKED_OR_SAID.has(row.event))) return false;
+    if (!since.some((row) => row.event === "ARTIFACT_CREATED" && auditRowWritesFile(projectDir, row, questionsPath))) return false;
+    const chat = commandChat(projectDir);
+    const lastSaid = rows.findLast((row) => row.event === "HUMAN_TURN" && attemptEventDefinitelyBefore(row, start));
+    if (chat === null || lastSaid === undefined || auditBlockField(lastSaid.block, "Session") !== chat) return false;
+    return resolveStageAnswerMode(projectDir).mode !== "recommended" &&
+      !isAutonomousConstructionDecision(readFileSync(stateFilePath(projectDir), "utf-8"), stage.phase);
+  } catch {
+    return false;
   }
 }
 

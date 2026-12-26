@@ -344,6 +344,8 @@ describe("a number for the routing question answers it alone while the code plan
       expect(next(proj).ask_type).toBe("plan-approval");
       say(proj, "let's stop here for today");
       run(proj, [ORCHESTRATE, "park", "--person-asked", "--project-dir", proj], "");
+      // They come back in a later second: messages are kept to the second, and two of one second sort by chance.
+      Bun.sleepSync(1100);
       const routing = routingQuestionOverThePlan(proj, false);
       say(proj, "1");
       const back = nextNamed(proj, routing.continue_command);

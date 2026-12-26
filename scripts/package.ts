@@ -213,9 +213,9 @@ function discoverHarnessNames(): string[] {
 // Transform: token substitution on authored prose and the
 // TypeScript invocation seam; compiled JSON is regenerated per tree.
 // ---------------------------------------------------------------------------
-// The copy channel's dispatcher, as every copy tree writes and prints it.
-function copyInvoke(harnessDir: string): string {
-  return `${copyLaunchPrefix(harnessDir)} ${harnessDir}/tools/aidlc.ts`;
+// The copy channel's dispatcher, as the harness's copy tree writes and prints it.
+function copyInvoke(harnessDir: string, harnessName?: string): string {
+  return `${copyLaunchPrefix(harnessDir, harnessName)} ${harnessDir}/tools/aidlc.ts`;
 }
 
 function substituteInvocationTokens(
@@ -223,7 +223,11 @@ function substituteInvocationTokens(
   harnessDir: string,
   invoke = copyInvoke(harnessDir),
 ): string {
-  const toolPrefix = invoke === "aidlc" ? `${TRUSTED_COMMAND_PREFIX} ` : `${copyLaunchPrefix(harnessDir)} ${harnessDir}/tools/`;
+  // A copy tree's tool prefix is its dispatcher's launch, in that harness's spelling.
+  const dispatcher = `${harnessDir}/tools/aidlc.ts`;
+  const toolPrefix = invoke === "aidlc"
+    ? `${TRUSTED_COMMAND_PREFIX} `
+    : invoke.endsWith(dispatcher) ? invoke.slice(0, -"aidlc.ts".length) : `${copyLaunchPrefix(harnessDir)} ${harnessDir}/tools/`;
   return s
     .replace(INVOKE_TOKEN, invoke)
     .replace(TOOL_PREFIX_TOKEN, toolPrefix)
@@ -453,14 +457,18 @@ function transform(
     const source = basename(srcPath) === "aidlc-version.ts"
       ? stampVersionModule(content.toString("utf-8"))
       : content.toString("utf-8");
+    // The launch lands inside string literals, so a quoted config argument's quotes are escaped.
     return Buffer.from(
-      substituteInvocationTokens(source, harnessDir, invoke),
+      substituteInvocationTokens(source, harnessDir, invoke.replaceAll('"', '\\"')),
       "utf-8",
     );
   }
+  // Hook, settings and other structured files keep the bare launch: the host
+  // runs or matches them itself, and a quote inside their strings would need
+  // escaping.
   if (/\.(?:hook|json|toml)$/.test(srcPath)) {
     return Buffer.from(
-      substituteToken(content.toString("utf-8"), harnessDir, invoke, letters),
+      substituteToken(content.toString("utf-8"), harnessDir, invoke === "aidlc" ? invoke : copyInvoke(harnessDir), letters),
       "utf-8",
     );
   }
@@ -919,7 +927,7 @@ function emitActiveSpace(outRoot: string): void {
 function buildTree(
   m: HarnessManifest,
   outRoot: string,
-  invoke = copyInvoke(m.harnessDir),
+  invoke = copyInvoke(m.harnessDir, m.name),
 ): string[] {
   const harnessDir = m.harnessDir;
   const treeRoot = join(outRoot, harnessDir);
@@ -1176,10 +1184,15 @@ const LAUNCH_CONFIG_TEXT =
 // spelling rewriteNativeInvocations turns into `aidlc` for the native tree; here
 // the copy tree's launches get the two options after `bun`, the config path
 // written as the script's path is. Allow, ask and deny lines are launches too.
+// Markdown, where the agent reads the commands it runs, takes the harness's
+// own spelling (copyLaunchPrefix), but a launch that opens a double-quoted
+// string (a JSON example's value) keeps the bare one, so the example stays
+// JSON; hook, settings and other structured files keep the bare one.
 // TypeScript files are left alone: their code takes the owner itself.
 function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
   const dir = escapeRegExp(m.harnessDir);
   const options = copyLaunchPrefix(m.harnessDir).slice("bun ".length);
+  const prose = copyLaunchPrefix(m.harnessDir, m.name).slice("bun ".length);
   const launch = new RegExp(
     String.raw`\bbun([ \t]+)(\\?["'])?(\$\{?CLAUDE_PROJECT_DIR\}?/)?(?=${dir}/(?:tools|hooks)/aidlc)`,
     "g",
@@ -1187,12 +1200,13 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
   const cursorShell = `Shell(bun:${m.harnessDir}/`;
   for (const file of walk(outRoot)) {
     if (!/\.(?:md|mdc|json|toml|hook)$/.test(file)) continue;
+    const markdown = /\.(?:md|mdc)$/.test(file);
     const value = readFileSync(file, "utf-8");
     const rewritten = value
-      .replace(launch, (_match, space: string, quote = "", root = "") =>
+      .replace(launch, (_match, space: string, quote = "", root = "", at: number, text: string) =>
         root
           ? `bun${space}${quote}--config=${root}${m.harnessDir}/tools/${BUN_LAUNCH_CONFIG}${quote} --no-env-file ${quote}${root}`
-          : `bun${space}${options} ${quote}`)
+          : `bun${space}${markdown && text[at - 1] !== '"' ? prose : options} ${quote}`)
       .replaceAll(cursorShell, `Shell(bun:${options} ${m.harnessDir}/`);
     if (rewritten !== value) writeFileSync(file, rewritten);
   }

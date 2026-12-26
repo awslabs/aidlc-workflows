@@ -55,7 +55,7 @@ import {
 } from "../harness/release-journey.ts";
 import { assertTuiDriveKill } from "../harness/tui-fixtures.ts";
 import { resolveTuiRuntime, tuiUnavailableReason } from "../harness/tui-runtime.ts";
-import { installedKiroCliVersion, kiroCliAsksWorkspaceTrust, kiroCliV2Args } from "../harness/kiro-cli-launch.ts";
+import { installedKiroCliVersion, kiroCliAsksWorkspaceTrust, kiroCliV2Args, kiroSessionCredits } from "../harness/kiro-cli-launch.ts";
 
 const DRIVER = join(import.meta.dir, "..", "harness", "tui-drive.ts");
 const { bin: DRIVE_BIN, prefix: DRIVE_PREFIX } = resolveTuiRuntime(DRIVER);
@@ -94,8 +94,8 @@ function type(session: string, text: string): void {
   drive(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
 }
 
-// Kiro's input footer when it waits for the person, and the credits line it
-// prints at the end of every answer (this turn's and the session's credits).
+// Kiro's input footer when it waits for the person. The credits line Kiro
+// prints at the end of every answer is read by kiroSessionCredits.
 const IDLE = "ask a question or describe a task";
 // A permission prompt: the conductor's own card ("<tool> requires approval",
 // Allow preselected), or the card Kiro CLI 2.32.0 shows for a delegated agent's
@@ -103,10 +103,6 @@ const IDLE = "ask a question or describe a task";
 // preselected). The option line is matched, not the count line above it.
 // Enter takes the preselected answer on both.
 const PROMPT = /requires approval|Approve all pending/;
-function sessionCredits(text: string): number | undefined {
-  const all = [...text.matchAll(/Credits: turn [\d.]+ \S+ session ([\d.]+)/g)];
-  return all.length ? Number(all[all.length - 1][1]) : undefined;
-}
 
 function kiroVersion(): string | null {
   const out = installedKiroCliVersion();
@@ -185,7 +181,7 @@ describe("t-tui-kiro-release-journey: a person's first day on Kiro CLI, before e
             expect(waitFor(session, "aidlc", remainingWorkMs(), 400)).toBe(true);
             expect(waitFor(session, IDLE, remainingWorkMs(), 600)).toBe(true);
             for (const [index, line] of RELEASE_JOURNEY_TURNS.entries()) {
-              const before = sessionCredits(screen(session)) ?? 0;
+              const before = kiroSessionCredits(screen(session)) ?? 0;
               const started = Date.now();
               type(session, line);
               // The turn ends when Kiro prints its credits line again and waits for the person.
@@ -198,7 +194,7 @@ describe("t-tui-kiro-release-journey: a person's first day on Kiro CLI, before e
                   drive(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
                   return false;
                 }
-                return (sessionCredits(now) ?? 0) > before;
+                return (kiroSessionCredits(now) ?? 0) > before;
               }, remainingWorkMs);
               if (!ended) report.problems.push(`"${line}" had not ended when the journey's time ran out`);
               report.turns.push({ line, seconds: Math.round((Date.now() - started) / 1000) });
@@ -210,7 +206,7 @@ describe("t-tui-kiro-release-journey: a person's first day on Kiro CLI, before e
             }
             last = evidenceOf(() => lastScreen(session));
             // Credits are read off the last screen's credits line; without one they are left out.
-            report.extra = { credits: typeof last === "string" ? sessionCredits(last) : undefined, "permission prompts": prompts };
+            report.extra = { credits: typeof last === "string" ? kiroSessionCredits(last) : undefined, "permission prompts": prompts };
           }, () => {
             const final = last ?? evidenceOf(() => lastScreen(session));
             return { ...releaseJourneyEvidence(project.proj), screen: typeof final === "string" ? screenTail(final) : final };

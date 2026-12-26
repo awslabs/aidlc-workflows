@@ -134,6 +134,22 @@ export function hookGroupMemberNames(target: string): string[] {
   return (hookGroupMembers(target) ?? []).map((member) => member.hook);
 }
 
+/**
+ * Whether a settings.json row is the one 2.8.0 to 2.11.0 shipped for a check
+ * this group runs since: that check, on that event, for the tools it named. The
+ * same check on another event or for other tools is a row the person wrote.
+ */
+export function replacedByHookGroup(
+  target: string,
+  hook: string,
+  event: string,
+  matcher: unknown,
+): boolean {
+  return event === "PreToolUse" && (hookGroupMembers(target) ?? []).some((member) =>
+    member.hook === hook && member.matcher === `^(?:${matcher})$`
+  );
+}
+
 export const PINNED_TOP_LEVEL_ROUTES = [
   "next",
   "continue",
@@ -229,8 +245,8 @@ export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
   adopt: { name: true, options: [], usage: "unit adopt <unit>" },
   amend: {
     name: true,
-    options: ["input", "answer", "file", "message", "request-file", "person-words"],
-    usage: "unit amend <unit> --input <file> --answer <approve|reject> [--file <text the lead approves>] " +
+    options: ["input", "answer", "proposal", "file", "message", "request-file", "person-words"],
+    usage: "unit amend <unit> --input <file> --answer <approve|reject> [--proposal <revision>] [--file <text the lead approves>] " +
       "[--message <id>] (--request-file <file> | --person-words <text>), or unit amend --input <file> " +
       "[--file <file with the lead's new text>] [--message <id>] (--request-file <file> | --person-words <text>) " +
       "for the lead's own change",

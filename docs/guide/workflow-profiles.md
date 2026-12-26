@@ -234,9 +234,10 @@ and you can explicitly grant or revoke autonomy during Construction.
 Approval policy and execution are separate. To fan out eligible Code Generation
 batches, explicitly choose stage-major order and swarm execution; guided and
 automatic batch completion are both supported. Unit-major stays serial.
-Plan Approval for every Unit, verification command selection, and pre-generation
-summary confirmation still need your answer; eligible swarm plans can share one
-**Approve Plans** presentation with individual receipts. The recorded,
+Verification command selection and, when it is on, pre-generation summary
+confirmation still need your answer, and so does Plan Approval for every Unit
+while [plan approval](13-customization.md#plan-approval) is on; eligible swarm plans can share one question with
+**Approve all**, with individual receipts. The recorded,
 human-authorized verification command is reused at every Unit/batch checkpoint;
 changing it requires a new human receipt. The failures Construction stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still halt. Existing workflows retain their
 recorded iteration and legacy behavior when the new checkpoint/execution fields

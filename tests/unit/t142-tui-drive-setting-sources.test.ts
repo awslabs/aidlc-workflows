@@ -787,6 +787,69 @@ ${PROMPT_ROWS}`;
     expect(numberedQuestion(wrapped)?.reply).toBe("2");
   });
 
+  // Three questions in one message, each with a list of its own: names with
+  // gaps, and one question, one last choice and the example reply on two rows.
+  // The older message above shows a file with an answer in it.
+  const BATCH = `
+\u23fa Update(report/questions.md)
+  \u23bf  Added 1 line, removed 1 line
+      41 -[Answer]:
+      41 +[Answer]: 1. Weekly, on Mondays
+      42
+      43  ## Q8. Who reads it?
+
+\u23fa Three more about the report. Ready?
+
+  Q3. Which parts should it hold? (more than one is fine)
+  1. Summary
+  2. Charts
+  3. Something else
+
+  Q4. Which days should the figures cover, now that the week in
+  the office starts on Sunday? (more than one is fine)
+  1. Weekdays
+  2. Weekend
+  3. Public holidays, each with the figures of the day before and
+     of the day after beside them
+
+  Q8. Who reads it? (one only)
+  1. The team
+  2. The whole office (Recommended)
+
+  A short line will do, like Q3: 1,3; Q4:
+  2,3; Q8: 1. Or write it as you like.
+
+\u273b Worked for 41s
+${PROMPT_ROWS}`;
+
+  test("answers every list of a message, question by question, in one reply", () => {
+    expect(numberedQuestion(BATCH)).toEqual({
+      choices: ["Summary", "Charts", "Something else", "Weekdays", "Weekend", "Public holidays, each with the figures of the day before and", "The team", "The whole office (Recommended)"],
+      choice: "Summary; Weekdays; The whole office (Recommended)",
+      reply: "Q3: 1; Q4: 1; Q8: 2",
+    });
+    const rule = "\u2500";
+    const repainted = BATCH.replace("\u23fa Three more", `\u25cf${rule}Three more`)
+      .replace("  2. Weekend", `  2.${rule}Weekend${rule.repeat(40)}`)
+      .replace("  Q8. Who", `${rule.repeat(80)}\n  Q8.${rule}Who`);
+    expect(numberedQuestion(repainted)?.reply).toBe("Q3: 1; Q4: 1; Q8: 2");
+    // The example breaks between a name and its number.
+    expect(numberedQuestion(BATCH.replace("like Q3: 1,3; Q4:\n  2,3;", "like Q3:\n  1,3; Q4: 2,3;"))?.reply).toBe("Q3: 1; Q4: 1; Q8: 2");
+  });
+
+  test("types the reply in the form the message shows, else in a plain one", () => {
+    const named = ["  Q1. Which chart?", "  1. Bar", "  2. Line (Recommended)", "  Q2. Which colour?", "  1. Red", "  2. Green"];
+    const batch = asked("Two questions about the report:", named);
+    expect(numberedQuestion(batch)?.reply).toBe("Q1: 2; Q2: 1");
+    const hint = "Reply with each question's number and the number of your choice (for example Q1: 2, Q2: 1), or just tell me.";
+    expect(numberedQuestion(batch.replace("Reply with a number (or just tell me).", hint))?.reply).toBe("Q1: 2, Q2: 1");
+    // The example's own names need not be the names of these questions.
+    const later = batch.replace("Q1. Which", "Q6. Which").replace("Q2. Which", "Q9. Which");
+    expect(numberedQuestion(later.replace("Reply with a number (or just tell me).", hint))?.reply).toBe("Q6: 2, Q9: 1");
+    const unnamed = asked("Which chart?", ["  1. Bar", "  2. Line (Recommended)", "", "  Which colour?", "  1. Red", "  2. Green"]);
+    expect(numberedQuestion(unnamed)?.reply).toBe("question 1: 2; question 2: 1");
+  });
+
   test("leaves alone numbered lines that are not such a question", () => {
     const tail = `\n\u273b Worked for 41s\n${PROMPT_ROWS}`;
     const diff = `
@@ -800,20 +863,29 @@ ${PROMPT_ROWS}`;
 ${tail}`;
     const summary = `\n\u23fa The report now has:\n\n  1. A bar chart\n  2. A table\n  3. A summary\n${tail}`;
     const questionAfter = `\n\u23fa The report now has:\n\n  1. A bar chart\n  2. A table\n\n  Shall I add a heat map too?\n${tail}`;
-    const batch = asked("Two questions about the report?", ["  Q1. Which chart?", "  1. Bar", "  2. Line", "  Q2. Which colour?", "  1. Red", "  2. Green"]);
+    // Several lists, one of them with no question of its own: the summary below
+    // follows a choice whose second row holds a "?", the one above has none.
+    const listBelow = asked("Which chart?", ["  1. Bar", "  2. Line, or would the team rather read a plain", "     table? Say so", "  The report now has:", "  1. A title", "  2. A date"]);
+    const listAbove = asked("The report now has:", ["  1. A title", "  2. A date", "", "  Which chart?", "  1. Bar", "  2. Line"]);
+    const namedNoQuestion = asked("Ready?", ["  Q1. The charts:", "  1. Bar", "  2. Line", "  Q2. Which colour?", "  1. Red", "  2. Green"]);
+    const laterNotFromOne = asked("Two questions:", ["  Q1. Which chart?", "  1. Bar", "  2. Line", "  Q2. Which colour?", "  2. Red", "  3. Green"]);
+    const laterSingle = asked("Two questions:", ["  Q1. Which chart?", "  1. Bar", "  2. Line", "  Q2. Which colour?", "  1. Red"]);
     const notFromOne = asked("Which chart should the weekly report open with?", ["  2. Bar chart", "  3. Line chart", "  4. Pie chart"]);
     const single = asked("Which chart should the weekly report open with?", ["  1. Bar chart"]);
     const newer = CHART_QUESTION.replace("\u273b Worked for 41s", "\u23fa Saved your choice to the questions file.\n\n\u273b Worked for 41s");
     // A Windows repaint glued a rule cell into the newest message's marker row,
     // below an older message that asked something.
     const gluedSummary = `\n\u23fa Which chart should the weekly report open with?\n\n\u25cf\u2500The report now has:${"\u2500".repeat(40)}\n\n  1. A bar chart\n  2. A table\n${tail}`;
-    for (const grid of [diff, summary, questionAfter, batch, notFromOne, single, newer, gluedSummary]) {
+    for (const grid of [
+      diff, summary, questionAfter, notFromOne, single, newer, gluedSummary, listBelow, listAbove, namedNoQuestion, laterNotFromOne, laterSingle,
+    ]) {
       expect(gridShowsIdlePrompt(grid), grid).toBe(true);
       expect(numberedQuestion(grid), grid).toBeNull();
     }
     const menu = `${CHART_QUESTION.replace("  1. Bar chart", "\u276f 1. Bar chart")}\nEnter to select \u00b7 \u2191/\u2193 to navigate \u00b7 Esc to cancel\n`;
     const working = CHART_QUESTION.replace("\u273b Worked for 41s", "\u273b Charting\u2026 (3s \u00b7 esc to interrupt)");
-    for (const grid of [menu, working]) expect(numberedQuestion(grid), grid).toBeNull();
+    const batchWorking = BATCH.replace("\u273b Worked for 41s", "\u273b Charting\u2026 (3s \u00b7 esc to interrupt)");
+    for (const grid of [menu, working, batchWorking]) expect(numberedQuestion(grid), grid).toBeNull();
   });
 });
 

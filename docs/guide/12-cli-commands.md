@@ -344,9 +344,18 @@ its path, and `set-unit-ownership team` refuses with that line. See
 
 ---
 
-### `/aidlc park` - Park the workflow
+### `/aidlc park` - Park the workflow<a id="aidlc-park-park-the-workflow"></a>
 
 Stop cleanly at the current inter-stage boundary so the workflow can be picked up in a later session, or by someone else after the `aidlc/` tree is committed and pulled.
+
+Parking is also how you do something in the project without AI-DLC for a while, such as a bug fix that is not part of this work: park, then ask the agent for it in the chat as you normally would. While the work is parked, AI-DLC does nothing more on it and stays out of your way: you and the agent can change your own files in the project. The parked work stays saved as it was. When you are done, tell the agent to carry on, or type `/aidlc --resume`, also in a new chat, and the work picks up where you left it.
+
+Two cases work differently:
+
+- If your team has locked Guard Policy to strict and you park at Code Generation, only a document of your own (Markdown or plain text) can change until the code plan is written; after that the files the plan names wait for the build, and any other file of yours can change. The lock holds until your team changes the file that holds it.
+- If you build a team's Unit in your own checkout of it, parking there changes nothing at Code Generation: only a document of yours can change until that Unit's code plan is written, and then the files it names are stopped until it is approved.
+
+If you lead a team's work, a Unit that is merged while your work is parked is marked done on the team's plan only once you bring the work back. Meanwhile your teammates are already offered the Units that were waiting for it, as soon as their own copy of each repository shows the merge; if you turned on the lead's sign-off (`/aidlc unit lead-sign-off on`), those Units wait until you are back and have signed it off.
 
 **Syntax:**
 
@@ -354,7 +363,7 @@ Stop cleanly at the current inter-stage boundary so the workflow can be picked u
 /aidlc park
 ```
 
-**Behavior:** The engine routes the verb to `aidlc engine orchestrate park --person-asked` (the engine's own park, covered by the engine commands AI-DLC pre-approves, so the agent runs it without a permission prompt), which emits `WORKFLOW_PARKED`, records the park marker in the state file, and reports the stage it parked at. No stage is advanced and nothing is marked complete. Parking is refused when no workflow is active or the workflow is already Completed. In a Unit-scoped team checkout (a Construction worktree carrying a Unit scope stamp) the same command parks that Unit locally instead: it writes a checkout-local Unit park marker, leaves the shared workflow state untouched, and emits a `parked` directive through the routed command; the next `/aidlc` in that checkout reports the Unit as parked there. Resume with `/aidlc --resume`, which clears whichever marker applies and continues. The verb is sole-token: `park` inside a longer sentence is treated as a description of work, so ask the conductor to park in prose or type the bare verb.
+**Behavior:** The engine routes the verb to `aidlc engine orchestrate park --person-asked` (the engine's own park, covered by the engine commands AI-DLC pre-approves, so the agent runs it without a permission prompt), which emits `WORKFLOW_PARKED`, records the park marker in the state file, and reports the stage it parked at. No stage is advanced and nothing is marked complete. Parking is refused when no workflow is active or the workflow is already Completed. In a Unit-scoped team checkout (a Construction worktree carrying a Unit scope stamp) the same command parks that Unit locally instead: it writes a checkout-local Unit park marker, leaves the shared workflow state untouched, and emits a `parked` directive through the routed command; the next `/aidlc` in that checkout reports the Unit as parked there. Resume with `/aidlc --resume`, which clears whichever marker applies and continues. Under "Continue automatically", a stop you ask for parks as yours, also when you ask for it in the message that turned "Continue automatically" on ("Continue automatically from here, but stop after this unit"), and the work resumes on "Continue automatically". The verb is sole-token: `park` inside a longer sentence is treated as a description of work, so ask the conductor to park in prose or type the bare verb.
 
 The per-user cursor `aidlc/spaces/<space>/intents/active-intent` is gitignored, so a teammate who pulls a parked workflow selects it with `/aidlc intent <name>` before `/aidlc --resume`.
 
@@ -645,9 +654,10 @@ results.
 **Batch limits.** A pathless `onboard` and `sync` apply the 20-document/256 MiB
 limits to new and changed work, not to already-current catalog rows. Rows `sync`
 reads again unchanged (an extractor installed, a reader added) take the room the
-limits leave, and the rest are read by the following runs of `sync`. An
-already-reconciled catalog can be larger. When a work batch exceeds a cap, onboard
-the affected files individually before syncing again. Nothing is indexed when a cap
+limits leave, and the rest are read by the following runs of `sync`. Word, Excel
+and HTML files that an older version of AI-DLC read are all read again in one `sync`,
+outside those limits. An already-reconciled catalog can be larger. When a work batch
+exceeds a cap, onboard the affected files individually before syncing again. Nothing is indexed when a cap
 is hit, so the refusal is never half-finished. A single document over 32 MiB is
 refused without being read at all; the message says so, because "refused" and "read,
 then refused" have very different costs on a large file.
@@ -664,7 +674,8 @@ document). Scoping to an intent that has finished is refused unless you add
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
 install: a Word file's paragraphs and tables, and every sheet of a workbook as a
 table, with each formula's last saved result (dates and numbers as the file stores
-them; images, charts, comments and headers are not read). HTML pages (`.html`,
+them; images, charts, comments, headers and a cell past column XFD, Excel's last
+column, are not read). HTML pages (`.html`,
 `.htm`) are read by AI-DLC itself too: their text, without markup, styles, scripts or
 embedded images, and their tables as tables, read as UTF-8 when the bytes are UTF-8,
 otherwise in the charset the page declares, otherwise as Windows-1252. To keep a
@@ -1068,13 +1079,30 @@ offers it once when your copy changed. At the lead's project, the owner of the s
 plan is asked once, with the path of the team's version (after a "Not now" it
 is not put again, and the board offers the choice once in each later chat), and
 the agent runs
-`amend <unit> --input <file> --answer <approve|reject> --request-file <file>`
+`amend <unit> --input <file> --answer <approve|reject> --proposal <revision> --request-file <file>`
 (`--input` the change's file as its record path, or a file name only one change
 waiting on that Unit ends with; otherwise nothing is recorded, and the refusal
 names each change that waits with its path)
 with their reply written to that file: their own words after the question was
 shown, not empty and not the agent's. The record keeps their reply as they typed
 it, from the message it came in (the agent names another with `--message <id>`).
+Keep `--proposal` from the question or board offer. If the team replaces the
+proposal before you answer, neither approval nor rejection is recorded. Open
+the current proposal and decide on that version. A direct command without
+`--proposal` still answers the current pending change.
+
+When a change is turned down and the build's copy still holds exactly that text,
+the build's next step puts the approved version back and says so; the
+turned-down text stays on the proposal's record. This happens once, on the
+computer the change was sent from: the turn-down leaves a copy with further
+edits, the same text put there later, and the copy on another computer of the
+builder's as they are, and the step says the build carries on with them. When
+the approved version was put back and a stage was made with the turned-down text
+before the answer came, that step names the first such stage: it stays as it is,
+and the builder can ask to have it redone with the approved version. What was
+pushed or merged before the answer stays as it was built. If the builder pushes
+with their own text still in that input, the lead hears it once.
+
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
@@ -1160,7 +1188,15 @@ command yourself. The agent cannot switch it off on its own, and a run with nobo
 because off means results stop waiting for you. Turning it on is always allowed. While it is on, a taken Unit counts as done only once the
 lead signed its result off and every repo it changed merged. A Unit with no result at
 the lead's project that you count merged in your own words is done on that word: there
-is nothing to sign off. The lead's project asks
+is nothing to sign off.
+
+Your sign-off covers the files AI-DLC recorded for the Unit, as the pushed result
+has them in each repository. If a later push changes one of them, the question
+comes once more, as it does for a new push after a turn-down or a send-back. A
+push that only adds AI-DLC's notes keeps your sign-off, and a Unit already marked
+done stays done. A sign-off you gave on an earlier release stays as it was.
+
+The lead's project asks
 once as a result arrives, and past the Unit stages a move kept, at the step that
 records its merge while a stage is left (after the last one, the work's end says
 it waits); the answer counts, so after a "Not now" the question is not
@@ -1649,6 +1685,7 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 |-------|-------------------|
 | Prerequisites | Self-contained binary, or `bun` on PATH for a copy install |
 | Installed runtime | Active machine version and installed harness distributions, when using the binary channel |
+| Git start time | Starts git three times (`git --version`, which reads nothing of your project), measures each start and shows the fastest under `--verbose`. At 100 ms or more, or when git has not answered in 5 seconds, it is a warning with the time and the git it started: AI-DLC starts git many times while it works, so its steps take longer on such a machine. Run doctor again when the machine is quiet; if it still warns, show the row to whoever looks after the machine. On Windows, when it warns at 100 ms or more and the folder `git --exec-path` names holds a different `git.exe` (not a copy of the first), doctor times that one too and names it when it starts at least a tenth faster. Advisory - never fails |
 | Project stamp | Project distribution/version compared with the engine that serves the project: the release `.aidlc-version` pins, or else the running release |
 | Hook presence | Every framework hook wired by `settings.json` exists in `.claude/hooks/`; a wired-but-missing hook fails loudly. AI-DLC's status line is checked from your own `.claude/settings.local.json` when you turned it on; it only shows progress, so an `aidlc-statusline.ts` nobody wired is never reported as enforcement that is off. Sourcing the expected roster from `settings.json` means adding a hook there auto-checks it |
 | Hooks enabled (Claude Code) | `disableAllHooks: true` is not the resolved value across Claude Code's settings layers (enterprise managed file plus alphabetical `managed-settings.d/` fragments → `.claude/settings.local.json` → `.claude/settings.json` → `~/.claude/settings.json`, highest-precedence definition wins). A resolved `true` silently skips every present hook, so it fails loudly and names the layer |
@@ -1664,7 +1701,7 @@ When a workflow has issues, `--doctor` also lists the structured findings in its
 | Hook heartbeats | `.aidlc-engine/hooks-health/` contains timestamps from hook executions (for a record with none of its own, the beat of the turn that created it, written just before the record existed, counts for its first five minutes). No heartbeat is advisory only before workflow progress; once work advances it fails, and a newest heartbeat more than five minutes behind the newest stage/gate event fails as stopped, with the harness's own step to get its hooks running (on Claude Code, `"disableAllHooks": false` in `.claude/settings.local.json`, or the organization policy; when `.claude/settings.json` is missing, not valid JSON or registers none of AI-DLC's hooks, that file's repair instead). Heartbeats stay in the clone whose hooks wrote them, while audit records travel in git, so when only other clones' audit records show the progress (a teammate's work you pulled) it is a warning instead, `This workflow was run in another clone (<machine>); this clone has no hook record for it yet`, with nothing to fix in this clone |
 | Claude managed hook policy | On the Claude harness only, uses the existing managed-settings resolver (`AIDLC_MANAGED_SETTINGS_PATH`, current and legacy Windows paths, macOS, Linux/WSL) plus alphabetical `managed-settings.d/` fragments and fails when effective `allowManagedHooksOnly` is `true` |
 | Your replies are not being recorded | When stage/gate events exist but the audit has no `HUMAN_TURN`, warns that the person's replies are not being recorded (so the next approval will be refused), with the harness's own hook step as the fix |
-| Hook drops | Surfaces any `.aidlc-engine/hooks-health/<hook>.drops` telemetry - each records a failure a hook swallowed to avoid breaking your tool call - with the drop count, last timestamp, and most frequent reasons per hook, and the remediation (inspect, then delete the file). A hook whose latest failure is under 24 hours old is a warning shown without `--verbose` (`Hook failures, the latest within the last day`), counting every failure; it clears a day later or when the file is deleted. Each reason is shown only up to its first colon, the hook's own summary, with secrets redacted; the detail after it stays in the file. Older failures, and `[advisory]` lines from the plugin compose hook, are a passing advisory row. A hook's normal decisions (the Stop hook letting a turn end because you have to answer first) go to `<hook>.trace` instead and are never counted. Only a `[degraded]` drop (a half-applied plugin compose) fails |
+| Hook drops | Surfaces any `.aidlc-engine/hooks-health/<hook>.drops` telemetry - each records a failure a hook swallowed to avoid breaking your tool call - with the drop count, last timestamp, and most frequent reasons per hook, and the remediation (inspect, then delete the file). A hook whose latest failure is under 24 hours old is a warning shown without `--verbose` (`Hook failures, the latest within the last day`), counting every failure; it clears a day later or when the file is deleted. Each reason is shown only up to its first colon, the hook's own summary, with secrets redacted; the detail after it stays in the file. Older failures, and `[advisory]` lines from the plugin compose hook, are a passing advisory row. A hook's normal decisions (the Stop hook letting a turn end because you have to answer first) go to `<hook>.trace` instead and are never counted. On GitHub Copilot, the times AI-DLC worked out a step and could not pass it to the agent (for example because working out the step took longer than GitHub Copilot will wait, or because the chat moved on first) are counted apart, in their own row (`Steps not passed to the agent`). It says how many times in the last day (and in all, when that is more), when the latest was, what can cause it, and what to do; it is a warning while the latest is under a day old and a passing row after that. Only a `[degraded]` drop (a half-applied plugin compose) fails |
 | Workspace source boundary binds | Only when workflow state exists: runs the same workspace source walk Plan Approval binds a plan to. Passes with the first 12 hex characters of the fingerprint; fails naming the reason code and path (for example `budget-entries at .`, `dangling-symlink at linked/src`, `excluded-path at node_modules/pkg`), says what the plan question does under the settings in force, and gives the repair text: add the offending path to the exclude list in `.aidlc-source-paths.json`, declare real source under an excluded directory in its paths list, or remove the broken symlink, then run `next`. Under Guard Policy strict with plan approval on it says Plan Approval decisions are refused and adds the last resort, only on your own word: ask the assistant in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files. Otherwise it says the plan question is asked as usual (with plan approval off, the plan is built as written) and the build starts without a check of the project's files |
 | Current step out of date | Only while it lasts: the step the assistant was working from went out of date (the chat was compacted, or the workflow state changed after the step was issued). Says when and why, and, when known, which state lines changed and which AI-DLC command wrote them; the fix is `next` as its own command, which hands the current step out again and keeps an approval that still matches (warning - never fails) |
 | State drift | the active intent's `aidlc-state.md` matches the last `WORKFLOW_COMPLETED` in the audit |
@@ -2876,6 +2913,16 @@ none of its words. The id is
 engine-to-agent text and is never shown to the person.
 See [Hooks and Tools](../reference/06-hooks-and-tools.md#read-only-audit-commands) for pairing rules, ordering, and filters.
 
+At the summary confirmation, the Plan Approval question and the Construction
+policy and verification command questions, `--details` also takes the option's
+number in the order it was shown, so a reply in any language names its choice:
+the number alone (`--details "1"`, `"1."` or `"(1)"`), the number with that same
+option's English label (`--details "2. Request changes"`), or the number, a colon
+and what the person asked to change (`--details '2: rename the handler'`). No
+other words after the number are read: for "1. Está correto" the agent passes
+`--details "1"`. A number the question did not offer, or one followed by another
+option's label (`--details "2. Looks correct"`), names no choice and is refused.
+
 ### `aidlc engine log install` - a system install the person asked for
 
 ```bash
@@ -3126,8 +3173,8 @@ replaces the session's prior challenge and response; a successful answer appends
 the audit event before consuming both. An append failure leaves the same response
 retryable; stale, mismatched, and successfully consumed responses are refused.
 A reply that approves (the agent reads the person's reply and passes
-`--details "Approve"`; a bare number or another word is refused as naming no
-choice) emits the tool-owned
+`--details "Approve"`, or the option's number as shown; another word is refused
+as naming no choice) emits the tool-owned
 `VERIFICATION_COMMAND_RECORDED` receipt; one that asks for changes records only
 `QUESTION_ANSWERED` and means propose another command without setting state. A reply
 that picks neither is refused with the one follow-up to ask.
@@ -3540,7 +3587,7 @@ the committed approved baseline for recreation. The replacement can keep the
 same approval while other batch members continue or have already landed.
 Missing directories and unrelated old discard records do not authorize this
 recovery.
-Per-Unit approval remains mandatory however the question is presented.
+While [plan approval](13-customization.md#plan-approval) is on, each Unit's plan gets its own approval record, however the question is presented.
 See [Construction Execution](../reference/03-orchestrator.md#construction-execution).
 
 ### `aidlc engine worktree restore` — recover files from a set-aside attempt<a id="aidlc-engine-worktree-restore-recover-files-from-a-set-aside-attempt"></a>
@@ -3843,7 +3890,11 @@ one exception: when the compared file is the stage's own
 `inception/reverse-engineering/`, the compare removes it, whatever the verdict,
 and says so ("The scope draft has been removed.", or `"draft_removed": true`
 with `--json`). The fingerprint
-is a `git write-tree` over a temporary index restricted to the analyzed paths,
+covers every file git tracks under the analyzed paths, also one a `.gitignore`
+rule matches (committed with `git add -f`), and leaves out untracked ignored
+files. A knowledge base scanned before such tracked files counted is compared
+without them until its next scan. The fingerprint is a `git write-tree` over a
+temporary index restricted to those paths,
 with a temporary object store beside it: nothing is written into the
 repository's own `.git`, so it works where a harness sandbox keeps `.git`
 read-only, and it leaves no objects behind.
@@ -3983,7 +4034,9 @@ The command validates names, writes `.claude/tools/data/harness.json`, strips a 
 
 `/aidlc plugin sync` (`aidlc engine plugin sync`) runs installed plugin compose
 hooks from the host's plugin inventory, and prints `plugin sync complete: <n>
-plugin(s)` when it is done. It is safe to run repeatedly. It composes base
+plugin(s)` when it is done. It is safe to run repeatedly. While a rebase, merge,
+cherry-pick or revert is stopped in the project, a sync that a chat's start
+begins waits for a later chat's start; one you type runs. It composes base
 plugins first, then the plugins built on them (a plugin builds on core and at
 most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built
@@ -4052,7 +4105,7 @@ and `--json` for one result object.
 
 ### `aidlc-utility recompose` - in-flight plan flips
 
-`aidlc engine recompose [--skip <slug,...>] [--add <slug,...>] [--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] [--message <id>] [--reason <text>]` flips PENDING, ahead-of-cursor stages' plan suffixes on the live state file. Both flags accept comma-separated lists and can be repeated; all occurrences accumulate, with duplicate slugs counted once. Supply at least one flip and omit a flag when its list is empty. A bare flag, blank value, empty CSV element, unknown flag or extra positional argument is a usage error, and no flips are applied. The settings flags carry settings approved together with the flips: they are applied in the same state write, with their `CEREMONY_SET` or `REVIEW_CLASS_CHANGED` rows after `RECOMPOSED`, so one approval never leaves the plan half-changed. With `--message <id>` naming the person's message that approved them, the settings read `set by you` once the engine proves that message, as for `config set`. A setting on its own goes through `config set`. `--reason <text>` records why the plan changed on the `RECOMPOSED` row; the engine passes it when a jump puts a skipped stage back on the plan. On finished work (`Status: Completed`) it changes nothing: the refusal names the plans that run the stages asked for after the last one, and switching to one (`/aidlc --scope <plan>`) reopens the work there.
+`aidlc engine recompose [--skip <slug,...>] [--add <slug,...>] [--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] [--message <id>] [--reason <text>]` flips PENDING, ahead-of-cursor stages' plan suffixes on the live state file. Both flags accept comma-separated lists and can be repeated; all occurrences accumulate, with duplicate slugs counted once. Supply at least one flip and omit a flag when its list is empty. A bare flag, blank value, empty CSV element, unknown flag or extra positional argument is a usage error, and no flips are applied. The settings flags carry settings approved together with the flips: they are applied in the same state write, with their `CEREMONY_SET` or `REVIEW_CLASS_CHANGED` rows after `RECOMPOSED`, so one approval never leaves the plan half-changed. With `--message <id>` naming the person's message that approved them, the settings read `set by you` once the engine proves that message, as for `config set`. A setting on its own goes through `config set`. With no setting, `--message <id>` names the message the person asked for their skip in: when `--reason` is the engine's own reason for that skip, the `RECOMPOSED` row's Reason keeps their words after it, and a message that does not prove leaves the Reason as given. `--reason <text>` records why the plan changed on the `RECOMPOSED` row; the engine passes it when a jump puts a skipped stage back on the plan. On finished work (`Status: Completed`) it changes nothing: the refusal names the plans that run the stages asked for after the last one, and switching to one (`/aidlc --scope <plan>`) reopens the work there.
 
 ```bash
 # Equivalent ways to skip both stages after approval:
@@ -4122,7 +4175,7 @@ bun .claude/tools/aidlc-graph.ts ars --iae 0.30 --csu 0.80 --ve 0.40 --r 0.20 --
 
 `bun .claude/tools/aidlc-graph.ts validate-grid [--proposal <path>] [--strict] [--project-type <t>] [--keywords <csv>] [--guard-policy <strict|relaxed|off>] [--report] [--matched <stock-scope> | --custom]` validates an arbitrary `{"<stage>": "EXECUTE"|"SKIP"}` JSON grid. Without `--proposal` it reads the composer's proposal file, the `proposalPath` that `detect --json` prints. The proposal must name every compiled stage exactly once; missing stages, unknown stages, and invalid actions are errors. Lenient mode mirrors `validate-scope` (an off-path required producer is advisory); `--strict` hard-rejects it (the recompose posture). `--keywords` checks each granted keyword against the keywords existing scopes already have: a shared one is an advisory naming the other plan (`The hint "bug" is also bugfix's; the plan proposal lists it under both.`), and the grid still validates (the composer runs this before the gate when keywords are granted, and `scope save --keywords` saves the hint and prints the same line). `--guard-policy` (or a `guardPolicy` member beside `stages`; the retired `--change-control` flag and `changeControl` member still resolve) checks the composer's proposed Guard Policy value: anything but `strict`, `relaxed`, or `off` is an error, a `relaxed` or `off` proposal under a memory layer's `Mode: strict` is refused naming that file, and the accepted value is echoed as both `guard_policy` and `change_control`. A `scopeSettings` member beside `stages` checks the composer's six scope settings: it must name exactly `sensors`, `learnings`, `summary_confirmation`, `plan_approval`, and `collaborators` (each `on` or `off`) and `review_cap` (`adversarial`, `advisory`, or `none`); an unknown key, a missing key, or any other word is an error. The accepted values are echoed as `scope_settings`, and `summary.off` lists what they switch off. `--matched <stock-scope>` or `--custom` names the composer's route for a front/report proposal: either one requires `scopeSettings` and a Guard Policy. Neither route writes a scope file. `--matched` rejects a grid that differs from that stock scope and a Guard Policy below its default (a stricter value is one creation applies); any other setting may differ, except that plan approval cannot be off where the scope the plan runs on has it on (only the person turns it off, in their own words at the gate), and a passing run echoes `routing`, `matched_scope`, and `creation_settings`, the typed changes applied to this piece of work at creation (for example `{"learnings": "off", "review": "adversarial"}`). `--custom` picks the stock scope the plan runs on, the nearest one whose Guard Policy default is the proposal's or lower (any one for `strict`) and that adds nothing the gate does not show (no walking skeleton, and no test strategy other than the plan's depth); with `--project-type greenfield` it prefers one meant for new work over a scope marked `existing_code: true` (`bugfix`, `refactor`, and `security-patch` ship marked) whenever one qualifies, and a passing run echoes `routing`, `base_scope`, `plan_changes` (the `skip` and `add` stage lists that turn that scope's grid into the plan), `creation_settings` against that scope, and `creation_depth` when the proposal's `depth` member differs from that scope's; it requires that `depth` member (`minimal`, `standard`, or `comprehensive`) and rejects a Guard Policy that no stock scope defaults to or below, and a plan that skips an initialization stage. During a front compose, a passing `--matched` or `--custom` run keeps that plan for the request the compose step opened, with its `creation_depth`, its `creation_settings` and a Guard Policy above that scope's default, so approving a custom plan creates the stages, depth and settings the gate showed. Every run without `--matched` also echoes `custom_start`, the `guard_policy` and `scope_settings` a custom plan starts from: the `classic` scope's, whichever stock scope the plan runs on (omitted when `classic` is not an enabled scope). Every run also echoes `matched_start`, the `depth`, `guard_policy` and `scope_settings` of the stock scope a matched plan carries (the one `--matched` names, else the nearest), so the composer takes them from the validator instead of a scope file. Any `on` ceremony that a kill switch (`AIDLC_DISABLE_*`, set or recorded) forces off on this machine gets an advisory too, since the scope stores `on` but the ceremony will not run. The result also carries `nearest_stock`: every graph/plugin-authored stock scope ranked by grid distance from the proposal (`{scope, diff, differs}` ascending, composer-authored scopes excluded), so the composer's matched-vs-custom verdict is the validator's number rather than an LLM recount. `--report` is the composer's run for a code-findings report: `nearest_stock` then ranks only `bugfix` and `security-patch`, `--custom` picks its base from those two, and `--matched` with any other scope is an error, so a report never lands on a lighter scope (such as `express`, with no reviewers or plan approval) whose grid happens to sit nearer. When the person names the scope for the report themselves, the composer runs without `--report`, so their choice stands.
 
-The `summary` counts the stages and approval gates the plan runs; its `shown` count, the stages after Initialization, is the number every line the person reads uses. With `--project-type greenfield` it leaves out Reverse Engineering, which creation skips on a new project, so the counts the plan offer shows are the ones creation prints. A passing `--custom` run adds `skipped_inputs` when the plan drops a stage the stock scope it runs on runs (the stages creation records as skipped; Reverse Engineering is left out on a new project, where creation skips it) or its own changes leave a stage it keeps without a required input that scope does not leave out: each skipped stage by name with the stages it keeps that use what it makes, none when no kept stage does (`[{"stage": "Units Generation", "used_by": ["Contract Design", "Functional Design", "Code Generation"]}, {"stage": "Deployment Execution", "used_by": []}]`), which the plan offer says once, in one line. A stock scope's own unmade inputs stay advisories only. A passing `--matched` or `--custom` run also adds `depth` (for example `"comprehensive"`) to the `summary`: the plan's depth, its own or, when it names none, that of the stock scope it runs on. Unless the person set a depth themselves, the work is created at that depth and the plan offer names it on its plan line.
+The `summary` counts the stages and approval gates the plan runs; its `shown` count, the stages after Initialization, is the number every line the person reads uses. With `--project-type greenfield` it leaves out Reverse Engineering, which creation skips on a new project, so the counts the plan offer shows are the ones creation prints. A passing `--custom` run adds `skipped_inputs` when the plan drops a stage the stock scope it runs on runs (the stages creation records as skipped; Reverse Engineering is left out on a new project, where creation skips it) or its own changes leave a stage it keeps without a required input that scope does not leave out: each skipped stage by name with the stages it keeps that use what it makes, none when no kept stage does (`[{"stage": "Units Generation", "used_by": ["Contract Design", "Functional Design", "Code Generation"]}, {"stage": "Deployment Execution", "used_by": []}]`), and `skipped_note`, the one line the plan offer says for them (`This plan skips Units Generation, which Contract Design, Functional Design and Code Generation use, and Deployment Execution.`). A stock scope's own unmade inputs stay advisories only. A passing `--matched` or `--custom` run also adds `depth` (for example `"comprehensive"`) to the `summary`: the plan's depth, its own or, when it names none, that of the stock scope it runs on. Unless the person set a depth themselves, the work is created at that depth and the plan offer names it on its plan line.
 
 ### `aidlc-sensor` — inspect and fire Sensors
 

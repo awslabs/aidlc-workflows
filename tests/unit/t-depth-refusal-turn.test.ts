@@ -61,7 +61,7 @@ describe("the call that took their depth word to next", () => {
     expect(recognised(commands)).toEqual(Object.fromEntries(commands.map((command) => [command, true])));
   });
 
-  test("a next line with no entry word first is read as it is written", () => {
+  test("a next line with no entry word is read as it is written", () => {
     expect(recognised([`${NEXT} --depth extreme`, `${NEXT} --resume --depth extreme`])).toEqual({
       [`${NEXT} --depth extreme`]: true,
       [`${NEXT} --resume --depth extreme`]: true,
@@ -73,18 +73,19 @@ describe("the call that took their depth word to next", () => {
     });
   });
 
-  test("the entry word anywhere after the first of next's own words is set aside, and the rest read as written", () => {
+  test("the entry word anywhere among next's own words is the call that took their line to next, whatever else is on it", () => {
     const taken = [
       `${NEXT} --depth extreme --entry`,
       `${NEXT} --resume --entry --depth extreme`,
       `${NEXT} --depth extreme --resume --entry`,
       `cd ${typedFolder(project)} && ${NEXT} --depth extreme --entry`,
-    ];
-    expect(recognised(taken)).toEqual(Object.fromEntries(taken.map((command) => [command, true])));
-    const other = [
       `${NEXT} --depth comprehensive --entry`,
       `${NEXT} --resume --entry`,
       `${NEXT} --depth extreme --depth comprehensive --entry`,
+    ];
+    expect(recognised(taken)).toEqual(Object.fromEntries(taken.map((command) => [command, true])));
+    const other = [
+      `${NEXT} --depth comprehensive -- --entry`,
       `cd ${typedFolder(elsewhere)} && ${NEXT} --depth extreme --entry`,
     ];
     expect(recognised(other)).toEqual(Object.fromEntries(other.map((command) => [command, false])));

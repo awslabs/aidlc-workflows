@@ -21,6 +21,7 @@ import {
   serializeReviewRecord,
   type ReviewRecord,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   approvalFingerprint,
   renderTestingContract,
@@ -620,6 +621,10 @@ export function prepareCandidate(
      *  audit record (main's rows included) stamps it. The default is the
      *  floor of a record with no WORKFLOW_STARTED row. */
     runFloor?: string;
+    /** The receipts go through the engine's audit writer (appendAuditEntry),
+     *  as a session's tools record them, instead of straight into the tracked
+     *  shard: a case then sees which shard the engine itself writes. */
+    throughEngine?: boolean;
   } = {},
 ): {
   checkout: string;
@@ -855,8 +860,20 @@ export function prepareCandidate(
   // afterClaim may have already minted a real event into this shard (e.g. a
   // session-start hook): keep it rather than clobber it, so a case can put a
   // real event ahead of these hand-written receipts.
-  const priorShard = existsSync(shardPath) ? readFileSync(shardPath, "utf-8") : "";
-  writeFileSync(shardPath, priorShard + audit);
+  if (options.throughEngine) {
+    for (const block of audit.split(/\n---\n/).filter((part) => part.trim() !== "")) {
+      const fields: Record<string, string> = {};
+      let event = "";
+      for (const [, key, value] of block.matchAll(/^\*\*([^*]+)\*\*: (.*)$/gm)) {
+        if (key === "Event") event = value;
+        else if (key !== "Timestamp") fields[key] = value;
+      }
+      appendAuditEntry(event, fields, checkout);
+    }
+  } else {
+    const priorShard = existsSync(shardPath) ? readFileSync(shardPath, "utf-8") : "";
+    writeFileSync(shardPath, priorShard + audit);
+  }
   options.beforeCommit?.(checkout);
   git(checkout, ["add", "-A"]);
   git(checkout, ["commit", "-m", `complete ${unit}`]);

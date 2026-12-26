@@ -127,7 +127,7 @@ function printedReopen(checkout: string, stage = "functional-design"): string {
   const command = new RegExp(`\`([^\`]* reopen --target ${stage} [^\`]*)\``).exec(message)?.[1];
   expect(command, message).toBeDefined();
   // As an installed engine runs it (the fixture prints the copy tree's spelling, Bun's two options included).
-  return command!.replace(/^bun (?:--config=\S*aidlc-bunfig\.toml --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
+  return command!.replace(/^bun (?:"?--config=\S*aidlc-bunfig\.toml"? --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
 }
 
 describe("t-team-unit-guard-restart: a Unit's picked restart runs from its checkout", () => {
@@ -201,9 +201,10 @@ describe("t-team-unit-guard-restart: a Unit's picked restart runs from its check
     }).code).toBe(0);
     const picked = copilotCommand(checkout, withCopyLaunchOptions(
       "bun .aidlc/tools/aidlc-log.ts answer --stage code-generation --unit alpha --checkpoint guard-recovery --details redo-jump",
+      "copilot",
     ), env);
     expect(picked.code, `${picked.stdout}${picked.stderr}`).toBe(0);
-    const next = copilotCommand(checkout, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation"), env);
+    const next = copilotCommand(checkout, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation", "copilot"), env);
     expect(next.code, `${next.stdout}${next.stderr}`).toBe(0);
     let message = "";
     try {
@@ -214,10 +215,14 @@ describe("t-team-unit-guard-restart: a Unit's picked restart runs from its check
     const command = /`([^`]* reopen --target code-generation [^`]*)`/.exec(message)?.[1];
     expect(command, next.stdout).toBeDefined();
     expect(command).toContain("--stages code-generation --units alpha --via redo --scope ");
-    // The terminal runs it through a shell: only a plain command read from the
-    // engine's message goes there, with nothing a shell reads as more than words.
-    expect(command).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
-    const ran = copilotCommand(checkout, command!, env);
+    // The terminal runs it through a shell: the tree's own launch, written here,
+    // and after it only plain words read from the engine's message, nothing a
+    // shell reads as more than words.
+    const launch = withCopyLaunchOptions("bun .aidlc/tools/aidlc-jump.ts", "copilot");
+    expect(command).toStartWith(`${launch} `);
+    const words = command!.slice(launch.length);
+    expect(words).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
+    const ran = copilotCommand(checkout, `${launch}${words}`, env);
     expect(ran.refused).toBeNull();
     expect(ran.code, `${ran.stdout}${ran.stderr}`).toBe(0);
   });

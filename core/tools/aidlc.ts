@@ -49,6 +49,7 @@ import {
   runtimeHarnessDir,
   hookSessionProjectDir,
   moduleProjectDir,
+  normalizeDriveLetter,
   runtimeProjectDir,
   runtimeProjectDirFrom,
   runtimeHarnessName,
@@ -3232,11 +3233,15 @@ async function runGroupMembers(
 }
 
 // Claude Code's box for the code plan question shows each plan's lines under
-// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), and
-// a stage gate's box what the stage produced and the gate's own lines
-// (gateNoticeBoxInput). The engine that names what the stage produced
-// (openGateProducedLine) loads only for a box that asks an open gate
-// (gateBoxAsked), and a load that fails leaves the gate's own lines. Any other
+// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), the
+// plan question for new work the stages its plan skips (composedPlanBoxInput),
+// and a stage gate's box what the stage produced and the gate's own lines
+// (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
+// ask for new work while its own work waits at a gate, and that box then offers
+// Approve too. The composer's record loads only for a box that can be the plan
+// question (composedPlanBoxAsked), and the engine that names what the stage
+// produced (openGateProducedLine) only for a box that asks an open gate
+// (gateBoxAsked); a load that fails leaves the box without that line. Any other
 // box, and any failure, prints nothing, so the box opens as the agent wrote it
 // and is never refused.
 async function claudePlanQuestionBox(input: string): Promise<string> {
@@ -3244,11 +3249,21 @@ async function claudePlanQuestionBox(input: string): Promise<string> {
     const payload = JSON.parse(input) as { hook_event_name?: unknown; session_id?: unknown; tool_input?: unknown };
     if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return "";
     const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
-    const { gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput } = await import("./aidlc-plan-approval-ask.ts");
+    const { composedPlanBoxAsked, composedPlanBoxInput, gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput } =
+      await import("./aidlc-plan-approval-ask.ts");
     const projectDir = resolveProjectDirFromHook(import.meta.url);
     const plan = planQuestionBoxInput(projectDir, payload.tool_input, payload.session_id);
+    let composed: Record<string, unknown> | null = null;
+    if (plan === null && composedPlanBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+      try {
+        const { keptPlanSkippedNote } = await import("./aidlc-graph.ts");
+        composed = composedPlanBoxInput(projectDir, payload.tool_input, payload.session_id, keptPlanSkippedNote(projectDir));
+      } catch {
+        // The box without the plan's line.
+      }
+    }
     let produced: ((state: string) => string | null) | undefined;
-    if (plan === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+    if (plan === null && composed === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
       try {
         const { openGateProducedLine } = await import("./aidlc-orchestrate.ts");
         produced = (state) => openGateProducedLine(projectDir, state);
@@ -3256,7 +3271,7 @@ async function claudePlanQuestionBox(input: string): Promise<string> {
         // The box with the gate's own lines alone.
       }
     }
-    const updatedInput = plan ?? gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
+    const updatedInput = plan ?? composed ?? gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
     if (updatedInput === null) return "";
     return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n`;
   } catch {
@@ -3929,7 +3944,9 @@ async function dispatchPinnedVersion(
   }
   try {
     const child = Bun.spawnSync([result.executable, ...argv], {
-      cwd: process.cwd(),
+      // An older pinned release looks for its registration by the spelling of
+      // this folder, and canonicalProjectPath registers `C:\...`, not `c:\...`.
+      cwd: normalizeDriveLetter(process.cwd()),
       stdin: input === null ? "inherit" : new TextEncoder().encode(input),
       stdout: "inherit",
       stderr: "inherit",

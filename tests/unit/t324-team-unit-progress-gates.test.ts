@@ -7,7 +7,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
@@ -137,6 +137,20 @@ const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length) cleanupTestProject(tempDirs.pop());
 });
+
+// The 2.5 s a file must be left alone before a walk notes it, and a margin.
+const SETTLE_MS = 2_600;
+
+function notesFolder(dir: string): string {
+  return join(dir, "aidlc", ".aidlc-engine", "source-files");
+}
+
+// Each notes file, by name, as it is on disk.
+function notesBytes(dir: string): Record<string, string> {
+  const folder = notesFolder(dir);
+  if (!existsSync(folder)) return {};
+  return Object.fromEntries(readdirSync(folder).map((name) => [name, readFileSync(join(folder, name), "utf-8")]));
+}
 
 interface Directive {
   kind?: string;
@@ -497,6 +511,41 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     expect(model.section).not.toContain("| merged |");
     const atHome = soloBuiltThenTeams(true);
     expect([...deriveTeamUnitProgressModel(atHome, state(atHome)).mergedUnits]).toEqual(["alpha"]);
+  });
+
+  // A walk notes a file it reads once the file has been left alone for 2.5 s,
+  // so the next walk need not read it again. With a Unit merged (here, built
+  // before teams) and a Code Generation review on record, the board walks the
+  // source; it reads those notes and keeps none, also as the first walk since
+  // the code changed.
+  test("the board at a home with a Unit built before teams reads the notes on the files and writes none, also as the first walk since they changed", () => {
+    const proj = seedProject({ ownership: "team" }, ["alpha", "beta"]);
+    writeFileSync(seededStateFile(proj), state(proj).replace("- **Unit Ownership**: team\n", "- **Unit Ownership**: team\n- **Home Location**: local\n"));
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "alpha.ts"), "export const alpha = 1;\n");
+    appendAuditEntry("UNIT_STARTED", { Unit: "alpha" }, proj);
+    coverUnit(proj, "alpha", "code-generation");
+    appendAuditEntry("UNIT_COMPLETED", { Stage: "code-generation", Unit: "alpha" }, proj);
+    logReviewReady(proj, "code-generation", "alpha", findStageBySlug("code-generation")!.reviewer!);
+    appendAuditEntry("GATE_APPROVED", { Stage: "code-generation", Unit: "alpha", "User Input": "Approve" }, proj);
+    appendAuditEntry("UNIT_OWNERSHIP_SET", { Mode: "team" }, proj);
+    const now = new Date();
+    utimesSync(join(proj, "src", "alpha.ts"), now, now);
+    Bun.sleepSync(SETTLE_MS);
+    const before = notesBytes(proj);
+    const traceDir = mkdtempSync(join(tmpdir(), "t324-walk-trace-"));
+    tempDirs.push(traceDir);
+    const trace = join(traceDir, "walks.txt");
+    const board = spawnSync(BUN, [ORCH, "team-board", "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...ENV, AIDLC_TEST_SOURCE_WALK_TRACE: trace },
+    });
+    const out = `${board.stdout ?? ""}${board.stderr ?? ""}`;
+    expect(board.status, out).toBe(0);
+    const walks = existsSync(trace) ? readFileSync(trace, "utf-8").split("\n").filter(Boolean).length : 0;
+    expect(walks, out).toBe(1);
+    expect(notesBytes(proj)).toEqual(before);
   });
 
   const dormantStates: Array<{

@@ -857,7 +857,7 @@ describe("t148 dist/kiro file structure", () => {
       ROUTES.filter((route) => route.mutationScope === "machine" || route.mutationScope === "project-and-machine")
         .flatMap((route) => route.tool === undefined ? [] : [route.tool]),
     ),
-  ].flatMap((tool) => [`bun .kiro/tools/${tool}`, `bun .kiro/tools/${tool} use 2.10.0`].map(withCopyLaunchOptions));
+  ].flatMap((tool) => [`bun .kiro/tools/${tool}`, `bun .kiro/tools/${tool} use 2.10.0`].map((command) => withCopyLaunchOptions(command)));
 
   test("the Kiro IDE conductor runs AI-DLC's own engine commands as printed, in both channels", () => {
     // Every engine command goes through the dispatcher's engine namespace; a

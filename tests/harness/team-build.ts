@@ -795,6 +795,20 @@ export function hook(dir: string, env: NodeJS.ProcessEnv, payload: Record<string
   return { status: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
+// Claude Code's shell hook after the agent's Bash call, as the host runs it in the person's project: what it shows
+// the person, or "" when it shows nothing.
+export function shellHook(dir: string, env: NodeJS.ProcessEnv, session: string): string {
+  const r = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "rebuild-stage-graph"], {
+    cwd: dir, encoding: "utf-8", env: { ...env, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir },
+    input: JSON.stringify({
+      cwd: dir, hook_event_name: "PostToolUse", session_id: session, tool_name: "Bash",
+      tool_input: { command: "aidlc engine orchestrate next" }, tool_response: { stdout: "", stderr: "", interrupted: false },
+    }),
+  });
+  expect(r.status, `${r.stdout ?? ""}${r.stderr ?? ""}`).toBe(0);
+  return (r.stdout ?? "").trim();
+}
+
 // A team's commit message convention, as their own tools keep it: the first
 // line starts with a ticket key. TICKET_HOOK_WORDS is what their commit-msg
 // hook says (commitlint or a script in their repo), TICKET_RULE_WORDS what

@@ -653,7 +653,7 @@ describe("an isolated Code Generation run, the workflow at another stage: the re
       const nexts = namedCommands(verdict.said).filter((command) => / next\b/.test(command));
       named.push(`${shape.name} ${verdict.code} ${nexts.map((command) => respell(command, ".claude")).join(" | ")}`);
     }
-    expect(named).toEqual(SHAPES.map((shape) => `${shape.name} 2 ${ISOLATED_NEXT}`));
+    expect(named).toEqual(SHAPES.map((shape) => `${shape.name} 2 ${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next", shape.name)} --stage code-generation --single --scope poc`));
   });
 
   test("the rules still arriving: the refusal and the brief name it when the earlier parts are gone", () => {
