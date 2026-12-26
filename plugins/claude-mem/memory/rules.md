@@ -1,0 +1,3 @@
+- Use progressive disclosure via `claude-mem` (`search` -> `timeline` -> `get`) to recover prior architectural decisions before re-investigating settled choices.
+- Always pass an explicit single-quoted `--project '<project>'` scope and single-quoted text flags (`--query '<query>'`, `--text '<text>'`) to `claude-mem`.
+- Only call `claude-mem save` on explicit user-approved milestones or durable decisions; wrap sensitive spans in `<private>...</private>` and never save credentials.
