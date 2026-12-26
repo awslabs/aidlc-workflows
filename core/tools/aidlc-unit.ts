@@ -17947,6 +17947,61 @@ function amendedBy(pd: string, build: UnitBuild, amendment: Amendment & { blob?:
   return first < 0 ? null : planLastChange(pd, line[first])?.name ?? null;
 }
 
+// Keep status and the build's one-time notice in the same words.
+function proposalAnswerLine(proposal: Proposal): string | null {
+  const name = inputName(proposal.input);
+  if (proposal.answer === "approved") return `The lead approved your change to the ${name}.`;
+  if (proposal.answer !== "turned down") return null;
+  const quoted = quotedWhole(proposal.answer_words);
+  return `The lead turned down your change to the ${name}${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."}`;
+}
+
+type BuildProposalStatus =
+  | { unit: string; proposals: Array<{ input: string; answer: "waiting" | "approved" | "turned down"; notice: string }> }
+  | { unit: string; unread: string };
+
+// Read the current take without consuming the notices in buildClaimNotes.
+// A stale or unavailable record is not a pending decision.
+function buildProposalAnswers(projectDir: string): BuildProposalStatus | null {
+  const build = unitBuildOf(readStateFile(projectDir));
+  if (build === null) return null;
+  const unread = (why: string) => ({ unit: build.unit, unread: `I could not check the lead's answers for ${build.unit}: ${why}.` });
+  let home: HomeWork;
+  try {
+    home = buildsHome(projectDir, build);
+  } catch {
+    return unread("the shared plan's record is not here");
+  }
+  const sessionId = resolveWorkflowSelection(projectDir).sessionId ?? undefined;
+  const unwritable = "this session cannot update the local .git directory";
+  let looked: ReturnType<typeof refreshHomeClaims>;
+  try {
+    looked = refreshHomeClaims(projectDir, { home, now: true, sessionId });
+  } catch (error) {
+    if (error instanceof GitWriteRefused) return unread(unwritable);
+    throw error;
+  }
+  if (looked.refused) return unread(unwritable);
+  if (looked.planGone || looked.planMoved || looked.followed) return unread("the shared plan could not be refreshed");
+  if (looked.unreached.length > 0) {
+    return unread(`${joinNames([...new Set(looked.unreached.map((entry) => entry.repo))])} did not answer (${looked.unreached[0].said})`);
+  }
+  if (!looked.fetched) return unread("no current record was fetched");
+  const place = recordPlaceOf(projectDir, home, build.unit, false);
+  const mine = recordCopied(projectDir, place, recordWork(home), build.unit);
+  if (!mine || mine.generation !== build.attempt || !claimIsMine(projectDir, mine)) {
+    return unread("this build no longer holds the current claim");
+  }
+  return {
+    unit: build.unit,
+    proposals: (mine.payload.proposals ?? []).map((proposal) => ({
+      input: proposal.input,
+      answer: proposal.answer ?? "waiting",
+      notice: proposalAnswerLine(proposal) ?? `Your change to the ${inputName(proposal.input)} is waiting for the lead's answer.`,
+    })),
+  };
+}
+
 function proposalCopy(record: string, input: string): { path: string; bytes: Buffer; taken: string } | null {
   const taken = inputsTaken(record).get(input);
   if (!taken) return null;
@@ -18168,16 +18223,16 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
   }
   const turnedDown: Array<{ proposal: Proposal; said: string; note: { line: string; once: string; as: string } }> = [];
   for (const proposal of mine.payload.proposals ?? []) {
+    const said = proposalAnswerLine(proposal);
+    if (said === null) continue;
     const once = `${proposal.input}@${proposal.at}`;
-    if (proposal.answer === "approved") lines.push({ line: `The lead approved your change to the ${inputName(proposal.input)}.`, once });
-    if (proposal.answer === "turned down") {
-      const quoted = quotedWhole(proposal.answer_words);
-      const said = `The lead turned down your change to the ${inputName(proposal.input)}` +
-        `${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."}`;
-      const note = { line: said, once, as: `${said} ${CARRYING_ON}` };
-      turnedDown.push({ proposal, said, note });
-      lines.push(note);
+    if (proposal.answer !== "turned down") {
+      lines.push({ line: said, once });
+      continue;
     }
+    const note = { line: said, once, as: `${said} ${CARRYING_ON}` };
+    turnedDown.push({ proposal, said, note });
+    lines.push(note);
   }
   // A Unit it started early on that is now done is offered as the move onto
   // the integration branch (earlyBaseMerged, while the build's own Unit is
@@ -20657,8 +20712,10 @@ export function main(argv: string[]): void | Promise<void> {
     else if (command === "status") {
       // The claims are a Map, which JSON would write as {}: the nonce a release
       // takes (--expect-nonce) is read from here.
-      const overview = unitClaimOverview(resolveProjectDir(projectDir));
-      console.log(JSON.stringify({ ...overview, claims: Object.fromEntries(overview.claims) }, null, 2));
+      const pd = resolveProjectDir(projectDir);
+      const overview = unitClaimOverview(pd);
+      const build = buildProposalAnswers(pd);
+      console.log(JSON.stringify({ ...overview, claims: Object.fromEntries(overview.claims), build: build ?? undefined }, null, 2));
     } else {
       fail(`Usage: ${aidlcInvocation()} unit <${[...UNIT_VERBS.keys()].join("|")}> ...`);
     }

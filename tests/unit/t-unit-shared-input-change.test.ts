@@ -1136,6 +1136,105 @@ describe("a change to a shared input", () => {
     expect(JSON.stringify(step)).not.toContain("Do you want me to redo");
   });
 
+  describe("the builder asks whether the lead has decided", () => {
+    type Said = { unit: string; proposals?: Array<{ input: string; answer: string; notice: string }>; unread?: string };
+    const saidTo = (alice: string): Said => {
+      const status = run(UNIT, ["status"], alice);
+      expect(status.status, status.out).toBe(0);
+      return (JSON.parse(status.stdout) as { build: Said }).build;
+    };
+
+    test("only the build gets a proposal list, empty before its first proposal", () => {
+      const { home, alice } = refundsTakenInClone();
+      expect(saidTo(alice)).toEqual({ unit: "refunds", proposals: [] });
+      const lead = run(UNIT, ["status"], home.dir);
+      expect(lead.status, lead.out).toBe(0);
+      expect(JSON.parse(lead.stdout)).not.toHaveProperty("build");
+    });
+
+    test("a change the lead has not answered is said to wait", () => {
+      const { alice } = proposed();
+      expect(saidTo(alice)).toEqual({
+        unit: "refunds",
+        proposals: [{ input: REQUIREMENTS, answer: "waiting", notice: "Your change to the requirements is waiting for the lead's answer." }],
+      });
+    });
+
+    test("an approval is told at the ask, with no step of the build taken", () => {
+      const { home, alice, record } = proposed();
+      next(home.dir);
+      expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes"], home.dir).status).toBe(0);
+      const state = readFileSync(join(record, "aidlc-state.md"), "utf-8");
+      const copy = readFileSync(join(record, ...REQUIREMENTS.split("/")), "utf-8");
+      const refs = () => Object.values(home.hosts).map((host) => git(host, ["show-ref"]));
+      const before = refs();
+      const result = saidTo(alice);
+      expect(result.proposals).toEqual([
+        { input: REQUIREMENTS, answer: "approved", notice: "The lead approved your change to the requirements." },
+      ]);
+      expect(saidTo(alice)).toEqual(result);
+      expect(refs()).toEqual(before);
+      expect(readFileSync(join(record, "aidlc-state.md"), "utf-8")).toBe(state);
+      expect(readFileSync(join(record, ...REQUIREMENTS.split("/")), "utf-8")).toBe(copy);
+      // The build still hears it at its next step: asking did not use it up.
+      expect(notices(next(alice))).toContain("The lead approved your change to the requirements.");
+    });
+
+    test("a turn-down is told in the lead's words", () => {
+      const { home, alice } = proposed();
+      next(home.dir);
+      expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "partial refunds wait for phase two"], home.dir).status).toBe(0);
+      expect(saidTo(alice).proposals).toEqual([
+        { input: REQUIREMENTS, answer: "turned down", notice: 'The lead turned down your change to the requirements: "partial refunds wait for phase two".' },
+      ]);
+    });
+
+    test("the previous builder does not see a waiting decision after release", () => {
+      const { home, alice } = proposed();
+      expect(run(UNIT, ["release", "refunds"], home.dir).status).toBe(0);
+      const result = saidTo(alice);
+      expect(result.proposals).toBeUndefined();
+      expect(result.unread).toContain("could not check");
+    });
+
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("read-only Git metadata leaves the answer unavailable, not waiting", () => {
+      const { home, alice } = proposed();
+      next(home.dir);
+      expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes"], home.dir).status).toBe(0);
+      const dotGit = join(alice, ".git");
+      try {
+        expect(spawnSync("chmod", ["-R", "a-w", dotGit]).status).toBe(0);
+        const result = saidTo(alice);
+        expect(result.proposals).toBeUndefined();
+        expect(result.unread).toContain(".git");
+      } finally {
+        spawnSync("chmod", ["-R", "u+w", dotGit]);
+      }
+    });
+
+    test("a cached answer is not current once the remote plan disappears", () => {
+      const { home, alice } = proposed();
+      expect(saidTo(alice).proposals?.[0].answer).toBe("waiting");
+      git(Object.values(home.hosts)[0], ["update-ref", "-d", planRefOf(home.id8)]);
+      const result = saidTo(alice);
+      expect(result.proposals).toBeUndefined();
+      expect(result.unread).toContain("could not check");
+    });
+
+    test("a home that does not answer is said so, not read as no decision", () => {
+      const { home, alice, hosts } = proposed();
+      const away = Object.values(hosts).concat(home.remote).map((path) => [path, `${path}.away`] as const);
+      for (const [path, to] of away) renameSync(path, to);
+      try {
+        const said = saidTo(alice);
+        expect(said.proposals).toBeUndefined();
+        expect(said.unread).toStartWith("I could not check the lead's answers for refunds:");
+      } finally {
+        for (const [path, to] of away) renameSync(to, path);
+      }
+    });
+  });
+
   test("turned down: the team hears the owner's words and carries on with the approved one", () => {
     const { home, alice } = proposed();
     next(home.dir);
