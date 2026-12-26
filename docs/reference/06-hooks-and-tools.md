@@ -560,10 +560,12 @@ open question in that chat whose exact text the box showed; when a label the
 box showed ends in the "(Recommended)" mark, the row also keeps that choice,
 the mark cut, as `Recommended` (`recommendedChoices`). That row decides
 nothing and spends no turn. Each `HUMAN_TURN` also carries the ids of the
-questions open where the person replied (`Open Questions`) and a digest of
+questions still listed where the person replied (`Open Questions`) and a digest of
 each entry of the stage's questions file with its answers blanked (`Questions
 Digest`), read from one small index the audit writer keeps; nothing decides on
-them yet. A Codex box the person submits with a question left
+them yet. A stage's own questions stay listed until the stage's gate is
+approved, answered or not, so an id there does not mean the question is
+unanswered. A Codex box the person submits with a question left
 unanswered (Codex returns that question as an empty list) is still their reply
 when another question carries a pick: those picks are recorded, and the blank
 question gets no row. An answer the agent records with `log answer` carries the
