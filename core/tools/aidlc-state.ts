@@ -36,6 +36,8 @@ import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
 import { buildStartListing, keepParkListing, remoteBranchCopies, unitSourceManifests, withPlacesLinkedLate } from "./aidlc-brought-files.ts";
 import {
   approvalDispositionField,
+  autonomousReviewStop,
+  autonomousReviewStopStep,
   findingNeverShown,
   LaterStageFindingRejection,
   NamedFindingRefusal,
@@ -119,6 +121,7 @@ import {
   firstPlannedStageOfPhase,
   formatReceivedReply,
   freshReviewReceipts,
+  renderReviewRequestCommand,
   unchangedChangeRequest,
   REVIEW_KEPT_FIELD,
   GATE_SKIPPED_STAGES_FIELD,
@@ -2983,7 +2986,7 @@ function handleUnit(args: string[]): void {
   const VALID_UNIT_ACTIONS = new Set(["start", "pause", "resume", "complete"]);
   if (!action || !VALID_UNIT_ACTIONS.has(action)) {
     error(
-      `Usage: aidlc-state.ts unit <start|pause|resume|complete> --stage <slug> --unit <name> [--reason <text>] [--next-action <text>] [--set-aside-for <unit>] [--wave] [--message <id>]`,
+      `Usage: aidlc-state.ts unit <start|pause|resume|complete> --stage <slug> --unit <name> [--reason <text>] [--next-action <text>] [--set-aside-for <unit>] [--wave] [--open-findings <accept-risk|carry-forward>] [--message <id>]`,
     );
   }
   const rest = args.slice(1);
@@ -2995,6 +2998,8 @@ function handleUnit(args: string[]): void {
   const setAsideFor = getFlagValue(rest, "--set-aside-for")?.trim();
   // The message the person said to go on without the Unit's review in.
   const namedMessage = getFlagValue(rest, "--message");
+  // The person's choice at a Unit's autonomous review stop, with that message.
+  const openFindings = getFlagValue(rest, "--open-findings");
   const reason = rawReason?.trim();
   const nextAction = rawNextAction?.trim();
   if (!slug) error("Missing --stage <slug>");
@@ -3016,6 +3021,12 @@ function handleUnit(args: string[]): void {
   }
   if (waveMode && action !== "complete") {
     error("unit --wave is supported only with the complete action.");
+  }
+  if (openFindings !== undefined) {
+    if (action !== "complete") error("unit --open-findings is supported only with the complete action.");
+    if (openFindingsStatus(openFindings) === undefined) {
+      error(`unit --open-findings takes accept-risk or carry-forward, got "${openFindings}".`);
+    }
   }
   if (setAsideFor !== undefined) {
     if (action !== "pause") error("unit --set-aside-for is supported only with the pause action.");
@@ -3071,6 +3082,11 @@ function handleUnit(args: string[]): void {
     // The person picked recording this receipt on the gate's recovery ask.
     const completionPicked = action === "complete" && !checkpoint &&
       guardRecoveryAskSelected(pd, content, slug, unit, "record-unit-completion");
+    // The person's choice at the Unit's autonomous review stop completes it
+    // without a start, as `next` names one command for it; whether a stop
+    // stands is checked below (autonomousReviewStopFields).
+    const choiceCompletes = action === "complete" && !waveMode && !checkpoint && openFindings !== undefined &&
+      !unitCompletedReceipts(pd, slug).has(unit);
     let pauseReason = reason;
     let pauseNextAction = nextAction;
 
@@ -3136,7 +3152,7 @@ function handleUnit(args: string[]): void {
         return;
       }
       requireEngineRoutedUnit(routed, slug, unit);
-    } else if (completionPicked) {
+    } else if (completionPicked || choiceCompletes) {
       // The gate refused this Unit for a missing UNIT_COMPLETED receipt and the
       // person picked recording it on the open recovery ask: the Unit's work was
       // done without the start receipt, so its completion is recorded from the
@@ -3252,6 +3268,10 @@ function handleUnit(args: string[]): void {
       }
     }
 
+    const stopFields = action === "complete"
+      ? autonomousReviewStopFields(pd, content, stage, unit, waveMode, openFindings, namedMessage)
+      : {};
+
     // A Unit's Code Generation completes only once its plan no longer holds it
     // (codeGenerationCompletionPlanWaits says when); the plan's question is
     // `next`'s. The remedy the person picked at the recovery question is theirs.
@@ -3316,6 +3336,7 @@ function handleUnit(args: string[]): void {
     if (pauseReason) fields.Reason = pauseReason;
     if (pauseNextAction) fields["Next Action"] = pauseNextAction;
     if (setAsideFor) fields["Set Aside For"] = setAsideFor;
+    Object.assign(fields, stopFields);
 
     try {
       emitAudit(pd, eventType, fields);
@@ -3364,6 +3385,82 @@ function handleUnit(args: string[]): void {
       ...(waveMode ? { wave: true } : {}),
     }));
   });
+}
+
+// What the person's choice at a Unit's autonomous review stop records on its
+// completion (#4072). Under autonomous Construction a final NOT-READY that
+// leaves a finding above Minor open waits for the person
+// (autonomousReviewStop), so the completion, serial or in a wave, is refused
+// until it carries their choice (--open-findings) and the message they made it
+// in (--message): sent after that verdict, so they had the findings in front of
+// them, and not one that already answered another Unit's stop (a wave asks
+// each Unit's on its own). One more review pass is the review's own
+// `--person-asked` request. A choice with no stop standing is refused, so it is
+// never recorded over nothing. Empty with no stop.
+function openFindingsStatus(choice: string): string | undefined {
+  return choice === "accept-risk" ? "Accepted risk" : choice === "carry-forward" ? "Carried forward" : undefined;
+}
+function autonomousReviewStopFields(
+  pd: string,
+  content: string,
+  stage: NonNullable<ReturnType<typeof findStageBySlug>>,
+  unit: string,
+  wave: boolean,
+  choice: string | undefined,
+  message: string | undefined,
+): Record<string, string> {
+  const refuse: (why: string) => never = (why) => error(`Refusing to complete unit "${unit}" for "${stage.slug}": ${why}`);
+  const reviewClass = stage.reviewer
+    ? resolveReviewClass(stage.review_class ?? "adversarial", getField(content, "Scope") ?? "", content)
+    : "none";
+  const receipts = reviewClass === "none" ? null : freshReviewReceipts(pd, content, stage, { reviewClass });
+  const open = receipts === null ? null : autonomousReviewStop(pd, content, stage, unit, receipts.unitVerdicts.get(unit));
+  if (open === null) {
+    if (choice !== undefined) {
+      refuse("no open Critical or Major finding waits for the person's choice, so --open-findings has nothing to " +
+        "record. Run it again without --open-findings.");
+    }
+    return {};
+  }
+  const stop = autonomousReviewStopStep(open, {
+    unit, stage: stage.slug, stageName: stage.name, wave,
+    review: renderReviewRequestCommand({
+      projectDir: pd, stage: stage.slug, reviewer: stage.reviewer as string, unit,
+      iteration: (receipts!.unitIterations.get(unit) ?? 0) + 1,
+    }),
+  });
+  if (choice === undefined || message === undefined) {
+    const ways = stop.choices.map((way) => `${way.label.toLowerCase()} (\`${way.command}\`)`);
+    refuse(`${stop.line} Ask them which they want: ${ways.slice(0, -1).join(", ")} or ${ways.at(-1)}, with <id> ` +
+      "the message they answered in, and end the turn.");
+  }
+  const proof = proveMessage(pd, message, "decision");
+  if ("refusal" in proof) error(proof.refusal);
+  let verdictRow: AuditShardEvent | null = null;
+  let turn: AuditShardEvent | null = null;
+  let answered: string | null = null;
+  for (const row of sortAttemptEvents(readAuditShardEvents(pd))) {
+    if (row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message) turn = row;
+    else if (
+      row.event === "REVIEW_COMPLETED" && auditBlockField(row.block, "Stage") === stage.slug &&
+      auditBlockField(row.block, "Reviewer") === stage.reviewer && auditBlockField(row.block, "Unit") === unit
+    ) verdictRow = row;
+    else if (
+      row.event === "UNIT_COMPLETED" && auditBlockField(row.block, "Message") === message &&
+      auditBlockField(row.block, "Open Findings") !== null
+    ) answered = auditBlockField(row.block, "Unit");
+  }
+  const afterVerdict = verdictRow === null ||
+    (turn !== null ? attemptEventDefinitelyBefore(verdictRow, turn) : verdictRow.timestamp < proof.message.at);
+  if (!afterVerdict) {
+    refuse(`message ${message} was sent before the review's last verdict, so it does not answer this stop. ` +
+      "Name the message the person answered it in.");
+  }
+  if (answered !== null) {
+    refuse(`message ${message} already answered Unit "${answered}"'s open findings. Put this Unit's findings to ` +
+      "the person, and name the message they answer them in.");
+  }
+  return { "Open Findings": openFindingsStatus(choice) as string, Findings: stop.named, Message: message };
 }
 
 function validateStateLineValue(label: string, value: string | undefined): void {

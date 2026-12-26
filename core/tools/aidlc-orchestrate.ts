@@ -1103,7 +1103,9 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import {
+  autonomousReviewStop, autonomousReviewStopStep, gateOpenPointsLine, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer,
+} from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -19672,8 +19674,9 @@ function nextUncoveredUnit(
 }
 
 // A Unit's owed step, and whether it is the completion receipt: for Code
-// Generation that is the one record the Plan Approval hook checks.
-interface UnitRecordStep { text: string; receipt: boolean }
+// Generation that is the one record the Plan Approval hook checks. A step
+// with `person` is theirs (autonomousReviewStop): its line and offers end the turn.
+interface UnitRecordStep { text: string; receipt: boolean; person?: { line: string; offers: StepOffer[] } }
 
 // The step a Unit still owes when its work for this stage is on disk: every
 // required file is there, but one of the records that settles the Unit is not.
@@ -19685,7 +19688,10 @@ interface UnitRecordStep { text: string; receipt: boolean }
 // round the same Unit step with no reason given. So the step names the exact
 // commands instead. A fresh final review
 // (READY, or NOT-READY once its review turns are spent, which goes to the
-// person as it is) is the evidence the files are this attempt's; without one,
+// person as it is) is the evidence the files are this attempt's. Under
+// autonomous Construction no gate shows that NOT-READY to the person, so one
+// that leaves a finding above Minor open stops for them instead of naming
+// the receipts (autonomousReviewStop, #4072); without one,
 // as with reviews off (#2021), the evidence is that this is the stage's first
 // attempt for the Unit: nothing has moved its floor since the workflow (or the
 // stage) began, so no earlier attempt left files. Null whenever anything but
@@ -19734,6 +19740,23 @@ function unitReceiptOnlyStep(
       if (!unitWorkIsThisAttempts(projectDir, node.slug, unit, stateContent)) return null;
       const text = unitReviewStep(projectDir, node, unit, review, stateContent);
       return text === null ? null : { text, receipt: false };
+    }
+    const open = autonomousReviewStop(projectDir, stateContent, node, unit, review.unitVerdicts.get(unit));
+    if (open !== null) {
+      const stop = autonomousReviewStopStep(open, {
+        unit, stage: node.slug, stageName: node.name,
+        review: renderReviewRequestCommand({
+          projectDir, stage: node.slug, reviewer: node.reviewer as string, unit,
+          iteration: (review.unitIterations.get(unit) ?? 0) + 1,
+        }),
+      });
+      const commands = stop.choices.map((choice) => `${choice.label.toLowerCase()} (\`${choice.command}\`)`);
+      return {
+        text: `${stop.line} Ask them which they want: ${commands.slice(0, -1).join(", ")} or ${commands.at(-1)}, ` +
+          "with <id> the message they answered in, and end the turn.",
+        receipt: false,
+        person: { line: stop.line, offers: [{ question: stop.question, choices: stop.choices }] },
+      };
     }
   }
   const command = (action: string): string =>
@@ -20071,6 +20094,10 @@ function unitWorkIsThisAttempts(
 function emitUnitStepOrStage(step: UnitRecordStep | null, directive: Directive): void {
   if (step === null || isReadOnlyEngineProbe() || attachUnitRecordStep(step, directive)) {
     emit(directive);
+    return;
+  }
+  if (step.person !== undefined) {
+    emit(lineEndingTurn(step.person.line, step.person.offers));
     return;
   }
   // A review step, and another stage's step, is printed: the hook does not
