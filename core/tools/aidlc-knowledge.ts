@@ -101,7 +101,7 @@ import {
   writeFileAtomic,
 } from "./aidlc-lib.ts";
 import { appendAuditEntryAtPathUnlocked } from "./aidlc-audit.ts";
-import { ooxmlKind, readOfficeMain, spanOf, TABLE_SPAN_MAX, table } from "./aidlc-ooxml.ts";
+import { type OfficeKind, ooxmlKind, readOfficeMain, spanOf, TABLE_SPAN_MAX, table } from "./aidlc-ooxml.ts";
 import {
   DOCUMENTKB_SCHEMA_VERSION,
   type DocumentIndex,
@@ -320,6 +320,9 @@ export const WORD_DOCX_MIME =
 
 /** The MIME `detectMimeType` reports for a modern (OOXML) Excel workbook. */
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/** The MIME `detectMimeType` reports for a modern (OOXML) PowerPoint presentation. */
+export const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 /** The MIME `detectMimeType` reports for a page saved as HTML, and the names such a page has. */
 const HTML_MIME = "text/html";
@@ -582,7 +585,7 @@ export interface ExtractionOutcome {
 /** The argv for a MIME type: a harness-configured one, else the default when the
  *  type is one this release knows. Null means no extractor program, which is
  *  `unsupported_type` rather than `extractor_unavailable` -- except for Word,
- *  Excel and HTML, which `extractDocument` reads itself (builtin-ooxml,
+ *  Excel, PowerPoint and HTML, which `extractDocument` reads itself (builtin-ooxml,
  *  builtin-html) unless the harness configured an extractor for that MIME, as
  *  text needs none. */
 export function extractorArgvFor(mime: string): readonly string[] | null {
@@ -606,20 +609,20 @@ const BUILTIN_TEXT = Object.freeze({ name: "builtin-text", version: "1" });
 // next sync read again every document the older one read.
 const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "2" });
 const BUILTIN_HTML = Object.freeze({ name: "builtin-html", version: "2" });
-const OFFICE_NAME = /\.(docx|xlsx)$/i;
+const OFFICE_NAME = /\.(docx|xlsx|pptx)$/i;
 
-type BuiltinKind = "word" | "excel" | "html";
+type BuiltinKind = OfficeKind | "html";
 
 /** The one owner of which types the engine reads itself. */
 function builtinKind(mime: string): BuiltinKind | null {
-  return mime === WORD_DOCX_MIME ? "word" : mime === XLSX_MIME ? "excel" : mime === HTML_MIME ? "html" : null;
+  return (Object.keys(BUILTIN_MIMES) as BuiltinKind[]).find((kind) => BUILTIN_MIMES[kind] === mime) ?? null;
 }
 
 /**
  * Whether the next sync reads this row's document again though it is
- * unchanged, because it was recorded before AI-DLC read its kind: a Word or
- * Excel file left `unsupported_type` (or an Office name recorded as
- * octet-stream before Excel was recognised), or an HTML page stored as its
+ * unchanged, because it was recorded before AI-DLC read its kind: a Word,
+ * Excel or PowerPoint file left `unsupported_type` (or an Office name recorded
+ * as octet-stream before its kind was recognised), or an HTML page stored as its
  * markup, or as no type when it was not UTF-8. A page is judged by its bytes
  * at `abs`, so an .html that holds plain text is never read again; a file that
  * cannot be read here answers false, and a sync goes on.
@@ -631,7 +634,7 @@ function builtinReadsRow(row: DocumentRow, abs: string): boolean {
       (builtinKind(mime) !== null || (mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)))) {
     return true;
   }
-  // An Office name refused as no Word or Excel file before AI-DLC found a Word file's main part by its
+  // An Office name refused as no Office file before AI-DLC found a Word file's main part by its
   // relationships (word/document2.xml, #4640): read again once its bytes are one. A file that still is not stays refused.
   if (rec.state === "extraction_failed" && rec.extractor?.name === BUILTIN_OOXML.name &&
       mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)) {
@@ -881,17 +884,27 @@ function htmlText(html: string): string {
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-const BUILTIN_NAMES: Readonly<Record<BuiltinKind, string>> = { word: "a Word", excel: "an Excel", html: "an HTML" };
-const BUILTIN_MIMES: Readonly<Record<BuiltinKind, string>> = { word: WORD_DOCX_MIME, excel: XLSX_MIME, html: HTML_MIME };
+const BUILTIN_NAMES: Readonly<Record<BuiltinKind, string>> = {
+  word: "a Word",
+  excel: "an Excel",
+  powerpoint: "a PowerPoint",
+  html: "an HTML",
+};
+const BUILTIN_MIMES: Readonly<Record<BuiltinKind, string>> = {
+  word: WORD_DOCX_MIME,
+  excel: XLSX_MIME,
+  powerpoint: PPTX_MIME,
+  html: HTML_MIME,
+};
 
 /** Whether an extractor's run ended at its timeout. */
 function extractionTimedOut(r: SpawnSyncReturns<string>): boolean {
   return (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || r.signal === "SIGTERM";
 }
 
-/** AI-DLC's Word and Excel reader as a child of this engine, as the built-in PDF reader runs: its `engine knowledge
+/** AI-DLC's Word, Excel and PowerPoint reader as a child of this engine, as the built-in PDF reader runs: its `engine knowledge
  *  read-office` in a compiled binary, the reader's own file under Bun. The file goes on stdin. */
-function builtinOfficeCommand(kind: "word" | "excel"): readonly string[] {
+function builtinOfficeCommand(kind: OfficeKind): readonly string[] {
   const exe = compiledExecutable();
   const args = ["--kind", kind, "--char-cap", String(EXTRACT_OUTPUT_CHAR_CAP)];
   return exe !== null
@@ -899,7 +912,7 @@ function builtinOfficeCommand(kind: "word" | "excel"): readonly string[] {
     : [process.execPath, ...bunLaunchFlags(), fileURLToPath(new URL("./aidlc-ooxml.ts", import.meta.url)), ...args];
 }
 
-/** The file's text, or why it has none. A Word or Excel file is read in a child process under the extraction
+/** The file's text, or why it has none. An Office file is read in a child process under the extraction
  *  timeout, as a PDF is: the reader's time grows with what the file holds, and a file the reader is slow on must
  *  not hold onboard or sync. */
 function builtinText(buf: Buffer, kind: BuiltinKind): { text: string } | { reason: string } {
@@ -997,14 +1010,14 @@ export function extractDocument(
     };
   }
 
-  // Word, Excel and HTML are read by AI-DLC itself (Word and Excel in a child
+  // Word, Excel, PowerPoint and HTML are read by AI-DLC itself (the first three in a child
   // process under the extraction timeout) unless the harness configured its own
   // extractor for the MIME (the team's choice wins).
   const kind = builtinKind(mime);
   if (kind !== null && documentExtractors()?.get(mime) === undefined) {
     return extractBuiltin(absPath, kind, sourceRevision);
   }
-  // A .docx or .xlsx name on bytes that are not an Office zip (a password-
+  // A .docx, .xlsx or .pptx name on bytes that are not an Office zip (a password-
   // protected workbook is an OLE file, or the name is wrong): recorded once as
   // not readable, which a later sync does not retry until the reader changes.
   if (mime === "application/octet-stream" && OFFICE_NAME.test(absPath)) {
@@ -1012,7 +1025,7 @@ export function extractDocument(
       record: {
         state: "extraction_failed",
         extractor: { ...BUILTIN_OOXML },
-        reason: "it is not a Word or Excel file AI-DLC can open (it may be password-protected or in an older format)",
+        reason: "it is not a Word, Excel or PowerPoint file AI-DLC can open (it may be password-protected or in an older format)",
         detectedType: mime,
         source_revision: sourceRevision,
       },
@@ -1143,13 +1156,11 @@ export function detectMimeType(absPath: string, buf: Buffer): string {
   if (!looksBinary(buf)) {
     return absPath.toLowerCase().endsWith(".md") ? "text/markdown" : "text/plain";
   }
-  // After the PDF and text branches (a docx or xlsx is binary) and before the
-  // octet-stream default: the only route by which a Word or Excel file reaches
-  // the built-in reader, or a configured extractor for its MIME.
+  // After the PDF and text branches (an Office file is binary) and before the
+  // octet-stream default: the only route by which an Office file reaches the
+  // built-in reader, or a configured extractor for its MIME.
   const office = ooxmlKind(buf);
-  if (office === "word") return WORD_DOCX_MIME;
-  if (office === "excel") return XLSX_MIME;
-  return "application/octet-stream";
+  return office === null ? "application/octet-stream" : BUILTIN_MIMES[office];
 }
 
 // --- The read boundary -------------------------------------------------------
@@ -3307,7 +3318,7 @@ function unreadReason(row: DocumentRow, abs: string): UnreadReason | null {
     case "invalidated":
       return "changed";
     case "unsupported_type":
-      // A Word, Excel or HTML file added before AI-DLC read them is read on the next sync.
+      // A Word, Excel, PowerPoint or HTML file added before AI-DLC read them is read on the next sync.
       if (builtinReadsRow(row, abs)) return "office";
       // Saving it as .md, .txt or .csv is what the person already did: the
       // encoding is what stands in the way, so that is what the line names.
@@ -3373,7 +3384,7 @@ const UNREAD_SENTENCES: Readonly<Record<UnreadReason, (names: string, one: boole
     `The knowledge base has no reader for ${names}: save ${one ? "it" : "each"} as .md, .txt or .csv beside ${one ? "it" : "the original"}.`,
   "not-utf8": (names, one) =>
     `${names} ${one ? "is" : "are"} not UTF-8 text, which is the only text the knowledge base reads: save ${one ? "it" : "each"} again as UTF-8 (from Excel, "CSV UTF-8").`,
-  office: (names, one) => `${names} ${one ? "was" : "were"} added before AI-DLC could read Word, Excel and HTML files.`,
+  office: (names, one) => `${names} ${one ? "was" : "were"} added before AI-DLC could read Word, Excel, PowerPoint and HTML files.`,
   pdf: (names, one) => `${names} ${one ? "was" : "were"} added before AI-DLC could read a PDF without pdftotext.`,
   "no-extractor": (names, one) =>
     `The program set up to read ${names} is not installed on this computer: install it, or save ${one ? "the file" : "each"} as .md beside ${one ? "it" : "the original"}.`,
@@ -5534,7 +5545,7 @@ export function main(argv: string[]): void {
         process.exitCode = readPdfMain(args.slice(1));
         break;
       case "read-office":
-        // The built-in Word and Excel reader, likewise.
+        // The built-in Word, Excel and PowerPoint reader, likewise.
         process.exitCode = readOfficeMain(args.slice(1));
         break;
       case "help":

@@ -1314,7 +1314,7 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
     const before = unreadDocuments(p, SPACE).find((file) => file.path === "documents/word.htm");
     expect(before?.reason).toBe("office");
     expect(unreadDocumentsLabel(p, SPACE, [before!])).toContain(
-      '"word.htm" was added before AI-DLC could read Word, Excel and HTML files.');
+      '"word.htm" was added before AI-DLC could read Word, Excel, PowerPoint and HTML files.');
     expect(retried(p)).toEqual(["documents/markup.html", "documents/word.htm"]);
     expect(stored(p, "markup.html").text).toBe(`M00001 ${SENTENCE}`);
     expect(stored(p, "word.htm").text).toBe("\u201cW00001\u201d");

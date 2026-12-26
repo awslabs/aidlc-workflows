@@ -1,16 +1,17 @@
 // covers: file:tools/aidlc-ooxml.ts, function:officeText, function:readOfficeMain, function:listZip, function:readParts, function:extractDocument, function:shouldRetryExtraction, function:detectMimeType
 //
-// A person who adds a Word spec or an Excel mapping to the knowledge base used
+// A person who adds a Word spec, an Excel mapping or a PowerPoint deck to the knowledge base used
 // to get `unsupported_type` and no text: no stage could use it, and the
 // harnesses' own agents asked for a shell command to open it. The knowledge
-// index now reads both itself with Bun's built-ins (both are zipped XML), so
+// index now reads them itself with Bun's built-ins (all are zipped XML), so
 // `show` and the stages get the text. A configured extractor still wins, a
 // document added before is read on the next sync, and a file it cannot open is
 // recorded once as not readable, with the reason.
 //
 // The fixtures under tests/fixtures/documents/ are synthetic: made with
 // xlsxwriter and python-docx from invented text only (no record or workshop
-// file went into them). mapping-streamed.xlsx is the same workbook rewritten
+// file went into them). deck.pptx was written by PowerPoint itself, from invented
+// text and with its document information removed. mapping-streamed.xlsx is the same workbook rewritten
 // through Python's ZipFile over a non-seekable stream, so every part carries a
 // data descriptor (bit 3), as Java, Apache POI and Go write zips.
 
@@ -26,6 +27,7 @@ import {
   documentsDir,
   EXTRACT_OUTPUT_CHAR_CAP,
   onboard,
+  PPTX_MIME,
   readIndex,
   showDocument,
   syncDocuments,
@@ -33,7 +35,7 @@ import {
   writeIndex,
   XLSX_MIME,
 } from "../../core/tools/aidlc-knowledge.ts";
-import { listZip, officeText, OoxmlError, readParts, XLSX_COLUMNS_MAX } from "../../core/tools/aidlc-ooxml.ts";
+import { listZip, type OfficeKind, officeText, OoxmlError, readParts, XLSX_COLUMNS_MAX } from "../../core/tools/aidlc-ooxml.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -164,7 +166,7 @@ const MOVES: ReadonlyArray<readonly [string, string, string]> = [
     "After."],
 ];
 
-describe("t-knowledge-office-readers: the knowledge index reads Word and Excel files itself", () => {
+describe("t-knowledge-office-readers: the knowledge index reads Office files itself", () => {
   test("an Excel workbook is read: every sheet in order, shared strings, a formula's result, a multi-line cell", () => {
     const proj = project();
     put(proj, "mapping.xlsx", fixture("mapping.xlsx"));
@@ -304,10 +306,9 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
 
   test("a .docx whose named main part is missing, outside word/ or external is still not Word, and is refused", () => {
     const missing = zipOf(wordParts("word/document2.xml", "word/document2.xml").filter(([name]) => name !== "word/document2.xml"));
-    const slides = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("ppt/presentation.xml")], ["ppt/presentation.xml", "<p:presentation/>"]]);
     const external = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("word/document2.xml").replace("/>", ' TargetMode="External"/>')], ["word/document2.xml", "<w:p/>"]]);
     const climbs = zipOf([["[Content_Types].xml", "<Types/>"], ["_rels/.rels", relsTo("word/../evil.xml")], ["word/../evil.xml", "<w:p/>"]]);
-    for (const [name, buf] of [["missing", missing], ["slides", slides], ["external", external], ["climbs", climbs]] as const) {
+    for (const [name, buf] of [["missing", missing], ["external", external], ["climbs", climbs]] as const) {
       expect(detectMimeType(`/x/${name}.docx`, buf), name).toBe("application/octet-stream");
     }
     const proj = project();
@@ -377,7 +378,30 @@ function excelFile(parts: { workbook?: string; rels?: string; shared?: string; s
   ]);
 }
 
-const PATHOLOGICAL: ReadonlyArray<readonly [string, "word" | "excel", () => Buffer]> = [
+const PPTX_RELS = "ppt/_rels/presentation.xml.rels";
+const NOTES_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
+const shapeOf = (value: string, placeholder = "") =>
+  `<p:sp><p:nvSpPr><p:nvPr>${placeholder === "" ? "" : `<p:ph type="${placeholder}"/>`}</p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>${value}</a:t></a:r></a:p></p:txBody></p:sp>`;
+
+// A deck whose slides are `slides` in order; `more` adds parts, or replaces one of the same name.
+function deckOf(slides: readonly string[], more: ReadonlyArray<readonly [string, string]> = []): Buffer {
+  const parts = new Map<string, string>([
+    ["[Content_Types].xml", "<Types/>"],
+    ["ppt/presentation.xml", `<p:presentation><p:sldIdLst>${slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("")}</p:sldIdLst></p:presentation>`],
+    [PPTX_RELS, `<Relationships>${slides.map((_, i) => `<Relationship Id="rId${i + 1}" Type="x/slide" Target="slides/slide${i + 1}.xml"/>`).join("")}</Relationships>`],
+    ...slides.map((xml, i) => [`ppt/slides/slide${i + 1}.xml`, `<p:sld><p:cSld><p:spTree>${xml}</p:spTree></p:cSld></p:sld>`] as const),
+    ...more,
+  ]);
+  return zipOf([...parts].map(([name, body]) => [name, body, true] as const));
+}
+
+const PATHOLOGICAL: ReadonlyArray<readonly [string, OfficeKind, () => Buffer]> = [
+  ["presentation.xml: sldId that never reaches its >", "powerpoint", () => deckOf([], [["ppt/presentation.xml", "<p:sldId".repeat(K)]])],
+  ["presentation.xml: one slide listed over and over", "powerpoint", () =>
+    deckOf([shapeOf("x".repeat(K))], [["ppt/presentation.xml", '<p:sldId id="256" r:id="rId1"/>'.repeat(K)]])],
+  ["presentation.xml.rels: Relationship that never reaches its >", "powerpoint", () => deckOf([], [[PPTX_RELS, "<Relationship".repeat(K)]])],
+  ["slide: tags that never reach their >", "powerpoint", () => deckOf(["<a".repeat(K)])],
+  ["slide: a:tc that never closes", "powerpoint", () => deckOf([`<a:tbl><a:tr>${"<a:tc>".repeat(K)}`])],
   ["document.xml: tags that never reach their >", "word", () => wordFile(`<w:p>${"<a".repeat(K)}`)],
   ["document.xml: mc:Fallback that never closes", "word", () => wordFile("<mc:Fallback>".repeat(K))],
   ["document.xml: one long dotted tag name that never reaches its >", "word", () => wordFile(`<w:p><a${".a".repeat(K)}`)],
@@ -523,6 +547,110 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     const broken = read("excel", wordFile("<w:document/>"));
     expect(broken.status).toBe(2);
     expect(broken.stderr).toBe("it has no workbook part");
+  });
+});
+
+describe("t-knowledge-office-readers: a PowerPoint deck is read slide by slide", () => {
+  test("a deck PowerPoint wrote: slides in the order shown, a hidden one too, tables, grouped shapes and speaker notes", () => {
+    const proj = project();
+    put(proj, "deck.pptx", fixture("deck.pptx"));
+    expect(detectMimeType("/x/deck.pptx", fixture("deck.pptx"))).toBe(PPTX_MIME);
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    const r = row(proj, "deck.pptx");
+    expect(r.extraction.state).toBe("extracted");
+    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "2" });
+    // Slide 3 is the hidden one. Slide 2 also has a footer (GALAH-6620) and a slide number, which are not read.
+    expect(text(proj, "deck.pptx")).toBe([
+      "## Slide 1",
+      "",
+      "Refund service review",
+      "Subtitle token ECHIDNA-1207",
+      "",
+      "## Slide 2",
+      "",
+      "What changes",
+      "Refund window is 14 days",
+      "Bullet token PLATYPUS-4418 & <partial> refunds",
+      "",
+      "Notes:",
+      "",
+      "Notes token BANDICOOT-9035: say who signs off.",
+      "",
+      "## Slide 3",
+      "",
+      "Grouped token KOOKABURRA-7742",
+      "Shape text",
+      "",
+      "## Slide 4",
+      "",
+      "Limits by region",
+      "| Region | 2025 |  |",
+      "| --- | --- | --- |",
+      "| North | 10 | 20 |",
+      "| South | 30 | table token CASSOWARY-3351 |",
+    ].join("\n"));
+  });
+
+  test("the slide list decides the order, not the part names, and a slide whose part is missing keeps its number", () => {
+    const list = ["rId3", "rId9", "rId1"].map((id, i) => `<p:sldId id="${300 + i}" r:id="${id}"/>`).join("");
+    const rels = [["rId1", "/ppt/slides/slide1.xml"], ["rId3", "./slides/slide2.xml"], ["rId9", "slides/gone.xml"]]
+      .map(([id, target]) => `<Relationship Id="${id}" Type="x/slide" Target="${target}"/>`).join("");
+    const deck = deckOf([shapeOf("First part"), shapeOf("Second part")], [["ppt/presentation.xml", list], [PPTX_RELS, rels]]);
+    expect(officeText(deck, "powerpoint")).toBe("## Slide 1\n\nSecond part\n\n## Slide 3\n\nFirst part");
+  });
+
+  test("a merged table cell keeps later values under their headings, and text the merge covers is not read", () => {
+    const tc = (value: string, attrs = "") => `<a:tc${attrs}><a:txBody><a:p><a:r><a:t>${value}</a:t></a:r></a:p></a:txBody></a:tc>`;
+    const grid = `<a:tbl><a:tr>${tc("Region", ' rowSpan="2"')}${tc("2025", ' gridSpan="2"')}${tc("OLD", ' hMerge="1"')}${tc("Owner")}</a:tr>` +
+      `<a:tr>${tc("OLD", ' vMerge="true"')}${tc("Q3")}${tc("Q4")}${tc("Ana")}</a:tr></a:tbl>`;
+    expect(officeText(deckOf([grid]), "powerpoint")).toBe([
+      "## Slide 1", "", "| Region | 2025 |  | Owner |", "| --- | --- | --- | --- |", "|  | Q3 | Q4 | Ana |",
+    ].join("\n"));
+  });
+
+  test("the number, date, footer and header a slide repeats are not read; the shape after them is", () => {
+    const slide = ["sldNum", "dt", "ftr", "hdr"].map((type) => shapeOf("REPEATED", type)).join("") + shapeOf("Kept", "body") + shapeOf("Text box");
+    expect(officeText(deckOf([slide]), "powerpoint")).toBe("## Slide 1\n\nKept\nText box");
+  });
+
+  test("a notes page two slides name is read once, under the first", () => {
+    const rels = `<Relationships><Relationship Id="rId1" Type="${NOTES_TYPE}" Target="../notesSlides/notesSlide1.xml"/></Relationships>`;
+    const deck = deckOf([shapeOf("One"), shapeOf("Two")], [
+      ["ppt/slides/_rels/slide1.xml.rels", rels],
+      ["ppt/slides/_rels/slide2.xml.rels", rels],
+      ["ppt/notesSlides/notesSlide1.xml", `<p:notes>${shapeOf("Say this", "body")}${shapeOf("1", "sldNum")}</p:notes>`],
+    ]);
+    expect(officeText(deck, "powerpoint")).toBe("## Slide 1\n\nOne\n\nNotes:\n\nSay this\n\n## Slide 2\n\nTwo");
+  });
+
+  test("a deck of pictures has no text to read, and a deck under another Office name is read by what it holds", () => {
+    const proj = project();
+    put(proj, "pictures.pptx", deckOf(["<p:pic/>", "<p:pic/>"]));
+    put(proj, "renamed.docx", deckOf([shapeOf("Really a deck")]));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "pictures.pptx").extraction.state).toBe("no_extractable_text");
+    expect(text(proj, "renamed.docx")).toContain("Really a deck");
+  });
+
+  test("a deck added before is read on the next sync, once; one that cannot be opened is recorded with the reason", () => {
+    const proj = project();
+    put(proj, "deck.pptx", fixture("deck.pptx"));
+    // An OLE compound file header: what a password-protected deck is.
+    put(proj, "locked.pptx", Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(512)]));
+    expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
+    expect(row(proj, "locked.pptx").extraction.state).toBe("extraction_failed");
+    expect(row(proj, "locked.pptx").extraction.reason).toContain("password-protected");
+    // What the index held for a deck before: a type it had no reader for.
+    const index = readIndex(proj, DEFAULT_SPACE);
+    const deck = index.documents.find((entry) => entry.source.path === "documents/deck.pptx")!;
+    deck.extraction = { state: "unsupported_type", detectedType: "application/octet-stream" };
+    delete deck.content;
+    delete deck.content_sha256;
+    writeIndex(proj, DEFAULT_SPACE, index);
+    const retried = () => syncDocuments(proj, DEFAULT_SPACE, NOW).changes.filter((change) => change.change === "retried").map((change) => change.path);
+    expect(retried()).toEqual(["documents/deck.pptx"]);
+    expect(text(proj, "deck.pptx")).toContain("PLATYPUS-4418");
+    expect(retried()).toEqual([]);
   });
 });
 
