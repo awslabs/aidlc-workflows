@@ -664,6 +664,11 @@ function linkPlace(listing: ReadonlyMap<string, string>, key: string): string | 
 const placeEntries = (listing: ReadonlyMap<string, string>, place: string): WorkspaceSourceListing =>
   new Map([...listing].filter(([key]) => linkPlace(listing, key) === place));
 
+const repoOf = (key: string): string => splitSourcePathKey(key)?.repo ?? "";
+
+const repoEntries = (listing: ReadonlyMap<string, string>, repo: string): WorkspaceSourceListing =>
+  new Map([...listing].filter(([key]) => repoOf(key) === repo));
+
 export function withPlacesLinkedLate(
   projectDir: string,
   start: ReadonlyMap<string, string>,
@@ -671,13 +676,21 @@ export function withPlacesLinkedLate(
   units: readonly string[],
 ): ReadonlyMap<string, string> {
   const late = [...current.keys()].filter((key) => linkPlace(current, key) === key && !start.has(key));
-  if (late.length === 0) return start;
+  const startRepos = new Set([...start.keys()].map(repoOf));
+  const lateRepos = [...new Set([...current.keys()].map(repoOf))].filter((repo) => repo !== "" && !startRepos.has(repo));
+  if (late.length === 0 && lateRepos.length === 0) return start;
   const unitStarts = unitStartListings(projectDir, units);
   if (unitStarts.length === 0 || unitStarts.length !== units.length) return start;
   const joined = new Map(start);
-  for (const place of late) {
-    if (!unitStarts.every((listing) => linkPlace(listing, place) === place)) continue;
-    const found = unitStarts.map((listing) => placeEntries(listing, place));
+  const places = [
+    ...late
+      .filter((place) => unitStarts.every((listing) => linkPlace(listing, place) === place))
+      .map((place) => unitStarts.map((listing) => placeEntries(listing, place))),
+    ...lateRepos
+      .map((repo) => unitStarts.map((listing) => repoEntries(listing, repo)))
+      .filter((found) => found.every((entries) => entries.size > 0)),
+  ];
+  for (const found of places) {
     for (const [key, entry] of found[0]) {
       if (found.every((entries) => sourceListingEntriesEqual(entries.get(key), entry))) joined.set(key, entry);
     }
