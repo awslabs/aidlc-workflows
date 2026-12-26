@@ -26,6 +26,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { env as chatEnv, say } from "../harness/aidlc-input-corpus.ts";
 import {
   AIDLC_SRC,
@@ -280,6 +281,54 @@ describe("t-carry-on-continues-the-work: work in progress", () => {
     expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("print");
     expect(String(d.message)).toContain(REENTRY);
     expect(questionTexts(proj)).toContain("carry on with a login page");
+  });
+});
+
+// The person leaves and asks for the work to go on without their approvals. The reading print named only the bare next for that, so
+// their pick was dropped and nobody told them: it names the command that records it, with their message, while the
+// work is in Construction (where the pick counts) and has no such pick on record yet.
+describe("t-carry-on-continues-the-work: go on automatically", () => {
+  const LEAVES = "continue automatically from here on, I have to leave";
+  const GRANT = / If they ask you to go on without stopping for their approvals \(such as "continue automatically"\), run `[^`]*aidlc-bolt\.ts (set-autonomy --mode autonomous --message ([^` ]+))` first, by itself; when it has answered, run that `next`\. That they will be away is not such a request\./;
+  const at = (fixture: string): string => {
+    const p = createOrchestrationTestProject();
+    seedStateFile(p, join(FIXTURES_DIR, fixture));
+    return p;
+  };
+  const typed = async (words: string): Promise<string> => {
+    const hook = await say(proj, `/aidlc ${words}`, "claude");
+    expect(hook.status, `${hook.stdout}${hook.stderr}`).toBe(0);
+    const d = next(CLAUDE_TOOLS, proj, ["--entry"], chatEnv(proj));
+    expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("print");
+    expect(String(d.message)).toMatch(BARE_NEXT);
+    return String(d.message);
+  };
+
+  test("in Construction the print names the command with their message, and running it puts their pick on record once", async () => {
+    proj = at("state-construction.md");
+    const read = await typed(LEAVES);
+    const grant = GRANT.exec(read);
+    expect(grant, "the print names the command").not.toBeNull();
+    const ran = spawnSync(process.execPath, [join(CLAUDE_TOOLS, "aidlc-bolt.ts"), ...grant![1].split(" "), "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: chatEnv(proj),
+    });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toContain("- **Construction Autonomy Mode**: autonomous");
+    const rows = readAuditShardEvents(proj).filter((row) => row.event === "AUTONOMY_MODE_SET");
+    expect(rows.map((row) => auditBlockField(row.block, "Message Id"))).toEqual([grant![2]]);
+    // On record already, the same words only ask for the work to go on, and every other word of the print is the same.
+    const upTo = (message: string): string => message.replace(/[0-9a-f]{8}/g, "<id>");
+    expect(upTo(await typed(LEAVES))).toBe(upTo(read.replace(GRANT, "")));
+  });
+
+  test("before Construction, and where teams approve their own Units, the print does not name it", async () => {
+    proj = at("state-mid-ideation.md");
+    expect(await typed(LEAVES)).not.toMatch(GRANT);
+    cleanupTestProject(proj);
+    proj = at("state-construction.md");
+    const state = seededStateFile(proj);
+    writeFileSync(state, readFileSync(state, "utf-8").replace(/^(- \*\*Current Stage\*\*:.*)$/m, "$1\n- **Unit Ownership**: team"));
+    expect(await typed(LEAVES)).not.toMatch(GRANT);
   });
 });
 

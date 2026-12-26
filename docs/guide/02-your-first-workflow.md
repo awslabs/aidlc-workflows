@@ -220,9 +220,9 @@ Review outcome: Concerns remain for your decision.
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
 The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
-binary success metric ("at least one real...). If you just approve, I'll move on and leave them
-as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
-I should fix, which you're fine living with, and which don't apply (and why).
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open. Or type your approval and add which ones I should fix, which you're fine living with, and
+which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -246,7 +246,7 @@ it is looked at again only if this stage is reviewed again, so choose **Request
 Changes** when you want to see the change before you move on), "approve, I'm fine
 with R-01" (it is settled as something you chose to live with), or "approve, R-02
 doesn't apply, we dropped that client" (it is settled as not applying, with your
-reason). A point you don't mention stays open: nothing is decided for you. If
+reason). A point you don't mention stays open. If
 a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a
@@ -326,8 +326,8 @@ back, run `git checkout HEAD -- README.md`.", or that there is no committed
 copy to put back. Built Unit by Unit, each Unit's approval names what that
 Unit changed and puts it back as that Unit found it. AI-DLC's own files, as its
 setup or a later `aidlc config` wrote them, are not among them, and neither is AI-DLC's marked part of a file
-it shares with you, such as AGENTS.md or `.gitignore`, when git holds your copy
-of it: your part of that file still is. After a `git pull`, the files a
+it shares with you, such as AGENTS.md or `.gitignore`, committed or not: your
+part of that file still is. After a `git pull`, the files a
 teammate's commit brought, as your branch's remote branch holds them, are not
 among them either (in a submodule, once `git submodule update` checks out the
 commit that branch records for it), and neither is a change the build made once

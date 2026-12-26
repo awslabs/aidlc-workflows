@@ -44,6 +44,9 @@ const MODULES = [
   "sensors",
 ] as const;
 
+// How the person's "continue automatically" is put on record.
+const GRANT = "engine bolt set-autonomy --mode autonomous --message <id>";
+
 let project = "";
 beforeAll(() => {
   resetAidlcEnv();
@@ -478,6 +481,19 @@ describe("t302 conditional protocol modules", () => {
     expect(moduleList(directiveFor("code-generation", "classic"))).not.toContain("units");
   });
 
+  // The person can ask at any point of Construction for the work to go on by
+  // itself. The command that records it stood on the units module alone, which
+  // work without Units never reads, so on a repair their request was dropped.
+  test("work without Units reads how to record that the work goes on automatically", () => {
+    for (const stage of ["code-generation", "build-and-test"]) {
+      const holders = moduleList(constructionDirective("bugfix", stage, false)).filter((module) =>
+        readFileSync(join(AIDLC_SRC, "aidlc-common", "protocols", `stage-protocol-${module}.md`), "utf-8").includes(GRANT));
+      expect(holders, stage).toEqual(["construction"]);
+      cleanupTestProject(project);
+      project = "";
+    }
+  });
+
   // A step reads only the Construction branches it can take: the checkpoint
   // module comes with a checkpoint, the loop-back with Code Generation and
   // Build and Test, the contribution rules with dispatched support agents.
@@ -588,6 +604,7 @@ describe("t302 construction branches live in their own modules", () => {
     ["construction", "**Team Unit claims and scoped checkouts.**"],
     ["construction", "### Grouped Plan Approval"],
     ["construction", "### Halt-and-ask on failure"],
+    ["construction", GRANT],
   ];
   const roots = [join(REPO_ROOT, "core"), ...HARNESS_MATRIX.map((harness) => harness.engineRoot)];
   test.each(roots)("each moved section is in exactly one protocol file under %s", (root) => {

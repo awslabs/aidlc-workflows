@@ -1,4 +1,4 @@
-// covers: file:core/hooks/aidlc-session-start.ts, function:moveReposManifestIntoAidlc, file:core/tools/aidlc-lifecycle.ts
+// covers: file:core/hooks/aidlc-session-start.ts, function:moveReposManifestIntoAidlc, file:core/tools/aidlc-lifecycle.ts, file:core/tools/aidlc-plugin.ts
 //
 // After `aidlc update`, each project catches up the next time it is opened: a
 // native install's hooks run the machine's release, so the first chat's start in
@@ -14,14 +14,23 @@
 // moves silently, and a folder git does not track or a project not in git says
 // nothing. A second start and a later `aidlc config` change nothing. A pinned
 // project, a newer stamp, the status line and a tool call's hook are left alone.
+// A plugin's sync that starts with the same chat writes the same files, so the
+// refresh and a sync take turns on the sync's own lock: the refresh waits for
+// it, without it leaves the files to the next start, and says that AI-DLC's
+// files were updated only when they were.
+// While a rebase, merge, cherry-pick or revert of the person's is stopped in the
+// project, neither writes at a chat's start: git goes on, and a later start
+// brings both in. A sync the person types runs all the same.
 // The release comes through a served mirror, as an organisation's would; the
 // project's hooks run through the shell Claude Code uses (Git Bash on Windows).
 
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { acquireAuditLock, auditLockDir, releaseAuditLock } from "../../core/tools/aidlc-lib.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import { keptRepliesSinceStageStart, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { readWorkspaceRepos, reposManifestPath } from "../../dist/claude/.claude/tools/aidlc-workspace-manifest.ts";
@@ -92,8 +101,8 @@ function stampedTree(version: string): string {
   return dir;
 }
 
-// The Kiro tree (Kiro IDE, and Kiro CLI on v3) one release back, with a work open in its project, all committed.
-function kiroProjectBehind(): string {
+// The Kiro tree (Kiro IDE, and Kiro CLI on v3) stamped one release back.
+function kiroTreeBehind(): string {
   const tree = realpathSync(mkdtempSync(join(root, "kiro-tree-")));
   cpSync(join(REPO_ROOT, "dist-release", "kiro-ide"), tree, { recursive: true });
   const stamp = join(tree, ".kiro", "tools", "data", "aidlc-stamp.json");
@@ -101,6 +110,12 @@ function kiroProjectBehind(): string {
   writeFileSync(stamp, `${JSON.stringify({ ...value, frameworkVersion: shifted(AIDLC_VERSION, -1) }, null, 2)}\n`);
   const skill = join(tree, ".kiro", "skills", "aidlc", "SKILL.md");
   writeFileSync(skill, `${readFileSync(skill, "utf-8")}\n<!-- ${shifted(AIDLC_VERSION, -1)} -->\n`);
+  return tree;
+}
+
+// That tree with a work open in its project, all committed.
+function kiroProjectBehind(): string {
+  const tree = kiroTreeBehind();
   const dir = realpathSync(mkdtempSync(join(root, "kiro-project-")));
   git(dir, ["init", "-q", "-b", "main"]);
   git(dir, ["config", "user.name", "lee"]);
@@ -213,6 +228,30 @@ function sessionStart(
   timings.push(`${label}: ${Date.now() - started} ms`);
   return r;
 }
+
+// The start hook, and what runs beside it, each left running while the test looks on.
+function startBeside(dir: string, command: string, extra: NodeJS.ProcessEnv = {}): Promise<{ status: number; stdout: string; stderr: string }> {
+  const payload = { session_id: SESSION, transcript_path: join(dir, "t.jsonl"), cwd: dir, hook_event_name: "SessionStart", source: "startup" };
+  const child = Bun.spawn([shell, "-c", command], {
+    cwd: dir,
+    env: { ...env, CLAUDE_PROJECT_DIR: dir, CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_PID: String(process.pid), ...extra },
+    stdin: new Blob([JSON.stringify(payload)]),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+    .then(([status, stdout, stderr]) => ({ status, stdout, stderr }));
+}
+
+const chatNoteWritten = async (dir: string): Promise<void> => {
+  const note = join(dir, "aidlc", ".aidlc-engine", "sessions", `${SESSION}.binding.json`);
+  for (const end = Date.now() + NATIVE_STARTUP_TIMEOUT_MS; !existsSync(note) && Date.now() < end;) await Bun.sleep(20);
+};
+
+// The lock a plugin's sync holds from its copy to its commit, as that sync takes it.
+const SYNC_LOCK = "plugin-sync";
+const holdSyncLock = (dir: string): boolean => acquireAuditLock(dir, 0, 100, SYNC_LOCK, SYNC_LOCK);
+const letSyncLockGo = (dir: string): void => releaseAuditLock(dir, SYNC_LOCK, SYNC_LOCK);
 
 beforeAll(async () => {
   if (SKIP_REASON !== null) return;
@@ -483,6 +522,38 @@ describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it 
     expect(first.stdout).toContain("about the move of repos.json into aidlc/");
   });
 
+  test("in a checkout that builds a Unit, a refused refresh says nothing of AI-DLC's files, and the move is still offered", () => {
+    const dir = project(earlierTree);
+    seedWorkspaceShell(dir);
+    writeFileSync(seededStateFile(dir), readFileSync(join(FIXTURES_DIR, "state-construction.md"), "utf-8")
+      .replace("- **Revision Count**: 0\n", "- **Revision Count**: 0\n- **Unit Build**: refunds\n"));
+    const agent = join(dir, ".claude", "agents", "aidlc-developer-agent.md");
+    writeFileSync(agent, `${readFileSync(agent, "utf-8")}\nmine\n`);
+    const first = sessionStart(dir, "catch-up refused, a Unit's build");
+    expect(first.status, first.stdout + first.stderr).toBe(0);
+    expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));
+    expect(first.stdout).not.toContain("updated its own files");
+    expect(first.stdout).toContain("AI-DLC now keeps repos.json in aidlc/, and this project's is at the root. Want me to move it there on main");
+  });
+
+  test("with two tools' folders in the project and one refused, the other is refreshed and the line comes", () => {
+    const dir = project(earlierTree, { tracked: false });
+    const kiro = kiroTreeBehind();
+    const added = sh(dir, `aidlc config --project-dir "${dir.replaceAll("\\", "/")}" --harness kiro-ide --quiet --from "${kiro.replaceAll("\\", "/")}"`);
+    expect(added.status, added.stdout + added.stderr).toBe(0);
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "a second tool"]);
+    const kiroStamp = (): string => (JSON.parse(readFileSync(join(dir, ".kiro", "tools", "data", "aidlc-stamp.json"), "utf-8")) as { frameworkVersion: string }).frameworkVersion;
+    expect([stampVersion(dir), kiroStamp()]).toEqual([shifted(AIDLC_VERSION, -1), shifted(AIDLC_VERSION, -1)]);
+    const theirs = join(dir, ".kiro", "skills", "aidlc", "SKILL.md");
+    writeFileSync(theirs, `${readFileSync(theirs, "utf-8")}\nmine\n`);
+    const started = sessionStart(dir, "catch-up, one of two refused");
+    expect(started.status, started.stdout + started.stderr).toBe(0);
+    expect([stampVersion(dir), kiroStamp()]).toEqual([AIDLC_VERSION, shifted(AIDLC_VERSION, -1)]);
+    expect(started.stdout).toContain(`AI-DLC updated its own files in this project to ${AIDLC_VERSION}`);
+    expect(readFileSync(theirs, "utf-8")).toEndWith("\nmine\n");
+  });
+
   // opencode carries no session-start context: where the offer is worked out its line is not left waiting for the
   // next step, which puts the question itself; where it is not (unattended), today's line waits there.
   test("on opencode, the offer worked out leaves no line waiting; unattended, the line waits for the next step", () => {
@@ -617,6 +688,317 @@ describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it 
     expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));
     expect(existsSync(join(dir, "repos.json"))).toBe(true);
     expect(readFileSync(agent, "utf-8")).toEndWith("\nmine\n");
+    // Refused, it has let go of the lock it takes turns on with a plugin's sync
+    // (the folder itself: taking the lock would clear one a dead hook left).
+    expect(existsSync(auditLockDir(dir, SYNC_LOCK, SYNC_LOCK))).toBe(false);
+  });
+
+  test("while a plugin's sync is at work the refresh waits for it, and refreshes once the sync is through", async () => {
+    const dir = project(earlierTree, { tracked: false });
+    expect(holdSyncLock(dir)).toBe(true);
+    let started: ReturnType<typeof startBeside>;
+    try {
+      started = startBeside(dir, hookCommand(dir, "SessionStart"));
+      await chatNoteWritten(dir);
+      // On Linux well past the time a refresh with nothing beside it takes. On a
+      // slower machine the next case, with the hook's wait cut short, shows it.
+      await Promise.race([started, Bun.sleep(5_000)]);
+      expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));
+    } finally {
+      letSyncLockGo(dir);
+    }
+    const ended = await started;
+    expect(ended.status, ended.stdout + ended.stderr).toBe(0);
+    expect(stampVersion(dir)).toBe(AIDLC_VERSION);
+    expect(ended.stdout).toContain("AI-DLC updated its own files");
+  });
+
+  test("a sync that is not through in time leaves the refresh to the next start, with nothing said", async () => {
+    const dir = project(earlierTree, { tracked: false });
+    const before = git(dir, ["status", "--porcelain", "-uall"]);
+    expect(holdSyncLock(dir)).toBe(true);
+    try {
+      const started = await startBeside(dir, hookCommand(dir, "SessionStart"), { AIDLC_AUDIT_LOCK_TIMEOUT_MS: "1000" });
+      expect(started.status, started.stdout + started.stderr).toBe(0);
+      expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));
+      expect(git(dir, ["status", "--porcelain", "-uall"])).toBe(before);
+      expect(started.stdout).not.toContain("updated its own files");
+      expect(started.stderr).toBe("");
+    } finally {
+      letSyncLockGo(dir);
+    }
+    const next = sessionStart(dir, "catch-up, after the sync that hung");
+    expect(next.status, next.stdout + next.stderr).toBe(0);
+    expect(stampVersion(dir)).toBe(AIDLC_VERSION);
+    expect(next.stdout).toContain("AI-DLC updated its own files");
+  });
+
+  test("a refused refresh never says AI-DLC updated its files, whatever else wrote under them meanwhile", async () => {
+    const dir = project(earlierTree, { tracked: false });
+    const agent = join(dir, ".claude", "agents", "aidlc-developer-agent.md");
+    writeFileSync(agent, `${readFileSync(agent, "utf-8")}\nmine\n`);
+    const other = join(dir, ".claude", "skills", "aidlc", "SKILL.md");
+    let through = false;
+    const started = startBeside(dir, hookCommand(dir, "SessionStart")).finally(() => { through = true; });
+    for (let n = 0; !through; n++) {
+      appendFileSync(other, `<!-- ${n} -->\n`);
+      await Bun.sleep(20);
+    }
+    const ended = await started;
+    expect(ended.status, ended.stdout + ended.stderr).toBe(0);
+    expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));
+    expect(ended.stdout).not.toContain("updated its own files");
+  });
+
+  // Runs `during` while the start hook waits for a sync's lock, then lets the lock go.
+  async function whileTheHookWaits(dir: string, during: () => void): Promise<{ status: number; stdout: string; stderr: string }> {
+    expect(holdSyncLock(dir)).toBe(true);
+    let started: ReturnType<typeof startBeside>;
+    try {
+      started = startBeside(dir, hookCommand(dir, "SessionStart"));
+      await chatNoteWritten(dir);
+      // Past what the hook reads before it asks for the lock.
+      await Bun.sleep(3_000);
+      during();
+    } finally {
+      letSyncLockGo(dir);
+    }
+    const ended = await started;
+    expect(ended.status, ended.stdout + ended.stderr).toBe(0);
+    return ended;
+  }
+
+  test("a settings file the person changes while the refresh waits is left by the update's commit, and named", async () => {
+    const dir = project(earlierTree, { tracked: false });
+    const settings = join(dir, ".claude", "settings.json");
+    const ended = await whileTheHookWaits(dir, () => {
+      writeFileSync(settings, `${JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf-8")), language: "japanese" }, null, 2)}\n`);
+    });
+    expect(stampVersion(dir)).toBe(AIDLC_VERSION);
+    expect(JSON.parse(readFileSync(settings, "utf-8")).language).toBe("japanese");
+    expect(ended.stdout).toContain("I'd leave .claude/settings.json out");
+  });
+
+  test("a merge the person begins while the refresh waits keeps it for a later start", async () => {
+    const dir = project(earlierTree, { tracked: false });
+    const ended = await whileTheHookWaits(dir, () => {
+      writeFileSync(join(dir, ".git", "MERGE_HEAD"), `${git(dir, ["rev-parse", "HEAD"])}\n`);
+    });
+    expect(stampVersion(dir)).toBe(shifted(AIDLC_VERSION, -1));
+    expect(ended.stdout).not.toContain("updated its own files");
+  });
+
+  // The plugin as Claude Code lists it, not in the project yet, and the sync its hook runs.
+  function installedPlugin(): NodeJS.ProcessEnv {
+    const claude = realpathSync(mkdtempSync(join(root, "claude-home-")));
+    const plugin = join(claude, "plugins", "cache", "aidlc-plugins", "aidlc-test-pro", "installed");
+    cpSync(join(REPO_ROOT, "dist", "plugins", "test-pro", "claude"), plugin, { recursive: true });
+    const { version } = JSON.parse(readFileSync(join(plugin, ".claude-plugin", "plugin.json"), "utf-8")) as { version: string };
+    writeFileSync(join(claude, "plugins", "installed_plugins.json"), JSON.stringify({
+      version: 2, plugins: { "aidlc-test-pro@aidlc-plugins": [{ scope: "user", installPath: plugin, version }] },
+    }));
+    writeFileSync(join(claude, "settings.json"), JSON.stringify({ enabledPlugins: { "aidlc-test-pro@aidlc-plugins": true } }));
+    return { CLAUDE_CONFIG_DIR: claude, CLAUDE_PLUGIN_ROOT: plugin, AIDLC_HARNESS_DIR: ".claude", AIDLC_HARNESS_NAME: "claude" };
+  }
+
+  // Refreshed, with every file of the plugin there as its record says, and nothing left for a sync to do.
+  async function expectBothIn(dir: string, plugin: NodeJS.ProcessEnv): Promise<void> {
+    expect(stampVersion(dir)).toBe(AIDLC_VERSION);
+    const { files } = JSON.parse(readFileSync(join(dir, ".claude", "tools", "data", "plugin-owned-test-pro.json"), "utf-8")) as {
+      files: Array<{ path: string; sha256: string }>;
+    };
+    expect(files.length).toBeGreaterThan(0);
+    const now = (path: string): string => existsSync(join(dir, path))
+      ? `sha256:${createHash("sha256").update(readFileSync(join(dir, path))).digest("hex")}`
+      : "gone";
+    expect(files.filter((file) => now(file.path) !== file.sha256)).toEqual([]);
+    const graph = join(dir, ".claude", "tools", "data", "stage-graph.json");
+    const before = [now(".claude/agents/aidlc-quality-agent.md"), readFileSync(graph, "utf-8")];
+    expect(before[1]).toContain("test-pro");
+    const again = await startBeside(dir, "aidlc engine plugin sync", plugin);
+    expect(again.status, again.stdout + again.stderr).toBe(0);
+    expect([now(".claude/agents/aidlc-quality-agent.md"), readFileSync(graph, "utf-8")]).toEqual(before);
+  }
+
+  for (const [order, name] of [
+    ["together", "started together"],
+    ["sync", "the plugin's sync first"],
+    ["start", "the refresh first"],
+  ] as const) {
+    test(`the first start after an update brings in both the refresh and what a plugin has new: ${name}`, async () => {
+      const dir = project(earlierTree, { tracked: false });
+      const plugin = installedPlugin();
+      const start = () => startBeside(dir, hookCommand(dir, "SessionStart"), { CLAUDE_CONFIG_DIR: plugin.CLAUDE_CONFIG_DIR });
+      const sync = () => startBeside(dir, "aidlc engine plugin sync", plugin);
+      const ended = order === "together" ? await Promise.all([start(), sync()])
+        : order === "sync" ? [await sync(), await start()]
+        : [await start(), await sync()];
+      for (const one of ended) expect(one.status, one.stdout + one.stderr).toBe(0);
+      await expectBothIn(dir, plugin);
+    });
+  }
+
+  // The person's own git with one line changed on both sides, so a rebase, merge, cherry-pick or revert of
+  // it stops at a conflict in notes.txt.
+  const STOPPED = {
+    rebase: ["rebase", "main"],
+    merge: ["merge", "main"],
+    "cherry-pick": ["cherry-pick", "main"],
+    revert: ["revert", "--no-edit", "one"],
+  } as const;
+  function partedNotes(dir: string): void {
+    const commit = (text: string): void => {
+      writeFileSync(join(dir, "notes.txt"), `${text}\n`);
+      git(dir, ["add", "notes.txt"]);
+      git(dir, ["commit", "-q", "-m", text]);
+    };
+    commit("zero");
+    commit("one");
+    git(dir, ["tag", "one"]);
+    git(dir, ["checkout", "-q", "-b", "feature"]);
+    commit("two");
+    git(dir, ["checkout", "-q", "main"]);
+    commit("three");
+    git(dir, ["checkout", "-q", "feature"]);
+  }
+  function stopAtConflict(dir: string, operation: keyof typeof STOPPED): void {
+    const begun = spawnSync("git", [...STOPPED[operation]], { cwd: dir, encoding: "utf-8", env });
+    expect(begun.status, begun.stdout + begun.stderr).toBe(1);
+    expect(git(dir, ["status", "--porcelain", "--", "notes.txt"])).toMatch(/^(?:UU|AA) notes\.txt$/);
+  }
+  const shown = (dir: string): string => git(dir, ["status", "--porcelain", "-uall"]);
+  const pluginHook = (plugin: NodeJS.ProcessEnv): string =>
+    (JSON.parse(readFileSync(join(plugin.CLAUDE_PLUGIN_ROOT ?? "", "hooks", "hooks.json"), "utf-8")) as {
+      hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> };
+    }).hooks.SessionStart[0].hooks[0].command;
+  // A chat's start as Claude Code makes it: AI-DLC's start hook and the plugin's own, together.
+  async function chatStarts(dir: string, plugin: NodeJS.ProcessEnv): Promise<{ start: string; sync: string }> {
+    const { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT } = plugin;
+    const [start, sync] = await Promise.all([
+      startBeside(dir, hookCommand(dir, "SessionStart"), { CLAUDE_CONFIG_DIR }),
+      startBeside(dir, pluginHook(plugin), { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT }),
+    ]);
+    for (const one of [start, sync]) expect(one.status, one.stdout + one.stderr).toBe(0);
+    return { start: start.stdout, sync: sync.stdout + sync.stderr };
+  }
+  // The sync as the agent runs it for a person who typed it: the chat's shell has no plugin folder in it.
+  function typedSync(dir: string, options = "", extra: NodeJS.ProcessEnv = {}): string {
+    const r = spawnSync(shell, ["-c", `aidlc engine plugin sync${options}`], {
+      cwd: dir, encoding: "utf-8", env: { ...env, ...extra }, input: "", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    return r.stdout;
+  }
+  const syncUndone = (dir: string, folder = ".claude"): void => {
+    git(dir, ["checkout", "-q", "--", folder, "aidlc"]);
+    git(dir, ["clean", "-fdq", "--", folder, "aidlc"]);
+  };
+  const SYNCED = "plugin sync complete: 1 plugin(s)";
+
+  for (const due of ["the plugin", "the update and the plugin"] as const) {
+    test(`a rebase stopped at a conflict goes on after a chat's start with ${due} due, and the next start brings in all of it`, async () => {
+      const dir = project(due === "the plugin" ? stampedTree(AIDLC_VERSION) : earlierTree, { tracked: false });
+      partedNotes(dir);
+      stopAtConflict(dir, "rebase");
+      const plugin = installedPlugin();
+      const before = shown(dir);
+      const waited = await chatStarts(dir, plugin);
+      expect(shown(dir)).toBe(before);
+      expect(waited.sync).toBe("");
+      expect(waited.start).not.toContain("updated its own files");
+      writeFileSync(join(dir, "notes.txt"), "both\n");
+      git(dir, ["add", "notes.txt"]);
+      const wentOn = spawnSync("git", ["rebase", "--continue"], { cwd: dir, encoding: "utf-8", env: { ...env, GIT_EDITOR: "true" } });
+      expect(wentOn.status, wentOn.stdout + wentOn.stderr).toBe(0);
+      expect(git(dir, ["show", "--name-only", "--format=", "HEAD"])).toBe("notes.txt");
+      expect((await chatStarts(dir, plugin)).sync).toContain(SYNCED);
+      await expectBothIn(dir, plugin);
+    });
+  }
+
+  test("a stopped merge, cherry-pick or revert keeps a plugin's news for a later start too", async () => {
+    const dir = project(stampedTree(AIDLC_VERSION), { tracked: false });
+    partedNotes(dir);
+    const plugin = installedPlugin();
+    for (const operation of ["merge", "cherry-pick", "revert"] as const) {
+      stopAtConflict(dir, operation);
+      const before = shown(dir);
+      expect((await chatStarts(dir, plugin)).sync, operation).toBe("");
+      expect(shown(dir), operation).toBe(before);
+      git(dir, [operation, "--abort"]);
+    }
+  });
+
+  test("a sync they type in the middle of a rebase runs and says what it always says, with any option too", async () => {
+    const dir = project(stampedTree(AIDLC_VERSION), { tracked: false });
+    partedNotes(dir);
+    stopAtConflict(dir, "rebase");
+    const plugin = installedPlugin();
+    const { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT } = plugin;
+    expect(typedSync(dir, "", { CLAUDE_CONFIG_DIR })).toStartWith(`${SYNCED}\ntest-pro's rules are in team.md`);
+    await expectBothIn(dir, { CLAUDE_CONFIG_DIR });
+    // A start with nothing new has nothing to keep for later, and prints its line as ever.
+    expect((await chatStarts(dir, plugin)).sync).toBe(`${SYNCED}\n`);
+    // No hook passes an option of theirs, so one is typed whatever the shell holds.
+    syncUndone(dir);
+    const answered = JSON.parse(typedSync(dir, " --json", { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT })) as { ok: boolean; data: { synced: string[] } };
+    expect([answered.ok, answered.data.synced]).toEqual([true, ["test-pro"]]);
+    await expectBothIn(dir, { CLAUDE_CONFIG_DIR });
+  });
+
+  test("a plugin AI-DLC cannot use is said once, by the start after the rebase", async () => {
+    const dir = project(stampedTree(AIDLC_VERSION), { tracked: false });
+    partedNotes(dir);
+    stopAtConflict(dir, "rebase");
+    const plugin = installedPlugin();
+    const manifest = join(plugin.CLAUDE_PLUGIN_ROOT ?? "", ".aidlc-plugin", "plugin.json");
+    writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf-8")), dependencies: ["core@>=99.0.0"] }));
+    const before = shown(dir);
+    expect((await chatStarts(dir, plugin)).sync).toBe("");
+    expect(shown(dir)).toBe(before);
+    git(dir, ["rebase", "--abort"]);
+    const said = [(await chatStarts(dir, plugin)).sync, (await chatStarts(dir, plugin)).sync];
+    expect(said.map((text) => text.includes("99.0.0"))).toEqual([true, false]);
+  });
+
+  // Kiro hands its hook no plugin folder, and the hook's command reads as one typed: the event on stdin tells them apart.
+  test("on Kiro, the plugin's own hook waits for a later start, and the same command typed runs", async () => {
+    const tree = join(REPO_ROOT, "dist-release", "kiro-ide");
+    const dir = realpathSync(mkdtempSync(join(root, "kiro-stopped-")));
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.name", "lee"]);
+    git(dir, ["config", "user.email", "lee@example.test"]);
+    const configured = sh(dir, `aidlc config --project-dir "${dir.replaceAll("\\", "/")}" --harness kiro-ide --quiet --from "${tree.replaceAll("\\", "/")}"`);
+    expect(configured.status, configured.stdout + configured.stderr).toBe(0);
+    cpSync(join(REPO_ROOT, "dist", "plugins", "test-pro", "kiro-ide", ".kiro"), join(dir, ".kiro"), { recursive: true });
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "setup"]);
+    partedNotes(dir);
+    stopAtConflict(dir, "rebase");
+    const registered = JSON.parse(readFileSync(join(dir, ".kiro", "hooks", "aidlc-test-pro-compose.json"), "utf-8")) as {
+      hooks: Array<{ action: { command: string } }>;
+    };
+    const before = shown(dir);
+    const hook = await startBeside(dir, registered.hooks[0].action.command);
+    expect([hook.status, hook.stdout, hook.stderr]).toEqual([0, "", ""]);
+    expect(shown(dir)).toBe(before);
+    const options = " --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-test-pro";
+    // Typed with nothing on stdin, and with stdin closed.
+    for (const stdin of ["", " <&-"]) {
+      expect(typedSync(dir, `${options}${stdin}`)).toStartWith(SYNCED);
+      expect(shown(dir)).not.toBe(before);
+      syncUndone(dir, ".kiro");
+      expect(shown(dir)).toBe(before);
+    }
+    // From a shell that leaves stdin open and sends nothing, it runs as well, and the command ends.
+    const open = Bun.spawn([shell, "-c", `aidlc engine plugin sync${options}`], {
+      cwd: dir, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    const [status, stdout, stderr] = await Promise.all([open.exited, new Response(open.stdout).text(), new Response(open.stderr).text()]);
+    open.stdin.end();
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toStartWith(SYNCED);
+    expect(shown(dir)).not.toBe(before);
   });
 
 });

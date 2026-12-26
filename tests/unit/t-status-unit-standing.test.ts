@@ -12,7 +12,7 @@ import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOp
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import {
   AIDLC_SRC, cleanupTestProject, createTestProject, resetAidlcEnv,
@@ -40,6 +40,8 @@ afterEach(() => {
 const STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"];
 const ORCH = join(AIDLC_SRC, "tools/aidlc-orchestrate.ts");
 const SIX = ["u1", "u2", "u3", "u4", "u5", "u6"];
+// The 2.5 s a file must be left alone before a walk notes it, and a margin.
+const SETTLE_MS = 2_600;
 const THREE = ["u1", "u2", "u3"];
 
 type DagFile = "stage" | "heading" | "crlf" | "malformed" | "none";
@@ -387,6 +389,23 @@ describe("t-status-unit-standing: status says where each Unit stands", () => {
     approve(p, "u1", SIX);
     next(p);
     startStep(p, "u2", "functional-design");
+    const before = snapshot(p);
+    status(p);
+    expect(snapshot(p)).toEqual(before);
+  });
+
+  // A walk notes a file it reads once the file has been left alone for 2.5 s,
+  // so the next walk need not read it again. Status reads those notes and
+  // keeps none, also when it is the first walk since the code changed.
+  test("status writes nothing once the code it reads has settled", () => {
+    const p = fixture(SIX);
+    cover(p, "u1");
+    approve(p, "u1", SIX);
+    next(p);
+    startStep(p, "u2", "functional-design");
+    const now = new Date();
+    for (const unit of SIX) utimesSync(join(p, "src", `${unit}.ts`), now, now);
+    Bun.sleepSync(SETTLE_MS);
     const before = snapshot(p);
     status(p);
     expect(snapshot(p)).toEqual(before);

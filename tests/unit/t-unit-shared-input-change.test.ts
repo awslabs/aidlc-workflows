@@ -12,10 +12,11 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { markPersonLinesHeard } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import {
   fetchRecords,
   cleanupTeamBuild,
@@ -27,6 +28,7 @@ import {
   GIT_ENV,
   HOME_RECORD,
   hook,
+  inSpace,
   mergeOnHost,
   next,
   ORCH,
@@ -35,9 +37,11 @@ import {
   type PlanHome,
   planWordAt,
   recordAt,
+  refundsTaken,
   refundsTakenInClone,
   run,
   UNIT,
+  UTILITY,
   takeIn,
   planFrom,
   planRefOf,
@@ -517,6 +521,39 @@ describe("a change to a shared input", () => {
     expect(amended.status, amended.out).toBe(0);
     expect(readFileSync(t.homeCopy, "utf-8")).toBe(BOTH);
     expect(planText(t.home)).toBe(BOTH.trim());
+  });
+
+  test("the question and deferred offer cannot decide a replacement proposal", () => {
+    const { home, alice, record } = proposed();
+    const ask = next(home.dir);
+    expect(ask.ask_type).toBe("unit-amend");
+    const revision = (command: unknown) => /--proposal (\S+)/.exec(String(command))?.[1];
+    const shown = revision(ask.amend_command);
+    appendAuditEntry("HUMAN_TURN", { "Person Reply": "not now" }, home.dir);
+    const board = next(home.dir);
+    const choices = (board.offers as Array<{ choices: Array<{ label: string; command?: string }> }>).flatMap((offer) => offer.choices);
+    const reject = revision(choices.find((choice) => choice.label === "Turn it down")?.command);
+    const before = planText(home);
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    const replacement = "# Requirements\n\nFR1 refunds only in one currency.\n";
+    writeFileSync(copy, replacement);
+    expect(run(UNIT, ["propose", "--input", REQUIREMENTS, "--person-words", "refunds need partial amounts"], alice).status).toBe(0);
+    const answer = (pick: string, token?: string) => run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", pick,
+      ...(token ? ["--proposal", token] : []), "--person-words", pick], home.dir);
+    const stale = answer("approve", shown);
+    expect(stale.status, stale.out).not.toBe(0);
+    expect(stale.out).toContain("Nothing was decided");
+    expect(shown).toBeString();
+    expect(reject).toBe(shown);
+    expect(answer("reject", reject).out).toContain("Nothing was decided");
+    expect(planText(home)).toBe(before);
+    expect(planWordAt(home, "refunds")?.answers).toBeUndefined();
+    fetchRecords(home.dir);
+    const current = revision(next(home.dir).amend_command);
+    expect(current).toBeString();
+    expect(current).not.toBe(shown);
+    expect(answer("approve", current).status).toBe(0);
+    expect(planText(home)).toBe(replacement.trim());
   });
 
   test("the owner is asked once at the home, and their approval reaches every team building with it", () => {
@@ -1108,6 +1145,443 @@ describe("a change to a shared input", () => {
     expect(notices(next(alice))).toContain(
       'The lead turned down your change to the requirements: "partial refunds wait for phase two". I\'m carrying on with the approved one.',
     );
+  });
+
+  // A build edits its copy, sends it, and the lead turns it down: before alice's
+  // next look, her copy still holds the turned-down text.
+  const REJECTED = "# Requirements\n\nFR1 refunds, partial amounts too.\n";
+  const CARRYING_ON = 'The lead turned down your change to the requirements: "full refunds only". I\'m carrying on with the approved one.';
+  const PUT_BACK = "I put the approved requirements back in your copy.";
+  const askedMarks = (record: string) => readdirSync(join(record, ".aidlc-engine")).filter((name) => name.startsWith("unit-propose-"));
+  function turnedDownInPlace(text = REJECTED, take: () => ReturnType<typeof refundsTakenInClone> = refundsTakenInClone) {
+    const taken = take();
+    const copy = join(taken.record, ...REQUIREMENTS.split("/"));
+    const approved = readFileSync(copy, "utf-8");
+    writeFileSync(copy, text);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], taken.alice).status).toBe(0);
+    git(taken.home.dir, ["fetch", "-q", "origin"]);
+    next(taken.home.dir);
+    const down = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], taken.home.dir);
+    expect(down.status, down.out).toBe(0);
+    fetchRecords(taken.alice);
+    const shown = relative(taken.alice, copy).replaceAll("\\", "/");
+    return { ...taken, copy, approved, shown };
+  }
+
+  test("turned down with the copy still holding that text: the approved one is put back, once, with no new file", () => {
+    const { alice, record, copy, approved } = turnedDownInPlace();
+    const files = readdirSync(dirname(copy)).sort();
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said).toContain(`${PUT_BACK} Ask me if you want your text back.`);
+    expect(readFileSync(copy, "utf-8")).toBe(approved);
+    expect(readdirSync(dirname(copy)).sort()).toEqual(files);
+    // The look took the mark of the question away.
+    expect(askedMarks(record)).toEqual([]);
+    // The same text put there after that is their own choice.
+    writeFileSync(copy, REJECTED);
+    const later = notices(next(alice)).join(" ");
+    expect(later).not.toContain(PUT_BACK);
+    expect(later).not.toContain("carrying on with the approved one");
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+  });
+
+  test("turned down after further edits to the copy: it stays as they left it, and the line says so", () => {
+    const { home, alice, record, copy, shown } = turnedDownInPlace();
+    const edit = `${REJECTED}FR2 in one currency.\n`;
+    writeFileSync(copy, edit);
+    expect(notices(next(alice))).toContain(
+      'The lead turned down your change to the requirements: "full refunds only". ' +
+        `You've changed your copy since you asked, so I left it alone and I'm carrying on with it: ${shown}`,
+    );
+    expect(readFileSync(copy, "utf-8")).toBe(edit);
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    expect(notices(next(home.dir))).toContain(
+      "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+    );
+  });
+
+  // Windows keeps a read-only folder writable, so the write cannot be refused there.
+  test.skipIf(process.platform === "win32")("turned down where the copy cannot be written: it stays and the line says how to recover", () => {
+    const { alice, copy, shown } = turnedDownInPlace();
+    chmodSync(dirname(copy), 0o555);
+    try {
+      const said = notices(next(alice)).join(" ");
+      expect(said).toContain("Your copy still has the text that was turned down, and I'm carrying on with it. " +
+        `To use the approved requirements, ask the lead for them and save them over ${shown}`);
+      expect(said).not.toContain("carrying on with the approved one");
+      expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    } finally {
+      chmodSync(dirname(copy), 0o755);
+    }
+  });
+
+  test("turned down text sent from a file: the untouched copy is left alone", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    const approved = readFileSync(copy, "utf-8");
+    const draft = join(alice, "draft-requirements.md");
+    writeFileSync(draft, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--file", draft, "--person-words", "partial amounts"], alice).status).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said.join(" ")).not.toContain(PUT_BACK);
+    expect(readFileSync(copy, "utf-8")).toBe(approved);
+  });
+
+  // The chat heard the lead's answer; a later edit of the copy is the builder's own, and is no reason to tell it again.
+  test("turned down, then the copy changed again: the chat that heard the answer is not told it a second time", () => {
+    const { alice, copy } = turnedDownInPlace();
+    const chat = personsChat("alice-chat");
+    expect(notices(personsNext(alice, chat, "alice-chat"))).toContain(CARRYING_ON);
+    for (const text of [REJECTED, `${REJECTED}FR2 in one currency.\n`]) {
+      writeFileSync(copy, text);
+      expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).not.toContain("The lead turned down");
+      expect(readFileSync(copy, "utf-8")).toBe(text);
+    }
+  });
+
+  // Each time their file is written, the chat says so, a second time in one chat too.
+  test("a second change turned down in the chat that heard the first: the copy goes back again, and the chat says so again", () => {
+    const { home, alice, copy, approved } = turnedDownInPlace();
+    const chat = personsChat("alice-chat");
+    expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).toContain(PUT_BACK);
+    const firstAt = ((recordAt(home, "refunds")?.json?.proposals ?? []) as Array<{ at: string }>)[0]?.at;
+    expect(firstAt).toBeString();
+    Bun.sleepSync(Math.max(0, Date.parse(firstAt!) + 1000 - Date.now()));
+    writeFileSync(copy, "# Requirements\n\nFR1 refunds, in one currency only.\n");
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "one currency"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    const said = notices(personsNext(alice, chat, "alice-chat")).join(" ");
+    expect(readFileSync(copy, "utf-8")).toBe(approved);
+    expect(said).toContain(PUT_BACK);
+    expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).not.toContain(PUT_BACK);
+  });
+
+  test("turned down with the copy written with CRLF: the approved text is put back with the copy's own line endings", () => {
+    const { alice, copy, approved } = turnedDownInPlace(REJECTED.replace(/\n/g, "\r\n"));
+    expect(notices(next(alice)).join(" ")).toContain(PUT_BACK);
+    expect(readFileSync(copy, "utf-8")).toBe(approved.replace(/\n/g, "\r\n"));
+  });
+
+  // The text a builder kept after the no is their own edit: the lead's next change of that input is put beside it.
+  const besideOf = (copy: string) => `${copy.replace(/\.md$/, "")}.from-lead.md`;
+  const keptBeside = (shown: string) => "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it and put " +
+    `the new version beside it, at ${besideOf(shown)}: compare the two and keep what you want.`;
+  const TAKEN_IN = "lead changed the requirements in the plan; refunds uses the new version from here.";
+  const TWO_RULES = `${STORE_CREDIT}\nFR2 receipts.\n`;
+  function leadChanges(home: { dir: string }, text: string, dir: string) {
+    const words = `change the requirements, ${text.length} letters`;
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, "requirements.md", words, fileOf(home, text));
+    expect(sent.status, sent.out).toBe(0);
+    fetchRecords(dir);
+  }
+
+  for (const [where, take] of [["", refundsTakenInClone], [", in a workspace with no remote", refundsTaken]] as const) {
+    test(`turned down, their text put back on purpose, then the lead changes that input: theirs stays with the new version beside it, and the lead hears it${where}`, () => {
+      const { home, alice, record, copy, shown } = turnedDownInPlace(REJECTED, take);
+      const chat = personsChat("alice-chat");
+      expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).toContain(PUT_BACK);
+      writeFileSync(copy, REJECTED);
+      personsNext(alice, chat, "alice-chat");
+      leadChanges(home, STORE_CREDIT, alice);
+      const step = personsNext(alice, chat, "alice-chat");
+      expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+      expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
+      expect(notices(step)).toContain(keptBeside(shown));
+      expect(step.ask_type).toBeUndefined();
+      expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).not.toContain("changed the requirements in the plan");
+      codeGenerated(alice, record);
+      expect(run(UNIT, ["push"], alice).status).toBe(0);
+      fetchRecords(home.dir);
+      expect(notices(next(home.dir))).toContain(
+        "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+      );
+    });
+  }
+
+  test("turned down, their text put back, then two changes of the lead's: the newest is the one beside it; taken by hand, it is their copy and the lead hears nothing of an edit", () => {
+    const { home, alice, record, copy } = turnedDownInPlace();
+    next(alice);
+    writeFileSync(copy, REJECTED);
+    for (const text of [STORE_CREDIT, TWO_RULES]) {
+      leadChanges(home, text, alice);
+      next(alice);
+      expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+      expect(readFileSync(besideOf(copy), "utf-8")).toBe(text);
+    }
+    writeFileSync(copy, TWO_RULES);
+    expect(next(alice).ask_type).toBeUndefined();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    expect(notices(next(home.dir)).join(" ")).not.toContain("their own text");
+  });
+
+  // Nothing is chosen before the no is heard: the copy they proposed takes the lead's newer text, as an answer to it.
+  test("the no and the lead's own change heard at one look: the copy takes the lead's new version", () => {
+    const { home, alice, copy } = turnedDownInPlace();
+    leadChanges(home, STORE_CREDIT, alice);
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said).toContain(TAKEN_IN);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    expect(existsSync(besideOf(copy))).toBe(false);
+  });
+
+  test("the lead changes the input while their change waits, then turns it down: the copy takes the lead's new version", () => {
+    const { home, alice, record } = proposed();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    leadChanges(home, STORE_CREDIT, alice);
+    next(alice);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said).toContain(TAKEN_IN);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    expect(existsSync(besideOf(copy))).toBe(false);
+  });
+
+  // The amendment taken before is read again at the look that hears the no: that read leaves the mark the put-back needs.
+  test("turned down on an input whose earlier change of the lead's was taken in: put back once, and their text kept after that has the next version beside it", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    leadChanges(home, STORE_CREDIT, alice);
+    next(alice);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    writeFileSync(copy, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    expect(notices(next(alice)).join(" ")).toContain(PUT_BACK);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    writeFileSync(copy, REJECTED);
+    next(alice);
+    leadChanges(home, TWO_RULES, alice);
+    next(alice);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(readFileSync(besideOf(copy), "utf-8")).toBe(TWO_RULES);
+  });
+
+  // A chat open over an update heard the answer from the release before, whose sends left no time of their own on the mark.
+  test("turned down, sent and heard on the release before: that chat is not told again, and the copy is never touched", () => {
+    const { alice, home, record, copy } = turnedDownInPlace();
+    const chat = personsChat("alice-chat");
+    expect(hook(alice, chat, { hook_event_name: "UserPromptSubmit", session_id: "alice-chat", prompt: "/aidlc" }).status).toBe(0);
+    const at = ((recordAt(home, "refunds")?.json?.proposals ?? []) as Array<{ at: string }>)[0]?.at;
+    markPersonLinesHeard(alice, "alice-chat", [`${REQUIREMENTS}@${at}\u0000${CARRYING_ON}`]);
+    // Its mark is the question's, from before the send.
+    const mark = join(record, ".aidlc-engine", askedMarks(record)[0]);
+    const noted = JSON.parse(readFileSync(mark, "utf-8")) as { at: string };
+    writeFileSync(mark, JSON.stringify({ ...noted, at: new Date(Date.parse(noted.at) - 60_000).toISOString().replace(/\.\d{3}Z$/, "Z") }));
+    const said = notices(next(alice, chat)).join(" ");
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(said).not.toContain("The lead turned down");
+    expect(said).not.toContain(PUT_BACK);
+    // Another chat hears what the copy holds.
+    expect(notices(personsNext(alice, personsChat("alice-later"), "alice-later")).join(" ")).toContain("Your copy still has the text that was turned down");
+    // The lead's next change is put beside it, as with any edit of theirs.
+    leadChanges(home, STORE_CREDIT, alice);
+    expect(notices(next(alice, chat))).toContain(keptBeside(relative(alice, copy).replaceAll("\\", "/")));
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
+  });
+
+  test("turned down after the Unit is done and merged: its copy stays as it was built with, and nothing says the work carries on", () => {
+    const { home, hosts, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    writeFileSync(copy, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice).status).toBe(0);
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(hosts["checkout-api"], "refunds", "squash");
+    mergeOnHost(hosts.billing, "refunds", "squash");
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    const said = notices(next(alice));
+    expect(said).toContain('The lead turned down your change to the requirements: "full refunds only".');
+    expect(said.join(" ")).not.toContain(PUT_BACK);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    // They chose nothing there: the lead's next change is taken in, with the offer for a done Unit.
+    leadChanges(home, STORE_CREDIT, alice);
+    expect(notices(next(alice))).toContain(
+      "lead changed the requirements in the plan, and refunds is already done. Do you want me to start follow-up work for it?",
+    );
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+  });
+
+  // The once is the mark of the question about that very text, so nothing new is left in the build's engine folder.
+  test("a change put on the record from the question, then turned down: the copy is put back, and the engine folder has no file it had no name for", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    const approved = readFileSync(copy, "utf-8");
+    const marks = () => readdirSync(join(record, ".aidlc-engine")).filter((name) => name.endsWith(".json")).sort();
+    next(alice);
+    const before = marks();
+    writeFileSync(copy, REJECTED);
+    expect(next(alice).ask_type).toBe("unit-propose");
+    const asked = marks().filter((name) => !before.includes(name));
+    expect(asked).toEqual([expect.stringMatching(/^unit-propose-inception_requirements-analysis_requirements\.md-[0-9a-f]{12}\.json$/)]);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    expect(notices(next(alice)).join(" ")).toContain(PUT_BACK);
+    expect(readFileSync(copy, "utf-8")).toBe(approved);
+    expect(marks()).toEqual(before);
+    // Their text there again is on the record already: it is not asked about.
+    writeFileSync(copy, REJECTED);
+    expect(next(alice).ask_type).toBeUndefined();
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+  });
+
+  // alice's build carried on at a second computer: what a clone brings is all it has, so no mark of the question.
+  function carriedOnAtLaptop({ home, hosts, alice, copy }: ReturnType<typeof turnedDownInPlace>) {
+    git(alice, ["add", "-A", "aidlc"]);
+    git(alice, ["commit", "-q", "-m", "refunds build"]);
+    git(alice, ["push", "-q", "origin", "HEAD:main"]);
+    const laptop = cloneOf(home.remote, "alice");
+    for (const [name, host] of Object.entries(hosts)) cloneCode(host, laptop, name, "alice");
+    expect(takeIn("payments", ["refunds", ...planFrom(home)], laptop).json).toMatchObject({ resumed: true });
+    fetchRecords(laptop);
+    const there = join(laptop, relative(alice, copy));
+    return { laptop, there, look: () => notices(next(laptop)).join(" "), shown: relative(laptop, there).replaceAll("\\", "/") };
+  }
+
+  for (const heardBefore of [true, false]) {
+    test(`turned down, a second computer never writes the copy at its first look: ${heardBefore ? "their text put back on purpose after the answer was heard" : "the answer heard there first"}`, () => {
+      const t = turnedDownInPlace();
+      if (heardBefore) {
+        next(t.alice);
+        writeFileSync(t.copy, REJECTED);
+      }
+      const { laptop, there, look, shown } = carriedOnAtLaptop(t);
+      const said = look();
+      expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+      expect(said).toContain('The lead turned down your change to the requirements: "full refunds only". Your copy still has the text ' +
+        `that was turned down, and I'm carrying on with it. To use the approved requirements, ask the lead for them and save them over ${shown}`);
+      expect(said).not.toContain(PUT_BACK);
+      look();
+      expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+      // The lead's next change is put beside it there too.
+      leadChanges(t.home, STORE_CREDIT, laptop);
+      expect(look()).toContain(keptBeside(shown));
+      expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+      expect(readFileSync(besideOf(there), "utf-8")).toBe(STORE_CREDIT);
+    });
+  }
+
+  // With no way to the record that computer cannot know the text is on it, so it asks about it: that mark is its own.
+  for (const clock of ["right", "an hour slow"]) test(`turned down, a second computer offline at its first step asks about the text; back online it still never writes the copy (its clock ${clock})`, () => {
+    const t = turnedDownInPlace();
+    git(t.alice, ["add", "-A", "aidlc"]);
+    git(t.alice, ["commit", "-q", "-m", "refunds build"]);
+    git(t.alice, ["push", "-q", "origin", "HEAD:main"]);
+    const laptop = cloneOf(t.home.remote, "alice");
+    for (const [name, host] of Object.entries(t.hosts)) cloneCode(host, laptop, name, "alice");
+    const there = join(laptop, relative(t.alice, t.copy));
+    inSpace(laptop, "payments");
+    expect(run(UTILITY, ["intent", "switch", basename(t.record)], laptop).status).toBe(0);
+    const hosts = Object.values(t.hosts);
+    for (const host of hosts) renameSync(host, `${host}-away`);
+    const offline = next(laptop);
+    for (const host of hosts) renameSync(`${host}-away`, host);
+    expect(offline.ask_type, JSON.stringify(offline).slice(0, 600)).toBe("unit-propose");
+    if (clock !== "right") {
+      const mark = join(laptop, relative(t.alice, t.record), ".aidlc-engine", askedMarks(join(laptop, relative(t.alice, t.record)))[0]);
+      const noted = JSON.parse(readFileSync(mark, "utf-8")) as { at: string };
+      writeFileSync(mark, JSON.stringify({ ...noted, at: new Date(Date.parse(noted.at) - 3_600_000).toISOString().replace(/\.\d{3}Z$/, "Z") }));
+    }
+    // The next day's chat reaches the record.
+    const said = notices(personsNext(laptop, personsChat("next-day"), "next-day")).join(" ");
+    expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+    expect(said).toContain("Your copy still has the text that was turned down");
+  });
+
+  test("turned down, sent without the question: that question's mark stands until the answer is heard; with no mark the copy is never touched", () => {
+    const { alice, record, copy } = turnedDownInPlace();
+    const marks = askedMarks(record);
+    for (const mark of marks) rmSync(join(record, ".aidlc-engine", mark));
+    const said = notices(next(alice)).join(" ");
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(said).toContain("Your copy still has the text that was turned down");
+    expect(marks).toEqual([expect.stringMatching(/^unit-propose-inception_requirements-analysis_requirements\.md-[0-9a-f]{12}\.json$/)]);
+  });
+
+  // The engine's own bookkeeping never stands between the builder and what they asked for.
+  test("a mark that cannot be taken away never holds the send back; turned down, that copy is never touched", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    writeFileSync(copy, REJECTED);
+    expect(next(alice).ask_type).toBe("unit-propose");
+    const mark = join(record, ".aidlc-engine", askedMarks(record)[0]);
+    rmSync(mark);
+    mkdirSync(mark);
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice);
+    expect(sent.status, sent.out).toBe(0);
+    expect(sent.json).toMatchObject({ proposed: true });
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    expect(notices(next(alice)).join(" ")).toContain("Your copy still has the text that was turned down");
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+  });
+
+  test("a change its host refuses is not on the record: its mark goes again, so the question about it still comes", () => {
+    const { hosts, alice, record } = refundsTakenInClone();
+    const hook = join(hosts["checkout-api"], "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\necho 'no pushes today' >&2\nexit 1\n");
+    chmodSync(hook, 0o755);
+    writeFileSync(join(record, ...REQUIREMENTS.split("/")), REJECTED);
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice);
+    expect(sent.status).not.toBe(0);
+    expect(sent.out).toContain("no pushes today");
+    expect(askedMarks(record)).toEqual([]);
+    expect(next(alice).ask_type).toBe("unit-propose");
+  });
+
+  // No stage of this build finished with their text: what they pushed is not said to be built with it.
+  test("turned down after a push with no stage made with their text: nothing says what was pushed was built with it", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    codeGenerated(alice, record);
+    writeFileSync(copy, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice).status).toBe(0);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    const said = notices(next(alice)).join(" ");
+    expect(said).toContain(PUT_BACK);
+    expect(said).not.toContain("What you pushed");
+  });
+
+  test("turned down with the copy gone: the line says which file to look at, and nothing is written", () => {
+    const { alice, copy, shown } = turnedDownInPlace();
+    rmSync(copy);
+    expect(notices(next(alice)).join(" ")).toContain(`I can't open your copy. Please check it: ${shown}`);
+    expect(existsSync(copy)).toBe(false);
   });
 
   // The fork leg (P2): the lead's words ended in a full stop, and the line put

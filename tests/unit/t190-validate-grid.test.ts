@@ -1,4 +1,5 @@
 // covers: function:validateGrid, function:validateScope, function:planChangeStarvation, subcommand:aidlc-graph:validate-grid
+// covers: function:keptPlanSkippedNote
 //
 // t190 - the P1 arbitrary-grid validator (adaptive workflows).
 //
@@ -436,7 +437,8 @@ describe("t190 validate-grid --keywords - collision check", () => {
 // stage that uses what it makes, in the names the person reads; and, as
 // summary.skipped_note, the one sentence the offer says for them, so its words
 // are the tool's on every harness. The composer copies summary verbatim, and the
-// conductor says that sentence once on the offer.
+// conductor says that sentence once on the offer, or Claude Code's plan question
+// box shows it from the plan the run kept (keptPlanSkippedNote).
 // ===========================================================================
 describe("t190 validate-grid --custom names every stage a plan skips, with the stages it keeps that use it", () => {
   const SETTINGS = {
@@ -454,13 +456,21 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     const grids = require("../../dist/claude/.claude/tools/data/scope-grid.json") as Record<string, { stages: Record<string, string> }>;
     return { ...grids[scope].stages, ...edits };
   }
-  // The composer's final run: --custom or --matched with the members they require.
+  // The composer's final run: --custom or --matched with the members they require,
+  // for a request whose plan record a compose dispatch opened, as it is live.
+  // Claude Code's plan question box works the line out again from the plan that
+  // run kept, so every plan here also pins that it reads the same words, or none.
   function finalRun(
     stages: Record<string, string>,
     route: string[],
     opts: { projectType?: string; depth?: string } = {},
   ): Body {
     tmp = mkdtempSync(join(tmpdir(), "aidlc-t190-gaps-"));
+    const graphTool = require("../../dist/claude/.claude/tools/aidlc-graph.ts") as {
+      openComposerScores: (projectDir: string, request: string) => void;
+      keptPlanSkippedNote: (projectDir: string) => { note: string } | null;
+    };
+    graphTool.openComposerScores(tmp, "q-made-up-request");
     const proposal = join(tmp, "p.json");
     writeFileSync(
       proposal,
@@ -469,7 +479,9 @@ describe("t190 validate-grid --custom names every stage a plan skips, with the s
     );
     const r = runValidateGrid(proposal, [...route, "--project-type", opts.projectType ?? "greenfield"], { AIDLC_PROJECT_DIR: tmp });
     expect(r.rc, r.out).toBe(0);
-    return JSON.parse(r.out) as Body;
+    const body = JSON.parse(r.out) as Body;
+    expect(graphTool.keptPlanSkippedNote(tmp)?.note).toBe(body.summary.skipped_note);
+    return body;
   }
   const SKIP = "SKIP" as const;
   const EXECUTE = "EXECUTE" as const;
