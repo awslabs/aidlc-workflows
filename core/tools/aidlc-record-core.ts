@@ -598,9 +598,11 @@ export interface SessionBinding {
   source?: SessionBindingSource;
 }
 
+export const SESSION_BINDING_SUFFIX = ".binding.json";
+
 function sessionBindingPath(projectDir: string, sessionId: string): string {
   const recordPath = sessionRecordPath(projectDir, sessionId);
-  return recordPath ? `${recordPath}.binding.json` : "";
+  return recordPath ? `${recordPath}${SESSION_BINDING_SUFFIX}` : "";
 }
 
 // A record directory a session can select and keep: one path segment on this
@@ -681,6 +683,265 @@ export function writeSessionBinding(
       space, intent, boundAt: isoTimestamp(), ...(source ? { source } : {}),
     };
     writeFileSync(path, `${JSON.stringify(binding)}\n`, "utf-8");
+  } catch {
+    /* per-user runtime state; best-effort */
+  }
+}
+
+// Read the intent UUID this conversation last stamped, or null. Best-effort.
+export function readSessionIntentUuid(projectDir: string, sessionId: string): string | null {
+  const path = sessionRecordPath(projectDir, sessionId);
+  if (!path) return null;
+  try {
+    const raw = readFileSync(path, "utf-8").trim();
+    return raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+// Stamp the intent UUID this conversation is working into its session record.
+// Best-effort (per-user runtime state; a write failure degrades to "no offer on
+// the next resume", never breaks the hook). A blank uuid clears nothing — the
+// caller only stamps when an intent actually resolves.
+export function writeSessionIntentUuid(projectDir: string, sessionId: string, uuid: string): void {
+  const path = sessionRecordPath(projectDir, sessionId);
+  if (!path || !uuid) return;
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+    writeFileSync(path, `${uuid}\n`, "utf-8");
+  } catch {
+    /* per-user runtime state; best-effort */
+  }
+}
+
+// Clear a conversation's intent stamp when it deliberately continues on a
+// UUID-less legacy/orphan record. Without this, the old UUID keeps winning
+// usage ownership even though the live cursor no longer resolves to that
+// workflow.
+export function clearSessionIntentUuid(projectDir: string, sessionId: string): void {
+  const path = sessionRecordPath(projectDir, sessionId);
+  if (!path) return;
+  try {
+    unlinkSync(path);
+  } catch {
+    /* absent/unwritable per-user runtime state; best-effort */
+  }
+}
+
+export const SESSION_INTENT_HANDOFF_TTL_MS = 5 * 60 * 1000;
+
+export interface SessionIntentHandoff {
+  fromIntentUuid: string;
+  toIntentUuid: string;
+  issuedAtMs: number;
+  /** Set by `/aidlc intent` and `/aidlc space`; a creation receipt has none. */
+  via?: "switch";
+}
+
+// The `from` of a switch out of a session with no intent stamp, such as an
+// empty space or a fresh chat that picked no intent yet. It still crosses a
+// boundary, and no intent has this UUID, so nothing settles against it.
+export const NO_PRIOR_INTENT = "none";
+
+// The `to` of a switch into a space whose lone record the session only
+// selects (no stamp). No stamp ever equals it, so the Stop hook never ends a
+// turn on it, and a switch back to the turn's origin still cancels the chain.
+export const LONE_INTENT_PREFIX = "lone:";
+
+// The `to` of a switch onto a record with no intents.json row (hand-made,
+// migrated, or a damaged registry), which has no UUID to name it: the exact
+// space and record the session now selects. The Stop hook ends a selection
+// turn on it only when the session selects that record and carries no stamp.
+export const RECORD_INTENT_PREFIX = "record:";
+
+export function recordIntentKey(space: string, dirName: string): string {
+  return `${RECORD_INTENT_PREFIX}${space}/${dirName}`;
+}
+
+export function parseRecordIntentKey(key: string): { space: string; dirName: string } | null {
+  if (!key.startsWith(RECORD_INTENT_PREFIX)) return null;
+  const rest = key.slice(RECORD_INTENT_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  return { space: rest.slice(0, slash), dirName: rest.slice(slash + 1) };
+}
+
+function sessionIntentHandoffPath(projectDir: string, sessionId: string): string {
+  const recordPath = sessionRecordPath(projectDir, sessionId);
+  return recordPath ? `${recordPath}.handoff.json` : "";
+}
+
+// Record the exact intent boundary a session crossed by creating a second
+// intent or switching to another one. This receipt is transient and one-shot:
+// the Stop hook validates both UUIDs before allowing that turn to end, then
+// clears it.
+export function writeSessionIntentHandoff(
+  projectDir: string,
+  sessionId: string,
+  fromIntentUuid: string,
+  toIntentUuid: string,
+  via?: "switch",
+): void {
+  const path = sessionIntentHandoffPath(projectDir, sessionId);
+  if (!path || !fromIntentUuid || !toIntentUuid || fromIntentUuid === toIntentUuid) return;
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+    writeFileSync(
+      path,
+      `${JSON.stringify({
+        fromIntentUuid,
+        toIntentUuid,
+        issuedAtMs: Date.now(),
+        ...(via ? { via } : {}),
+      } satisfies SessionIntentHandoff)}\n`,
+      "utf-8",
+    );
+  } catch {
+    /* per-user runtime state; best-effort */
+  }
+}
+
+export function readSessionIntentHandoff(
+  projectDir: string,
+  sessionId: string,
+): SessionIntentHandoff | null {
+  const path = sessionIntentHandoffPath(projectDir, sessionId);
+  if (!path) return null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "fromIntentUuid" in parsed &&
+      typeof (parsed as { fromIntentUuid?: unknown }).fromIntentUuid === "string" &&
+      "toIntentUuid" in parsed &&
+      typeof (parsed as { toIntentUuid?: unknown }).toIntentUuid === "string" &&
+      "issuedAtMs" in parsed &&
+      typeof (parsed as { issuedAtMs?: unknown }).issuedAtMs === "number"
+    ) {
+      const handoff = parsed as SessionIntentHandoff;
+      if (
+        handoff.fromIntentUuid.length > 0 &&
+        handoff.toIntentUuid.length > 0 &&
+        handoff.fromIntentUuid !== handoff.toIntentUuid &&
+        Number.isFinite(handoff.issuedAtMs)
+      ) {
+        return {
+          fromIntentUuid: handoff.fromIntentUuid,
+          toIntentUuid: handoff.toIntentUuid,
+          issuedAtMs: handoff.issuedAtMs,
+          ...(handoff.via === "switch" ? { via: "switch" as const } : {}),
+        };
+      }
+    }
+  } catch {
+    // Missing or malformed runtime receipt.
+  }
+  return null;
+}
+
+export function clearSessionIntentHandoff(projectDir: string, sessionId: string): void {
+  const path = sessionIntentHandoffPath(projectDir, sessionId);
+  if (!path) return;
+  try {
+    unlinkSync(path);
+  } catch {
+    /* absent/unwritable per-user runtime state; best-effort */
+  }
+}
+
+// `/aidlc intent` or `/aidlc space` moved the session from `priorUuid` (null:
+// no stamp) to `toUuid`. The receipt runs from the intent whose coordination
+// saw this turn's prompt: a fresh receipt left earlier keeps its `from`, and a
+// switch back to that intent crosses no boundary, so the receipt is cleared
+// instead of leaving a free stop on the intent being worked (#1263).
+export function recordSessionIntentSwitch(
+  projectDir: string,
+  sessionId: string,
+  priorUuid: string | null,
+  toUuid: string,
+): void {
+  const earlier = readSessionIntentHandoff(projectDir, sessionId);
+  const now = Date.now();
+  const chained = earlier !== null && earlier.issuedAtMs <= now &&
+    now - earlier.issuedAtMs <= SESSION_INTENT_HANDOFF_TTL_MS;
+  const from = chained ? earlier.fromIntentUuid : priorUuid ?? NO_PRIOR_INTENT;
+  if (from === toUuid) {
+    if (earlier) clearSessionIntentHandoff(projectDir, sessionId);
+    return;
+  }
+  writeSessionIntentHandoff(projectDir, sessionId, from, toUuid, "switch");
+}
+
+// Stage work handed to the session ends a switch's one-shot stop: from there
+// the Stop hook holds the loop on the destination as on any intent. A
+// creation's receipt is left as it is.
+// (The person's next prompt spends any receipt left from an earlier turn: see
+// the human-turn hook.)
+export function clearSessionIntentSwitch(projectDir: string): void {
+  try {
+    const sessionId = resolveWorkflowSelection(projectDir).sessionId ?? readCurrentSessionId(projectDir);
+    if (sessionId && readSessionIntentHandoff(projectDir, sessionId)?.via === "switch") {
+      clearSessionIntentHandoff(projectDir, sessionId);
+    }
+  } catch {
+    /* per-user runtime state; a receipt left behind expires on its own */
+  }
+}
+
+// The "current session" marker: a FIXED-name file inside the sessions dir naming
+// the most-recently-active session id. The per-session STAMP above is keyed by
+// session_id (which only the hook sees); a CLI tool like `/aidlc intent <slug>`
+// has no session_id, so it cannot re-stamp the live session's record on its own.
+// This marker is the bridge: the hook writes it on EVERY fire (so it always names
+// the live conversation), and the switch tool reads it to learn which session to
+// re-stamp. Lives beside the per-session records under `aidlc/.aidlc-engine/sessions/`
+// (kept out of git by the engine folder's .gitignore): per-user runtime state.
+export const CURRENT_SESSION_FILE = ".current-session";
+
+function currentSessionPath(projectDir: string): string {
+  return join(sessionsDir(projectDir), CURRENT_SESSION_FILE);
+}
+
+// Read the most-recently-active session id, or null. Best-effort.
+export function readCurrentSessionId(projectDir: string): string | null {
+  try {
+    const raw = readFileSync(currentSessionPath(projectDir), "utf-8").trim();
+    return raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+// Where a conductor finds its own Runtime Session. The named live session is a
+// hint only: a human answer still binds only in the session it arrives from.
+export function runtimeSessionHint(projectDir: string): string {
+  const current = readCurrentSessionId(projectDir);
+  return (
+    "Use the exact value on this conversation's `AIDLC Runtime Session:` line from SessionStart context." +
+    (current ? ` The session most recently active in this project is ${current}.` : "")
+  );
+}
+
+// Advice, never a refusal: a prompt recorded for a session this project has
+// not seen can never receive the human's answer, so say so before it is shown.
+export function unknownRuntimeSessionWarning(projectDir: string, session: string): string | null {
+  const current = readCurrentSessionId(projectDir);
+  if (current === null || current === session || readSessionBinding(projectDir, session) !== null) return null;
+  return (
+    `Session "${session}" has not been active in this project, so the human's answer will not bind to this prompt. ` +
+    `${runtimeSessionHint(projectDir)} Record the decision again with that value before presenting the prompt.`
+  );
+}
+
+// Record the most-recently-active session id. Best-effort; no-op on a blank id
+// (a TTY/empty hook invocation has no session to record).
+export function writeCurrentSessionId(projectDir: string, sessionId: string): void {
+  if (validSessionId(sessionId) === null) return;
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+    writeFileSync(currentSessionPath(projectDir), `${sessionId}\n`, "utf-8");
   } catch {
     /* per-user runtime state; best-effort */
   }

@@ -2750,7 +2750,7 @@ function handlePark(args: string[]): void {
   }
   // Their stop outlives the run's own approvals after it and the one decision
   // the same message gave (personTurnStands).
-  const replied = asked && attendedSession && personTurnStands(pd, "request");
+  const replied = asked && attendedSession && personTurnStands(pd, "request", { stop: true });
   const activation = hookActivation();
   const hostMissesReplies = activation?.missedReply !== undefined || activation?.missesReplies === true;
   const missedReply = asked && attendedSession && !replied && autonomous() &&
@@ -2802,7 +2802,7 @@ function parkedWords(pd: string, stage: string): Record<string, string> {
       ? { [PERSONS_WORDS_FIELD]: words, ...(id ? { [PERSONS_MESSAGE_FIELD]: id } : {}) }
       : {};
   try {
-    const standing = standingPersonTurn(pd, "request", { replies: true });
+    const standing = standingPersonTurn(pd, "request", { replies: true, stop: true });
     if (standing === null) return {};
     const reply = personsGateReply(pd, resolveInvokingSessionId(pd), stage);
     if (reply.words && !isNonAnswer(reply.words)) return { ...fields(reply.words, reply.messageId), ...windowMessageIds(reply) };
@@ -2853,7 +2853,7 @@ export function parkWorkflow(pd: string, opts: { attended?: boolean } = {}): Par
         "since the last decision, so the run keeps moving. When the person asks to stop, park then: their " +
         "stop wins over the autonomous grant. If their stop is not on record, run " +
         `\`${aidlcToolInvocation("bolt")} set-autonomy --mode gated\` (Construction then stops for approval at ` +
-        "each Bolt), then park.",
+        "each Bolt, after they resume too), then park.",
     );
   }
   // A checkout that holds a Unit claim parks that Unit there; any other parks

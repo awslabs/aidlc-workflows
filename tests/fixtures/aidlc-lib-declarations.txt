@@ -81,7 +81,6 @@ CONSTRUCTION_POLICY_CHECKPOINT
 CONSTRUCTION_STAFFING_ASK
 CREATION_RECEIPT_FILE
 CURRENT_FINGERPRINTS
-CURRENT_SESSION_FILE
 CeremonyKey
 CeremonyPolicy
 CeremonyResolution
@@ -245,7 +244,6 @@ LEGACY_SOURCE_REVIEW_DIR
 LEGACY_SUMMARY_AUTHORIZATION_DIR
 LEGACY_SUMMARY_CONFIRMATION_HASH_SCOPES
 LIVE_CLAIM_PAYLOADS
-LONE_INTENT_PREFIX
 LatestSensorResult
 LegacyReviewAppendixBinding
 MAIN_CHECKOUT_CHANGE_STAGE
@@ -260,7 +258,6 @@ NEXT_OWN_COMMAND_WORDS
 NON_REPO_WORKSPACE_DIRS
 NOT_ANSWERED_YET_STEP
 NO_CHECK_OFF_OFFER
-NO_PRIOR_INTENT
 NextFlagShape
 NextLineReading
 NextReviewStep
@@ -334,7 +331,6 @@ ProtectedResponse
 QUESTION_TURN_REPLY
 RAW_FINGERPRINTS
 READ_ONLY_FLAGS
-RECORD_INTENT_PREFIX
 REDO_REUSE_SOURCE
 REPOSITORY_ANALYSIS_MINUTES
 REPO_BASELINE_ADDITION_FIELD
@@ -397,7 +393,6 @@ SCOPE_CHANGE_STEP
 SCOPE_NAME
 SCOPE_NAME_RULE
 SELECTION_NOTICE_FOLLOW
-SESSION_INTENT_HANDOFF_TTL_MS
 SINGLE_RUN_REQUEST_DIR
 SINGLE_RUN_REQUEST_FIELD
 SKELETON_STANCES
@@ -440,7 +435,6 @@ ScopeDefinition
 ScopeGridForMapping
 ScopeMetadata
 SensorFixStage
-SessionIntentHandoff
 ShippedHarnessData
 ShownWriting
 SourceBaselineResult
@@ -649,9 +643,6 @@ clearPlanApprovalLegacyWindowsForMarker
 clearPlanApprovalReceipt
 clearPlanApprovalViolation
 clearProjectTypeAsked
-clearSessionIntentHandoff
-clearSessionIntentSwitch
-clearSessionIntentUuid
 clearSessionPlanApprovalBypass
 clearSessionRebindOffer
 clearSourceFailure
@@ -717,7 +708,6 @@ currentGitPathMode
 currentGuardRecoveryAskMarker
 currentPipelineLinkReceipts
 currentPipelineReuseEvidence
-currentSessionPath
 currentStageSourceBaseline
 currentSwarmAttemptObligations
 currentSwarmSourceMergeChain
@@ -1138,7 +1128,6 @@ noteRepoScopeAsked
 noteSourceFailure
 noteUnitsReposAsked
 objectListField
-offeredChoiceLabel
 offeredGuardRemedy
 openDecisionBlock
 openDecisionMenu
@@ -1183,7 +1172,6 @@ parseMemoryHeadings
 parseParkedStampInstant
 parsePluginCommand
 parseReScope
-parseRecordIntentKey
 parseRefsList
 parseReviewRecordBytes
 parseSourceListing
@@ -1289,7 +1277,6 @@ readApprovedPlanCopy
 readBaselineSourceSnapshot
 readClaimGenerations
 readCommittedUnitSourceManifest
-readCurrentSessionId
 readGateWords
 readGuardRefusalRecord
 readHeartbeats
@@ -1317,8 +1304,6 @@ readProtectedQuestion
 readProtectedResponse
 readRecordedSourceCheckouts
 readReviewRecord
-readSessionIntentHandoff
-readSessionIntentUuid
 readSessionRebindOffer
 readShippedHarnessData
 readSourceSnapshot
@@ -1347,10 +1332,8 @@ recordGuardStoodAside
 recordHookDrop
 recordHookTrace
 recordHostHookCall
-recordIntentKey
 recordPreWorkflowHeartbeat
 recordRelativeFileName
-recordSessionIntentSwitch
 recordSessionPlanApprovalBypass
 recordSessionPresenceBypass
 recordStateText
@@ -1492,7 +1475,6 @@ runtimeCompileReport
 runtimeCompileSelf
 runtimeCompileTool
 runtimeGraphPath
-runtimeSessionHint
 runtimeSessionSegment
 safeIntentRecordName
 sameArtifactIdentity
@@ -1533,7 +1515,6 @@ sensorsReadDir
 serializeReviewRecord
 serializeSourceListing
 serializeUnitSourceListing
-sessionIntentHandoffPath
 sessionPlanApprovalBypassRecorded
 sessionPresenceBypassRecorded
 sessionRebindOfferPath
@@ -1756,7 +1737,6 @@ unitsRepoChangeAcceptance
 unitsRepoChangeLine
 unitsRepoChangeQuestion
 unitsReposAskPassedOver
-unknownRuntimeSessionWarning
 unlistedRecordForQuestion
 unmergedRootSettingsNotices
 unmetProducerInPlan
@@ -1838,7 +1818,6 @@ writeApprovedPlanCopy
 writeBaselineSourceSnapshot
 writeBaselineSourceSnapshotUnderStages
 writeClaimGeneration
-writeCurrentSessionId
 writeEngineErrorRelay
 writeEngineFileNoFollow
 writeGuardAgentContext
@@ -1858,8 +1837,6 @@ writeProjectHookStatusFile
 writeProtectedResponse
 writeRecordFileNoFollow
 writeRecordedSourceCheckouts
-writeSessionIntentHandoff
-writeSessionIntentUuid
 writeSessionPidAncestry
 writeSessionPidEntry
 writeSessionPidRecord

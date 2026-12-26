@@ -12,12 +12,13 @@
 //   seed:   one piece of work in progress, Feasibility started (state-mid-ideation).
 //   turn 1: the person types `/aidlc "<unrelated new work>"`. The engine asks
 //           where the new work goes (part of the current work, separate new
-//           work, or a plan change) and the agent shows it in a picker. (The
-//           skill also lets the agent offer the new work itself, as a Yes/No
-//           picker, before it calls the engine; the journey takes either.) The
-//           person picks the picker's "Chat about this" instead of an option
-//           (Claude Code's own result for that button), so the question stays
-//           open and the turn ends with nobody's answer recorded.
+//           work, or a plan change) and the agent shows it in a picker, or
+//           puts it in chat with its choices as a list. (The skill also lets
+//           the agent offer the new work itself, as a Yes/No picker, before it
+//           calls the engine; the journey takes any of them.) On a picker the
+//           person picks "Chat about this" instead of an option (Claude Code's
+//           own result for that button), so the question stays open and the
+//           turn ends with nobody's answer recorded; in chat it is open anyway.
 //   stop:   the real Stop hook runs at the end of turn 1. Either it sees the
 //           open question and lets the turn end, or it re-feeds the turn with
 //           the end-of-turn reminder, which must make the agent record the
@@ -26,21 +27,25 @@
 //   turn 2: the person answers in their own message: the number of the
 //           option shown for separate new work (found by its label, or by the
 //           description when the agent worded the label its own way), and
-//           those words. The drive stops when that work is created. When the
+//           those words; the words alone when the question came in chat. The
+//           drive stops when that work is created. When the
 //           agent took the separate-work route without a plan, the engine asks
 //           the plan next (its first time), and the person takes its first
 //           option.
 //
 // Pass/fail reads only what the engine recorded, the pickers the person was
-// shown, and the Stop hook's own verdicts, NEVER the agent's prose:
-//   - before the reply: one picker, the turn was let through, and no answer
-//     was recorded (no answer, gate, or stage-finished row; still one piece
-//     of work; Feasibility still in progress; no stage handed to the agent);
-//     the picker offered separate new work; when the engine asked, its own
-//     record says the question was still open when the turn ended;
+// shown, the times the engine's question was put in chat (newWorkAskedInChat:
+// its number of choices, never its wording), and the Stop hook's own verdicts,
+// NEVER the agent's prose:
+//   - before the reply: asked once, by picker or in chat, the turn was let
+//     through, and no answer was recorded (no answer, gate, or stage-finished
+//     row; still one piece of work; Feasibility still in progress; no stage
+//     handed to the agent); the picker offered separate new work; when the
+//     engine asked, its own record says the question was still open when the
+//     turn ended;
 //   - after the reply: the new work was created from the person's answer; the
-//     routing question was never handed out again, and the only picker was the
-//     plan question when the engine handed it out, once.
+//     routing question was never handed out or put in chat again, and the only
+//     picker was the plan question when the engine handed it out, once.
 //
 // It SPENDS TOKENS: driveAidlc drives the real /aidlc through the Claude Agent
 // SDK. Gated on the claude CLI (calling driveAidlc marks the file
@@ -55,6 +60,7 @@ import {
 import { describe, expect, test } from "bun:test";
 import { assertToolResultContains } from "../harness/assert.ts";
 import { cleanupTestProject, setupIntegrationProject } from "../harness/fixtures.ts";
+import { newWorkAskedInChat } from "../harness/golden-journey.ts";
 import { expectPersonFirst } from "../harness/person-turns.ts";
 import {
   type CapturedAskUserQuestion, driveAidlc, readAuditEvents, readStateFile, separateWorkOptionIndex,
@@ -190,14 +196,23 @@ describe("t-journey-question-once (sdk): a question still open at the end of a t
         expect(turn1, "turn 1 never ended, so the person never got to answer").toBeDefined();
         const shown = r.askedQuestions.slice(0, turn1!.askedQuestions).map((m) => m.questions.map((q) => q.question));
 
-        // The person saw one picker before they answered: the routing question.
+        // The person was asked once before they answered: the routing question,
+        // in a picker or in chat (a list with every one of its choices).
         // The Stop hook verdicts say which path ended the turn (a reminder, or
         // the hook seeing the open question); the person's outcome is the same.
         const turn1Stops = (r.stopHooks ?? []).filter((s) => s.turn === 1);
-        expect(shown, `pickers before the reply: ${JSON.stringify(shown)}; Stop hooks in turn 1: ${JSON.stringify(turn1Stops)}`)
-          .toHaveLength(1);
+        const inChat = newWorkAskedInChat(r.agentWords ?? []);
+        const inChatFirst = inChat.filter((turn) => turn === 1).length;
+        const lastWords = r.agentWords?.filter((words) => words.turn === 1).at(-1)?.text;
+        expect(
+          shown.length + inChatFirst,
+          `pickers before the reply: ${JSON.stringify(shown)}; times in chat: ${inChatFirst}; the agent's last words before it: ` +
+            `${JSON.stringify(lastWords)}; Stop hooks in turn 1: ${JSON.stringify(turn1Stops)}`,
+        ).toBe(1);
         expect(turn1Stops.at(-1)?.blocked, "the end of turn 1 was never let through").toBe(false);
-        expect(atReply!.reply, `the picker shown offered no separate new work: ${JSON.stringify(firstMenu)}`).toMatch(/^\d+, /);
+        if (shown.length > 0) {
+          expect(atReply!.reply, `the picker shown offered no separate new work: ${JSON.stringify(firstMenu)}`).toMatch(/^\d+, /);
+        }
         // When the engine asked the question (it has in every run so far), its
         // own record says the question was still open when the turn ended.
         const turn1Results = r.toolResults.slice(0, turn1!.toolResults).filter((t) => t.toolName === "Bash");
@@ -221,6 +236,7 @@ describe("t-journey-question-once (sdk): a question still open at the end of a t
         const afterReply = r.toolResults.slice(turn1!.toolResults).filter((t) => t.toolName === "Bash");
         expect(afterReply.filter((t) => ENGINE_ROUTING_ASK.test(t.resultText)).length, "routing questions handed out after the reply")
           .toBe(0);
+        expect(inChat.length - inChatFirst, "times the routing question was put in chat after the reply").toBe(0);
         const planOffers = afterReply.filter((t) => PLAN_OFFER.test(t.resultText)).length;
         expect(planOffers, "plan questions handed out after the reply").toBeLessThanOrEqual(1);
         expect(r.askedQuestions.length - turn1!.askedQuestions, "pickers after the reply").toBe(planOffers);

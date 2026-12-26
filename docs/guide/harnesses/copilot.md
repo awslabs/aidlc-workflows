@@ -110,6 +110,7 @@ recorded. Any other copied project follows
    ```bash
    mkdir -p your-project/.aidlc your-project/aidlc your-project/.github
    cp -R "$RUNTIME_ROOT/copilot/.aidlc/."  your-project/.aidlc/
+   # The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
    cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/    # the workspace shell — a sibling of .aidlc/, not inside it
    cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/  # MERGE — everything is aidlc-prefixed, nothing of yours is overwritten
    ```
@@ -191,8 +192,7 @@ then use the ignored local `dist/copilot/` output.
   AI-DLC's agents with VS Code's `runSubagent` tool or the CLI's `task` tool,
   AI-DLC hands it the current stage's rules, and during Code Generation, while
   [plan approval](../13-customization.md#plan-approval) is on, it does not start
-  the developer agent until you have approved the plan. The agent gets the same
-  "approve the plan first" refusal on both surfaces.
+  the developer agent until you have approved the plan.
 - **AI-DLC says when its hooks have not run.** Both surfaces skip repo hooks
   without a word in the chat (see Folder trust above), so AI-DLC watches for
   it. When no hook has run for your first message, or once a stage has

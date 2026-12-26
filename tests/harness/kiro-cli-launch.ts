@@ -1,4 +1,4 @@
-// How the live Kiro CLI tests start Kiro CLI on each engine, as the guides say.
+// How the live Kiro CLI tests start Kiro CLI on each engine, as the guides say, and see that its turn has ended.
 import { spawnSync } from "node:child_process";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 
@@ -15,6 +15,16 @@ export function kiroCliV2Args(version: string | null = installedKiroCliVersion()
 /** Whether Kiro CLI 2.33.0 or later asks once whether to trust a new folder (null: unknown version). */
 export function kiroCliAsksWorkspaceTrust(version: string | null = installedKiroCliVersion()): boolean | null {
   return kiroCliAtLeast(version, [2, 33, 0]);
+}
+
+/**
+ * The session's credits in the last credits line on the screen, which Kiro CLI prints when a turn has ended:
+ * "Credits: turn 0.12 credits session 0.34 credits", or from 3.13.0 at the latest without "Credits:" and
+ * with a middle dot before "session".
+ */
+export function kiroSessionCredits(screen: string): number | undefined {
+  const all = [...screen.matchAll(/^\s*(?:Credits: )?turn [\d.]+ \S+ (?:\S )?session ([\d.]+)/gm)];
+  return all.length ? Number(all[all.length - 1][1]) : undefined;
 }
 
 function kiroCliAtLeast(version: string | null, floor: readonly [number, number, number]): boolean | null {

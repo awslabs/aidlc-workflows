@@ -72,7 +72,7 @@ When the current stage has such a question and the person has already replied in
 
 Prose typed with a `--scope` that differs from the workflow's gets the same `new-work-routing` ask, never a bare scope change that would drop the words. Its separate-work option comes first and starts the described work with that scope; its continue option, second, reads as changing the workflow to that scope, and its `continue_command` carries the `--scope`, so that answer changes the scope. A bare number or the option's label reads against that order, and only the continue answer carries the scope. A differing `--scope` with no words still changes scope at once (on finished work that the new scope extends past its last stage, the print says to re-run `next` rather than stop: the change reopens the work at the first added stage, and `next` and the tool decide that with one shared predicate), except one the agent sends alone, not typed on the person's own line (`settingTheirs`), while the plan question for a separate request is the question on top of the work: that gets one reading step naming the question's own command for the plan, which starts that request, and the same `--scope` again, which then changes scope at once, as the step marks their line read. One typed with stage changes (`--skip`, `--add`) keeps their path: the stages named change the open work's plan, with the scope.
 
-Freeform words alone over active work (nothing `next` reads as a flag, scope, verb or noun, and no open question or approval gate they could answer) get a `print` naming a bare `next` (for words that only ask for the work to go on, such as "carry on" or "proceed"), the read-only `status` with no other command (for a question about the work: where it stands, which stage comes next, how much remains), the typed re-entry report (`report --result resumed --choice <redo|jump|fresh>`, for words such as "take me back to requirements analysis") or `next --request <id>` (also when the conductor cannot tell), which asks the `new-work-routing` question with the words kept, so a redo, jump, or start-fresh request typed with `/aidlc` itself is that request; words with a setting typed beside them are asked about with it.
+Freeform words alone over active work (nothing `next` reads as a flag, scope, verb or noun, and no open question or approval gate they could answer) get a `print` naming a bare `next` (for words that only ask for the work to go on, such as "carry on" or "proceed"), in Construction with no such choice on record also `bolt set-autonomy --mode autonomous --message <id>` with the id of their message, run before that `next` (for words that ask to go on without stopping for their approvals, such as "continue automatically"; that they will be away is not such a request; not in team mode), the read-only `status` with no other command (for a question about the work: where it stands, which stage comes next, how much remains), the typed re-entry report (`report --result resumed --choice <redo|jump|fresh>`, for words such as "take me back to requirements analysis") or `next --request <id>` (also when the conductor cannot tell), which asks the `new-work-routing` question with the words kept, so a redo, jump, or start-fresh request typed with `/aidlc` itself is that request; words with a setting typed beside them are asked about with it.
 
 `next` takes no answer flag, and one rule covers every flag-shaped token it does
 not take, wherever it sits on the line, save a lone one in a project a newer
@@ -1185,7 +1185,13 @@ it; an unattended run puts none), with `amend_command` for the person's words an
 path of the proposed text (`writeProposedText`, under the record's
 `.aidlc-engine/`). In a Unit's build, a copy of an approved input that differs
 from `approved-inputs.md` and was neither sent nor answered (`changedInputs`)
-makes the step `ask_type: unit-propose` once per its text. An amendment goes to
+makes the step `ask_type: unit-propose` once per its text. That question's mark
+(`proposeAskName`) is what a turn-down is settled from: `propose` notes it anew
+and gives the proposal its time, and the first look after the turn-down takes it
+away and, when the copy is exactly the turned-down text, writes the approved one
+back (`settleTurnedDown`). With no mark there, or one of another time (another
+computer of the builder's), the copy is never written; the same
+text there after that look is the team's own edit, so an amendment is put beside it. An amendment goes to
 the Units whose stages read the input (`teamUnitStageApplies` by Unit kind). `buildClaimNotes` says each note on a
 build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
@@ -1572,7 +1578,7 @@ The orchestration engine owns every transition above. The conductor reports outc
 
 ### Phase Boundary Verification
 
-At phase transitions (ideation to inception, inception to construction, construction to operation), the state transition the conductor's `report` triggers emits PHASE_COMPLETED + PHASE_VERIFIED + PHASE_STARTED; intent creation writes the same three for Initialization, and the conductor never calls `advance` itself. PHASE_VERIFIED records the crossing, not a check: the traceability check from `.claude/knowledge/aidlc-shared/verification.md` runs only in Approval & Handoff, Delivery Planning and CI Pipeline (each writes `phase-check-<phase>.md` before its report), so a plan without that stage crosses with no check; if verification fails, surface the issues to the user before proceeding.
+At phase transitions (ideation to inception, inception to construction, construction to operation), the state transition the conductor's `report` triggers emits PHASE_COMPLETED + PHASE_VERIFIED + PHASE_STARTED; intent creation writes the same three for Initialization, and the conductor never calls `advance` itself. PHASE_VERIFIED records the crossing, not a check: the traceability check from `.claude/knowledge/aidlc-shared/verification.md` runs only in Approval & Handoff, Delivery Planning and CI Pipeline (each writes `phase-check-<phase>.md` before its report), so a plan without that stage crosses with no check. When the check in Delivery Planning or CI Pipeline leaves a finding open, or CI Pipeline finds a traceability file missing, the conductor stops the transition and goes back to the owning stage; Approval & Handoff has no such rule.
 
 ---
 
@@ -1850,7 +1856,14 @@ the stage produced and where ("<Stage> is ready for your review. It produced
 requirements.md and requirements-analysis-questions.md (5 questions, all
 answered), in <folder>/."), from the files on disk, so the person sees it even
 when no summary comes before the question; the gate shown again by a later
-`next` carries the same line. On Claude Code the approval box itself also shows
+`next` carries the same line. Beside a questions file it gives the number of
+questions, and how many are still blank ("8 questions, 2 still blank") or that
+all are answered ("8 questions, all answered"). When the record shows that the
+agent answered them and nobody was asked (`nobodyWasAsked` in
+`core/tools/aidlc-questions.ts`), the line says that instead ("2 questions,
+which I answered without asking you"), until the person's next message. When any
+part of that is not on record, a filled `[Answer]:` line does not tell who
+filled it, and "all answered" means that every answer is filled in. On Claude Code the approval box itself also shows
 it under the agent's question (06-hooks-and-tools.md, "A stage gate's box shows
 what the stage produced"), so it does not rest on the agent saying it first. Words typed at an open gate that ask what the
 stage found are answered from those files first, then the approval question is

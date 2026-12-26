@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { pluginScriptLaunch } from "../../core/tools/aidlc-plugin-script.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
-import { REPO_ROOT } from "../harness/fixtures.ts";
+import { cleanupTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { writeReleaseFixture } from "../harness/release-fixture.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
 import {
@@ -162,7 +162,7 @@ beforeAll(() => {
 }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 afterAll(() => {
-  if (root) rmSync(root, { recursive: true, force: true });
+  cleanupTestProject(root);
 });
 
 describe("a plugin's command on a native install", () => {

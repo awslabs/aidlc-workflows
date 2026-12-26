@@ -3673,6 +3673,46 @@ describe("t342 a unit-major recovery keeps every Unit's finished work", () => {
     return p;
   }
 
+  // The git processes the one next after the last Unit's approval may start in a git repository with reviews on,
+  // both Units built, reviewed and approved: all of them, and the two questions each look at the Units' claims asks
+  // (where HEAD is, and the claims' ignore rules in one batch). Each is the step's count with each checkpoint look
+  // asking once, the same in two runs; upper bounds, so fewer starts never fail them. Each read asking again is far
+  // above them.
+  const LATE_GATES_GIT = { all: 354, head: 119, batches: 172 };
+
+  test("one next after the last Unit approval asks git about the Units' claims once for each checkpoint look", () => {
+    const p = policyFixture("classic", "off (from scope classic)", "advisory");
+    for (const args of [
+      ["init", "-q"], ["config", "user.email", "t342@example.test"], ["config", "user.name", "t342"],
+      ["add", "-A"], ["commit", "-qm", "the project before the Units' work"],
+    ]) {
+      const ran = spawnSync("git", ["-C", p, ...args], { encoding: "utf-8" });
+      expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    }
+    for (const unit of ["alpha", "beta"]) {
+      buildReviewed(p, unit);
+      approve(p, unit);
+    }
+    const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "t342-git-"));
+    projects.push(dir);
+    // A file for git's trace, in the forward slashes git for Windows reads; the reports the step starts inherit it.
+    const trace = join(dir, "trace2.json").replaceAll("\\", "/");
+    const step = next(p, { ...process.env, GIT_TRACE2_EVENT: trace });
+    expect(step.stage, JSON.stringify(step).slice(0, 400)).toBe("build-and-test");
+    // Each git process the step started, by its words: a start line whose session id has no slash.
+    const started = readFileSync(trace, "utf-8").split("\n").filter((line) => line.includes('"event":"start"'))
+      .map((line) => JSON.parse(line) as { sid: string; argv: string[] })
+      .filter((event) => !event.sid.includes("/"))
+      .map((event) => event.argv.slice(1).join(" "));
+    const counted = {
+      all: started.length,
+      head: started.filter((call) => / rev-parse --verify HEAD\^\{commit\}$/.test(call)).length,
+      batches: started.filter((call) => / check-ignore -z --stdin -n -v --no-index --$/.test(call)).length,
+    };
+    const over = Object.entries(counted).filter(([what, n]) => n > LATE_GATES_GIT[what as keyof typeof counted]);
+    expect(over, `git processes the step started, ${JSON.stringify(counted)}:\n${started.join("\n")}`).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   // A scope this install does not ship, added the way a plugin or a composed
   // plan adds one: its own file and grid column (through the scope seams).
   function withAddedScope(scope: { name: string; plugin?: string } | null, run: () => void) {

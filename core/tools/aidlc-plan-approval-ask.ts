@@ -147,7 +147,7 @@ import {
   recordedQuestion,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
+import { APPROVAL_GATE_CHOICES, exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
 import { type PlanApprovalSetting, planApprovalMemoryLockRefusal, resolvePlanApprovalSetting } from "./aidlc-guard-switch.ts";
 import type {
@@ -580,12 +580,17 @@ export function codeGenerationPlanReadiness(
 const SUMMARY_HEADING_RE = /^(#{1,6})[ \t]+summary[ \t]*#*[ \t]*$/i;
 const HEADING_RE = /^(#{1,6})[ \t]+/;
 const TASK_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX-]\]/;
+// The Touches line: its first word is Touches, in bold or code or not.
+const TOUCHES_LINE_RE = /^[*_`]*touches(?![a-z])/i;
 
 /**
  * The few lines the question shows for one plan. Step 2 asks for a
  * `## Summary` section with Builds / Touches / Tests lines, and an Adds line
  * when the plan adds an element no requirement asks for; without one, the
- * engine counts plan steps instead of refusing.
+ * engine counts plan steps instead of refusing. A line is cut at 200
+ * characters, except the Touches line: it names the person's own files the
+ * build changes, often at its end, so it is shown whole. A question box too
+ * small for it shows the plan's path instead (boxText).
  */
 export function planSummaryLines(plan: string, instructions: string): string[] {
   // Only what renders: nothing hidden in a comment or a code block reaches the
@@ -599,7 +604,7 @@ export function planSummaryLines(plan: string, instructions: string): string[] {
       const heading = HEADING_RE.exec(line);
       if (heading && heading[1].length <= depth) break;
       const text = line.trim().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, "").trim();
-      if (text) summary.push(text.length > 200 ? `${text.slice(0, 197)}...` : text);
+      if (text) summary.push(text.length > 200 && !TOUCHES_LINE_RE.test(text) ? `${text.slice(0, 197)}...` : text);
       if (summary.length === 5) break;
     }
   }
@@ -763,8 +768,8 @@ function plansNamedPaths(projectDir: string, units: Array<string | null>): strin
 // The recorded repos the plans name a file or folder in, in work with more than
 // one: a path counts for a repo when it starts with the repo's name. Read from
 // the plans' own paths, as the guard reads them, so a summary line cut at 200
-// characters never hides one. None on any failure: the question goes out
-// without them.
+// characters, or a box that shows only the plan's path, never hides one. None
+// on any failure: the question goes out without them.
 function namedRepos(projectDir: string, units: Array<string | null>): string[] {
   try {
     const repos = intentRepos(projectDir);
@@ -1140,12 +1145,12 @@ export function writeNoGitLineSaid(projectDir: string): void {
   }
 }
 
-// The box asks the approval of a stage: it offers the gate's own "Approve" (the
-// stage protocol keeps that label in English), while exactly one stage awaits
-// approval and no plan change is in flight (the composer's own Approve, Edit
-// the plan, Reject question, composeGateOpen).
+// The box asks the approval of a stage: it offers the gate's own "Approve" and
+// "Request Changes" (the stage protocol keeps both labels in English; the
+// composer's plan question offers Approve, Edit the plan, Reject), while exactly
+// one stage awaits approval and no plan change is in flight (composeGateOpen).
 function asksOpenGate(projectDir: string, box: BoxQuestion, state: string): boolean {
-  return box.picker.options?.includes("Approve") === true &&
+  return APPROVAL_GATE_CHOICES.every((label) => box.picker.options?.includes(label)) &&
     parseCheckboxes(state).filter((line) => line.state === "awaiting-approval").length === 1 &&
     !composeGateOpen(projectDir);
 }
@@ -2163,15 +2168,16 @@ function planQuestionDue(projectDir: string): boolean {
 /**
  * The engine's Plan Approval question while it is the open step: whether every
  * plan it asks about has an answer, the choice on record when every plan has
- * the same one, whether the person is editing the files, and its question id
- * (null on a record from before ids). It reads none of the person's words: the
- * conductor reads their reply and records the choice. Null when it is not the
- * open step.
+ * the same one, whether the person is editing the files, its question id
+ * (null on a record from before ids), and the choices it offers, in the order
+ * shown. It reads none of the person's words: the conductor reads their reply
+ * and records the choice. Null when it is not the open step.
  */
 export function openPlanApprovalQuestion(
   projectDir: string,
 ): {
   answered: boolean; editing: boolean; recorded: PlanApprovalAnswerChoice | null; questionId: string | null;
+  choices: readonly string[];
 } | null {
   try {
     const open = currentPlanApprovalAsk(projectDir, "all");
@@ -2185,6 +2191,7 @@ export function openPlanApprovalQuestion(
       editing: record.mode === "editing",
       recorded: record.mode === "editing" ? "edit" : answered && only !== null && only !== "repair" ? only : null,
       questionId: record.questionId ?? null,
+      choices: record.choices,
     };
   } catch {
     return null;
