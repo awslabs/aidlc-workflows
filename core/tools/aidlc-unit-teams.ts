@@ -2105,7 +2105,7 @@ export function inputName(rel: string): string {
 
 // The record paths a file given for one of them names: the path itself, else
 // each ending with it, as a file name or an artifact's file, on a folder
-// boundary. `unit propose` takes the first, `unit amend` only a single one.
+// boundary. `unit propose` and `unit amend` both require a single match.
 export function inputsNamed(paths: readonly string[], given: string): string[] {
   if (paths.includes(given)) return [given];
   return paths.filter((path) => path.endsWith(`/${given}`) || path.endsWith(`/${artifactFilename(given)}`));

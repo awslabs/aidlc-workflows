@@ -18589,6 +18589,13 @@ function renewForAmendedInput(projectDir: string, rel: string, extra: Record<str
   return renewed;
 }
 
+// A checkout path must name an approved file exactly. Only the original
+// selector, never a shortened checkout path, can match by suffix.
+function namedInputsInCheckout(pd: string, paths: readonly string[], given: string): string[] {
+  const inRecord = relative(activeRecordDir(pd), resolve(pd, given.replace(/\\/g, "/"))).split(sep).join("/");
+  return paths.includes(inRecord) ? [inRecord] : inputsNamed(paths, given);
+}
+
 // A build proposes a change to one input it was approved with: from the
 // person's own file, or their edited copy. The build carries on meanwhile.
 function proposeChange(args: string[], projectDir?: string): void {
@@ -18600,10 +18607,14 @@ function proposeChange(args: string[], projectDir?: string): void {
   if (build === null) fail("A change is proposed from a Unit's build; this work is not one.");
   const record = activeRecordDir(pd);
   const approved = approvedInputsOf(record).filter((entry) => !entry.path.endsWith("unit-of-work-dependency.md"));
-  const named = inputsNamed(approved.map((entry) => entry.path), flags.input)[0];
-  const match = approved.find((entry) => entry.path === named);
+  const paths = approved.map((entry) => entry.path);
+  const named = namedInputsInCheckout(pd, paths, flags.input);
+  if (named.length > 1) {
+    fail(`${flags.input} matches several approved files. Use one of these paths for --input: ${named.map(shellArg).join(", ")}.`);
+  }
+  const match = approved.find((entry) => entry.path === named[0]);
   if (match === undefined) {
-    fail(`${flags.input} is not one of the files ${build.unit} was approved with (${approved.map((entry) => entry.path.split("/").at(-1)).join(", ")}).`);
+    fail(`${flags.input} is not one of the files ${build.unit} was approved with (${paths.map(shellArg).join(", ")}).`);
   }
   const name = inputName(match.path);
   const text = flags.file !== undefined ? readFileSync(resolve(pd, flags.file), "utf-8") : readFileSync(join(record, ...match.path.split("/")), "utf-8");
@@ -19265,10 +19276,7 @@ function heldOwnChangeLine(name: string, units: string[], file: string, lengths:
 // approve it; nothing is asked or answered.
 function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefined>): void {
   const shared = approvedInputPathsHere(pd);
-  // The lead's own copy of one shared input, named by its path as the agent has just read it (a backslash read as a
-  // slash on every platform): that input. Path arithmetic only, nothing read; any other name is matched as one.
-  const inRecord = relative(activeRecordDir(pd), resolve(pd, flags.input!.replace(/\\/g, "/"))).split(sep).join("/");
-  const named = shared.includes(inRecord) ? [inRecord] : inputsNamed(shared, flags.input!);
+  const named = namedInputsInCheckout(pd, shared, flags.input!);
   if (named.length === 0) {
     fail(`${flags.input} is not one of the files I can change for the teams ` +
       `(${joinNames([...new Set(shared.map((path) => path.split("/").at(-1)!))])}), so nothing was changed.`);

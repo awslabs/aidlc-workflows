@@ -1075,7 +1075,14 @@ In a Unit's build, `propose --input <file> [--file <changed text>]` sends the
 lead your change to one of the files the Unit was approved with (your edited
 copy, or the text in `--file`), with your words in the request file its command
 names (`--request-file`); the build carries on, and
-offers it once when your copy changed. At the lead's project, the owner of the shared
+offers it once when your copy changed.
+
+For `--input`, use a unique file name or a path relative to the Unit's record,
+relative to the project root, or absolute. If a name such as `traceability.json`
+matches several approved files, nothing is sent. Retry with one of the paths
+listed by the command.
+
+At the lead's project, the owner of the shared
 plan is asked once, with the path of the team's version (after a "Not now" it
 is not put again, and the board offers the choice once in each later chat), and
 the agent runs
