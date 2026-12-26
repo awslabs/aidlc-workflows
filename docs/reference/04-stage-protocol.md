@@ -1377,8 +1377,10 @@ change. See
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings a plain Approve leaves open (`Left open`), each with the
    start of its text and a `major:` or `critical:` mark (and its Unit when they
-   span Units; from four on, the ids and a count by severity), and says, in
-   plain words, that the person can type with their approval which to fix,
+   span Units; from four on, the ids and a count by severity), says what comes
+   after that Approve (while Code Generation is still to run, that the agent may
+   answer one itself as it builds; at the end of the plan, that the work ends),
+   and says, in plain words, that the person can type with their approval which to fix,
    which they accept, and which do not apply, with their reason
    (`--fix-finding`, `--accept-finding`, `--reject-finding` on the approval);
    the Approve option then does not say it again. Where no line is said, the

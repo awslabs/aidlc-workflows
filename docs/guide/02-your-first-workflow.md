@@ -221,8 +221,8 @@ Review outcome: Concerns remain for your decision.
 
 The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
 binary success metric ("at least one real...). If you just approve, I'll move on with them still
-open. Or type your approval and add which ones I should fix, which you're fine living with, and
-which don't apply (and why).
+open; if one comes up while I build, I may choose an answer myself. Or type your approval and add
+which ones I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
