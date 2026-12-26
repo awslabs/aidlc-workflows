@@ -8,7 +8,9 @@ The port needed one support-floor definition and useful fresh-install diagnostic
 
 ## Current implementation
 
-DEVIN_MIN_VERSION is [3000, 10, 21]; DEVIN_MIN_VERSION_STRING derives from it. Config diagnostics, AI-DLC doctor, and the opt-in live status test consume that shared baseline. It is a selected support policy, not the first release of every required host capability.
+DEVIN_MIN_VERSION is [3000, 11, 1]; DEVIN_MIN_VERSION_STRING derives from it. Config diagnostics, AI-DLC doctor, and the opt-in live status test consume that shared baseline. The floor is the first build that grants `write` to custom profiles through `allowed-tools` (see [DEVIN-07](07-subagent-lifecycle-and-ensemble.md)).
+
+The ACP initialize response can carry `agentInfo.version` to the Desktop client, but it is not part of the documented hook payload or environment and doctor cannot read it from the session it is checking. A fresh ACP probe would identify a new connection, not the active chat. Doctor leaves the Desktop row as discovery only and points to the [manual bundle check](../../../guide/harnesses/devin.md#check-the-devin-local-version).
 
 checkDevinVersion searches PATH only (the standalone CLI) and invokes the discovered binary's --version with a bounded timeout. Missing, nonzero exit, timeout, malformed output, below-floor, exact-floor, and newer versions are distinct outcomes. A missing standalone CLI is an advisory warning — Devin Desktop-only use is supported — while a discovered binary that is broken, unparseable, or below the floor is a hard failure even when Desktop is also installed. The separate `Devin host availability` row owns the hard failure when neither host exists.
 

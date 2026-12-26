@@ -37,8 +37,8 @@ const DELEGATION_AGENTS = [
 ] as const;
 
 // The two review-only profiles keep only the tools a review needs: exec for
-// the review brief's framework commands, write/edit for the review file, and
-// the read/search tools (read, grep, glob). apply_patch, notebook tools,
+// the review brief's framework commands, write/edit or apply_patch (Codex
+// tool set) for the review file, and the read/search tools. Notebook tools,
 // write_to_process (an untracked shell channel), get_output/kill_shell, and
 // the mcp_* surface are withheld — the reviewer-scope hook binds the
 // reviewer's reads to its unit, and a narrower grant shrinks what an
@@ -51,7 +51,7 @@ const REVIEW_ONLY_AGENTS = new Set<string>([
 const DELEGATION_ALLOWED_TOOLS =
   "allowed-tools: [read, write, edit, apply_patch, notebook_read, notebook_edit, grep, glob, exec, get_output, write_to_process, kill_shell, web_search, webfetch, todo_write, request_scope, mcp_list_servers, mcp_list_tools, mcp_call_tool, mcp_read_resource]";
 const REVIEW_ALLOWED_TOOLS =
-  "allowed-tools: [read, write, edit, grep, glob, exec]";
+  "allowed-tools: [read, write, edit, apply_patch, grep, glob, exec]";
 
 const manifest: HarnessManifest = {
   name: "devin",

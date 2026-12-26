@@ -75,8 +75,10 @@ first, then fully quit and reopen Devin and accept the AI-DLC hooks if Devin
 asks. To list loaded hooks, use **Open customizations** in Devin Desktop or
 `/hooks` in Devin CLI. If evidence is still missing, check `.devin/hooks.v1.json`,
 the hook runtime, and write access to `.devin/`. Check the version row as well:
-upgrade a standalone CLI older than **3000.10.21** before retrying, but a
-supported version does not prove the hooks ran. See the [Devin setup guide](harnesses/devin.md).
+upgrade a standalone CLI older than **3000.11.1** before retrying. Doctor does
+not verify the version behind your Desktop chat; [check the bundled Devin
+Local binary separately](harnesses/devin.md#check-the-devin-local-version).
+A supported version does not prove the hooks ran.
 
 ---
 

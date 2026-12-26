@@ -253,7 +253,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
 
   test("4: config.json has allow-only framework permissions in copy and native projections", () => {
     const allow = [
-      "Read(**)", "edit", "write", "grep", "glob",
+      "Read(**)", "edit", "write", "apply_patch", "grep", "glob",
       "Exec(bun .devin/tools/*)", "Exec(bun run .devin/tools/*)",
       "run_subagent", "ask_user_question", "web_search", "webfetch",
     ];
@@ -275,7 +275,7 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
       ),
     ];
     const copyAllow = [
-      "Read(**)", "edit", "write", "grep", "glob",
+      "Read(**)", "edit", "write", "apply_patch", "grep", "glob",
       ...expandedGrants(`${copyLaunchPrefix(".devin")} `),
       ...expandedGrants(`${copyLaunchPrefix(".devin")} run `),
       "run_subagent", "ask_user_question", "web_search", "webfetch",
@@ -1103,13 +1103,13 @@ describe("t331 dist/devin packaging parity + shell shape", () => {
     }
   });
 
-  test("19: the twelve delegation profiles carry the full native allowlist; the two review-only profiles carry exactly [read, write, edit, grep, glob, exec]", () => {
+  test("19: delegation profiles carry the full native allowlist; review-only profiles include apply_patch in their narrower allowlist", () => {
     const fullTools = ["read", "write", "edit", "apply_patch", "notebook_read", "notebook_edit", "grep", "glob", "exec", "get_output", "write_to_process", "kill_shell", "web_search", "webfetch", "todo_write", "request_scope", "mcp_list_servers", "mcp_list_tools", "mcp_call_tool", "mcp_read_resource"];
     // The review-only agents keep only the tools they use: `exec` for
-    // aidlc-review-brief.ts, `write`/`edit` for the review file, and the
+    // aidlc-review-brief.ts, `write`/`edit` or `apply_patch` for the review file, and the
     // read/search tools — write_to_process (an untracked shell channel),
-    // get_output/kill_shell, apply_patch, and the mcp_* surface are dropped.
-    const reviewTools = ["read", "write", "edit", "grep", "glob", "exec"];
+    // get_output/kill_shell and the mcp_* surface are dropped.
+    const reviewTools = ["read", "write", "edit", "apply_patch", "grep", "glob", "exec"];
     const REVIEW_ONLY = new Set([
       "aidlc-architecture-reviewer-agent",
       "aidlc-product-lead-agent",

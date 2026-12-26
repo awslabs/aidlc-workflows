@@ -1240,8 +1240,8 @@ describe("t294 runtime diagnostics", () => {
   test.each([
     ["3000.10.20", "too-old"],
     [DEVIN_MIN_VERSION_STRING, "found"],
-    ["3000.10.22", "found"],
-    ["3000.11.0", "found"],
+    ["3000.11.2", "found"],
+    ["3000.11.0", "too-old"],
     ["3001.0.0", "found"],
   ] as const)("Devin diagnostics classifies %s as %s", (version, status) => {
     const result = probeHarnessCli("devin", {

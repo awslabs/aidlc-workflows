@@ -21,7 +21,7 @@ Header interpolation is proven live, not assumed. A 2026-09-21 probe ran a throw
 | Build | `${VAR}` set | `${UNSET:-fallback}` | `${env:VAR}` set | `${env:VAR}` unset |
 | --- | --- | --- | --- | --- |
 | 3000.6.14 | resolved | `fallback` | resolved | `` (empty string) |
-| 3000.10.21 (support floor) | resolved | `fallback` | resolved | `` (empty string) |
+| 3000.10.21 (then-current support floor) | resolved | `fallback` | resolved | `` (empty string) |
 | 3000.10.31 (current) | resolved | `fallback` | resolved | `` (empty string) |
 
 The unset case is the operational contract: if `context7` is enabled and `CONTEXT7_API_KEY` is not set, Devin sends an empty `CONTEXT7_API_KEY` header — it does not leak the placeholder and it does not warn in `devin mcp list`; the `[MCP] environment variable … is not set` line goes to Devin's log only. `devin mcp get` prints the raw configured placeholder, not the resolved value. Bare `${VAR}` resolving is an undocumented importer behavior (plausibly there for Claude-config import compatibility — the same importer loads every `mcpServers` source — but unconfirmed); the shipped file relies only on the documented `${env:…}` form.

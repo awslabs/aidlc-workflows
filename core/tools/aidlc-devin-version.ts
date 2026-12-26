@@ -19,10 +19,8 @@
 // functions to simulate missing binaries, broken binaries, malformed output,
 // absent editors, etc.
 //
-// The shared floor is the selected Devin CLI support baseline, not a claim
-// about when required capabilities first appeared. AIDLC relies on
-// hooks.v1.json, triggers frontmatter, run_subagent, and
-// ask_user_question with multi_select.
+// Devin 3000.11.1 first allows custom profiles to receive write through
+// allowed-tools. Earlier builds cannot use the shipped profiles' write grant.
 //
 // Desktop editor candidates (the application itself, never an internal CLI):
 //   - macOS: /Applications/Devin.app, then ~/Applications/Devin.app
@@ -38,7 +36,7 @@ import { posix, win32 } from "node:path";
 import { homedir, platform } from "node:os";
 
 /** The minimum supported Devin CLI version as a numeric triple. */
-export const DEVIN_MIN_VERSION: readonly [number, number, number] = [3000, 10, 21];
+export const DEVIN_MIN_VERSION: readonly [number, number, number] = [3000, 11, 1];
 
 /** Human-readable floor string for labels. */
 export const DEVIN_MIN_VERSION_STRING = DEVIN_MIN_VERSION.join(".");
@@ -146,7 +144,7 @@ export function checkDevinDesktop(
   if (appPath) {
     return {
       pass: true,
-      label: `Devin Desktop installation: found at ${appPath} (filesystem discovery only; launch/session execution not verified)`,
+      label: `Devin Desktop installation: found at ${appPath} (filesystem discovery only; launch/session execution not verified). Check the bundled Devin Local binary with --version; ${DEVIN_MIN_VERSION_STRING} or later is required.`,
       appPath,
     };
   }
@@ -373,7 +371,7 @@ export function checkDevinVersion(
       : `devin CLI version ${versionStr} < ${DEVIN_MIN_VERSION_STRING}`,
     fix: ok
       ? ""
-      : `upgrade Devin CLI to ${DEVIN_MIN_VERSION_STRING} or later`,
+      : `upgrade Devin CLI to ${DEVIN_MIN_VERSION_STRING} or later; earlier builds cannot grant write to custom subagent profiles`,
     binaryPath: binary,
     source,
     parsedVersion: parsed,

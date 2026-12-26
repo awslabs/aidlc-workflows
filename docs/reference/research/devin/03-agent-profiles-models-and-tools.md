@@ -16,6 +16,11 @@ Flat `.devin/agents/aidlc-<role>-agent.md` files are custom profiles. Devin deri
 
 Shared `display_name`, `examples`, `disallowedTools`, and `maxTurns` metadata is retained where authored. Devin's documented profile frontmatter fields are exactly `name`, `description`, `model`, `allowed-tools` (alias `tools`), and `max-nesting` (3000.11.3 bundle, `subagents.mdx:296-303`), so `disallowedTools` and `maxTurns` are inert on Devin; prior native diagnostics reported CFG005 warnings. Retention is deliberate — the same bodies render on every harness — with one noted consequence: the two review-only persona bodies still describe `maxTurns: 60` as a HARD cap that Devin does not enforce (open finding in the index). AI-DLC's own metadata parser still requires `display_name` consistently. Do not recreate the removed field-stripper or Devin-only parser exemption to silence warnings.
 
+The shipped profiles rely on Devin 3000.11.1 or later for the `write` grant
+through `allowed-tools`. Reviewer profiles also allow `apply_patch` for GPT
+models using Devin's Codex tool set, which has no `write` or `edit`. See
+[DEVIN-07](07-subagent-lifecycle-and-ensemble.md#file-creation-by-custom-subagents).
+
 AI-DLC's Devin model projection now writes `model: inherit` on every shipped profile, so each agent follows the session's model and effort. The 2026-10-22 measurement on `devin 3000.11.92` (sessions.db `metadata.generation_model`):
 
 | Profile `model:` value | Observed `generation_model` |

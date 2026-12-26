@@ -66,7 +66,9 @@ packages. The upstream Bun tracking includes `oven-sh/bun#15829` and
 The installer includes every harness runtime together, for `--harness`
 `claude`, `codex`, `copilot`, `cursor`, `devin`, `kiro`, `kiro-v2`, and `opencode`.
 
-For Devin, the standalone CLI support floor is **3000.10.21** (`devin --version`).
+For Devin, the support floor is **3000.11.1**, the first version that lets
+custom subagent profiles receive `write`. Check the standalone CLI with
+`devin --version`.
 See [AI-DLC on Devin CLI and Desktop](harnesses/devin.md) for hook activation
 and host-specific setup.
 

@@ -4,6 +4,7 @@
       "Read(**)",
       "edit",
       "write",
+      "apply_patch",
       "grep",
       "glob",
       "Exec(bun .devin/tools/*)",

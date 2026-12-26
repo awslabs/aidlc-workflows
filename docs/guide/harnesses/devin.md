@@ -4,10 +4,10 @@ The Devin CLI integration is authored in `core/` and `harness/devin/`. The share
 
 ## Prerequisites
 
-- **Devin CLI ≥ 3000.10.21** — the selected AIDLC support baseline, shared by
-  config diagnostics and `/aidlc --doctor`. This baseline does not claim that
-  every required capability first appeared in this release. Check with
-  `devin --version`.
+- **Devin CLI and Devin Local ≥ 3000.11.1** — older builds cannot grant
+  `write` to custom subagent profiles through `allowed-tools`. Check the
+  standalone CLI with `devin --version`; for Desktop, [check the bundled
+  Devin Local binary](#check-the-devin-local-version).
 - **Runtime** — a native AI-DLC installation uses the self-contained `aidlc` executable and does not require a separate Bun or Node.js installation. Source-copy tools and hooks under `dist/devin/` require Bun, including in the non-interactive hook environment. Select a release or local build that includes Devin support; this guide does not establish that the latest published asset contains PR #996.
 - **Model & environment (user-level)** — model/env/effort are user-level on
   Devin, NOT in the project config. Set your model in
@@ -415,6 +415,23 @@ then `~/Applications/Devin.app` on macOS, `/usr/bin/devin-desktop` then
 package's launcher/application paths); absence is a warning because CLI-only use is
 supported, and a found path is filesystem evidence only — it does not verify
 that Desktop launched or hosted the current session.
+
+### Check the Devin Local version
+
+Find the installation of Devin Desktop you actually open and run the bundled
+agent executable with `--version`. Common locations:
+
+| OS | Command |
+| --- | --- |
+| Linux (package install) | `/usr/share/devin-desktop/resources/app/extensions/windsurf/devin/bin/devin --version` |
+| macOS | `"/Applications/Devin.app/Contents/Resources/app/extensions/windsurf/devin/bin/devin" --version` |
+| Windows (per-user install, PowerShell) | `& "$env:LOCALAPPDATA\Programs\Devin\resources\app\extensions\windsurf\devin\bin\devin.exe" --version` |
+
+Adjust the installation root if needed. If the bundled agent is older than
+**3000.11.1**, update Desktop, fully quit and reopen it, and start a new Devin
+Local chat. This checks the installed bundle, not an already-running agent or a
+remote session. The editor's About version and a bare `devin --version` can
+report different versions and do not identify the agent serving that chat.
 
 Existing installs should update AIDLC, refresh the shipped agent profiles and
 onboarding while preserving intentional local customizations, and restart

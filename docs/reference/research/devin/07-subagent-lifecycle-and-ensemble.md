@@ -62,6 +62,17 @@ When Devin changes its dispatch fields, foreground semantics, or event surface, 
 
 The deterministic cases to keep green live in t332 under `Item 4` (1–24), t331 test 19, and t333's Devin foreground-reviewer pin. The Phase 0 captures that justify the design are C17 (window bounds, no identity, shapes), C18 (exit 2 denies a child), C19 (interleaving), C21 (denied dispatch has no PostToolUse) — recorded in `native-contracts-3000.10.31.provenance.json`; the broad Item 4 capture file was removed under Item 9.
 
+### File creation by custom subagents
+
+The [Devin 3000.11.1 changelog](https://docs.devin.ai/cli/changelog#v3000-11-1)
+announces that custom profiles can receive `write` through `allowed-tools`.
+Older builds did not grant it to custom profiles, including those in the
+earlier reviewer-scope run. AI-DLC now requires 3000.11.1 or later rather
+than telling subagents to write through the shell. Reviewer profiles and
+default project permissions also grant `apply_patch` for GPT models using
+Devin's Codex tool set. Packaging tests check the grants, not live tool
+availability for each model.
+
 ### Reviewer-window decisions retained from PR #996 Item 4
 
 The owner decisions behind the window design, recorded when the standalone Item 4 plan was folded into this finding:
@@ -69,7 +80,7 @@ The owner decisions behind the window design, recorded when the standalone Item 
 1. Attribution uses a foreground reviewer window sourced only from the parent `run_subagent.tool_input.profile` plus a fresh matching reviewer-dispatch record; task text and `tool_use_id` formats never establish identity.
 2. A reviewer dispatch with `is_background: true` is refused, and a reviewer dispatch while a background entry is pending is refused; ambiguity is decided at dispatch, never guessed per child call.
 3. Window storage is `<record>/.aidlc-engine/reviewer-window/<session_id>.json` — intent-scoped, gitignored, TTL-janitored; the subagent in-flight ledger is not reused.
-4. The reviewer profiles retain exactly `[read, write, edit, grep, glob, exec]`; `exec` supports review-brief tooling and the observed heredoc write fallback, while unused notebook/todo/web/process/MCP/apply_patch tools remain excluded.
+4. The reviewer profiles retain exactly `[read, write, edit, apply_patch, grep, glob, exec]`. The Codex tool set used by GPT models has `apply_patch` instead of `write` or `edit`. `exec` supports review-brief tooling; unused notebook, todo, web, process, and MCP tools remain excluded.
 5. Post-intervention residuals (Ctrl+B, panel cancel, host-denied dispatch) fail open with a drop line and an explicit limitation rather than imposing a stale global reviewer restriction.
 6. The Phase 0 host capture was the go/no-go: C17 shapes, C18 child-call exit-2 denial, C19 interleaving, C21 denied-dispatch behavior; interactive C15'/C20/C22 remained BLOCKED unless attended. Synthetic adapter tests alone were insufficient.
 
@@ -87,7 +98,7 @@ The owner decisions behind the window design, recorded when the standalone Item 
 
 **Follow-ups from the live run (open):**
 
-- **F1 (core `aidlc-reviewer-scope.ts`, false positive):** `judgeCommandText` tokenizes heredoc bodies as operands, so a review written via `cat > … <<'EOF'` whose prose contains the bare word `construction` (or a sibling path it is asked to name as an integration point) is blocked with `Target: construction`; observed three times before the reviewer removed the word. Devin-exposed because the child has no `write`. Fix: treat heredoc bodies as data unless the consuming command is a shell/interpreter.
+- **F1 (core `aidlc-reviewer-scope.ts`, false positive):** `judgeCommandText` tokenizes heredoc bodies as operands, so a review written via `cat > … <<'EOF'` whose prose contains the bare word `construction` (or a sibling path it is asked to name as an integration point) is blocked with `Target: construction`; observed three times before the reviewer removed the word on an older build whose custom profiles did not receive `write`. The scanner finding remains open.
 - **F2 (adapter):** a present-but-invalid dispatch record (parse failure) opens no window and refuses nothing; the core logs `reviewer dispatch record is malformed; enforcement skipped` per forwarded call (22 lines over two episodes) but nothing reaches the conductor, and the adapter comment's assumption that "the core's missing-record advisory covers attributed calls" cannot hold without a window. Fix: record present but invalid/stale/mismatched at the reviewer dispatch → exit 2 with the documented shape as remedy; record absent → drop line only (single-stage reviews write none).
 - **F3 (architecture, owner decision):** the conductor wrote three well-formed records, then after compaction wrote the `aidlc-log review` request JSON (`stage/unit/iteration/reviewer/requestId/reviewFile`, no `exempt`) twice — including once after an explicit shape instruction — and both episodes let the reviewer `ls`/`cat`/`glob`/`read` the sibling unit unrefused. Proposal: `aidlc-log review` writes the record when `--unit` is given and deletes it on `--verdict`, taking the model out of the policy-state path (cross-harness).
 - **F4 (core, false positive):** `cd <project-root> && …` is judged as a search-root sweep because the root contains `construction/`; blocked with `Target: <project-dir>`. `cd` should only rebase later relative paths. Side effect observed: the reviewer misreported this refusal as the cross-unit refusal and skipped the sibling read.

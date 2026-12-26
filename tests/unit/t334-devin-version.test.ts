@@ -57,7 +57,7 @@ describe("t334 devin host checks — four-case matrix and version outcomes", () 
   const noDesktopApp: DesktopAppDiscoveryFn = () => null;
   const desktopApp: DesktopAppDiscoveryFn = () =>
     "C:\\Users\\test\\AppData\\Local\\Programs\\Devin\\Devin.exe";
-  const validExec = execReturning({ stdout: "devin 3000.10.22 (18033302)\n" });
+  const validExec = execReturning({ stdout: "devin 3000.11.2 (18033302)\n" });
 
   test("1: CLI only — availability pass, CLI pass, Desktop warn", () => {
     const ver = checkDevinVersion(pathBin, validExec);
@@ -119,18 +119,19 @@ describe("t334 devin host checks — four-case matrix and version outcomes", () 
     // must fail the version row, never be silently accepted.
     const ver = checkDevinVersion(
       pathBin,
-      execReturning({ stdout: "devin 3000.10.20 (12345)\n" }),
+      execReturning({ stdout: "devin 3000.11.0 (12345)\n" }),
     );
     const desktop = checkDevinDesktop(desktopApp);
     const avail = checkDevinHostAvailability(ver.binaryPath, desktop.appPath);
     expect(avail.pass).toBe(true);
     expect(ver.pass).toBe(false);
     expect(ver.severity).toBeUndefined();
-    expect(ver.parsedVersion).toEqual([3000, 10, 20]);
-    expect(ver.label).toContain("3000.10.20");
+    expect(ver.parsedVersion).toEqual([3000, 11, 0]);
+    expect(ver.label).toContain("3000.11.0");
     expect(ver.label).toContain("<");
     expect(ver.fix).toContain("upgrade");
     expect(ver.fix).toContain(DEVIN_MIN_VERSION_STRING);
+    expect(ver.fix).toContain("cannot grant write to custom subagent profiles");
   });
 
   test("6: PATH binary found, version above floor", () => {
@@ -139,8 +140,8 @@ describe("t334 devin host checks — four-case matrix and version outcomes", () 
     expect(r.binaryPath).toBe("/usr/local/bin/devin");
     expect(r.source).toBe("PATH");
     expect(r.severity).toBeUndefined();
-    expect(r.parsedVersion).toEqual([3000, 10, 22]);
-    expect(r.label).toContain("3000.10.22");
+    expect(r.parsedVersion).toEqual([3000, 11, 2]);
+    expect(r.label).toContain("3000.11.2");
     expect(r.label).toContain(">=");
     expect(r.label).toContain(DEVIN_MIN_VERSION_STRING);
   });
@@ -225,6 +226,7 @@ describe("t334 devin host checks — four-case matrix and version outcomes", () 
     );
     expect(r.label).toContain("Devin Desktop installation: found");
     expect(r.label).toContain("launch/session execution not verified");
+    expect(r.label).toContain(`Check the bundled Devin Local binary with --version; ${DEVIN_MIN_VERSION_STRING} or later is required.`);
   });
 
   test("15: Desktop editor absent — warn, CLI-only use remains supported", () => {
@@ -298,15 +300,15 @@ describe("t334 devin host checks — four-case matrix and version outcomes", () 
 
   test("22: compareTriples lexicographic ordering", () => {
     expect(compareTriples(DEVIN_MIN_VERSION, DEVIN_MIN_VERSION)).toBe(0);
-    expect(compareTriples([3000, 10, 22], DEVIN_MIN_VERSION)).toBeGreaterThan(0);
+    expect(compareTriples([3000, 11, 2], DEVIN_MIN_VERSION)).toBeGreaterThan(0);
     expect(compareTriples([3000, 10, 20], DEVIN_MIN_VERSION)).toBeLessThan(0);
-    expect(compareTriples([3000, 11, 0], DEVIN_MIN_VERSION)).toBeGreaterThan(0);
+    expect(compareTriples([3000, 11, 0], DEVIN_MIN_VERSION)).toBeLessThan(0);
     expect(compareTriples([3000, 9, 99], DEVIN_MIN_VERSION)).toBeLessThan(0);
     expect(compareTriples([3001, 0, 0], DEVIN_MIN_VERSION)).toBeGreaterThan(0);
   });
 
-  test("23: DEVIN_MIN_VERSION is 3000.10.21", () => {
-    expect(DEVIN_MIN_VERSION).toEqual([3000, 10, 21]);
-    expect(DEVIN_MIN_VERSION_STRING).toBe("3000.10.21");
+  test("23: DEVIN_MIN_VERSION is 3000.11.1", () => {
+    expect(DEVIN_MIN_VERSION).toEqual([3000, 11, 1]);
+    expect(DEVIN_MIN_VERSION_STRING).toBe("3000.11.1");
   });
 });
