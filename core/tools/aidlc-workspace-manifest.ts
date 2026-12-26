@@ -45,6 +45,25 @@ function entryAt(path: string): ReturnType<typeof lstatSync> | undefined {
   return lstatSync(path, { throwIfNoEntry: false });
 }
 
+// Something is at the path and it is not a regular file: a FIFO, a device, a
+// folder, or a symlink to one. A symlink to a regular file is one.
+export function notRegularFile(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isFile() === false;
+  } catch {
+    return false;
+  }
+}
+
+// A repo list file's text (repos.json, repos.local.json), read only when it is
+// a regular file. A FIFO would block the read and a device could exhaust
+// memory, so anything else throws without being opened. A missing or
+// unreadable file throws as readFileSync does.
+export function readReposListFile(path: string): string {
+  if (notRegularFile(path)) throw new Error(`${path} is not a regular file.`);
+  return readFileSync(path, "utf-8");
+}
+
 // The workspace's repo list on disk, in REPOS_MANIFEST_PLACES order. With none
 // yet, a new list goes in aidlc/ when the workspace has that folder, and at the
 // root otherwise (no folder is made for it).
@@ -185,7 +204,7 @@ export function reposListGoingBackLine(root: string, release: string): string | 
 // file of that name is the project's own, never moved or counted as AI-DLC's.
 function rootFileIsTheList(root: string): boolean {
   try {
-    parseWorkspaceManifest(readFileSync(join(root, REPOS_FILE), "utf-8"));
+    parseWorkspaceManifest(readReposListFile(join(root, REPOS_FILE)));
     return true;
   } catch {
     return false;
@@ -510,9 +529,11 @@ export function readWorkspaceRepos(root: string): WorkspaceRepos {
   const repos: WorkspaceRepos = { manifest: null, entries: new Map(), pathSource: new Map(), ignored: [] };
   let raw: string | null = null;
   try {
-    raw = readFileSync(manifestPath, "utf-8");
-  } catch {
-    // No repos.json: every repo lives at <workspace>/<name>.
+    raw = readReposListFile(manifestPath);
+  } catch (err) {
+    // No repos.json: every repo lives at <workspace>/<name>. One that is there
+    // but is not a regular file is not read, and says so.
+    if (notRegularFile(manifestPath)) repos.error = (err as Error).message;
   }
   if (raw !== null) {
     try {
@@ -528,9 +549,10 @@ export function readWorkspaceRepos(root: string): WorkspaceRepos {
     }
     let localRaw: string | null = null;
     try {
-      localRaw = readFileSync(localPath, "utf-8");
-    } catch {
-      // No personal overrides.
+      localRaw = readReposListFile(localPath);
+    } catch (err) {
+      // No personal overrides; a file there that is not a regular file is not read.
+      if (notRegularFile(localPath)) repos.localError = (err as Error).message;
     }
     if (localRaw !== null) {
       try {

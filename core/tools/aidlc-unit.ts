@@ -317,7 +317,7 @@ import {
 import { gitOperationUnderWay, rebaseUnderWay, recordChanged, recordCommitBlock, recordPaths, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 import { ownFilesToCommit } from "./aidlc-brought-files.ts";
 import { PERSONS_STANCE_FIRST } from "./aidlc-directive.ts";
-import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
+import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, notRegularFile, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
 import { gitConfigAfter, maskUserinfo, withoutExtTransport, workspaceCloneUrl } from "./aidlc-workspace-sync.ts";
 import { gitAddressKey } from "./aidlc-workspace-repos.ts";
 import { loadGraph } from "./aidlc-graph.ts";
@@ -8008,7 +8008,8 @@ function planBranchBack(pd: string): void {
 // otherwise. Hashes, so a CRLF checkout of an unchanged list reads as unchanged.
 export function reposListToCommit(pd: string, unitBuild: boolean): { names: string[]; blob: string } | null {
   const list = reposManifestPath(pd);
-  if (!existsSync(list)) return null;
+  // git hash-object would block on a FIFO: only a regular file is offered.
+  if (!existsSync(list) || notRegularFile(list)) return null;
   const rel = relative(pd, list).replaceAll("\\", "/");
   if (git(pd, ["check-ignore", "-q", "--", rel]).ok) return null;
   const blob = git(pd, ["hash-object", "--", rel]).stdout.trim();

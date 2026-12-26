@@ -169,6 +169,7 @@ import {
   repoCloneable,
   noCloneAtSharedPlace,
   parseWorkspaceManifest,
+  readReposListFile,
   readWorkspaceRepos,
   REPOS_LOCAL_FILE,
   REPOS_LOCAL_PLACE,
@@ -11850,7 +11851,7 @@ function workspaceBesideFirstRepo(
   if (kept === undefined && (own === name || repos.entries.has(own))) return null;
   const written = mapping ?? clone?.manifest ?? null;
   const file = reposManifestPath(projectDir);
-  const raw = written?.raw ?? (existsSync(file) ? readFileSync(file, "utf-8") : null);
+  const raw = written?.raw ?? (existsSync(file) ? readReposListFile(file) : null);
   let next = written?.next ?? null;
   let entry: WorkspaceRepoEntry | null = null;
   let credentialLeftOut = false;
@@ -11945,7 +11946,7 @@ function plannedRepoPath(
   const address = url ?? originUrl(dir) ?? undefined;
   const kept = address === undefined ? undefined : withoutCredentials(address);
   const file = reposManifestPath(projectDir);
-  const raw = existsSync(file) ? readFileSync(file, "utf-8") : null;
+  const raw = existsSync(file) ? readReposListFile(file) : null;
   const next = workspaceManifestWith(raw, { name, path: shown, ...(kept === undefined ? {} : { url: kept }) });
   if (next === null) die(`${name} could not be added to repos.json, which has no repos list. Nothing was changed.`);
   // Its commit is offered at the next look (reposCommitOffer), never asked of the person here.
@@ -12010,7 +12011,7 @@ function pathEntryExists(path: string): boolean {
 // The repo names repos.json lists, or none when it is absent or unreadable.
 function workspaceManifestNames(projectDir: string): string[] {
   try {
-    return parseWorkspaceManifest(readFileSync(reposManifestPath(projectDir), "utf-8")).repos.map((repo) => repo.name);
+    return parseWorkspaceManifest(readReposListFile(reposManifestPath(projectDir))).repos.map((repo) => repo.name);
   } catch {
     return [];
   }
@@ -12035,14 +12036,13 @@ function plannedRepoClone(
 } {
   if (noCloneAtSharedPlace(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
   const path = reposManifestPath(projectDir);
-  const raw = existsSync(path) ? readFileSync(path, "utf-8") : null;
+  let raw: string | null = null;
   let manifest: WorkspaceManifest | null = null;
-  if (raw !== null) {
-    try {
-      manifest = parseWorkspaceManifest(raw);
-    } catch (err) {
-      die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
-    }
+  try {
+    raw = existsSync(path) ? readReposListFile(path) : null;
+    if (raw !== null) manifest = parseWorkspaceManifest(raw);
+  } catch (err) {
+    die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
   }
   const entry = manifest?.repos.find((repo) => repo.name === name);
   if (manifest !== null && entry !== undefined) {
