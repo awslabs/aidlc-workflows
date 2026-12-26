@@ -164,6 +164,7 @@ const MODEL_GROUPS = ["deciding", "reviewing", "writing-up"] as const;
 const MODEL_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const MODEL_PRESETS = ["thorough", "balanced", "minimal"] as const;
 const MODEL_HARNESSES = [
+  "antigravity",
   "claude",
   "codex",
   "copilot",
@@ -827,7 +828,7 @@ export const AIDLC_SETTINGS_SCHEMA = {
                 type: "object",
                 additionalProperties: false,
                 properties: Object.fromEntries(
-                  ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]
+                  ["antigravity", "claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]
                     .map((name) => [name, { type: "string", minLength: 1 }]),
                 ),
               },

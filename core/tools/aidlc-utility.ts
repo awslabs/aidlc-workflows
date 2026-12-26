@@ -4446,6 +4446,7 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
   const files = [join(harnessRoot, "settings.json"), join(harnessRoot, "hooks.json")];
   if (harnessDir === ".cursor") files.push(join(harnessRoot, "cli.json"));
   if (harnessName === "copilot") files.push(join(projectDir, ".github", "hooks", "aidlc.json"));
+  if (harnessName === "antigravity") files.push(join(projectDir, ".agents", "hooks.json"));
   const agentsDir = join(harnessRoot, "agents");
   if (existsSync(agentsDir)) {
     files.push(...readdirSync(agentsDir).filter((name) => name.endsWith(".json")).map((name) => join(agentsDir, name)));
@@ -4796,6 +4797,10 @@ export async function collectDoctorReport(
         // Copilot has no project command allowlist. Its folder-trust contract
         // is checked separately below; this row verifies native hook wiring.
         nativePermission = nativeHooks;
+      } else if (currentHarnessName === "antigravity") {
+        // Antigravity has no project command allowlist; nativeHooks already
+        // reflects the command-level inspection of .agents/hooks.json.
+        nativePermission = nativeHooks;
       } else if (currentHarnessName === "opencode") {
         const configPath = ["opencode.json", "opencode.jsonc"]
           .map((name) => join(projectDir, name))
@@ -5008,6 +5013,7 @@ export async function collectDoctorReport(
   const harness = harnessDir();
   const harnessName = runtimeHarnessName(projectDir, harness);
   const isCopilot = harnessName === "copilot";
+  const isAntigravity = harnessName === "antigravity";
   if (harness === ".claude") {
     // Claude Code: the EXPECTED roster is the set of aidlc-*.ts hooks that
     // settings.json actually wires (its `hooks` event blocks + the `statusLine`
@@ -5309,6 +5315,17 @@ export async function collectDoctorReport(
         "aidlc-review-freeze",
       );
     }
+    if (isAntigravity) {
+      tsHooks.push(
+        "aidlc-state-transition-guard",
+        "aidlc-reviewer-scope",
+        "aidlc-continue-workflow",
+        "aidlc-run-sensors",
+        "aidlc-rebuild-stage-graph",
+        "aidlc-plan-approval-guard",
+        "aidlc-review-freeze",
+      );
+    }
     if (harness === ".cursor") tsHooks.push("aidlc-cursor-adapter");
     for (const h of tsHooks) {
       const hookPath = join(projectDir, harness, "hooks", `${h}.ts`);
@@ -5330,6 +5347,16 @@ export async function collectDoctorReport(
           fix: projectedFileRepair(
             "copilot",
             ".aidlc/hooks/aidlc-copilot-adapter.ts",
+          ),
+        });
+      } else if (isAntigravity) {
+        const antigravityAdapter = join(projectDir, harness, "hooks", "aidlc-antigravity-adapter.ts");
+        results.push({
+          pass: existsSync(antigravityAdapter),
+          label: "hooks/aidlc-antigravity-adapter.ts present (hook shim)",
+          fix: projectedFileRepair(
+            "antigravity",
+            ".aidlc/hooks/aidlc-antigravity-adapter.ts",
           ),
         });
       } else {
@@ -5412,6 +5439,19 @@ export async function collectDoctorReport(
         ? "hook trust: merge the shipped native trust-seed.toml entries into $CODEX_HOME/config.toml or run one TUI trust pass"
         : "hook trust: pre-seed [hooks.state] with `bun scripts/package.ts codex trust --project <dir>` or run one TUI trust pass",
     });
+  } else if (harness === ".aidlc" && isAntigravity) {
+    for (const [file, what] of [
+      [".agents/hooks.json", "hook wiring"],
+      [".agents/skills/aidlc/SKILL.md", "/aidlc entry point"],
+      [".agents/rules/aidlc-onboarding.md", "native onboarding rule"],
+      ["AGENTS.md", "shared neutral onboarding"],
+    ] as const) {
+      results.push({
+        pass: existsSync(join(projectDir, file)),
+        label: `${file} present (${what})`,
+        fix: projectedFileRepair("antigravity", file),
+      });
+    }
   } else if (harness === ".aidlc" && isCopilot) {
     // Copilot (CLI + VS Code, one install): the wiring config is
     // .github/hooks/aidlc.json; skills and personas ride .github/{skills,agents}.

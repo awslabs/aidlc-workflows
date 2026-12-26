@@ -445,7 +445,7 @@ function transform(
     // (aidlc-includes.ts ACTIVE_MEMORY_DIR), the same path on every install.
     const posixPath = srcPath.split(sep).join("/");
     if (
-      (harness === "cursor" || harness === "opencode" || harness === "copilot") &&
+      (harness === "antigravity" || harness === "cursor" || harness === "opencode" || harness === "copilot") &&
       posixPath.includes("/agents/") &&
       posixPath.endsWith("-agent.md")
     ) {
@@ -1611,6 +1611,7 @@ function rewriteNativeInvocations(
   // <harness>` dispatcher route. Only these project onto that route; any other
   // hook file keeps the generic one-argument `engine hook <name>` rewrite.
   const adapterHookNames: Record<string, true> = {
+    "antigravity-adapter": true,
     "kiro-adapter": true,
     "codex-adapter": true,
     "cursor-adapter": true,

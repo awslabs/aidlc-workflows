@@ -165,6 +165,8 @@ export function providerMenuCopy(
       return { bedrock: "record the AWS region and profile and offer to write opencode.json" };
     case "copilot":
       return { bedrock: "record the manual Copilot BYOK provider setup" };
+    case "antigravity":
+      return { bedrock: "record the manual Antigravity provider setup" };
     case "cursor":
       return { bedrock: "record the manual Cursor provider setup" };
   }
@@ -369,6 +371,7 @@ const PENDING_ACTION_IDS = [
   // Retired IDs remain readable so legacy records can be reset.
   "kiro-ide-chat-model",
   "copilot-byok-configuration",
+  "antigravity-provider-configuration",
   "cursor-provider-configuration",
   "non-bedrock-provider-configuration",
 ] as const;
@@ -404,6 +407,12 @@ export const PROVIDER_PENDING_ACTIONS: Record<
       "Configure GitHub Copilot BYOK provider environment variables for this install.",
     remediation:
       "Set COPILOT_PROVIDER_BASE_URL and COPILOT_PROVIDER_TYPE=anthropic for the Bedrock-compatible endpoint, then verify the Copilot session uses it.",
+  },
+  "antigravity-provider-configuration": {
+    label:
+      "Configure the provider in Antigravity and select it for the active session.",
+    remediation:
+      "Configure the provider in Antigravity settings (or pass --model / --effort to agy) and verify the session uses it.",
   },
   "cursor-provider-configuration": {
     label:
@@ -595,6 +604,7 @@ export function readConfigDiagnosticRecords(harnessRoot: string): ConfigDiagnost
   }
   const distribution = value.distribution;
   if (
+    distribution !== "antigravity" &&
     distribution !== "claude" &&
     distribution !== "codex" &&
     distribution !== "copilot" &&
@@ -807,6 +817,17 @@ export function runtimeCommandFiles(
     join(projectDir, harnessDir, "hooks.json"),
     join(projectDir, harnessDir, "cli.json"),
   ].filter(existsSync);
+  const antigravityHooks = join(projectDir, ".agents", "hooks.json");
+  if (existsSync(antigravityHooks)) {
+    try {
+      const raw = readFileSync(antigravityHooks, "utf-8");
+      if (raw.includes("aidlc-antigravity-adapter") || raw.includes("adapter antigravity")) {
+        direct.push(antigravityHooks);
+      }
+    } catch {
+      // ignore unreadable user-owned hooks.json
+    }
+  }
   return [...new Set([...direct, ...roots.flatMap(walkTextFiles)])].sort();
 }
 
@@ -931,6 +952,11 @@ const HARNESS_CLI: Record<
     required: true,
     minimumVersion: "0.145.0",
     install: "Install or upgrade Codex CLI to 0.145.0 or later.",
+  },
+  antigravity: {
+    command: "agy",
+    required: false,
+    install: "Install Antigravity CLI (`agy`) and ensure `agy --version` works; IDE-only installs may omit it.",
   },
   copilot: {
     command: "copilot",
@@ -1304,6 +1330,7 @@ export function requiredProviderActions(
   const actions: ProviderPendingActionId[] = ["bedrock-model-access"];
   if (harness === "codex") actions.push("codex-provider-configuration");
   if (harness === "copilot") actions.push("copilot-byok-configuration");
+  if (harness === "antigravity") actions.push("antigravity-provider-configuration");
   if (harness === "cursor") actions.push("cursor-provider-configuration");
   return actions;
 }
@@ -2987,11 +3014,18 @@ export function workspaceSiblingIssues(
       reason: "the Codex skills sibling",
     });
   }
-  if (harness === "opencode" || harness === "copilot") {
+  if (harness === "opencode" || harness === "copilot" || harness === "antigravity") {
     required.push({
       id: `${harness}-engine-sibling-missing`,
       path: join(projectDir, ".aidlc"),
       reason: "the shared engine sibling",
+    });
+  }
+  if (harness === "antigravity") {
+    required.push({
+      id: "antigravity-agents-sibling-missing",
+      path: join(projectDir, ".agents"),
+      reason: "the Antigravity skills and hooks sibling",
     });
   }
   return required.filter((item) => !existsSync(item.path)).map((item) => ({
@@ -3064,6 +3098,9 @@ export function trustFilesForHarness(
   }
   if (harness === "copilot") {
     files.push(join(projectDir, ".github", "hooks", "aidlc.json"), copilotConfigPath());
+  }
+  if (harness === "antigravity") {
+    files.push(join(projectDir, ".agents", "hooks.json"));
   }
   if (harness === "opencode") files.push(join(projectDir, rootIntegrationTarget(projectDir, "opencode.json")));
   return [...new Set(files)];

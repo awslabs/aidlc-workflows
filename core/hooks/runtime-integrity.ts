@@ -46,7 +46,7 @@ const RUNTIME_RECORD_MENTION = /(?:^|[\\/'"`\s])\.(?:aidlc-sessions|aidlc-plan-a
 // Windows spellings classify like POSIX ones.
 const AUDIT_TRAIL_PATH =
   /(?:^|[\\/])aidlc[\\/]spaces[\\/][^\\/]+[\\/]intents[\\/](?:[^\\/]+[\\/])?(?:\.aidlc-engine[\\/])?audit(?:[\\/]|$)/i;
-const HOOK_FILE = /(?:^|[\\/])hooks[\\/]aidlc-[a-z-]+\.ts$|(?:^|[\\/])aidlc-(?:kiro|codex|copilot|cursor)-adapter\.ts$/;
+const HOOK_FILE = /(?:^|[\\/])hooks[\\/]aidlc-[a-z-]+\.ts$|(?:^|[\\/])aidlc-(?:kiro|codex|copilot|cursor|antigravity)-adapter\.ts$/;
 const HOOK_MODULE = /(?:^|[\\/])(?:hooks[\\/]aidlc-[a-z-]+|aidlc-(?:record-human-turn|guard-switch))(?:\.ts)?$/;
 // The variables that carry AI-DLC's authority or turn a guard off: the session
 // and presence overrides (Codex's thread id is one), the direct state and audit authorities, the
@@ -1397,6 +1397,8 @@ function protectedInstalledPath(path: unknown, cwd: string, ancestors = false): 
     ...integrityProjectRoots(cwd).flatMap((root) => [
       resolve(root, ".opencode/plugin/aidlc-opencode-adapter.ts"),
       resolve(root, ".github/hooks/aidlc.json"),
+      resolve(root, ".agents/hooks.json"),
+      resolve(root, ".agents/rules/aidlc-onboarding.md"),
     ]),
     ...(isCompiledModuleUrl(import.meta.url) ? [process.execPath] : []),
   ];

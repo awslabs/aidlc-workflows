@@ -889,6 +889,7 @@ function configPositionals(argv: readonly string[]): Array<{ value: string; inde
 
 function modelHarness(value: string): ModelHarness {
   if (
+    value === "antigravity" ||
     value === "claude" ||
     value === "codex" ||
     value === "copilot" ||
@@ -2380,12 +2381,15 @@ function diagnosticWizard(
         args.push("--opencode-default", offer ? "yes" : "no");
       }
       if (
+        selected.harness === "antigravity" ||
         selected.harness === "codex" ||
         selected.harness === "copilot" ||
         selected.harness === "cursor"
       ) {
         writeMenuText(
-          selected.harness === "codex"
+          selected.harness === "antigravity"
+            ? "Configure the provider and select the model in Antigravity before acknowledging this step.\n"
+            : selected.harness === "codex"
             ? "Configure the provider, credentials, and model in ~/.codex/config.toml before acknowledging this step.\n"
             : selected.harness === "copilot"
             ? "Configure Copilot BYOK provider variables before acknowledging this step.\n"
@@ -2398,7 +2402,9 @@ function diagnosticWizard(
         if (acknowledged) {
           args.push("--acknowledge");
         } else {
-          const action = selected.harness === "codex"
+          const action = selected.harness === "antigravity"
+            ? "antigravity-provider-configuration"
+            : selected.harness === "codex"
             ? "codex-provider-configuration"
             : selected.harness === "copilot"
             ? "copilot-byok-configuration"
@@ -4560,14 +4566,20 @@ function recordedProviders(root: string, harnessDir: string): ProvidersRecord | 
   }
 }
 
-function siblingDescriptor(sibling: ProjectHarness): Pick<ProjectionDescriptor, "rootIntegrations"> | null {
+function siblingDescriptor(
+  sibling: ProjectHarness,
+): Pick<ProjectionDescriptor, "rootIntegrations" | "managedDirectories"> | null {
   try {
     const path = join(sibling.root, "tools", "data", "aidlc-projection.json");
     if (!regularFile(path)) return null;
     const value: unknown = JSON.parse(readFileSync(path, "utf-8"));
     if (!isRecord(value) || !Array.isArray(value.rootIntegrations)) return null;
+    const managedDirectories = Array.isArray(value.managedDirectories)
+      ? value.managedDirectories.filter((entry): entry is string => typeof entry === "string")
+      : [];
     return {
       rootIntegrations: readRootIntegrations(value.rootIntegrations) as ProjectionDescriptor["rootIntegrations"],
+      managedDirectories,
     };
   } catch {
     return null;
@@ -9020,6 +9032,9 @@ function firstRunNextCommands(distribution: string): [string, string] {
   if (distribution === "kiro-ide") {
     return ["kiro                          open Kiro IDE (or kiro-cli --v3) in this repo", '/aidlc "what you want built"  describe your first intent'];
   }
+  if (distribution === "antigravity") {
+    return ["agy                            open Antigravity in this repo", '/aidlc "what you want built"  describe your first intent'];
+  }
   if (distribution === "copilot") {
     return ["copilot                        open Copilot CLI in this repo", '/aidlc "what you want built"  describe your first intent'];
   }
@@ -11908,7 +11923,7 @@ function prepareModelsSection(
     // On Cursor and GitHub Copilot the session sets every agent's model and
     // effort, so a clean check names the session, as doctor does, not the
     // recorded policy.
-    const sessionSet = harness === "cursor" || harness === "copilot";
+    const sessionSet = harness === "cursor" || harness === "copilot" || harness === "antigravity";
     // On Kiro's row the agent files' models are checked against Kiro CLI's
     // list whether or not they match the record.
     const agentModels = harness === "kiro-ide" ? kiroAgentModelReport(kiroIdeAgentFileModels(selected.root)) : null;
@@ -14334,6 +14349,16 @@ export async function main(
         }
         throw new Error(
           `harness ${typedHarnessName(stamp.distribution)} cannot be added while installed ${typedHarnessName(sibling.distribution)} has no readable projection descriptor (${sibling.harnessDir}/tools/data/aidlc-projection.json); run ${configCommand(`--harness ${typedHarnessName(sibling.distribution)}`)} first`,
+        );
+      }
+      // Refuse sibling harnesses that share a non-workspace managed directory
+      // (for example, Codex and Antigravity both write into .agents/skills/).
+      const sharedDir = descriptor.managedDirectories.find(
+        (dir) => dir !== "aidlc" && siblingProjection.managedDirectories.includes(dir),
+      );
+      if (sharedDir) {
+        throw new Error(
+          `harness ${typedHarnessName(stamp.distribution)} shares directory ${sharedDir} with installed ${typedHarnessName(sibling.distribution)}; they cannot coexist in one project`,
         );
       }
       for (const integration of descriptor.rootIntegrations) {

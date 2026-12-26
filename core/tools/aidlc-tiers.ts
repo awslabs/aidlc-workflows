@@ -106,6 +106,8 @@ export type TierProjection = {
    *  silently skips CLI catalog ids), so there is no safe pinnable value.
    *  Agents inherit the session model (BYOK env on the CLI, the model picker
    *  on the IDE); the type makes a model leak structurally impossible. */
+  /** Antigravity inherits the session model (selected via IDE picker or agy flags). */
+  antigravity: { model: null };
   copilot: { model: null };
   /** Cursor agent .md frontmatter: `model:` (Cursor model id, e.g.
    *  "claude-opus-5-medium"). Model-only BY DESIGN, like kiro: Cursor has no
@@ -128,6 +130,7 @@ export const TIER_PROJECTIONS: Record<Tier, TierProjection> = {
     codex: { model: null, effort: null },
     kiro: { model: null },
     opencode: { model: null, variant: null },
+    antigravity: { model: null },
     copilot: { model: null },
     cursor: { model: null },
   },
@@ -142,6 +145,7 @@ export const TIER_PROJECTIONS: Record<Tier, TierProjection> = {
     cursor: { model: null },
     kiro: { model: null },
     opencode: { model: null, variant: "medium" },
+    antigravity: { model: null },
     copilot: { model: null },
   },
   templated: {
@@ -152,6 +156,7 @@ export const TIER_PROJECTIONS: Record<Tier, TierProjection> = {
     codex: { model: null, effort: null },
     kiro: { model: null },
     opencode: { model: null, variant: null },
+    antigravity: { model: null },
     copilot: { model: null },
     cursor: { model: null },
   },

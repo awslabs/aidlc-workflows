@@ -4806,6 +4806,16 @@ const CODEKB_INSTALL_ENTRY_DIRS = [".github/agents", ".github/hooks", ".github/s
 export function codekbFingerprintExcludes(projectDir: string, sourceDir: string): string[] {
   if (sourceDir !== projectDir) return [];
   const excluded = new Set<string>([...CODEKB_INSTALL_DIRS, ...AIDLC_ROOT_SETTINGS_FILES]);
+  const antigravityHooks = join(projectDir, ".agents", "hooks.json");
+  if (existsSync(antigravityHooks)) {
+    try {
+      const parsed = JSON.parse(readFileSync(antigravityHooks, "utf-8")) as Record<string, unknown>;
+      if (Object.hasOwn(parsed, "aidlc")) excluded.add(".agents/hooks.json");
+    } catch {
+      // leave unreadable user-owned hooks.json in the source fingerprint
+    }
+  }
+  if (existsSync(join(projectDir, ".agents", "rules", "aidlc-onboarding.md"))) excluded.add(".agents/rules/aidlc-onboarding.md");
   for (const parent of CODEKB_INSTALL_ENTRY_DIRS) {
     const parentDir = join(projectDir, ...parent.split("/"));
     let entries: Dirent[];
@@ -30563,8 +30573,10 @@ export function hooksNeverRanHere(projectDir?: string): boolean {
 export function promptHookRanRecently(projectDir?: string): boolean {
   try {
     const project = resolveProjectDir(projectDir);
-    const path = join(hooksHealthReadDir(project), "record-human-turn.last");
-    if (!existsSync(path)) return false;
+    const own = join(hooksHealthReadDir(project), "record-human-turn.last");
+    const pre = join(engineDirFor(intentsDir(project)), "hooks-health", "record-human-turn.last");
+    const path = existsSync(own) ? own : existsSync(pre) ? pre : null;
+    if (path === null) return false;
     const beat = Date.parse(readFileSync(path, "utf-8").trim());
     if (!Number.isFinite(beat)) return false;
     const age = Date.now() - beat;

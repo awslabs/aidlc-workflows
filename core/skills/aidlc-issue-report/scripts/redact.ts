@@ -63,7 +63,7 @@ export function onlyLabels(v: string): boolean {
 // Too short or too generic to replace without wrecking the text.
 const GENERIC = new Set([
   "user", "users", "admin", "administrator", "root", "home", "dev", "test", "main", "work", "src", "app",
-  "aidlc", "kiro", "claude", "codex", "copilot", "cursor", "default", "project", "workspace", "ubuntu", "ec2-user",
+  "aidlc", "antigravity", "agy", "kiro", "claude", "codex", "copilot", "cursor", "default", "project", "workspace", "ubuntu", "ec2-user",
 ]);
 
 // A one-word value that is also an ordinary word would replace the word everywhere ("the agent <user>

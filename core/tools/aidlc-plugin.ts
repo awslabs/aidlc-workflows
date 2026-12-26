@@ -135,7 +135,7 @@ export type InvalidInstalledPlugin = {
 
 export type PluginInventory = {
   capability: InventoryCapability;
-  harness: "claude" | "codex" | "kiro" | "cursor" | "copilot" | "opencode";
+  harness: "antigravity" | "claude" | "codex" | "kiro" | "cursor" | "copilot" | "opencode";
   source?: string;
   installed: InstalledPlugin[];
   invalid: InvalidInstalledPlugin[];
@@ -281,6 +281,7 @@ function hostManifestDirectory(harness: PluginInventory["harness"]): string {
   if (harness === "kiro") return ".kiro-plugin";
   if (harness === "cursor") return ".cursor-plugin";
   if (harness === "copilot") return ".plugin";
+  if (harness === "antigravity") return ".";
   return ".opencode-plugin";
 }
 
@@ -452,6 +453,7 @@ function harnessKind(harnessDir = runtimeHarnessDir(), projectDir = resolveProje
   // and Copilot share .aidlc.
   const declared = runtimeHarnessName(projectDir, harnessDir);
   if (
+    declared === "antigravity" ||
     declared === "claude" ||
     declared === "codex" ||
     declared === "kiro" ||
@@ -2832,7 +2834,7 @@ function runStagedTool(
 
 function regenerateAfterPrune(stagedProject: string, harnessDir: string): void {
   runStagedTool(stagedProject, harnessDir, "graph", ["compile"]);
-  const skills = harnessDir === ".codex"
+  const skills = harnessDir === ".codex" || (harnessDir === ".aidlc" && existsSync(join(stagedProject, ".agents", "skills")) && !existsSync(join(stagedProject, harnessDir, "skills")))
     ? join(stagedProject, ".agents", "skills")
     : join(stagedProject, harnessDir, "skills");
   if (existsSync(skills)) {
@@ -2871,7 +2873,7 @@ function refreshGeneratedTable(
     );
   }
   // The generated tables live beside the skill, out of its body.
-  const skillPath = harnessDir === ".codex"
+  const skillPath = harnessDir === ".codex" || (harnessDir === ".aidlc" && existsSync(join(stagedProject, ".agents", "skills", "aidlc", "tables.md")) && !existsSync(join(stagedProject, harnessDir, "skills", "aidlc", "tables.md")))
     ? join(stagedProject, ".agents", "skills", "aidlc", "tables.md")
     : join(stagedProject, harnessDir, "skills", "aidlc", "tables.md");
   if (!existsSync(skillPath)) return;
