@@ -108,11 +108,14 @@ project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
 
 1. Copy the distribution into your project:
 
+   The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+   the workspace shell - a sibling of .aidlc/, not inside it
+
    ```bash
    cp -R "$RUNTIME_ROOT/opencode/.aidlc/."    your-project/.aidlc/
    cp -R "$RUNTIME_ROOT/opencode/.opencode/." your-project/.opencode/
-   # The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
-   cp -r "$RUNTIME_ROOT/opencode/aidlc/"     your-project/aidlc/      # the workspace shell — a sibling of .aidlc/, not inside it
+   cp -r "$RUNTIME_ROOT/opencode/aidlc/"     your-project/aidlc/
    ```
 
    The copy runtime has no `opencode.json`, so copying never replaces yours.
