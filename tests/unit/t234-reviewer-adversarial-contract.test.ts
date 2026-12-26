@@ -165,6 +165,27 @@ describe("t234 adversarial review contract pins (reviewer-as-verifier)", () => {
     );
   });
 
+  test("architecture review uses supplied sensor evidence and only commands the brief names", () => {
+    // These are the actual prompts and example sent to the reviewer, not
+    // TypeScript implementation details. Pin the authored and shipped text.
+    for (const root of [join(REPO_ROOT, "core"), join(REPO_ROOT, "dist", "claude", ".claude")]) {
+      const persona = readFileSync(join(root, "agents", "aidlc-architecture-reviewer-agent.md"), "utf-8");
+      const guidance = readFileSync(join(root, "knowledge", "aidlc-architecture-reviewer-agent", "reviewing.md"), "utf-8");
+      for (const text of [persona, guidance]) {
+        expect(text).not.toMatch(/If the stage definition lists validation tools/i);
+        expect(text).not.toContain("validate-domain-model");
+        expect(text).not.toContain("validate-entities");
+        expect(text).toContain("sensor results");
+        expect(text).toContain("commands the brief names");
+      }
+      expect(persona).not.toContain("~5 running validation tools");
+      expect(persona).toContain("Unit's test command");
+      expect(persona).toContain("recorded verification command");
+      expect(persona).toContain("a missing run is never by itself grounds for NOT-READY");
+      expect(guidance).not.toContain("### Validation Tool Results");
+    }
+  });
+
   test("architecture-reviewer persona restates the contract in domain voice", () => {
     const src = readFileSync(ARCH_REVIEWER, "utf-8");
     expect(src).toContain("## Adversarial Posture");
