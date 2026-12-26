@@ -177,6 +177,8 @@ import {
   type StageValidityAdvisory,
   type TeamHandover,
   ADD_NOTHING_ABOUT_WHY,
+  AUTONOMY_CHOICE_QUESTION,
+  AUTONOMY_CHOICES,
   bodyRuns,
   numberedProseQuestion,
   otherWorkNote,
@@ -986,12 +988,14 @@ import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinn
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import {
   askedQuestionFields,
+  AUTONOMY_CHOICE_TYPE,
   engineAskQuestionId,
   QUESTION_ID_FIELD,
   gateQuestion,
   newQuestionId,
   nobodyWasAsked,
   noteQuestionsFile,
+  openSlotQuestionId,
   QUESTION_TEXT_FIELD,
   questionShows,
   questionTextSha,
@@ -3897,10 +3901,37 @@ function recordQuestionStep(prepared: PreparedEmission): void {
         if (shown !== null) appendAuditEntryUnlocked("QUESTION_SHOWN", shown, projectDir);
       });
     }
+    if (step.kind === "run-stage" && step.construction_policy?.offer_autonomy === true) {
+      recordAutonomyOffer(projectDir, step, chat);
+    }
     if (prepared.questionsFile !== undefined) noteQuestionsFile(projectDir, prepared.questionsFile);
   } catch {
     // The step goes out either way.
   }
+}
+
+// The Construction autonomy offer is a note on the run-stage
+// (construction_policy_note), not an ask of its own, so its QUESTION_ASKED is
+// written here: once per offer, the offer still open keeping its id on every
+// run-stage that offers it (QUESTION_SHOWN in a chat that had not seen it),
+// until `bolt set-autonomy` answers it.
+function recordAutonomyOffer(projectDir: string, step: RunStageDirective, chat: string | null): void {
+  const shows = questionShows([AUTONOMY_CHOICE_QUESTION, ...AUTONOMY_CHOICES]);
+  withAuditLock(projectDir, () => {
+    const open = openSlotQuestionId(projectDir, { type: AUTONOMY_CHOICE_TYPE });
+    if (open !== null) {
+      const shown = shownAgainFields(projectDir, open, chat, shows);
+      if (shown !== null) appendAuditEntryUnlocked("QUESTION_SHOWN", shown, projectDir);
+      return;
+    }
+    appendAuditEntryUnlocked("QUESTION_ASKED", {
+      ...askedQuestionFields(projectDir, { type: AUTONOMY_CHOICE_TYPE, shows, chat }),
+      Stage: step.stage,
+      ...(step.unit ? { Unit: step.unit } : {}),
+      Options: JSON.stringify(AUTONOMY_CHOICES),
+      [QUESTION_TEXT_FIELD]: questionTextSha(AUTONOMY_CHOICE_QUESTION),
+    }, projectDir);
+  });
 }
 
 // --- Composing sibling CLI tools ---

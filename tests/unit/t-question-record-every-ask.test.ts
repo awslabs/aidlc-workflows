@@ -2,7 +2,8 @@
 // covers: function:questionEntryDigests, function:recordQuestionStep, function:planApprovalQuestionId
 // covers: audit:QUESTION_ASKED, audit:QUESTION_SHOWN, audit:STAGE_AWAITING_APPROVAL, audit:DECISION_RECORDED, audit:HUMAN_TURN
 // covers: hook:aidlc-record-human-turn, subcommand:aidlc-orchestrate:report, subcommand:aidlc-log:decision
-// covers: subcommand:aidlc-bolt:checkpoint
+// covers: subcommand:aidlc-bolt:checkpoint, subcommand:aidlc-bolt:set-autonomy, audit:AUTONOMY_MODE_SET
+// covers: function:recordAutonomyOffer, function:openSlotQuestionId
 //
 // Every question AI-DLC asks is recorded with its own id, so a later record of
 // the person's answer can name the question it answers (Move 1, S1; Arden's D1
@@ -10,8 +11,9 @@
 // person's screen. Each kind of ask writes exactly one id, with its type, the
 // chat it was asked in and what it shows, and the step that asks hands the
 // agent that id: the gate, every question the agent logs, the verification
-// command and a Unit checkpoint, an engine question (QUESTION_ASKED) and the
-// code plan question. Shown again in a chat that had not seen it, the same
+// command and a Unit checkpoint, an engine question (QUESTION_ASKED), the
+// Construction autonomy offer a run-stage carries as a note (answered by
+// set-autonomy under its id) and the code plan question. Shown again in a chat that had not seen it, the same
 // question writes one QUESTION_SHOWN, and a clone finds it under the same id.
 // Each turn of the person's carries the ids open in their chat (a turn in
 // another chat does not, an answered gate leaves), and the digest of each
@@ -25,7 +27,7 @@ import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { activeDirectiveStorageDir, sessionsDir } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { ENGINE_ASK_TYPES } from "../../dist/claude/.claude/tools/aidlc-questions.ts";
-import { cleanupTestProject, REPO_ROOT, resetAidlcEnv, seededRecordDir } from "../harness/fixtures.ts";
+import { cleanupTestProject, REPO_ROOT, resetAidlcEnv, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
   A, B, BUN, C, D, built, codeGeneration, engine, field, inception, lastTurn, openIn, reviewedStage, rows, say, shellQuote,
   STAGE, staffing, step, tool,
@@ -186,6 +188,85 @@ describe("a checkpoint question", () => {
     expect(checkpoint.question_id).toBe(field(row, "Question Id"));
     say(p, A, "let me look");
     expect(openIn(p)).toContain(field(row, "Question Id") ?? "none");
+  });
+});
+
+// --- The Construction autonomy offer ---
+
+describe("the Construction autonomy offer", () => {
+  // Two Units, checkpoints on, no autonomy choice on record: every Construction
+  // run-stage offers it (construction_policy_note).
+  function offering(): string {
+    const p = built(projects);
+    const file = seededStateFile(p);
+    writeFileSync(file, readFileSync(file, "utf-8").replace("- **Construction Autonomy Mode**: gated\n", ""));
+    return p;
+  }
+  const offers = (p: string) => rows(p, "QUESTION_ASKED").filter((row) => field(row, "Question Type") === "autonomy-choice");
+
+  test("is recorded once when the step offers it, shown again in a new chat, and set-autonomy answers it under its id", () => {
+    const p = offering();
+    const offer = step(p, A, ["next"]) as { kind?: string; construction_policy?: { offer_autonomy?: boolean } };
+    expect(offer.kind, JSON.stringify(offer)).toBe("run-stage");
+    expect(offer.construction_policy?.offer_autonomy).toBe(true);
+    expect(offers(p)).toHaveLength(1);
+    const [asked] = offers(p);
+    const id = field(asked, "Question Id") ?? "";
+    expect(id).toMatch(ID);
+    expect(field(asked, "Question Chat")).toBe(A);
+    expect(field(asked, "Question Shows")).toMatch(SHOWS);
+    expect(field(asked, "Options")).toBe(JSON.stringify(["Continue automatically", "Review each checkpoint"]));
+    expect(field(asked, "Stage")).toBe("code-generation");
+    expect(field(asked, "Unit")).toBe("alpha");
+    // Handed out again, it is the same offer: no second row, and a new chat is shown it.
+    step(p, A, ["next"]);
+    expect(offers(p)).toHaveLength(1);
+    expect(rows(p, "QUESTION_SHOWN")).toEqual([]);
+    step(p, B, ["next"]);
+    expect(offers(p)).toHaveLength(1);
+    expect(rows(p, "QUESTION_SHOWN").map((row) => [field(row, "Question Id"), field(row, "Question Chat")]))
+      .toEqual([[id, B]]);
+    say(p, B, "Continue automatically");
+    expect(openIn(p)).toContain(id);
+    const message = field(lastTurn(p), "Message Id") ?? "";
+    tool(p, B, "bolt", ["set-autonomy", "--mode", "autonomous", "--message", message]);
+    const [set] = rows(p, "AUTONOMY_MODE_SET");
+    expect(field(set, "Question Id")).toBe(id);
+    expect(field(set, "Question Type")).toBe("autonomy-choice");
+    expect(field(set, "Message Id")).toBe(message);
+    // Answered, it is no longer open, and the step no longer offers it.
+    say(p, B, "thanks");
+    expect(openIn(p)).not.toContain(id);
+    const after = step(p, B, ["next"]) as { construction_policy?: { offer_autonomy?: boolean } };
+    expect(after.construction_policy?.offer_autonomy).not.toBe(true);
+    expect(offers(p)).toHaveLength(1);
+  });
+
+  test("a gated answer closes it too, and a choice made with no offer names no question", () => {
+    const p = offering();
+    step(p, A, ["next"]);
+    const id = field(offers(p)[0], "Question Id") ?? "";
+    tool(p, A, "bolt", ["set-autonomy", "--mode", "gated"]);
+    expect(field(rows(p, "AUTONOMY_MODE_SET")[0], "Question Id")).toBe(id);
+    say(p, A, "ok");
+    expect(openIn(p)).not.toContain(id);
+    // Asked again, unprompted: the offer was answered, so this choice names none.
+    tool(p, A, "bolt", ["set-autonomy", "--mode", "gated"]);
+    expect(field(rows(p, "AUTONOMY_MODE_SET")[1], "Question Id")).toBeNull();
+    expect(offers(p)).toHaveLength(1);
+  });
+
+  test("turning checkpoints off withdraws it: it leaves the turn, and a later choice names no question", () => {
+    const p = offering();
+    step(p, A, ["next"]);
+    const id = field(offers(p)[0], "Question Id") ?? "";
+    say(p, A, "turn the Construction checkpoints off");
+    const message = field(lastTurn(p), "Message Id") ?? "";
+    tool(p, A, "state", ["set-construction-checkpoints", "disabled", "--message", message]);
+    say(p, A, "ok");
+    expect(openIn(p)).not.toContain(id);
+    tool(p, A, "bolt", ["set-autonomy", "--mode", "gated"]);
+    expect(field(rows(p, "AUTONOMY_MODE_SET")[0], "Question Id")).toBeNull();
   });
 });
 

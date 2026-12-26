@@ -52,7 +52,15 @@ export const QUESTION_SHOWN = "QUESTION_SHOWN";
 // learnings-note, assumption-confirmation, artifact-reuse), else `stage-question`;
 // `unit-checkpoint` and `swarm-batch`; an engine ask's ask type (plan-approval
 // for the code plan question); `system-install` for a go-ahead the install guard
-// has the agent ask for.
+// has the agent ask for; `autonomy-choice` for the Construction autonomy offer.
+
+/**
+ * The Construction autonomy offer: a note on a run-stage, not an engine ask,
+ * so it stays open while the run-stages go on offering it: `bolt set-autonomy`
+ * (AUTONOMY_MODE_SET) answers it, and Construction Checkpoints turned off
+ * withdraws it.
+ */
+export const AUTONOMY_CHOICE_TYPE = "autonomy-choice";
 
 // The engine's own asks other than the code plan question: one is the open
 // step at a time, so a newer one, or another step, takes its place. The last
@@ -304,21 +312,23 @@ export function engineAskQuestionId(projectDir: string, about: { type: string; s
 }
 
 /**
- * The id of the question of this type and stage the committed record still has
- * open: its latest asking row, with no row since that answers it (the ledger's
- * own closing rules). Null when there is none, or it was answered.
+ * The id of the question of this type and stage (of any stage, with none named)
+ * the committed record still has open: its latest asking row, with no row since
+ * that answers it (the ledger's own closing rules). Null when there is none, or
+ * it was answered.
  */
-export function openSlotQuestionId(projectDir: string, slot: { type: string; stage: string }): string | null {
+export function openSlotQuestionId(projectDir: string, slot: { type: string; stage?: string }): string | null {
   try {
     const rows = readAuditShardEvents(projectDir);
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index];
       if (!ASKING_ROWS.has(row.event) || auditBlockField(row.block, QUESTION_TYPE_FIELD) !== slot.type) continue;
-      if (auditBlockField(row.block, "Stage") !== slot.stage) continue;
+      const stage = auditBlockField(row.block, "Stage");
+      if (slot.stage !== undefined && stage !== slot.stage) continue;
       const id = auditBlockField(row.block, QUESTION_ID_FIELD);
       if (id === null) return null;
       const entry: LedgerEntry = {
-        id, type: slot.type, stage: slot.stage, unit: auditBlockField(row.block, "Unit"), askedAt: row.timestamp, shownIn: {},
+        id, type: slot.type, stage, unit: auditBlockField(row.block, "Unit"), askedAt: row.timestamp, shownIn: {},
       };
       const closed = rows.slice(index + 1).some((later) =>
         answered(later.event, blockFields(later.block))?.(entry) === true);
@@ -347,7 +357,7 @@ export function engineAskAnsweredSince(projectDir: string, type: string, since: 
 
 function blockFields(block: string): Record<string, string> {
   const fields: Record<string, string> = {};
-  for (const name of ["Stage", "Unit", "Checkpoint", QUESTION_TYPE_FIELD]) {
+  for (const name of ["Stage", "Unit", "Checkpoint", QUESTION_TYPE_FIELD, "Construction Checkpoints"]) {
     const value = auditBlockField(block, name);
     if (value !== null) fields[name] = value;
   }
@@ -567,6 +577,13 @@ function answered(event: string, fields: Record<string, string>): ((entry: Ledge
     }
     case "SYSTEM_INSTALL_ALLOWED":
       return (entry) => entry.type === "system-install";
+    case "AUTONOMY_MODE_SET":
+      return (entry) => entry.type === AUTONOMY_CHOICE_TYPE;
+    case "CONSTRUCTION_POLICY_SET":
+      // Checkpoints turned off: no step offers the autonomy choice any more.
+      return fields["Construction Checkpoints"] !== undefined && fields["Construction Checkpoints"] !== "enabled"
+        ? (entry) => entry.type === AUTONOMY_CHOICE_TYPE
+        : null;
     case "REQUEST_ROUTED":
       return (entry) => ENGINE_ASK_TYPES.has(entry.type);
     default:

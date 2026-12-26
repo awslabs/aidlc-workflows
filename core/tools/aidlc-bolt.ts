@@ -45,6 +45,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
+import { AUTONOMY_CHOICE_TYPE, openSlotQuestionId, QUESTION_ID_FIELD, QUESTION_TYPE_FIELD } from "./aidlc-questions.ts";
 import {
   asksForHelp,
   boltAbortedFields,
@@ -1301,10 +1302,13 @@ function handleSetAutonomy(args: string[]): void {
       error(`State update failed: ${errorMessage(e)}`);
     }
 
+    // The answer to the engine's autonomy offer, when one is open, names it.
+    const offer = openSlotQuestionId(pd, { type: AUTONOMY_CHOICE_TYPE });
     try {
       emitAudit(pd, "AUTONOMY_MODE_SET", {
         Mode: flags.mode,
         ...(grantedBy !== undefined ? { "Message Id": grantedBy } : {}),
+        ...(offer !== null ? { [QUESTION_ID_FIELD]: offer, [QUESTION_TYPE_FIELD]: AUTONOMY_CHOICE_TYPE } : {}),
       });
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
