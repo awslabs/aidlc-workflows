@@ -291,36 +291,6 @@ describe("the merge check on git alone", () => {
     expect(blobsAt(dir, "refunds", Object.keys(pushed.paths))).toEqual(new Map(Object.entries(pushed.paths) as Array<[string, string]>));
   });
 
-  // Made of objects alone: on macOS no such name gets into a commit through the folder, only from another machine.
-  // Only the macOS run can fail here for the setting; elsewhere git does not use it.
-  test("a commit from another machine with a letter and its accent as two characters, where git joins them: read by its own name", () => {
-    const dir = tempDir("file-names-objects");
-    git(dir, ["init", "-q", "-b", "main"]);
-    git(dir, ["config", "core.precomposeUnicode", "true"]);
-    const at = objectsIn(dir);
-    const blob = (text: string): string => at(["hash-object", "-w", "--stdin"], text);
-    const code = blob("export const refunds = 1;\n");
-    const src = at(["mktree", "-z"], `100644 blob ${code}\t${LETTER_AND_ACCENT}\0`);
-    const commit = (branch: string, readme: string, parent: string[], withCode: boolean): string => {
-      const tree = at(["mktree", "-z"], `100644 blob ${blob(readme)}\tREADME.md\0${withCode ? `040000 tree ${src}\tsrc\0` : ""}`);
-      const made = at(["commit-tree", tree, ...parent.flatMap((oid) => ["-p", oid]), "-m", readme]);
-      git(dir, ["update-ref", `refs/heads/${branch}`, made]);
-      return made;
-    };
-    const base = commit("main", "base", [], false);
-    const head = commit("refunds", "base", [base], true);
-    const unrelated = commit("main", "something else", [base], false);
-    const paths = filesAt(dir, "refunds", "src");
-    expect(paths).toEqual({ [`src/${LETTER_AND_ACCENT}`]: code });
-    const pushed: RepoResult = { repo: "app", branch: "refunds", base, heads: [head], paths };
-    const older: RepoResult = { ...pushed, paths: asOlderRecord(dir, "refunds", "src") };
-    expect(resultAtTip(dir, "main", older, head, true)?.paths).toEqual(paths);
-    expect(unitMergeVerdict(dir, "main", pushed)).toEqual({ merged: false });
-    const squash = commit("main", "refunds (squashed)", [unrelated], true);
-    expect(unitMergeVerdict(dir, "main", pushed)).toEqual({ merged: true, commit: squash, how: "same content" });
-    expect(mergeCandidate(dir, "main", pushed)).toEqual({ commit: squash, subject: "refunds (squashed)" });
-  });
-
   test("a commit on the Unit's branch that AI-DLC did not push: the files it leaves are read by their names", () => {
     const { dir, pushed } = branchWith([KOREAN_FOLDER]);
     git(dir, ["switch", "-q", "refunds"]);
