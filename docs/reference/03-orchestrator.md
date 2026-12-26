@@ -1190,7 +1190,8 @@ makes the step `ask_type: unit-propose` once per its text. That question's mark
 and gives the proposal its time, and the first look after the turn-down takes it
 away and, when the copy is exactly the turned-down text, writes the approved one
 back (`settleTurnedDown`). With no mark there, or one of another time (another
-computer of the builder's), the copy is never written. An amendment goes to
+computer of the builder's), the copy is never written; the same
+text there after that look is the team's own edit, so an amendment is put beside it. An amendment goes to
 the Units whose stages read the input (`teamUnitStageApplies` by Unit kind). `buildClaimNotes` says each note on a
 build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
@@ -1247,6 +1248,11 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
+The sign-off names what the result changed in each repository (`signoff.files`, `resultFiles`), and `viewWithWord`
+takes it off the view once a pushed result changed something else, so the question comes once more and says why
+(`signedBeforeLine`; `signOff` cleared the question's mark); one with no
+`files` (an earlier release wrote it, or the lead named a pull request) holds for the take. A turn-down and a
+send-back take it off the plan.
 `intent delete <name>` (Branch 1b, `deleteStep`) runs the delete handler's read-only look (`aidlc-utility intent
 delete <name> --dry-run`) with the yes the command carries (`--yes`, `--expect-shown`, `--message`): when the
 command as given would delete, the step runs it; otherwise the step is `ask_type: intent-delete`, whose Delete it
@@ -1577,7 +1583,7 @@ The orchestration engine owns every transition above. The conductor reports outc
 
 ### Phase Boundary Verification
 
-At phase transitions (ideation to inception, inception to construction, construction to operation), the state transition the conductor's `report` triggers emits PHASE_COMPLETED + PHASE_VERIFIED + PHASE_STARTED; intent creation writes the same three for Initialization, and the conductor never calls `advance` itself. PHASE_VERIFIED records the crossing, not a check: the traceability check from `.claude/knowledge/aidlc-shared/verification.md` runs only in Approval & Handoff, Delivery Planning and CI Pipeline (each writes `phase-check-<phase>.md` before its report), so a plan without that stage crosses with no check; if verification fails, surface the issues to the user before proceeding.
+At phase transitions (ideation to inception, inception to construction, construction to operation), the state transition the conductor's `report` triggers emits PHASE_COMPLETED + PHASE_VERIFIED + PHASE_STARTED; intent creation writes the same three for Initialization, and the conductor never calls `advance` itself. PHASE_VERIFIED records the crossing, not a check: the traceability check from `.claude/knowledge/aidlc-shared/verification.md` runs only in Approval & Handoff, Delivery Planning and CI Pipeline (each writes `phase-check-<phase>.md` before its report), so a plan without that stage crosses with no check. When the check in Delivery Planning or CI Pipeline leaves a finding open, or CI Pipeline finds a traceability file missing, the conductor stops the transition and goes back to the owning stage; Approval & Handoff has no such rule.
 
 ---
 

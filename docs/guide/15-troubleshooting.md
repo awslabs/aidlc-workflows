@@ -758,7 +758,8 @@ the source boundary the message names (add the offending path to the exclude
 list in `.aidlc-source-paths.json`, which looks like
 `{"version":1,"exclude":["<path>"]}`, declare real source under an excluded
 directory in its paths list, or remove a broken symlink), then run `/aidlc`
-(`$aidlc` on Codex). `/aidlc --doctor` has a "Workspace source boundary binds"
+(`$aidlc` on Codex). When the message says AI-DLC cannot use
+`.aidlc-source-paths.json`, that file itself is what to correct. `/aidlc --doctor` has a "Workspace source boundary binds"
 check that names the failing path and says which of these applies to you.
 
 A valid Git checkout kept inside the project can share its object store with

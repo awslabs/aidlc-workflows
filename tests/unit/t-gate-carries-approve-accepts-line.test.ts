@@ -6,10 +6,12 @@
 // The Review brief, which an agent may retell in its own words, does not carry it, so it is said once. A plain
 // Approve then leaves each point it named open: the record says "Left open", never that the person accepted a risk.
 // The line has three shapes by count (one point, two or three, four or more), marks a Major or Critical point, and
-// says "approve or accept as is" where the gate also offers Accept as-is. On every harness's gate path the step
-// carries the same line and a plain Approve said there records the same. A gate with no open point carries no line
-// and records none. A gate opened before an update, whose kept brief still ends with that list, is shown again and
-// approved as before; only the digest its approval records follows the brief shown last.
+// says "approve or accept as is" where the gate also offers Accept as-is. While Code Generation is still to come it
+// says that the agent may choose an answer itself as it builds; where only other stages come, it does not; at the last
+// stage of the plan it says that the work ends with them still open, since that Approve completes it. On every
+// harness's gate path the step carries the same line and a plain Approve said there records the same. A gate with no
+// open point carries no line and records none. A gate opened before an update, whose kept brief still ends with that
+// list, is shown again and approved as before; only the digest its approval records follows the brief shown last.
 //
 // Mechanism: cli, over the answers corpus Requirements Analysis gate, the real human-turn hook of each harness, the
 // real report, next and review brief.
@@ -20,7 +22,7 @@ import { join } from "node:path";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { STAGE } from "../harness/aidlc-answers-corpus.ts";
 import { env, exec, type Harness, next, ORCHESTRATE, reviewedStage, say } from "../harness/aidlc-input-corpus.ts";
-import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, seededRecordDir } from "../harness/fixtures.ts";
+import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -34,35 +36,49 @@ afterEach(() => {
 const FINDING = "| Medium | requirements.md | A title of only spaces is not said to be blank | Say that it is refused |";
 const LINE =
   "The review left one point open: R-01 (A title of only spaces is not said to be blank). If you just approve, " +
-  "I'll move on with it still open. Or type your approval and add what " +
-  "you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
+  "I'll move on with it still open; if it comes up while I build, I may choose an answer myself. Or type your " +
+  "approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't " +
+  "apply (and why).";
 
 const row = (severity: string, text: string): string => `| ${severity} | requirements.md | ${text} | Change it |`;
 const THREE = [row("Minor", "The first point"), row("Major", "The second point"), row("Critical", "The third point")];
 const LINE_THREE =
   "The review left 3 points open: R-01 (The first point), R-02 (major: The second point) and R-03 (critical: The " +
-  "third point). If you just approve, I'll move on with them still open. Or type your approval and add which ones I " +
-  "should fix, which you're fine living with, and which don't apply (and why).";
+  "third point). If you just approve, I'll move on with them still open; if one comes up while I build, I may choose " +
+  "an answer myself. Or type your approval and add which ones I should fix, which you're fine living with, and which " +
+  "don't apply (and why).";
 const TWO = [row("Minor", "The first point"), row("Minor", "The second point")];
 const LINE_TWO =
   "The review left 2 points open: R-01 (The first point) and R-02 (The second point). If you just approve, I'll " +
-  "move on with them still open. Or type your approval and add " +
-  "which ones I should fix, which you're fine living with, and which don't apply (and why).";
+  "move on with them still open; if one comes up while I build, I may choose an answer myself. Or type your approval " +
+  "and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
 const FIVE = [
   row("Critical", "Point one"), row("Major", "Point two"), row("Minor", "Point three"), row("Minor", "Point four"),
   row("Medium", "Point five"),
 ];
 const LINE_FIVE =
   "The review left 5 points open: R-01, R-02, R-03, R-04 and R-05 (1 critical, 1 major, 2 minor, 1 medium), each " +
-  "described above. If you just approve, I'll move on with them still open. Or type your approval and add which ones " +
-  "I should fix, which you're fine living with, and which don't apply (and why).";
+  "described above. If you just approve, I'll move on with them still open; if one comes up while I build, I may " +
+  "choose an answer myself. Or type your approval and add which ones I should fix, which you're fine living with, " +
+  "and which don't apply (and why).";
 const FOUR_MINOR = [row("Minor", "Point one"), row("Minor", "Point two"), row("Minor", "Point three"), row("Minor", "Point four")];
 const LINE_FOUR_MINOR =
   "The review left 4 points open: R-01, R-02, R-03 and R-04 (all minor), each described above. If you just " +
-  "approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're " +
-  "fine living with, and which don't apply (and why).";
+  "approve, I'll move on with them still open; if one comes up while I build, I may choose an answer myself. Or type " +
+  "your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).";
 // Where the gate also offers Accept as-is, the line covers it: both record the same.
 const LINE_AS_IS = LINE.replace("If you just approve, I'll", "If you just approve or accept as is, I'll");
+// Stages still come, but not Code Generation: nothing is built after that Approve.
+const LINE_NOTHING_BUILT = LINE.replace("; if it comes up while I build, I may choose an answer myself", "");
+// At the last stage of the plan that Approve completes the work: nothing is left to move on to.
+const LINE_LAST =
+  "The review left one point open: R-01 (A title of only spaces is not said to be blank). If you just approve, the " +
+  "work ends with it still open. Or type your approval and add what you want for it: that I should fix it, that " +
+  "you're fine living with it, or that it doesn't apply (and why).";
+const LINE_TWO_LAST =
+  "The review left 2 points open: R-01 (The first point) and R-02 (The second point). If you just approve, the work " +
+  "ends with them still open. Or type your approval and add which ones I should fix, which you're fine living with, " +
+  "and which don't apply (and why).";
 
 // Every line the gate's step carries that is this line, in any of its shapes.
 const isOpenPointsLine = (line: string): boolean => line.startsWith("The review left ");
@@ -104,6 +120,18 @@ async function reviewed(findings: readonly string[]): Promise<string> {
   await reviewedStage(proj, findings);
   return proj;
 }
+
+// A plan of the person's own: of the stages after this one it runs only `then`; with none, it ends here.
+function planGoesOnTo(proj: string, then: readonly string[]): void {
+  const state = readFileSync(seededStateFile(proj), "utf-8");
+  const planned = state.replace(/^(- \[ \] (\S+) \S+ )(?:EXECUTE|SKIP)\b.*$/gm, (_, box: string, slug: string) =>
+    `${box}${then.includes(slug) ? "EXECUTE" : "SKIP"}`);
+  expect(planned).not.toBe(state);
+  writeFileSync(seededStateFile(proj), planned, "utf-8");
+}
+
+const completions = (proj: string): number =>
+  readAuditShardEvents(proj).filter((event) => event.event === "WORKFLOW_COMPLETED").length;
 
 // What the gate's one GATE_APPROVED row records, as "<id> <status>".
 function recorded(proj: string): string[] {
@@ -202,6 +230,43 @@ describe("the gate says what a plain Approve leaves open, and how to decide each
     expect(shown?.change_notices?.filter(isOpenPointsLine)).toEqual([LINE_AS_IS]);
     await approve(proj, "claude", "Accept as-is");
     expect(recorded(proj)).toEqual(["R-01 Left open"]);
+  });
+
+  test("at the last stage of the plan it says that the work ends with the point still open, and a plain Approve completes the work with it left open", async () => {
+    const proj = await reviewed([FINDING]);
+    planGoesOnTo(proj, []);
+    const opened = await report(proj, "awaiting-approval");
+    expect(opened.directive?.change_notices?.at(-1), opened.out).toBe(LINE_LAST);
+    const shown = await next(proj, []);
+    expect((shown.directive as Directive | null)?.change_notices?.filter(isOpenPointsLine), shown.out).toEqual([LINE_LAST]);
+    expect(completions(proj)).toBe(0);
+    await approve(proj);
+    expect(recorded(proj)).toEqual(["R-01 Left open"]);
+    expect(completions(proj)).toBe(1);
+  });
+
+  test("two points at the last stage, and the same gate once the person's plan builds after it again", async () => {
+    const proj = await reviewed(TWO);
+    planGoesOnTo(proj, []);
+    const opened = await report(proj, "awaiting-approval");
+    expect(opened.directive?.change_notices?.at(-1), opened.out).toBe(LINE_TWO_LAST);
+    // The line follows the plan as it stands when the gate is shown, not the one it was opened on. Code Generation
+    // counts wherever it comes in what is left, not only as the next stage.
+    planGoesOnTo(proj, ["user-stories", "code-generation", "build-and-test"]);
+    const shown = await next(proj, []);
+    expect((shown.directive as Directive | null)?.change_notices?.filter(isOpenPointsLine), shown.out).toEqual([LINE_TWO]);
+    await approve(proj);
+    expect(completions(proj)).toBe(0);
+  });
+
+  test("where stages still come but nothing is built any more, it says only that the work moves on with the point still open", async () => {
+    const proj = await reviewed([FINDING]);
+    planGoesOnTo(proj, ["user-stories"]);
+    const opened = await report(proj, "awaiting-approval");
+    expect(opened.directive?.change_notices?.at(-1), opened.out).toBe(LINE_NOTHING_BUILT);
+    await approve(proj);
+    expect(recorded(proj)).toEqual(["R-01 Left open"]);
+    expect(completions(proj)).toBe(0);
   });
 
   test("a gate with no open point carries no line, and Approve records nothing about points", async () => {

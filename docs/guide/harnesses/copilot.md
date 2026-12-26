@@ -107,12 +107,17 @@ recorded. Any other copied project follows
 
 1. Copy the distribution into your project:
 
+   The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+   the workspace shell - a sibling of .aidlc/, not inside it
+
+   MERGE - everything is aidlc-prefixed, nothing of yours is overwritten
+
    ```bash
    mkdir -p your-project/.aidlc your-project/aidlc your-project/.github
    cp -R "$RUNTIME_ROOT/copilot/.aidlc/."  your-project/.aidlc/
-   # The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
-   cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/    # the workspace shell — a sibling of .aidlc/, not inside it
-   cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/  # MERGE — everything is aidlc-prefixed, nothing of yours is overwritten
+   cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/
+   cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/
    ```
 
 2. Run the copy's own setup once:

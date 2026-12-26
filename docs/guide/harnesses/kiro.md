@@ -113,9 +113,16 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+Safe on fresh installs; required over an install from v2.5.56 or earlier.
+
+The copy replaces .kiro/settings/cli.json; keep the project's own first.
+
+The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+the workspace shell (spaces/default/memory) - a sibling of .kiro/, not inside it
+
 ```bash
 mkdir -p your-project/.kiro your-project/aidlc
-# Safe on fresh installs; required over an install from v2.5.56 or earlier.
 for retired_hook in \
   audit-logger block mint runtime-compile stop sync-statusline \
   enforce-approval-gate plan-approval-guard review-freeze state-transition-guard \
@@ -130,13 +137,11 @@ rm -f \
   your-project/.kiro/agents/aidlc.json \
   your-project/.kiro/agents/aidlc-*-agent.json \
   your-project/.kiro/hooks/aidlc-*.kiro.hook
-# The copy replaces .kiro/settings/cli.json; keep the project's own first.
 if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.before-aidlc ]; then
   cp your-project/.kiro/settings/cli.json your-project/cli.json.before-aidlc
 fi
 cp -R "$RUNTIME_ROOT/kiro-ide/.kiro/." your-project/.kiro/
-# The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
-cp -R "$RUNTIME_ROOT/kiro-ide/aidlc/." your-project/aidlc/     # the workspace shell (spaces/default/memory) — a sibling of .kiro/, not inside it
+cp -R "$RUNTIME_ROOT/kiro-ide/aidlc/." your-project/aidlc/
 (cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro)
 ```
 
@@ -1018,21 +1023,26 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+The copy replaces .kiro/settings/cli.json; keep the project's own first.
+
+Leave .kiro/settings/mcp.json to config, which merges it.
+
+The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+the workspace shell (spaces/default/memory) - a sibling of .kiro/, not inside it
+
 ```bash
 mkdir -p your-project/.kiro your-project/aidlc
-# The copy replaces .kiro/settings/cli.json; keep the project's own first.
 if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.before-aidlc ]; then
   cp your-project/.kiro/settings/cli.json your-project/cli.json.before-aidlc
 fi
-# Leave .kiro/settings/mcp.json to config, which merges it.
 if kiro_copy="$(mktemp -d)"; then
   cp -R "$RUNTIME_ROOT/kiro/.kiro/." "$kiro_copy/"
   rm -f "$kiro_copy/settings/mcp.json"
   cp -R "$kiro_copy/." your-project/.kiro/
   rm -rf "$kiro_copy"
 fi
-# The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
-cp -R "$RUNTIME_ROOT/kiro/aidlc/." your-project/aidlc/    # the workspace shell (spaces/default/memory) — a sibling of .kiro/, not inside it
+cp -R "$RUNTIME_ROOT/kiro/aidlc/." your-project/aidlc/
 (cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro-v2)
 ```
 

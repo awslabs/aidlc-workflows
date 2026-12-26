@@ -447,6 +447,8 @@ export const EXTRACT_OUTPUT_CHAR_CAP = 200_000;
  *  refusal of the BATCH, not a silent truncation. */
 export const EXTRACT_BATCH_DOC_CAP = 20;
 export const EXTRACT_BATCH_BYTE_CAP = 256 * 1024 * 1024;
+/** How long `sync` reads documents an older reader read before it stores what it has and goes on with the next part. */
+const READ_AGAIN_PART_MS = 5_000;
 
 // --- Summaries (S3b) ---------------------------------------------------------
 //
@@ -603,8 +605,10 @@ function configuredTimeoutFor(mime: string): number {
 }
 
 const BUILTIN_TEXT = Object.freeze({ name: "builtin-text", version: "1" });
-const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "1" });
-const BUILTIN_HTML = Object.freeze({ name: "builtin-html", version: "1" });
+// One step up whenever what one of these two reads from an unchanged file changes: `readByOlderReader` then has the
+// next sync read again every document the older one read.
+const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "2" });
+const BUILTIN_HTML = Object.freeze({ name: "builtin-html", version: "2" });
 const OFFICE_NAME = /\.(docx|xlsx|pptx)$/i;
 
 type BuiltinKind = OfficeKind | "html";
@@ -646,6 +650,25 @@ function builtinReadsRow(row: DocumentRow, abs: string): boolean {
   if (!beforeHtml || !HTML_NAME.test(row.source.path)) return false;
   try {
     return detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP)) === HTML_MIME;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether an older one of AI-DLC's own Word, Excel and HTML readers read this
+ * row's document, or failed on it. Older, never just different: in a team on
+ * mixed versions an older install leaves a newer one's rows alone. A type the
+ * team reads with its own program is left as it is.
+ */
+function readByOlderReader(row: DocumentRow, abs: string): boolean {
+  const by = row.extraction.extractor;
+  const ours = [BUILTIN_OOXML, BUILTIN_HTML].find((reader) => reader.name === by?.name);
+  if (ours === undefined || !(Number(by?.version) < Number(ours.version))) return false;
+  const configured = documentExtractors();
+  if (configured === null) return true;
+  try {
+    return !configured.has(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP)));
   } catch {
     return false;
   }
@@ -3524,16 +3547,55 @@ function deleteDerivedText(projectDir: string, space: string, id: string): void 
 /**
  * Reconcile `documentkb/` with `documents/`.
  *
- * Runs the whole reconciliation under the space lock, because it is a
- * read-modify-write of index.json exactly like onboard -- but does the EXTRACTION
- * for changed and retried rows before taking it, for the same reason onboard
- * does: the lock's acquire budget is short and an external parse is not.
+ * New and edited files are stored before a document an older reader read is
+ * read again, and those are stored part by part: a run broken off in the middle
+ * (an agent's tool gives a command a minute or two) keeps every part it stored,
+ * and the next run goes on from there.
  */
 export function syncDocuments(
   projectDir: string,
   space: string,
   now: string,
+  readAgainPartMs = READ_AGAIN_PART_MS,
 ): SyncResult {
+  const { olderLeft, ...result } = syncPass(projectDir, space, now, null, 0);
+  const tried = new Set<string>();
+  for (let left = olderLeft; left;) {
+    const part = syncPass(projectDir, space, now, tried, readAgainPartMs);
+    left = part.olderLeft;
+    for (const change of part.changes) {
+      if (change.change === "unchanged") continue;
+      const at = result.changes.findIndex((c) => c.id === change.id && c.change === "unchanged");
+      if (at < 0) result.changes.push(change);
+      else result.changes[at] = change;
+    }
+    result.journalsCollected.push(...part.journalsCollected);
+  }
+  return result;
+}
+
+interface SyncPass extends SyncResult {
+  /** Documents an older reader read are left for another pass. */
+  olderLeft: boolean;
+}
+
+/**
+ * One pass of the reconciliation. `tried` is null in the first, which leaves
+ * the documents an older reader read as they are; each later pass reads a part
+ * of them again, and none twice in a run.
+ *
+ * Runs the whole reconciliation under the space lock, because it is a
+ * read-modify-write of index.json exactly like onboard -- but does the EXTRACTION
+ * for changed and retried rows before taking it, for the same reason onboard
+ * does: the lock's acquire budget is short and an external parse is not.
+ */
+function syncPass(
+  projectDir: string,
+  space: string,
+  now: string,
+  tried: Set<string> | null,
+  partMs: number,
+): SyncPass {
   assertKnowledgeRootTrusted(projectDir, space);
   const documentsAbs = documentsDir(projectDir, space);
   const documentsReal = existsSync(documentsAbs) ? realpathSync(documentsAbs) : documentsAbs;
@@ -3619,18 +3681,21 @@ export function syncDocuments(
   // --- Plan, and extract, OUTSIDE the lock ---
   interface Plan {
     row: DocumentRow;
-    change: SyncChange["change"];
+    /** "same-text": a newer reader read the same text again, so only its number is stored, and sync says "unchanged". */
+    change: SyncChange["change"] | "same-text";
     nextPath?: string;
     nextDigest?: string;
     nextBytes?: number;
     extraction?: ExtractionRecord;
     text?: string;
-    /** The absolute path planning read `nextDigest`/`text` FROM, for "changed"
-     *  and "retried" plans only. Re-hashed at commit time (see the source
+    /** The absolute path planning read `nextDigest`/`text` FROM, for "changed",
+     *  "retried" and "same-text" plans only. Re-hashed at commit time (see the source
      *  recheck below) -- without it, a plan built from a byte snapshot taken
      *  BEFORE the lock is published verbatim even if the source kept changing
      *  underneath it for the whole staging window. */
     abs?: string;
+    /** Read again only because AI-DLC's own reader is newer. */
+    olderReader?: boolean;
   }
   const plans: Plan[] = [];
   const claimed = new Set<string>();
@@ -3641,6 +3706,7 @@ export function syncDocuments(
   // has to look at.
   const needsChanged: { row: DocumentRow; here: OnDiskCandidate }[] = [];
   const needsRetry: { row: DocumentRow; here: OnDiskCandidate }[] = [];
+  const needsNewerReader: { row: DocumentRow; here: OnDiskCandidate }[] = [];
 
   for (const row of before.documents) {
     if (isTombstoned(row)) continue; // already accounted for; nothing to reconcile
@@ -3667,8 +3733,13 @@ export function syncDocuments(
         needsChanged.push({ row, here });
         continue;
       }
-      // Digest unchanged. Normally nothing to do -- EXCEPT when the environment
-      // is what changed.
+      // Digest unchanged. Normally nothing to do -- EXCEPT when the reader or
+      // the environment is what changed.
+      if (readByOlderReader(row, here.abs)) {
+        if (tried?.has(row.id)) plans.push({ row, change: "unchanged" });
+        else needsNewerReader.push({ row, here });
+        continue;
+      }
       if (shouldRetryExtraction(row, here.abs) ||
           (row.extraction.state === "extracted" &&
             verifiedContentBytes(projectDir, space, row) === null)) {
@@ -3745,12 +3816,14 @@ export function syncDocuments(
   // A row read again though unchanged is the engine's own catch-up, which the
   // person cannot make smaller (onboard answers `already`): retries take only
   // the room both caps leave after new and edited files, and the rest stay as
-  // they are for a later sync.
+  // they are for a later sync. The ones an older reader read are outside both
+  // caps: left for later without a word, they would keep a wrong text while
+  // sync says "Up to date." The other retries are the first pass's, once a run.
   let roomDocs = EXTRACT_BATCH_DOC_CAP - needsChanged.length - needsNew.length;
   let roomBytes = EXTRACT_BATCH_BYTE_CAP -
     [...needsChanged.map(({ here }) => here.bytes), ...needsNew.map((n) => n.bytes)].reduce((sum, b) => sum + b, 0);
   for (const item of needsRetry.splice(0)) {
-    if (roomDocs > 0 && item.here.bytes <= roomBytes) {
+    if (tried === null && roomDocs > 0 && item.here.bytes <= roomBytes) {
       needsRetry.push(item);
       roomDocs--;
       roomBytes -= item.here.bytes;
@@ -3827,6 +3900,35 @@ export function syncDocuments(
       row, change: "retried", extraction: outcome.record, text: outcome.text, abs: here.abs,
     });
   }
+  // Each part reads at least one, so every run gets on, and stores no more new texts than one later sync writes
+  // again, should the run be broken off between the index and the texts.
+  const partStarted = performance.now();
+  let newTexts = 0;
+  let partFull = false;
+  let olderLeft = false;
+  for (const { row, here } of needsNewerReader) {
+    if (tried === null || partFull) {
+      olderLeft = true;
+      plans.push({ row, change: "unchanged" });
+      continue;
+    }
+    tried.add(row.id);
+    const buf = rereadPlannedBytes(here);
+    if (buf === null) continue;
+    const { record, text } = extractDocument(here.abs, detectMimeType(here.abs, buf), buf.length, here.digest);
+    const stored = verifiedContentBytes(projectDir, space, row);
+    if (stored !== null && record.state === "extraction_failed") {
+      // The older text stands, under its older number, so the next sync tries again.
+      plans.push({ row, change: "unchanged" });
+    } else if (record.state === row.extraction.state && record.reason === row.extraction.reason &&
+        (text === undefined || stored?.equals(Buffer.from(text, "utf-8")) === true)) {
+      plans.push({ row, change: "same-text", extraction: record, abs: here.abs });
+    } else {
+      plans.push({ row, change: "retried", extraction: record, text, abs: here.abs, olderReader: true });
+      newTexts++;
+    }
+    partFull = newTexts === EXTRACT_BATCH_DOC_CAP || performance.now() - partStarted >= partMs;
+  }
   const fresh: { abs: string; row: DocumentRow; text?: string }[] = [];
   for (const next of needsNew) {
     const buf = rereadPlannedBytes(next);
@@ -3866,6 +3968,7 @@ export function syncDocuments(
     const contentWrites: { id: string; text: string | undefined }[] = [];
     const tombstoneDeletes: string[] = [];
     const audits: (() => void)[] = [];
+    let readerNumbersMoved = false;
 
     // THE COMPARE-AND-SWAP. `plan.row` is the snapshot planning read BEFORE the
     // lock. A concurrent writer (rebind, another sync, onboard's edit path) may
@@ -3942,7 +4045,8 @@ export function syncDocuments(
         // next sync replans against it.
         continue;
       }
-      if ((plan.change === "changed" || plan.change === "retried") && !sourceStillMatches(plan)) {
+      if ((plan.change === "changed" || plan.change === "retried" || plan.change === "same-text") &&
+          !sourceStillMatches(plan)) {
         // The source kept moving for the whole staging window (or vanished).
         // Publishing `plan.text`/`plan.extraction` now would commit a
         // derivative for bytes that no longer exist anywhere. Skip -- the
@@ -3998,14 +4102,27 @@ export function syncDocuments(
           });
           audits.push(() => emitDocumentUpdated(projectDir, space, row, "changed"));
           break;
-        case "retried":
+        case "retried": {
+          const textBefore = row.content_sha256;
           row.extraction = plan.extraction!;
           contentWrites.push({ id: row.id, text: plan.text });
           setRowContentFields(row, plan.text);
+          // A summary written from the older reader's text is bound to that text, no longer to the file: it reads
+          // `invalidated` and is withheld, as after an edit.
+          if (plan.olderReader === true && row.summary.state === "generated" && textBefore !== undefined &&
+              textBefore !== row.content_sha256) {
+            row.summary = { ...row.summary, source_revision: textBefore };
+          }
           changes.push({
             id: row.id, path: row.source.path, change: "retried", state: row.extraction.state,
           });
           audits.push(() => emitDocumentUpdated(projectDir, space, row, "re-extracted"));
+          break;
+        }
+        case "same-text":
+          row.extraction = plan.extraction!;
+          readerNumbersMoved = true;
+          changes.push({ id: row.id, path: row.source.path, change: "unchanged" });
           break;
         case "removed": {
           // A metadata-only tombstone: id, last path, last digest, removed_at. It
@@ -4077,7 +4194,8 @@ export function syncDocuments(
     // same gate `onboard` commits through (assertPublishable), so a sync batch
     // that would leave index.json unreadable publishes NOTHING: no content.md,
     // no metadata.json, no index.json, no audit row.
-    if (changes.some((c) => c.change !== "unchanged")) {
+    const indexMoved = readerNumbersMoved || changes.some((c) => c.change !== "unchanged");
+    if (indexMoved) {
       assertPublishable(index);
     }
 
@@ -4100,7 +4218,7 @@ export function syncDocuments(
     // content is stale-or-absent, so `derivativeIsCurrent` reads FALSE and
     // `show` WITHHOLDS the text rather than serving it under the wrong
     // revision -- fails closed instead of leaking.
-    if (changes.some((c) => c.change !== "unchanged")) {
+    if (indexMoved) {
       writeIndex(projectDir, space, index);
     }
     for (const row of index.documents) {
@@ -4123,7 +4241,7 @@ export function syncDocuments(
       ensureDocumentAssociationAudit(projectDir, space, row, auditState);
     }
 
-    return { space, changes, journalsCollected };
+    return { space, changes, journalsCollected, olderLeft };
   }, undefined, space);
 }
 
@@ -4148,6 +4266,9 @@ export function syncDocuments(
  * already equal to the current digest. There is no further condition to check
  * -- the row's own message says the next sync re-extracts, so this is that
  * promise kept, not a second gate re-litigating it.
+ *
+ * A row an older one of AI-DLC's own readers wrote is not decided here:
+ * `readByOlderReader` is, and `sync` asks it first.
  *
  * A row recorded before AI-DLC read its kind is `builtinReadsRow`'s to answer,
  * the same answer doctor's unread line gives; `abs` is the document on disk,

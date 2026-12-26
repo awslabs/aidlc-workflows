@@ -10,7 +10,8 @@
 // Code Generation, and every
 // redo was refused, because the build's record had finished at the last
 // approval and no turn of theirs was on record any more: an approved Unit that
-// neither pushed nor went back. Not now still ends the build, once.
+// neither pushed nor went back. Not now still ends the build, once. The line
+// on a point its last review left open does not say that the work ends there.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, cpSync, readFileSync, readdirSync, rmSync } from "node:fs";
@@ -52,8 +53,8 @@ const ASKED_CHANGE = "Approve, and add a line to the end of billing/README.md";
 // moment before the agent records the approval with the word Approve, as a run
 // does (a decision in the message's own second is not one after it), with
 // `before` said just ahead of it; each return of that approval is kept in
-// `approvals`.
-function builtToPush(tool: "claude" | HostName, manifestFromWorkspace: boolean, policy?: "strict" | "relaxed" | "off", reply?: string, before?: string) {
+// `approvals`. With `openPoint`, its Code Generation review leaves that point open.
+function builtToPush(tool: "claude" | HostName, manifestFromWorkspace: boolean, policy?: "strict" | "relaxed" | "off", reply?: string, before?: string, openPoint?: string) {
   const hosts = { billing: codeHost("billing") };
   const state = homeState(policy === undefined ? [] : [`- **Guard Policy**: ${policy} (set by you)`]).replace(/^- \[ \] (nfr-requirements|nfr-design|infrastructure-design) (\S+) EXECUTE$/gm, "- [ ] $1 $2 SKIP");
   const home = makeHome({ repos: hosts, dependencies: DEPENDENCIES, state });
@@ -96,6 +97,14 @@ function builtToPush(tool: "claude" | HostName, manifestFromWorkspace: boolean, 
       if (stage === "code-generation" && args.includes("approved")) approvals.push(out);
       return out;
     };
+  }
+  if (openPoint !== undefined) {
+    const write = host.write.bind(host);
+    const newFindings = "**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n";
+    host.write = (rel: string, content: string) =>
+      write(rel, rel.includes("code-generation")
+        ? content.replace(newFindings, `${newFindings}| Minor | code-generation-plan.md | ${openPoint} | Say what happens |\n`)
+        : content);
   }
   host.sessionStart("startup");
   person.say("/aidlc");
@@ -162,8 +171,15 @@ describe("a Unit's push and its way back stay the person's moves", () => {
   }
 
   test("Not now ends the build once; the push is not asked again", () => {
-    const { person, agent, push, record } = builtToPush("codex", false);
+    const { person, agent, push, record } = builtToPush("codex", false, undefined, undefined, undefined, "A refund of zero is not covered");
     expect(statusOf(record)).not.toBe("Completed");
+    // The build's plan ends at the approval just given, and its push still came: the line there said that the work
+    // goes on, never that it ends.
+    expect(agent.notices.filter((line) => line.startsWith("The review left "))).toEqual([
+      "The review left one point open: R-01 (A refund of zero is not covered). If you just approve, I'll move on with it " +
+        "still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living " +
+        "with it, or that it doesn't apply (and why).",
+    ]);
     const later = choose(agent, person, push, "Not now");
     expect(later.status, later.out).toBe(0);
     expect(statusOf(record)).toBe("Completed");

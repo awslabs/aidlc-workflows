@@ -16,6 +16,7 @@ import { inflateRawSync } from "node:zlib";
 export const OOXML_ENTRIES_MAX = 4096;
 export const OOXML_ENTRY_INFLATE_MAX = 64 * 1024 * 1024;
 export const OOXML_TOTAL_INFLATE_MAX = 128 * 1024 * 1024;
+export const XLSX_COLUMNS_MAX = 16_384;
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
@@ -281,16 +282,20 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
   let span = 1;
   let filled = 0;
   let changes = 0;
+  let movedAway = 0;
+  const add = (piece: string) => {
+    if (movedAway === 0) para += piece;
+  };
   for (const m of dropFallbacks(xml).matchAll(MARKUP)) {
     const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
-      if (inText) para += decode(text);
+      if (inText) add(decode(text));
       continue;
     }
     if (name === "t") inText = closing !== "/" && selfClosing !== "/";
-    else if (name === "tab" && closing !== "/") para += "\t";
-    else if (name === "noBreakHyphen" && closing !== "/") para += "-";
-    else if ((name === "br" || name === "cr") && closing !== "/") para += "\n";
+    else if (name === "tab" && closing !== "/") add("\t");
+    else if (name === "noBreakHyphen" && closing !== "/") add("-");
+    else if ((name === "br" || name === "cr") && closing !== "/") add("\n");
     else if (name === "p" && closing === "/") {
       if (depth > 0) cellParas.push(para);
       else out.push(para);
@@ -321,6 +326,8 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
       }
     } else if (name === "tcPrChange" || name === "trPrChange") {
       if (selfClosing !== "/") changes = closing === "/" ? Math.max(0, changes - 1) : changes + 1;
+    } else if (name === "moveFrom") {
+      if (selfClosing !== "/") movedAway = closing === "/" ? Math.max(0, movedAway - 1) : movedAway + 1;
     } else if (name === "gridSpan" && depth === 1 && changes === 0 && closing !== "/") {
       span = spanOf(attr(attrs, "val"));
     } else if (name === "gridBefore" && depth === 1 && changes === 0 && closing !== "/") {
@@ -374,6 +381,10 @@ export function xlsxText(parts: Map<string, string>): string {
       for (const c of elements(r.body ?? "", cellTags, /<\/(?:[\w.-]+:)?c>/g, (tag) => tag[2] === "/")) {
         const attrs = c.tag[1];
         const at = columnIndex(attr(attrs, "r") ?? "") ?? next;
+        if (at >= XLSX_COLUMNS_MAX) {
+          next = at;
+          continue;
+        }
         const body = c.body ?? "";
         const type = attr(attrs, "t");
         const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;
