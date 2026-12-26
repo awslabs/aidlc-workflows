@@ -5,15 +5,6 @@
   margin: 1.5em 0;
 }
 
-.aidlc-composer__form,
-.aidlc-composer__output,
-.aidlc-composer__stages {
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: 0.2rem;
-  padding: 0.8em 1em;
-  margin-bottom: 1em;
-}
-
 .aidlc-composer__grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14em, 1fr));
@@ -51,8 +42,7 @@
   font-size: 0.9em;
 }
 
-.aidlc-composer__switches,
-.aidlc-composer__phase {
+.aidlc-composer__switches {
   border: 1px solid var(--md-default-fg-color--lightest);
   border-radius: 0.2rem;
   margin: 0.6em 0;
@@ -62,13 +52,7 @@
   gap: 0.3em 1.2em;
 }
 
-.aidlc-composer__phase {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16em, 1fr));
-}
-
-.aidlc-composer__switches legend,
-.aidlc-composer__phase legend {
+.aidlc-composer__switches legend {
   font-weight: 700;
   padding: 0 0.3em;
 }
@@ -106,13 +90,270 @@
   padding: 0.6em 0.8em;
 }
 
-.aidlc-composer__stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.2em 1.4em;
-  padding-left: 1.2em;
+.aidlc-composer__lost h4 {
+  margin-top: 0.8em;
 }
 
-.aidlc-composer__lost h4 {
+/* Three numbered steps: scope buttons, stage board, command bar. */
+
+.aidlc-composer__section {
+  margin-bottom: 1.4em;
+}
+
+.aidlc-composer__step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3em 0.7em;
+  margin: 0 0 0.7em;
+}
+
+.aidlc-composer__num {
+  flex: none;
+  width: 1.9em;
+  height: 1.9em;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  color: var(--md-primary-bg-color);
+  background: var(--md-primary-fg-color);
+}
+
+.aidlc-composer__step-title {
+  font-size: 1.25em;
+  font-weight: 800;
+}
+
+.aidlc-composer__scopes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45em;
+}
+
+.aidlc-composer__scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  padding: 0.3em 0.8em;
+  border: 1.5px solid var(--md-default-fg-color--lighter);
+  border-radius: 999px;
+  color: var(--md-default-fg-color);
+  background: var(--md-default-bg-color);
+  cursor: pointer;
+  font: inherit;
+}
+
+button.aidlc-composer__scope code {
+  background: none;
+  padding: 0;
+  color: inherit;
+}
+
+.aidlc-composer__scope:hover,
+.aidlc-composer__scope:focus-visible {
+  border-color: var(--md-accent-fg-color);
+}
+
+.aidlc-composer__scope[aria-pressed="true"] {
+  color: var(--md-primary-bg-color);
+  background: var(--md-primary-fg-color);
+  border-color: var(--md-primary-fg-color);
+}
+
+.aidlc-composer__count {
+  font-size: 0.8em;
+  opacity: 0.75;
+}
+
+.aidlc-composer__board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11.5em, 1fr));
+  gap: 0.7em;
+  align-items: start;
+}
+
+.aidlc-composer__phase {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.4rem;
+  overflow: hidden;
+}
+
+/* Phase colors carry their own text color, so they read on either scheme. */
+.aidlc-composer__phase--initialization { --phase: #5f6b7a; }
+.aidlc-composer__phase--ideation { --phase: #7b3fe4; }
+.aidlc-composer__phase--inception { --phase: #0972d3; }
+.aidlc-composer__phase--construction { --phase: #b35c00; }
+.aidlc-composer__phase--operation { --phase: #1d7a02; }
+
+.aidlc-composer__phase-head {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.5em 0.7em;
+  border: 0;
+  font: inherit;
+  font-weight: 700;
+  color: #fff;
+  background: var(--phase, var(--md-primary-fg-color));
+  text-align: left;
+}
+
+button.aidlc-composer__phase-head {
+  cursor: pointer;
+}
+
+button.aidlc-composer__phase-head:focus-visible {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: -3px;
+}
+
+.aidlc-composer__stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3em;
+  padding: 0.45em;
+}
+
+#aidlc-composer label.aidlc-composer__stage {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.3em 0.45em;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-left: 4px solid var(--phase, var(--md-primary-fg-color));
+  border-radius: 0.3rem;
+  font-size: 0.9em;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+#aidlc-composer label.aidlc-composer__stage.is-conditional {
+  border-style: dashed;
+  border-left-style: solid;
+}
+
+#aidlc-composer label.aidlc-composer__stage.is-off {
+  color: var(--md-default-fg-color--light);
+  font-weight: 400;
+}
+
+#aidlc-composer label.aidlc-composer__stage.is-changed {
+  color: var(--md-accent-fg-color);
+}
+
+.aidlc-composer__stage input {
+  accent-color: var(--phase, var(--md-primary-fg-color));
+}
+
+.aidlc-composer__stage-num {
+  min-width: 1.8em;
+  font-size: 0.85em;
+  color: var(--phase, var(--md-default-fg-color--light));
+}
+
+.aidlc-composer__stage-name {
+  flex: 1;
+}
+
+.aidlc-composer__unit {
+  font-size: 0.72em;
+  padding: 0 0.35em;
+  border-radius: 0.2rem;
+  white-space: nowrap;
+  color: var(--md-default-fg-color);
+  background: var(--md-default-fg-color--lightest);
+}
+
+.aidlc-composer__legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4em 1.4em;
+  margin: 0.7em 0;
+  font-size: 0.85em;
+  color: var(--md-default-fg-color--light);
+}
+
+.aidlc-composer__legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+}
+
+.aidlc-composer__swatch {
+  width: 1.4em;
+  height: 0.9em;
+  border: 1.5px solid var(--md-default-fg-color--light);
+  border-radius: 0.2rem;
+}
+
+.aidlc-composer__swatch.is-dashed {
+  border-style: dashed;
+}
+
+/* The command bar stays at the bottom of the window while the board scrolls. */
+.aidlc-composer__bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 0.6em 0.8em 0.7em;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.4rem;
+  background: var(--md-default-bg-color);
+  box-shadow: 0 -0.2em 0.8em rgba(0, 0, 0, 0.08);
+}
+
+.aidlc-composer__bar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.3em 1em;
+}
+
+.aidlc-composer__bar-head .aidlc-composer__step {
+  margin: 0;
+}
+
+.aidlc-composer__bar .aidlc-composer__stats {
+  font-size: 0.85em;
+  color: var(--md-default-fg-color--light);
+}
+
+.aidlc-composer__advanced {
+  margin: 0.4em 0;
+}
+
+.aidlc-composer__advanced summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.aidlc-composer__advanced[open] {
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+.aidlc-composer__bar .aidlc-composer__command {
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+
+#aidlc-composer .aidlc-composer__command input[type="text"] {
+  flex: 1 1 22em;
+  width: auto;
+}
+
+.aidlc-composer__bar .aidlc-composer__command pre {
+  flex: 3 1 28em;
+}
+
+.aidlc-composer__bar .aidlc-composer__command .md-button {
+  align-self: center;
+  margin: 0;
+}
+
+.aidlc-composer__lost {
   margin-top: 0.8em;
 }

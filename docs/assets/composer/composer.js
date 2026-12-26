@@ -1,5 +1,6 @@
-// Interactive composer: renders the form, the stage grid and the generated start command
-// into <div id="aidlc-composer"> on docs/guide/05-1-interactive-composer.md.
+// Interactive composer: renders the scope buttons, the stage board and the
+// generated start command into <div id="aidlc-composer"> on
+// docs/guide/05-1-interactive-composer.md, in three numbered steps.
 // All rules live in composer-logic.js; this file only draws and listens.
 // Loaded on every page (zensical.toml extra_javascript) and does nothing on a
 // page without the mount point.
@@ -11,10 +12,14 @@ import {
   effectiveReview,
   effectiveTestStrategy,
   findScope,
+  fromHash,
   lostInputs,
   planChanges,
   planSummary,
   scopeDefaults,
+  scopeShown,
+  toHash,
+  togglePhase,
 } from "./composer-logic.js";
 
 const DATA_URL = new URL("composer-data.json", import.meta.url);
@@ -52,68 +57,131 @@ function field(label, control, hint) {
   ]);
 }
 
+function step(number, title, hint) {
+  return el("div", { class: "aidlc-composer__step" }, [
+    el("span", { class: "aidlc-composer__num", "aria-hidden": "true", text: String(number) }),
+    el("span", { class: "aidlc-composer__step-title", text: title }),
+    hint ? el("span", { class: "aidlc-composer__hint", text: hint }) : null,
+  ]);
+}
+
 function mount(root, data) {
-  let state = scopeDefaults(data, data.scopes.some((s) => s.name === "feature") ? "feature" : data.scopes[0].name);
+  const fallback = data.scopes.some((s) => s.name === "feature") ? "feature" : data.scopes[0].name;
+  let state = fromHash(data, location.hash, fallback);
+  // A shared link that changes a setting opens the advanced options, so the reader sees it.
+  let advancedOpen = [...new URLSearchParams(toHash(data, state).slice(1)).keys()]
+    .some((key) => !["scope", "skip", "add"].includes(key));
   const stageName = new Map(data.stages.map((stage) => [stage.slug, `${stage.number} ${stage.name}`]));
 
-  const form = el("div", { class: "aidlc-composer__form" });
-  const stagesBox = el("div", { class: "aidlc-composer__stages" });
-  const output = el("div", { class: "aidlc-composer__output" });
-  root.replaceChildren(form, stagesBox, output);
+  const scopesBox = el("div", { class: "aidlc-composer__section" });
+  const board = el("div", { class: "aidlc-composer__section" });
+  const output = el("div", { class: "aidlc-composer__bar" });
+  const lostBox = el("div", { class: "aidlc-composer__lost" });
+  root.replaceChildren(scopesBox, board, output, lostBox);
 
   function update(patch) {
     state = { ...state, ...patch };
     render();
   }
 
-  function renderForm() {
+  function chooseScope(name) {
+    const description = state.description;
+    state = { ...scopeDefaults(data, name), description };
+    render();
+  }
+
+  function renderScopes() {
     const scope = findScope(data, state.scope);
-    const scopeSelect = select(
-      "aidlc-composer-scope",
-      data.scopes.map((s) => ({
-        value: s.name,
-        label: `${s.name} (${Object.values(s.stages).filter((a) => a === "EXECUTE").length} stages)`,
-      })),
-      state.scope,
-      (value) => {
-        const description = state.description;
-        state = { ...scopeDefaults(data, value), description };
-        render();
-      },
+    const buttons = el("div", { class: "aidlc-composer__scopes", role: "group", "aria-label": "Scope" });
+    for (const s of data.scopes) {
+      const button = el("button", {
+        type: "button",
+        class: "aidlc-composer__scope",
+        "aria-pressed": String(s.name === state.scope),
+        title: s.description,
+      }, [el("code", { text: s.name }), el("span", { class: "aidlc-composer__count", text: String(scopeShown(data, s.name)) })]);
+      button.addEventListener("click", () => chooseScope(s.name));
+      buttons.append(button);
+    }
+    scopesBox.replaceChildren(
+      step(1, "Pick a scope", "Each button is a ready-made plan for one kind of work; the number is how many stages it runs after setup."),
+      buttons,
+      el("p", { class: "aidlc-composer__hint" }, [el("strong", { text: `${scope.name}: ` }), scope.description]),
     );
+  }
 
-    const project = select(
-      "aidlc-composer-project",
-      [
-        { value: "detect", label: "Let AI-DLC scan the folder" },
-        { value: "greenfield", label: "New project" },
-        { value: "brownfield", label: "Existing code" },
-      ],
-      state.projectType,
-      (value) => update({ projectType: value }),
+  function renderBoard() {
+    const scope = findScope(data, state.scope);
+    const columns = el("div", { class: "aidlc-composer__board" });
+    for (const phase of data.phases) {
+      const stages = data.stages.filter((s) => s.phase === phase.slug);
+      if (stages.length === 0) continue;
+      const locked = phase.slug === "initialization";
+      const running = stages.filter((s) => state.grid[s.slug]).length;
+      const head = el(locked ? "div" : "button", {
+        type: locked ? undefined : "button",
+        class: "aidlc-composer__phase-head",
+        title: locked ? "Initialization always runs." : `Tick or clear every ${phase.label} stage`,
+      }, [el("span", { text: phase.label }), el("span", { class: "aidlc-composer__count", text: `${running} / ${stages.length}` })]);
+      if (!locked) head.addEventListener("click", () => { state = togglePhase(data, state, phase.slug); render(); });
+      const list = el("div", { class: "aidlc-composer__stage-list" });
+      for (const stage of stages) {
+        const id = `aidlc-composer-stage-${stage.slug}`;
+        const base = scope.stages[stage.slug] === "EXECUTE";
+        const on = state.grid[stage.slug] === true;
+        const changed = !locked && base !== on;
+        const input = el("input", { type: "checkbox", id, checked: on, disabled: locked });
+        input.addEventListener("change", () => update({ grid: { ...state.grid, [stage.slug]: input.checked } }));
+        const classes = ["aidlc-composer__stage", on ? "is-on" : "is-off", stage.conditional ? "is-conditional" : "", changed ? "is-changed" : ""];
+        list.append(el("label", {
+          for: id,
+          class: classes.filter(Boolean).join(" "),
+          title: [stage.slug, stage.condition].filter(Boolean).join(": "),
+        }, [
+          input,
+          el("span", { class: "aidlc-composer__stage-num", text: stage.number }),
+          el("span", { class: "aidlc-composer__stage-name", text: stage.name }),
+          stage.perUnit ? el("span", { class: "aidlc-composer__unit", text: "per Unit" }) : null,
+          changed ? el("span", { class: "aidlc-composer__tag", text: base ? "skip" : "add" }) : null,
+        ]));
+      }
+      columns.append(el("div", { class: `aidlc-composer__phase aidlc-composer__phase--${phase.slug}` }, [head, list]));
+    }
+    const reset = el("button", { type: "button", class: "md-button", text: "Reset the stages to the scope defaults" });
+    reset.addEventListener("click", () => update({ grid: scopeDefaults(data, state.scope).grid }));
+    board.replaceChildren(
+      step(2, "Tick or untick stages", "Optional: tailor the plan. Click a phase header to toggle the whole phase. Initialization always runs."),
+      columns,
+      el("div", { class: "aidlc-composer__legend" }, [
+        el("span", {}, [el("i", { class: "aidlc-composer__swatch" }), "ALWAYS stage"]),
+        el("span", {}, [el("i", { class: "aidlc-composer__swatch is-dashed" }), "CONDITIONAL stage (may skip at runtime when its condition does not hold)"]),
+        el("span", {}, [el("span", { class: "aidlc-composer__unit", text: "per Unit" }), "Repeated for each Unit of Work"]),
+      ]),
+      reset,
     );
+  }
 
-    const words = (list, fallback) =>
-      list.map((value) => ({ value, label: value === fallback ? `${capitalize(value)} (scope default)` : capitalize(value) }));
-
+  function renderAdvanced() {
+    const scope = findScope(data, state.scope);
+    const project = select("aidlc-composer-project", [
+      { value: "detect", label: "Let AI-DLC scan the folder" },
+      { value: "greenfield", label: "New project" },
+      { value: "brownfield", label: "Existing code" },
+    ], state.projectType, (value) => update({ projectType: value }));
+    const words = (list, fallbackValue) =>
+      list.map((value) => ({ value, label: value === fallbackValue ? `${capitalize(value)} (scope default)` : capitalize(value) }));
     const guard = select("aidlc-composer-guard", words(data.flags.guardPolicy, scope.guardPolicy), state.guardPolicy,
       (value) => update({ guardPolicy: value }));
     const depth = select("aidlc-composer-depth", words(data.flags.depth, scope.depth), state.depth,
       (value) => update({ depth: value }));
-    const testDefault = defaultTestStrategy(data, state);
-    const testStrategy = select("aidlc-composer-tests", words(data.flags.testStrategy, testDefault),
+    const testStrategy = select("aidlc-composer-tests", words(data.flags.testStrategy, defaultTestStrategy(data, state)),
       effectiveTestStrategy(data, state),
       (value) => update({ testStrategy: value === defaultTestStrategy(data, state) ? null : value }));
     const reviewDefault = defaultReview(data, state);
-    const review = select(
-      "aidlc-composer-review",
-      data.flags.review.map((value) => ({
-        value,
-        label: `${value === "adversarial" ? "Adversarial (as each stage declares)" : capitalize(value)}${value === reviewDefault ? " (scope default)" : ""}`,
-      })),
-      effectiveReview(data, state),
-      (value) => update({ review: value === defaultReview(data, state) ? null : value }),
-    );
+    const review = select("aidlc-composer-review", data.flags.review.map((value) => ({
+      value,
+      label: `${value === "adversarial" ? "Adversarial (as each stage declares)" : capitalize(value)}${value === reviewDefault ? " (scope default)" : ""}`,
+    })), effectiveReview(data, state), (value) => update({ review: value === defaultReview(data, state) ? null : value }));
 
     const switches = el("fieldset", { class: "aidlc-composer__switches" }, [el("legend", { text: "Switches" })]);
     for (const { key, label } of data.flags.ceremony) {
@@ -123,86 +191,49 @@ function mount(root, data) {
       const changed = state.ceremony[key] !== scope.ceremony[key];
       switches.append(el("label", { for: id, class: changed ? "is-changed" : undefined }, [box, ` ${label}`]));
     }
-
-    const description = el("input", {
-      type: "text",
-      id: "aidlc-composer-description",
-      placeholder: "What to build, e.g. Add CSV export to the reports page",
-      value: state.description,
-    });
-    description.addEventListener("input", () => {
-      state = { ...state, description: description.value };
-      renderOutput();
-    });
-
-    const reset = el("button", { type: "button", class: "md-button", text: "Reset to the scope defaults" });
+    const reset = el("button", { type: "button", class: "md-button", text: "Reset the settings to the scope defaults" });
     reset.addEventListener("click", () => {
-      const keep = state.description;
-      state = { ...scopeDefaults(data, state.scope), description: keep };
-      render();
+      const defaults = scopeDefaults(data, state.scope);
+      update({ ...defaults, grid: state.grid, description: state.description });
     });
 
-    form.replaceChildren(
+    const details = el("details", { class: "aidlc-composer__advanced", open: advancedOpen }, [
+      el("summary", { text: "Advanced options" }),
       el("div", { class: "aidlc-composer__grid" }, [
-        field("Scope", scopeSelect, scope.description),
         field("Project", project, scope.existingCode ? "This scope is meant for existing code." : undefined),
         field("Guard Policy", guard),
-        field("Depth", depth),
-        field("Test strategy", testStrategy, state.testStrategy === null && !scope.testStrategy ? "Follows depth." : undefined),
-        field("Stage reviews", review),
+        field("Depth", depth, "How much detail each stage writes."),
+        field("Test strategy", testStrategy, state.testStrategy === null && !scope.testStrategy ? "Follows depth." : "How many tests Construction writes."),
+        field("Stage reviews", review, "How hard a reviewer agent checks each stage's output."),
       ]),
       switches,
-      field("What to build", description),
       reset,
-    );
-  }
-
-  function renderStages() {
-    const scope = findScope(data, state.scope);
-    const children = [
-      el("h3", { text: "Customize stages" }),
-      el("p", {
-        class: "aidlc-composer__hint",
-        text:
-          "A ticked box runs the stage. Clearing a stage the scope runs adds it to --skip; ticking one it does not run adds it to --add. " +
-          "Initialization stages always run.",
-      }),
-    ];
-    for (const phase of data.phases) {
-      const box = el("fieldset", { class: "aidlc-composer__phase" }, [el("legend", { text: phase.label })]);
-      for (const stage of data.stages.filter((s) => s.phase === phase.slug)) {
-        const id = `aidlc-composer-stage-${stage.slug}`;
-        const locked = phase.slug === "initialization";
-        const base = scope.stages[stage.slug] === "EXECUTE";
-        const input = el("input", { type: "checkbox", id, checked: state.grid[stage.slug], disabled: locked });
-        input.addEventListener("change", () => update({ grid: { ...state.grid, [stage.slug]: input.checked } }));
-        const changed = !locked && base !== state.grid[stage.slug];
-        box.append(el("label", { for: id, class: changed ? "is-changed" : undefined, title: stage.slug }, [
-          input,
-          ` ${stage.number} ${stage.name}`,
-          changed ? el("span", { class: "aidlc-composer__tag", text: base ? "skip" : "add" }) : null,
-        ]));
-      }
-      children.push(box);
-    }
-    // Puts back only the scope's stages; the settings above stay as they are.
-    const reset = el("button", { type: "button", class: "md-button", text: "Reset the stages to the scope defaults" });
-    reset.addEventListener("click", () => update({ grid: scopeDefaults(data, state.scope).grid }));
-    children.push(reset);
-    stagesBox.replaceChildren(...children);
+    ]);
+    details.addEventListener("toggle", () => { advancedOpen = details.open; });
+    return details;
   }
 
   function renderOutput() {
     const command = buildCommand(data, state);
     const summary = planSummary(data, state);
     const { skip, add } = planChanges(data, state);
-    const scope = findScope(data, state.scope);
 
+    const description = el("input", {
+      type: "text",
+      id: "aidlc-composer-description",
+      "aria-label": "What to build",
+      placeholder: "What to build, e.g. a Hello World app in JavaScript",
+      value: state.description,
+    });
     const code = el("code", { text: command });
+    description.addEventListener("input", () => {
+      state = { ...state, description: description.value };
+      code.textContent = buildCommand(data, state);
+    });
     const copy = el("button", { type: "button", class: "md-button md-button--primary", text: "Copy" });
     copy.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(command);
+        await navigator.clipboard.writeText(buildCommand(data, state));
         copy.textContent = "Copied";
       } catch {
         copy.textContent = "Select and copy";
@@ -210,17 +241,27 @@ function mount(root, data) {
       setTimeout(() => { copy.textContent = "Copy"; }, 1500);
     });
 
-    const stats = el("ul", { class: "aidlc-composer__stats" }, [
-      el("li", { text: `${summary.execute} of ${summary.total} stages run` }),
-      el("li", { text: `${summary.gates} approval gates` }),
-      el("li", {
-        text: `${summary.reviews.adversarial + summary.reviews.advisory} stage reviews` +
-          ` (${summary.reviews.adversarial} adversarial, ${summary.reviews.advisory} advisory)`,
-      }),
-      el("li", { text: `${skip.length} skipped, ${add.length} added` }),
-    ]);
+    const counts = [
+      `${summary.shown} of ${summary.shownTotal} stages`,
+      `${summary.gates} approval gates`,
+      `${summary.reviews.adversarial + summary.reviews.advisory} stage reviews`,
+    ];
+    if (skip.length + add.length > 0) counts.push(`tailored from ${state.scope}: ${add.length} added, ${skip.length} skipped`);
 
+    output.replaceChildren(
+      el("div", { class: "aidlc-composer__bar-head" }, [
+        step(3, "Copy the command", "and paste it into your agent's chat. The page address keeps this plan, so you can share it as a link."),
+        el("span", { class: "aidlc-composer__stats", text: counts.join(" · ") }),
+      ]),
+      renderAdvanced(),
+      el("div", { class: "aidlc-composer__command" }, [description, el("pre", {}, [code]), copy]),
+    );
+  }
+
+  function renderLost() {
+    const { skip, add } = planChanges(data, state);
     const notes = [];
+    const scope = findScope(data, state.scope);
     const re = "reverse-engineering";
     if (state.grid[re] && state.projectType === "detect") {
       notes.push("If the folder holds no code yet, Reverse Engineering is skipped when the work is created, so one stage fewer runs.");
@@ -230,17 +271,11 @@ function mount(root, data) {
     if (state.projectType === "greenfield" && scope.existingCode) {
       notes.push(`The ${scope.name} scope is meant for existing code.`);
     }
-
+    const children = notes.map((note) => el("p", { class: "aidlc-composer__hint", text: note }));
     const lost = lostInputs(data, state);
-    const lostBox = el("div", { class: "aidlc-composer__lost" }, [el("h4", { text: "Missing inputs" })]);
-    if (skip.length === 0 && add.length === 0) {
-      lostBox.append(el("p", {
-        class: "aidlc-composer__hint",
-        text: "Skip or add a stage to see whether a later stage loses something it needs from an earlier one.",
-      }));
-    } else if (lost.length === 0) {
-      lostBox.append(el("p", { text: "Every stage that runs still gets what it needs from earlier stages." }));
-    } else {
+    if (skip.length + add.length > 0 && lost.length === 0) {
+      children.push(el("p", { text: "Every stage that runs still gets what it needs from earlier stages." }));
+    } else if (lost.length > 0) {
       const list = el("ul");
       for (const gap of lost) {
         const skipped = gap.producers.filter((slug) => skip.includes(slug));
@@ -249,35 +284,22 @@ function mount(root, data) {
           : skipped.length > 0
             ? ` from ${skipped.map((slug) => stageName.get(slug)).join(" or ")}, which you skipped`
             : ` from ${gap.producers.map((slug) => stageName.get(slug)).join(" or ")}, which this scope does not run`;
-        list.append(el("li", {}, [
-          el("strong", { text: stageName.get(gap.stage) }),
-          " needs ",
-          el("code", { text: gap.artifact }),
-          `${from}.`,
-        ]));
+        list.append(el("li", {}, [el("strong", { text: stageName.get(gap.stage) }), " needs ", el("code", { text: gap.artifact }), `${from}.`]));
       }
-      lostBox.append(
-        list,
-        el("p", {
-          class: "aidlc-composer__hint",
-          text: "Tick that stage to keep its output, or go ahead without it: the later stage then works from what there is.",
-        }),
-      );
+      children.push(el("h4", { text: "Missing inputs" }), list, el("p", {
+        class: "aidlc-composer__hint",
+        text: "Tick that stage to keep its output, or go ahead without it: the later stage then works from what there is.",
+      }));
     }
-
-    output.replaceChildren(
-      el("h3", { text: "How to start it" }),
-      el("div", { class: "aidlc-composer__command" }, [el("pre", {}, [code]), copy]),
-      stats,
-      ...notes.map((note) => el("p", { class: "aidlc-composer__hint", text: note })),
-      lostBox,
-    );
+    lostBox.replaceChildren(...children);
   }
 
   function render() {
-    renderForm();
-    renderStages();
+    renderScopes();
+    renderBoard();
     renderOutput();
+    renderLost();
+    history.replaceState(null, "", `${location.pathname}${location.search}${toHash(data, state)}`);
   }
 
   render();
