@@ -19,7 +19,7 @@ import { CORE_COMMAND_WORDS } from "../../core/tools/aidlc-command.ts";
 import { pluginCommandTable } from "../../core/tools/aidlc-plugin-commands.ts";
 import { readPluginCommands, validatePluginRoot } from "../../core/tools/aidlc-plugin-validate.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
-import { REPO_ROOT } from "../harness/fixtures.ts";
+import { cleanupTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -146,7 +146,7 @@ beforeAll(() => {
 }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 afterAll(() => {
-  if (root) rmSync(root, { recursive: true, force: true });
+  cleanupTestProject(root);
 });
 
 describe("a plugin's manifest names its commands", () => {

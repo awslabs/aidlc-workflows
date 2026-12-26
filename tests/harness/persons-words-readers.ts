@@ -1044,7 +1044,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-unit.ts#resultReposNotHere": { use: "keeps", why: "the same merge read, for where a pushed build stands (status and the Units offer through teamMergeSeen, the lead's board and sign-off question): a repo the lead said merged needs no copy here, and resultVerdicts carries their words" },
   [`${STATE}#parkedWords`]: { use: "keeps", why: "the audit writer: the park row's Person Reply" },
   // The recorded answer's Details is the choice the agent recorded, never the file's [Answer]: line (S2a's R31).
-  [`${LIB}#offeredChoiceLabel`]: { use: "decides", why: "the agent's --details, or a recorded answer's Details, against the labels the question offered (O4)", from: [`${LIB}#blockingSensorPicks`, `${ORCH}#learningsSinceStageStart`, "core/tools/aidlc-sensor-claim-sources.ts#assumptionsAcceptedOnRecord"] },
+  [`${READER}#offeredChoiceLabel`]: { use: "decides", why: "the agent's --details, or a recorded answer's Details, against the labels the question offered (O4)", from: [`${LIB}#blockingSensorPicks`, `${ORCH}#learningsSinceStageStart`, "core/tools/aidlc-sensor-claim-sources.ts#assumptionsAcceptedOnRecord"] },
   "core/tools/aidlc-sensor-claim-sources.ts#assumptionsAcceptedOnRecord": { use: "decides", why: "the claim-sources sensor reads whether the Intent Capture assumptions were accepted from the recorded answer to that question" },
   [`${STATE}#requireHumanConstructionPolicyChange`]: { use: "keeps", why: "the audit writer: the Construction policy row's Person Reply" },
   [`${STORE}#settingAskedIn`]: { use: "keeps", why: "the one rule for a setting the person asks for: the named message's words, proved, handed to the setting's row" },
@@ -1068,6 +1068,9 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${LIB}#plainSummaryAttemptRecorded`]: { use: "keeps", why: "the summary's answer as the agent recorded it (Details), for its recovery" },
   [`${LIB}#isSummaryConfirmationChoice`]: { use: "keeps", why: "as above", from: [`${LIB}#plainSummaryAttemptRecorded`] },
   [`${ORCH}#withKeptReplies`]: { use: "keeps", why: "the resume re-show: hands the agent the replies a stage kept" },
+  [`${ORCH}#repliesSinceLastAnswer`]: { use: "keeps", why: "the resume re-show of a long history: counts the replies after the last answer on record, a box by its answered questions (reply !== null)" },
+  [`${ORCH}#fitKeptReplies`]: { use: "keeps", why: "the resume re-show of a long history: leaves out whole entries, oldest first, by their length only" },
+  [`${ORCH}#lastReplyTooLong`]: { use: "keeps", why: "the size error of the resume re-show: whether one reply is left on a step that would fit without it" },
   [`${ORCH}#unitTakeLook`]: { use: "keeps", why: "the take question's choices: a start's command, the team the lead named in it included, carried as written into its twin that follows the lead's project rules too" },
   [`${ORCH}#chatReplies`]: { use: "keeps", why: "the presence shape: whether an answer recorded now carries their words (words !== null), for the step at an open question" },
   [`${LIB}#personsWordsKept`]: { use: "keeps", why: "the presence shape: whether the chat's latest message has any text (a host that hands the hook an empty prompt keeps none), for the step at a question shown again" },
@@ -1100,7 +1103,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${ORCH}#ensureSingleStageStarted`]: { use: "decides", why: "a stage run on its own with no work: keeps the words typed with it as its request, and starts the run over when they are not the same bytes as the ones its start kept (their digest; identity, never meaning)", from: [`${ORCH}#emitSingleRunStage`] },
   [`${LIB}#singleRunRequestDigest`]: { use: "keeps", why: "the isolated run's request: the digest that binds the kept words to their start", from: [`${LIB}#keepSingleRunRequest`, `${ORCH}#ensureSingleStageStarted`] },
   [`${LIB}#keepSingleRunRequest`]: { use: "keeps", why: "the isolated run's request: the words typed with it, kept whole beside its start for project-description", from: [`${ORCH}#ensureSingleStageStarted`] },
-  [`${READER}#stripRecommendedDecorator`]: { use: "keeps", why: "a cut of the agent's \"(Recommended)\" mark, given words by the places that compare (each listed)", from: [`${LIB}#isSummaryConfirmationChoice`, `${LIB}#offeredChoiceLabel`, `${READER}#exactOptionPick`, `${READER}#isOneOfChoices`, `${READER}#recommendedChoices`, `${STATE}#boxPickOfRequestChanges`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
+  [`${READER}#stripRecommendedDecorator`]: { use: "keeps", why: "a cut of the agent's \"(Recommended)\" mark, given words by the places that compare (each listed)", from: [`${LIB}#isSummaryConfirmationChoice`, `${READER}#exactOptionPick`, `${READER}#isOneOfChoices`, `${READER}#offeredChoiceLabel`, `${READER}#recommendedChoices`, `${STATE}#boxPickOfRequestChanges`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
   // A question box's labels, host structure: the box's own labels the agent gave it, never the person's reply.
   [`${READER}#recommendedChoices`]: { use: "decides", why: "a question box's labels, host structure: which of the labels the box showed carry the agent's \"(Recommended)\" mark, kept as the reply row's Recommended", from: [`${HOOK}#respond`] },
   [`${LOG}#questionView`]: { use: "decides", why: "log answers: lists a question row's Recommended, the labels the agent marked, beside its Options; nothing of the reply" },
@@ -1252,7 +1255,7 @@ export const ALLOWED_UNREACHED: Record<string, Allowed> = {
   // A plain reply entryLine hands on (STRUCTURE_RESULT), read before `next` reads it.
   [`${ORCH}#planNamedReply`]: { use: "decides", why: "the exact plan token alone (nextArgsNameOnlyAPlan) as the reply while one plan question waits and, beside work in hand, is the engine's own question on top of it (openEngineQuestion) and, with no work selected, names no work listed to pick (unselectedRecords): that question's own command for that plan" },
   // The `[Answer]:` line read inline from a questions file's text, the person's when they answer in the file.
-  [`${ORCH}#questionsCount`]: { use: "decides", why: "the presence shape: how many of a stage's [Answer]: lines hold an answer, for the review line" },
+  [`${ORCH}#questionsCount`]: { use: "decides", why: "the presence shape: how many of a stage's [Answer]: lines hold none, for the review line" },
   [`${ORCH}#answeredQuestionsFile`]: { use: "decides", why: "the presence shape: whether a stage's questions file holds its questions (an [Answer]: tag, filled or blank)" },
   "core/tools/aidlc-sensor-claim-sources.ts#parseSourceUniverse": { use: "decides", why: "the claim-sources sensor: duplicate [Answer]: entries and which questions are filled (presence and shape); its Assumption Confirmation read is S2a's R31" },
   "core/tools/aidlc-sensor-claim-sources.ts#answerIsFilled": { use: "decides", why: "the presence shape: an [Answer]: line holds more than blanks or underscores", from: ["core/tools/aidlc-sensor-claim-sources.ts#parseSourceUniverse"] },

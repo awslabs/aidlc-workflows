@@ -770,8 +770,9 @@ function onlyItsOwnDecisionAfter(
   rows: readonly AuditShardEvent[],
   message: Pick<StoredMessage, "id" | "at" | "session">,
   after: (row: AuditShardEvent) => boolean = (row) => row.timestamp > message.at,
+  stop = false,
 ): boolean {
-  return messageReach(pd, rows, message, after, false) === "stands";
+  return messageReach(pd, rows, message, after, false, stop) === "stands";
 }
 
 // What a message still stands for after the decisions since it: "stands",
@@ -793,6 +794,7 @@ function messageReach(
   message: Pick<StoredMessage, "id" | "at" | "session">,
   after: (row: AuditShardEvent) => boolean,
   setting: boolean,
+  stop = false,
 ): "stands" | "spent" | "backed" {
   const decisions = new Set<string>();
   let unnamed = false;
@@ -805,7 +807,12 @@ function messageReach(
     // A row that names this message came from it, whatever its second.
     if (!after(row) && !(setting && auditBlockField(row.block, "Message Id") === message.id)) continue;
     // A grant of autonomous Construction uses up the message that gave it.
-    if (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous") return "spent";
+    // A stop asked for in that same message still stands: the grant it gave is
+    // no decision against it.
+    if (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous") {
+      if (stop && message.id !== "" && auditBlockField(row.block, "Message Id") === message.id) continue;
+      return "spent";
+    }
     if (!MESSAGE_SPENDING_EVENTS.has(row.event)) continue;
     if (setting && (row.event === "REQUEST_ROUTED" || row.event === "QUESTION_UNANSWERED")) continue;
     // A stage approved together with another is part of that one approval;
@@ -1328,7 +1335,11 @@ export function personTurnStands(
   return standingPersonTurn(pd, mode, options) !== null;
 }
 
+// `stop`: the read is for a stop the person asked for (park --person-asked),
+// which a grant of autonomous Construction on that same message leaves
+// standing (#4493); every other read keeps the grant using the message up.
 type TurnOptions = {
+  stop?: boolean;
   replies?: boolean; requests?: boolean; intent?: string; space?: string; planApprovalOff?: boolean; broughtHere?: boolean;
 };
 
@@ -1438,6 +1449,7 @@ function turnOnTheRecord(pd: string, mode: "request" | "plain", options: TurnOpt
       rows,
       kept ?? { id: id ?? "", at: of.timestamp, session: auditBlockField(of.block, "Session") },
       after,
+      options.stop === true,
     ) ? of : null;
   } catch {
     return null;

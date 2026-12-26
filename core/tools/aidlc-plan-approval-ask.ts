@@ -132,8 +132,9 @@ import {
   type PlanApprovalPickerQuestion,
 } from "./aidlc-testing-posture.ts";
 import {
-  PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
+  noReplySince, PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
 } from "./aidlc-message-store.ts";
+import { openPlanQuestion, planQuestionWindow } from "./aidlc-question-store.ts";
 import {
   askedQuestionFields,
   boxQuestionId,
@@ -146,7 +147,7 @@ import {
   recordedQuestion,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
+import { APPROVAL_GATE_CHOICES, exactOptionPick, isNonAnswer, pickerOffersChoices } from "./aidlc-reply-reader.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
 import { type PlanApprovalSetting, planApprovalMemoryLockRefusal, resolvePlanApprovalSetting } from "./aidlc-guard-switch.ts";
 import type {
@@ -579,12 +580,17 @@ export function codeGenerationPlanReadiness(
 const SUMMARY_HEADING_RE = /^(#{1,6})[ \t]+summary[ \t]*#*[ \t]*$/i;
 const HEADING_RE = /^(#{1,6})[ \t]+/;
 const TASK_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[[ xX-]\]/;
+// The Touches line: its first word is Touches, in bold or code or not.
+const TOUCHES_LINE_RE = /^[*_`]*touches(?![a-z])/i;
 
 /**
  * The few lines the question shows for one plan. Step 2 asks for a
  * `## Summary` section with Builds / Touches / Tests lines, and an Adds line
  * when the plan adds an element no requirement asks for; without one, the
- * engine counts plan steps instead of refusing.
+ * engine counts plan steps instead of refusing. A line is cut at 200
+ * characters, except the Touches line: it names the person's own files the
+ * build changes, often at its end, so it is shown whole. A question box too
+ * small for it shows the plan's path instead (boxText).
  */
 export function planSummaryLines(plan: string, instructions: string): string[] {
   // Only what renders: nothing hidden in a comment or a code block reaches the
@@ -598,7 +604,7 @@ export function planSummaryLines(plan: string, instructions: string): string[] {
       const heading = HEADING_RE.exec(line);
       if (heading && heading[1].length <= depth) break;
       const text = line.trim().replace(/^(?:[-*+]|\d+[.)])[ \t]+/, "").trim();
-      if (text) summary.push(text.length > 200 ? `${text.slice(0, 197)}...` : text);
+      if (text) summary.push(text.length > 200 && !TOUCHES_LINE_RE.test(text) ? `${text.slice(0, 197)}...` : text);
       if (summary.length === 5) break;
     }
   }
@@ -762,8 +768,8 @@ function plansNamedPaths(projectDir: string, units: Array<string | null>): strin
 // The recorded repos the plans name a file or folder in, in work with more than
 // one: a path counts for a repo when it starts with the repo's name. Read from
 // the plans' own paths, as the guard reads them, so a summary line cut at 200
-// characters never hides one. None on any failure: the question goes out
-// without them.
+// characters, or a box that shows only the plan's path, never hides one. None
+// on any failure: the question goes out without them.
 function namedRepos(projectDir: string, units: Array<string | null>): string[] {
   try {
     const repos = intentRepos(projectDir);
@@ -1139,12 +1145,12 @@ export function writeNoGitLineSaid(projectDir: string): void {
   }
 }
 
-// The box asks the approval of a stage: it offers the gate's own "Approve" (the
-// stage protocol keeps that label in English), while exactly one stage awaits
-// approval and no plan change is in flight (the composer's own Approve, Edit
-// the plan, Reject question, composeGateOpen).
+// The box asks the approval of a stage: it offers the gate's own "Approve" and
+// "Request Changes" (the stage protocol keeps both labels in English; the
+// composer's plan question offers Approve, Edit the plan, Reject), while exactly
+// one stage awaits approval and no plan change is in flight (composeGateOpen).
 function asksOpenGate(projectDir: string, box: BoxQuestion, state: string): boolean {
-  return box.picker.options?.includes("Approve") === true &&
+  return APPROVAL_GATE_CHOICES.every((label) => box.picker.options?.includes(label)) &&
     parseCheckboxes(state).filter((line) => line.state === "awaiting-approval").length === 1 &&
     !composeGateOpen(projectDir);
 }
@@ -1164,9 +1170,17 @@ export function gateBoxAsked(projectDir: string, toolInput: unknown, session: un
   }
 }
 
+// A box that asks one of the engine's own questions whose exact text a reader
+// matches: the code plan question, a protected Construction question, or a
+// question the agent logged. A box that would add lines leaves it as written.
+function engineQuestionBox(projectDir: string, session: string, question: string): boolean {
+  return currentPlanApprovalAsk(projectDir) !== null || readProtectedQuestion(projectDir, session) !== null ||
+    boxQuestionId(projectDir, session, question) !== null;
+}
+
 // The box and what goes under it, when it is one single-choice question while a
 // stage awaits approval, and none of the engine's own questions whose text a
-// reader matches (the code plan question, an engine ask, a logged decision):
+// reader matches (engineQuestionBox):
 // the line of what the stage produced (`produced`, read for a box that asks the
 // gate, gateBoxAsked) unless the agent's question holds it, then, on the
 // interactive CLI, the chat's kept lines and the lines kept for the reply
@@ -1183,10 +1197,7 @@ function gateNoticeLines(
   return forPayloadChat(projectDir, session, () => {
     const state = runStateContent(projectDir);
     if (state === null || !parseCheckboxes(state).some((line) => line.state === "awaiting-approval")) return null;
-    if (
-      currentPlanApprovalAsk(projectDir) !== null || readProtectedQuestion(projectDir, session) !== null ||
-      boxQuestionId(projectDir, session, box.question) !== null
-    ) return null;
+    if (engineQuestionBox(projectDir, session, box.question)) return null;
     let line: string | null = null;
     try {
       line = produced !== undefined && asksOpenGate(projectDir, box, state) ? produced(state) : null;
@@ -1268,6 +1279,64 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
     }
   } catch {
     // The lines stay for the next step.
+  }
+}
+
+// --- The plan question's box names what a custom plan skips (Claude Code) -----
+//
+// The plan check's line for a custom plan (skippedNote in aidlc-graph.ts)
+// reached the person only when the agent passed it on, and once it did not. The
+// box the chat that asked for the plan opens before it answers shows the line
+// under the agent's question, from the plan the composer record keeps; the step
+// still tells the agent to say it, so it can be read twice, never missed in the
+// box. It is bound by what is on record (the kept plan and when it was kept, the
+// chat its request names, that chat's replies), never by what the question or
+// its choices say, and the answer keeps the box as shown, as a stage gate's
+// does: nothing matches this question's text.
+
+// A box that can be the plan question's: one single-choice question in a chat
+// whose plan question for new work is open, so the record of the composer's
+// plan is loaded only for such a box.
+export function composedPlanBoxAsked(projectDir: string, toolInput: unknown, session: unknown): boolean {
+  try {
+    return typeof session === "string" && singleBoxQuestion(toolInput) !== null &&
+      openPlanQuestion(projectDir, session) !== null;
+  } catch {
+    return false;
+  }
+}
+
+// The box with the kept plan's line under the agent's question, after a blank
+// line, when the chat its request names asks it and has not replied since the
+// plan was kept (a box's answer is a reply), it is none of the engine's own
+// questions (engineQuestionBox), and it fits; null otherwise, and on any failure.
+// The payload's chat is pinned as the other boxes pin it, but one standing
+// outside the selected work is not turned away: it may be asking for new work
+// beside it.
+export function composedPlanBoxInput(
+  projectDir: string,
+  toolInput: unknown,
+  session: unknown,
+  kept: { request: string; at: string; note: string } | null,
+): Record<string, unknown> | null {
+  try {
+    const box = singleBoxQuestion(toolInput);
+    if (box === null || kept === null || typeof session !== "string") return null;
+    if (planQuestionWindow(projectDir, kept.request)?.chat !== session || !noReplySince(projectDir, session, kept.at)) {
+      return null;
+    }
+    const workflow = enterHookWorkflow(projectDir, session);
+    try {
+      if (engineQuestionBox(projectDir, session, box.question)) return null;
+    } finally {
+      workflow.restore();
+    }
+    const question = `${box.question}\n\n${kept.note}`;
+    return question.length > BOX_QUESTION_MAX_CHARS
+      ? null
+      : { ...(toolInput as Record<string, unknown>), questions: [{ ...box.entry, question }] };
+  } catch {
+    return null;
   }
 }
 
@@ -2099,15 +2168,16 @@ function planQuestionDue(projectDir: string): boolean {
 /**
  * The engine's Plan Approval question while it is the open step: whether every
  * plan it asks about has an answer, the choice on record when every plan has
- * the same one, whether the person is editing the files, and its question id
- * (null on a record from before ids). It reads none of the person's words: the
- * conductor reads their reply and records the choice. Null when it is not the
- * open step.
+ * the same one, whether the person is editing the files, its question id
+ * (null on a record from before ids), and the choices it offers, in the order
+ * shown. It reads none of the person's words: the conductor reads their reply
+ * and records the choice. Null when it is not the open step.
  */
 export function openPlanApprovalQuestion(
   projectDir: string,
 ): {
   answered: boolean; editing: boolean; recorded: PlanApprovalAnswerChoice | null; questionId: string | null;
+  choices: readonly string[];
 } | null {
   try {
     const open = currentPlanApprovalAsk(projectDir, "all");
@@ -2121,6 +2191,7 @@ export function openPlanApprovalQuestion(
       editing: record.mode === "editing",
       recorded: record.mode === "editing" ? "edit" : answered && only !== null && only !== "repair" ? only : null,
       questionId: record.questionId ?? null,
+      choices: record.choices,
     };
   } catch {
     return null;

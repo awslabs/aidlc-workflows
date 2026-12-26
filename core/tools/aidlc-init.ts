@@ -30,6 +30,7 @@ import {
   failure,
   globalOptions,
   readTerminalLine,
+  replacedByHookGroup,
   success,
   usage,
   valueAfter,
@@ -192,6 +193,7 @@ import { addPluginProducesKinds } from "./aidlc-plugin-produces-kinds.ts";
 import { regenerateRunnerSurfaces } from "./aidlc-runner-gen.ts";
 import { KIRO_IDE_STEERING, kiroIdeSteering, refreshActiveMemory } from "./aidlc-includes.ts";
 import { moveReposManifestIntoAidlc, reposMovedAtTerminalLine } from "./aidlc-workspace-manifest.ts";
+import { keepSetupWrites, type SetupWrite } from "./aidlc-brought-files.ts";
 import {
   activeWorkflowPluginDependencies,
   canonicalScopeTableRegion,
@@ -3238,7 +3240,7 @@ function setupMapRows(
 function renderSetupMap(rows: readonly SetupMapRow[]): SetupWalkSection[] {
   const needed = rows.filter((row) => row.needs);
   process.stdout.write(
-    `\n  Setup check - ${needed.length} of ${rows.length} sections need you.\n\n`,
+    `\n  Setup check - ${needed.length} of ${rows.length} sections ${needed.length === 1 ? "needs" : "need"} you.\n\n`,
   );
   for (const row of rows) {
     const state = row.needs ? "[needs]" : "[ok]";
@@ -3417,7 +3419,7 @@ async function runSetupWalk(
     // Every flagged section is an answer only the person gives, which --yes
     // never chooses: under --yes the map and what is left, and no question.
     answer = !yes && promptYesDefault(
-      `\n  Fix the ${flagged.length} sections that need you now?`,
+      `\n  Fix the ${flagged.length} ${flagged.length === 1 ? "section that needs" : "sections that need"} you now?`,
       true,
     );
   } catch (error) {
@@ -5595,6 +5597,10 @@ function preserveClaudeProviderFields(
     ...recordedHookTargets,
     ...attributableLegacyTargets,
   ]);
+  // A row an earlier release shipped for a check that one row of this release runs.
+  const ownsRow = (target: string, event: string, matcher: unknown) =>
+    ownedHookTargets.has(target) ||
+    Object.keys(incomingHookHashes).some((shipped) => replacedByHookGroup(shipped, target, event, matcher));
   if (prior === null) {
     for (const target of attributableLegacyTargets) {
       if (Object.hasOwn(incomingHookHashes, target)) continue;
@@ -5606,9 +5612,12 @@ function preserveClaudeProviderFields(
   }
   // Start with the shipped object's key order so a pristine refresh is byte-identical.
   if (canonical(current.hooks) !== canonical(staged.hooks)) {
+    // Only a record's one hash for all hooks, from before 2.11.0, counts the
+    // replaced rows. Beside a later record they were left there by the refresh
+    // that wrote it, so they are no change of the person's to report.
     const currentOwnedHooks = aidlcHookRegistrations(
       current.hooks,
-      ownedHookTargets,
+      priorEntries?.hooks !== undefined && priorEntries.hooksAidlc === undefined ? ownsRow : ownedHookTargets,
       projectDir,
     );
     const currentOwnedHash = sha256Bytes(canonical(currentOwnedHooks));
@@ -5634,7 +5643,7 @@ function preserveClaudeProviderFields(
         if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
         const items = group.hooks.filter((item: unknown) =>
           !isRecord(item) || typeof item.command !== "string" ||
-          !ownedHookTargets.has(aidlcHookTarget(item.command, projectDir) ?? "")
+          !ownsRow(aidlcHookTarget(item.command, projectDir) ?? "", event, group.matcher)
         );
         return items.length > 0 ? [{ ...group, hooks: items }] : [];
       });
@@ -6782,6 +6791,29 @@ function mergeKiroMcpServers(
   const merged = { ...current, mcpServers: servers };
   writeFileSync(stagedPath, canonical(merged) === canonical(current) ? currentText : jsonFileText(merged, currentText));
   return owned;
+}
+
+// What is left of a Kiro project's settings/mcp.json when the release does not
+// ship the file (a switch from Kiro CLI to Kiro): AI-DLC's servers nobody
+// changed go, and every server the person added or changed stays, as a refresh
+// keeps them. `entries` is AI-DLC's record of its servers there. Null when
+// nothing of the person's is left or the file cannot be read per server; the
+// whole file then goes, or stops on the ownership check, as any other.
+function kiroMcpWithoutOwnServers(path: string, entries: Record<string, string> | undefined, force: boolean): string | null {
+  if (entries === undefined || !regularFile(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  let current: unknown;
+  try {
+    current = JSON.parse(withoutBom(text));
+  } catch {
+    return null;
+  }
+  if (!isRecord(current) || !isRecord(current.mcpServers)) return null;
+  const servers = { ...current.mcpServers };
+  mergeJsonMapEntries(servers, {}, entries, {}, force);
+  if (Object.keys(servers).length === 0 && Object.keys(current).length === 1) return null;
+  const kept = { ...current, mcpServers: servers };
+  return canonical(kept) === canonical(current) ? text : jsonFileText(kept, text);
 }
 
 // The person's own Kiro MCP settings, read and never written. Under the test
@@ -10580,6 +10612,20 @@ function planManagedFiles(
     const target = join(projectDir, rel);
     if (!pathPresent(target)) continue;
     if (readProjectFiles && !copyEraOwnFile(descriptor, rel, target)) continue;
+    // Not recorded again: from here on the file is the project's, and a switch
+    // back merges AI-DLC's servers into it as into any other.
+    const keptMcp = rel === `${descriptor.harnessDir}/settings/mcp.json`
+      ? kiroMcpWithoutOwnServers(target, prior?.entries?.[rel], force)
+      : null;
+    if (keptMcp !== null) {
+      if (keptMcp === readFileSync(target, "utf-8")) {
+        actions.push({ path: rel, action: "preserve", detail: "project-owned" });
+        continue;
+      }
+      operations.push(writeOperation(rel, keptMcp, expected(target), statSync(target).mode & 0o777));
+      actions.push({ path: rel, action: "update", detail: "AI-DLC's MCP servers taken out, the project's kept" });
+      continue;
+    }
     // An agent file Kiro upgraded from the one AI-DLC wrote, untouched since,
     // goes with the rest; its backups stay (kiroBackupsKeptNote).
     const regular = regularFile(target);
@@ -11359,6 +11405,33 @@ function planRootIntegrations(
       });
     }
   }
+}
+
+// Each write or removal this run plans for a file holding AI-DLC's marked
+// part (a managed-block integration of the release or of the prior record),
+// with the file's bytes as they are before it.
+function markedPartWrites(
+  projectDir: string,
+  descriptor: Pick<ProjectionDescriptor, "rootIntegrations">,
+  prior: Baseline | null,
+  operations: readonly TransactionOperation[],
+): SetupWrite[] {
+  const marked = new Set([
+    ...descriptor.rootIntegrations.filter((integration) => integration.policy === "managed-block")
+      .map((integration) => integration.path),
+    ...Object.entries(prior?.rootContributions ?? {}).filter(([, contribution]) => contribution.policy === "managed-block")
+      .map(([path]) => path),
+  ]);
+  return operations.flatMap((operation) => {
+    if (!marked.has(operation.path) || (operation.kind !== "write" && operation.kind !== "remove")) return [];
+    let found: Buffer | null;
+    try {
+      found = readFileSync(join(projectDir, operation.path));
+    } catch {
+      found = null;
+    }
+    return [{ path: operation.path, found, left: operation.kind === "write" ? Buffer.from(operation.data, "base64") : null }];
+  });
 }
 
 function planRemovedRootIntegrations(
@@ -14958,6 +15031,13 @@ export async function main(
         return new Set([...next].filter((plugin) => !paused.has(plugin)));
       })())
       : [];
+    // What this run writes to the files holding AI-DLC's marked part, kept
+    // once it is in so the build's approval does not count it as the build's
+    // (keepSetupWrites). Only this release keeps it: an earlier one's tools read
+    // their files where they keep them, and the engine folder would move them.
+    const setupWrites = recordOnly || stamp.frameworkVersion !== AIDLC_VERSION
+      ? []
+      : markedPartWrites(projectDir, descriptor, prior, operations);
     if (refreshing) {
       withAuditLock(
         projectDir,
@@ -14971,6 +15051,7 @@ export async function main(
     } else {
       executeSettingsAndProjectMutation(settingsMutation, plan);
     }
+    keepSetupWrites(projectDir, setupWrites);
     // The copy of the active space's memory that the harness includes read is
     // written now, before a chat loads them, so the first chat holds the rules
     // it loaded and is not handed them again on every step (#1330). Best-effort,

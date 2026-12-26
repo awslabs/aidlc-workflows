@@ -1494,8 +1494,10 @@ export interface UnitResult {
   own_settings?: Record<string, string>;
 }
 
+// Every call here reads commits, never the folder: with this setting off, git
+// on macOS looks a name up as the commit has it, not with its accents joined.
 function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
-  const result = spawnSync("git", args, { cwd: dir, encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", ["-c", "core.precomposeUnicode=false", ...args], { cwd: dir, encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
   return { ok: result.status === 0, out: result.stdout ?? "", err: result.stderr || result.error?.message || "" };
 }
 
@@ -1518,13 +1520,14 @@ export function pathRuns(paths: readonly string[]): string[][] {
 
 // Each path's blob at a commit; a path the commit does not have is left out.
 // Where git could not list them, its first line (`said`), never an empty list
-// read as every path gone.
+// read as every path gone. Every list of a result's paths is read with -z: in
+// a plain one git puts a name with a letter outside English in quotes.
 export function blobsAt(dir: string, commit: string, paths: readonly string[]): Map<string, string> | { said: string } {
   const blobs = new Map<string, string>();
   for (const run of pathRuns(paths)) {
-    const listed = gitIn(dir, ["ls-tree", "-r", "--full-tree", commit, "--", ...run]);
+    const listed = gitIn(dir, ["ls-tree", "-r", "--full-tree", "-z", commit, "--", ...run]);
     if (!listed.ok) return { said: listed.err.trim().split(/\r?\n/)[0] ?? "" };
-    for (const line of listed.out.split("\n").filter(Boolean)) {
+    for (const line of listed.out.split("\0").filter(Boolean)) {
       const tab = line.indexOf("\t");
       blobs.set(line.slice(tab + 1), line.slice(0, tab).split(" ")[2]);
     }
@@ -1543,6 +1546,13 @@ export type MergeVerdict =
   | { merged: true; commit: string; how: "ancestry" | "same content" | "same change" }
   | { merged: false };
 
+// The recorded paths a merge can be read from. An older AI-DLC recorded a name
+// git quotes as a deleted file under the quoted name: what became of that file
+// is not known, so it proves no merge.
+export function knownPaths(result: RepoResult): string[] {
+  return Object.keys(result.paths).filter((path) => result.paths[path] !== null || !/^".*"$/.test(path));
+}
+
 // Whether a repo's part of a Unit is in its integration branch: the last head
 // is an ancestor of it (a merge commit, a fast-forward); or a first-parent
 // commit after the base has every changed path at the head's blob and every
@@ -1560,7 +1570,7 @@ export function unitMergeVerdict(dir: string, integration: string, result: RepoR
   if (head && gitIn(dir, ["merge-base", "--is-ancestor", head, integration]).ok) {
     return { merged: true, commit: head, how: "ancestry" };
   }
-  const paths = Object.keys(result.paths);
+  const paths = knownPaths(result);
   if (paths.length === 0) return { merged: false };
   const range = mergeWalkRange(dir, integration, result);
   const commits = gitIn(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", range])
@@ -1608,7 +1618,7 @@ export function mergeCandidate(dir: string, integration: string, result: RepoRes
   const commits = gitIn(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", mergeWalkRange(dir, integration, result), "--", ...paths])
     .out.split("\n").filter(Boolean);
   for (const commit of commits) {
-    const changed = new Set(gitIn(dir, ["diff", "--name-only", "--no-renames", `${commit}^`, commit, "--", ...paths]).out.split("\n").filter(Boolean));
+    const changed = new Set(gitIn(dir, ["diff", "-z", "--name-only", "--no-renames", `${commit}^`, commit, "--", ...paths]).out.split("\0").filter(Boolean));
     if (paths.every((path) => changed.has(path))) {
       return { commit, subject: gitIn(dir, ["log", "-1", "--format=%s", commit]).out.trim() };
     }
@@ -1641,15 +1651,16 @@ export function pullRequestHeadRefs(message: string): string[] {
 // review fix by hand, a host's suggestion commit, Update branch): the tip as
 // its last head, and the files changed from where the tip leaves the
 // integration branch to the tip, each at the tip's blob. Null unless the tip
-// is here and descends from the last head.
-export function resultAtTip(dir: string, integration: string, result: RepoResult, tip: string): RepoResult | null {
+// is here and descends from the last head. With `again`, the last head itself
+// is read too (a record with quoted names, knownPaths).
+export function resultAtTip(dir: string, integration: string, result: RepoResult, tip: string, again = false): RepoResult | null {
   const head = result.heads.at(-1);
-  if (!head || tip === head || !gitIn(dir, ["merge-base", "--is-ancestor", head, tip]).ok) return null;
+  if (!head || (tip === head && !again) || !gitIn(dir, ["merge-base", "--is-ancestor", head, tip]).ok) return null;
   // On the workspace's own repository, AI-DLC's record that went with the
   // Unit's code (its second commit) is never the Unit's work.
   const code = (paths: string[]): string[] => result.repo === "." ? paths.filter((path) => !path.startsWith("aidlc/")) : paths;
-  const names = (from: string): string[] => code(gitIn(dir, ["diff", "--name-only", "--no-renames", from, tip]).out.split("\n").filter(Boolean));
-  if (names(head).length === 0) return null;
+  const names = (from: string): string[] => code(gitIn(dir, ["diff", "-z", "--name-only", "--no-renames", from, tip]).out.split("\0").filter(Boolean));
+  if (!again && names(head).length === 0) return null;
   const from = gitIn(dir, ["merge-base", tip, integration]).out.trim() || result.base;
   const changed = names(from);
   const blobs = blobsAt(dir, tip, changed);

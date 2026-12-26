@@ -15,6 +15,7 @@ import { inflateRawSync } from "node:zlib";
 export const OOXML_ENTRIES_MAX = 4096;
 export const OOXML_ENTRY_INFLATE_MAX = 64 * 1024 * 1024;
 export const OOXML_TOTAL_INFLATE_MAX = 128 * 1024 * 1024;
+export const XLSX_COLUMNS_MAX = 16_384;
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
@@ -73,7 +74,27 @@ export function listZip(buf: Buffer, entriesMax = OOXML_ENTRIES_MAX): ZipEntry[]
   return entries;
 }
 
-/** Word, Excel, or neither, from the archive's part names alone. */
+const PACKAGE_RELS = "_rels/.rels";
+const PACKAGE_RELS_MAX = 1024 * 1024;
+
+/** A Word file's main part: the part in word/ that the package's relationships name as its officeDocument (Word
+ *  on the web may save it as word/document2.xml), else word/document.xml. Null when the archive has neither. */
+function wordMainPart(buf: Buffer, names: Set<string>): string | null {
+  let rels = "";
+  try {
+    rels = readParts(buf, (name) => name === PACKAGE_RELS, { entryMax: PACKAGE_RELS_MAX }).get(PACKAGE_RELS) ?? "";
+  } catch (e) {
+    if (!(e instanceof OoxmlError)) throw e;
+  }
+  for (const m of rels.matchAll(/<(?:[\w.-]+:)?Relationship\b([^<>]*)>/g)) {
+    if (!(attr(m[1], "Type") ?? "").endsWith("/officeDocument") || attr(m[1], "TargetMode") === "External") continue;
+    const target = (attr(m[1], "Target") ?? "").replace(/^\.?\//, "");
+    if (/^word\/[^/]+\.xml$/.test(target) && names.has(target)) return target;
+  }
+  return names.has("word/document.xml") ? "word/document.xml" : null;
+}
+
+/** Word, Excel, or neither, from the archive's part names and its package relationships. */
 export function ooxmlKind(buf: Buffer): "word" | "excel" | null {
   let names: Set<string>;
   try {
@@ -82,7 +103,7 @@ export function ooxmlKind(buf: Buffer): "word" | "excel" | null {
     return null;
   }
   if (!names.has("[Content_Types].xml")) return null;
-  if (names.has("word/document.xml")) return "word";
+  if (wordMainPart(buf, names) !== null) return "word";
   if (names.has("xl/workbook.xml")) return "excel";
   return null;
 }
@@ -209,6 +230,17 @@ function cell(text: string): string {
   return text.replace(/\s+/g, (run) => run.includes("\n") ? " / " : run).replace(/\|/g, "\\|").trim();
 }
 
+/** The widest a merged cell makes a row: HTML's own cap on `colspan` (a Word table has at most 63 columns). The
+ *  blanks a merge adds stop there, so a few bytes of markup cannot make every row of a table a million cells wide. */
+export const TABLE_SPAN_MAX = 1000;
+
+/** How many columns (or rows) a merged cell's attribute says it takes: a whole number from `least` to `max`, the
+ *  leading digits of the value as a browser reads `colspan`, else `least`. */
+export function spanOf(value: string | null | undefined, max = TABLE_SPAN_MAX, least = 1): number {
+  const n = Number.parseInt(value ?? "", 10);
+  return Number.isNaN(n) || n < least ? least : Math.min(n, max);
+}
+
 /** Rows as a Markdown table, the first row its header: the HTML reader's tables read as a Word file's do. */
 export function table(rows: string[][]): string[] {
   if (rows.length === 0) return [];
@@ -217,9 +249,9 @@ export function table(rows: string[][]): string[] {
   return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)];
 }
 
-/** A Word document's text: paragraphs as lines, tables as Markdown tables. */
-export function docxText(parts: Map<string, string>): string {
-  const xml = parts.get("word/document.xml");
+/** A Word document's text, from its main part: paragraphs as lines, tables as Markdown tables. */
+export function docxText(parts: Map<string, string>, main = "word/document.xml"): string {
+  const xml = parts.get(main);
   if (xml === undefined) throw new OoxmlError("it has no document part");
   const out: string[] = [];
   let para = "";
@@ -228,15 +260,27 @@ export function docxText(parts: Map<string, string>): string {
   let rows: string[][] = [];
   let row: string[] = [];
   let cellParas: string[] = [];
-  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])[^<>]*?(\/?)>|([^<]+)/g)) {
-    const [, closing, name, selfClosing, text] = m;
+  // A merged cell is one w:tc: its gridSpan is how many grid columns it covers, and a row's gridBefore how many it
+  // skips before its first cell. The cells they cover are written blank, so each later value stays under its
+  // heading. A tracked change's tcPrChange or trPrChange holds the properties from before it, never read.
+  // Blanks after a row's last cell are left out: they fill in where another row has a cell, and never widen the table.
+  let span = 1;
+  let filled = 0;
+  let changes = 0;
+  let movedAway = 0;
+  const add = (piece: string) => {
+    if (movedAway === 0) para += piece;
+  };
+  for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
+    const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
-      if (inText) para += decode(text);
+      if (inText) add(decode(text));
       continue;
     }
     if (name === "t") inText = closing !== "/" && selfClosing !== "/";
-    else if (name === "tab" && closing !== "/") para += "\t";
-    else if ((name === "br" || name === "cr") && closing !== "/") para += "\n";
+    else if (name === "tab" && closing !== "/") add("\t");
+    else if (name === "noBreakHyphen" && closing !== "/") add("-");
+    else if ((name === "br" || name === "cr") && closing !== "/") add("\n");
     else if (name === "p" && closing === "/") {
       if (depth > 0) cellParas.push(para);
       else out.push(para);
@@ -251,11 +295,28 @@ export function docxText(parts: Map<string, string>): string {
         out.push(...table(rows), "");
       }
     } else if (name === "tr" && depth === 1) {
-      if (closing !== "/") row = [];
-      else rows.push(row);
+      if (closing !== "/") {
+        row = [];
+        filled = 0;
+        changes = 0;
+      } else rows.push(row.slice(0, filled));
     } else if (name === "tc" && depth === 1) {
-      if (closing !== "/") cellParas = [];
-      else row.push(cellParas.join("\n"));
+      if (closing !== "/") {
+        cellParas = [];
+        span = 1;
+        changes = 0;
+      } else {
+        filled = row.push(cellParas.join("\n"));
+        for (let i = 1; i < span && row.length < TABLE_SPAN_MAX; i++) row.push("");
+      }
+    } else if (name === "tcPrChange" || name === "trPrChange") {
+      if (selfClosing !== "/") changes = closing === "/" ? Math.max(0, changes - 1) : changes + 1;
+    } else if (name === "moveFrom") {
+      if (selfClosing !== "/") movedAway = closing === "/" ? Math.max(0, movedAway - 1) : movedAway + 1;
+    } else if (name === "gridSpan" && depth === 1 && changes === 0 && closing !== "/") {
+      span = spanOf(attr(attrs, "val"));
+    } else if (name === "gridBefore" && depth === 1 && changes === 0 && closing !== "/") {
+      for (let i = spanOf(attr(attrs, "val"), TABLE_SPAN_MAX, 0); i > 0 && row.length < TABLE_SPAN_MAX; i--) row.push("");
     }
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -287,7 +348,8 @@ export function xlsxText(parts: Map<string, string>): string {
       rels.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target.replace(/^\.\//, "")}`);
     }
   }
-  const shared = [...elements(parts.get("xl/sharedStrings.xml") ?? "", /<(?:[\w.-]+:)?si\b[^<>]*>/g, /<\/(?:[\w.-]+:)?si>/g)]
+  const stringTags = /<(?:[\w.-]+:)?si\b[^<>]*?(\/?)>/g;
+  const shared = [...elements(parts.get("xl/sharedStrings.xml") ?? "", stringTags, /<\/(?:[\w.-]+:)?si>/g, (tag) => tag[1] === "/")]
     .map((si) => runsText(si.body ?? ""));
   const out: string[] = [];
   for (const m of workbook.matchAll(/<(?:[\w.-]+:)?sheet\b([^<>]*?)\/?>/g)) {
@@ -304,6 +366,10 @@ export function xlsxText(parts: Map<string, string>): string {
       for (const c of elements(r.body ?? "", cellTags, /<\/(?:[\w.-]+:)?c>/g, (tag) => tag[2] === "/")) {
         const attrs = c.tag[1];
         const at = columnIndex(attr(attrs, "r") ?? "") ?? next;
+        if (at >= XLSX_COLUMNS_MAX) {
+          next = at;
+          continue;
+        }
         const body = c.body ?? "";
         const type = attr(attrs, "t");
         const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;
@@ -328,7 +394,11 @@ export function xlsxText(parts: Map<string, string>): string {
 
 /** The text of a Word or Excel file. Throws an OoxmlError, in the person's terms, for one it cannot read. */
 export function officeText(buf: Buffer, kind: "word" | "excel"): string {
-  if (kind === "word") return docxText(readParts(buf, (name) => name === "word/document.xml"));
+  if (kind === "word") {
+    const main = wordMainPart(buf, new Set(listZip(buf).map((entry) => entry.name)));
+    if (main === null) throw new OoxmlError("it has no document part");
+    return docxText(readParts(buf, (name) => name === main), main);
+  }
   // The workbook and its relationships first, then exactly the parts they name: a sheet may live anywhere.
   const head = readParts(buf, (name) => name === "xl/workbook.xml" || name === "xl/_rels/workbook.xml.rels");
   const used = [...head.values()].reduce((total, text) => total + Buffer.byteLength(text), 0);

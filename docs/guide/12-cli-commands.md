@@ -363,7 +363,7 @@ If you lead a team's work, a Unit that is merged while your work is parked is ma
 /aidlc park
 ```
 
-**Behavior:** The engine routes the verb to `aidlc engine orchestrate park --person-asked` (the engine's own park, covered by the engine commands AI-DLC pre-approves, so the agent runs it without a permission prompt), which emits `WORKFLOW_PARKED`, records the park marker in the state file, and reports the stage it parked at. No stage is advanced and nothing is marked complete. Parking is refused when no workflow is active or the workflow is already Completed. In a Unit-scoped team checkout (a Construction worktree carrying a Unit scope stamp) the same command parks that Unit locally instead: it writes a checkout-local Unit park marker, leaves the shared workflow state untouched, and emits a `parked` directive through the routed command; the next `/aidlc` in that checkout reports the Unit as parked there. Resume with `/aidlc --resume`, which clears whichever marker applies and continues. The verb is sole-token: `park` inside a longer sentence is treated as a description of work, so ask the conductor to park in prose or type the bare verb.
+**Behavior:** The engine routes the verb to `aidlc engine orchestrate park --person-asked` (the engine's own park, covered by the engine commands AI-DLC pre-approves, so the agent runs it without a permission prompt), which emits `WORKFLOW_PARKED`, records the park marker in the state file, and reports the stage it parked at. No stage is advanced and nothing is marked complete. Parking is refused when no workflow is active or the workflow is already Completed. In a Unit-scoped team checkout (a Construction worktree carrying a Unit scope stamp) the same command parks that Unit locally instead: it writes a checkout-local Unit park marker, leaves the shared workflow state untouched, and emits a `parked` directive through the routed command; the next `/aidlc` in that checkout reports the Unit as parked there. Resume with `/aidlc --resume`, which clears whichever marker applies and continues. Under "Continue automatically", a stop you ask for parks as yours, also when you ask for it in the message that turned "Continue automatically" on ("Continue automatically from here, but stop after this unit"), and the work resumes on "Continue automatically". The verb is sole-token: `park` inside a longer sentence is treated as a description of work, so ask the conductor to park in prose or type the bare verb.
 
 The per-user cursor `aidlc/spaces/<space>/intents/active-intent` is gitignored, so a teammate who pulls a parked workflow selects it with `/aidlc intent <name>` before `/aidlc --resume`.
 
@@ -654,9 +654,10 @@ results.
 **Batch limits.** A pathless `onboard` and `sync` apply the 20-document/256 MiB
 limits to new and changed work, not to already-current catalog rows. Rows `sync`
 reads again unchanged (an extractor installed, a reader added) take the room the
-limits leave, and the rest are read by the following runs of `sync`. An
-already-reconciled catalog can be larger. When a work batch exceeds a cap, onboard
-the affected files individually before syncing again. Nothing is indexed when a cap
+limits leave, and the rest are read by the following runs of `sync`. Word, Excel
+and HTML files that an older version of AI-DLC read are all read again in one `sync`,
+outside those limits. An already-reconciled catalog can be larger. When a work batch
+exceeds a cap, onboard the affected files individually before syncing again. Nothing is indexed when a cap
 is hit, so the refusal is never half-finished. A single document over 32 MiB is
 refused without being read at all; the message says so, because "refused" and "read,
 then refused" have very different costs on a large file.
@@ -673,7 +674,8 @@ document). Scoping to an intent that has finished is refused unless you add
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
 install: a Word file's paragraphs and tables, and every sheet of a workbook as a
 table, with each formula's last saved result (dates and numbers as the file stores
-them; images, charts, comments and headers are not read). HTML pages (`.html`,
+them; images, charts, comments, headers and a cell past column XFD, Excel's last
+column, are not read). HTML pages (`.html`,
 `.htm`) are read by AI-DLC itself too: their text, without markup, styles, scripts or
 embedded images, and their tables as tables, read as UTF-8 when the bytes are UTF-8,
 otherwise in the charset the page declares, otherwise as Windows-1252. To keep a
@@ -1077,13 +1079,30 @@ offers it once when your copy changed. At the lead's project, the owner of the s
 plan is asked once, with the path of the team's version (after a "Not now" it
 is not put again, and the board offers the choice once in each later chat), and
 the agent runs
-`amend <unit> --input <file> --answer <approve|reject> --request-file <file>`
+`amend <unit> --input <file> --answer <approve|reject> --proposal <revision> --request-file <file>`
 (`--input` the change's file as its record path, or a file name only one change
 waiting on that Unit ends with; otherwise nothing is recorded, and the refusal
 names each change that waits with its path)
 with their reply written to that file: their own words after the question was
 shown, not empty and not the agent's. The record keeps their reply as they typed
 it, from the message it came in (the agent names another with `--message <id>`).
+Keep `--proposal` from the question or board offer. If the team replaces the
+proposal before you answer, neither approval nor rejection is recorded. Open
+the current proposal and decide on that version. A direct command without
+`--proposal` still answers the current pending change.
+
+When a change is turned down and the build's copy still holds exactly that text,
+the build's next step puts the approved version back and says so; the
+turned-down text stays on the proposal's record. This happens once, on the
+computer the change was sent from: the turn-down leaves a copy with further
+edits, the same text put there later, and the copy on another computer of the
+builder's as they are, and the step says the build carries on with them. When
+the approved version was put back and a stage was made with the turned-down text
+before the answer came, that step names the first such stage: it stays as it is,
+and the builder can ask to have it redone with the approved version. What was
+pushed or merged before the answer stays as it was built. If the builder pushes
+with their own text still in that input, the lead hears it once.
+
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
@@ -2886,6 +2905,16 @@ none of its words. The id is
 engine-to-agent text and is never shown to the person.
 See [Hooks and Tools](../reference/06-hooks-and-tools.md#read-only-audit-commands) for pairing rules, ordering, and filters.
 
+At the summary confirmation, the Plan Approval question and the Construction
+policy and verification command questions, `--details` also takes the option's
+number in the order it was shown, so a reply in any language names its choice:
+the number alone (`--details "1"`, `"1."` or `"(1)"`), the number with that same
+option's English label (`--details "2. Request changes"`), or the number, a colon
+and what the person asked to change (`--details '2: rename the handler'`). No
+other words after the number are read: for "1. Está correto" the agent passes
+`--details "1"`. A number the question did not offer, or one followed by another
+option's label (`--details "2. Looks correct"`), names no choice and is refused.
+
 ### `aidlc engine log install` - a system install the person asked for
 
 ```bash
@@ -3136,8 +3165,8 @@ replaces the session's prior challenge and response; a successful answer appends
 the audit event before consuming both. An append failure leaves the same response
 retryable; stale, mismatched, and successfully consumed responses are refused.
 A reply that approves (the agent reads the person's reply and passes
-`--details "Approve"`; a bare number or another word is refused as naming no
-choice) emits the tool-owned
+`--details "Approve"`, or the option's number as shown; another word is refused
+as naming no choice) emits the tool-owned
 `VERIFICATION_COMMAND_RECORDED` receipt; one that asks for changes records only
 `QUESTION_ANSWERED` and means propose another command without setting state. A reply
 that picks neither is refused with the one follow-up to ask.
@@ -3853,7 +3882,11 @@ one exception: when the compared file is the stage's own
 `inception/reverse-engineering/`, the compare removes it, whatever the verdict,
 and says so ("The scope draft has been removed.", or `"draft_removed": true`
 with `--json`). The fingerprint
-is a `git write-tree` over a temporary index restricted to the analyzed paths,
+covers every file git tracks under the analyzed paths, also one a `.gitignore`
+rule matches (committed with `git add -f`), and leaves out untracked ignored
+files. A knowledge base scanned before such tracked files counted is compared
+without them until its next scan. The fingerprint is a `git write-tree` over a
+temporary index restricted to those paths,
 with a temporary object store beside it: nothing is written into the
 repository's own `.git`, so it works where a harness sandbox keeps `.git`
 read-only, and it leaves no objects behind.
@@ -3993,7 +4026,9 @@ The command validates names, writes `.claude/tools/data/harness.json`, strips a 
 
 `/aidlc plugin sync` (`aidlc engine plugin sync`) runs installed plugin compose
 hooks from the host's plugin inventory, and prints `plugin sync complete: <n>
-plugin(s)` when it is done. It is safe to run repeatedly. It composes base
+plugin(s)` when it is done. It is safe to run repeatedly. While a rebase, merge,
+cherry-pick or revert is stopped in the project, a sync that a chat's start
+begins waits for a later chat's start; one you type runs. It composes base
 plugins first, then the plugins built on them (a plugin builds on core and at
 most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built

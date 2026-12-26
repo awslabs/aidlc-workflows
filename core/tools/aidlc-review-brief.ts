@@ -1846,16 +1846,18 @@ export function revisionCycleOffer(
 // The marks a point's severity gets in the line: the words the table shows.
 const SEVERITY_MARK: Readonly<Record<string, string>> = { Critical: "critical: ", Major: "major: " };
 
-// What a plain Approve does with the open points, and the three ways to decide
+// How the open points stand after a plain Approve, and the three ways to decide
 // one as they approve, in the words the person reads (they type them in their
-// own; the agent passes the flags). `asIs` covers the gate's Accept as-is.
+// own; the agent passes the flags). It says only that they are still open as the
+// work moves on, never that nothing is decided about them: the work that follows
+// often has to answer one. `asIs` covers the gate's Accept as-is.
 function leaveOpenSentence(one: boolean, asIs: boolean): string {
   const choice = asIs ? "approve or accept as is" : "approve";
   return one
-    ? `If you just ${choice}, I'll move on and leave it as it is: not fixed, and nothing decided about it. ` +
+    ? `If you just ${choice}, I'll move on with it still open. ` +
       "Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, " +
       "or that it doesn't apply (and why)."
-    : `If you just ${choice}, I'll move on and leave them as they are: not fixed, and nothing decided about them. ` +
+    : `If you just ${choice}, I'll move on with them still open. ` +
       "Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply " +
       "(and why).";
 }
@@ -2957,9 +2959,9 @@ export function renderReviewBrief(
       "and which don't apply (and why).";
     const approve = leftOpen && changed
       ? "move on with the work as it is now, including what was changed after the review (the review has not seen " +
-        `those changes); the other open points stay as they are: not fixed, and nothing decided about them. ${decideEach}`
+        `those changes), and with the other points still open. ${decideEach}`
       : leftOpen
-        ? `move on and leave the open points as they are: not fixed, and nothing decided about them. ${decideEach}`
+        ? `move on with the open points still open. ${decideEach}`
         : "continue with the work as changed after review.";
     lines.push(
       "",
