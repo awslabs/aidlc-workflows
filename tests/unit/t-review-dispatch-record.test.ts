@@ -1,6 +1,8 @@
 // covers: function:noReviewerFinishedSinceReview, function:recordSubagentDispatch,
 // function:subagentDispatchesShowNoReviewer, hook:aidlc-deliver-stage-rules, hook:aidlc-log-subagent,
-// audit:SUBAGENT_DISPATCHED, audit:SUBAGENT_COMPLETED, audit:REVIEW_COMPLETED, subcommand:aidlc-state:gate-start
+// audit:SUBAGENT_DISPATCHED, audit:SUBAGENT_COMPLETED, audit:REVIEW_COMPLETED, subcommand:aidlc-state:gate-start,
+// function:reviewAttemptAccounting, function:pendingReviewRequestStatus, function:retryReachedNoReviewer,
+// audit:REVIEW_REQUESTED, subcommand:aidlc-log:review
 //
 // A review requested from the product lead and written by the architecture
 // reviewer was recorded as the product lead's clean review on every harness
@@ -16,6 +18,12 @@
 // several names, or nothing sent: no mark. Claude Code keeps today's evidence
 // as it is, #943 included.
 //
+// The same rows decide whether a review's one retry was used (#4693): a retry
+// the record shows went to no reviewer (a helper was sent since the request,
+// so this record holds what is sent, and nothing since the retry could be the
+// reviewer) is not spent, and the request can be retried once more. The
+// second retry is spent whatever the rows say, so the retries stay bounded.
+//
 // Mechanism: each tree's own log tool, dispatch hook and log-subagent hook
 // spawned over a real ledger, with the payloads the adapters forward.
 
@@ -28,12 +36,13 @@ import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readAllAuditShards, REVIEWER_FINISHED_FIELD } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { hooksHealthReadDir, readAllAuditShards, REVIEWER_FINISHED_FIELD } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   cleanupTestProject,
   createTestProject,
   FIXTURES_DIR,
   REPO_ROOT,
+  runOrchestrateNext,
   seedAidlcMemory,
   seededRecordDir,
   seedStateFile,
@@ -336,5 +345,111 @@ describe("Claude Code keeps today's evidence", () => {
     writes(file, review(REVIEWER));
     finishes(CLAUDE, p, OTHER);
     marked(CLAUDE, p);
+  });
+});
+
+describe("#4693: a retry that went to no reviewer does not use up the request's one retry", () => {
+  const SPENT = "already used its one pending-request retry";
+  const retry = (tree: Tree, p: string) => logReview(tree, p, ["--retry-pending"]);
+  const accepted = (r: { status: number; out: string }) => {
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('"retry":"pending-request"');
+  };
+  const refused = (r: { status: number; out: string }) => {
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain(SPENT);
+  };
+  const next = (tree: Tree, p: string) =>
+    runOrchestrateNext(join(tree.tools, "aidlc-orchestrate.ts"), p, [], { env: { ...tree.env, ...HOOK_ENV(p) } }).out;
+  /** The request, its reviewer sent and back with no review, and the one retry. */
+  const retriedOnce = (tree: Tree, p: string): void => {
+    request(tree, p);
+    sends(tree, p, { subagent_type: REVIEWER, prompt: "Review the requirements." });
+    finishes(tree, p, REVIEWER);
+    accepted(retry(tree, p));
+  };
+
+  for (const tree of [OPENCODE, CLAUDE]) {
+    test(`${tree.name}: the retried reviewer was never sent: the retry is still there, once`, () => {
+      const p = project();
+      retriedOnce(tree, p);
+      // The retried reviewer never went out (its dispatch was refused, the chat died).
+      const fallback = logReview(tree, p, ["--verdict", "NOT-READY"]);
+      expect(fallback.status, fallback.out).toBe(1);
+      expect(blocks(p, "REVIEW_COMPLETED")).toHaveLength(0);
+      expect(next(tree, p)).toContain("--retry-pending");
+      accepted(retry(tree, p));
+      expect(blocks(p, "REVIEW_REQUESTED")).toHaveLength(3);
+      // The second retry is spent even though no reviewer was sent on it either.
+      refused(retry(tree, p));
+      expect(next(tree, p)).not.toContain("--retry-pending");
+      const recorded = logReview(tree, p, ["--verdict", "NOT-READY"]);
+      expect(recorded.status, recorded.out).toBe(0);
+    });
+  }
+
+  test("another named helper sent since the retry is not the reviewer: the retry is still there", () => {
+    const p = project();
+    retriedOnce(OPENCODE, p);
+    sends(OPENCODE, p, { subagent_type: OTHER, prompt: "Check the design." });
+    finishes(OPENCODE, p, OTHER);
+    accepted(retry(OPENCODE, p));
+  });
+
+  test("anything since the retry that could be the reviewer spends it", () => {
+    const cases: Array<[string, (p: string) => void]> = [
+      ["the reviewer sent, never back", (p) => sends(OPENCODE, p, { subagent_type: REVIEWER, prompt: "Review the requirements." })],
+      ["the reviewer sent and back", (p) => {
+        sends(OPENCODE, p, { subagent_type: REVIEWER, prompt: "Review the requirements." });
+        finishes(OPENCODE, p, REVIEWER);
+      }],
+      ["the reviewer sent in another case", (p) => sends(OPENCODE, p, { subagent_type: REVIEWER.toUpperCase(), prompt: "Review." })],
+      ["the reviewer started as Cursor and Kiro IDE forward it", (p) => starts(OPENCODE, p, REVIEWER)],
+      ["a helper sent with no name", (p) => sends(OPENCODE, p, { prompt: "Review the requirements." })],
+      ["a crew of other roles", (p) => sends(OPENCODE, p, {
+        stages: [{ role: OTHER, prompt_template: "a" }, { role: "aidlc-developer-agent", prompt_template: "b" }],
+      }, "subagent")],
+      ["the reviewer back with no dispatch on record", (p) => finishes(OPENCODE, p, REVIEWER)],
+      ["a Kiro review copy whose request was not found", (p) => starts(OPENCODE, p, "aidlc-scoped-review-0123456789ab")],
+      ["a helper's row the log-subagent hook could not write", (p) => {
+        const health = hooksHealthReadDir(p);
+        mkdirSync(health, { recursive: true });
+        writeFileSync(join(health, "log-subagent.drops"), `${new Date(Date.now() + 1000).toISOString()}\tdispatch not recorded\n`);
+      }],
+    ];
+    for (const [name, since] of cases) {
+      const p = project();
+      retriedOnce(OPENCODE, p);
+      since(p);
+      const r = retry(OPENCODE, p);
+      expect(r.out, name).toContain(SPENT);
+      expect(r.status, name).toBe(1);
+    }
+  });
+
+  test("a record that shows nothing sent since the request cannot tell, so the one retry stays spent", () => {
+    const p = project();
+    // A helper sent before the request proves nothing about it.
+    sends(OPENCODE, p, { subagent_type: REVIEWER, prompt: "Review the requirements." });
+    finishes(OPENCODE, p, REVIEWER);
+    request(OPENCODE, p);
+    accepted(retry(OPENCODE, p));
+    refused(retry(OPENCODE, p));
+  });
+
+  test("the issue's run: nothing on record as sent at all, so the one retry stays spent", () => {
+    const p = project();
+    request(OPENCODE, p);
+    accepted(retry(OPENCODE, p));
+    refused(retry(OPENCODE, p));
+    expect(logReview(OPENCODE, p, ["--verdict", "NOT-READY"]).status).toBe(0);
+  });
+
+  test("a side-by-side Unit's worktree, whose reviewer rows land in the main folder: the one retry stays spent", () => {
+    const p = project();
+    retriedOnce(OPENCODE, p);
+    mkdirSync(join(p, ".aidlc"), { recursive: true });
+    writeFileSync(join(p, ".aidlc", "worktree-meta.json"), "{}\n");
+    refused(retry(OPENCODE, p));
   });
 });

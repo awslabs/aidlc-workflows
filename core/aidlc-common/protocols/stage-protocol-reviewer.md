@@ -152,8 +152,8 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    session died, or the reviewer returned an incomplete attempt (step 3: no
    review file, or one without a single canonical verdict) - return to the
    start of this step and rerun the same request command with `--retry-pending`
-   immediately before dispatching again. The logger accepts it exactly once,
-   only while that exact request is unmatched and the review manifest and
+   immediately before dispatching again. The logger accepts it exactly once
+   (once more when the record shows that retry went to no reviewer), only while that exact request is unmatched and the review manifest and
    workspace source exactly match the original request; it reuses those
    original fingerprints and request id instead of rebaselining current bytes,
    marks the retry in the audit, reopens the review slot, and does not consume
@@ -218,6 +218,9 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
    context gives the next reviewer that `R-00` row with fixed wording and never
    the section as written, because the section and the recorded reason can hold
    text taken from the reviewed artifacts. Proceed as that verdict directs.
+   When the logger refuses that fallback and `next` names `--retry-pending`
+   again (the record shows the retry went to no reviewer), retry once more
+   as above instead.
    If the retried attempt is ALSO incomplete, stop retrying: record the
    terminal receipt with `--verdict NOT-READY` and no `--review-file`; the
    logger accepts a missing or incomplete review only for this retried
