@@ -313,6 +313,26 @@ describe("t-claude-guard-group the real checks still refuse", () => {
     }
   });
 
+  test("a session record named in code is denied with how to read it, said once", () => {
+    const project = scratchProject();
+    try {
+      const r = runGroup(project, {
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"` },
+      });
+      expect(r.code).toBe(2);
+      const decision = JSON.parse(r.stdout) as {
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+      };
+      expect(decision.hookSpecificOutput?.permissionDecision).toBe("deny");
+      const step = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+      expect((decision.hookSpecificOutput?.permissionDecisionReason ?? "").split(step)).toHaveLength(2);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   test("an ordinary shell command passes with nothing said", () => {
     const project = scratchProject();
     try {
