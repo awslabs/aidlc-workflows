@@ -38,9 +38,11 @@ import {
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import {
+  auditBlockField,
   reviewArtifactFingerprint,
   resolveStage,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { subagentEvidence } from "../../dist/claude/.claude/tools/aidlc-subagent-evidence.ts";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -168,6 +170,8 @@ function seedPracticesProject(
     seededStateFile(proj),
     practicesState(checkbox, affirmedTimestamp),
   );
+  appendAuditEvent(proj, "STAGE_STARTED", "2026-07-17T00:00:00Z", { Stage: "practices-discovery" });
+  recordPracticesLead(proj, "2026-07-17T00:00:01Z");
   return proj;
 }
 
@@ -318,7 +322,17 @@ function appendAuditEvent(
   writeFileSync(shard, lines.join("\n"), { flag: "a" });
 }
 
-function recordReview(proj: string, unit?: string, graphPath?: string): void {
+function recordPracticesLead(proj: string, timestamp: string): void {
+  const fields = {
+    Stage: "practices-discovery",
+    "Agent Type": "aidlc-pipeline-deploy-agent",
+    "Lead Dispatch": timestamp,
+  };
+  appendAuditEvent(proj, "SUBAGENT_DISPATCHED", timestamp, fields);
+  appendAuditEvent(proj, "SUBAGENT_COMPLETED", timestamp, { ...fields, "Lead Changed Work": "yes" });
+}
+
+function recordReview(proj: string, unit?: string, graphPath?: string, at?: string): void {
   const stage = graphPath
     ? (JSON.parse(readFileSync(graphPath, "utf-8")) as Array<{
         slug: string;
@@ -341,7 +355,7 @@ function recordReview(proj: string, unit?: string, graphPath?: string): void {
   appendAuditEvent(
     proj,
     "REVIEW_REQUESTED",
-    "2026-07-19T00:00:00.000Z",
+    at ?? "2026-07-19T00:00:00.000Z",
     {
       ...identity,
       "Artifact Fingerprint": fingerprint,
@@ -350,7 +364,7 @@ function recordReview(proj: string, unit?: string, graphPath?: string): void {
   appendAuditEvent(
     proj,
     "REVIEW_COMPLETED",
-    "2026-07-19T00:00:01.000Z",
+    at ?? "2026-07-19T00:00:01.000Z",
     {
       ...identity,
       Verdict: "READY",
@@ -391,6 +405,133 @@ function graphVariant(
   writeFileSync(path, `${JSON.stringify(graph, null, 2)}\n`);
   return path;
 }
+
+const LEAD_STAGE = "user-stories";
+const LEAD = "aidlc-product-agent";
+const LEAD_SESSION = "01111000-2222-7333-8444-555556666666";
+
+function leadProject() {
+  const p = seedProject("[-]");
+  seedAidlcMemory(p);
+  writeFileSync(seededStateFile(p), inceptionState("[-]").replace("**Status**: In Progress", "**Status**: Running"));
+  const graph = graphVariant(p, (node) => {
+    node.mode = "subagent";
+    node.lead_agent = LEAD;
+    node.support_agents = [];
+  });
+  appendAuditEvent(p, "STAGE_STARTED", new Date(Date.now() - 60_000).toISOString(), { Stage: LEAD_STAGE });
+  return { p, env: { AIDLC_STAGE_GRAPH: graph, CLAUDE_CODE_SESSION_ID: LEAD_SESSION } };
+}
+
+function leadTool(fixture: ReturnType<typeof leadProject>, args: string[], payload?: object, extra: NodeJS.ProcessEnv = {}) {
+  const { p, env } = fixture;
+  return spawnSync(BUN, args, {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    encoding: "utf-8",
+    cwd: p,
+    env: { ...process.env, ...env, AIDLC_PROJECT_DIR: p, ...extra },
+    ...(payload ? { input: JSON.stringify({ session_id: LEAD_SESSION, ...payload }) } : {}),
+  });
+}
+
+function leadHook(fixture: ReturnType<typeof leadProject>, event: string, extra?: NodeJS.ProcessEnv) {
+  const ran = leadTool(fixture, [join(AIDLC_SRC, "hooks", "aidlc-log-subagent.ts")], {
+    hook_event_name: event, agent_type: LEAD,
+  }, extra);
+  expect(ran.status, ran.stderr).toBe(0);
+}
+
+function leadReply(fixture: ReturnType<typeof leadProject>, prompt: string): string {
+  const ran = leadTool(fixture, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+    hook_event_name: "UserPromptSubmit", prompt,
+  }, { AIDLC_UNATTENDED: "0", AIDLC_SKIP_HUMAN_PRESENCE_GUARD: undefined, AIDLC_SESSION_OVERRIDE_SOURCE: undefined });
+  expect(ran.status, ran.stderr).toBe(0);
+  const block = auditText(fixture.p).split("\n---\n").findLast((entry) => entry.includes("**Event**: HUMAN_TURN"));
+  const id = auditBlockField(block ?? "", "Message Id");
+  expect(id).not.toBeNull();
+  return id as string;
+}
+
+function leadGate(fixture: ReturnType<typeof leadProject>) {
+  return runReport(fixture.p, ["--stage", LEAD_STAGE, "--result", "awaiting-approval"], fixture.env);
+}
+
+describe("t236 subagent lead evidence", () => {
+  test("a subagent stage with no supports requires proof, and a lead that changed source passes", () => {
+    const fixture = leadProject();
+    recordReview(fixture.p, undefined, undefined, new Date().toISOString());
+    const missing = leadGate(fixture);
+    expect(missing.kind).toBe("error");
+    expect(missing.message).toContain("Dispatch that agent");
+    expect(missing.message).toContain("log fallback");
+    leadHook(fixture, "SubagentStart");
+    writeFileSync(join(fixture.p, "work.ts"), "export const done = true;\n");
+    leadHook(fixture, "SubagentStop");
+    expect(auditText(fixture.p)).toContain("**Lead Changed Work**: yes");
+    const opened = leadGate(fixture);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+  });
+
+  test("no change fails, but an unavailable comparison is accepted", () => {
+    const fixture = leadProject();
+    recordReview(fixture.p, undefined, undefined, new Date().toISOString());
+    leadHook(fixture, "SubagentStart");
+    leadHook(fixture, "SubagentStop");
+    expect(auditText(fixture.p)).toContain("**Lead Changed Work**: no");
+    expect(leadGate(fixture).kind).toBe("error");
+    leadHook(fixture, "SubagentStart");
+    leadHook(fixture, "SubagentStop", { AIDLC_TEST_SOURCE_MAX_ENTRIES: "1" });
+    expect(auditText(fixture.p)).toContain("**Lead Changed Work**: unknown");
+    const opened = leadGate(fixture);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+  });
+
+  test("fallback requires a fresh proven choice, loads context, and is disclosed once", () => {
+    const fixture = leadProject();
+    const { p } = fixture;
+    recordReview(p, undefined, undefined, new Date().toISOString());
+    const team = "aidlc/spaces/default/knowledge/aidlc-shared/team-notes.md";
+    mkdirSync(dirname(join(p, team)), { recursive: true });
+    writeFileSync(join(p, team), "# Team knowledge\n");
+    const fallback = (args: string[], env?: NodeJS.ProcessEnv) => leadTool(fixture, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine",
+      "log", "fallback", "--stage", LEAD_STAGE, "--reason", "the lead could not start.", ...args], undefined, env);
+    const stale = leadReply(fixture, "I am here");
+    leadHook(fixture, "SubagentStart");
+    leadHook(fixture, "SubagentStartFailed");
+    expect(fallback([]).status).not.toBe(0);
+    expect(fallback(["--message", "invented"]).status).not.toBe(0);
+    expect(fallback(["--message", stale]).status).not.toBe(0);
+    const message = leadReply(fixture, "Run the stage in this chat");
+    expect(fallback(["--message", message], { AIDLC_UNATTENDED: "1" }).stderr).toContain("Leave the stage unfinished");
+    expect(eventCount(auditText(p), "MODE_FALLBACK")).toBe(0);
+    const recorded = fallback(["--message", message]);
+    expect(recorded.status, recorded.stderr).toBe(0);
+    const result = JSON.parse(recorded.stdout.trim().split("\n").at(-1) ?? "") as { lead_persona: string; inline_context_paths: string[] };
+    expect(result.lead_persona).toContain(`${LEAD}.md`);
+    expect(result.inline_context_paths[0]).toBe(result.lead_persona);
+    expect(result.inline_context_paths).toContain(team);
+    expect(fallback(["--message", message]).status).toBe(0);
+    expect(eventCount(auditText(p), "MODE_FALLBACK")).toBe(1);
+    const opened = leadGate(fixture);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+    expect(opened.change_notices).toEqual(["User Stories was done in this chat, not by the product agent: the lead could not start."]);
+  });
+
+  test("an isolated receipt never satisfies the main run, and a new attempt needs new evidence", () => {
+    const { p } = leadProject();
+    const stage = { slug: LEAD_STAGE, name: "User Stories", lead_agent: LEAD, mode: "subagent" };
+    const isolated = { Stage: LEAD_STAGE, Workflow: `single-stage:${LEAD_STAGE}` };
+    const at = (offset: number) => new Date(Date.now() - offset * 1000).toISOString();
+    appendAuditEvent(p, "STAGE_STARTED", at(50), isolated);
+    const dispatch = { ...isolated, "Agent Type": LEAD, "Lead Dispatch": "single-lead" };
+    appendAuditEvent(p, "SUBAGENT_DISPATCHED", at(40), dispatch);
+    appendAuditEvent(p, "SUBAGENT_COMPLETED", at(30), { ...dispatch, "Lead Changed Work": "unknown" });
+    expect(subagentEvidence(p, stage, true).proof).toBe(true);
+    expect(subagentEvidence(p, stage).proof).toBe(false);
+    appendAuditEvent(p, "STAGE_STARTED", at(20), isolated);
+    expect(subagentEvidence(p, stage, true).proof).toBe(false);
+  });
+});
 
 function perUnitEnsembleGraph(
   proj: string,
@@ -926,6 +1067,7 @@ describe("t236 ensemble evidence gate — mob approval requires contribution fil
       "2026-07-17T14:01:00Z",
       { Stage: "practices-discovery", Agent: "aidlc-pipeline-deploy-agent" },
     );
+    recordPracticesLead(proj, "2026-07-17T14:01:01Z");
     const staleBefore = mutationSnapshot(proj);
     const stale = runReport(proj, [
       "--stage",
@@ -1005,6 +1147,7 @@ describe("t236 ensemble evidence gate — mob approval requires contribution fil
       Stage: "practices-discovery",
       "Revision count": "1",
     });
+    recordPracticesLead(proj, "2026-07-17T14:07:00Z");
     appendAuditEvent(proj, "STAGE_AWAITING_APPROVAL", "2026-07-17T14:08:00Z", {
       Stage: "practices-discovery",
     });
@@ -1054,6 +1197,7 @@ describe("t236 ensemble evidence gate — mob approval requires contribution fil
       Stage: "practices-discovery",
       Agent: "aidlc-pipeline-deploy-agent",
     });
+    recordPracticesLead(proj, "2026-07-17T14:01:01Z");
     for (const agent of PRACTICES_SUPPORTS) {
       writeContribution(proj, agent, undefined, "inception", "practices-discovery");
     }
@@ -1124,6 +1268,7 @@ describe("t236 ensemble evidence gate — mob approval requires contribution fil
       "2026-07-17T14:01:00Z",
       { Stage: "practices-discovery", Agent: "aidlc-pipeline-deploy-agent" },
     );
+    recordPracticesLead(proj, "2026-07-17T14:01:01Z");
     appendAuditEvent(proj, "PRACTICES_AFFIRMED", "2026-07-17T14:02:00Z");
     appendAuditEvent(proj, "GATE_REJECTED", "2026-07-17T14:05:00Z", {
       Stage: "user-stories",
@@ -1298,6 +1443,7 @@ describe("t236 an approval given with the collaborators switch stands", () => {
       Stage: "practices-discovery",
       Agent: "aidlc-pipeline-deploy-agent",
     });
+    recordPracticesLead(proj, "2026-07-17T14:01:01Z");
     const draftDir = join(seededRecordDir(proj), "inception", "practices-discovery");
     mkdirSync(draftDir, { recursive: true });
     const teamPractices = join(draftDir, "team-practices.md");

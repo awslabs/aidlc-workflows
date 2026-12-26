@@ -228,6 +228,17 @@ function coverFullGrid(proj: string, units: string[]): void {
   for (const u of units) for (const s of BLOCK) coverUnit(proj, u, s);
 }
 
+function recordCodeGenerationLead(proj: string): void {
+  const fields = {
+    Stage: "code-generation",
+    "Agent Type": "aidlc-developer-agent",
+    "Lead Dispatch": "fixture-developer",
+  };
+  appendAuditEntry("WORKFLOW_STARTED", {}, proj);
+  appendAuditEntry("SUBAGENT_DISPATCHED", fields, proj);
+  appendAuditEntry("SUBAGENT_COMPLETED", { ...fields, "Lead Changed Work": "yes" }, proj);
+}
+
 function seedProject(opts: { current?: string; checkboxes?: string } = {}): string {
   const proj = createTestProject();
   tempDirs.push(proj);
@@ -431,6 +442,7 @@ describe("t272 code-generation joins the unit-major walk", () => {
   test("1: one late approval covers the five stages and the work moves on to Build and Test", () => {
     const proj = seedProject();
     seedBoltDag(proj, ["alpha", "beta"]);
+    recordCodeGenerationLead(proj);
     coverFullGrid(proj, ["alpha", "beta"]);
     for (const unit of ["alpha", "beta"]) {
       for (const stage of BLOCK) logReviewReady(proj, stage, unit);
@@ -456,6 +468,7 @@ describe("t272 code-generation joins the unit-major walk", () => {
       ].map((row) => `${row} ${sep} EXECUTE`).join("\n"),
     });
     seedBoltDag(proj, ["alpha", "beta"]);
+    recordCodeGenerationLead(proj);
     coverFullGrid(proj, ["alpha", "beta"]);
     for (const unit of ["alpha", "beta"]) {
       for (const stage of BLOCK) logReviewReady(proj, stage, unit);

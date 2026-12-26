@@ -32188,7 +32188,8 @@ export function evaluateGuardRefusal(
     const unsavedOutput = input.code === "SUMMARY_ARTIFACT_UNAUTHORIZED" &&
       input.attempt.reviewCoverage === "missing" &&
       !input.attempt.pendingReview && !input.attempt.repairReview && !input.attempt.nextReview;
-    if (missingOutput || unsavedOutput) {
+    const missingLead = input.code === "SUBAGENT_EVIDENCE_MISSING";
+    if (missingOutput || unsavedOutput || missingLead) {
       remedies.push({
         op: "produce-stage-output",
         action: input.userMessage,
@@ -32357,6 +32358,7 @@ export function evaluateGuardRefusal(
       input.attempt.reviewCoverage === "missing" &&
       noReviewInFlight &&
       !pipelineLinks &&
+      !missingLead &&
       !missingOutput
     ) {
       remedies.push({

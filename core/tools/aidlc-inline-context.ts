@@ -17,7 +17,137 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import type { GraphStage } from "./aidlc-graph.ts";
-import { errorMessage, isPluginEnabled, toPosix } from "./aidlc-lib.ts";
+import { errorMessage, harnessDir, isPluginEnabled, toPosix } from "./aidlc-lib.ts";
+import { resolveHarnessRoot } from "./aidlc-runtime-paths.ts";
+
+const CONTEXT_WARNINGS_MAX_BYTES = 6 * 1024;
+
+type InlineContextProject = {
+  projectDir: string;
+  space: string;
+  documentsCard?: () => InlineContextEntry | null;
+};
+
+function inlineContextEntries(
+  node: GraphStage,
+  context?: InlineContextProject,
+  warnings: string[] = [],
+  depth: string | null = null,
+): InlineContextEntry[] {
+  const agents = inlineAgentsFor(node);
+  if (agents.length === 0) return [];
+  // The resolver ladder, not raw import.meta.url: in a compiled binary this
+  // module's URL is inside the bundle (/$bunfs), where no markdown ships —
+  // a raw derivation returns [] and inline stages silently lose persona +
+  // knowledge context. The ladder falls back to the on-disk packaged
+  // distribution the same way readConductorPersona resolves conductor.md.
+  const harnessRoot = resolveHarnessRoot();
+  const shipped = shippedInlineContextEntries(node, harnessRoot, harnessDir(), warnings, depth);
+  // The project's own knowledge comes right after the personas, before the
+  // shipped knowledge: it is the team's word for this work, an agent reading
+  // the roster in order reaches it right after the personas (first, when the
+  // step carries the lead's persona and lists no support), and the roster cap
+  // trims shipped knowledge before it.
+  let personas = 0;
+  while (personas < shipped.length && shipped[personas].persona) personas++;
+  const entries: InlineContextEntry[] = shipped.slice(0, personas);
+
+  if (context) {
+    const customRoot = join(
+      context.projectDir,
+      "aidlc",
+      "spaces",
+      context.space,
+      "knowledge",
+    );
+    const customPrefix = join("aidlc", "spaces", context.space, "knowledge");
+    entries.push(
+      ...markdownFilesUnder(
+        join(customRoot, "aidlc-shared"),
+        join(customPrefix, "aidlc-shared"),
+        warnings,
+      ).map((f) => ({ ...f, agent: null })),
+    );
+    for (const agent of agents) {
+      entries.push(
+        ...markdownFilesUnder(
+          join(customRoot, agent),
+          join(customPrefix, agent),
+          warnings,
+        ).map((f) => ({ ...f, agent })),
+      );
+    }
+    const card = node.phase === "inception" ? context.documentsCard?.() ?? null : null;
+    if (card !== null) entries.push(card);
+  }
+  entries.push(...shipped.slice(personas).map((e) => ({ ...e, methodology: true as const })));
+
+  // De-duplicate on rel (first wins), matching the old Set-of-paths shape.
+  const seen = new Set<string>();
+  return entries.filter((e) => {
+    if (seen.has(e.rel)) return false;
+    seen.add(e.rel);
+    return true;
+  });
+}
+
+export function inlineContextRoster(
+  node: GraphStage,
+  context?: InlineContextProject,
+  depth: string | null = null,
+  allPaths = false,
+): { paths: string[]; warnings: string[]; lead: InlineContextEntry | null; methodology: number } {
+  const warnings: string[] = [];
+  const entries = inlineContextEntries(node, context, warnings, depth);
+  const listed = entries.map((e) => e.rel);
+  const { paths, omitted } = allPaths ? { paths: listed, omitted: 0 } : capInlineContextPaths(listed);
+  // The cap keeps a prefix, so the kept methodology is the end of the list.
+  const kept = new Set(paths);
+  const methodology = entries.filter((e) => e.methodology === true && kept.has(e.rel)).length;
+  // The person reads this line (the skill shows context warnings as written),
+  // so it is about their work: no field name, no byte cap.
+  if (omitted > 0) warnings.push(omittedContextWarning(omitted));
+  // The lead's persona, first on the list, which the step carries itself
+  // when it can (lead_persona).
+  const lead = entries.find((e) => e.persona === true && e.agent === node.lead_agent) ?? null;
+  return {
+    paths,
+    warnings: boundedContextWarnings(warnings),
+    lead: lead !== null && paths[0] === lead.rel ? lead : null,
+    methodology,
+  };
+}
+
+function boundedContextWarnings(warnings: string[]): string[] {
+  if (
+    Buffer.byteLength(JSON.stringify(warnings), "utf-8") <=
+      CONTEXT_WARNINGS_MAX_BYTES
+  ) {
+    return warnings;
+  }
+
+  const kept: string[] = [];
+  for (let i = 0; i < warnings.length; i++) {
+    const omitted = warnings.length - i - 1;
+    const summary = omitted > 0
+      ? `Warning: ${omitted} additional optional persona/knowledge warning(s) were omitted from this directive. Inspect the configured context directories and repair missing, unreadable, or invalid UTF-8 files.`
+      : null;
+    const candidate = [...kept, warnings[i], ...(summary ? [summary] : [])];
+    if (
+      Buffer.byteLength(JSON.stringify(candidate), "utf-8") >
+        CONTEXT_WARNINGS_MAX_BYTES
+    ) {
+      break;
+    }
+    kept.push(warnings[i]);
+  }
+
+  const omitted = warnings.length - kept.length;
+  return [
+    ...kept,
+    `Warning: ${omitted} additional optional persona/knowledge warning(s) were omitted from this directive. Inspect the configured context directories and repair missing, unreadable, or invalid UTF-8 files.`,
+  ];
+}
 
 // Knowledge remains path-loaded until the future retrieval layer lands. We do
 // a cheap read preflight so an unreadable file produces an actionable warning

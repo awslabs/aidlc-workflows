@@ -7,6 +7,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -265,6 +266,9 @@ function coverUnit(proj: string, unit: string, stage: string): void {
     );
   }
   if (stage === "code-generation") {
+    const dispatch = { Stage: stage, Unit: unit, "Agent Type": "aidlc-developer-agent", "Lead Dispatch": randomUUID() };
+    appendAuditEntry("SUBAGENT_DISPATCHED", dispatch, proj);
+    appendAuditEntry("SUBAGENT_COMPLETED", { ...dispatch, "Lead Changed Work": "yes" }, proj);
     // A plan the engine can read, with its Testing Contract.
     writeFileSync(
       join(dir, artifactFilename("code-generation-plan")),

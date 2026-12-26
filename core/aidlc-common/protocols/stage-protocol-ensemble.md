@@ -71,12 +71,19 @@ To prevent context overflow in subagent calls:
 - **Files and commands**: Every subagent prompt carries this sentence verbatim: Write and edit files yourself with your file tools, never through the shell (no heredoc, no `echo`, `printf`, or `python3` writing a file, no `sed -i`, no `mkdir`; the file-write tool creates any missing folder). A command the person asks for, or one the plan names (a package install, a build, a scaffolder, a migration, a formatter, a code generator, even a `mkdir`), still runs as written. Do not stash, reset, check out over, restore or clean the person's working tree, and do not install what the plan does not name: for a before-and-after comparison, run the check on the unchanged tree before you edit. Every file you make on your own, a scratch file, a helper script, a command's output, stays inside the project (nothing in /tmp or any folder outside it), and a command's output is read from the tool result, never sent to a file; a file the person asks for, or one the plan names, goes where they say. Quote a pattern meant for the program, not the shell (`--include='*.ts'`), and never start an argument with `=`: zsh, the macOS default shell, stops on both. Read, list, and search (your own knowledge files included) with your file tools where you have them; where the shell is your only way to read, use one plain read command (no `cd` before it, no pipe or second command after it). Run every AI-DLC command exactly as written, as a command of its own (no `cd` before it, no pipe or second command after it), keeping its path as written (never a full path): a shell line can stop and ask the person to approve it.
 
 ### Subagent failure recovery
-If a Task tool call fails (timeout, error, or returns truncated/incomplete output):
-1. **Retry once** with a reduced context prompt — summarize inception-phase artifacts instead of including full content, pass only the current unit's design artifacts
-2. If the retry also fails, **tell the user plainly what failed** and offer two options via a structured question:
-   - "Run it here": do the stage's work in this conversation instead of handing it off; slower, but it sidesteps whatever is failing
-   - "Skip and revisit": leave the stage unfinished, keep going, and come back to it later
-3. Record the failure and resolution with `{{INVOKE}} engine audit append-raw 'Error: <brief>' '<body>'` (the audit trail rules in section 4)
+For a timeout or truncated output, retry once with a smaller prompt: summarize
+inception artifacts and pass only the current Unit's design artifacts. If that
+retry fails, or the lead cannot start or reports it could not work, tell the
+person what happened and ask once: try again, fix the environment first, run it
+here, or skip and come back. With nobody present, leave the stage unfinished.
+
+For a subagent stage, if the person chooses to run it here, first run
+`{{INVOKE}} engine log fallback --stage <slug> --reason '<why the lead could not work>' --message <id>`
+with their reply to the failed attempt. Add `--single` for an isolated run.
+Read all the returned `inline_context_paths` in order before doing any work:
+they start with the lead's persona and include the team's knowledge. Still
+follow the stage's other checks. The approval gate tells the person the work
+was done in this chat; they still decide whether to approve.
 
 ---
 

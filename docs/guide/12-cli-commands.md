@@ -2851,6 +2851,19 @@ none of its words. The id is
 engine-to-agent text and is never shown to the person.
 See [Hooks and Tools](../reference/06-hooks-and-tools.md#read-only-audit-commands) for pairing rules, ordering, and filters.
 
+### `aidlc engine log fallback` - run a subagent stage in this chat
+
+```bash
+aidlc engine log fallback --stage <slug> --reason '<why the lead could not work>' --message <id> [--single]
+```
+
+Use this only when the person chose to do the work in this chat after an
+unsuccessful lead attempt. The command checks that their message came after
+the attempt, records `MODE_FALLBACK`, and returns the lead's persona and
+ordered knowledge paths, including team knowledge. Read them before starting.
+Use `--single` for an isolated attempt. The gate discloses the choice; it
+does not approve the work on the person's behalf.
+
 ### `aidlc engine log install` - a system install the person asked for
 
 ```bash

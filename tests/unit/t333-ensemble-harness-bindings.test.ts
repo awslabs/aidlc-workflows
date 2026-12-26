@@ -148,5 +148,8 @@ describe("t333 ensemble protocol harness-binding parity", () => {
     expect(skill).toContain("profile");
     expect(skill).toContain("is_background");
     expect(skill).toContain("failure-recovery protocol");
+    expect(skill).toContain("try again, fix the environment first, run it here, or skip and come back");
+    expect(skill).toContain("smaller prompt only after a timeout or truncated output");
+    expect(skill).toContain("engine log fallback");
   });
 });

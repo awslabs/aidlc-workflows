@@ -30,6 +30,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import { loadGraph } from "./aidlc-graph.ts";
+import { inlineContextRoster } from "./aidlc-inline-context.ts";
+import { subagentAttemptUnit, subagentEvidence } from "./aidlc-subagent-evidence.ts";
 import { prepareReviewCopy, removeReviewCopy, sweepReviewCopies } from "./aidlc-kiro-review-copy.ts";
 import {
   askedQuestionFields,
@@ -286,6 +289,7 @@ import {
   summaryConfirmationContentHash,
   singleStageAttemptIsOpen,
   singleStageAttemptScope,
+  singleStageAttemptField,
   stateFilePath,
   teamUnitGateStatus,
   toPosix,
@@ -3468,16 +3472,60 @@ function codekbReceiptNotes(pd: string, node: StageEntry): Record<string, unknow
   return notes;
 }
 
-// --- Subcommand: link ---
-// Usage:
-//   aidlc-log link --stage <slug> --link <agent> [--repo <repo>]
-//     [--artifact <path>] [--single]
-//       → PIPELINE_LINK_COMPLETED
-//
-// The receipt is emitted only after a declared pipeline link returns. Ordering
-// and attempt freshness are checked under the audit lock so two concurrent
-// conductors cannot advance the same chain; a link the attempt already holds
-// is answered without a second receipt.
+function handleFallback(args: string[]): void {
+  const { positional, flags } = parseFlags(args);
+  if (positional.length || !flags.stage || !flags.reason?.trim() ||
+    Object.keys(flags).some((flag) => !["stage", "reason", "message", "single"].includes(flag))) {
+    error(`Usage: ${logUsage("fallback").split("\n")[0]}`);
+  }
+  if (process.env.AIDLC_UNATTENDED === "1") {
+    error("Leave the stage unfinished. Retry the lead or resume with a person who can choose to run the stage in this chat.");
+  }
+  if (!flags.message) error("Ask whether to run the stage in this chat; if the person agrees, run the same command with --message <id>.");
+  const single = flags.single === "true";
+  const pd = resolveActiveProjectDir(projectDir, single ? flags.stage : undefined);
+  const selection = resolveWorkflowSelection(pd);
+  const intent = selection.intent ?? undefined;
+  const { space } = selection;
+  const stage = loadGraph().find((node) => node.slug === flags.stage && node.enabled !== false);
+  if (stage?.mode !== "subagent") error(`Stage "${flags.stage}" does not run with a dispatched lead.`);
+  const reason = flags.reason.trim().replace(/\s+/g, " ");
+  const state = single ? null : readStateFile(pd);
+  const depth = single ? singleStageAttemptField(pd, stage.slug, "Depth") : getField(state ?? "", "Depth");
+  const unit = subagentAttemptUnit(pd, stage, state, single);
+  if (!single && state && isTeamUnitOwnership(state) && isPerUnitStage(stage) && !unit) {
+    error("Run orchestrate next to resume the Unit's stage, then rerun the fallback command.");
+  }
+  const roster = inlineContextRoster({ ...stage, mode: "inline", support_agents: [] }, { projectDir: pd, space }, depth, true);
+  if (!roster.lead) error(`Restore the persona file for ${stage.lead_agent}, then rerun the fallback command before doing the work.`);
+  withAuditLock(pd, () => {
+    const proof = proveMessage(pd, flags.message, "request", { request: true });
+    if ("refusal" in proof) error(proof.refusal);
+    const { failed, fallback, rows } = subagentEvidence(pd, stage, single, unit);
+    if (!failed) {
+      error(`No failed or empty lead attempt is recorded for ${stage.name}. Dispatch ${stage.lead_agent} and wait for its result before choosing to run the stage here.`);
+    }
+    const turn = rows.findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === proof.message.id);
+    if (!(turn ? attemptEventDefinitelyBefore(failed, turn) : failed.timestamp < proof.message.at)) {
+      error("The message came before the unsuccessful attempt. Ask whether to run the stage in this chat and record the person's new reply.");
+    }
+    if (!fallback) emitAudit(pd, "MODE_FALLBACK", {
+      Stage: stage.slug,
+      Lead: stage.lead_agent,
+      Reason: reason,
+      "Message Id": proof.message.id,
+      ...(unit ? { Unit: unit } : {}),
+      ...(single ? { Workflow: `single-stage:${stage.slug}` } : {}),
+    }, intent, space);
+  }, intent, space);
+  console.log(JSON.stringify({
+    stage: stage.slug,
+    lead_persona: roster.lead.rel,
+    inline_context_paths: roster.paths,
+    ...(roster.warnings.length ? { warnings: roster.warnings } : {}),
+  }));
+}
+
 // The person asked for a system package install (in the message that approved
 // a stage, say), which that approval's decision spends: the agent names the
 // message and the packages, the tool proves the message as any request's and
@@ -3519,6 +3567,16 @@ function handleChange(args: string[]): void {
   console.log(JSON.stringify({ requested: unit }));
 }
 
+// --- Subcommand: link ---
+// Usage:
+//   aidlc-log link --stage <slug> --link <agent> [--repo <repo>]
+//     [--artifact <path>] [--single]
+//       → PIPELINE_LINK_COMPLETED
+//
+// The receipt is emitted only after a declared pipeline link returns. Ordering
+// and attempt freshness are checked under the audit lock so two concurrent
+// conductors cannot advance the same chain; a link the attempt already holds
+// is answered without a second receipt.
 function handleLink(args: string[]): void {
   const { flags } = parseFlags(args);
   if (!flags.stage) error("Missing --stage <slug>");
@@ -6189,6 +6247,10 @@ function logUsage(subcommand: string | undefined): string {
       "  Records that the person's message asked for a change to the Unit built and approved here, so that change goes " +
         "through before its push. Required: --message.",
     ],
+    fallback: [
+      `${invoke("fallback")} --stage <slug> --reason '<why the lead could not run>' --message <id> [--single]`,
+      "  Records the person's choice to do the stage in this chat and lists the persona and knowledge to read first.",
+    ],
     link: [
       `${invoke("link")} --stage <slug> --link <agent> [--repo <repo>] [--artifact <path>] [--single]`,
       "  Records that a declared pipeline link returned. Runs in the active workspace (no --intent or --space).",
@@ -6256,6 +6318,9 @@ export function main(argv: string[]): void {
       case "change":
         handleChange(filteredArgs.slice(1));
         break;
+      case "fallback":
+        handleFallback(filteredArgs.slice(1));
+        break;
       case "review":
         // One review command runs the review accounting per unit, each pass
         // recomputing the whole-tree source identity. Share one computation
@@ -6265,7 +6330,7 @@ export function main(argv: string[]): void {
         );
         break;
       default:
-        error(`Unknown subcommand: ${subcommand}. Valid: decision, answer, answers, link, review, install, change`);
+        error(`Unknown subcommand: ${subcommand}. Valid: decision, answer, answers, link, review, install, change, fallback`);
     }
     spendRequestFile();
     // The stage's work went on through the record, not through `next`: on the

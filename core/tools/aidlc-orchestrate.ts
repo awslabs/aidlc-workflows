@@ -829,14 +829,11 @@ import {
 // are loaded - no load-time cycle).
 import {
   APPLIES_BEFORE_METHODOLOGY,
-  capInlineContextPaths,
   type InlineContextEntry,
-  inlineAgentsFor,
-  markdownFilesUnder,
-  omittedContextWarning,
+  inlineContextRoster,
   readBoundedRegularFile,
-  shippedInlineContextEntries,
 } from "./aidlc-inline-context.ts";
+import { subagentEvidenceRefusal, subagentFallbackNotice } from "./aidlc-subagent-evidence.ts";
 import {
   codekbStageDir,
   detectWorkspace,
@@ -862,7 +859,6 @@ import {
   isCompiledExecutable,
   quoteCommandArgument,
   resolveHarnessPath,
-  resolveHarnessRoot,
   runtimeHarnessName,
   workspaceSyncInvocation,
   typedHarnessName,
@@ -12268,7 +12264,6 @@ function readConductorPersona(): string | null {
 // rest to a file). A fresh `next` deterministically restarts at part one.
 const DEFAULT_DIRECTIVE_MAX_BYTES = 28 * 1024;
 const STEERING_TEXT_TARGET_BYTES = 20 * 1024;
-const CONTEXT_WARNINGS_MAX_BYTES = 6 * 1024;
 
 // Resolved once per command: it reads every harness installed in the project.
 // `host` is null for the engine's own common cap.
@@ -13127,68 +13122,6 @@ function computeGate(
   return true;
 }
 
-function inlineContextEntries(
-  node: GraphStage,
-  codekbCtx?: CodekbCtx,
-  warnings: string[] = [],
-  depth: string | null = null,
-): InlineContextEntry[] {
-  const agents = inlineAgentsFor(node);
-  if (agents.length === 0) return [];
-  // The resolver ladder, not raw import.meta.url: in a compiled binary this
-  // module's URL is inside the bundle (/$bunfs), where no markdown ships —
-  // a raw derivation returns [] and inline stages silently lose persona +
-  // knowledge context. The ladder falls back to the on-disk packaged
-  // distribution the same way readConductorPersona resolves conductor.md.
-  const harnessRoot = resolveHarnessRoot();
-  const shipped = shippedInlineContextEntries(node, harnessRoot, harnessDir(), warnings, depth);
-  // The project's own knowledge comes right after the personas, before the
-  // shipped knowledge: it is the team's word for this work, an agent reading
-  // the roster in order reaches it right after the personas (first, when the
-  // step carries the lead's persona and lists no support), and the roster cap
-  // trims shipped knowledge before it.
-  let personas = 0;
-  while (personas < shipped.length && shipped[personas].persona) personas++;
-  const entries: InlineContextEntry[] = shipped.slice(0, personas);
-
-  if (codekbCtx) {
-    const customRoot = join(
-      codekbCtx.projectDir,
-      "aidlc",
-      "spaces",
-      codekbCtx.space,
-      "knowledge",
-    );
-    const customPrefix = join("aidlc", "spaces", codekbCtx.space, "knowledge");
-    entries.push(
-      ...markdownFilesUnder(
-        join(customRoot, "aidlc-shared"),
-        join(customPrefix, "aidlc-shared"),
-        warnings,
-      ).map((f) => ({ ...f, agent: null })),
-    );
-    for (const agent of agents) {
-      entries.push(
-        ...markdownFilesUnder(
-          join(customRoot, agent),
-          join(customPrefix, agent),
-          warnings,
-        ).map((f) => ({ ...f, agent })),
-      );
-    }
-    const card = node.phase === "inception" ? documentsCardEntry(codekbCtx) : null;
-    if (card !== null) entries.push(card);
-  }
-  entries.push(...shipped.slice(personas).map((e) => ({ ...e, methodology: true as const })));
-
-  // De-duplicate on rel (first wins), matching the old Set-of-paths shape.
-  const seen = new Set<string>();
-  return entries.filter((e) => {
-    if (seen.has(e.rel)) return false;
-    seen.add(e.rel);
-    return true;
-  });
-}
 
 // The team's documents, from the knowledge base's index, for an Inception
 // stage's reading list: written to the work's engine folder when its text
@@ -13216,29 +13149,8 @@ function documentsCardEntry(ctx: CodekbCtx): InlineContextEntry | null {
   }
 }
 
-function inlineContextRoster(
-  node: GraphStage,
-  codekbCtx?: CodekbCtx,
-  depth: string | null = null,
-): { paths: string[]; warnings: string[]; lead: InlineContextEntry | null; methodology: number } {
-  const warnings: string[] = [];
-  const entries = inlineContextEntries(node, codekbCtx, warnings, depth);
-  const { paths, omitted } = capInlineContextPaths(entries.map((e) => e.rel));
-  // The cap keeps a prefix, so the kept methodology is the end of the list.
-  const kept = new Set(paths);
-  const methodology = entries.filter((e) => e.methodology === true && kept.has(e.rel)).length;
-  // The person reads this line (the skill shows context warnings as written),
-  // so it is about their work: no field name, no byte cap.
-  if (omitted > 0) warnings.push(omittedContextWarning(omitted));
-  // The lead's persona, first on the list, which the step carries itself
-  // when it can (lead_persona).
-  const lead = entries.find((e) => e.persona === true && e.agent === node.lead_agent) ?? null;
-  return {
-    paths,
-    warnings: boundedContextWarnings(warnings),
-    lead: lead !== null && paths[0] === lead.rel ? lead : null,
-    methodology,
-  };
+function stageInlineContextRoster(node: GraphStage, ctx?: CodekbCtx, depth: string | null = null) {
+  return inlineContextRoster(node, ctx && { ...ctx, documentsCard: () => documentsCardEntry(ctx) }, depth);
 }
 
 // A step that does not carry the lead's persona lists its file first again,
@@ -13250,36 +13162,6 @@ function listLeadPersona(directive: RunStageDirective): void {
   directive.inline_context_paths = [lead.path, ...directive.inline_context_paths];
 }
 
-function boundedContextWarnings(warnings: string[]): string[] {
-  if (
-    Buffer.byteLength(JSON.stringify(warnings), "utf-8") <=
-      CONTEXT_WARNINGS_MAX_BYTES
-  ) {
-    return warnings;
-  }
-
-  const kept: string[] = [];
-  for (let i = 0; i < warnings.length; i++) {
-    const omitted = warnings.length - i - 1;
-    const summary = omitted > 0
-      ? `Warning: ${omitted} additional optional persona/knowledge warning(s) were omitted from this directive. Inspect the configured context directories and repair missing, unreadable, or invalid UTF-8 files.`
-      : null;
-    const candidate = [...kept, warnings[i], ...(summary ? [summary] : [])];
-    if (
-      Buffer.byteLength(JSON.stringify(candidate), "utf-8") >
-        CONTEXT_WARNINGS_MAX_BYTES
-    ) {
-      break;
-    }
-    kept.push(warnings[i]);
-  }
-
-  const omitted = warnings.length - kept.length;
-  return [
-    ...kept,
-    `Warning: ${omitted} additional optional persona/knowledge warning(s) were omitted from this directive. Inspect the configured context directories and repair missing, unreadable, or invalid UTF-8 files.`,
-  ];
-}
 
 // Build a run-stage directive by reading the routing fields straight off the
 // compiled graph node. consumes/produces carry resolved active-record paths:
@@ -13356,7 +13238,7 @@ function buildRunStageDirective(
   // all read the same answer, so they can never disagree), and the step then
   // carries only the lead's persona and lists only the lead's knowledge.
   const effectiveSupports = effectiveSupportAgents(node, scope, stateContent);
-  const inlineContext = inlineContextRoster({ ...node, support_agents: effectiveSupports }, codekbCtx, depth);
+  const inlineContext = stageInlineContextRoster({ ...node, support_agents: effectiveSupports }, codekbCtx, depth);
   const ruleEntries = codekbCtx
     ? rulesContentEntries(node, codekbCtx.projectDir, codekbCtx.space)
     : null;
@@ -26178,7 +26060,7 @@ function checkStageCompletionEvidence(
     ...node,
     support_agents: supportAgentsAtOpenGate(pd, node, scope, stateContent),
   };
-  return checkEnsembleEvidence(
+  const ensemble = checkEnsembleEvidence(
     effNode,
     slug,
     pd,
@@ -26190,6 +26072,9 @@ function checkStageCompletionEvidence(
       unitKinds,
     },
   );
+  if (!ensemble.ok) return ensemble;
+  const subagentRefusal = settledSwarm ? null : subagentEvidenceRefusal(pd, node);
+  return subagentRefusal ? { ok: false, message: subagentRefusal } : ensemble;
 }
 
 // Handle `report --single --stage <slug> --result <outcome>`: complete the
@@ -26294,6 +26179,11 @@ function handleSingleReport(
     emit(errorDirective(pipelineEvidence.message));
     return;
   }
+  const subagentRefusal = subagentEvidenceRefusal(pd, node, true);
+  if (subagentRefusal) {
+    emit(errorDirective(subagentRefusal));
+    return;
+  }
   // An isolated run honours the collaborators switch via its recorded scope
   // (isolated reports carry no main state, so resolution falls to the scope
   // default). A lead-only run owes no contribution evidence.
@@ -26323,6 +26213,7 @@ function handleSingleReport(
     emit(planWaits);
     return;
   }
+  const fallbackNotice = subagentFallbackNotice(pd, node, true);
   const completionError = appendSingleStageAuditEvents(pd, [{
     eventType: "STAGE_COMPLETED",
     fields: {
@@ -26346,6 +26237,7 @@ function handleSingleReport(
     reason:
       `Single-stage run of "${node.slug}" committed under synthetic workflow "${wfId}". ` +
       "The main workflow's Current Stage is untouched.",
+    ...(fallbackNotice ? { change_notices: [fallbackNotice] } : {}),
     ...(node.slug === "reverse-engineering" && codekbMatchesCode(pd)
       ? { narration: "The code knowledge base now matches the code." }
       : {}),

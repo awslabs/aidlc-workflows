@@ -8,6 +8,10 @@ AI-DLC specialists must load as named Devin profiles without forking shared pers
 
 ## Current implementation
 
+If the person chooses to run a subagent stage in the chat after its lead could
+not work, the conductor loads that lead's persona and ordered team and shipped
+knowledge from the engine's fallback response before doing the work.
+
 Flat `.devin/agents/aidlc-<role>-agent.md` files are custom profiles. Devin derives the identifier from the file, overridden by `name:`; the body supplies the profile's system prompt. Naming a persona only in task text is not equivalent to selecting its profile. Since the `b8d9bdc3` merge the packager rewrites persona references from `aidlc/spaces/<active-space>/memory/` to `aidlc/active-memory/` — the engine's git-ignored copy of the active space's memory — the same rewrite cursor, opencode, and Copilot get; the generated profile bodies read the active-memory copy rather than the space path.
 
 Shared `display_name`, `examples`, `disallowedTools`, and `maxTurns` metadata is retained where authored. Devin's documented profile frontmatter fields are exactly `name`, `description`, `model`, `allowed-tools` (alias `tools`), and `max-nesting` (3000.11.3 bundle, `subagents.mdx:296-303`), so `disallowedTools` and `maxTurns` are inert on Devin; prior native diagnostics reported CFG005 warnings. Retention is deliberate — the same bodies render on every harness — with one noted consequence: the two review-only persona bodies still describe `maxTurns: 60` as a HARD cap that Devin does not enforce (open finding in the index). AI-DLC's own metadata parser still requires `display_name` consistently. Do not recreate the removed field-stripper or Devin-only parser exemption to silence warnings.

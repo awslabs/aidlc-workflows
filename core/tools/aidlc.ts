@@ -828,7 +828,7 @@ export const ROUTES: readonly Route[] = [
     group: "log",
     kind: "noun-passthrough",
     classification: "passthrough",
-    verbs: ["decision", "answer", "answers", "review", "link", "install", "change"],
+    verbs: ["decision", "answer", "answers", "review", "link", "install", "change", "fallback"],
     tool: TOOLS.log,
     verbHelp: true,
     ...HIDDEN_ENGINE,

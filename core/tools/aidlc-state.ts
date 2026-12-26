@@ -28,6 +28,7 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import { subagentEvidenceRefusal, subagentFallbackNotice } from "./aidlc-subagent-evidence.ts";
 import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
 import { buildStartListing, remoteBranchCopies, unitSourceManifests } from "./aidlc-brought-files.ts";
 import {
@@ -4509,10 +4510,35 @@ function verifyGateOpeningGuards(
   verifyStageArtifacts(pd, stage, "present-approval-gate", personCall !== undefined);
   verifySummaryConfirmationPrecondition(pd, content, stage);
   verifyPipelineLinkPrecondition(pd, stage);
+  verifySubagentLeadPrecondition(pd, content, stage);
   if (!reviewerGateGuardDisabled()) {
     verifyReviewerPrecondition(pd, content, stage, "present-approval-gate", true, personCall, keptReview);
   }
   sayEditedReview(pd, content, stage);
+  saySubagentFallback(pd, stage);
+}
+
+function saySubagentFallback(pd: string, stage: StageEntry, unit?: string): void {
+  const fallbackNotice = subagentFallbackNotice(pd, stage, false, unit);
+  if (!changeControlPreflight && fallbackNotice && !saidAtGate.has(fallbackNotice)) {
+    saidAtGate.add(fallbackNotice);
+    console.log(JSON.stringify({ change_notices: [fallbackNotice] }));
+  }
+}
+
+function verifySubagentLeadPrecondition(
+  pd: string, content: string, stage: StageEntry,
+  action: ReviewerPreconditionAction = "complete", unit?: string,
+): void {
+  if (stage.mode !== "subagent" || isSettledSwarmForArtifactGuard(pd, stage, content)) return;
+  const message = subagentEvidenceRefusal(pd, stage, false, unit);
+  if (message) refuseStateGuard(pd, content, stage, {
+    code: "SUBAGENT_EVIDENCE_MISSING",
+    blockedAction: action,
+    invariant: "The current attempt has a lead subagent completion or a person-authorized fallback.",
+    userMessage: message,
+    ...(unit ? { unit } : {}),
+  });
 }
 
 // The gate tells the person, once and in one line, when the review it stands
@@ -7051,6 +7077,7 @@ function verifyTeamUnitGateEvidence(
         summaryCoverage: summary.summaryCoverage,
       });
     }
+    verifySubagentLeadPrecondition(pd, content, stage, action, context.unit);
     verifyReviewerPreconditionForUnit(
       pd,
       content,
@@ -7060,6 +7087,7 @@ function verifyTeamUnitGateEvidence(
       personCall,
     );
     if (stage.workspace_requires) verifyStageArtifacts(pd, stage, action, personCall !== undefined);
+    if (action === "present-approval-gate") saySubagentFallback(pd, stage, context.unit);
   }
 }
 
@@ -7182,6 +7210,7 @@ function admitStageAction(
       verifyStageArtifacts(pd, stage, "complete", options.personCall !== undefined);
       verifySummaryConfirmationPrecondition(pd, stateContent, stage);
       verifyPipelineLinkPrecondition(pd, stage, true);
+      if (!alreadyCompleted) verifySubagentLeadPrecondition(pd, stateContent, stage);
       verifyReviewerPrecondition(pd, stateContent, stage, "complete", true, options.personCall);
       if (!alreadyCompleted) {
         verifyConstructionCheckpointPrecondition(pd, stateContent, stage, options.action);
@@ -7203,6 +7232,7 @@ function admitStageAction(
       verifyStageArtifacts(pd, stage);
       verifySummaryConfirmationPrecondition(pd, stateContent, stage);
       verifyPipelineLinkPrecondition(pd, stage);
+      verifySubagentLeadPrecondition(pd, stateContent, stage);
       verifyConstructionCheckpointPrecondition(pd, stateContent, stage, options.action);
     }
   });

@@ -36,6 +36,10 @@ Four distinctions are essential:
 
 Read DEVIN-01–06 for the integration architecture, DEVIN-07–12 for behavioral boundaries and failures discovered during the port, and DEVIN-13–14 before changing the support baseline or validating an upgrade.
 
+DEVIN-03 and DEVIN-07 describe the recorded, person-authorized option to run a
+subagent stage in the chat. This path is covered by regression tests; attended
+validation remains outstanding.
+
 ## Upstream merge `b8d9bdc3` (2026-10-09)
 
 Merge `a6f8597a` brought upstream/main `b8d9bdc3` (592 commits) onto the branch, followed by parity commits `32f2a6f4`–`402f5754`. What it changed for each finding:

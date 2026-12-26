@@ -9,6 +9,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendAuditEntry } from "../tools/aidlc-audit.ts";
+import { leadDispatchFields, leadOutcomeFields } from "../tools/aidlc-subagent-evidence.ts";
 import {
   workflowParticipation,
   type ClaudeCodeHookInput,
@@ -82,7 +83,10 @@ export function recordSubagentDispatch(projectDir: string, rawSessionId: unknown
       : undefined;
     appendAuditEntry(
       "SUBAGENT_DISPATCHED",
-      copy ? { "Agent Type": copy.reviewer, "Dispatch Agent": agentType } : { "Agent Type": agentType },
+      copy ? { "Agent Type": copy.reviewer, "Dispatch Agent": agentType } : {
+        "Agent Type": agentType,
+        ...leadDispatchFields(projectDir, selection, agentType),
+      },
       projectDir,
       intent,
       space,
@@ -196,6 +200,11 @@ export async function run(input: string): Promise<number> {
   const fields: Record<string, string> = {
     "Agent Type": agentType,
   };
+  try {
+    if (dispatchAgent === null) Object.assign(fields, leadOutcomeFields(projectDir, selection, agentType, !emptyReport && !startFailed));
+  } catch (e) {
+    recordHookDrop(projectDir, "log-subagent", `lead outcome not recorded: ${errorMessage(e)}`, intent, space);
+  }
   if (dispatchAgent !== null) fields["Dispatch Agent"] = dispatchAgent;
   if (agentId) fields["Agent ID"] = agentId;
   if (startFailed) {

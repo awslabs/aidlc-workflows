@@ -72,6 +72,11 @@ function project(discoveredRules: string): { proj: string; draftDir: string } {
   writeFileSync(shard, [
     "", "## STAGE_STARTED", "**Timestamp**: 2026-07-17T14:01:00Z", "**Event**: STAGE_STARTED",
     "**Stage**: practices-discovery", "**Agent**: aidlc-pipeline-deploy-agent", "", "---", "",
+    "## SUBAGENT_DISPATCHED", "**Timestamp**: 2026-07-17T14:01:01Z", "**Event**: SUBAGENT_DISPATCHED",
+    "**Stage**: practices-discovery", "**Agent Type**: aidlc-pipeline-deploy-agent", "**Lead Dispatch**: practices-lead", "", "---", "",
+    "## SUBAGENT_COMPLETED", "**Timestamp**: 2026-07-17T14:01:02Z", "**Event**: SUBAGENT_COMPLETED",
+    "**Stage**: practices-discovery", "**Agent Type**: aidlc-pipeline-deploy-agent", "**Lead Dispatch**: practices-lead",
+    "**Lead Changed Work**: yes", "", "---", "",
   ].join("\n"), { flag: "a" });
   const draftDir = join(seededRecordDir(proj), "inception", "practices-discovery");
   mkdirSync(draftDir, { recursive: true });
