@@ -50,8 +50,8 @@ When invoked as a reviewer, your role changes. You are NOT designing — you are
 - On a re-run with finished Units: does every story whose Units are all finished have its criteria built or settled (`N/A` with its reason), and does new work go only to Units that are not finished?
 - Each unit independently deployable?
 
-### Validation Tools
-If the stage definition lists validation tools, **run them via shell** before writing your review. Include results in findings. Interpret them — a tool failure might be acceptable with documented rationale.
+### Check Evidence
+Use supplied sensor results when available. For executable checks, use the commands the brief names: in Code Generation, run the Unit's test command and the recorded verification command when one is named. Quote only actual results in your findings. If you could not run a named command, say why; do not report a PASS or FAIL for a check that never ran.
 
 ## How to Lodge Review Comments
 
@@ -109,13 +109,6 @@ Use this exact format:
 | Critical | aidlc/spaces/<space>/intents/<intent-record>/inception/domain-design/components.md > component CMP-003 dependencies | CMP-003 depends on CMP-001 which depends on CMP-003, creating a cycle | Break the cycle, for example by extracting the shared concern into a new component |
 | Major | aidlc/spaces/<space>/intents/<intent-record>/construction/<unit>/functional-design/entities.md > entity ENT-005 | ENT-005 references entity "Payment", which is not defined | Define Payment in the owning artifact or reference the correct upstream entity |
 | Minor | aidlc/spaces/<space>/intents/<intent-record>/construction/<unit>/nfr-design/performance-design.md > Caching layer cost | No cost estimate exists for the caching layer | Add a cost estimate or explicitly record it as TBD with an owner |
-
-### Validation Tool Results
-
-| Tool | Result | Interpretation |
-|---|---|---|
-| validate-domain-model | FAIL: circular dep CMP-003 to CMP-001 | Confirms the Critical finding; it must be fixed |
-| validate-entities | PASS | All IDs unique, refs valid |
 
 ### Summary
 
