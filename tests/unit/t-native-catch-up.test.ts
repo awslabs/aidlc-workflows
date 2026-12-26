@@ -1,4 +1,4 @@
-// covers: file:core/hooks/aidlc-session-start.ts, function:moveReposManifestIntoAidlc, file:core/tools/aidlc-lifecycle.ts
+// covers: file:core/hooks/aidlc-session-start.ts, function:moveReposManifestIntoAidlc, file:core/tools/aidlc-lifecycle.ts, file:core/tools/aidlc-plugin.ts
 //
 // After `aidlc update`, each project catches up the next time it is opened: a
 // native install's hooks run the machine's release, so the first chat's start in
@@ -18,6 +18,9 @@
 // refresh and a sync take turns on the sync's own lock: the refresh waits for
 // it, without it leaves the files to the next start, and says that AI-DLC's
 // files were updated only when they were.
+// While a rebase, merge, cherry-pick or revert of the person's is stopped in the
+// project, neither writes at a chat's start: git goes on, and a later start
+// brings both in. A sync the person types runs all the same.
 // The release comes through a served mirror, as an organisation's would; the
 // project's hooks run through the shell Claude Code uses (Git Bash on Windows).
 
@@ -834,5 +837,168 @@ describe.skipIf(SKIP_REASON !== null)("each project catches up the next time it 
       await expectBothIn(dir, plugin);
     });
   }
+
+  // The person's own git with one line changed on both sides, so a rebase, merge, cherry-pick or revert of
+  // it stops at a conflict in notes.txt.
+  const STOPPED = {
+    rebase: ["rebase", "main"],
+    merge: ["merge", "main"],
+    "cherry-pick": ["cherry-pick", "main"],
+    revert: ["revert", "--no-edit", "one"],
+  } as const;
+  function partedNotes(dir: string): void {
+    const commit = (text: string): void => {
+      writeFileSync(join(dir, "notes.txt"), `${text}\n`);
+      git(dir, ["add", "notes.txt"]);
+      git(dir, ["commit", "-q", "-m", text]);
+    };
+    commit("zero");
+    commit("one");
+    git(dir, ["tag", "one"]);
+    git(dir, ["checkout", "-q", "-b", "feature"]);
+    commit("two");
+    git(dir, ["checkout", "-q", "main"]);
+    commit("three");
+    git(dir, ["checkout", "-q", "feature"]);
+  }
+  function stopAtConflict(dir: string, operation: keyof typeof STOPPED): void {
+    const begun = spawnSync("git", [...STOPPED[operation]], { cwd: dir, encoding: "utf-8", env });
+    expect(begun.status, begun.stdout + begun.stderr).toBe(1);
+    expect(git(dir, ["status", "--porcelain", "--", "notes.txt"])).toMatch(/^(?:UU|AA) notes\.txt$/);
+  }
+  const shown = (dir: string): string => git(dir, ["status", "--porcelain", "-uall"]);
+  const pluginHook = (plugin: NodeJS.ProcessEnv): string =>
+    (JSON.parse(readFileSync(join(plugin.CLAUDE_PLUGIN_ROOT ?? "", "hooks", "hooks.json"), "utf-8")) as {
+      hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> };
+    }).hooks.SessionStart[0].hooks[0].command;
+  // A chat's start as Claude Code makes it: AI-DLC's start hook and the plugin's own, together.
+  async function chatStarts(dir: string, plugin: NodeJS.ProcessEnv): Promise<{ start: string; sync: string }> {
+    const { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT } = plugin;
+    const [start, sync] = await Promise.all([
+      startBeside(dir, hookCommand(dir, "SessionStart"), { CLAUDE_CONFIG_DIR }),
+      startBeside(dir, pluginHook(plugin), { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT }),
+    ]);
+    for (const one of [start, sync]) expect(one.status, one.stdout + one.stderr).toBe(0);
+    return { start: start.stdout, sync: sync.stdout + sync.stderr };
+  }
+  // The sync as the agent runs it for a person who typed it: the chat's shell has no plugin folder in it.
+  function typedSync(dir: string, options = "", extra: NodeJS.ProcessEnv = {}): string {
+    const r = spawnSync(shell, ["-c", `aidlc engine plugin sync${options}`], {
+      cwd: dir, encoding: "utf-8", env: { ...env, ...extra }, input: "", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    return r.stdout;
+  }
+  const syncUndone = (dir: string, folder = ".claude"): void => {
+    git(dir, ["checkout", "-q", "--", folder, "aidlc"]);
+    git(dir, ["clean", "-fdq", "--", folder, "aidlc"]);
+  };
+  const SYNCED = "plugin sync complete: 1 plugin(s)";
+
+  for (const due of ["the plugin", "the update and the plugin"] as const) {
+    test(`a rebase stopped at a conflict goes on after a chat's start with ${due} due, and the next start brings in all of it`, async () => {
+      const dir = project(due === "the plugin" ? stampedTree(AIDLC_VERSION) : earlierTree, { tracked: false });
+      partedNotes(dir);
+      stopAtConflict(dir, "rebase");
+      const plugin = installedPlugin();
+      const before = shown(dir);
+      const waited = await chatStarts(dir, plugin);
+      expect(shown(dir)).toBe(before);
+      expect(waited.sync).toBe("");
+      expect(waited.start).not.toContain("updated its own files");
+      writeFileSync(join(dir, "notes.txt"), "both\n");
+      git(dir, ["add", "notes.txt"]);
+      const wentOn = spawnSync("git", ["rebase", "--continue"], { cwd: dir, encoding: "utf-8", env: { ...env, GIT_EDITOR: "true" } });
+      expect(wentOn.status, wentOn.stdout + wentOn.stderr).toBe(0);
+      expect(git(dir, ["show", "--name-only", "--format=", "HEAD"])).toBe("notes.txt");
+      expect((await chatStarts(dir, plugin)).sync).toContain(SYNCED);
+      await expectBothIn(dir, plugin);
+    });
+  }
+
+  test("a stopped merge, cherry-pick or revert keeps a plugin's news for a later start too", async () => {
+    const dir = project(stampedTree(AIDLC_VERSION), { tracked: false });
+    partedNotes(dir);
+    const plugin = installedPlugin();
+    for (const operation of ["merge", "cherry-pick", "revert"] as const) {
+      stopAtConflict(dir, operation);
+      const before = shown(dir);
+      expect((await chatStarts(dir, plugin)).sync, operation).toBe("");
+      expect(shown(dir), operation).toBe(before);
+      git(dir, [operation, "--abort"]);
+    }
+  });
+
+  test("a sync they type in the middle of a rebase runs and says what it always says, with any option too", async () => {
+    const dir = project(stampedTree(AIDLC_VERSION), { tracked: false });
+    partedNotes(dir);
+    stopAtConflict(dir, "rebase");
+    const plugin = installedPlugin();
+    const { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT } = plugin;
+    expect(typedSync(dir, "", { CLAUDE_CONFIG_DIR })).toStartWith(`${SYNCED}\ntest-pro's rules are in team.md`);
+    await expectBothIn(dir, { CLAUDE_CONFIG_DIR });
+    // A start with nothing new has nothing to keep for later, and prints its line as ever.
+    expect((await chatStarts(dir, plugin)).sync).toBe(`${SYNCED}\n`);
+    // No hook passes an option of theirs, so one is typed whatever the shell holds.
+    syncUndone(dir);
+    const answered = JSON.parse(typedSync(dir, " --json", { CLAUDE_CONFIG_DIR, CLAUDE_PLUGIN_ROOT })) as { ok: boolean; data: { synced: string[] } };
+    expect([answered.ok, answered.data.synced]).toEqual([true, ["test-pro"]]);
+    await expectBothIn(dir, { CLAUDE_CONFIG_DIR });
+  });
+
+  test("a plugin AI-DLC cannot use is said once, by the start after the rebase", async () => {
+    const dir = project(stampedTree(AIDLC_VERSION), { tracked: false });
+    partedNotes(dir);
+    stopAtConflict(dir, "rebase");
+    const plugin = installedPlugin();
+    const manifest = join(plugin.CLAUDE_PLUGIN_ROOT ?? "", ".aidlc-plugin", "plugin.json");
+    writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, "utf-8")), dependencies: ["core@>=99.0.0"] }));
+    const before = shown(dir);
+    expect((await chatStarts(dir, plugin)).sync).toBe("");
+    expect(shown(dir)).toBe(before);
+    git(dir, ["rebase", "--abort"]);
+    const said = [(await chatStarts(dir, plugin)).sync, (await chatStarts(dir, plugin)).sync];
+    expect(said.map((text) => text.includes("99.0.0"))).toEqual([true, false]);
+  });
+
+  // Kiro hands its hook no plugin folder, and the hook's command reads as one typed: the event on stdin tells them apart.
+  test("on Kiro, the plugin's own hook waits for a later start, and the same command typed runs", async () => {
+    const tree = join(REPO_ROOT, "dist-release", "kiro-ide");
+    const dir = realpathSync(mkdtempSync(join(root, "kiro-stopped-")));
+    git(dir, ["init", "-q", "-b", "main"]);
+    git(dir, ["config", "user.name", "lee"]);
+    git(dir, ["config", "user.email", "lee@example.test"]);
+    const configured = sh(dir, `aidlc config --project-dir "${dir.replaceAll("\\", "/")}" --harness kiro-ide --quiet --from "${tree.replaceAll("\\", "/")}"`);
+    expect(configured.status, configured.stdout + configured.stderr).toBe(0);
+    cpSync(join(REPO_ROOT, "dist", "plugins", "test-pro", "kiro-ide", ".kiro"), join(dir, ".kiro"), { recursive: true });
+    git(dir, ["add", "-A"]);
+    git(dir, ["commit", "-q", "-m", "setup"]);
+    partedNotes(dir);
+    stopAtConflict(dir, "rebase");
+    const registered = JSON.parse(readFileSync(join(dir, ".kiro", "hooks", "aidlc-test-pro-compose.json"), "utf-8")) as {
+      hooks: Array<{ action: { command: string } }>;
+    };
+    const before = shown(dir);
+    const hook = await startBeside(dir, registered.hooks[0].action.command);
+    expect([hook.status, hook.stdout, hook.stderr]).toEqual([0, "", ""]);
+    expect(shown(dir)).toBe(before);
+    const options = " --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-test-pro";
+    // Typed with nothing on stdin, and with stdin closed.
+    for (const stdin of ["", " <&-"]) {
+      expect(typedSync(dir, `${options}${stdin}`)).toStartWith(SYNCED);
+      expect(shown(dir)).not.toBe(before);
+      syncUndone(dir, ".kiro");
+      expect(shown(dir)).toBe(before);
+    }
+    // From a shell that leaves stdin open and sends nothing, it runs as well, and the command ends.
+    const open = Bun.spawn([shell, "-c", `aidlc engine plugin sync${options}`], {
+      cwd: dir, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    const [status, stdout, stderr] = await Promise.all([open.exited, new Response(open.stdout).text(), new Response(open.stderr).text()]);
+    open.stdin.end();
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toStartWith(SYNCED);
+    expect(shown(dir)).not.toBe(before);
+  });
 
 });

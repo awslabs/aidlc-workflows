@@ -4025,7 +4025,9 @@ The command validates names, writes `.claude/tools/data/harness.json`, strips a 
 
 `/aidlc plugin sync` (`aidlc engine plugin sync`) runs installed plugin compose
 hooks from the host's plugin inventory, and prints `plugin sync complete: <n>
-plugin(s)` when it is done. It is safe to run repeatedly. It composes base
+plugin(s)` when it is done. It is safe to run repeatedly. While a rebase, merge,
+cherry-pick or revert is stopped in the project, a sync that a chat's start
+begins waits for a later chat's start; one you type runs. It composes base
 plugins first, then the plugins built on them (a plugin builds on core and at
 most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built

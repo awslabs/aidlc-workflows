@@ -333,7 +333,11 @@ A plugin installed twice, an old `aidlc-<name>` copy beside its rebuilt one, is
 bases first (§8), regenerates graph and runner surfaces, writes composition and ownership records,
 diffs the staged project against the copy it started from, and submits one
 project transaction. One sync is at work in a project at a time, and the refresh a
-chat's start makes after `aidlc update` waits its turn on the same lock. Expected-state checks reject a file sync would write that
+chat's start makes after `aidlc update` waits its turn on the same lock. While a
+rebase, merge, cherry-pick or revert is stopped in the project
+(`gitOperationUnderWay`, the refresh's own check), a sync that a chat's start
+begins waits for a later chat's start, as the refresh does, and prints nothing;
+one you type runs. Expected-state checks reject a file sync would write that
 another session changed meanwhile (edits to other files are kept); sync then
 starts once more from a fresh copy, and if one changed again it changes nothing
 and names the file and the command to run again. A commit failure rolls back all
