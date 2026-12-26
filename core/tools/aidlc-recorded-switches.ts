@@ -452,13 +452,14 @@ function keptOffInFiles(projectDir: string, files: readonly SettingsTarget[], sa
 }
 
 // How a line names the setting a switch turns off: a check by its label and
-// what it is for; sensors and learnings, which take no decision from the
-// person and so stay out of the switch-off notices, by their own names.
+// what it is for; sensors, learnings and collaborators, which take no decision
+// from the person and so stay out of the switch-off notices, by their own names.
 function backOnSubject(name: string): { said: string; is: "is" | "are"; it: "it" | "them" } | null {
   const label = PERSON_CHECK_SWITCH_LABELS[name as RecordableProjectBypass];
   if (label !== undefined) return { said: `the ${label}${settingPurpose(label)}`, is: "is", it: "it" };
   if (name === "AIDLC_DISABLE_SENSORS") return { said: "sensors", is: "are", it: "them" };
   if (name === "AIDLC_DISABLE_LEARNINGS") return { said: "learnings", is: "are", it: "them" };
+  if (name === "AIDLC_DISABLE_COLLABORATORS") return { said: "collaborators", is: "are", it: "them" };
   return null;
 }
 

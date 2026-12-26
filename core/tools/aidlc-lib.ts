@@ -39172,7 +39172,7 @@ export const CEREMONY_FIELDS: Record<CeremonyKey, string> = {
   collaborators: "Collaborators",
 };
 /** Global kill switches; "1" forces off. Recordable via config flags --bypass. */
-export const CEREMONY_ENV: Record<CeremonyKey, string> = {
+export const CEREMONY_ENV: Record<CeremonyKey, RecordableProjectBypass> = {
   sensors: "AIDLC_DISABLE_SENSORS",
   learnings: "AIDLC_DISABLE_LEARNINGS",
   summary_confirmation: "AIDLC_DISABLE_SUMMARY_CONFIRMATION",

@@ -36,14 +36,15 @@ export const RECORDABLE_PROJECT_BYPASSES = [
   "AIDLC_DISABLE_SENSORS",
   "AIDLC_DISABLE_LEARNINGS",
   "AIDLC_DISABLE_SUMMARY_CONFIRMATION",
+  "AIDLC_DISABLE_COLLABORATORS",
 ] as const;
 
 export type RecordableProjectBypass =
   (typeof RECORDABLE_PROJECT_BYPASSES)[number];
 
 // The recorded switches that take a check away from the person, in the words
-// the person hears while one is off. Usage tracking, sensors and learnings take
-// no decision from them, so they stay quiet.
+// the person hears while one is off. Usage tracking, sensors, learnings and
+// collaborators take no decision from them, so they stay quiet.
 export const PERSON_CHECK_SWITCH_LABELS: Readonly<
   Partial<Record<RecordableProjectBypass, string>>
 > = {

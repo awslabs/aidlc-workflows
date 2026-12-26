@@ -86,6 +86,26 @@ describe("t337 ceremony resolution", () => {
     });
   }
 
+  // A ceremony whose switch is missing from RECORDABLE_PROJECT_BYPASSES makes
+  // the settings file unreadable here.
+  for (const key of CEREMONY_KEYS) {
+    test(`${key}: its kill switch can be recorded for the project`, () => {
+      const proj = createTestProject();
+      tempDirs.push(proj);
+      writeFileSync(
+        join(proj, "aidlc.settings.json"),
+        JSON.stringify({ schemaVersion: 1, flags: { schemaVersion: 1, bypasses: [CEREMONY_ENV[key]] } }),
+      );
+      withEnvAndFreshCaches(POLICY_ENV, () => {
+        const intent = `- **${CEREMONY_FIELDS[key]}**: on (set by you)\n`;
+        expect(resolveCeremony(key, "feature", intent, {}, proj)).toMatchObject({
+          value: "off",
+          source: `${CEREMONY_ENV[key]} in aidlc.settings.json`,
+        });
+      });
+    });
+  }
+
   test("malformed intent values fall through and remain visible for diagnosis", () => {
     withEnvAndFreshCaches(POLICY_ENV, () => {
       expect(resolveCeremony("sensors", "classic", "- **Sensors**: maybe (set by you)\n")).toEqual({
