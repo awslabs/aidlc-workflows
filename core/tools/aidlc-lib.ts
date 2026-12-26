@@ -21100,6 +21100,10 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
   ".ruff_cache",
   ".tox",
   ".venv",
+  // What `terraform init` downloads beside a root module (provider plugins and
+  // copies of remote modules); `init -upgrade` rewrites it, and the committed
+  // `.terraform.lock.hcl` beside it stays source.
+  ".terraform",
   ".vs",
   "DerivedData",
   "__pycache__",
