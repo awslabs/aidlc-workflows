@@ -23,7 +23,7 @@ import { dirname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { earlyStartBrought, UPDATE_COMMIT_ASK, updateCommitAskedMark } from "./aidlc-unit-teams.ts";
-import { replyTurnsAfter } from "./aidlc-record-core.ts";
+import { MESSAGES_LEFT_OUT_LEAD, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { remoteBranchCopies } from "./aidlc-brought-files.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -35,6 +35,7 @@ import {
   changeControlSourceLabel,
   claimAttemptFields,
   collectStalePlanApprovalReceipts,
+  codexRolloutPath,
   composeGateOpen,
   conversationHasNotJoined,
   engineAskMark,
@@ -42,6 +43,8 @@ import {
   hookStandsOutside,
   errorMessage,
   fenceSwitchSentence,
+  firstLine,
+  validSessionId,
   getField,
   isoTimestamp,
   isReadOnlyEngineProbe,
@@ -1111,6 +1114,37 @@ export function gateNoticesInBox(projectDir: string): boolean {
     process.env.AIDLC_UNATTENDED !== "1";
 }
 
+// Which of the chat's marked lines a hook shows the person itself, so that no
+// step hands them out: all of them where the box carries a gate's lines; on
+// Codex, whose terminal draws a hook's `systemMessage` under the command, only the one on
+// what a cut step goes without, where the engine left it to the hook (inCodexTerminal);
+// null where a step carries them all.
+export function linesAHookShows(projectDir: string): { lead?: string } | null {
+  if (gateNoticesInBox(projectDir)) return {};
+  return runtimeHarnessName(projectDir) === "codex" && process.env.AIDLC_UNATTENDED !== "1"
+    ? { lead: MESSAGES_LEFT_OUT_LEAD }
+    : null;
+}
+
+// Whether this chat runs in Codex's terminal, the one front of Codex where a
+// hook's line was seen drawn: the first line of Codex's own record of this very
+// thread names its originator, codex-tui there on 0.179.0 and 0.180.0. Read
+// only, as far as CODEX_SESSION_RECORD_MAX_BYTES in aidlc-lib.ts; any other name,
+// no record or any doubt is not the terminal, so a wrong reading costs the hook
+// and never the line.
+export function inCodexTerminal(session: string | null | undefined): boolean {
+  try {
+    const thread = validSessionId(session ?? undefined);
+    const rollout = thread === null ? null : codexRolloutPath(thread);
+    const line = rollout === null ? null : firstLine(rollout, 1024 * 1024);
+    const entry = line === null ? null : JSON.parse(line) as
+      { type?: unknown; payload?: { id?: unknown; originator?: unknown } | null } | null;
+    return entry?.type === "session_meta" && entry.payload?.id === thread && entry.payload.originator === "codex-tui";
+  } catch {
+    return false;
+  }
+}
+
 // Room kept for the agent's own question when the gate step is written, before
 // the question exists (126 recorded interactive gate questions ran 30 to 77
 // characters). Of the gate's lines, in order, each whole one that fits beside
@@ -1343,7 +1377,8 @@ export function composedPlanBoxInput(
 // The hook's line for the chat's marked lines, where the host draws a hook's
 // line to the person: taken off the chat's waiting lines first, so they are
 // shown once and no step hands them out. The shell hook shows the ordinary ones
-// (a move forward's) under the call that made them; one kept for the reply (a
+// (a move forward's; on Codex what a cut step goes without, linesAHookShows) under
+// the call that made them; one kept for the reply (a
 // landing settled by hand, a plan closed) waits for the call that ends the turn
 // in a question (showReplyLinesWithThisCall), the gate's box, or the Stop hook on
 // a stop that ends the turn (`reply`), as the person may be away until then.
@@ -1355,13 +1390,16 @@ export function markedLinesMessage(
   session: unknown,
   { reply = false }: { reply?: boolean } = {},
 ): string | null {
-  if (typeof session !== "string" || session === "" || !gateNoticesInBox(projectDir)) return null;
+  const shown = typeof session === "string" && session !== "" ? linesAHookShows(projectDir) : null;
+  if (typeof session !== "string" || shown === null) return null;
   try {
     const workflow = enterHookWorkflow(projectDir, session);
     let taken: string[] = [];
     try {
       if (!conversationHasNotJoined(workflow)) {
-        taken = pendingPersonLines(projectDir, session, { [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only" }).take();
+        taken = pendingPersonLines(projectDir, session, {
+          [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only", ...shown,
+        }).take();
       }
     } finally {
       workflow.restore();
