@@ -44,7 +44,8 @@
 // decision.
 
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { claimContribution, isContributionFile } from "../tools/aidlc-contribution-claims.ts";
 import {
   hookOutsideGate,
   enterHookWorkflow,
@@ -61,6 +62,7 @@ import {
   isoTimestamp,
   recordHookDrop,
   readActiveDirectiveMarker,
+  readAuditShardEvents,
   readRecordedSourceCheckouts,
   readStateFile,
   recordedCheckoutAt,
@@ -1028,6 +1030,67 @@ function perUnitReviewOwed(projectDir: string, stateContent: string | null): boo
 
 // --- Main ---------------------------------------------------------------------
 
+/**
+ * Whether this write would replace a collaborator's contribution file that
+ * another dispatch of the agent wrote, from a dispatch sent before that one
+ * finished (#929, aidlc-contribution-claims.ts). Only a helper's call carries
+ * the per-dispatch agent id this needs; a call with none passes. Refused: the
+ * reason is on stderr and the row in the audit. Any doubt (no record, a target
+ * that does not read, a ledger that cannot be locked) lets the write go, as the
+ * read scope does. AIDLC_DISABLE_ENSEMBLE_EVIDENCE=1, the ensemble evidence's
+ * own escape hatch, turns it off.
+ */
+function contributionWriteRefused(
+  projectDir: string,
+  parsed: ClaudeCodeHookInput,
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+): boolean {
+  const agentId = typeof parsed.agent_id === "string" ? parsed.agent_id.trim() : "";
+  if (agentId === "" || !["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash"].includes(toolName)) return false;
+  if (resolveProjectFlag("AIDLC_DISABLE_ENSEMBLE_EVIDENCE", process.env, projectDir) === "1") return false;
+  const agentType = typeof parsed.agent_type === "string" ? parsed.agent_type.trim() : "";
+  try {
+    const cwdField = (parsed as { cwd?: unknown }).cwd;
+    const cwd = typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir;
+    const recordRoot = dirname(dirname(reviewerDispatchPath(projectDir)));
+    const command = typeof toolInput?.command === "string" ? toolInput.command : "";
+    const targets = uniqueStrings([
+      ...writeTargets(toolName, toolInput, cwd),
+      ...(toolName === "Bash" ? shellPatchTargets(command, cwd) : []),
+    ].map((target) => resolve(cwd, target)));
+    const contributions = targets.filter((target) => isContributionFile(target, recordRoot));
+    if (contributions.length === 0) return false;
+    const events = readAuditShardEvents(projectDir);
+    const session = validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined);
+    for (const target of contributions) {
+      const claim = claimContribution(projectDir, target, agentId, agentType, events, Date.now(), session);
+      if (claim.ok) continue;
+      const shown = toPosix(relative(projectDir, target));
+      const who = claim.holder.agentType || agentType || "this collaborator";
+      process.stderr.write(
+        `"${shown}" holds the work of another dispatch of ${who}, ` +
+          `${claim.finished ? "which finished after this one was sent" : "which is still at work"}, ` +
+          "so this dispatch cannot replace it. Each dispatch keeps its own work. Stop and return without " +
+          "writing it. Send a collaborator again only after its earlier dispatch has returned; a file's " +
+          "size or time does not show that.\n",
+      );
+      recordGuardBlockedRow(projectDir, {
+        eventType: "REVIEWER_SCOPE_BLOCKED",
+        hook: HOOK_NAME,
+        reason: "contribution-writer",
+        tool: toolName,
+        target: shown,
+        session,
+      });
+      return true;
+    }
+  } catch (e) {
+    recordHookDrop(projectDir, HOOK_NAME, `contribution writer not checked: ${errorMessage(e)}`);
+  }
+  return false;
+}
+
 /** The dispatchable body (`aidlc hook reviewer-scope` requires an exported
  *  run(input)). Returns the exit code (0 allow, 2 block with the reason on
  *  stderr) instead of process.exit so the compiled-binary route can relay the
@@ -1147,6 +1210,8 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
       return 2;
     }
   }
+
+  if (!outside && contributionWriteRefused(projectDir, parsed, toolName, toolInput)) return 2;
 
   // The deterministic off-switch applies only to reviewer read-scope
   // enforcement. Mandatory claimed-checkout ownership was handled above.

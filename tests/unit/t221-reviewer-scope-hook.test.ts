@@ -707,6 +707,7 @@ function scratchProject(): string {
     "aidlc-review-records.ts",
     "aidlc-unit-dag.ts",
     "aidlc-subagent-inflight.ts",
+    "aidlc-contribution-claims.ts",
     "aidlc-git.ts",
     "aidlc-record-core.ts",
     "aidlc-learned-date.ts",
