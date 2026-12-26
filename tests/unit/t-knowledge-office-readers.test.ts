@@ -130,6 +130,40 @@ function wordAt(main: string, target: string, type?: string): Buffer {
   return zipOf(wordParts(main, target, type));
 }
 
+const run = (content: string) => `<w:r>${content}</w:r>`;
+const words = (content: string) => run(`<w:t xml:space="preserve">${content}</w:t>`);
+const para = (content: string, mark = "") => `<w:p><w:pPr><w:rPr>${mark}</w:rPr></w:pPr>${content}</w:p>`;
+const from = (content: string) => `<w:moveFromRangeStart w:id="1" w:name="move1"/><w:moveFrom w:id="2" w:author="A">${content}</w:moveFrom><w:moveFromRangeEnd w:id="1"/>`;
+const to = (content: string) => `<w:moveToRangeStart w:id="3" w:name="move1"/><w:moveTo w:id="4" w:author="A">${content}</w:moveTo><w:moveToRangeEnd w:id="3"/>`;
+const FROM_MARK = '<w:moveFrom w:id="5" w:author="A"/>';
+const TO_MARK = '<w:moveTo w:id="6" w:author="A"/>';
+const grid = (rows: string[][]) => `<w:tbl>${rows.map((cells) => `<w:tr>${cells.map((c) => `<w:tc>${c}</w:tc>`).join("")}</w:tr>`).join("")}</w:tbl>`;
+const CODES = [["Code", "Owner"], ["A1", "Ana"]];
+
+const MOVES: ReadonlyArray<readonly [string, string, string]> = [
+  ["a sentence",
+    para(words("First.")) + para(from(words("Moved.")), FROM_MARK) + para(words("Second.")) + para(to(words("Moved.")), TO_MARK),
+    "First.\n\nSecond.\nMoved."],
+  ["a sentence edited after the move",
+    para(from(words("Refunds take 14 days.")), FROM_MARK) + para(words("Policy. ") + to(words("Refunds take ")) + `<w:del w:id="7">${run("<w:delText>14</w:delText>")}</w:del><w:ins w:id="8">${words("30")}</w:ins>` + to(words(" days."))),
+    "Policy. Refunds take 30 days."],
+  ["part of a sentence, with a tab, a break and a nonbreaking hyphen in it",
+    para(words("Keep ") + from(run("<w:t>10</w:t><w:noBreakHyphen/><w:t>20</w:t><w:tab/><w:t>days</w:t><w:br/><w:cr/>")) + words("this.")) + para(to(run("<w:t>10</w:t><w:noBreakHyphen/><w:t>20</w:t><w:tab/><w:t>days</w:t><w:br/><w:t>only</w:t>"))),
+    "Keep this.\n10-20\tdays\nonly"],
+  ["a paragraph that only carries the flag",
+    para(words("Stays."), FROM_MARK) + para(words("Next.")),
+    "Stays.\nNext."],
+  ["a table, which leaves its empty grid",
+    grid(CODES.map((cells) => cells.map((c) => para(from(words(c)), FROM_MARK)))) + para(words("Between.")) + grid(CODES.map((cells) => cells.map((c) => para(to(words(c)), TO_MARK)))),
+    "|  |  |\n| --- | --- |\n|  |  |\n\nBetween.\n| Code | Owner |\n| --- | --- |\n| A1 | Ana |"],
+  ["a cell's text, with the next value still under its heading",
+    grid([[para(words("Code")), para(words("Owner"))], [para(from(words("A1")), FROM_MARK), para(words("Ana"))]]),
+    "| Code | Owner |\n| --- | --- |\n|  | Ana |"],
+  ["a text box that holds a move of its own",
+    para(from(run(`<w:pict><w:txbxContent>${para(from(words("Inner.")))}${para(words("Box."))}</w:txbxContent></w:pict>`) + words("Outer."))) + para(words("After.")),
+    "After."],
+];
+
 describe("t-knowledge-office-readers: the knowledge index reads Word and Excel files itself", () => {
   test("an Excel workbook is read: every sheet in order, shared strings, a formula's result, a multi-line cell", () => {
     const proj = project();
@@ -160,6 +194,12 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     const document = "<w:document><w:body><w:p><w:r><w:t>Retention: 10</w:t><w:noBreakHyphen/><w:t>20 days</w:t></w:r></w:p></w:body></w:document>";
     expect(officeText(wordFile(document), "word")).toBe("Retention: 10-20 days");
   });
+
+  for (const [name, body, expected] of MOVES) {
+    test(`a move made with Track Changes is read as accepted: ${name}`, () => {
+      expect(officeText(wordFile(`<w:document><w:body>${body}</w:body></w:document>`), "word")).toBe(expected);
+    });
+  }
 
   test("a workbook written as a streamed zip (data descriptors) is recognised and read", () => {
     const buf = fixture("mapping-streamed.xlsx");
