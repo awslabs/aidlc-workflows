@@ -7,7 +7,8 @@
 // once. Everywhere else (the SDK, an unattended run, another harness) the step carries them as before.
 //
 // The approval box also opened before the agent had said anything of what the stage made, so the person picked
-// Approve having read nothing about it. On every Claude Code entry the box that offers Approve shows the gate's own
+// Approve having read nothing about it. On every Claude Code entry the box that asks a stage's approval (it offers
+// Approve and Request Changes, which no plan question does) shows the gate's own
 // line naming what the stage produced, right under the agent's question and before the gate's own lines; the step
 // still carries that line as its narration, and a line that names nothing stays off the box.
 //
@@ -16,12 +17,16 @@
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { STAGE } from "../harness/aidlc-answers-corpus.ts";
 import { DISPATCHER, env, exec, next, ORCHESTRATE, reviewedStage, say, SESSION, unaskedStage } from "../harness/aidlc-input-corpus.ts";
 import { cleanupTestProject, createOrchestrationTestProject, FIXTURES_DIR, seededRecordDir } from "../harness/fixtures.ts";
 import { addPendingPersonLines, auditBlockField, composeGateOpen, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { composerProposalPath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { openPlanQuestion } from "../../dist/claude/.claude/tools/aidlc-question-store.ts";
+import { AIDLC_SRC, proposalFollowUp, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
+import { SECOND_SESSION } from "../harness/aidlc-input-corpus.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -254,12 +259,150 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
       await report(proj, "awaiting-approval", extra);
       // The gate's own lines waiting for its box age out, so on the terminal only the stage's line could be added.
       if (extra === CLI) ageKeptLines(proj);
-      expect(beforeBox(proj, composerBox, extra)?.question).toStartWith(`${composerBox.question}\n\n${PRODUCED}`);
+      expect(beforeBox(proj, gateBox(), extra)?.question).toStartWith(`${QUESTION}\n\n${PRODUCED}`);
+      expect(beforeBox(proj, composerBox, extra)).toBeNull();
       const compose = await next(proj, ["compose", "skip the review of the requirements next time"], { env: extra });
       expect(compose.status, compose.out).toBe(0);
       expect(composeGateOpen(proj), compose.out).toBe(true);
       expect(beforeBox(proj, composerBox, extra)).toBeNull();
+      expect(beforeBox(proj, gateBox(), extra)).toBeNull();
     }
+  });
+
+  // The chat whose stage waits asks for new work and takes a tailored plan, and the composer's plan matches a stock one,
+  // so the plan check has no line of its own for the plan question's box.
+  async function planOffered(proj: string, extra: Record<string, string>, session = SESSION): Promise<string> {
+    const opts = { env: extra, session };
+    const task = "a made-up tool that sorts recipe cards by season";
+    expect((await say(proj, `/aidlc --new-intent "${task}"`, "claude", opts)).status).toBe(0);
+    const asked = await next(proj, ["--new-intent", task], opts);
+    const offer = await next(proj, proposalFollowUp(asked.directive, "compose") ?? [], opts);
+    expect(offer.directive?.ask_type, offer.out).toBe("compose-offer");
+    expect((await say(proj, "Work out a plan tailored to this", "claude", opts)).status).toBe(0);
+    const sent = await next(proj, ["compose", "--request", String(offer.directive?.question_id)], opts);
+    expect(String(sent.directive?.message), sent.out).toContain("aidlc-composer-agent");
+    expect(await planChecked(proj, opts)).not.toContain("skipped_note");
+    return String(offer.directive?.question_id);
+  }
+  // The composer's plan through the plan check: the express plan as it ships, or with one stage more.
+  async function planChecked(proj: string, opts: { env: Record<string, string>; session?: string }, custom = false): Promise<string> {
+    const grids = JSON.parse(readFileSync(join(AIDLC_SRC, "tools", "data", "scope-grid.json"), "utf-8")) as Record<string, { stages: Record<string, string> }>;
+    const proposal = composerProposalPath(proj);
+    mkdirSync(dirname(proposal), { recursive: true });
+    writeFileSync(proposal, JSON.stringify({
+      stages: { ...grids.express.stages, ...(custom ? { "functional-design": "EXECUTE" } : {}) },
+      scopeSettings: { sensors: "off", learnings: "off", summary_confirmation: "off", plan_approval: "off", collaborators: "off", review_cap: "none" },
+      ...(custom ? { depth: "minimal" } : {}),
+    }), "utf-8");
+    const checked = await exec(
+      [process.execPath, DISPATCHER, "engine", "graph", "validate-grid", "--project-type", "greenfield", ...(custom ? ["--custom"] : ["--matched", "express"]), "--guard-policy", "off"],
+      { cwd: proj, env: env(proj, opts) },
+    );
+    expect(checked.status, `${checked.stdout}${checked.stderr}`).toBe(0);
+    return checked.stdout;
+  }
+  const planBox = (): Box => ({
+    question: "The express plan fits this well. Shall I set it up?", header: "Plan", multiSelect: false,
+    options: [
+      { label: "Approve", description: "Set this plan up and start" }, { label: "Edit the plan", description: "Change it first" },
+      { label: "Reject", description: "Set nothing up" },
+    ],
+  });
+
+  test("the plan question for new work, asked while the chat's own stage awaits approval, never says that stage is ready, and its Approve approves no stage", async () => {
+    for (const extra of [SDK, CLI]) {
+      const proj = await atGate();
+      await report(proj, "awaiting-approval", extra);
+      await planOffered(proj, extra);
+      const first = beforeBox(proj, planBox(), extra);
+      // Asked again after the person wrote something else, it is still the plan question.
+      expect((await say(proj, "What does express leave out?", "claude", { env: extra })).status).toBe(0);
+      // Another chat's plan, worked out meanwhile, takes the composer's one record; this chat's offer is on screen still.
+      if (extra === SDK) await planOffered(proj, extra, SECOND_SESSION);
+      const again = beforeBox(proj, planBox(), extra);
+      answered(proj, again ?? planBox(), "Approve", extra);
+      expect(auditText(proj)).not.toContain("GATE_APPROVED");
+      expect(readFileSync(seededStateFile(proj), "utf-8")).toContain(`- [?] ${STAGE}`);
+      expect([first, again], JSON.stringify(extra)).toEqual([null, null]);
+    }
+  });
+
+  test("beside such a plan question the lines kept for the chat still come, and the stage's own approval says what it produced, answered or not", async () => {
+    const proj = await atGate();
+    const produced = producedOf(await report(proj, "awaiting-approval", CLI));
+    const offer = await planOffered(proj, CLI);
+    const landed = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
+    expect(addPendingPersonLines(proj, SESSION, [landed], { forReply: true })).toBe(true);
+    expect(beforeBox(proj, planBox())?.question).toBe([planBox().question, landed].join("\n\n"));
+    // The person leaves the plan question unanswered and goes back to the stage.
+    expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, produced, landed].join("\n\n"));
+    // The new work starts, and the person goes back to the stage that waits.
+    answered(proj, planBox(), "Approve");
+    const engine = (...args: string[]) =>
+      exec([process.execPath, DISPATCHER, "engine", "intent", ...args, "--project-dir", proj], { cwd: proj, env: env(proj, { env: CLI }) });
+    const waiting = basename(seededRecordDir(proj));
+    const started = await engine("create", "--scope", "express", "--request", offer, "--label", "recipe-cards");
+    expect(started.status, `${started.stdout}${started.stderr}`).toBe(0);
+    const back = await engine("switch", waiting);
+    expect(back.status, `${back.stdout}${back.stderr}`).toBe(0);
+    expect(beforeBox(proj, gateBox())?.question).toStartWith([QUESTION, produced].join("\n\n"));
+  });
+
+  test("after words over finished work that ask to go back to a stage, that stage's approval says what it produced, and a plan question for them does not", async () => {
+    const proj = createOrchestrationTestProject();
+    projects.push(proj);
+    writeFileSync(seededStateFile(proj), readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-completed.md"), "utf-8"), "utf-8");
+    const words = "redo the requirements with single sign-on";
+    expect((await say(proj, `/aidlc ${words}`, "claude", { env: SDK })).status).toBe(0);
+    const read = await next(proj, ["--", words], { env: SDK });
+    expect(String(read.directive?.message), read.out).toContain("next --stage");
+    // Kept as the chat's plan question for the agent to read, before any plan was proposed.
+    const kept = openPlanQuestion(proj, SESSION)?.id ?? "none";
+    // The stage, done again and reviewed.
+    await reviewedStage(proj, [FINDING]);
+    const produced = producedOf(await report(proj, "awaiting-approval", SDK));
+    expect(beforeBox(proj, gateBox(), SDK)?.question).toBe([QUESTION, produced].join("\n\n"));
+    const offer = await next(proj, ["--propose", "compose", "--request", kept], { env: SDK });
+    expect(offer.directive?.ask_type, offer.out).toBe("compose-offer");
+    expect(beforeBox(proj, planBox(), SDK)).toBeNull();
+    expect(beforeBox(proj, gateBox(), SDK)?.question).toBe([QUESTION, produced].join("\n\n"));
+  });
+
+  test("the composer sent for the first copy of the request, with no plan question saved for it: the same, and a custom plan's box keeps its own line", async () => {
+    const proj = await atGate();
+    await report(proj, "awaiting-approval", SDK);
+    const task = "work out a plan tailored to a made-up tool that sorts recipe cards by season";
+    expect((await say(proj, `/aidlc --new-intent "${task}"`, "claude", { env: SDK })).status).toBe(0);
+    const asked = await next(proj, ["--new-intent", task], { env: SDK });
+    const request = /--request ([0-9a-f]{8})/.exec(String(asked.directive?.message))?.[1] ?? "none";
+    // The engine sends no composer before the person has replied; the agent then names the first copy, not an offer.
+    expect((await say(proj, "Yes, tailor it", "claude", { env: SDK })).status).toBe(0);
+    const sent = await next(proj, ["compose", "--request", request], { env: SDK });
+    expect(String(sent.directive?.message), sent.out).toContain("aidlc-composer-agent");
+    // The box reads a reply to the second, so the plan is kept in a later one than the request.
+    await Bun.sleep(1100);
+    await planChecked(proj, { env: SDK });
+    expect(beforeBox(proj, planBox(), SDK)).toBeNull();
+    const note = (JSON.parse(await planChecked(proj, { env: SDK }, true)) as { summary: { skipped_note?: string } }).summary.skipped_note;
+    expect(note ?? "").toStartWith("This plan skips ");
+    expect(beforeBox(proj, planBox(), SDK)?.question).toBe([planBox().question, note].join("\n\n"));
+  });
+
+  test("a plan question whose record cannot be read: its box gets no line of the stage, and the stage's own approval keeps its line", async () => {
+    const proj = await atGate();
+    await report(proj, "awaiting-approval", SDK);
+    await planOffered(proj, SDK);
+    const sessions = join(proj, "aidlc", ".aidlc-engine", "sessions");
+    const named = join(sessions, `${SESSION}.plan-question`);
+    const id = readFileSync(named, "utf-8");
+    writeFileSync(named, "", "utf-8");
+    expect(beforeBox(proj, planBox(), SDK)).toBeNull();
+    writeFileSync(named, id, "utf-8");
+    const copy = join(sessions, "questions", `${id.trim()}.json`);
+    expect(existsSync(copy)).toBe(true);
+    writeFileSync(copy, "{", "utf-8");
+    expect(beforeBox(proj, planBox(), SDK)).toBeNull();
+    expect(beforeBox(proj, gateBox(), SDK)?.question).toStartWith([QUESTION, PRODUCED].join("\n\n"));
   });
 
   test("a box asked while the stage is still running gets nothing, and the hook says nothing", async () => {
@@ -621,7 +764,7 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
 
 // With Continue automatically the person asked the agent to go on by itself, so the line does not tell them it did.
 describe("t-gate-notice-in-box: nobody asked at a Construction gate", () => {
-  test("the line says so when each checkpoint is reviewed, and gives the number alone with Continue automatically", async () => {
+  test("the line says so when each checkpoint is reviewed, and reads as all answered with Continue automatically", async () => {
     for (const mode of ["gated", "autonomous"]) {
       const proj = createOrchestrationTestProject();
       projects.push(proj);
@@ -636,7 +779,7 @@ describe("t-gate-notice-in-box: nobody asked at a Construction gate", () => {
         files: { "ci-pipeline-questions.md": "# Questions\n\n## Q1. Which runner?\n\nA. One\nX. Other\n\n[Answer]: A\n" },
       });
       expect(beforeBox(proj, gateBox(), SDK)?.question).toContain(
-        `ci-pipeline-questions.md (1 question${mode === "gated" ? ", which I answered without asking you" : ""}), in `,
+        `ci-pipeline-questions.md (1 question, ${mode === "gated" ? "which I answered without asking you" : "all answered"}), in `,
       );
     }
   });

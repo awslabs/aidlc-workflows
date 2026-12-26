@@ -431,6 +431,14 @@ export function isPlainObject(x: unknown): x is Record<string, unknown> {
 // The reserved bucket for workspace-level mutations (intents.json, intent creation).
 export const WORKSPACE_LOCK_SENTINEL = "__workspace__";
 
+// The lock for work that rewrites a project's harness files from what it read
+// of them: a plugin's sync holds it from its copy to its commit, and a chat's
+// start around its refresh after an update. Both run at the same start, and
+// one that wrote in the middle of the other would make it stop. The name sets
+// it apart from the workspace and intent locks. It is passed as both intent
+// and space so the lock never reads the active space.
+export const PLUGIN_SYNC_LOCK = "plugin-sync";
+
 // Default stale-lock age threshold (ms). Doctor uses this to surface a
 // live-but-old owner for manual diagnosis; automatic acquisition never reaps a
 // live stamped owner. Tunable via AIDLC_LOCK_STALE_MS for tests/ops.
@@ -1801,6 +1809,15 @@ function auditLockBoundIdentity(
   };
 }
 
+// How long a wait for a lock lasts: `defaultMs`, unless the timeout override
+// says otherwise. It lets a CLI caller deliberately calibrate contention
+// without retuning a production default or changing any owner/reaper predicate.
+export function auditLockWaitMs(defaultMs = DEFAULT_SUBPROCESS_TIMEOUT_MS): number {
+  const raw = process.env.AIDLC_AUDIT_LOCK_TIMEOUT_MS;
+  const configured = raw?.trim() ? Number(raw) : NaN;
+  return Number.isSafeInteger(configured) && configured >= 0 ? configured : defaultMs;
+}
+
 export function acquireAuditLock(
   projectDir: string,
   maxRetries?: number,
@@ -1819,17 +1836,10 @@ export function acquireAuditLock(
     if (!existing.releasePending || !releaseAuditReceipt(identityKey)) return false;
   }
   const lockDir = auditLockDir(projectDir, intent, space);
-  // Explicit retry counts win. The timeout override also lets a CLI caller
-  // deliberately calibrate contention without retuning the production default
-  // or changing any owner/reaper predicate.
-  const raw = process.env.AIDLC_AUDIT_LOCK_TIMEOUT_MS;
-  const configured = raw?.trim() ? Number(raw) : NaN;
-  const timeoutMs = Number.isSafeInteger(configured) && configured >= 0
-    ? configured
-    : DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  // Explicit retry counts win.
   const receipt = acquireOwnerStampedLock(
     lockDir,
-    maxRetries ?? Math.floor(timeoutMs / Math.max(1, retryMs)),
+    maxRetries ?? Math.floor(auditLockWaitMs() / Math.max(1, retryMs)),
     retryMs,
     reapLiveOwnerAfterStale,
   );

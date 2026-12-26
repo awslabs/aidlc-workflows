@@ -1321,7 +1321,7 @@ the entries AI-DLC wrote.
 | `.gitignore` | All | Own one marked AI-DLC block containing the union of installed harnesses' shipped entries; preserve every byte outside it |
 | `.gitattributes` | Claude, Codex, Cursor, OpenCode, Copilot | One marked block that marks the documents under `aidlc/spaces/*/intents/` as generated for GitHub pull requests and GitLab merge requests, and not the audit trail (each `audit/` folder there), the list of work (`intents.json`, and a build's own `aidlc-intent.json`) or each piece of work's `aidlc-state.md`, so reviews show those in full; shared (`shared: "union"`); placed first in a file the project already has, so the team's own lines after it win, and every byte outside it preserved; a file config cannot merge into (not a regular file, not UTF-8, broken markers, an edited block) is left as it is without stopping config, and `--force` does what it does for any other file |
 | `.mcp.json` / `mcpServers` | Claude | Add or remove only consented, baseline-owned entries; preserve user keys and overrides |
-| `.kiro/settings/mcp.json` / `mcpServers` | Kiro CLI | Per server, as `.mcp.json`: follow the release only for AI-DLC's servers you have not changed; keep the servers you add and a shipped server you turn on; a file the project already had at setup is merged, not refused |
+| `.kiro/settings/mcp.json` / `mcpServers` | Kiro CLI | Per server, as `.mcp.json`: follow the release only for AI-DLC's servers you have not changed; keep the servers you add and a shipped server you turn on; a file the project already had at setup is merged, not refused; a switch to `kiro`, which ships no such file, takes out only AI-DLC's servers you have not changed, and removes the file when nothing else is in it |
 | `AGENTS.md` | Kiro CLI, Kiro IDE, Codex, Cursor, OpenCode, Copilot | One marked block; harness-neutral and shared (`shared: "identical"`) except Copilot, whose block carries its `@`-imports; preserve project instructions |
 | `opencode.json` | OpenCode | `json-entries`: add AI-DLC's entries (`$schema`, its `skills.paths` and `instructions` strings, its `permission` rules) only where absent, its rules for the team's own commands (the asks before `rm -r...` and `git push`) first in a map so the team's rules after them still decide; keep the team's model, provider, own instructions and rules, comments, and layout; record what AI-DLC wrote, follow or retire only entries still holding that value. A file AI-DLC wrote whole in an earlier release is adopted. The copy runtime leaves this file out; its setup (or the first session where setup never ran) adds AI-DLC's part |
 | `.vscode/settings.json` | Copilot | `jsonc-settings`: add `chat.agent.maxRequests` (200) and `chat.useHooks` (true), each only when the project does not set it; never change a value someone else set, other keys, or comments; record only what AI-DLC added, and on retirement remove it only while it holds the value AI-DLC wrote; once added, a key the team takes out of a file it keeps is not added back. The copy runtime leaves this file out |
@@ -1734,8 +1734,9 @@ writes `.aidlc-version`, records the absolute binary target under the
 gitignored `aidlc/.aidlc-sessions/` runtime directory, and registers the real
 project path in machine-local `pins.json`.
 Registry reads canonicalize filesystem aliases (including macOS `/var` and
-`/private/var`) and JSON output reports the canonical project path. Equivalent
-keys with the same version collapse; conflicting equivalents fail closed until
+`/private/var`, and Windows `c:\` and `C:\`, whose drive letters differ only in
+case) and JSON output reports the canonical project path. Equivalent keys with
+the same version collapse; conflicting equivalents fail closed until
 `config --pin` or `config --unpin` reconciles every alias for that project.
 
 Commit only `.aidlc-version`. The stable `aidlc` launcher starts the
@@ -2098,7 +2099,8 @@ by default; to turn the shipped servers on, run
 files (`aidlc/spaces/default/memory/team.md`, where Practices Discovery records
 the practices you affirmed, and `project.md`, where your project rules and
 learnings go) and your chosen space (`aidlc/active-space`). Copying a second
-harness into a project therefore keeps them. In a fresh
+harness into a project therefore keeps them, but it can replace the rules in `org.md` and `phases/`
+beside them: save those files first, or take them back from git after. In a fresh
 copy, AI-DLC creates the two memory files from its bundled copy the first time
 you start work. Use **Bun 1.4.4 or newer**, which includes the Brotli decoder fix
 for CVE-2026-111497; the native `aidlc` executable is not required. Updating
@@ -2133,6 +2135,9 @@ gh attestation verify "$tmp/$runtime_asset" \
 (cd "$tmp" && sha256sum -c "$runtime_checksum")
 tar -xzf "$tmp/$runtime_asset" -C "$tmp"
 RUNTIME_ROOT="$tmp/runtime"
+# The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+# It also replaces a .claude/settings.json you already have: save it first and add your own lines back after, never the whole old file, since AI-DLC's hooks are in the new one.
+# It replaces a .claude/CLAUDE.md you already have too: save it first and put your own notes in aidlc/spaces/default/memory/project.md after (make that file if it is not there yet; if you have chosen another space, its name goes in place of default).
 cp -R "$RUNTIME_ROOT/claude/." your-project/
 cd your-project && bun .claude/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness claude
 ```

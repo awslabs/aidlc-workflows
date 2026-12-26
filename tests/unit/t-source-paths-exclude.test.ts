@@ -78,6 +78,19 @@ describe("t-source-paths-exclude: the exclude list in .aidlc-source-paths.json",
     expect(fingerprint(project)).not.toBe(before);
   });
 
+  // A team that excluded a tool's own folder keeps that entry when a release
+  // starts to leave the folder out by itself: the entry is never held against it.
+  test("an entry for a folder the walk leaves out by itself stays valid", () => {
+    const project = sourceProject();
+    const folders = [
+      ".angular", ".build", ".fvm", ".fvm/flutter_sdk", ".next", ".parcel-cache", ".svelte-kit", ".terraform", ".turbo", "node_modules",
+    ];
+    registry(project, { exclude: folders });
+    const before = fingerprint(project);
+    for (const folder of folders) fillCache(join(project, folder), 2, "v1");
+    expect(fingerprint(project)).toBe(before);
+  });
+
   test("an excluded file is outside the boundary, and `paths` may be left out", () => {
     const project = sourceProject();
     registry(project, { exclude: ["src/generated.g.dart"] });

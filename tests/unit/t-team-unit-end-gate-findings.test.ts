@@ -398,7 +398,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(openPointsLinesAtGate(proj)).toEqual([
       "The review left 2 points open: R-01 (critical: operability-design.md and testability-design.md do not exist) " +
         "and R-02 (major: The traceability file uses ids the requirements do not define). " +
-        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Design, Code Generation");
@@ -443,7 +443,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(openPointsLinesAtGate(proj)).toEqual([
       "The review left 2 points open: NFR Requirements R-01 (Name the latency budget's owner) and " +
         "NFR Design R-01 (critical: operability-design.md and testability-design.md do not exist). " +
-        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Requirements, NFR Design, Code Generation");
@@ -579,7 +579,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     });
     expect(openPointsLinesAtGate(proj)).toEqual([
       "The review left one point open: NFR Requirements R-01 (Name the latency budget's owner). " +
-        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+        "If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Requirements, NFR Design, Code Generation");
@@ -626,7 +626,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
       .toBe("print");
     const shown = brief(proj, "functional-design");
     expect(shown).toStartWith("**Stage:** Functional Design\n**Review outcome:** Concerns remain for your decision.\n");
-    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     expect(shown).not.toContain("The review left");
   });
 });
@@ -737,7 +737,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     expect(shown).toContain("construction/alpha/nfr-design/");
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
-    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
     // An earlier stage's own brief, while the checkpoint is open, reads as before.
@@ -796,7 +796,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
   const ownReviewOnly = (shown: string) => {
     expect(shown).toStartWith("**Stage:** Code Generation\n**Review outcome:** Ready, with 1 minor point to weigh.\n");
     expect(shown).not.toContain("nfr-design");
-    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
   };
   const walkedAs = (proj: string, fields: Record<string, string>) => {
     let state = readFileSync(seededStateFile(proj), "utf-8");

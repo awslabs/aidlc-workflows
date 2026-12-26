@@ -654,9 +654,10 @@ results.
 **Batch limits.** A pathless `onboard` and `sync` apply the 20-document/256 MiB
 limits to new and changed work, not to already-current catalog rows. Rows `sync`
 reads again unchanged (an extractor installed, a reader added) take the room the
-limits leave, and the rest are read by the following runs of `sync`. An
-already-reconciled catalog can be larger. When a work batch exceeds a cap, onboard
-the affected files individually before syncing again. Nothing is indexed when a cap
+limits leave, and the rest are read by the following runs of `sync`. Word, Excel
+and HTML files that an older version of AI-DLC read are all read again in one `sync`,
+outside those limits. An already-reconciled catalog can be larger. When a work batch
+exceeds a cap, onboard the affected files individually before syncing again. Nothing is indexed when a cap
 is hit, so the refusal is never half-finished. A single document over 32 MiB is
 refused without being read at all; the message says so, because "refused" and "read,
 then refused" have very different costs on a large file.
@@ -673,7 +674,8 @@ document). Scoping to an intent that has finished is refused unless you add
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
 install: a Word file's paragraphs and tables, and every sheet of a workbook as a
 table, with each formula's last saved result (dates and numbers as the file stores
-them; images, charts, comments and headers are not read). HTML pages (`.html`,
+them; images, charts, comments, headers and a cell past column XFD, Excel's last
+column, are not read). HTML pages (`.html`,
 `.htm`) are read by AI-DLC itself too: their text, without markup, styles, scripts or
 embedded images, and their tables as tables, read as UTF-8 when the bytes are UTF-8,
 otherwise in the charset the page declares, otherwise as Windows-1252. To keep a
@@ -1088,6 +1090,19 @@ Keep `--proposal` from the question or board offer. If the team replaces the
 proposal before you answer, neither approval nor rejection is recorded. Open
 the current proposal and decide on that version. A direct command without
 `--proposal` still answers the current pending change.
+
+When a change is turned down and the build's copy still holds exactly that text,
+the build's next step puts the approved version back and says so; the
+turned-down text stays on the proposal's record. This happens once, on the
+computer the change was sent from: the turn-down leaves a copy with further
+edits, the same text put there later, and the copy on another computer of the
+builder's as they are, and the step says the build carries on with them. When
+the approved version was put back and a stage was made with the turned-down text
+before the answer came, that step names the first such stage: it stays as it is,
+and the builder can ask to have it redone with the approved version. What was
+pushed or merged before the answer stays as it was built. If the builder pushes
+with their own text still in that input, the lead hears it once.
+
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
@@ -3871,7 +3886,11 @@ one exception: when the compared file is the stage's own
 `inception/reverse-engineering/`, the compare removes it, whatever the verdict,
 and says so ("The scope draft has been removed.", or `"draft_removed": true`
 with `--json`). The fingerprint
-is a `git write-tree` over a temporary index restricted to the analyzed paths,
+covers every file git tracks under the analyzed paths, also one a `.gitignore`
+rule matches (committed with `git add -f`), and leaves out untracked ignored
+files. A knowledge base scanned before such tracked files counted is compared
+without them until its next scan. The fingerprint is a `git write-tree` over a
+temporary index restricted to those paths,
 with a temporary object store beside it: nothing is written into the
 repository's own `.git`, so it works where a harness sandbox keeps `.git`
 read-only, and it leaves no objects behind.
@@ -4011,7 +4030,9 @@ The command validates names, writes `.claude/tools/data/harness.json`, strips a 
 
 `/aidlc plugin sync` (`aidlc engine plugin sync`) runs installed plugin compose
 hooks from the host's plugin inventory, and prints `plugin sync complete: <n>
-plugin(s)` when it is done. It is safe to run repeatedly. It composes base
+plugin(s)` when it is done. It is safe to run repeatedly. While a rebase, merge,
+cherry-pick or revert is stopped in the project, a sync that a chat's start
+begins waits for a later chat's start; one you type runs. It composes base
 plugins first, then the plugins built on them (a plugin builds on core and at
 most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built

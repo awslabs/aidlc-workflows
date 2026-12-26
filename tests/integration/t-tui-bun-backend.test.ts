@@ -874,6 +874,103 @@ setTimeout(() => process.exit(99), ${PROGRAM_BACKSTOP_MS});
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // Kiro CLI 3.14.0 asks about full screen at the first start in a home: at once on its V2 engine, after the trust
+  // question on V3. The picture under the question never stops moving. Esc skips it; Enter takes the first choice,
+  // which writes the person's settings. "panels" is a question of the same shape that the drive does not know.
+  const KIRO_CHAT = "ask a question or describe a task";
+  async function kiroStart(
+    screens: ("trust" | "fullscreen" | "panels")[],
+    check: (session: string, keys: () => string[]) => Promise<void>,
+  ): Promise<void> {
+    const session = `kiro-start-${randomUUID()}`;
+    const log = join(root, `${session}-keys`);
+    const program = join(root, `${session}.ts`);
+    writeFileSync(program, `
+import { appendFileSync } from "node:fs";
+process.stdin.setRawMode(true);
+process.stdin.resume();
+const esc = String.fromCharCode(27);
+const screens = ${JSON.stringify([...screens, "chat"])};
+let at = 0, picture = 0, leaving = false;
+const question = (title, options) => [title, "* one made-up reason", "* another made-up reason", "",
+  "❯ "+options[0], "  "+options[1], "  "+options[2], "-".repeat(60), "esc to skip · ↑↓ to navigate · ↵ to select", "",
+  "| "+"=".repeat(4 + picture % 12).padEnd(16)+" |  | "+"=".repeat(15 - picture % 12).padEnd(16)+" |",
+  "| › ask a question |  | › ask a question |"];
+const lines = {
+  trust: () => ["Trust this workspace?", "❯ Trust, continue", "  Don't trust, exit", "esc to exit · ↑↓ to navigate · ↵ to select"],
+  fullscreen: () => question("Fullscreen is here. We suggest it:", ["Use fullscreen", "Skip for now", "Keep inline, don't ask again"]),
+  panels: () => question("Side panels are here. We suggest them:", ["Use side panels", "Not today", "Keep one panel, don't ask again"]),
+  chat: () => ["›  ask a question or describe a task ↵"],
+};
+// Only a new screen clears the old one. The picture's rows keep their width and are painted over, so that no read of
+// the screen falls on an empty one.
+const paint = clear => process.stdout.write((clear ? esc+"[2J" : "")+esc+"[H"+lines[screens[at]]().join("\\r\\n"));
+const next = () => { at++; leaving = false; paint(true); };
+paint(true);
+setInterval(() => { picture++; if (["fullscreen", "panels"].includes(screens[at])) paint(false); }, 100);
+process.stdin.on("data", bytes => {
+  const key = { "\\r": "enter", [esc]: "esc" }[String(bytes)] ?? JSON.stringify(String(bytes));
+  appendFileSync(${JSON.stringify(log)}, screens[at]+":"+key+"\\n");
+  if (screens[at] === "chat" || leaving) return;
+  if (screens[at] === "trust") { if (key === "esc") process.exit(3); if (key === "enter") next(); return; }
+  // The answered question stays painted, its picture still moving, while Kiro starts its chat.
+  if (key === "esc" || key === "enter") { leaving = true; setTimeout(next, 1000); }
+});
+setTimeout(() => process.exit(99), ${PROGRAM_BACKSTOP_MS});
+`);
+    sessions.add(session);
+    try {
+      await ok(["start", "--session", session, "--cwd", root, "--width", "200", "--height", "50", "--", process.execPath, program]);
+      await check(session, () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+    } finally {
+      if (sessions.has(session)) await stop(session);
+    }
+  }
+  // The answer takes about two settles; the bound keeps a red run short.
+  const kiroWait = (session: string, pattern: string, timeoutMs = 60_000) =>
+    drive(["wait", "--session", session, "--pattern", pattern, "--stable-ms", "0", "--timeout-ms", String(timeoutMs)]);
+
+  test("Kiro's full screen question is skipped with one Esc before the wait matches", () =>
+    kiroStart(["fullscreen"], async (session, keys) => {
+      const waited = await kiroWait(session, KIRO_CHAT);
+      expect(waited.code, waited.stderr).toBe(0);
+      expect(keys()).toEqual(["fullscreen:esc"]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("Kiro's full screen question after the trust question is skipped with one Esc, and the trust question gets none", () =>
+    kiroStart(["trust", "fullscreen"], async (session, keys) => {
+      const asked = await kiroWait(session, `Trust this workspace|${KIRO_CHAT}`);
+      expect(asked.code, asked.stderr).toBe(0);
+      expect(keys()).toEqual([]);
+      await ok(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
+      const waited = await kiroWait(session, KIRO_CHAT);
+      expect(waited.code, waited.stderr).toBe(0);
+      expect(keys()).toEqual(["trust:enter", "fullscreen:esc"]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a Kiro that asks nothing at its start gets no key", () =>
+    kiroStart([], async (session, keys) => {
+      const waited = await kiroWait(session, KIRO_CHAT);
+      expect(waited.code, waited.stderr).toBe(0);
+      expect(keys()).toEqual([]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A new question of Kiro has to stop a live journey with its screen, so that a person decides its answer.
+  test("a start question the drive does not know gets no key and ends the wait with its screen", () =>
+    kiroStart(["panels"], async (session, keys) => {
+      const painted = await kiroWait(session, "Side panels are here");
+      expect(painted.code, painted.stderr).toBe(0);
+      const waited = await kiroWait(session, KIRO_CHAT, 5_000);
+      expect(waited.code).toBe(1);
+      expect(waited.stderr).toContain("Side panels are here. We suggest them:");
+      expect(keys()).toEqual([]);
+      // Esc would have closed it, so the wait failed because no key was sent.
+      await ok(["send", "--session", session, "--keys", "Escape", "--no-enter"]);
+      const after = await kiroWait(session, KIRO_CHAT);
+      expect(after.code, after.stderr).toBe(0);
+      expect(keys()).toEqual(["panels:esc"]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("plain/ANSI/cell capture, literal/named input, bracketed paste, and real resize", async () => {
     const session = await start("interaction");
     try {
