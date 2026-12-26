@@ -1004,7 +1004,7 @@ describe("t243 project initialization", () => {
     expect(preview.status, preview.stdout + preview.stderr).toBe(0);
     expect(preview.stdout).toContain("(switches .kiro in place from kiro-v2 to kiro)");
     // The files go because the other row does not ship them, not because AI-DLC dropped them.
-    expect(preview.stdout).toContain("Will remove 18 files that kiro-v2 ships and kiro does not:");
+    expect(preview.stdout).toContain("Will remove 19 files that kiro-v2 ships and kiro does not:");
     expect(preview.stdout).not.toContain("no longer part of AI-DLC");
     expect(preview.stdout).toContain("conflict=0");
     const hookWarning =
@@ -9736,7 +9736,7 @@ describe("t243 projection channel", () => {
           "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
           "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
           "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
-          "sha256:6124aa398f9e570442917f47c1439532bbed204297bad19fe8cb2de2cc783a11",
+          "sha256:3bf3e12954deda2f0bcfb279cad005d2b8403098a77c7a32f5c19bb6d7a1f9ef",
         ],
       },
     };

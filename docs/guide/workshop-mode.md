@@ -539,8 +539,8 @@ git push origin main
 ```
 
 Dependents become claimable from the merged row. After the last row merges,
-the per-Unit block settles and main routes Build and Test (3.6), then CI
-Pipeline (3.7), exactly as solo Construction does. Main can also move on to
+the per-Unit block settles and main routes Build and Test (3.7), then CI
+Pipeline (3.8), exactly as solo Construction does. Main can also move on to
 Build and Test before then, typed (`/aidlc --stage build-and-test`) or asked
 in plain words. The Units are still the teams' to build, whether or not someone
 has taken one yet, so moving on keeps them: the move says once which Units are

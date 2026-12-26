@@ -560,8 +560,9 @@ one declared position by its unique agent.
 
 Optional. `reviewer` names a quality-gate agent invoked after the stage body
 produces its artifacts and before the approval gate (see [Stage
-Protocol](04-stage-protocol.md)). Two reviewers ship today —
-`aidlc-product-lead-agent` and `aidlc-architecture-reviewer-agent` — and the
+Protocol](04-stage-protocol.md)). Three reviewers ship today —
+`aidlc-product-lead-agent`, `aidlc-architecture-reviewer-agent` and
+`aidlc-code-reviewer-agent` — and the
 compile validates the value against the discovered agent roster the same way
 `lead_agent` is validated.
 
@@ -587,8 +588,8 @@ loop above — the default when a `reviewer` is declared without a class) or
 from the engine-owned findings list, no repair loop; the effective iteration budget is 1). A later
 write that invalidates its terminal receipt permits one bounded recovery request
 at the next ordinal, and a review the person asks for is never refused. The shipped split:
-the 8 human-gated ideation/inception prose stages declare `advisory`; the 5
-Construction design/build stages default `adversarial`. `none` is deliberately
+the 8 human-gated ideation/inception prose stages and Code Review declare
+`advisory`; the 5 Construction design/build stages default `adversarial`. `none` is deliberately
 not a stage value — a stage that wants no review deletes its `reviewer:` line;
 `none` exists on the scope `review_cap` and the per-run `--review` override,
 which can silence a declared reviewer without editing stages. The effective
@@ -728,7 +729,7 @@ System](07-sensor-system.md) for the `## Sensors` binding semantics and
 the pull-import model. Shared sensor behavior is defined once in
 `stage-protocol-sensors.md`, while `stage-protocol-learnings.md` section 13 defines the diary and ritual only when `directive.protocol_modules` lists `learnings`; otherwise skip both.
 The `## Sensors` and `## Learn` headings are checked by
-`t87-stage-compartment-headers` across all 33 stages; `## Steps` is in every
+`t87-stage-compartment-headers` across all 34 stages; `## Steps` is in every
 stage but has no test of its own.
 
 ---

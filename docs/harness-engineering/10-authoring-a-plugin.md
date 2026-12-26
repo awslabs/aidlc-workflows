@@ -147,7 +147,7 @@ plugins can never collide on numbers).
 
 A stage that runs once per Unit (`for_each: unit-of-work`) runs with its Unit
 whatever number it gets. A Construction stage that `requires_stage:
-[code-generation]` is numbered after `ci-pipeline` (`3.8`), yet each Unit runs
+[code-generation]` is numbered after `ci-pipeline` (`3.8`), as `3.9`, yet each Unit runs
 it right after its own Code Generation, its approvals come before Build and
 Test, and the team's last Unit moves the work on to Build and Test, as for the
 core per-Unit stages

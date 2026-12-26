@@ -287,9 +287,9 @@ describe("t148 dist/kiro file structure", () => {
   test("Kiro IDE agents directory is Markdown-only and pins Kiro CLI to the v3 engine", () => {
     const names = readdirSync(join(KI, "agents")).sort();
     expect(names.filter((name) => name.endsWith(".json"))).toEqual([]);
-    expect(names.filter((name) => name.endsWith(".md")).length).toBe(15);
+    expect(names.filter((name) => name.endsWith(".md")).length).toBe(16);
     expect(names).toContain("aidlc-aidlc.md");
-    expect(names.filter((name) => name.endsWith("-agent.md")).length).toBe(14);
+    expect(names.filter((name) => name.endsWith("-agent.md")).length).toBe(15);
     // Kiro CLI's default v2 engine runs no .kiro/hooks at all, and no hook can
     // detect that from inside, so the project settings file is the only guard.
     expect(readJson(join(KI, "settings", "cli.json"))).toEqual({
@@ -304,7 +304,7 @@ describe("t148 dist/kiro file structure", () => {
       const files = readdirSync(agentsDir)
         .filter((name) => name.endsWith("-agent.md"))
         .sort();
-      expect(files.length).toBe(14);
+      expect(files.length).toBe(15);
       for (const file of files) {
         const projected = readFileSync(join(agentsDir, file), "utf-8");
         const projectedFm =
@@ -344,7 +344,7 @@ describe("t148 dist/kiro file structure", () => {
     const delegates = readdirSync(join(REPO_ROOT, "core", "agents"))
       .filter((name) => name.endsWith("-agent.md"))
       .sort();
-    expect(delegates.length).toBe(14);
+    expect(delegates.length).toBe(15);
     for (const file of delegates) {
       const fm = frontmatter(join(IDE_AGENTS, file));
       expect(fmToolsOf(join(IDE_AGENTS, file))).toBe(
@@ -1046,7 +1046,7 @@ describe("t148 dist/kiro file structure", () => {
     for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
       const agentsDir = join(REPO_ROOT, tree, "kiro-ide", ".kiro", "agents");
       const personas = readdirSync(agentsDir).filter((name) => name.endsWith("-agent.md"));
-      expect(personas.length).toBe(14);
+      expect(personas.length).toBe(15);
       for (const persona of personas) {
         const fm = frontmatter(join(agentsDir, persona));
         const prefixes = [`${invoke} engine now`, `${invoke} engine log answers --stage x --details`];
@@ -1380,6 +1380,7 @@ describe("t148 dist/kiro file structure", () => {
 
     for (const name of [
       "aidlc-architecture-reviewer-agent.json",
+      "aidlc-code-reviewer-agent.json",
       "aidlc-product-lead-agent.json",
     ]) {
       const config = readJson(join(agentDir, name));

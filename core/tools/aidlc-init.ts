@@ -5431,9 +5431,11 @@ function earlierSkillTablesOnly(
   if (ownedFileHash(skillPath, [priorHash]).hash === priorHash) return false;
   const tables = readFileSync(releaseTablesPath, "utf-8").replaceAll("\r\n", "\n");
   const skill = readFileSync(skillPath, "utf-8").replaceAll("\r\n", "\n");
-  // This release's tables first, then the same tables with the scope grid
-  // those releases shipped, for a release whose scope grid has since changed.
-  for (const candidate of [tables, withEarlierScopeGrid(tables)]) {
+  // This release's tables first, then the same tables with the scope grid and
+  // the stage graph those releases shipped, for a release whose tables have
+  // since changed.
+  const earlier = withEarlierStageGraph(withEarlierScopeGrid(tables));
+  for (const candidate of [tables, withEarlierScopeGrid(tables), withEarlierStageGraph(tables), earlier]) {
     let restored: string;
     try {
       restored = replaceGeneratedRegion(skill, candidate, "stage");
@@ -5471,6 +5473,61 @@ export const EARLIER_SKILL_SCOPE_GRID_BODY = [
   "",
   "",
 ].join("\n");
+
+// The stage graph body 2.9.0 to 2.11.0 kept in their /aidlc skill, the same on
+// every harness. A later release whose stage graph differs (Code Review joined
+// Construction) still proves those skills with it. Pinned by
+// t-earlier-skill-tables-refresh. Its empty cells are a long dash, written as
+// {dash} so no line AI-DLC prints carries one.
+export const EARLIER_SKILL_STAGE_GRAPH_BODY = [
+  "",
+  "",
+  "| Slug | # | Stage | Phase | Execution | Lead Agent | Support Agents | Mode |",
+  "|------|---|-------|-------|-----------|------------|----------------|------|",
+  "| workspace-scaffold | 0.1 | Workspace Scaffold | Initialization | ALWAYS | (orchestrator) | {dash} | inline |",
+  "| workspace-detection | 0.2 | Workspace Detection | Initialization | ALWAYS | (orchestrator) | {dash} | inline |",
+  "| state-init | 0.3 | State Initialization | Initialization | ALWAYS | (orchestrator) | {dash} | inline |",
+  "| intent-capture | 1.1 | Intent Capture & Framing | Ideation | ALWAYS | aidlc-product-agent | aidlc-architect-agent | inline |",
+  "| market-research | 1.2 | Market Research | Ideation | CONDITIONAL | aidlc-product-agent | {dash} | inline |",
+  "| feasibility | 1.3 | Feasibility & Constraints | Ideation | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent, aidlc-compliance-agent | inline |",
+  "| scope-definition | 1.4 | Scope Definition | Ideation | ALWAYS | aidlc-product-agent | aidlc-delivery-agent | inline |",
+  "| team-formation | 1.5 | Team Formation | Ideation | CONDITIONAL | aidlc-delivery-agent | {dash} | inline |",
+  "| rough-mockups | 1.6 | Rough Mockups | Ideation | CONDITIONAL | aidlc-design-agent | aidlc-product-agent | inline |",
+  "| approval-handoff | 1.7 | Approval & Handoff | Ideation | ALWAYS | aidlc-delivery-agent | aidlc-product-agent | inline |",
+  "| reverse-engineering | 2.1 | Reverse Engineering | Inception | CONDITIONAL | aidlc-developer-agent | aidlc-architect-agent | pipeline |",
+  "| practices-discovery | 2.2 | Practices Discovery | Inception | CONDITIONAL | aidlc-pipeline-deploy-agent | aidlc-quality-agent, aidlc-developer-agent, aidlc-devsecops-agent | subagent |",
+  "| requirements-analysis | 2.3 | Requirements Analysis | Inception | ALWAYS | aidlc-product-agent | {dash} | inline |",
+  "| user-stories | 2.4 | User Stories | Inception | CONDITIONAL | aidlc-product-agent | aidlc-design-agent, aidlc-developer-agent, aidlc-quality-agent | mob |",
+  "| refined-mockups | 2.5 | Refined Mockups | Inception | CONDITIONAL | aidlc-design-agent | aidlc-product-agent | inline |",
+  "| domain-design | 2.6 | Domain Design | Inception | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent, aidlc-design-agent | inline |",
+  "| units-generation | 2.7 | Units Generation | Inception | ALWAYS | aidlc-architect-agent | aidlc-delivery-agent | inline |",
+  "| contract-design | 2.8 | Contract Design | Inception | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent | inline |",
+  "| delivery-planning | 2.9 | Delivery Planning | Inception | ALWAYS | aidlc-delivery-agent | aidlc-architect-agent | inline |",
+  "| functional-design | 3.1 | Functional Design | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-developer-agent | inline |",
+  "| nfr-requirements | 3.2 | NFR Requirements | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-devsecops-agent, aidlc-compliance-agent, aidlc-quality-agent | inline |",
+  "| nfr-design | 3.3 | NFR Design | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent | inline |",
+  "| infrastructure-design | 3.4 | Infrastructure Design | Construction | CONDITIONAL | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | inline |",
+  "| code-generation | 3.5 | Code Generation | Construction | ALWAYS | aidlc-developer-agent | {dash} | subagent |",
+  "| build-and-test | 3.6 | Build and Test | Construction | ALWAYS | aidlc-quality-agent | aidlc-devsecops-agent | inline |",
+  "| ci-pipeline | 3.7 | CI Pipeline | Construction | CONDITIONAL | aidlc-pipeline-deploy-agent | {dash} | inline |",
+  "| deployment-pipeline | 4.1 | Deployment Pipeline | Operation | CONDITIONAL | aidlc-pipeline-deploy-agent | {dash} | inline |",
+  "| environment-provisioning | 4.2 | Environment Provisioning | Operation | CONDITIONAL | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | inline |",
+  "| deployment-execution | 4.3 | Deployment Execution | Operation | CONDITIONAL | aidlc-pipeline-deploy-agent | aidlc-developer-agent | inline |",
+  "| observability-setup | 4.4 | Observability Setup | Operation | CONDITIONAL | aidlc-operations-agent | {dash} | inline |",
+  "| incident-response | 4.5 | Incident Response | Operation | CONDITIONAL | aidlc-operations-agent | {dash} | inline |",
+  "| performance-validation | 4.6 | Performance Validation | Operation | CONDITIONAL | aidlc-quality-agent | {dash} | inline |",
+  "| feedback-optimization | 4.7 | Feedback & Optimization | Operation | CONDITIONAL | aidlc-operations-agent | aidlc-aws-platform-agent | inline |",
+  "",
+  "",
+].join("\n").replaceAll("{dash}", String.fromCharCode(0x2014));
+
+function withEarlierStageGraph(tables: string): string {
+  const begin = tables.indexOf("<!-- BEGIN: compiled stage graph via ");
+  const open = begin < 0 ? -1 : tables.indexOf("-->", begin);
+  const close = open < 0 ? -1 : tables.indexOf("<!-- END: compiled stage graph -->", open);
+  if (close < 0) return tables;
+  return `${tables.slice(0, open + 3)}${EARLIER_SKILL_STAGE_GRAPH_BODY}${tables.slice(close)}`;
+}
 
 function withEarlierScopeGrid(tables: string): string {
   const begin = tables.indexOf("<!-- BEGIN: compiled scope grid via ");

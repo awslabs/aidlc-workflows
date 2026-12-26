@@ -1,6 +1,6 @@
 # Agent Reference
 
-Technical reference for AI-DLC's 14-agent roster: 11 domain experts, 2
+Technical reference for AI-DLC's 15-agent roster: 11 domain experts, 3
 review-only agents, and the adaptive-workflows composer.
 
 For design philosophy and rationale, see the
@@ -8,7 +8,7 @@ For design philosophy and rationale, see the
 
 ---
 
-## The 14 Agents (11 domain experts + 2 reviewers + composer)
+## The 15 Agents (11 domain experts + 3 reviewers + composer)
 
 | # | Agent | Domain |
 |---|-------|--------|
@@ -25,13 +25,14 @@ For design philosophy and rationale, see the
 | 11 | [aidlc-operations-agent](operations-agent.md) | Observability, incident response, feedback loops |
 | 12 | aidlc-product-lead-agent | Review-only: requirements / user-story / UX quality gate (balanced tier) |
 | 13 | aidlc-architecture-reviewer-agent | Review-only: technical-design soundness / implementability gate (balanced tier) |
-| 14 | aidlc-composer-agent | Adaptive workflow composition: proposes tailored stage plans and pending-stage reshapes |
+| 14 | aidlc-code-reviewer-agent | Review-only: per-Unit source code review before Build and Test; leads Code Review (balanced tier) |
+| 15 | aidlc-composer-agent | Adaptive workflow composition: proposes tailored stage plans and pending-stage reshapes |
 
 ---
 
 ## Shared Configuration
 
-All 14 authored agents share a common frontmatter baseline. On Claude Code, none declares a `tools:` allowlist, so every agent inherits the **full session toolset** plus provisioned MCP tools, with `disallowedTools: Task` as the nested-delegation denial. Other harnesses project that intent into native policy: Kiro agent Markdown omits the unsupported key, while Kiro CLI JSON and Kiro IDE `tools:` grants exclude `subagent` from delegates. The two review-only agents additionally carry `maxTurns: 60` - a hard turn backstop enforced natively where the harness has a lever: on Claude Code the frontmatter key is binding (the sub-agent is stopped mid-task, no final message), and on opencode the packager projects it to the native per-agent `steps: 60` (the runner grants one final text-only turn - a summary can return, but no tool call can write the review). Codex TOML personas carry the number as prose only (a TOML persona has no frontmatter, so the emit rewrites the citation), and Cursor, Copilot, and Kiro expose no per-agent cap key (the inert `maxTurns:` key still ships on the .md surfaces that tolerate unknown keys; the kiro agent JSONs never receive it). Section 12a's incomplete-attempt guard turns a review cut off at the cap into one retried dispatch and then a NOT-READY finding instead of a silently missing verdict - and each review request opens its own review file under `<record>/.aidlc-engine/reviews/` (removing an earlier draft from an incomplete dispatch of the same pass), so a stale verdict can never stand in for a missing one.
+All 15 authored agents share a common frontmatter baseline. On Claude Code, none declares a `tools:` allowlist, so every agent inherits the **full session toolset** plus provisioned MCP tools, with `disallowedTools: Task` as the nested-delegation denial. Other harnesses project that intent into native policy: Kiro agent Markdown omits the unsupported key, while Kiro CLI JSON and Kiro IDE `tools:` grants exclude `subagent` from delegates. The three review-only agents additionally carry `maxTurns: 60` - a hard turn backstop enforced natively where the harness has a lever: on Claude Code the frontmatter key is binding (the sub-agent is stopped mid-task, no final message), and on opencode the packager projects it to the native per-agent `steps: 60` (the runner grants one final text-only turn - a summary can return, but no tool call can write the review). Codex TOML personas carry the number as prose only (a TOML persona has no frontmatter, so the emit rewrites the citation), and Cursor, Copilot, and Kiro expose no per-agent cap key (the inert `maxTurns:` key still ships on the .md surfaces that tolerate unknown keys; the kiro agent JSONs never receive it). Section 12a's incomplete-attempt guard turns a review cut off at the cap into one retried dispatch and then a NOT-READY finding instead of a silently missing verdict - and each review request opens its own review file under `<record>/.aidlc-engine/reviews/` (removing an earlier draft from an incomplete dispatch of the same pass), so a stale verdict can never stand in for a missing one.
 
 ### The Claude Code session toolset
 
@@ -133,7 +134,7 @@ that inherited tool; it does not grant or withhold access.
 
 **Observations:**
 - The aidlc-architect-agent has the broadest stage involvement (10 stages across 3 phases), reflecting its role as the central design authority.
-- Across the full 14-agent roster, nine agents carry the `judgment` tier, three carry the inheriting `templated` tier, and only the two `balanced` reviewers step down on Claude Code, Codex, and opencode. On Kiro, Cursor, and Copilot all tiers inherit the session model and effort. The matrix above covers the 11 domain-expert agents.
+- Across the full 15-agent roster, nine agents carry the `judgment` tier, three carry the inheriting `templated` tier, and only the three `balanced` reviewers step down on Claude Code, Codex, and opencode. On Kiro, Cursor, and Copilot all tiers inherit the session model and effort. The matrix above covers the 11 domain-expert agents.
 - The aidlc-compliance-agent operates purely in an advisory capacity (4 support stages across Ideation, Construction, and Operation; no lead stages), so it takes part only when collaborators are on.
 - Six of 11 agents are expected to use Bash for CLI interaction (infrastructure, security, development, testing, deployment, operations).
 - Three agents are expected to use WebSearch for research tasks (product, design, compliance).

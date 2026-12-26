@@ -65,7 +65,7 @@ name, finds nothing, and moves on without an error. The engine does not create
 these subdirectories for you — `aidlc/knowledge/` is empty at bootstrap (see
 below), so you create each directory yourself with the exact slug.
 
-Reach for `aidlc-shared/` only when a standard genuinely applies across all 14
+Reach for `aidlc-shared/` only when a standard genuinely applies across all 15
 agents. A pattern that matters to the architect and no one else belongs in
 `aidlc-architect-agent/`, where it adds context to architecture stages without
 diluting every other agent's window. The

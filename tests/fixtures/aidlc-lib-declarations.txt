@@ -1176,7 +1176,6 @@ parseRefsList
 parseReviewRecordBytes
 parseSourceListing
 parseStageFrontmatter
-parseStateStageSuffixes
 parseTeamBoardArgs
 parseUnitSourceListing
 parseWorkspaceCommand

@@ -886,11 +886,11 @@ Standard 2-option gate: **Approve** / **Request Changes**.
 - For mvp scope, this stage executes only if the project has UI.
 - The mockups, interaction specification, design-system mapping, and
   accessibility checklist are optional declared inputs to Construction's
-  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.6), so
+  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.7), so
   their plans, workers, and reviewers receive the approved experience when
   this stage ran; Functional Design also reads the preview.
 - The accessibility checklist provides testable criteria that feed into Build
-  and Test (3.6).
+  and Test (3.7).
 
 ---
 
@@ -1248,7 +1248,7 @@ order.
 Per the canonical Glossary in `stage-protocol.md`, a **Bolt** is the
 planned Construction delivery slice from this stage (2.9): one or more
 Units with a Definition of Done, a confidence hypothesis, and ownership.
-(Stages 3.6 build-and-test and 3.7 ci-pipeline run once at end across
+(Stages 3.7 build-and-test and 3.8 ci-pipeline run once at end across
 all Units, not per-Bolt.)
 
 Economic value cannot be derived from the DAG — AI agents can topologically
@@ -1397,7 +1397,7 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
 ### Notes
 
 - **Phase boundary stage.** This is the second of three phase boundary stages
-  (after 1.7 and before 3.7). The verification check validates
+  (after 1.7 and before 3.8). The verification check validates
   Requirements-to-Stories-to-Architecture alignment.
 - **Economic vs topological sequencing.** Stage 2.7 produces the dependency
   DAG (topological order falls out as descriptive geometry). Stage 2.9
@@ -1408,8 +1408,8 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
   marker in `bolt-plan.md` does not change which Unit the engine runs first.
 - **Bolt ≠ sprint ≠ MMF.** Per the canonical Glossary, a Bolt is the
   planned Construction delivery slice from 2.9: one or more Units with a
-  Definition of Done, a confidence hypothesis, and ownership. Stages 3.6
-  (Build and Test) and 3.7 (CI Pipeline) run once after all Bolts.
+  Definition of Done, a confidence hypothesis, and ownership. Stages 3.7
+  (Build and Test) and 3.8 (CI Pipeline) run once after all Bolts.
   Sequencing heuristics (walking skeleton, WSJF) apply to Bolt order;
   they do not redefine what a Bolt is.
 - **Deliberate deviation from upstream.** The upstream reference calls this

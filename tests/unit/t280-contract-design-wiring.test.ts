@@ -61,7 +61,7 @@ describe("t280 contract-design + decisions graph wiring", () => {
 
   // The core regression: contract-summary must flow to every stage that reads a
   // cross-boundary contract, not just functional-design.
-  test("contract-summary reaches all six downstream consumers", () => {
+  test("contract-summary reaches all seven downstream consumers", () => {
     const consumers = graph("consumers", "contract-summary");
     for (const stage of [
       "delivery-planning",
@@ -70,10 +70,11 @@ describe("t280 contract-design + decisions graph wiring", () => {
       "nfr-design",
       "infrastructure-design",
       "code-generation",
+      "code-review",
     ]) {
       expect(consumers).toContain(stage);
     }
-    expect(consumers.length).toBe(6);
+    expect(consumers.length).toBe(7);
   });
 
   // The retained ADR log: domain-design still owns `decisions`.

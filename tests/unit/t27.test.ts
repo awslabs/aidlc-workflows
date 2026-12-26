@@ -910,6 +910,8 @@ describe("t27 aidlc-utility scope-change", () => {
       // A new project's plan, as creation writes it, runs no Reverse Engineering.
       sedReplaceInFile(statePath(p), "- [ ] reverse-engineering \u2014 EXECUTE", "- [ ] reverse-engineering \u2014 SKIP");
       sedReplaceInFile(statePath(p), "**Current Stage**: feasibility", "**Current Stage**: market-research");
+      // A plan created now lists Code Review after Code Generation.
+      sedReplaceInFile(statePath(p), "- [ ] code-generation \u2014 EXECUTE\n", "- [ ] code-generation \u2014 EXECUTE\n- [ ] code-review \u2014 EXECUTE\n");
       return p;
     };
     const orch = (args: string[], p: string): { kind?: string; message?: string; reason?: string } => {

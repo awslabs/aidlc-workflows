@@ -33,6 +33,6 @@ collaborators (off here, on there), not in which core stages run.
 
 ## Membership
 
-`feature` marks all 33 stages EXECUTE. It remains the implicit freeform fallback
+`feature` marks all 34 stages EXECUTE. It remains the implicit freeform fallback
 and is also available through `--scope feature` and the `/aidlc-feature` runner.
 There are no keyword triggers of its own.

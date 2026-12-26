@@ -307,8 +307,9 @@ import {
   resolveAuditProjectPath,
   swarmWorkerWorktreeMeta,
   UNIT_NAME_PLACEHOLDER,
+  effectivePlanAction,
 } from "./aidlc-lib.js";
-import { chatTookStepHere, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
+import { chatTookStepHere, reviewStageOf, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
@@ -3565,7 +3566,7 @@ function handleCount(args: string[]): void {
 //
 // The state machine's transitions were purely ceremonial: approve/advance
 // marked a stage [x] without verifying ANY work landed on disk, so an agent
-// could rubber-stamp all 33 stages (gate-start->approve, or pure advance) with
+// could rubber-stamp all 34 stages (gate-start->approve, or pure advance) with
 // zero artifacts. This guard makes a forward stage-completion CONTINGENT on
 // evidence of work - the same principle the swarm referee already applies at
 // the merge gate (aidlc-swarm.ts finalize is authoritative, so a red unit
@@ -9655,6 +9656,13 @@ function handleSkip(args: string[]): void {
     try {
       const name = isPersonAskedSkipReason(reason) ? personGitNameField(pd) : {};
       emitAudit(pd, "UNIT_SKIPPED", unitSkippedFields(pd, slug, unit, reason, checkpoints, claimAttemptFields(pd, unit), name));
+      // The Unit's review of that code has nothing to read: it is skipped with
+      // it. Its own row, because the Unit walk reads each step's rows, not the
+      // derived skip unitSkippedUnits gives.
+      const review = reviewStageOf(slug);
+      if (review !== null && effectivePlanAction(review, getField(content, "Scope")?.trim() ?? "", content) === "EXECUTE") {
+        emitAudit(pd, "UNIT_SKIPPED", unitSkippedFields(pd, review, unit, reason, checkpoints, claimAttemptFields(pd, unit), name));
+      }
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }

@@ -159,14 +159,14 @@ const KEPT_CHANGED =
   /^ {2}Note: 1 agent file in \.kiro\/agents that Kiro upgraded for its 3\.0 engine was kept and still allows what an older release allowed; `[^`]*config --harness kiro-v2 --force` takes this release's version\.$/m;
 
 const NOTE =
-  /^ {2}Note: Kiro upgraded 15 agent files in \.kiro\/agents for its 3\.0 engine and they were kept as they are; to take this release's versions run `[^`]*config --harness kiro-v2 --force`, and Kiro upgrades them again the next time it starts on its 3\.0 engine\.$/m;
+  /^ {2}Note: Kiro upgraded 16 agent files in \.kiro\/agents for its 3\.0 engine and they were kept as they are; to take this release's versions run `[^`]*config --harness kiro-v2 --force`, and Kiro upgrades them again the next time it starts on its 3\.0 engine\.$/m;
 
 describe("a refresh keeps the agent files Kiro upgraded for its 3.0 engine", () => {
   test("the files Kiro upgraded stay as they are, one line says so, and the rest of the release lands", () => {
     const project = configured();
     const persona = olderPersona(project);
     const jsons = agentJsons(project);
-    expect(jsons.length).toBe(15);
+    expect(jsons.length).toBe(16);
     for (const rel of jsons) kiroUpgrade(project, rel);
     const upgraded = snapshot(project, jsons);
 
@@ -180,7 +180,7 @@ describe("a refresh keeps the agent files Kiro upgraded for its 3.0 engine", () 
     const row = frameworkFilesDoctorCheck(project, ".kiro");
     expect(row.pass, row.label).toBe(true);
     expect(row.label).toBe(
-      "AI-DLC files: unchanged since AI-DLC wrote them, apart from 15 agent files Kiro upgraded for its 3.0 engine",
+      "AI-DLC files: unchanged since AI-DLC wrote them, apart from 16 agent files Kiro upgraded for its 3.0 engine",
     );
 
     // The next refresh finds the same files and keeps them again.
@@ -254,7 +254,7 @@ describe("a refresh replaces an agent file Kiro upgraded when this release chang
     expect(recorded(project, DEVELOPER)).toBe(sha256Bytes(shipped));
     expect(snapshot(project, others)).toEqual(upgraded);
     expect(refresh.out).not.toContain("still allow");
-    expect(refresh.out).toContain("Kiro upgraded 14 agent files in .kiro/agents for its 3.0 engine and they were kept as they are");
+    expect(refresh.out).toContain("Kiro upgraded 15 agent files in .kiro/agents for its 3.0 engine and they were kept as they are");
   }
 
   test("a kept file's record stays what AI-DLC wrote, so a later release can still tell it is AI-DLC's", () => {
@@ -412,13 +412,13 @@ describe("switching to the Kiro row removes the agent files Kiro upgraded from A
 
     const preview = config(project, ["--yes", "--dry-run"], "kiro-ide");
     expect(preview.status, `revision ${revision}: ${preview.out}`).toBe(0);
-    expect(preview.out).toMatch(backupsKept(15, "would remove"));
+    expect(preview.out).toMatch(backupsKept(16, "would remove"));
     expect(manifest(project).distribution).toBe("kiro");
 
     const switched = config(project, ["--yes"], "kiro-ide");
     expect(switched.status, switched.out).toBe(0);
     expect(switched.out).toContain("that kiro-v2 ships and kiro does not:");
-    expect(switched.out).toMatch(backupsKept(15));
+    expect(switched.out).toMatch(backupsKept(16));
     expect(switched.out.match(/Kiro's backups of the/g)?.length).toBe(1);
     // No agent JSON file stays on the Kiro row, so nothing is said of one.
     expect(`${preview.out}${switched.out}`).not.toContain("Leave the backup");
