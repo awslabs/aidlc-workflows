@@ -171,7 +171,7 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
     const r = row(proj, "mapping.xlsx");
     expect(r.extraction.state).toBe("extracted");
-    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "2" });
+    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "3" });
     const t = text(proj, "mapping.xlsx");
     expect(t.indexOf("## Rules")).toBeGreaterThanOrEqual(0);
     expect(t.indexOf("## Rules")).toBeLessThan(t.indexOf("## Codes"));
@@ -353,6 +353,25 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(t).toContain("| Field | Rule |");
     expect(t).toContain("| TRUE |  | 42 |");
   });
+
+  test("a carriage return stored as _x000D_ reads like a line break, and a typed _x000D_ reads as typed", () => {
+    const workbook = excelFile({
+      workbook: '<workbook><sheets><sheet name="Notes_x000D__x000A_&amp;amp;_x0041_" r:id="rId1"/></sheets></workbook>',
+      shared: "<si><t>Line one_x000D_</t><t>\nLine two</t></si><si><t>the code _x005F_x000d_ itself</t></si>",
+      sheet: sheetOf(
+        '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c><c t="inlineStr"><is><t>a_x000D_\nb</t></is></c><c t="str"><f>x</f><v>c_x000D_\nd</v></c><c t="inlineStr"><is><t>e_x000D_f</t></is></c></row>',
+      ),
+    });
+    const t = officeText(workbook, "excel");
+    expect(t).toContain("## Notes / &amp;A\n");
+    expect(t).toContain("| Line one / Line two | the code _x000d_ itself | a / b | c / d | e / f |");
+    expect(t).not.toMatch(/_x000D_|\r/);
+  });
+
+  test("a typed _x000D_ in a Word document is read as typed", () => {
+    expect(officeText(wordFile("<w:body><w:p><w:r><w:t>the code _x000D_ itself</w:t></w:r></w:p></w:body>"), "word"))
+      .toContain("the code _x000D_ itself");
+  });
 });
 
 // A lazy pattern searched to the end of the part from every opening tag that never closes, so these parts took
@@ -455,7 +474,7 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     put(proj, "rels.xlsx", excelFile({ rels: `${RELS}${"<Relationship".repeat(K)}`, shared: "<si><t>BILBY-4298</t></si>" }));
     put(proj, "rules.md", "# Rules\n");
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
-    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "2" });
+    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "3" });
     expect(text(proj, "tags.docx")).toContain("WALLABY-4298");
     expect(text(proj, "rels.xlsx")).toContain("BILBY-4298");
     expect(row(proj, "rules.md").extraction.state).toBe("extracted");
