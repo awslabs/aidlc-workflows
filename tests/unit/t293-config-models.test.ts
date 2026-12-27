@@ -1604,6 +1604,40 @@ describe("t293 config models CLI", () => {
     expect(readFileSync(settingsPath, "utf-8")).toBe(newer);
     expect(`${failed.stdout}${failed.stderr}`).toContain("rollback was incomplete");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("config models --show uses singular when 1 grouped agent remains and plural for 2+", () => {
+    const project = install("claude");
+    const runModels = (...args: string[]) => run([
+      "config",
+      "models",
+      "--project-dir",
+      project,
+      ...args,
+    ], project, runtimeEnv());
+
+    const singleReviewer = runModels("--project", "--agent", "product-lead", "--effort", "high", "--yes");
+    expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    const shownReviewer = runModels("--show");
+    expect(shownReviewer.status, shownReviewer.stdout + shownReviewer.stderr).toBe(0);
+    expect(shownReviewer.stdout).toContain("Reviewing (1 agent): sonnet / medium");
+    expect(shownReviewer.stdout).toContain("product-lead: sonnet / high");
+    expect(shownReviewer.stdout).not.toContain("1 agents");
+
+    expect(runModels("--project", "--reset", "--yes").status).toBe(0);
+    for (const args of [
+      ["--project", "--writing-up-effort", "low", "--yes"],
+      ["--project", "--agent", "delivery", "--effort", "high", "--yes"],
+      ["--project", "--agent", "operations", "--effort", "medium", "--yes"],
+    ]) {
+      const applied = runModels(...args);
+      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    }
+    const shownWriter = runModels("--show");
+    expect(shownWriter.status, shownWriter.stdout + shownWriter.stderr).toBe(0);
+    expect(shownWriter.stdout).toContain("Writing up (1 agent): inherit / low");
+    expect(shownWriter.stdout).toContain("Reviewing (2 agents): sonnet / medium");
+    expect(shownWriter.stdout).not.toContain("1 agents");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
 describe("t293 doctor model policy advisory", () => {

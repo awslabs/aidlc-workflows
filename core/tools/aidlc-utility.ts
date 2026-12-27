@@ -1667,7 +1667,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
     const knownSet = new Set(known);
     const unknown = [...new Set([...names, ...rulesLevels.keys()])].filter((name) => !knownSet.has(name));
     if (unknown.length > 0) {
-      die(`Unknown plugin name(s): ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
+      die(`Unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
     }
     // A plugin kept in the list whose base is left out is paused: off for
     // everything that runs, still in the person's list.
