@@ -1070,6 +1070,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${ORCH}#withKeptReplies`]: { use: "keeps", why: "the resume re-show: hands the agent the replies a stage kept" },
   [`${ORCH}#repliesSinceLastAnswer`]: { use: "keeps", why: "the resume re-show of a long history: counts the replies after the last answer on record, a box by its answered questions (reply !== null)" },
   [`${ORCH}#fitKeptReplies`]: { use: "keeps", why: "the resume re-show of a long history: leaves out whole entries, oldest first, by their length only" },
+  [`${ORCH}#longestLeftOutStart`]: { use: "keeps", why: "the line on what a cut step goes without: quotes the first words of the longest message they typed among those left out (picker === null), chosen by its length only" },
   [`${ORCH}#lastReplyTooLong`]: { use: "keeps", why: "the size error of the resume re-show: whether one reply is left on a step that would fit without it" },
   [`${ORCH}#unitTakeLook`]: { use: "keeps", why: "the take question's choices: a start's command, the team the lead named in it included, carried as written into its twin that follows the lead's project rules too" },
   [`${ORCH}#chatReplies`]: { use: "keeps", why: "the presence shape: whether an answer recorded now carries their words (words !== null), for the step at an open question" },
