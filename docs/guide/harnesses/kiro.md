@@ -113,13 +113,15 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+The brackets and unsetopt nomatch are for zsh, which otherwise skips the whole removal when one pattern finds no file.
+
 Safe on fresh installs; required over an install from v2.5.56 or earlier.
 
 The copy replaces .kiro/settings/cli.json; keep the project's own first.
 
 The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
 
-the workspace shell (spaces/default/memory) - a sibling of .kiro/, not inside it
+The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .kiro/, not inside it.
 
 ```bash
 mkdir -p your-project/.kiro your-project/aidlc
@@ -133,10 +135,10 @@ do
     "your-project/.kiro/hooks/aidlc-${retired_hook}.json" \
     "your-project/.kiro/hooks/aidlc-${retired_hook}.kiro.hook"
 done
-rm -f \
+(unsetopt nomatch 2>/dev/null; rm -f \
   your-project/.kiro/agents/aidlc.json \
   your-project/.kiro/agents/aidlc-*-agent.json \
-  your-project/.kiro/hooks/aidlc-*.kiro.hook
+  your-project/.kiro/hooks/aidlc-*.kiro.hook)
 if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.before-aidlc ]; then
   cp your-project/.kiro/settings/cli.json your-project/cli.json.before-aidlc
 fi
@@ -1029,7 +1031,7 @@ Leave .kiro/settings/mcp.json to config, which merges it.
 
 The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
 
-the workspace shell (spaces/default/memory) - a sibling of .kiro/, not inside it
+The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .kiro/, not inside it.
 
 ```bash
 mkdir -p your-project/.kiro your-project/aidlc

@@ -7,11 +7,13 @@
 //   (a) no line of a block is a comment or ends in one,
 //   (b) a block and the sentences above it are the ones written out here, word for word,
 //   (c) line by line, zsh leaves the files bash leaves, on a project without AI-DLC, and calls the same programs with
-//       the same words.
-// The text (c) hands to a shell is the text written out here, and only once the page is found to say the same: never
+//       the same words,
+//   (d) the Kiro block, line by line, on a project copied from an older release: zsh removes the old files bash removes,
+//       with one kind of them there, with both and with none, and prints no complaint of its own.
+// The text (c) and (d) hand to a shell is the text written out here, and only once the page is found to say the same: never
 // text read from a page. gh, sha256sum, tar and bun are stand-ins, so nothing is downloaded or set up. zsh is compared
-// with bash on the same machine, so (c) holds with any cp; a copy that fails the same way in both is not seen.
-// (c) runs on macOS too, with that machine's own zsh, bash and cp.
+// with bash on the same machine, so both hold with any cp; a copy that fails the same way in both is not seen.
+// (c) and (d) run on macOS too, with that machine's own zsh, bash and cp.
 // A block handed over as one paste needs a terminal and is not run here.
 
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the blocks are shell text, and ${...} in them is the shell's
@@ -87,7 +89,7 @@ const BLOCKS: CopyBlock[] = [
     sentences: [
       "The copy replaces .codex/config.toml, hooks.json and rules/default.rules; keep the project's own first.",
       CAN_REPLACE_RULES,
-      "the workspace shell (spaces/default/memory) - a sibling of .codex/, not inside it",
+      "The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .codex/, not inside it.",
     ],
     block: [
       'mkdir -p your-project/.codex/before-aidlc',
@@ -115,8 +117,8 @@ const BLOCKS: CopyBlock[] = [
     indent: "   ",
     sentences: [
       REPLACES_RULES,
-      "the workspace shell - a sibling of .aidlc/, not inside it",
-      "MERGE - everything is aidlc-prefixed, nothing of yours is overwritten",
+      "The aidlc/ folder is the workspace shell: a sibling of .aidlc/, not inside it.",
+      "The .github/ copy merges with what you have: everything in it is aidlc-prefixed, so nothing of yours there is overwritten.",
     ],
     block: [
       'mkdir -p your-project/.aidlc your-project/aidlc your-project/.github',
@@ -132,10 +134,11 @@ const BLOCKS: CopyBlock[] = [
     heading: "### Versioned manual-copy alternative",
     indent: "",
     sentences: [
+      "The brackets and unsetopt nomatch are for zsh, which otherwise skips the whole removal when one pattern finds no file.",
       "Safe on fresh installs; required over an install from v2.5.56 or earlier.",
       "The copy replaces .kiro/settings/cli.json; keep the project's own first.",
       REPLACES_RULES,
-      "the workspace shell (spaces/default/memory) - a sibling of .kiro/, not inside it",
+      "The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .kiro/, not inside it.",
     ],
     block: [
       'mkdir -p your-project/.kiro your-project/aidlc',
@@ -149,10 +152,10 @@ const BLOCKS: CopyBlock[] = [
       '    "your-project/.kiro/hooks/aidlc-${retired_hook}.json" \\',
       '    "your-project/.kiro/hooks/aidlc-${retired_hook}.kiro.hook"',
       'done',
-      'rm -f \\',
+      '(unsetopt nomatch 2>/dev/null; rm -f \\',
       '  your-project/.kiro/agents/aidlc.json \\',
       '  your-project/.kiro/agents/aidlc-*-agent.json \\',
-      '  your-project/.kiro/hooks/aidlc-*.kiro.hook',
+      '  your-project/.kiro/hooks/aidlc-*.kiro.hook)',
       'if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.before-aidlc ]; then',
       '  cp your-project/.kiro/settings/cli.json your-project/cli.json.before-aidlc',
       'fi',
@@ -171,7 +174,7 @@ const BLOCKS: CopyBlock[] = [
       "The copy replaces .kiro/settings/cli.json; keep the project's own first.",
       "Leave .kiro/settings/mcp.json to config, which merges it.",
       REPLACES_RULES,
-      "the workspace shell (spaces/default/memory) - a sibling of .kiro/, not inside it",
+      "The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .kiro/, not inside it.",
     ],
     block: [
       'mkdir -p your-project/.kiro your-project/aidlc',
@@ -196,7 +199,7 @@ const BLOCKS: CopyBlock[] = [
     indent: "   ",
     sentences: [
       CAN_REPLACE_RULES,
-      "the workspace shell - a sibling of .aidlc/, not inside it",
+      "The aidlc/ folder is the workspace shell: a sibling of .aidlc/, not inside it.",
     ],
     block: [
       'cp -R "$RUNTIME_ROOT/opencode/.aidlc/."    your-project/.aidlc/',
@@ -280,10 +283,23 @@ function filesBelow(folder: string, under = ""): string[] {
     .sort();
 }
 
+// What an older release left in a Kiro project. Some left agent files only, some hook files only.
+const OLD_AGENTS = [".kiro/agents/aidlc-developer-agent.json", ".kiro/agents/aidlc.json"];
+// The block's loop does not name this hook, so the loop cannot hide a second removal that did nothing.
+const OLD_HOOKS = [".kiro/hooks/aidlc-session-start.kiro.hook"];
+const HOOKS_OF_THE_LOOP = [".kiro/hooks/aidlc-stop.json", ".kiro/hooks/aidlc-stop.kiro.hook"];
+const THEIR_OWN = [".kiro/agents/my-agent.json", ".kiro/hooks/my-own.kiro.hook"];
+const KIRO_PROJECTS = [
+  { holds: "old agent files only", old: OLD_AGENTS, own: THEIR_OWN },
+  { holds: "old hook files only", old: OLD_HOOKS, own: THEIR_OWN },
+  { holds: "old agent and hook files", old: [...OLD_AGENTS, ...OLD_HOOKS, ...HOOKS_OF_THE_LOOP], own: THEIR_OWN },
+  { holds: "no old files", old: [], own: [] },
+];
+
 type Case = { root: string; work: string; env: Record<string, string> };
 
-/** A folder with a project that has no AI-DLC files, a release to copy from, the stand-ins, and a home and temp folder. */
-function newCase(): Case {
+/** A folder with a project that has the given files, a release to copy from, the stand-ins, and a home and temp folder. */
+function newCase(there: string[] = []): Case {
   const root = mkdtempSync(join(tmpdir(), "aidlc-copy-block-"));
   roots.push(root);
   for (const [name, text] of Object.entries(STAND_INS)) put(join(root, "bin", name), text, 0o755);
@@ -291,6 +307,7 @@ function newCase(): Case {
     for (const file of [...files, ...MEMORY]) put(join(root, "release", "runtime", harness, file), `${harness} ${file}\n`);
   }
   put(join(root, "work", "your-project", "README.md"), "The person's own project.\n");
+  for (const file of there) put(join(root, "work", "your-project", file), "In the project before the copy.\n");
   put(join(root, "calls.txt"), "");
   for (const folder of ["home", "tmp"]) mkdirSync(join(root, folder));
   // All a shell gets: nothing of the machine's environment reaches a block.
@@ -312,8 +329,12 @@ function run(program: string, args: string[], at: Case, env: Record<string, stri
 }
 
 /** The lines on the shell's input, each read and run before the next: the files it leaves, and what it called. */
-function lineByLine(shell: Shell, block: string[]): { before: string[]; files: string[]; calls: string[]; err: string } {
-  const at = newCase();
+function lineByLine(
+  shell: Shell,
+  block: string[],
+  there: string[] = [],
+): { before: string[]; files: string[]; calls: string[]; err: string } {
+  const at = newCase(there);
   const made = run("/bin/sh", ["-c", "mktemp -d"], at, at.env).out;
   expect(made.startsWith(`${at.env.TMPDIR}/block.`), `a temp folder is made inside the case: ${made}`).toBe(true);
   const before = filesBelow(at.work);
@@ -350,6 +371,23 @@ describe("the guide's manual-copy blocks", () => {
       expect(inZsh.files, inZsh.err).toEqual(inBash.files);
       expect(inZsh.calls, inZsh.err).toEqual(inBash.calls);
     });
+  }
+
+  for (const row of BLOCKS.filter((block) => block.name === "Kiro")) {
+    for (const { holds, old, own } of KIRO_PROJECTS) {
+      test.skipIf(noShells)(`${row.name}, a project with ${holds}: zsh removes what bash removes, without a complaint${skipped}`, () => {
+        expect(onThePage(row).block, "the page says what is run here").toEqual(row.block);
+        const there = [...old, ...own];
+        const inBash = lineByLine(bash, row.block, there);
+        expect(there.filter((file) => inBash.files.includes(`your-project/${file}`)), "bash leaves the person's own").toEqual(own);
+        expect(inBash.err).toBe("");
+        const inZsh = lineByLine(zshAtItsPrompt, row.block, there);
+        expect(inZsh.files, inZsh.err).toEqual(inBash.files);
+        expect(inZsh.calls, inZsh.err).toEqual(inBash.calls);
+        // Its prompts are in there too, so only its complaints are looked for.
+        expect(inZsh.err.match(/zsh: .*/g) ?? []).toEqual([]);
+      });
+    }
   }
 
   // Were this zsh to take comments, the cases above would pass on a block that still held them.
