@@ -602,7 +602,8 @@ function isWord(word: unknown): boolean {
       isObject(down.heads) &&
       Object.entries(down.heads).every(([repo, head]) => isWordRepo(repo) && isLine(head)) && isString(down.words) && isLine(down.at) &&
       may(down.from, (from) => from === "build-and-test") && may(down.person_reply, isString)) &&
-    may(word.signoff, (signoff) => isObject(signoff) && isString(signoff.words) && isLine(signoff.at)) &&
+    may(word.signoff, (signoff) => isObject(signoff) && isString(signoff.words) && isLine(signoff.at) &&
+      may(signoff.files, (files) => isObject(files) && Object.entries(files).every(([repo, digest]) => isWordRepo(repo) && isLine(digest)))) &&
     each(word.said_merged, (entry) => isWordRepo(entry.repo) && may(entry.head, isLine) && isString(entry.words) && isLine(entry.at)) &&
     // An answer's time is the proposal's, as its builder's record gave it.
     each(word.answers, (entry) => isLine(entry.input) && isString(entry.at) &&
@@ -1494,10 +1495,8 @@ export interface UnitResult {
   own_settings?: Record<string, string>;
 }
 
-// Every call here reads commits, never the folder: with this setting off, git
-// on macOS looks a name up as the commit has it, not with its accents joined.
 function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
-  const result = spawnSync("git", ["-c", "core.precomposeUnicode=false", ...args], { cwd: dir, encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync("git", args, { cwd: dir, encoding: "utf-8", input, maxBuffer: 64 * 1024 * 1024 });
   return { ok: result.status === 0, out: result.stdout ?? "", err: result.stderr || result.error?.message || "" };
 }
 
