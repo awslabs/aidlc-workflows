@@ -42,7 +42,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AIDLC_SRC,
@@ -51,6 +51,7 @@ import {
   resetAidlcEnv,
   runOrchestrateNext,
   seedAidlcMemory,
+  seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
 
@@ -228,6 +229,25 @@ function reportSkipped(proj: string, stage: string): Directive {
 }
 
 describe("t202 gate next-stage name (issue: approval option always said Code Generation)", () => {
+  test("the gate warns about Operation before approval", () => {
+    const proj = seedProject("ci-pipeline");
+    expect(runNext(proj).stage).toBe("ci-pipeline");
+    const dir = join(seededRecordDir(proj), "construction", "ci-pipeline");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "ci-config.md"), "# CI configuration\n");
+    const result = spawnSync(BUN, [
+      ORCH, "report", "--stage", "ci-pipeline", "--result", "awaiting-approval", "--project-dir", proj,
+    ], {
+      encoding: "utf-8",
+      env: { ...process.env, AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1" },
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    const gate = JSON.parse(result.stdout);
+    expect(gate.next_stage, result.stdout).toBe("Deployment Pipeline");
+    expect(gate.narration).toContain("Approving moves the work from Construction to Operation,");
+    expect(gate.narration).toContain("set up environments and deploy");
+  });
+
   // 1: the headline case. functional-design in-flight, feature scope (every
   // stage EXECUTE) -> the gated directive names its true next EXECUTE stage,
   // NFR Requirements, NOT a guessed "Code Generation".

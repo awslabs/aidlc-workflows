@@ -96,6 +96,14 @@ describe("each stage start says which stage of how many", () => {
     );
   });
 
+  test("the first Operation stage explains the move from Construction", () => {
+    const plan = planOf("enterprise");
+    expect(startLine("enterprise", "deployment-pipeline")).toBe(
+      "Starting Operation. These stages set up environments and deploy what you built. " +
+        `First step is Deployment Pipeline (stage ${plan.indexOf("deployment-pipeline") + 1} of ${plan.length}).`,
+    );
+  });
+
   test("the first Bolt says it on its first step", () => {
     const plan = planOf("feature");
     expect(startLine("feature", "functional-design")).toBe(

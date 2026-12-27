@@ -4115,6 +4115,10 @@ function phaseInWords(phase: string): string {
 // The first run-stage of a workflow is the one place a spoken line can set the
 // whole frame: what kind of plan is running, and what the first real step is.
 // Later stages get the shorter per-stage line.
+function entersOperation(from: string | undefined, to: string | undefined): boolean {
+  return from === "construction" && to === "operation";
+}
+
 function narrateStageEntry(
   node: GraphStage,
   scope: string,
@@ -4132,6 +4136,13 @@ function narrateStageEntry(
       `Starting ${plan} for this project. First step is ${stageName}, ` +
       `and I will stop for your review before anything is final.`
     );
+  }
+  if (node.phase === "operation" && stateContent) {
+    const plan = plannedStages(stateContent, scope, work);
+    const at = plan.findIndex((stage) => stage.slug === node.slug);
+    if (entersOperation(plan[at - 1]?.phase, node.phase)) {
+      return `Starting Operation. These stages set up environments and deploy what you built. First step is ${stageName}.`;
+    }
   }
   // Entering the build phase names a piece of vocabulary the user is about to
   // see in their own artifacts (bolt-plan.md, and every later beat of this
@@ -28910,7 +28921,9 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       if (gateReply.kind === "print") {
         gateReply.message = `${gateReply.message} ${SETTING_RIDES_APPROVAL}`;
         const listed = approvesTogetherFromToolOutput(res.stdout);
-        const next = nextInScopeStage(listed.at(-1) ?? slug, scope, loadStateFileIfPresent(pd) ?? undefined);
+        const last = listed.at(-1) ?? slug;
+        const gateState = loadStateFileIfPresent(pd);
+        const next = nextInScopeStage(last, scope, gateState ?? undefined);
         gateReply.next_stage = next ? next.name : null;
         const questionId = questionIdFromToolOutput(res.stdout);
         if (questionId !== null) gateReply.question_id = questionId;
@@ -28919,7 +28932,6 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         // repeats per unit writes under the unit's folder, so without the unit
         // named nothing is said rather than a wrong folder.
         const unit = flags.unit?.trim() || null;
-        const gateState = loadStateFileIfPresent(pd);
         const unitFolders = isPerUnit(node) && !usesStageLevelPerUnitArtifacts(scope, gateState);
         const line = producedLine(node, unit, unitFolders, pd);
         // The rules Approve adds to the project's rules, the branch it names
@@ -28934,6 +28946,9 @@ function handleReport(args: string[], projectDir: string | undefined): void {
           line, practicesRulesGateLine(pd, node), practicesBranchGateLine(pd, node), leftOutNotice(pd, node, unit),
           unitsWithoutInputsNotice(pd, node, unit),
           broughtFilesGateLine(pd, node, gateState), checks.lines.join(" "),
+          entersOperation(nodeForSlug(last)?.phase, next?.phase)
+            ? "Approving moves the work from Construction to Operation, where these stages set up environments and deploy what you built."
+            : null,
         ].filter(Boolean).join("\n");
         if (narration) gateReply.narration = narration;
         // Where the findings are is the agent's, so it reads them instead of searching the sensors folder.
