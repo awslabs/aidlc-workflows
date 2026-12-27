@@ -269,6 +269,7 @@ import {
   unitMergeVerdict,
   type MergeVerdict,
   resultAtTip,
+  knownPaths,
   mergeCandidate,
   pullRequestHeadRefs,
   unitMergesStanding,
@@ -523,7 +524,7 @@ export interface UnitClaimPayload {
   proposals?: Proposal[];
   amendments?: Amendment[];
   // The lead's sign-off of the result, when Lead Sign-off is on.
-  signoff?: { words: string; at: string };
+  signoff?: UnitWord["signoff"];
   // The lead's word that a repo merged the Unit where the check cannot see it.
   said_merged?: Array<{ repo: string; words: string; at: string }>;
   // The pull requests the lead named as the Unit's build (in a view only, never a record's).
@@ -1547,7 +1548,10 @@ export interface UnitWord {
   verdicts?: Array<{ repo: string; head?: string; merged: boolean; commit?: string; how?: string }>;
   done?: true;
   turned_down?: { repo: string; heads: Record<string, string>; words: string; at: string; from?: "build-and-test"; person_reply?: string };
-  signoff?: { words: string; at: string };
+  // `files`: what the signed-off result changed in each repo (resultFiles). None
+  // for a named pull request, or a sign-off an earlier release wrote: it holds
+  // for the take, as it did there.
+  signoff?: { words: string; at: string; files?: Record<string, string> };
   said_merged?: Array<{ repo: string; head?: string; words: string; at: string }>;
   answers?: Array<{ input: string; at: string; answer: "approved" | "turned down"; words?: string }>;
   amendments?: Array<Amendment & { blob: string }>;
@@ -1573,6 +1577,15 @@ export function resultHeads(payload: UnitClaimPayload): Record<string, string> {
   return Object.fromEntries((payload.result?.repos ?? []).map((repo) => [repo.repo, repo.heads.at(-1) ?? ""]));
 }
 
+// What a result changed in each of its repos: each path at its content. A push
+// that only adds AI-DLC's notes moves the head and leaves this as it was. A
+// sign-off on the plan keeps it (`signoff.files`), so another form of it, or of
+// the paths a push records, ends every sign-off that waits for its merge.
+export function resultFiles(payload: UnitClaimPayload): Record<string, string> {
+  return Object.fromEntries((payload.result?.repos ?? []).map((repo) =>
+    [repo.repo, createHash("sha256").update(JSON.stringify(repo.paths ?? {}, Object.keys(repo.paths ?? {}).sort())).digest("hex")]));
+}
+
 // A record's view with the lead's word on it, where the word is for this take
 // and push. A Build and Test send-back that holds leaves the view with no result
 // and not done, so the lead's look does not count the old merge again; a take
@@ -1588,7 +1601,12 @@ export function viewWithWord(view: UnitClaimView, word: UnitWord): UnitClaimView
   if (said.length > 0) payload.said_merged = said;
   if ((word.pull_requests ?? []).length > 0) payload.pull_requests = word.pull_requests;
   if (word.done) payload.done = true;
-  if (word.signoff) payload.signoff = word.signoff;
+  // A sign-off is of the result the lead accepted: a pushed result with other
+  // changes waits for a new one. A Unit already done stays done.
+  if (word.signoff && (word.signoff.files === undefined || word.done || payload.result === undefined ||
+    sameByRepo(word.signoff.files, resultFiles(view.payload)))) {
+    payload.signoff = word.signoff;
+  }
   if ((word.amendments ?? []).length > 0) payload.amendments = word.amendments;
   if (payload.proposals !== undefined && (word.answers ?? []).length > 0) {
     payload.proposals = payload.proposals.map((entry) => {
@@ -1614,12 +1632,17 @@ export function viewWithWord(view: UnitClaimView, word: UnitWord): UnitClaimView
   return { ...view, payload };
 }
 
+// Whether what was said names each of a result's repos as it is now, and no
+// other.
+function sameByRepo(said: Record<string, string> = {}, now: Record<string, string>): boolean {
+  return Object.keys(now).length === Object.keys(said).length && Object.entries(said).every(([repo, value]) => now[repo] === value);
+}
+
 // The lead's turn-down holds for a result that ends where it was said of, in
 // each of its repositories and no other. A record's own turn-down field (one
 // written by hand or by an older build) names no heads, so it holds for none.
 function turnDownHolds(down: { repo: string; heads?: Record<string, string> }, heads: Record<string, string>): boolean {
-  const said = down.heads ?? {};
-  return Object.keys(heads).length === Object.keys(said).length && Object.entries(said).every(([repo, head]) => heads[repo] === head);
+  return sameByRepo(down.heads, heads);
 }
 
 // A record's view with the lead's word from the plan of its work, as this
@@ -15958,8 +15981,8 @@ function pushUnit(args: string[], projectDir?: string,
     const base = (earlierBase && git(dir, ["rev-parse", "--verify", "--quiet", `${earlierBase}^{commit}`]).ok ? earlierBase : undefined) ??
       (git(dir, ["merge-base", "HEAD", integrationOf(repo, dir, remote)]).stdout.trim() || head);
     // The Unit's files that changed, in runs a command line holds (pathRuns).
-    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "--name-only", "--no-renames", base, head, "--", ...run]));
-    const changed = diffs.flatMap((diff) => diff.stdout.split(/\r?\n/).filter(Boolean));
+    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "-z", "--name-only", "--no-renames", base, head, "--", ...run]));
+    const changed = diffs.flatMap((diff) => diff.stdout.split("\0").filter(Boolean));
     const unread = diffs.find((diff) => !diff.ok);
     const listed = unread === undefined ? blobsAt(dir, head, changed) : { said: (unread.stderr || unread.stdout).trim().split(/\r?\n/)[0] ?? "" };
     // Never a result with every file read as deleted: this push sends none, and a push again sends it.
@@ -17372,7 +17395,7 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // integration branch fetched quietly (no sign-in, the lead's own time limits)
 // and the result's heads looked for there. A repo whose fetch failed goes on
 // `unreached`, its verdict the last fetch's. A repo not merged as the result
-// was sent is read again as at its Unit branch's later tip (keptUnitTip), then,
+// was sent is read again as at its Unit branch's tip (keptUnitTip), then,
 // reached this look, as at its pull request's last head on the host
 // (mergedAtPullRequestHead). The lead's look (`look`) alone counts a repo its
 // project already proved merged at the result's last head (its verdict on the
@@ -17409,7 +17432,7 @@ function resultVerdicts(
     let verdict = unitMergeVerdict(dir, integration, repo);
     if (!verdict.merged && repoRemote !== null) {
       const tip = keptUnitTip(dir, repoRemote, repo, reached, pd);
-      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip);
+      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip, knownPaths(repo).length < Object.keys(repo.paths).length);
       if (atTip !== null) verdict = unitMergeVerdict(dir, integration, atTip);
       const named = payload.pull_requests?.find((entry) => entry.repo === repo.repo)?.number;
       if (!verdict.merged && reached) verdict = mergedAtPullRequestHead(pd, dir, repoRemote, integration, repo, named) ?? verdict;
@@ -17840,12 +17863,13 @@ export function inputsKeptOverNewer(record: string): string[] {
 // A newer version of one input this build was approved with, from its claim's
 // amendments: the copy here takes it, and the stages
 // that used it read as current, on every Guard Policy; a copy the team edited
-// since it took it, other than the text it proposed (`proposedHere`), stays as
-// they left it, with the new version beside it and their result saying so to
-// the lead. A version taken already is not newer: a copy that differs from it
-// is the team's own edit since, which the send question asks about. The one
-// line to say, or null when there is nothing new. `how.by` names who put the
-// change on the plan (amendedBy), asked only when a line is said.
+// since it took it, other than the text it proposed (`proposedHere`, a
+// turned-down one only until that answer is settled here), stays as they left
+// it, with the new version beside it and their result saying so to the lead. A
+// version taken already is not newer: a copy that differs from it is the team's
+// own edit since, which the send question asks about. The one line to say, or
+// null when there is nothing new. `how.by` names who put the change on the plan
+// (amendedBy), asked only when a line is said.
 function takeNewerInput(
   projectDir: string,
   record: string,
@@ -17943,6 +17967,13 @@ export function proposeAskName(input: string, fingerprint: string): string {
   return `unit-propose-${input.replace(/[^A-Za-z0-9.-]+/g, "_")}-${fingerprint.slice("sha256:".length, 19)}.json`;
 }
 
+// Whether the change was sent from this computer and no look here has settled its turn-down yet. Read only: every look
+// at an amendment asks it before settleTurnedDown takes the mark away.
+function sentHereUnsettled(pd: string, mark: string, proposal: Proposal): boolean {
+  const asked = engineAskMark(pd, mark)?.at;
+  return asked !== undefined && asked === proposal.at;
+}
+
 // Whether a mark is gone now. One that cannot be taken away (a read-only folder, a file held open) never holds up what
 // the builder asked for: the caller goes on without it.
 function askMarkTakenAway(pd: string, mark: string): boolean {
@@ -17966,10 +17997,9 @@ function settleTurnedDown(
   const name = inputName(input);
   const shown = relative(pd, join(record, ...input.split("/"))).split(sep).join("/");
   const rejected = recordText(pd, view.oid, `proposals/${input}`);
-  const mark = rejected === null ? "" : proposeAskName(input, textFingerprint(rejected));
-  const asked = mark === "" ? undefined : engineAskMark(pd, mark)?.at;
+  const mark = rejected === null ? null : proposeAskName(input, textFingerprint(rejected));
   // A mark still there after this look could undo their own edit at a later one, so then nothing is written.
-  const first = asked !== undefined && asked === proposal.at && askMarkTakenAway(pd, mark);
+  const first = mark !== null && sentHereUnsettled(pd, mark, proposal) && askMarkTakenAway(pd, mark);
   const local = proposalCopy(record, input);
   if (!local) return { tail: `I can't open your copy. Please check it: ${shown}` };
   const { path, bytes, taken } = local;
@@ -18178,11 +18208,16 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       at: amendment.at,
       done: mine.payload.done === true,
       pushed: getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed" && (pushedAt === undefined || amendment.at >= pushedAt),
-      // The copy is still the text the team proposed: the lead's answer replaces it.
+      // The copy is still the text the team proposed: the lead's answer replaces it. Turned down, that is so only until
+      // the answer is settled here: the same text in the copy after that is the one they chose to keep.
       proposedHere: ((): boolean => {
         const proposed = recordText(projectDir, mine.oid, `proposals/${amendment.input}`);
         const copy = join(record, ...amendment.input.split("/"));
-        return proposed !== null && existsSync(copy) && textFingerprint(readFileSync(copy, "utf-8")) === textFingerprint(proposed);
+        if (proposed === null || !existsSync(copy)) return false;
+        const sent = textFingerprint(proposed);
+        if (textFingerprint(readFileSync(copy, "utf-8")) !== sent) return false;
+        const proposal = mine.payload.proposals?.find((entry) => entry.input === amendment.input);
+        return proposal?.answer !== "turned down" || sentHereUnsettled(projectDir, proposeAskName(amendment.input, sent), proposal);
       })(),
       by: () => amendedBy(projectDir, build, amendment),
     }, doneNames);
@@ -19659,7 +19694,7 @@ function sendBack(args: string[], projectDir?: string): void {
   const live = leadsRecordNow(pd, unit);
   if (live?.status !== "claimed" || (!live.payload.result && !live.payload.done)) fail(`${unit} has no result to send back.`);
   const heads = resultHeads(live.payload);
-  const sent = writeUnitWord(pd, live, `${unit} sent back`, ({ done: _done, verdicts: _verdicts, ...word }) => ({
+  const sent = writeUnitWord(pd, live, `${unit} sent back`, ({ done: _done, verdicts: _verdicts, signoff: _signoff, ...word }) => ({
     ...word, turned_down: { repo: "", heads, words: failure.trim(), at: isoTimestamp(), from: "build-and-test" },
   }));
   failUnlessWritten(pd, sent, `${unit}'s send-back`, lead.fields["Message Id"]);
@@ -19691,7 +19726,8 @@ function turnedDown(args: string[], projectDir?: string): void {
   const live = leadsRecordNow(pd, unit);
   if (live?.status !== "claimed" || !live.payload.result) fail(`${unit} has no result to turn down.`);
   const heads = resultHeads(live.payload);
-  const sent = writeUnitWord(pd, live, `${unit} turned down in ${flags.repo}`, (word) => ({
+  // An earlier sign-off comes off with it, as where a merge is taken back: its words stay in the plan's history and the audit.
+  const sent = writeUnitWord(pd, live, `${unit} turned down in ${flags.repo}`, ({ signoff: _signoff, ...word }) => ({
     ...word,
     turned_down: { repo: flags.repo!, heads, words: words.trim(), at: isoTimestamp(), ...(said !== null ? { person_reply: said } : {}) },
   }));
@@ -20408,6 +20444,15 @@ export function signOffAskName(unit: string): string {
   return `signoff-${unit}.json`;
 }
 
+// Why the sign-off is asked once more, where a push changed what the lead signed off; "" elsewhere. The word is read
+// where the claim's view reads it (withLeadsWord), so a sign-off the lead has not kept here yet is no reason.
+export function signedBeforeLine(projectDir: string, claim: UnitClaimView): string {
+  const plan = wordPlanOf(resolveProjectDir(projectDir), claim.payload.intent_id8);
+  const word = plan === null ? {} : unitWordIn(plan, claim.unit);
+  return word.generation === claim.generation && word.signoff !== undefined && claim.payload.signoff === undefined
+    ? `${claim.unit} has changed since you signed it off, so I'm asking again.` : "";
+}
+
 // What a Unit merged and waiting only for the lead's sign-off is said as, to the lead.
 export function waitsForSignOffLine(unit: string): string {
   return `${unit} waits for your sign-off.`;
@@ -20421,6 +20466,8 @@ function signOff(args: string[], projectDir?: string): void {
   if (!unit) fail(`usage: ${unitUsage("sign-off")}`);
   const pd = resolveProjectDir(projectDir);
   const given = personWordsOf(pd, flags);
+  // Where the question was put, the result as the last look here had it: a push since then is said with the answer.
+  const asked = engineAskMark(pd, signOffAskName(unit)) === null ? undefined : cachedClaims(pd).get(unit)?.payload;
   const live = leadsRecordNow(pd, unit);
   if ((live?.status !== "claimed" || !live.payload.result) && (namedPullRequests(pd).get(unit) ?? []).length > 0) {
     signOffNamed(pd, unit, flags, given);
@@ -20429,17 +20476,22 @@ function signOff(args: string[], projectDir?: string): void {
   if (live?.status !== "claimed" || !live.payload.result) fail(`${unit} has no result to sign off.`);
   const lead = leadsWord(pd, flags, "The sign-off");
   const words = lead.said ?? given;
-  const sent = writeUnitWord(pd, live, `${unit} signed off`, (word) => ({ ...word, signoff: { words, at: isoTimestamp() } }));
+  const sent = writeUnitWord(pd, live, `${unit} signed off`,
+    (word) => ({ ...word, signoff: { words, at: isoTimestamp(), files: resultFiles(live.payload) } }));
   failUnlessWritten(pd, sent, `${unit}'s sign-off`, lead.fields["Message Id"]);
   appendAuditEntry("QUESTION_ANSWERED", {
     Question: `Sign off ${unit} from ${builderOf(live)}`, Answer: "Sign it off", [QUESTION_TYPE_FIELD]: "unit-signoff", ...lead.fields,
   }, pd);
+  // The answer is this sign-off: once a push outgrows it, the sign-off is asked once again.
+  clearEngineAskMark(pd, signOffAskName(unit));
   const merged = (live.payload.verdicts ?? []).length > 0 && live.payload.verdicts!.every((verdict) => verdict.merged);
+  const since = asked?.result !== undefined && !sameByRepo(resultFiles(asked), resultFiles(live.payload))
+    ? ` ${unit} changed after I asked you, so your sign-off counts for what is there now.` : "";
   console.log(JSON.stringify({
     unit,
-    notice: withPlanNotes(merged
+    notice: withPlanNotes((merged
       ? `Signed off ${unit}; every repo it changed has merged, so it is done.`
-      : `Signed off ${unit}; it counts as done once every repo it changed has merged.`),
+      : `Signed off ${unit}; it counts as done once every repo it changed has merged.`) + since),
   }));
 }
 

@@ -37,6 +37,7 @@ import {
   type PlanHome,
   planWordAt,
   recordAt,
+  refundsTaken,
   refundsTakenInClone,
   run,
   UNIT,
@@ -1152,8 +1153,8 @@ describe("a change to a shared input", () => {
   const CARRYING_ON = 'The lead turned down your change to the requirements: "full refunds only". I\'m carrying on with the approved one.';
   const PUT_BACK = "I put the approved requirements back in your copy.";
   const askedMarks = (record: string) => readdirSync(join(record, ".aidlc-engine")).filter((name) => name.startsWith("unit-propose-"));
-  function turnedDownInPlace(text = REJECTED) {
-    const taken = refundsTakenInClone();
+  function turnedDownInPlace(text = REJECTED, take: () => ReturnType<typeof refundsTakenInClone> = refundsTakenInClone) {
+    const taken = take();
     const copy = join(taken.record, ...REQUIREMENTS.split("/"));
     const approved = readFileSync(copy, "utf-8");
     writeFileSync(copy, text);
@@ -1272,6 +1273,111 @@ describe("a change to a shared input", () => {
     expect(readFileSync(copy, "utf-8")).toBe(approved.replace(/\n/g, "\r\n"));
   });
 
+  // The text a builder kept after the no is their own edit: the lead's next change of that input is put beside it.
+  const besideOf = (copy: string) => `${copy.replace(/\.md$/, "")}.from-lead.md`;
+  const keptBeside = (shown: string) => "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it and put " +
+    `the new version beside it, at ${besideOf(shown)}: compare the two and keep what you want.`;
+  const TAKEN_IN = "lead changed the requirements in the plan; refunds uses the new version from here.";
+  const TWO_RULES = `${STORE_CREDIT}\nFR2 receipts.\n`;
+  function leadChanges(home: { dir: string }, text: string, dir: string) {
+    const words = `change the requirements, ${text.length} letters`;
+    leadSays(home.dir, words);
+    const sent = leadsOwnChange(home.dir, "requirements.md", words, fileOf(home, text));
+    expect(sent.status, sent.out).toBe(0);
+    fetchRecords(dir);
+  }
+
+  for (const [where, take] of [["", refundsTakenInClone], [", in a workspace with no remote", refundsTaken]] as const) {
+    test(`turned down, their text put back on purpose, then the lead changes that input: theirs stays with the new version beside it, and the lead hears it${where}`, () => {
+      const { home, alice, record, copy, shown } = turnedDownInPlace(REJECTED, take);
+      const chat = personsChat("alice-chat");
+      expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).toContain(PUT_BACK);
+      writeFileSync(copy, REJECTED);
+      personsNext(alice, chat, "alice-chat");
+      leadChanges(home, STORE_CREDIT, alice);
+      const step = personsNext(alice, chat, "alice-chat");
+      expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+      expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
+      expect(notices(step)).toContain(keptBeside(shown));
+      expect(step.ask_type).toBeUndefined();
+      expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).not.toContain("changed the requirements in the plan");
+      codeGenerated(alice, record);
+      expect(run(UNIT, ["push"], alice).status).toBe(0);
+      fetchRecords(home.dir);
+      expect(notices(next(home.dir))).toContain(
+        "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+      );
+    });
+  }
+
+  test("turned down, their text put back, then two changes of the lead's: the newest is the one beside it; taken by hand, it is their copy and the lead hears nothing of an edit", () => {
+    const { home, alice, record, copy } = turnedDownInPlace();
+    next(alice);
+    writeFileSync(copy, REJECTED);
+    for (const text of [STORE_CREDIT, TWO_RULES]) {
+      leadChanges(home, text, alice);
+      next(alice);
+      expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+      expect(readFileSync(besideOf(copy), "utf-8")).toBe(text);
+    }
+    writeFileSync(copy, TWO_RULES);
+    expect(next(alice).ask_type).toBeUndefined();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    expect(notices(next(home.dir)).join(" ")).not.toContain("their own text");
+  });
+
+  // Nothing is chosen before the no is heard: the copy they proposed takes the lead's newer text, as an answer to it.
+  test("the no and the lead's own change heard at one look: the copy takes the lead's new version", () => {
+    const { home, alice, copy } = turnedDownInPlace();
+    leadChanges(home, STORE_CREDIT, alice);
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said).toContain(TAKEN_IN);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    expect(existsSync(besideOf(copy))).toBe(false);
+  });
+
+  test("the lead changes the input while their change waits, then turns it down: the copy takes the lead's new version", () => {
+    const { home, alice, record } = proposed();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    leadChanges(home, STORE_CREDIT, alice);
+    next(alice);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    const said = notices(next(alice));
+    expect(said).toContain(CARRYING_ON);
+    expect(said).toContain(TAKEN_IN);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    expect(existsSync(besideOf(copy))).toBe(false);
+  });
+
+  // The amendment taken before is read again at the look that hears the no: that read leaves the mark the put-back needs.
+  test("turned down on an input whose earlier change of the lead's was taken in: put back once, and their text kept after that has the next version beside it", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    const copy = join(record, ...REQUIREMENTS.split("/"));
+    leadChanges(home, STORE_CREDIT, alice);
+    next(alice);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    writeFileSync(copy, REJECTED);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice).status).toBe(0);
+    fetchRecords(home.dir);
+    next(home.dir);
+    expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "full refunds only"], home.dir).status).toBe(0);
+    fetchRecords(alice);
+    expect(notices(next(alice)).join(" ")).toContain(PUT_BACK);
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
+    writeFileSync(copy, REJECTED);
+    next(alice);
+    leadChanges(home, TWO_RULES, alice);
+    next(alice);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(readFileSync(besideOf(copy), "utf-8")).toBe(TWO_RULES);
+  });
+
   // A chat open over an update heard the answer from the release before, whose sends left no time of their own on the mark.
   test("turned down, sent and heard on the release before: that chat is not told again, and the copy is never touched", () => {
     const { alice, home, record, copy } = turnedDownInPlace();
@@ -1289,6 +1395,11 @@ describe("a change to a shared input", () => {
     expect(said).not.toContain(PUT_BACK);
     // Another chat hears what the copy holds.
     expect(notices(personsNext(alice, personsChat("alice-later"), "alice-later")).join(" ")).toContain("Your copy still has the text that was turned down");
+    // The lead's next change is put beside it, as with any edit of theirs.
+    leadChanges(home, STORE_CREDIT, alice);
+    expect(notices(next(alice, chat))).toContain(keptBeside(relative(alice, copy).replaceAll("\\", "/")));
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
   });
 
   test("turned down after the Unit is done and merged: its copy stays as it was built with, and nothing says the work carries on", () => {
@@ -1309,6 +1420,12 @@ describe("a change to a shared input", () => {
     expect(said).toContain('The lead turned down your change to the requirements: "full refunds only".');
     expect(said.join(" ")).not.toContain(PUT_BACK);
     expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    // They chose nothing there: the lead's next change is taken in, with the offer for a done Unit.
+    leadChanges(home, STORE_CREDIT, alice);
+    expect(notices(next(alice))).toContain(
+      "lead changed the requirements in the plan, and refunds is already done. Do you want me to start follow-up work for it?",
+    );
+    expect(readFileSync(copy, "utf-8")).toBe(STORE_CREDIT);
   });
 
   // The once is the mark of the question about that very text, so nothing new is left in the build's engine folder.
@@ -1347,7 +1464,7 @@ describe("a change to a shared input", () => {
     expect(takeIn("payments", ["refunds", ...planFrom(home)], laptop).json).toMatchObject({ resumed: true });
     fetchRecords(laptop);
     const there = join(laptop, relative(alice, copy));
-    return { there, look: () => notices(next(laptop)).join(" "), shown: relative(laptop, there).replaceAll("\\", "/") };
+    return { laptop, there, look: () => notices(next(laptop)).join(" "), shown: relative(laptop, there).replaceAll("\\", "/") };
   }
 
   for (const heardBefore of [true, false]) {
@@ -1357,7 +1474,7 @@ describe("a change to a shared input", () => {
         next(t.alice);
         writeFileSync(t.copy, REJECTED);
       }
-      const { there, look, shown } = carriedOnAtLaptop(t);
+      const { laptop, there, look, shown } = carriedOnAtLaptop(t);
       const said = look();
       expect(readFileSync(there, "utf-8")).toBe(REJECTED);
       expect(said).toContain('The lead turned down your change to the requirements: "full refunds only". Your copy still has the text ' +
@@ -1365,6 +1482,11 @@ describe("a change to a shared input", () => {
       expect(said).not.toContain(PUT_BACK);
       look();
       expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+      // The lead's next change is put beside it there too.
+      leadChanges(t.home, STORE_CREDIT, laptop);
+      expect(look()).toContain(keptBeside(shown));
+      expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+      expect(readFileSync(besideOf(there), "utf-8")).toBe(STORE_CREDIT);
     });
   }
 
