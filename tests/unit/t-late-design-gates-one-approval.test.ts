@@ -16,6 +16,7 @@
 //   2. opening that gate names the stage after the last listed one;
 //   3. one person turn and one approval approve every listed stage;
 //  3b. each stage approved with it carries that approval's words, whatever shard an older one sits in;
+//  3e. where the plan ends with the last listed stage, the gate's line on open points says that the work ends;
 //   4. a change request approves nothing;
 //   5. a stage that cannot be approved yet stops there; fixed, it needs no new ask;
 //  5b. on Kiro IDE that stage opens its gate as the step says, its approval report runs, and the approval covers it;
@@ -23,7 +24,8 @@
 //   7. no shipped prose still describes the late per-stage cascade;
 //   8. a reply another question used, or a question put since, approves nothing;
 //  8b. a message sent before a listed stage's output was last written approves nothing;
-//   9. autonomous Construction and team-owned Units keep one turn, one gate;
+//   9. autonomous Construction and team-owned Units keep one turn, one gate, and the line on open points at such a
+//      late gate does not say that the agent still builds;
 //  10. the learnings question surfaces each listed stage; any other stage is still refused;
 //  11. "skip Functional Design and approve the rest": the skip step names the approval of the
 //      rest, which approves them together; a skip alone leaves them to their question;
@@ -151,6 +153,15 @@ const REVIEW_ARTIFACTS: Record<string, string> = {
 
 // The state file's checkbox separator (an em dash), spelled as an escape here.
 const SEP = "\u2014";
+
+// A plan of the person's own that ends with the last per-Unit stage.
+const PLAN_ENDS_WITH_BLOCK = [
+  ...BLOCK.map((slug, i) => `- [${i === 0 ? "-" : " "}] ${slug} ${SEP} EXECUTE`),
+  ...[
+    "build-and-test", "ci-pipeline", "deployment-pipeline", "environment-provisioning", "deployment-execution",
+    "observability-setup", "incident-response", "performance-validation", "feedback-optimization",
+  ].map((slug) => `- [ ] ${slug} ${SEP} SKIP`),
+].join("\n");
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -556,8 +567,8 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
 
   // The one approval records a later stage's open findings too, so the gate's line names them with the first
   // stage's, each by its stage; what the person says about one goes with the approval to the stage it names, so
-  // the line offers the same three ways as any gate. With only the first stage's own open, the line is the one
-  // any gate says.
+  // the line offers the same three ways as any gate. With only the first stage's own open, no stage is named. Every
+  // Unit is built by then, so the line does not say that the agent may answer a point as it builds.
   test("3d: the gate's line names what a plain Approve leaves open at every listed stage, each labelled by its stage", () => {
     const accepts = (opened: Directive): string[] =>
       ((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left"));
@@ -583,6 +594,23 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
       "The review left one point open: R-01 (An empty cart is not covered). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     expect(gateBrief(first)).not.toContain("The review left");
+  });
+
+  // The stage after this one is the next listed stage, which the same Approve covers: what counts is whether
+  // anything comes after the last of them.
+  test("3e: where the plan ends with the last listed stage, the line says that the work ends, and the one Approve completes it", () => {
+    const proj = seedBuiltProject({ checkpoints: "disabled", checkboxes: PLAN_ENDS_WITH_BLOCK }, [["functional-design", "alpha"]]);
+    logReviewReady(proj, "functional-design", "alpha", "An empty cart is not covered");
+    const { opened } = openFirstGate(proj);
+    expect(((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left"))).toEqual([
+      "The review left one point open: R-01 (An empty cart is not covered). If you just approve, the work ends with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+    ]);
+    expect(rows(proj, "WORKFLOW_COMPLETED")).toHaveLength(0);
+    personReplies(proj);
+    const done = runReport(proj, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done).slice(0, 400)).toBe("done");
+    expect(rows(proj, "GATE_APPROVED").map((r) => r.stage)).toEqual(BLOCK);
+    expect(rows(proj, "WORKFLOW_COMPLETED")).toHaveLength(1);
   });
 
   test("4: a change request approves nothing", () => {
@@ -691,10 +719,15 @@ describe("t-late-design-gates-one-approval: one question for the late stage appr
   });
 
   test("9: autonomous Construction and team-owned Units keep one turn, one gate", () => {
-    const autonomous = seedBuiltProject({ checkpoints: "disabled", autonomous: true });
+    const autonomous = seedBuiltProject({ checkpoints: "disabled", autonomous: true }, [["functional-design", "alpha"]]);
+    logReviewReady(autonomous, "functional-design", "alpha", "An empty cart is not covered");
     const gate = runNext(autonomous);
     expect(gate.approve_together).toBeUndefined();
-    runReport(autonomous, ["--stage", "functional-design", "--result", "awaiting-approval"]);
+    const opened = runReport(autonomous, ["--stage", "functional-design", "--result", "awaiting-approval"]);
+    // Code Generation's own approval is still to come, but every Unit is built: nothing is built after this one.
+    expect(((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left"))).toEqual([
+      "The review left one point open: R-01 (An empty cart is not covered). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+    ]);
     personReplies(autonomous);
     runReport(autonomous, ["--stage", "functional-design", "--result", "approved", "--user-input", "Approve"]);
     expect(rows(autonomous, "GATE_APPROVED").map((r) => r.stage)).toEqual(["functional-design"]);

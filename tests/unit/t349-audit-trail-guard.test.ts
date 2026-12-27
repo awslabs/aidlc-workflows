@@ -201,6 +201,15 @@ describe("t349 audit trail guard: file-write tools", () => {
         content: "printf x > .claude/hooks/aidlc-write-audit-log.ts\n",
       },
     })).toContain("Matched: .claude/hooks/aidlc-write-audit-log.ts.");
+    const reader = captured({
+      tool_name: "Write",
+      tool_input: {
+        file_path: "scripts/read.sh",
+        content: `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"\n`,
+      },
+    });
+    expect(reader).toContain("To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.");
+    expect(reader).toContain("(Scripts the agent writes or runs may not import these hooks either.) Matched: scripts/read.sh.");
     const trail = captured({
       tool_name: "Write",
       tool_input: { file_path: "infra/aws/deploy.sh", content: `#!/bin/sh\necho x >> ${AUDIT}/$(date +%s).md\n` },
