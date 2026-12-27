@@ -1666,14 +1666,16 @@ leads with no support agents.
 ### Inputs
 
 - Build/test results from `<record>/construction/build-and-test/`
-- Infrastructure design from `<record>/construction/infrastructure-design/`
-  (if exists)
-- Workspace profile for existing CI configuration
+- Code summaries from `<record>/construction/*/code-generation/` for all Units
+  or `<record>/construction/code-generation/` without Units
+- Infrastructure design from `<record>/construction/*/infrastructure-design/`
+  for all Units or `<record>/construction/infrastructure-design/` without Units
+- Existing CI configuration in the repository
 
 ### Steps
 
-1. **Load Prior Context** -- Read build/test results, infrastructure design
-   (if exists), and workspace profile for existing CI configuration.
+1. **Load Prior Context** -- Read the available build/test results, code summaries,
+   infrastructure design and repository CI configuration.
 
 2. **Generate Clarifying Questions** -- Create
    `<record>/construction/ci-pipeline/ci-pipeline-questions.md` with

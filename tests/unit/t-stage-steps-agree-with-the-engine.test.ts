@@ -20,7 +20,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
-type GraphStage = { slug: string; name: string; phase: string; mode: string };
+type GraphStage = { slug: string; name: string; phase: string; mode: string; for_each?: string };
 
 const read = (path: string): string => readFileSync(path, "utf-8").replace(/\r\n/g, "\n");
 
@@ -50,6 +50,14 @@ describe("t-stage-steps-agree-with-the-engine", () => {
         if (stage.mode === "inline") {
           for (const pattern of DISPATCH) {
             if (pattern.test(stage.text)) found.push(`${stage.slug}: inline, dispatches an agent (${pattern.source})`);
+          }
+        }
+        if (stage.for_each === "unit-of-work") continue;
+        for (const producer of all) {
+          if (producer.phase !== "construction" || producer.for_each !== "unit-of-work") continue;
+          const slug = producer.slug;
+          if (stage.text.includes(`/construction/${slug}/`) && !stage.text.includes(`/construction/*/${slug}/`)) {
+            found.push(`${stage.slug}: missing per-Unit ${slug} folders`);
           }
         }
         if (stage.text.includes("/construction/*/code-generation/") && !stage.text.includes("/construction/code-generation/")) {

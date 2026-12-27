@@ -19,6 +19,12 @@ consumes:
     required: true
   - artifact: build-test-results
     required: true
+  - artifact: infrastructure-specification
+    required: false
+  - artifact: monitoring-design
+    required: false
+  - artifact: cicd-pipeline
+    required: false
 requires_stage:
   - build-and-test
 sensors:
@@ -43,9 +49,9 @@ outputs: ci-config.md, quality-gates.md, ci-pipeline-questions.md (under this st
 ### Step 1: Load Prior Context
 
 - Read build/test results from `<record>/construction/build-and-test/` (if exists)
-- Read code summary from `<record>/construction/{unit-name}/code-generation/` (if exists)
-- Read infrastructure design from `<record>/construction/infrastructure-design/` (if exists)
-- Read workspace profile for existing CI configuration
+- Read code summary from `<record>/construction/*/code-generation/` for all Units or `<record>/construction/code-generation/` without Units (if exists)
+- Read infrastructure design from `<record>/construction/*/infrastructure-design/` for all Units or `<record>/construction/infrastructure-design/` without Units (if exists)
+- Read existing CI configuration in the repository
 
 When code-generation or build-and-test did not run for this intent (a stage the person skipped), their inputs are absent: base the pipeline stages on the workspace's existing build/test setup (detected from the repo itself) instead — never invent the content of a missing artifact.
 
