@@ -509,8 +509,11 @@ short follow-up.
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again. When a long history does not fit the step, the oldest of it
-  is left out, never the newest reply, and the note sends the agent to the
-  questions file for the answers already written
+  is left out, never the newest reply. The note then names the files that hold
+  the person's left-out messages, the ten longest when there are more, and sends
+  the agent to the questions file for the answers already written; one line for
+  the person says how many of their messages were left out and that they can
+  paste them again
 - A stage resumed where the work was parked carries `parked_reply` on its
   `run-stage`: what the person said when they stopped the work there (the
   `WORKFLOW_PARKED` row keeps their words), with one note. Read it before

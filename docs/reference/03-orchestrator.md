@@ -551,7 +551,11 @@ agent speaks from, and the question it logs before asking one in its own words
 no time limit drops it, and it goes once the person writes after a step carried
 it (the prompt hook), except when they answered a question box the agent showed
 without logging it: no step stood just before that box, so the line rides on to
-the reply that ends the turn. On Claude Code's interactive CLI, where the agent
+the reply that ends the turn. The line that says how many of the person's
+messages a step left out (`fitKeptReplies`) is kept the same way, once in a chat
+for one set of messages. In Codex's terminal the shell hook shows it under the
+call that fetched the step; a step carries it everywhere else on Codex, and where
+the hook did not show it. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in
