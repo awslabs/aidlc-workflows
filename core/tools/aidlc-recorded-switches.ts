@@ -696,7 +696,7 @@ export function recordSwitchChange(
     const name = recorded as RecordableProjectBypass;
     const subject = backOnSubject(name);
     if (after.has(name) || subject === null || PERSON_CHECK_SWITCHES.includes(name)) return [];
-    const held = keptOffBy(projectDir, name, env) === null ? heldOffByWork(projectDir, name, env) : null;
+    const held = heldByWorkAlone(projectDir, name, env);
     return held === null ? [] : [clearedButHeldLine(subject, target, held.source)];
   });
   if (added.length === 0 && removed.length === 0) return heldLines;
@@ -782,6 +782,17 @@ export function unrecordedSwitchLine(
   return `The ${label}${settingPurpose(label)} is not off for this project, so there is nothing to turn back on.`;
 }
 
+// The piece of work's hold on a setting nothing else keeps off any more: null
+// while the environment or a settings file still does. A cleared switch's line
+// and the open work line both ask here.
+export function heldByWorkAlone(
+  projectDir: string,
+  name: RecordableProjectBypass,
+  env: NodeJS.ProcessEnv,
+): { source: string; key: string } | null {
+  return keptOffBy(projectDir, name, env) === null ? heldOffByWork(projectDir, name, env) : null;
+}
+
 // `changeControlSourceLabel` adds "from " to other sources (such as `scope bugfix`
 // and already-worded Guard Policy strings), so only the two bare ones are reworded.
 function workSourceLabel(source: string): string {
@@ -792,7 +803,7 @@ function workSourceLabel(source: string): string {
 // cleared, in the words `config get` shows: its scope, its saved value or its
 // Guard Policy. Null when nothing does, or nothing can be read: it only words a
 // line.
-export function heldOffByWork(
+function heldOffByWork(
   projectDir: string,
   name: RecordableProjectBypass,
   env: NodeJS.ProcessEnv,

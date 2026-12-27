@@ -441,7 +441,7 @@ import {
 import {
   alreadyOffLines,
   backOnFromChatLines,
-  heldOffByWork,
+  heldByWorkAlone,
   recordSwitchChange,
   stillRecordedLine,
   switchesOffLines,
@@ -12829,7 +12829,7 @@ function openWorkflowLine(
   // A cleared switch whose setting the piece of work keeps off itself changes
   // nothing there: recordSwitchChange's line says so in place of this one.
   const held = switchedNames.filter((name) =>
-    wasOff.has(name) && heldOffByWork(projectDir, name as RecordableProjectBypass, process.env) !== null
+    wasOff.has(name) && heldByWorkAlone(projectDir, name as RecordableProjectBypass, process.env) !== null
   );
   const switched = switchedNames.length > held.length;
   const rightAway = [

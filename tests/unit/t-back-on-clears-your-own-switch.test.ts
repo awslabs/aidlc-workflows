@@ -705,14 +705,30 @@ describe("t-back-on-clears-your-own-switch: the agent's config flags clear does 
     expect(get(w, "sensors")).toStartWith("on");
   });
 
-  test("cleared with another setting in the same command, the open work line is about that setting only", () => {
+  test("at your own terminal, learnings the scope keeps off are said to stay off with the same question", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "local");
+    const [receipt, line, ...rest] = w.run(["config", "flags", "--clear-bypass", LEARNINGS, "--yes"], TERMINAL).split("\n");
+    expect(receipt).toStartWith(`Cleared ${LEARNINGS} from aidlc.settings.local.json. To undo: `);
+    expect(line).toBe(
+      `The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix. ` +
+        "Do you want them on for this piece of work too?",
+    );
+    expect(rest).toEqual([]);
+  });
+
+  test("cleared with another setting in the same command: the same sentence, and the open work line is about that setting only", () => {
     const w = teamClone();
     editState(w.proj, asBugfix);
     w.off(LEARNINGS, "local");
     const out = w.clear(LEARNINGS, "--swarm", "on", "--local");
     expect(out).toContain("picks this up from the next step");
     expect(out).not.toContain("right away");
-    expect(out).toContain(`The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix.`);
+    expect(out.split("\n")).toContain(
+      `The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix. ` +
+        "Do you want them on for this piece of work too?",
+    );
   });
 
   test("a check cleared from the team's file while the Guard Policy keeps it off: open work is not said to pick it up", () => {
