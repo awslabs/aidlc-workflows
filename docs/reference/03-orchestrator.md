@@ -551,7 +551,11 @@ agent speaks from, and the question it logs before asking one in its own words
 no time limit drops it, and it goes once the person writes after a step carried
 it (the prompt hook), except when they answered a question box the agent showed
 without logging it: no step stood just before that box, so the line rides on to
-the reply that ends the turn. On Claude Code's interactive CLI, where the agent
+the reply that ends the turn. The line that says how many of the person's
+messages a step left out (`fitKeptReplies`) is kept the same way, once in a chat
+for one set of messages. In Codex's terminal the shell hook shows it under the
+call that fetched the step; a step carries it everywhere else on Codex, and where
+the hook did not show it. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in
@@ -1248,6 +1252,11 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
+The sign-off names what the result changed in each repository (`signoff.files`, `resultFiles`), and `viewWithWord`
+takes it off the view once a pushed result changed something else, so the question comes once more and says why
+(`signedBeforeLine`; `signOff` cleared the question's mark); one with no
+`files` (an earlier release wrote it, or the lead named a pull request) holds for the take. A turn-down and a
+send-back take it off the plan.
 `intent delete <name>` (Branch 1b, `deleteStep`) runs the delete handler's read-only look (`aidlc-utility intent
 delete <name> --dry-run`) with the yes the command carries (`--yes`, `--expect-shown`, `--message`): when the
 command as given would delete, the step runs it; otherwise the step is `ask_type: intent-delete`, whose Delete it

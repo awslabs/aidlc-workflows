@@ -509,8 +509,11 @@ short follow-up.
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again. When a long history does not fit the step, the oldest of it
-  is left out, never the newest reply, and the note sends the agent to the
-  questions file for the answers already written
+  is left out, never the newest reply. The note then names the files that hold
+  the person's left-out messages, the ten longest when there are more, and sends
+  the agent to the questions file for the answers already written; one line for
+  the person says how many of their messages were left out and that they can
+  paste them again
 - A stage resumed where the work was parked carries `parked_reply` on its
   `run-stage`: what the person said when they stopped the work there (the
   `WORKFLOW_PARKED` row keeps their words), with one note. Read it before
@@ -1377,8 +1380,10 @@ change. See
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings a plain Approve leaves open (`Left open`), each with the
    start of its text and a `major:` or `critical:` mark (and its Unit when they
-   span Units; from four on, the ids and a count by severity), and says, in
-   plain words, that the person can type with their approval which to fix,
+   span Units; from four on, the ids and a count by severity), says what comes
+   after that Approve (while Code Generation is still to run, that the agent may
+   answer one itself as it builds; at the end of the plan, that the work ends),
+   and says, in plain words, that the person can type with their approval which to fix,
    which they accept, and which do not apply, with their reason
    (`--fix-finding`, `--accept-finding`, `--reject-finding` on the approval);
    the Approve option then does not say it again. Where no line is said, the

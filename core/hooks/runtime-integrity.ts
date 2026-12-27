@@ -1054,6 +1054,7 @@ function protectedShell(
 export const RUNTIME_INTEGRITY_REFUSAL =
   "AIDLC runtime records and hooks belong to the harness: hooks write them when the person acts, and the engine reads them. " +
   "A tool call cannot invoke a hook, choose a session, set a bypass, edit those records, or replace installed enforcement files. " +
+  "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c. " +
   "Use the engine commands for workflow work. For intentional installed-file maintenance, use the official updater or an external terminal outside the running agent workflow.";
 
 export const AUDIT_TRAIL_REFUSAL =
