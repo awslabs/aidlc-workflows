@@ -288,6 +288,9 @@ marks what the compose hook merges today vs. designed-but-deferred (mirrors doc 
 | `end-of-body`      | at the end of the authored body (before absorbed reviewer knowledge) | ✅ |
 | `after-questions`  | after the questions-generating step                                | ⏳ not implemented — `locateAnchor` has no case; drops "unknown anchor". Use `after-step:<n>`. |
 
+A heading inside a fenced code block is example text: it never starts or
+ends the section or step an anchor names.
+
 Fragments are ordered deterministically by `(order, plugin)`. A same
 `(plugin, anchor, order)` collision — within one file or across two contribution
 files this run — is **dropped-with-log** (not last-writer-wins). When two

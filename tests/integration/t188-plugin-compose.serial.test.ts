@@ -5784,6 +5784,35 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(drops).not.toContain("after-step:6");
   });
 
+  test("section and step anchors skip a heading inside a fenced example (#4724)", () => {
+    // code-generation's Step 2 carries a fenced plan template whose `## Summary`
+    // line is code, not the end of `## Steps` or of Step 2.
+    const name = "syn-fenced";
+    const anchors = ["end-of-steps", "in:Steps", "after-step:2"];
+    const { drops, proj } = composeSynthetic(name, {
+      "contributions/construction/code-generation.md": [
+        "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+        ...anchors.flatMap((anchor) => [`  - anchor: ${anchor}`, "    order: 100"]),
+        "---", "",
+        ...anchors.flatMap((anchor) => [`## fragment: ${anchor}`, "", `syn-fenced prose at ${anchor}`, ""]),
+      ].join("\n"),
+    });
+    expect(drops).not.toContain(name);
+    const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+    const at = (text: string): number => {
+      const index = body.indexOf(text);
+      expect(index).toBeGreaterThan(-1);
+      return index;
+    };
+    const fencedSummary = at("\n## Summary\n");
+    for (const anchor of ["end-of-steps", "in:Steps"]) {
+      expect(at(`syn-fenced prose at ${anchor}`)).toBeGreaterThan(at("\n### Step 7: Completion"));
+      expect(at(`syn-fenced prose at ${anchor}`)).toBeLessThan(at("\n## Sensors\n"));
+    }
+    expect(at("syn-fenced prose at after-step:2")).toBeGreaterThan(fencedSummary);
+    expect(at("syn-fenced prose at after-step:2")).toBeLessThan(at("\n### Step 3: Plan Approval"));
+  });
+
   test("stage-slug collision is dropped-with-log, not a silent no-op (R4-4)", () => {
     const { drops, proj } = composeSynthetic("syn-collide", {
       "stages/construction/build-and-test.md":
