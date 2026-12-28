@@ -811,7 +811,12 @@ means fewer approvals, so a Unit is taken that way only when you ask for it: say
 so in the chat, type the claim there yourself, or run it at your own terminal. The
 agent cannot choose it on its own, and a run with nobody there never does.
 Claims are refused until dependencies and any required
-walking skeleton are complete, and a checkout with a live claim routes only its
+walking skeleton are complete on the integration branch, as its committed
+audit trail has their gates approved (the answer `aidlc engine status` gives),
+even where the Unit Progress table committed there has not caught up yet. A
+refusal names what is still not approved and when to claim again. Pin and
+land read a Unit's dependencies the same way. A
+checkout with a live claim routes only its
 stamped Unit. While main is back at Units Generation changing the Unit plan, a
 claim still goes ahead, and its result says once that if the approved plan
 changes that Unit's own entry, pin asks for a rebase onto main. A step you
