@@ -1287,6 +1287,20 @@ describe("a change to a shared input", () => {
     expect(readFileSync(copy, "utf-8")).toBe(approved);
   });
 
+  // The lead's newer text lies beside their copy, so there is none to ask the lead for.
+  test("turned down, their text put back on purpose, then the lead changes that input: a new chat hears that the copy still has it, and nothing of asking for the approved one", () => {
+    const { home, alice, copy } = turnedDownInPlace();
+    next(alice);
+    writeFileSync(copy, REJECTED);
+    leadChanges(home, STORE_CREDIT, alice);
+    const said = notices(personsNext(alice, personsChat("alice-later"), "alice-later"));
+    expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(said).toContain('The lead turned down your change to the requirements: "full refunds only". ' +
+      "Your copy still has the text that was turned down, and I'm carrying on with it.");
+    expect(said.join(" ")).not.toContain("ask the lead for");
+  });
+
   // The chat heard the lead's answer; a later edit of the copy is the builder's own, and is no reason to tell it again.
   test("turned down, then the copy changed again: the chat that heard the answer is not told it a second time", () => {
     const { alice, copy } = turnedDownInPlace();
