@@ -12,7 +12,9 @@
 // per-harness copies to config, as config takes the additions out itself, and
 // the scope and stage tables beside the skill, which config renders again. A
 // switch between Kiro CLI and Kiro IDE removes the persona copy only Kiro IDE
-// ships, or writes it with the persona's fragments in it.
+// ships, or writes it with the persona's fragments in it. A fragment the
+// refresh puts back lands where compose put it, past a heading inside a
+// fenced example.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -355,5 +357,35 @@ describe("a refresh after a later compose carries the plugin's additions over", 
     const refreshed = config(project, "--yes");
     expect(refreshed.status, refreshed.out).toBe(0);
     expect(readFileSync(stagePath, "utf-8")).toContain("  - test-pro-validation\n");
+  });
+
+  test("claude: config puts a fragment back past the fenced `## Summary` in Code Generation's Step 2, where compose put it (#4724)", () => {
+    const anchors = ["end-of-steps", "after-step:2"];
+    const project = composed("claude", (plugin) =>
+      writeFileSync(join(plugin, "contributions", "construction", "code-generation.md"), [
+        "---", "target: code-generation", "plugin: test-pro", "fragments:",
+        ...anchors.flatMap((anchor) => [`  - anchor: ${anchor}`, "    order: 100"]),
+        "---", "",
+        ...anchors.flatMap((anchor) => [`## fragment: ${anchor}`, "", `test-pro prose at ${anchor}`, ""]),
+      ].join("\n"))
+    );
+    const stagePath = join(project.dir, ".claude", "aidlc-common", "stages", "construction", "code-generation.md");
+    const placed = (): void => {
+      const body = readFileSync(stagePath, "utf-8");
+      const at = (text: string): number => {
+        const index = body.indexOf(text);
+        expect(index, text).toBeGreaterThan(-1);
+        return index;
+      };
+      expect(at("test-pro prose at end-of-steps")).toBeGreaterThan(at("\n### Step 7: Completion"));
+      expect(at("test-pro prose at end-of-steps")).toBeLessThan(at("\n## Sensors\n"));
+      expect(at("test-pro prose at after-step:2")).toBeGreaterThan(at("\n## Summary\n"));
+      expect(at("test-pro prose at after-step:2")).toBeLessThan(at("\n### Step 3: Plan Approval"));
+    };
+    placed();
+    expect(conflicts(project)).toEqual([]);
+    const refreshed = config(project, "--yes");
+    expect(refreshed.status, refreshed.out).toBe(0);
+    placed();
   });
 });

@@ -161,6 +161,7 @@ import {
   fenceKeyBypassed,
   fileIdentity,
   guardSwitchRefusal,
+  markdownBlocks,
   type GuardSwitch,
   normalizeProjectFlagsRecord,
   personAskedForThisLowering,
@@ -5254,35 +5255,47 @@ function pluginFragments(content: string): Array<{ marker: string; anchor: strin
   return fragments;
 }
 
+// Only a real heading starts or ends an anchor's section or step: a `## `
+// line inside a fenced example is code. Compose's locateAnchor reads headings
+// the same way, so a refresh puts a fragment where compose put it.
+function anchorHeadings(content: string, pattern: RegExp, from = 0): RegExpExecArray[] {
+  const found = [...content.matchAll(pattern)].filter((match) => match.index >= from);
+  if (found.length === 0) return found;
+  const lines = markdownBlocks(content).lines;
+  // markdownBlocks numbers lines after normalizing CR and CRLF to LF.
+  return found.filter((match) =>
+    lines[content.slice(0, match.index).match(/\r\n?|\n/g)?.length ?? 0]?.kind === "heading"
+  );
+}
+
 function anchorOffset(content: string, anchor: string): number {
   const step = /^(after|before)-step:(\d+)$/.exec(anchor);
   if (step) {
     const wanted = Number(step[2]);
-    for (const match of content.matchAll(/^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
+    for (const match of anchorHeadings(content, /^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
       const low = Number(match[1]);
       const high = match[2] ? Number(match[2]) : low;
       if (wanted < low || wanted > high) continue;
-      if (step[1] === "before") return match.index ?? -1;
-      const from = (match.index ?? 0) + match[0].length;
-      const next = content.slice(from).search(/^#{2,3} /m);
-      return next < 0 ? content.length : from + next;
+      if (step[1] === "before") return match.index;
+      const next = anchorHeadings(content, /^#{2,3} /gm, match.index + match[0].length)[0];
+      return next ? next.index : content.length;
     }
     return -1;
   }
   if (anchor === "end-of-steps") {
-    const section = /^## Steps\b.*$/m.exec(content);
+    const section = anchorHeadings(content, /^## Steps\b.*$/gm)[0];
     if (!section) return -1;
-    const from = (section.index ?? 0) + section[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next < 0 ? content.length : from + next;
+    const next = anchorHeadings(content, /^## /gm, section.index + section[0].length)[0];
+    return next ? next.index : content.length;
   }
   if (anchor.startsWith("in:")) {
-    const section = new RegExp(`^## ${anchor.slice(3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*$`, "m")
-      .exec(content);
+    const section = anchorHeadings(
+      content,
+      new RegExp(`^## ${anchor.slice(3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*$`, "gm"),
+    )[0];
     if (!section) return -1;
-    const from = (section.index ?? 0) + section[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next < 0 ? content.length : from + next;
+    const next = anchorHeadings(content, /^## /gm, section.index + section[0].length)[0];
+    return next ? next.index : content.length;
   }
   // Persona anchors (contributions/agents/): after the delegated-knowledge
   // preflight block the packager injects (marker line + one paragraph), and the
