@@ -160,7 +160,7 @@ table); nothing a `PostToolUse` hook prints reaches the agent or the person. So
 the work AI-DLC did after a write (the audit row and the sensors) and after a
 command (the two audit-tail hooks below) has no card of its own. When
 `aidlc-guard-tool-call` lets a call through, it notes it under
-`aidlc/.aidlc-sessions/kiro-ide-pending/`: for an audited write, the target file
+`aidlc/.aidlc-engine/sessions/kiro-ide-pending/`: for an audited write, the target file
 as it was (size, time, content hash); for a command, the command and the record
 folders in every space. The next card that runs anyway (the next guard, the
 person's next message, or the turn's end) does that work first, in `catch-up`:
@@ -297,7 +297,7 @@ there, so it is not recorded again.
   the adapter owns both tags; `unbindable` when the workspace has no source
   fingerprint), and invokes the reserved decision or answer tool itself. A
   write of the stage's learnings diary, the composer's proposal, a person's
-  answer text, or a person's request directly in `aidlc/.aidlc-request-text/`
+  answer text, or a person's request directly in `aidlc/.aidlc-engine/request-text/`
   (the record files the shared guard admits while the plan waits)
   is not a planning write: the adapter clears its write window and records no
   violation. Kiro discards PostToolUse stdout, so a successful write hook remains silent; when
@@ -490,11 +490,20 @@ there, so it is not recorded again.
   or the adapter has no record of starting that session, the adapter runs the
   core session-start first (`resume` when it started the session before or the
   session already has a binding or intent stamp, else `startup`) and prints its
-  context ahead of the prompt hook's own, so a new chat still gets its
+  context after the prompt hook's own, so a new chat still gets its
   `AIDLC Runtime Session:` line and switching back to an earlier chat rebinds
-  it. The record is a `session-started` file in the
-  session's hashed turn/latch directory, written only after session-start
-  succeeds, from this route or from a SessionStart hook that did run. The
+  it. The prompt hook's own lines (the id of the person's message among them)
+  come first because Kiro CLI 3.10.2 hands the agent a hook's output whole only
+  up to 3000 characters and keeps the head of a longer one. In the
+  `person-message` card the context goes after the first step `verb-intercept`
+  names for an `/aidlc` line. Around the answer to a command the person typed it
+  goes in two parts, which the adapter asks session-start for
+  (`wants_context_rest`, answered in the line's `contextRest` key): where the
+  work stands and the lines the context says once before the answer, so they
+  and the answer stay in what Kiro keeps, and the guidance after it. The record is a
+  `session-started` file in the session's hashed turn/latch directory, written
+  only after session-start succeeds, from this route or from a SessionStart hook
+  that did run. The
   retained id alone is no evidence of a start: earlier adapters retained every
   prompt's id without starting it, so a chat open across the upgrade starts on
   its next prompt. A later prompt from a started, retained session starts

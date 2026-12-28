@@ -12,7 +12,8 @@
 // listing says so.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, readdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   AIDLC_SRC, cleanupTestProject, createTestProject, runOrchestrateNext, seedAidlcMemory, seedBoltDag, seededRecordDir, seededStateFile,
@@ -23,12 +24,15 @@ import {
 } from "../harness/source-work-layouts.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { broughtFileNames } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
+import { teammateTakes } from "../harness/early-start.ts";
+import { cleanupTeamBuild, GIT_ENV } from "../harness/team-build.ts";
 import { sourceBaselineAuditFields, workspaceBaselineStageSlugs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 // The stage's checks are not this file's subject.
 process.env.AIDLC_DISABLE_SENSORS = "1";
 
 setDefaultTimeout(600_000);
+afterEach(cleanupTeamBuild);
 const created: string[] = [];
 afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
@@ -96,6 +100,36 @@ function writeManifest(proj: string, unit: string, paths: string[]): void {
   writeFileSync(join(dir, "source-manifest.json"), `${JSON.stringify({
     stage: "code-generation", unit, version: 1, writes: paths.map((path) => ({ path })),
   }, null, 2)}\n`);
+}
+
+// The 2.5 s a file must be left alone before a walk notes it, and a margin.
+const SETTLE_MS = 2_600;
+
+// Each notes file, by name: how many files it notes, and its identity on the
+// disk, which a rewrite (a new file renamed into place) changes.
+function notesFiles(proj: string): Record<string, { files: number; ino: bigint; mtimeNs: bigint }> {
+  const folder = join(proj, "aidlc", ".aidlc-engine", "source-files");
+  if (!existsSync(folder)) return {};
+  return Object.fromEntries(readdirSync(folder).map((name) => {
+    const path = join(folder, name);
+    const st = statSync(path, { bigint: true });
+    const files = readFileSync(path, "utf-8").split("\n").filter((line) => line.split("\t").length === 9).length;
+    return [name, { files, ino: st.ino, mtimeNs: st.mtimeNs }];
+  }));
+}
+
+// `step`, with the source walks it takes counted.
+function walkedStep(proj: string): { directive: Record<string, unknown>; walks: number } {
+  const dir = mkdtempSync(join(tmpdir(), "aidlc-walk-trace-"));
+  created.push(dir);
+  const trace = join(dir, "walks.txt");
+  process.env.AIDLC_TEST_SOURCE_WALK_TRACE = trace;
+  try {
+    const directive = step(proj);
+    return { directive, walks: existsSync(trace) ? readFileSync(trace, "utf-8").split("\n").filter(Boolean).length : 0 };
+  } finally {
+    delete process.env.AIDLC_TEST_SOURCE_WALK_TRACE;
+  }
 }
 
 // What the record holds and the files around it, to show the lookup wrote nothing.
@@ -173,6 +207,45 @@ describe("the files a Unit's build changed, for its source-manifest.json", () =>
       ],
     });
     expect(snapshot(p)).toBe(before);
+  });
+
+  // A walk notes a file it reads once the file has been left alone for 2.5 s,
+  // so the next walk need not read it again. The lookup reads those notes and
+  // keeps none, also as the first walk since the files changed.
+  test("lists what the Unit's build changed and writes nothing, also once the files have settled", () => {
+    const p = atAlphasBuild();
+    write(p, { "src/tag.ts": "export const tag = 1;\n", "src/notes.ts": "export const notes = 2;\n" });
+    unlinkSync(join(p, "src/old.ts"));
+    const now = new Date();
+    for (const path of ["README.md", "src/notes.ts", "src/tag.ts"]) utimesSync(join(p, path), now, now);
+    Bun.sleepSync(SETTLE_MS);
+    const before = snapshot(p);
+    expect(lookup(p, "alpha")).toEqual({
+      unit: "alpha",
+      since: "unit",
+      changed: [
+        { path: "src/notes.ts", change: "modified" },
+        { path: "src/old.ts", change: "deleted" },
+        { path: "src/tag.ts", change: "created" },
+      ],
+    });
+    expect(snapshot(p)).toBe(before);
+  });
+
+  // The step keeps the notes: past the settle it notes the files it reads, and
+  // the step after reads none of them again, so it rewrites no notes file.
+  test("a step past the settle keeps the notes on the files, and the step after reads none of them again", () => {
+    const p = atAlphasBuild();
+    Bun.sleepSync(SETTLE_MS);
+    const first = walkedStep(p);
+    expect(first.directive).toMatchObject({ kind: "run-stage", unit: "alpha" });
+    expect(first.walks).toBeGreaterThan(0);
+    const kept = notesFiles(p);
+    expect(Object.values(kept).reduce((sum, file) => sum + file.files, 0)).toBeGreaterThan(0);
+    const second = walkedStep(p);
+    expect(second.directive).toMatchObject({ kind: "run-stage", unit: "alpha" });
+    expect(second.walks).toBeGreaterThan(0);
+    expect(notesFiles(p)).toEqual(kept);
   });
 
   test("the next Unit's list leaves out what an earlier Unit's build changed", () => {
@@ -308,5 +381,23 @@ describe("places the lookup cannot list as a manifest claims them", () => {
     const ran = lookupWithTool(proj, []);
     expect(ran.status, ran.out).toBe(0);
     expect(ran.json).toEqual({ since: "stage", changed: [], not_listed: [".worktrees/feature"] });
+  });
+});
+
+// A Unit started early, switched at the take onto the dependency's pushed
+// branch, at a plan whose Units start at Code Generation: the lookup lists
+// what this build and the person changed, never what that branch brought.
+describe("lookup source-changes for an early start", () => {
+  test("lists the build's own files and the person's, not the dependency's", () => {
+    const build = teammateTakes({ early: true });
+    mkdirSync(join(build.code, "src"), { recursive: true });
+    writeFileSync(join(build.code, "src", "reporting.ts"), "export const reporting = 1;\n");
+    writeFileSync(join(build.code, "NOTES.md"), "mine\n");
+    const looked = spawnSync(process.execPath, [join(build.dana, ".claude", "tools", "aidlc-state.ts"), "lookup", "source-changes", build.unit], {
+      cwd: build.dana, encoding: "utf-8", env: GIT_ENV,
+    });
+    expect(looked.status, `${looked.stdout}${looked.stderr}`).toBe(0);
+    const answer = JSON.parse(looked.stdout.trim().split("\n").at(-1) ?? "{}") as { changed?: Array<{ path: string }> };
+    expect(answer.changed?.map((entry) => entry.path).sort()).toEqual(["NOTES.md", "src/reporting.ts"]);
   });
 });

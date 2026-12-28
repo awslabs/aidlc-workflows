@@ -86,6 +86,17 @@ const manifest: HarnessManifest = {
       'do not touch the project\'s files or the workflow, and read any "fix it" as this setting. ' +
       "End your turn right after " +
       "the line: your own next command in this turn would still run without the change.",
+    // Nothing Copilot documents tells a `copilot -p` run from an interactive
+    // one, so the Copilot CLI's line is true in both.
+    agentStepInHost: {
+      env: ["COPILOT_CLI"],
+      text:
+        "Copilot is not running AI-DLC's hooks in this folder. Show the person this line: \"Quit Copilot if it " +
+        "is open, start copilot in this folder and trust the folder when it asks (choose to remember it if you " +
+        "use copilot -p here). Then type <entry> to carry on, or run your copilot -p command again.\" Until the " +
+        "person has done their step, do not touch the project's files or the workflow. End your turn right " +
+        "after the line.",
+    },
   },
   // Copilot CLI marks every process it starts with COPILOT_CLI=1 (#2921). VS
   // Code agent mode marks none, so beside another tool it is not told apart.
@@ -96,6 +107,21 @@ const manifest: HarnessManifest = {
   orchestratorSkillPath: ".github/skills/aidlc/SKILL.md",
   tierFlavor: "copilot",
   rootIntegrations: [
+    // AI-DLC's part of .gitattributes for GitHub's and GitLab's request diffs;
+    // the one source is core/templates/dot-gitattributes.
+    {
+      path: ".gitattributes",
+      policy: "managed-block",
+      marker: "gitattributes",
+      shared: "union",
+      legacySignatures: {
+        wholeFileHashes: [
+          // The part 2.12.0 shipped, which folded the audit trail, the list of
+          // work and the state files too.
+          "sha256:ca91269f1b3ad2b7c6ba5b615caa1b49b052aa2f049051362734b41e07a39d79",
+        ],
+      },
+    },
     {
       path: ".gitignore",
       policy: "managed-block",
@@ -117,9 +143,12 @@ const manifest: HarnessManifest = {
           // The variant shipped before the block ignored aidlc/.aidlc-request-text/
           // (a request the engine has not read yet).
           "sha256:2091d36da7f7306179da27227857564334f3a455327f365984db6c94a4cc6412",
-          // The variant shipped before the block ignored a Bolt worktree's metadata
+          // The variant shipped before the block ignored repos.local.json (one
+          // person's own repo paths) or a Bolt worktree's metadata
           // (.aidlc/worktree-meta.json, .aidlc/base-source-listing.tsv).
           "sha256:0ece34fe64acc940324082a0ed97621ff2472ddc0e611e745a6d7388e532fcea",
+          // The variant 2.11.4 shipped, before the block ignored repos.local.json.
+          "sha256:6c5a7b3d0059a0fe5067de62e20fb2733215ee43391cdadec3206b6fd05fe6d6",
         ],
       },
     },
@@ -208,11 +237,23 @@ const manifest: HarnessManifest = {
           // The variant whose Guards setters passed the person's words (--person-words);
           // they now name the message the person asked in (--message <id>).
           "sha256:b87a3ec2c39cb24074c6fa37f626e9d150d435d18069fbd0c762fdbd70719c5c",
-          // The variant whose Documentation section and Copilot guide line named this
-          // repository's docs/ folder.
+          // The variant 2.11.3 shipped, whose Documentation section and Copilot guide
+          // line named this repository's docs/ folder, before AI-DLC's own files moved
+          // into aidlc/.aidlc-engine/.
           "sha256:a885fe6b7137ba16e0c24ce168b30ef5c780fe9991fc2d6bdff10cc15ad83c05",
-          // The variant whose copy commands started Bun without the copy launch's two options.
+          // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/ and before its
+          // copy commands started Bun with the copy launch's two options.
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
+          // The variant whose harness-neutral bullet said to keep the trees in sync via the
+          // framework's packaging, a step no install has.
+          "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
+          // The variant whose harness-neutral bullet named `config --harness` and doctor,
+          // before the onboarding named a Unit's own diary and said how often the gate
+          // sensors run.
+          "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
+          // The copy channel's variant before its commands wrote the copy launch's config
+          // argument in double quotes.
+          "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
         ],
       },
     },

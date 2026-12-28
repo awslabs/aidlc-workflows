@@ -85,16 +85,21 @@ work) still belong to Delivery Planning; do not duplicate that interview here.
 
 ### Step 3: Collect and Analyze Answers
 
-Collect answers following stage-protocol.md §3 question flow (collect answers, write back to file).
+Collect answers following stage-protocol.md §3 question flow (collect answers, write back to file), but hold its consolidated summary until Step 4's plan approval is answered.
 - MANDATORY ambiguity analysis: scan for vague language, contradictions, missing details
 - Create follow-up questions if ANY ambiguity found
 - Resolve all ambiguities before proceeding
 
 ### Step 4: Get Plan Approval
 
-Present the decomposition plan to the user as a structured question:
-- Summarize the approach: unit boundary strategy, estimated unit count, dependency structure, and the proposed kind per unit (service/spec/ui/packaging/library) so the human confirms the design-artifact scope each unit will carry into Construction
-- Options: Approve Plan / Revise Plan
+The plan approval is the stage's last ordinary question. Append it to `units-generation-questions.md` as the next `## Q<n>` (the next unused number, with no trade), before the Consolidated Summary Confirmation, then ask it and record its answer like any other question:
+- Summarize the approach in the question: unit boundary strategy, estimated unit count, dependency structure, and the proposed kind per unit (service/spec/ui/packaging/library) so the human confirms the design-artifact scope each unit will carry into Construction
+- Options: Approve Plan / Revise Plan, lettered like any other question and ending with `X. Other (please specify)`
+- On Revise Plan, revise the plan from what they asked to change and ask it again as a new `## Q<n>` at the next number. When they named no change, first ask what should change, as a `## Q<n>` with a blank `[Answer]:`, and end the turn
+
+The same holds when the stage resumes with its questions already in the file: when the plan approval is not there yet, ask it before the Consolidated Summary Confirmation.
+
+When the step asks for the summary confirmation, present the consolidated summary only after the person approves the plan, with the approved plan among its bullets: that one confirmation covers the plan. Never add the plan approval after a Consolidated Summary Confirmation, or under a heading of its own: the engine refuses the stage's review for any section after the summary other than `Q<n>`, `Requested Changes Feedback` or one `Assumption Confirmation`, and a `Q<n>` there needs the summary confirmed again. Only a later revision of a plan whose summary was already confirmed follows the summary module's later-round rule.
 
 ---
 
@@ -112,6 +117,7 @@ Based on the approved plan, generate 4 artifacts in `<record>/inception/units-ge
 - Relative complexity estimate per unit (S/M/L/XL)
 - Unit kind per unit: `service` | `spec` | `ui` | `packaging` | `library` (what the unit IS, which drives which construction design artifacts apply to it: a spec owes no scalability doc, a packaging unit no business-logic model). `service` = a deployed executable; `spec` = a contract/schema consumed in place; `ui` = a frontend surface; `packaging` = build/distribution artefacts; `library` = reusable code with no standalone runtime. Omit only if none genuinely fits; an untagged unit receives the full design-artifact matrix.
 - Implementation notes and constraints per unit
+- Likely repos per unit, when this work records repos (`/aidlc intent --json` lists them as `repos`): the repos each Unit will probably change, or in one big repo the folders inside it (`platform/services/billing`). A guide for whoever builds the Unit, easy to change: what a Unit changes is whatever its build writes
 
 **unit-of-work-dependency.md:**
 - Dependency DAG between units (directed edges: "A depends on B"). Must be cycle-free.
@@ -121,12 +127,13 @@ Based on the approved plan, generate 4 artifacts in `<record>/inception/units-ge
 - When skeleton-on applies, identify the first resolved DAG Unit as the integrated slice and explain how it can run before later Units. A marker only in `bolt-plan.md` cannot change the runtime DAG order.
 - A REQUIRED fenced `yaml` edge block (below) — the machine-readable mirror of the prose DAG. The downstream batch fan-out is computed from this block, not the prose, so it must be present, well-formed, and cycle-free. The engine reads it before this stage's review and before its gate, and when it cannot, it hands back the exact defect to fix first; the `required-sections` sensor also checks it at the gate.
 
-The fenced block lists every unit with its direct dependencies (the unit names it depends on) and, optionally, each unit's `kind`. Independent units carry `depends_on: []`. Author new Unit names as lowercase path-segment identifiers: a lowercase letter followed by lowercase letters, digits, or hyphens, with a maximum of 64 characters. The runtime also preserves safe legacy single-segment names beginning with a digit or containing uppercase letters, underscores, or dots; autonomous swarms map those names to deterministic internal Bolt slugs while retaining the original Unit identity in directives and audit records. Do not rename an in-flight legacy Unit merely to normalize its spelling. Name each unit exactly once; every name in a `depends_on` list must be a declared unit; no unit may depend on itself; the edges must be acyclic. Each `kind:`, when present, must be one of `service | spec | ui | packaging | library` (an invalid value fails the edge-block sensor at this gate); omit it to keep the unit on the full construction design-artifact matrix:
+The fenced block lists every unit with its direct dependencies (the unit names it depends on) and, optionally, each unit's `kind`. Independent units carry `depends_on: []`. Author new Unit names as lowercase path-segment identifiers: a lowercase letter followed by lowercase letters, digits, or hyphens, with a maximum of 64 characters. The runtime also preserves safe legacy single-segment names beginning with a digit or containing uppercase letters, underscores, or dots; autonomous swarms map those names to deterministic internal Bolt slugs while retaining the original Unit identity in directives and audit records. Do not rename an in-flight legacy Unit merely to normalize its spelling. Name each unit exactly once; every name in a `depends_on` list must be a declared unit; no unit may depend on itself; the edges must be acyclic. Each `kind:`, when present, must be one of `service | spec | ui | packaging | library` (an invalid value fails the edge-block sensor at this gate); omit it to keep the unit on the full construction design-artifact matrix. When this work records repos, give each unit its likely repos as `repos:`, the same list as in `unit-of-work.md` (a repo name, or a folder inside one); omit it otherwise:
 
 ```yaml
 units:
   - name: <unit-name>
     kind: service
+    repos: [<repo>, <repo>/<folder>]
     depends_on: []
   - name: <another-unit>
     kind: spec

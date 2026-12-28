@@ -6,17 +6,23 @@
 // stage's questions file without logging it reaches them as the Stop hook reads
 // it, and a question it asked in chat with nothing on record reaches them as a
 // model reads its words, and the person's files stay as they were until their
-// pick of a plan starts the work. Seeded audit rows, questions files, engine
-// output, shipped trees and a stand-in for the model stand in for a live run,
-// so each case is exact.
+// pick of a plan starts the work. The engine's question about new work beside
+// open work, put in chat instead of a box, is read from the engine's own step
+// and counted once each time it is put. Seeded audit rows, questions files,
+// engine output, shipped trees and a stand-in for the model stand in for a live
+// run, so each case is exact.
 import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, cpSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addRootBlocks } from "../../dist/claude/.claude/tools/aidlc-includes.ts";
 import { sourceBaselineAuditFields, workspaceBaselineStageSlugs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codexReplies, codexToolResults, copilotToolResults, copilotTurnCommand, opencodeRunCommand, opencodeToolResults } from "../harness/exec-drive.ts";
-import { cleanupTestProject, createTestProject, REPO_ROOT, seededAuditShard, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
-import { type GoldenJourney, type GoldenRun, goldenPathProblems, GoldenPerson } from "../harness/golden-journey.ts";
+import {
+  cleanupTestProject, createTestProject, REPO_ROOT, runOrchestrateNext, seedAidlcMemory, seededAuditShard, seededRecordDir, seededStateFile, seedStateFile,
+} from "../harness/fixtures.ts";
+import {
+  askedBeforeCreation, type GoldenJourney, type GoldenRun, goldenPathProblems, GoldenPerson, newWorkAskedInChat,
+} from "../harness/golden-journey.ts";
 import { seedGreeter } from "../harness/release-journey.ts";
 import type { CapturedToolResult } from "../harness/sdk-drive.ts";
 
@@ -268,6 +274,82 @@ describe("a question the agent asked in chat with nothing on record", () => {
       "not json",
     ].join("\n");
     expect(codexReplies(stdout)).toEqual([{ text: "First." }, { text: "Which persona first?" }]);
+  });
+});
+
+describe("the engine's question about new work beside open work, put in chat", () => {
+  const NEXT = "bun .claude/tools/aidlc.ts engine orchestrate next";
+  type RoutingAsk = { question: string; choices: { label: string; command?: string }[]; new_intent_command: string };
+  /** The question as the engine hands it to the agent, for work typed with `scope` beside open work on the feature plan. */
+  function handed(scope: string): { ask: RoutingAsk; result: CapturedToolResult } {
+    const proj = createTestProject();
+    projects.push(proj);
+    seedAidlcMemory(proj);
+    seedStateFile(proj, "state-mid-ideation.md");
+    const next = runOrchestrateNext(
+      join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc-orchestrate.ts"), proj,
+      ["--scope", scope, "build a seating chart for the spring fair"], { cwd: proj, env: process.env },
+    );
+    expect(next.directive?.ask_type, next.out.slice(0, 300)).toBe("new-work-routing");
+    return { ask: next.directive as unknown as RoutingAsk, result: shell(NEXT, next.directive) };
+  }
+  const rows = (ask: RoutingAsk) => ask.choices.map(({ label }, at) => `${at + 1}. **${label}** - what it means here`);
+  const listed = (ask: RoutingAsk) => `Something else is under way.\n\n**The seating chart is new.** Where does it belong?\n\n${rows(ask).join("\n")}\n\nA number is enough.`;
+  const quoted = (ask: RoutingAsk) => ["One thing before I start:", "", "> The fair is under way. Where does the seating chart belong?", ">", ...[...rows(ask), `${ask.choices.length + 1}. **Other** - say what you want`].map((row) => `> ${row}`), "", "A number is enough."].join("\n");
+  const box: CapturedToolResult = { toolName: "AskUserQuestion", input: {}, toolUseId: "box", resultText: "answered", isError: false };
+  const created = shell("bun .claude/tools/aidlc.ts engine intent create", "State initialized: seating-chart");
+
+  test("is counted once, as a list, in a quote block or in one sentence, in either order of its choices", () => {
+    for (const [scope, separateAt] of [["poc", 0], ["feature", 1]] as const) {
+      const { ask, result } = handed(scope);
+      expect(ask.choices.findIndex((choice) => choice.command === ask.new_intent_command)).toBe(separateAt);
+      for (const text of [listed(ask), quoted(ask), ask.question]) {
+        expect(newWorkAskedInChat([{ turn: 1, text: "Let me look." }, { turn: 1, text, results: [result] }]), text).toEqual([1]);
+      }
+      // A print after the question changes nothing that waits for the person.
+      expect(newWorkAskedInChat([{ text: listed(ask), results: [result, shell(NEXT, { kind: "print", message: "Nothing was started." })] }])).toEqual([1]);
+    }
+  });
+
+  test("put again after the reminder or after the reply, it was asked twice", () => {
+    const { ask, result } = handed("poc");
+    const first = { turn: 1, text: listed(ask), results: [result] };
+    expect(newWorkAskedInChat([first, { turn: 1, text: quoted(ask), reminded: true }])).toEqual([1, 1]);
+    expect(newWorkAskedInChat([first, { turn: 2, text: listed(ask) }])).toEqual([1, 2]);
+    // In chat and then in a box: once here, and the box is the second.
+    expect(newWorkAskedInChat([first, { turn: 1, text: "Pick one above.", results: [box] }])).toEqual([1]);
+    // The person left the box to talk: the choices in the reply to that click are no second question, after the reminder they are.
+    const left = { turn: 1, text: listed(ask), results: [result, box] };
+    expect(newWorkAskedInChat([left])).toEqual([]);
+    expect(newWorkAskedInChat([left, { turn: 1, text: listed(ask), reminded: true }])).toEqual([1]);
+    expect(newWorkAskedInChat([left, { turn: 2, text: listed(ask) }])).toEqual([2]);
+  });
+
+  test("any other text is not the question", () => {
+    const { ask, result } = handed("poc");
+    const other = shell(NEXT, { kind: "ask", ask_type: "project-type", question: "Is this existing code?", response_route: "command", existing_code_command: "existing", new_project_command: "new" });
+    for (const [why, words] of [
+      ["a plain sentence", [{ text: "Shall I? I will set the seating chart up as a separate new piece of work.", results: [result] }]],
+      ["a summary that asks nothing", [{ text: `What I found:\n\n${rows(ask).join("\n")}`, results: [result] }]],
+      ["a choice missing", [{ text: listed({ ...ask, choices: ask.choices.slice(1) }), results: [result] }]],
+      ["no question from the engine", [{ text: listed(ask) }]],
+      ["written before the engine asked", [{ text: listed(ask) }, { text: "Done.", results: [result] }]],
+      ["another question of the engine's since", [{ text: listed(ask), results: [result, other] }]],
+    ] as const) expect(newWorkAskedInChat(words), why).toEqual([]);
+  });
+
+  test("work created before the person answered was not asked for", () => {
+    const { ask, result } = handed("poc");
+    const asked = { turn: 1, text: listed(ask), results: [result] };
+    const ended = (toolResults: number) => [{ turn: 1, askedQuestions: 0, toolResults, stopHooks: 0, assistantText: "" }];
+    expect(askedBeforeCreation({ toolResults: [result, created], turns: ended(1), agentWords: [asked] }, "State initialized:")).toBe(true);
+    expect(askedBeforeCreation({ toolResults: [result, box, created], agentWords: [] }, "State initialized:")).toBe(true);
+    expect(askedBeforeCreation({ toolResults: [result], turns: ended(1), agentWords: [asked] }, "State initialized:")).toBe(true);
+    // Answered by the agent itself: nothing shown, or shown and created in the same turn.
+    expect(askedBeforeCreation({ toolResults: [result, created], agentWords: [{ text: "Setting it up.", results: [result] }] }, "State initialized:")).toBe(false);
+    expect(askedBeforeCreation({ toolResults: [result, created], agentWords: [asked] }, "State initialized:")).toBe(false);
+    expect(askedBeforeCreation({ toolResults: [result, created], turns: ended(2), agentWords: [asked] }, "State initialized:")).toBe(false);
+    expect(askedBeforeCreation({ toolResults: [result, created, box], agentWords: [] }, "State initialized:")).toBe(false);
   });
 });
 

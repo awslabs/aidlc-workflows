@@ -13,7 +13,10 @@
 // piece of work. From then on every stage is handed them, through a refresh
 // too, in a chat left open across it and in a new one, and a helper a stage
 // starts gets them from the stage-rules hook. A stage asked for on its own
-// before any work still starts. Native is as it was.
+// before any work still starts. Native is as it was. On a copy, after that
+// first piece of work, one gone from the project stops the stage with an offer
+// to bring it back: from the last commit, or AI-DLC's starting copy where git
+// has none.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -204,6 +207,10 @@ describe("a copied project's own config with a native aidlc on the machine", () 
 const TEAM_RULE = "- TEAMRULE-7: name every test after the behaviour it checks.";
 const PROJECT_RULE = "- PROJECTRULE-9: dates are always shown as YYYY-MM-DD.";
 const MEMORY = join("aidlc", "spaces", "default", "memory");
+const TEAM_FILE = "aidlc/spaces/default/memory/team.md";
+const PROJECT_FILE = "aidlc/spaces/default/memory/project.md";
+// The command the offer of a missing rules file names to carry on after a yes.
+const CARRY_ON = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
 const FAKE_GH = join(REPO_ROOT, "tests", "fixtures", "bin", platform() === "win32" ? "gh.cmd" : "gh");
 
 // A machine of its own with a git identity of its own.
@@ -334,6 +341,15 @@ function stepWithRules(project: string, env: NodeJS.ProcessEnv, chat: string, ar
   throw new Error(`no run-stage after 20 parts: ${result.out}`);
 }
 
+// The step in chat A where a rules file is missing: an offer the agent puts to the person.
+function offerStep(project: string, env: NodeJS.ProcessEnv): { kind: string; message?: string } {
+  const result = engine(project, "claude", ["orchestrate", "next"], chatEnv(env, project, CHAT_A));
+  expect(result.status, result.out).toBe(0);
+  const step = JSON.parse(result.stdout.trim()) as { kind: string; message?: string };
+  expect(step.kind, result.out).toBe("print");
+  return step;
+}
+
 describe("a copied project's stages are handed the team's rule files", () => {
   for (const harness of ["claude", "codex"] as const) {
     test(`${typedHarnessName(harness)}, set up as the guide says: every stage names team.md and project.md, and the graph reads as current`, () => {
@@ -359,17 +375,64 @@ describe("a copied project's stages are handed the team's rule files", () => {
     expect(existsSync(join(project, MEMORY, "team.md"))).toBe(false);
   });
 
-  test("after the first piece of work, a deleted team.md stops the stage with the line to put it back", () => {
+  test("after the first piece of work, a deleted team.md stops the stage and is offered back from the last commit; a yes carries the stage on with the team's rules", () => {
     const env = gitMachine();
     const project = freshCopy("claude", env);
     startWorkWithRules(project, "claude", env);
     rmSync(join(project, MEMORY, "team.md"));
     startChat(project, env, CHAT_A);
-    const result = engine(project, "claude", ["orchestrate", "next"], chatEnv(env, project, CHAT_A));
-    const step = JSON.parse(result.stdout.trim()) as { kind: string; message?: string };
-    expect(step.kind, result.out).toBe("error");
-    expect(step.message).toContain("its rules file aidlc/spaces/default/memory/team.md is missing from this project.");
-    expect(step.message).toContain("To put it back: `git checkout -- aidlc/spaces/default/memory/team.md` if it was committed on this branch");
+    const step = offerStep(project, env);
+    expect(step.message).toBe(
+      "Run nothing. Tell the person in one line: \"AI-DLC can't go on with Intent Capture & Framing: " +
+        `${TEAM_FILE} is missing. Want me to bring it back from your last commit?" If they say yes and the file is ` +
+        `still missing, run \`git checkout HEAD -- ${TEAM_FILE}\`; once the file is back, run \`${CARRY_ON}\` and ` +
+        "follow what it returns.",
+    );
+    personSays(project, env, CHAT_A, "yes please");
+    git(project, ["checkout", "HEAD", "--", TEAM_FILE], env);
+    const carried = stepWithRules(project, env, CHAT_A, ["next"]);
+    expect(carried.kind, carried.out).toBe("run-stage");
+    expect(carried.text).toContain(TEAM_RULE);
+  });
+
+  test("a no to the offer leaves the project as it was, and the stage does not run", () => {
+    const env = gitMachine();
+    const project = freshCopy("claude", env);
+    startWorkWithRules(project, "claude", env);
+    rmSync(join(project, MEMORY, "team.md"));
+    startChat(project, env, CHAT_A);
+    const memory = () => git(project, ["status", "--porcelain", "--", MEMORY], env);
+    const before = memory();
+    const offered = offerStep(project, env);
+    personSays(project, env, CHAT_A, "no, leave it");
+    expect(memory()).toBe(before);
+    expect(offerStep(project, env).message).toBe(offered.message);
+    expect(existsSync(join(project, MEMORY, "team.md"))).toBe(false);
+  });
+
+  test("a project.md never committed is offered from AI-DLC's starting copy; the copy carries the stage on", () => {
+    const env = gitMachine();
+    const project = freshCopy("claude", env);
+    const created = engine(project, "claude", ["intent", "create", "--scope", "mvp"], env);
+    expect(created.status, created.out).toBe(0);
+    appendFileSync(join(project, MEMORY, "team.md"), `\n${TEAM_RULE}\n`);
+    git(project, ["add", "-A"], env);
+    git(project, ["rm", "-q", "--cached", PROJECT_FILE], env);
+    git(project, ["commit", "-q", "-m", "work and the team's rules"], env);
+    rmSync(join(project, PROJECT_FILE));
+    startChat(project, env, CHAT_A);
+    const seed = ".claude/tools/data/memory-seed/project.md";
+    expect(offerStep(project, env).message).toBe(
+      "Run nothing. Tell the person in one line: \"AI-DLC can't go on with Intent Capture & Framing: " +
+        `${PROJECT_FILE} is missing, and git has no copy of it. Want me to put AI-DLC's starting copy there? It has ` +
+        "none of your team's own rules in it.\" If they say yes and the file is still missing, copy " +
+        `\`${seed}\` to \`${PROJECT_FILE}\`; once the file is back, run \`${CARRY_ON}\` and follow what it returns.`,
+    );
+    personSays(project, env, CHAT_A, "yes");
+    cpSync(join(project, seed), join(project, PROJECT_FILE));
+    const carried = stepWithRules(project, env, CHAT_A, ["next"]);
+    expect(carried.kind, carried.out).toBe("run-stage");
+    expect(carried.text).toContain(TEAM_RULE);
   });
 
   // A work record and neither file: the state an earlier release's move of a

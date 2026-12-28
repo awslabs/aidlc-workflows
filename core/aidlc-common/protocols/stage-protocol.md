@@ -27,7 +27,7 @@ what they say, in their own words and in context, and do it.
 - When they ask to turn a check off for this piece of work, in their own words
   or by picking a guard's turn-it-off choice, run the setter yourself (that
   choice's `command`, or `{{INVOKE}} engine config set guard.<fence> off --message <id>`, with `<id>` the message they asked in).
-  Never hand them a command to type.
+- Never hand them a command to type.
 - When they ask for a review of a stage or of a Unit ("review Unit 1 again",
   "have the reviewer look at the design", or yes to "Do you want me to have the
   new approach checked before you decide?"), record it through AI-DLC the first
@@ -182,7 +182,7 @@ Before and during EVERY stage, verify:
 3. [ ] **Record the choice the person made**: read their reply and record their choice; the human-turn hook keeps their exact words with it. Never choose for them unless they leave the choice to you (§3, `--on-instruction`), and never paraphrase their words in an answer or note. (§1, §2, §3)
 4. [ ] **Task transitions + state sync** — Mark previous task `completed`, then `TaskUpdate({ ..., status: "in_progress", activeForm: "Running [Stage] [slug]" })`. The `[slug]` suffix triggers the PostToolUse hook that syncs the state file. Only when `TaskCreate`/`TaskUpdate`, or the plan or todo tool your skill maps them to, is in your tool list; otherwise skip task transitions silently. `aidlc-orchestrate.ts report --stage <slug> --result approved --user-input '<exact choice>'` auto-advances to the next in-scope stage (or completes the workflow on the final stage) — do NOT call `advance` separately after approval. (§4)
 5. [ ] **Stage ritual is ATOMIC**: once a stage starts, EVERY step in its protocol fires: questions -> artifact -> reviewer (if declared) -> learnings (only when the directive lists the `learnings` protocol module) -> gate. No step is skippable based on inferred user intent. "Skip to stage X" means skip INTERMEDIATE stages, NOT shortcut the TARGET stage's ritual. If a user jumps forward from a stage at its gate, the current stage's learnings step (section 13) comes before the jump executes when the directive lists the `learnings` protocol module and the step has a question for them. EXCEPTION: the Build-and-Test failure loop-back in the loop-back protocol module (`aidlc-common/protocols/stage-protocol-loopback.md`) jumps back from a deliberately in-flight failed stage; its section 13 learnings ritual defers to the eventual passing run.
-6. [ ] **Autonomy is NEVER inferred** — a user saying "go with recommended" or "pick the best answers" for one stage is a ONE-TIME instruction for THAT stage only. It does NOT create a standing rule. The next stage starts fresh with its declared autonomy mode. The ONLY way to get autonomous mode is: (a) the directive explicitly carries `autonomy: autonomous`, OR (b) the human explicitly says "run this autonomous" for the specific stage being proposed. NEVER carry forward an autonomy inference from a previous stage. NEVER self-answer questions without explicit permission for THIS stage; with it, record each answer with `--on-instruction` (§3).
+6. [ ] **Autonomy is NEVER inferred**: a user saying "go with recommended" or "pick the best answers" for one stage is a ONE-TIME instruction for THAT stage only. It does NOT create a standing rule: only their own explicit "for the later stages too" holds for the later stages' questions until they change it, recorded as the way they answer (section 3, Step 2), and never for an approval. The next stage starts fresh with its declared autonomy mode. The ONLY way to get autonomous mode is: (a) the directive explicitly carries `autonomy: autonomous`, OR (b) the human explicitly says "run this autonomous" for the specific stage being proposed. NEVER carry forward an autonomy inference from a previous stage. NEVER self-answer questions without explicit permission for THIS stage, or that recorded way; with it, record each answer with `--on-instruction` (section 3).
 
 ---
 
@@ -302,7 +302,15 @@ recovery protocol's Session resume says, never as Request Changes.
   "approved", "looks good", or a typo all name a choice: you know which. A
   letter names one only where the question showed letters; a lone letter at a
   question shown with numbers or in a box, or "...", is unclear: ask once which
-  they meant.
+  they meant. A reply in the conversation language names a choice the same
+  way: the label as you showed it, translated ("Aprovar", "Está correto"), its
+  number, or their own words. Record it by the English label, or pass the
+  number of the option as shown (`--details "1"`, or
+  `--details '2: <what they asked to change>'`); never ask them to type the
+  English label. The tool reads no other words after a number: "1. Está
+  correto" is `--details "1"`. A number with that same option's label is that
+  option; a number and a label that name different options is unclear: ask
+  once which they meant.
 - **They approved and asked for something** ("looks fine but rename the
   handler"): record the approval, do what they asked, and say in one line what
   you changed. At Plan Approval the change comes first: make it in the plan,
@@ -336,7 +344,7 @@ recovery protocol's Session resume says, never as Request Changes.
   or a line break goes in a file instead, so no shell reads it at all: write it
   with your file tool to `<record>/.aidlc-engine/answer-text/answer.txt` and
   pass `--details-file .aidlc-engine/answer-text/answer.txt`; the engine reads
-  the file and removes it. A file you wrote to `aidlc/.aidlc-request-text/` for
+  the file and removes it. A file you wrote to `aidlc/.aidlc-engine/request-text/` for
   `next` works the same way with `--request-file <that file>`.
 - **They also asked to stop for now:** record their choice with `--park`, or run
   `park --person-asked`, and tell them how to resume.
@@ -393,8 +401,8 @@ Entering the gate:
    - When the directive lists the `sensors` module, a blocking gate sensor can refuse this report; that module says what to do then.
 3. Present Part 3 (the approval question). This is a lifecycle gate, not an interview question: do not call `aidlc-log.ts decision` or `aidlc-log.ts answer` for it. Word it per the voice contract at the top of this file: what you produced, what to look at, what happens next.
 4. Based on the user response:
-   - **Approve** → `{{INVOKE}} engine orchestrate report --stage <slug> --result approved --user-input "Approve"`. When they approved and asked for something in the same reply ("looks fine but rename the handler"), record the approval, then do what they asked and say in one line what you changed. On a reviewer-backed gate, when what they asked is that an open finding be fixed ("approve, but make sure R-03 gets handled"), add `--fix-finding "<review-artifact>#R-NN"` once for each such finding, so the approval records the fix they asked for and the next review re-checks it. When they also asked to stop for now, add `--park`. That call emits any missing `STAGE_AWAITING_APPROVAL`, then `GATE_APPROVED` + `STAGE_COMPLETED`, and auto-advances to the next in-scope stage (or completes the workflow on the final stage). No separate `advance` call required.
-   - **Request Changes** -> `{{INVOKE}} engine orchestrate report --stage <slug> --result rejected --user-input "Request Changes"`. Where the human-turn hook kept what they typed in this chat, the engine records their words as the feedback, keeps any `--reason` you add beside them as the Conductor Summary, and its returned `print` says so: revise from what they asked for. Where it kept nothing, pass what they asked for in `--reason`. Ask "What should change?" only when they did not say. On a reviewer-backed gate, add the reviewer module's `--reject-finding '<review-artifact>#R-NN=<exact human reason>'` once for each open finding the human explicitly rejects as inapplicable. When the human says a `Resolved (reviewer)` finding is not fixed, add `--reopen-finding '<review-artifact>#R-NN=<exact human reason>'`. Never pass the same ID in both flags; ordinary change requests carry no disposition flag. That call emits `GATE_REJECTED` + `STAGE_REVISING`, marks `[?]` -> `[R]`, and increments Revision Count. When the feedback already names what to change, revise immediately; ask a clarifying question first ONLY when the feedback is genuinely ambiguous, and ask it as a structured question with concrete options drawn from the artifact (never an open-ended freeform prompt - a driver or scripted session that answers only structured questions must be able to progress the revision loop). When the revision changed a `produces[]` artifact and the directive carries a reviewer, re-run the `stage-protocol-reviewer.md` section 12a reviewer step before reporting revised - fresh dispatch record, fresh `## Review` verdict replacing the stale one; the NOT-READY lead-alone loop and its iteration budget apply as at first entry. When the rejection's reply names the review request's command, request it with that command: the review log counts passes again from the rejection. (When the directive lists the `learnings` module, the change they asked for is a correction: once the revision is made, take the section 13 learnings step before `report --result revised`; the module says when it asks about the change.) Then call `{{INVOKE}} engine orchestrate report --stage <slug> --result revised` to emit a fresh `STAGE_AWAITING_APPROVAL` and mark `[R]` -> `[?]` - always re-present the gate after the revision; never leave the stage parked in `[R]` waiting on further conversation.
+   - **Approve** → `{{INVOKE}} engine orchestrate report --stage <slug> --result approved --user-input "Approve"`. When they approved and asked for something in the same reply ("looks fine but rename the handler"), record the approval, then do what they asked and say in one line what you changed. On a reviewer-backed gate, when they also said what they want for an open finding, add one flag for each finding they named: `--fix-finding "<review-artifact>#R-NN"` for one to fix ("approve, but make sure R-03 gets handled"; the approval records the fix and the next review re-checks it), `--accept-finding "<review-artifact>#R-NN"` for one they are fine living with, `--reject-finding '<review-artifact>#R-NN=<exact human reason>'` for one they say does not apply, and `--reopen-finding '<review-artifact>#R-NN=<exact human reason>'` for a `Resolved (reviewer)` one they say is not fixed. A finding they did not name is left open, with nothing decided. When you cannot tell what they want for one, record the approval without a flag for it, never asking first, and say so in one line in your own words, for example "I've taken your approval and moved on. I wasn't sure what you wanted for R-03, so it stays as it is." When they also asked to stop for now, add `--park`. That call emits any missing `STAGE_AWAITING_APPROVAL`, then `GATE_APPROVED` + `STAGE_COMPLETED`, and auto-advances to the next in-scope stage (or completes the workflow on the final stage). No separate `advance` call required.
+   - **Request Changes** -> Ask "What should change?" only when they did not say. `{{INVOKE}} engine orchestrate report --stage <slug> --result rejected --user-input "Request Changes"`. Where the human-turn hook kept what they typed in this chat, the engine records their words as the feedback, keeps any `--reason` you add beside them as the Conductor Summary, and its returned `print` says so: revise from what they asked for. Where it kept nothing, pass what they asked for in `--reason`. On a reviewer-backed gate, add the reviewer module's `--reject-finding '<review-artifact>#R-NN=<exact human reason>'` once for each open finding the human explicitly rejects as inapplicable. When the human says a `Resolved (reviewer)` finding is not fixed, add `--reopen-finding '<review-artifact>#R-NN=<exact human reason>'`. Never pass the same ID in both flags; ordinary change requests carry no disposition flag. That call emits `GATE_REJECTED` + `STAGE_REVISING`, marks `[?]` -> `[R]`, and increments Revision Count. When the feedback already names what to change, revise immediately; ask a clarifying question first ONLY when the feedback is genuinely ambiguous, and ask it as a structured question with concrete options drawn from the artifact (never an open-ended freeform prompt - a driver or scripted session that answers only structured questions must be able to progress the revision loop). When the revision changed a `produces[]` artifact and the directive carries a reviewer, re-run the `stage-protocol-reviewer.md` section 12a reviewer step before reporting revised - fresh dispatch record, fresh `## Review` verdict replacing the stale one; the NOT-READY lead-alone loop and its iteration budget apply as at first entry. When the rejection's reply names the review request's command, request it with that command: the review log counts passes again from the rejection. (When the directive lists the `learnings` module, the change they asked for is a correction: once the revision is made, take the section 13 learnings step before `report --result revised`; the module says when it asks about the change.) Then call `{{INVOKE}} engine orchestrate report --stage <slug> --result revised` to emit a fresh `STAGE_AWAITING_APPROVAL` and mark `[R]` -> `[?]` - always re-present the gate after the revision; never leave the stage parked in `[R]` waiting on further conversation.
    - **Accept as-is** (offered when the gate's reply carries `accept_as_is: "offered"`) → same as Approve, with `--user-input "Accept as-is"`.
 
 **Pipeline revisions keep the declared topology.** After a `mode: pipeline` rejection, run `{{INVOKE}} engine orchestrate next` and follow its fresh `directive.pipeline` ledger. Re-dispatch each missing link in order with the exact feedback, even when the requested change affects only one final artifact. Under Guard Policy strict, the developer must perform fresh analysis and rewrite its handoff for this attempt; the successor then applies the requested revision using that handoff. Record each link only after its agent returns, and retain the configured reviewer step before reporting `revised`. Keep/Modify/Redo describes the requested artifact changes, not permission for the conductor to replace a dispatched pipeline with an inline edit. Under Guard Policy `strict`, a rejection intentionally invalidates earlier receipts: re-stamping old files, touching their timestamps, or setting guard opt-outs is not revision recovery. Under `relaxed` or `off`, a rejection keeps the earlier links' receipts current, so the ledger may show none missing: re-dispatch, with the exact feedback, each link whose work the person's words ask to redo ("scan the payments module again", "start the analysis over"), and apply a change limited to the final artifact through its own link. A fresh run of every link is `/aidlc --stage <stage>`.
@@ -578,7 +586,10 @@ Never write the audit shard yourself.
 When the person asks for a different way at any stage ("let me just edit the
 file"), switch for this stage (see "Users can switch modes mid-stage" below) and
 record the new choice the same way, with `--on-instruction --message <id>`, so
-the later stages use it too.
+the later stages use it too. `Use your recommendations` is never offered: it is the way
+you record, with `--later-stages`, only when their own words leave the questions
+to you for the later stages too, and at those stages the step says how you choose
+for them.
 
 **Step 3a: If "Guide me" (interactive mode):**
 - Present questions as structured questions in batches, each with the trade its heading names in front of its text (Step 1; none when the heading has none; batching limits are harness-specific — see the question-rendering annex)
@@ -649,8 +660,9 @@ ask the user something but leave no blank `[Answer]:` tag in `<slug>-questions.m
 the hook cannot see the question is pending and will nudge you to keep going
 (and on a non-interactive run the loop is only bounded by the block cap). So:
 add the open question to the file with a blank tag *before* you stop to wait,
-in every mode (guided, self-guided, chat). This does not apply in autonomous
-Construction, where the loop is meant to keep running without you.
+in every mode (guided, self-guided, chat), and under autonomous Construction
+too: the person who is there still answers what you ask them. Only a run
+nobody attends (`AIDLC_UNATTENDED=1`) keeps going past a plain question.
 
 ### Error handling for invalid/missing answers
 When processing user answers from question files:
@@ -679,7 +691,7 @@ When contradictions are detected:
   - Answers that dodge the question or change the subject
   - Relaxing, lowering, or disabling a previously defined quality target (e.g.
     a test coverage threshold) instead of meeting it
-- When a user leaves a choice to you ("up to you", "whatever you think is best", or "choose the recommended answers" for this stage), decide: pick the option that best fits what they have said so far and record it with `{{INVOKE}} engine log answer --stage <slug> --details '<your choice>' --on-instruction --message <id>`, with `<id>` the message of theirs that left it to you and the choice in single quotes as **Their words on a command line** above says (a choice's text can come from the project), so the record names their message and shows you chose it, reading it. Then say one line. For one question: **SAY:** "You left <the question> to me, so I chose <the choice>. Say if you want something else." For several: **SAY:** "You left <Stage>'s <N> questions to me, so I chose the recommended answers: <question: choice; ...>. Say if you want any of them changed." The first time in a piece of work, also say once: **SAY:** "Approvals are still yours: I'll stop at each stage for you to approve." A checkpoint or an approval is never left to you: ask the person. Outside an isolated `--single` run, when the message that left the questions to you also says not to ask them anything ("finish the stage, do not ask me anything"), it waives the summary confirmation and the learnings step (which asks what to keep for next time) for this piece of work: run `{{INVOKE}} engine config set summary-confirmation off --learnings off --message <id>` with that message's id, and generate.
+- When a user leaves a choice to you ("up to you", "whatever you think is best", or "choose the recommended answers" for this stage), decide: pick the option that best fits what they have said so far and record it with `{{INVOKE}} engine log answer --stage <slug> --details '<your choice>' --on-instruction --message <id>`, with `<id>` the message of theirs that left it to you and the choice in single quotes as **Their words on a command line** above says (a choice's text can come from the project), so the record names their message and shows you chose it, reading it; when their words say it also holds for the later stages, its output names how to record that once, and a one-stage wording records nothing more. Then say one line. For one question: **SAY:** "You left <the question> to me, so I chose <the choice>. Say if you want something else." For several: **SAY:** "You left <Stage>'s <N> questions to me, so I chose the recommended answers: <question: choice; ...>. Say if you want any of them changed." The first time in a piece of work, also say once: **SAY:** "Approvals are still yours: I'll stop at each stage for you to approve." A checkpoint or an approval is never left to you: ask the person. Outside an isolated `--single` run, when the message that left the questions to you also says not to ask them anything ("finish the stage, do not ask me anything"), it waives the summary confirmation and the learnings step (which asks what to keep for next time) for this piece of work: run `{{INVOKE}} engine config set summary-confirmation off --learnings off --message <id>` with that message's id, and generate.
 
 ---
 
@@ -762,7 +774,7 @@ Under exact `Unit Ownership: team`, `next` also refreshes the conditional
 derived view of artifacts, receipts, reviews, and unit gate events; it is never
 a routing input and must not be edited by hand. Team unit gates report through
 the ordinary orchestrator with `--unit "<directive.unit>"`; the complete rhythm
-and dormancy contract lives in `stage-protocol-construction.md`.
+and dormancy contract lives in `stage-protocol-units.md`.
 
 **Conditional skip** is also report-owned. If the active or revising stage's
 own applicability check proves that it cannot run, call:
@@ -858,8 +870,15 @@ Read it in the order listed.
    with the harness file-read tool and wait for the result. Do not read the
    stage file or consumes, initialize the diary, run the body, dispatch mob
    supports, or write artifacts until every required inline-context read has
-   completed.
-4. Do not silently omit any listed path. Apply each loaded inline perspective
+   completed. One exception, said by the step's reading instruction: a stage
+   that checks first whether it has anything to deploy or observe leaves the
+   last files of the list (the shipped methodology) until that check. Read the
+   files before them, then the stage file and its inputs for the check alone. A
+   stage that plainly has nothing reports its conditional skip and reads none of
+   the rest of the list; otherwise it reads the rest of the list, as above,
+   before anything else here.
+4. Do not silently omit any listed path (a stage that skipped under item 3's
+   exception leaves the rest unread, as the step said). Apply each loaded inline perspective
    when executing the stage.
 
 ### For subagent stages:
@@ -1125,7 +1144,7 @@ When a stage detects existing output artifacts in its artifact directory:
    - **Modify** — Display existing artifacts as starting context, then walk through the stage's question flow to identify what should change. Update artifacts in-place.
    - **Redo from scratch** — Ignore existing artifacts entirely and execute the stage fresh. Existing files are overwritten.
 
-**Audit logging**: After the user's choice, call the state tool (maps the "Redo from scratch" option to `--decision redo`). A choice the engine already recorded, the `artifact_reuse` answer above that `aidlc-jump.ts reopen --via redo` writes, is not recorded again:
+**Audit logging**: A choice the engine already recorded, the `artifact_reuse` answer above that `aidlc-jump.ts reopen --via redo` writes, is not recorded again. When you ask the question, log it before showing it with `{{INVOKE}} engine log decision --stage <stage-slug> --decision '<the question>' --options '<the three labels as shown, comma-separated>' --question-kind artifact-reuse`, and record the person's choice with `{{INVOKE}} engine log answer --stage <stage-slug> --details '<Keep|Modify|Redo from scratch>'`: the English label as spelled here, whatever language you showed it in. On a per-Unit stage add `--unit <unit>` to both. That answer also writes the reuse record, so no state call follows it. When their request already chose and you asked nothing, call the state tool instead (`--decision redo` for a redo from scratch):
 
 ```bash
 {{INVOKE}} engine state reuse-artifact <stage-slug> \
@@ -1154,3 +1173,26 @@ again.
 This applies to ALL stages, not just jump targets: when the workflow replays forward after a backward jump, each subsequent stage will also encounter existing artifacts and offer the same choice, unless the person already said what they want for it.
 
 A replay the Build-and-Test failure loop-back started decides Keep or Modify without this question: the loop-back module says how.
+
+## Rules every agent follows
+
+### Conversation language
+
+- Conductor: work out the conversation language from the person's own prose, and put the line `Conversation language: <language>` in every brief you hand a delegated lead, support or reviewer. A reply with no language in it (`Approve`, `Looks correct`, an option letter or number, pasted code, a quoted error, a path or identifier) never changes it. Only the person asking to switch changes it, at once, for everything written after and every later brief. At the first turn of a new session, before you hand out any work, work it out again from, in order: the saved rule in project.md, the language of the documents this work already produced, the person's first description of the work; if none tells, ask the person instead of using English. Working it out again is not a switch: do not announce or save it.
+- Save a switch only when the learnings step offers it, as one rule under `## Corrections` in project.md, never in team.md; never edit a memory file yourself to record it. When it is not saved, keep using the new language for the rest of the session.
+- Delegated lead, support or reviewer: write in the language your brief's `Conversation language:` line names. With no such line, use a language rule in project.md (the last one under `## Corrections` when there are several), then one in team.md, then the person's first description of the work (`<record>/project-description.json`), then the documents you were handed.
+- Write in that language everything a person reads: documents, plans, reviews, questions (their prompt, header, option descriptions and follow-ups), the practices and rules you write for team.md and project.md, chat, status and progress lines. Keep the person's own words exactly as they wrote them.
+- Keep exactly as written, in English, every literal a stage file or the stage protocol spells in backticks and tells you to write exactly, and translate only the prose around it; of a question's option labels, only those the protocol spells so stay English. You may gloss such a literal when you show it to the person; what you write into a document is the literal itself. Such literals include:
+  - choice labels such as `Approve`, `Request Changes`, `Approve Plan`, `Looks correct` and `Request changes`;
+  - `[Answer]:` lines with their option letters, and question headings that start `Q<n>.`;
+  - `A. Accept assumptions`, `B. Convert to follow-up questions`, and `None.` under `## Assumptions & Open Questions`;
+  - the headings `## Sources`, `## Assumptions & Open Questions`, `## Assumption Confirmation`, `## Review`, `## Initial Scope Signal`, `## Consolidated Summary Confirmation`, and every `##` heading of a template you were given;
+  - the source tags `[desc]`, `[scope]`, `[assumption]`, `[Q<n>]`, `[memory:M<n>]`, the prefixes `Initial description:` and `Workflow-selected scope:`, and `workflow-selected`;
+  - the first line `**Collaborator:** <agent-slug>` of a contribution file, and the review verdicts `READY` and `NOT-READY`;
+  - a Unit list's YAML: `units`, `name`, `kind`, `depends_on`, `repos`, and the kinds `service`, `spec`, `ui`, `packaging`, `library`; a story table's `Reached through` column with its `interface` and `existing:` values;
+  - IDs in the form the stage files give (`FR1`, `NFR3`, `US1.1`, `AC1.1.1`, `BR1.1`, `U1`) unless the team's own form is already in use, and any other ID as the document that made it wrote it;
+  - the field labels, values and checkboxes of AI-DLC's state, audit and plan files; code, identifiers, file paths and mermaid keywords.
+
+### Commits
+
+A commit the person asks for goes where they already are, on the branch they are on. Make a branch for it only when they ask for one, or when org.md, team.md or project.md says the project works that way. Where they differ, team.md and project.md go before org.md.

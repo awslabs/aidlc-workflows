@@ -82,14 +82,16 @@ from the intent's registry row before making any reuse or scan decision:
 1. Read the active intent's `repos` array from
    `aidlc/spaces/<active-space>/intents/intents.json` (the row whose `uuid`/`slug`
    matches the active intent). This is the set captured at intent creation (an explicit
-   `--repos a,b` or sibling auto-discovery).
+   `--repos a,b` or auto-discovery).
 2. **Unrecorded project-root repo:** if `repos` is absent or empty, RE runs once
    against the workspace root. Its handoff and receipts omit repo qualification.
 3. **Registered repos (one or more):** resolve the Step 1 guard decision for
    every recorded repo, then run Steps 2-3 once for each repo selected for a
-   scan. Scan that repo's sibling directory (`<workspace>/<repo>/`), qualify its
-   handoff and both receipts with that exact repo identity, and write its 9
-   artifacts to the directory `codekb-path --repo <repo>` prints (the
+   scan. Scan that repo's folder inside the workspace root (`<workspace>/<repo>/`,
+   unless `repos.json` or `repos.local.json` gives it another `path` from the
+   workspace root), qualify its handoff and both receipts with that exact repo
+   identity, and write its 9 artifacts to the directory
+   `codekb-path --repo <repo>` prints (the
    space-level `aidlc/spaces/<active-space>/codekb/<repo>/`; see Step 3). Each
    repo's codekb is independent, so selected scans may run as parallel subagents.
 
@@ -238,12 +240,16 @@ what was left out unopened. Include the repo's snapshot `paths`; the deeply
 analyzed result MUST stay within that set.
 
 For each repo selected for scanning, the developer scans `<repo>`'s codebase
-(the sibling dir `<workspace>/<repo>/`; for a single-repo intent this is the
-whole codebase) for:
+(its folder inside the workspace root, `<workspace>/<repo>/` unless `repos.json`
+or `repos.local.json` gives it another `path` from the workspace root; for a
+single-repo intent this is the whole codebase) for:
 - All packages, modules, and their purposes
 - Build systems, configuration, and dependency relationships
 - External and internal APIs (endpoints, contracts, methods)
 - Frameworks, libraries, and their versions
+- The user interface, when the code has one: UI library and version, shared
+  components and where they are used, recurring screen patterns, and theme
+  tokens and where they are defined
 - Test directories, test frameworks, coverage configuration
 - Code quality indicators (linting, CI/CD, documentation)
 - Technical debt signals
@@ -333,7 +339,7 @@ Architect synthesizes scan results into a complete 9-artifact candidate:
 2. **architecture.md** — System architecture, patterns, component relationships (with Mermaid diagrams). MUST include Interaction Diagrams section depicting how business transactions are implemented across components (sequence or flow diagrams).
 3. **code-structure.md** — Package/module organization, file classification, code patterns
 4. **api-documentation.md** — External and internal API surfaces, endpoints, contracts
-5. **component-inventory.md** — Complete component list with responsibilities and dependencies
+5. **component-inventory.md** — Complete component list with responsibilities and dependencies. When the code has a user interface, end it with a `## User Interface` section from the developer's scan: UI library and version, shared components and where they are used, screen patterns, and theme tokens with the file that defines them. It records what the code uses, not what the company approved, and it is not a component: leave it out of the Scope of Analysis `components` list.
 6. **technology-stack.md** — Languages, frameworks, libraries with versions
 7. **dependencies.md** — External dependencies, internal cross-package dependencies
 8. **code-quality-assessment.md** — Test coverage, linting, CI/CD, documentation quality, tech debt

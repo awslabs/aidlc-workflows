@@ -14,12 +14,12 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { ROUTES, type Route, routeOptions } from "../../core/tools/aidlc.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
-import { REPO_ROOT } from "../harness/fixtures.ts";
+import { cleanupTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import {
   comparablePluginTest,
   helpOptionForms,
@@ -128,7 +128,7 @@ beforeAll(() => {
 }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 afterAll(() => {
-  if (root) rmSync(root, { recursive: true, force: true });
+  cleanupTestProject(root);
 });
 
 describe("aidlc plugin test on a native install", () => {

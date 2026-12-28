@@ -104,7 +104,7 @@ describe("t-team-unit-skip-handed-out-step: a team Unit's skip of the step the e
         expect(JSON.parse(skipped.stdout).kind, skipped.out).toBe("done");
         // The claimed checkout walks alpha only: the line says nothing of other Units.
         expect(JSON.parse(skipped.stdout).reason).toBe('Skipped "infrastructure-design" for unit "alpha". Run next to continue.');
-        generation = Number(JSON.parse(readFileSync(join(checkout, "aidlc", ".aidlc-unit-scope.json"), "utf-8")).generation);
+        generation = Number(JSON.parse(readFileSync(join(checkout, "aidlc", ".aidlc-engine", "units", "claimed.json"), "utf-8")).generation);
         expect(unitSkips(checkout)).toEqual([`alpha@${generation}`]);
         // The stage is the Unit's to skip, not the checkout's: no [S] on it.
         expect(readFileSync(seededStateFile(checkout), "utf-8")).not.toMatch(/^- \[S\] infrastructure-design/m);
@@ -250,6 +250,30 @@ describe("t-team-unit-skip-handed-out-step: a team Unit's skip of the step the e
     // The landed shard carries the Unit's skip.
     const landed = readFileSync(join(seededAuditDir(seed), auditShard), "utf-8");
     expect(landed).toContain("Unit Skipped");
+  });
+
+  // The person's own skip keeps their words after the engine's reason in the
+  // record the pin reads; the merge question's line says the engine's reason.
+  test("the person's skip with their words is pinned whole, and the merge question says the engine's reason alone", () => {
+    const { seed, remote } = teamSeed();
+    const theirs = `${PERSON_ASKED_SKIP_REASON}: skip infrastructure design for alpha, the pilot group set it up`;
+    prepareCandidate(remote, "alpha", "alpha-team", {
+      stages: WORKED,
+      beforeCommit: (checkout) => {
+        const skipped = skipReport(checkout, ["--unit", "alpha"], theirs);
+        expect(JSON.parse(skipped.stdout).kind, skipped.out).toBe("done");
+        appendFileSync(join(checkout, ".git", "info", "exclude"), "**/.aidlc-engine/engine-touch\n");
+      },
+    });
+    const pin = runMergeTool(UNIT, ["pin", "alpha"], seed);
+    expect(pin.status, pin.out).toBe(0);
+    const pinned = JSON.parse(pin.stdout) as {
+      evidence: { stages_skipped?: Array<{ stage: string; reason: string }> }; merge_gate: Record<string, string>;
+    };
+    expect(pinned.evidence.stages_skipped).toEqual([{ stage: STAGE, reason: theirs }]);
+    expect(pinned.merge_gate.skipped_steps).toBe(
+      `Unit "alpha" skipped Infrastructure Design (${PERSON_ASKED_SKIP_REASON}). Say so in the question, in one line.`,
+    );
   });
 
   test("the person's skip of Code Generation, with no plan written, is pinned, gated and landed", () => {

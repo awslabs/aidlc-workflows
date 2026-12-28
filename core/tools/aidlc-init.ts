@@ -4,11 +4,13 @@ import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { proveMessage } from "./aidlc-message-store.ts";
 import { spawnSync } from "node:child_process";
 import {
+  closeSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -28,6 +30,7 @@ import {
   failure,
   globalOptions,
   readTerminalLine,
+  replacedByHookGroup,
   success,
   usage,
   valueAfter,
@@ -48,6 +51,7 @@ import {
   aidlcHookRegistrations,
   aidlcHookTarget,
   assertProjectionPathHasNoSymlinks,
+  HARNESS_IDENTITY_KEYS,
   hostToolPath,
   emptyJsonObject,
   insertJsoncSetting,
@@ -61,6 +65,7 @@ import {
   kiroUpgradedAgentFile,
   kiroUpgradeIntact,
   legacyAidlcHookTarget,
+  leftAsIsWhenUnmergeable,
   mergeBlock,
   mergeJsonEntries,
   newlineOf,
@@ -78,12 +83,14 @@ import {
   sha256Bytes,
   sha256File,
   sha256FileMatching,
+  sha256Lf,
   sha256Matching,
   shippedRootIntegrationPath,
   unionBlocks,
   validateProjectionDescriptor,
   walkFiles,
   withOwnTitleLine,
+  withoutBlock,
   withoutBom,
   withSpace,
 } from "./aidlc-distribution.ts";
@@ -105,9 +112,10 @@ import {
   holdPinnedRelease,
   main as lifecycleMain,
   registerProjectPin,
+  repairedReleaseLine,
   resolvePinnedDispatch,
 } from "./aidlc-lifecycle.ts";
-import { carryOnStep, newerWorkInstall } from "./aidlc-state-upgrade.ts";
+import { carryOnStep, KIRO_SWITCH_DIR, newerSetUpOf, newerWorkInstall, switchesInPlace } from "./aidlc-state-upgrade.ts";
 import {
   acquireCopyRuntime,
   copyRuntimeUrl,
@@ -154,7 +162,6 @@ import {
   fileIdentity,
   guardSwitchRefusal,
   type GuardSwitch,
-  hasRealGitEntry,
   normalizeProjectFlagsRecord,
   personAskedForThisLowering,
   RECORDABLE_PROJECT_BYPASSES,
@@ -165,8 +172,10 @@ import {
   resolveInvokingSessionId,
   resolveProjectDir,
   resumedLine,
+  runningWorkflows,
   sameFileIdentity,
   withAuditLock,
+  workflowDisplayName,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
 import {
@@ -183,6 +192,8 @@ import { droppedPluginRegistrations } from "./aidlc-plugin-emit.ts";
 import { addPluginProducesKinds } from "./aidlc-plugin-produces-kinds.ts";
 import { regenerateRunnerSurfaces } from "./aidlc-runner-gen.ts";
 import { KIRO_IDE_STEERING, kiroIdeSteering, refreshActiveMemory } from "./aidlc-includes.ts";
+import { moveReposManifestIntoAidlc, reposMovedAtTerminalLine } from "./aidlc-workspace-manifest.ts";
+import { keepSetupWrites, type SetupWrite } from "./aidlc-brought-files.ts";
 import {
   activeWorkflowPluginDependencies,
   canonicalScopeTableRegion,
@@ -384,6 +395,7 @@ import {
   readPluginSelection,
   readConfigDiagnosticRecords,
   reconcileProviderActions,
+  recordReadProjectFiles,
   refreshedTablesRel,
   runtimeFixesNeeded,
   runtimeIssues,
@@ -403,7 +415,7 @@ import {
   type RuntimeRecord,
   type TrustRecord,
 } from "./aidlc-config-diagnostics.ts";
-import { gitCommonDirOf } from "./aidlc-git.ts";
+import { gitCommonDirOf, personsCheckout, repositoryWorktrees } from "./aidlc-git.ts";
 import { committedRecordIgnoreConflicts, untrackedSetupLine } from "./aidlc-gitignore.ts";
 import { deepFolder } from "./aidlc-folder-depth.ts";
 import {
@@ -2934,9 +2946,13 @@ function configInvocationFor(projectDir = process.cwd()): string {
   const harnessDir = ran === null
     ? configTargetHarnessDir ?? runtimeHarnessDir()
     : basename(dirname(dirname(ran)));
-  // A tool spelled from the project folder, or by its full path, with its tree's launch options.
-  const relativeIn = (root: string) =>
-    `${existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir) : "bun"} ${harnessDir}/tools/aidlc.ts`;
+  // A tool spelled from the project folder, or by its full path, with its tree's launch options
+  // in the spelling of the harness that tree is.
+  const relativeIn = (root: string) => {
+    const harnessName = discoverProjectHarnesses(root).find((tree) => tree.harnessDir === harnessDir)?.distribution;
+    const launch = existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir, harnessName) : "bun";
+    return `${launch} ${harnessDir}/tools/aidlc.ts`;
+  };
   const full = (tool: string) => `${bunLaunchAt(dirname(tool))} ${quoteCommandArgument(tool)}`;
   const toolIn = (root: string) => join(root, harnessDir, "tools", "aidlc.ts");
   if (ran === null || sameFile(ran, toolIn(projectDir))) {
@@ -3224,7 +3240,7 @@ function setupMapRows(
 function renderSetupMap(rows: readonly SetupMapRow[]): SetupWalkSection[] {
   const needed = rows.filter((row) => row.needs);
   process.stdout.write(
-    `\n  Setup check - ${needed.length} of ${rows.length} sections need you.\n\n`,
+    `\n  Setup check - ${needed.length} of ${rows.length} sections ${needed.length === 1 ? "needs" : "need"} you.\n\n`,
   );
   for (const row of rows) {
     const state = row.needs ? "[needs]" : "[ok]";
@@ -3403,7 +3419,7 @@ async function runSetupWalk(
     // Every flagged section is an answer only the person gives, which --yes
     // never chooses: under --yes the map and what is left, and no question.
     answer = !yes && promptYesDefault(
-      `\n  Fix the ${flagged.length} sections that need you now?`,
+      `\n  Fix the ${flagged.length} ${flagged.length === 1 ? "section that needs" : "sections that need"} you now?`,
       true,
     );
   } catch (error) {
@@ -4422,7 +4438,7 @@ function prepareChoiceSection(
     );
     if (canonical(targetCurrentSettings) === canonical(nextSettings)) {
       // A check the person asked to turn off that is already off there: they
-      // hear that, with the one wider place, instead of a note about the file.
+      // hear that instead of a note about the file.
       // One they asked back on that another file keeps off: that file.
       const already = [
         ...alreadyOffLines(projectDir, target, valuesAfter(argv, "--bypass")),
@@ -4520,7 +4536,9 @@ function readBaseline(path: string): Baseline | null {
     if (value.schemaVersion !== 1) throw new Error(`unsupported schema ${value.schemaVersion}`);
     return value;
   } catch (error) {
-    throw new Error(`cannot refresh from ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`cannot refresh from ${path}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
   }
 }
 
@@ -4556,25 +4574,9 @@ function siblingDescriptor(sibling: ProjectHarness): Pick<ProjectionDescriptor, 
   }
 }
 
-// Kiro CLI's agent-v1 row and the KAS row project into the same .kiro
-// directory and own disjoint host files there, so either replaces the other in
-// place through its ownership baseline. OpenCode and Copilot also share .aidlc,
-// but they write host files outside it (.opencode/, .github/,
-// .vscode/settings.json) and Copilot's AGENTS.md block is exclusive, so they
-// are not switched.
-const IN_PLACE_SWITCHABLE: ReadonlySet<string> = new Set(["kiro", "kiro-ide"]);
-// The one directory both rows project into.
-const KIRO_SWITCH_DIR = ".kiro";
-
 // The one check that a baseline records the harness installed beside it.
 function baselineNamesHarness(baseline: Baseline, harness: { distribution: string; harnessDir: string }): boolean {
   return baseline.distribution === harness.distribution && baseline.harnessDir === harness.harnessDir;
-}
-
-function switchesInPlace(installed: string, requested: string): boolean {
-  return installed !== requested &&
-    IN_PLACE_SWITCHABLE.has(installed) &&
-    IN_PLACE_SWITCHABLE.has(requested);
 }
 
 // A repository-supplied name as a person reads it: whole and JSON-quoted (JSON
@@ -4942,11 +4944,8 @@ function planProjectSettingsMutation(
   const gitignorePath = join(projectDir, ".gitignore");
   const gitignore = regularFile(gitignorePath) ? readFileSync(gitignorePath, "utf-8") : "";
   if (gitignore.split(/\r?\n/).includes(LOCAL_SETTINGS_FILE)) return null;
-  // This project's own clone: git's repository-redirect variables would point
-  // the lookup at another one. A linked worktree's list is in the shared dir.
-  const env = { ...process.env };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
-  const located = gitCommonDirOf(projectDir, { env, timeout: 10_000 });
+  // This project's own clone. A linked worktree's list is in the shared dir.
+  const located = gitCommonDirOf(projectDir, { env: ownCloneGitEnv(), timeout: 10_000 });
   if (!located.ok) return null;
   const exclude = join(located.common, "info", "exclude");
   if (regularFile(exclude) && readFileSync(exclude, "utf-8").split(/\r?\n/).includes(LOCAL_SETTINGS_FILE)) {
@@ -5494,27 +5493,6 @@ function generatedOverlayCandidate(rel: string, harnessDir: string): boolean {
     rel.startsWith(".github/agents/");
 }
 
-// Keys the installed source owns: a refresh takes them from the new tree, not
-// the project's copy. `name` and `kiroLayout` belong here with `distribution`:
-// a project moved to another row that kept its old name or layout would still
-// read as the old row to every reader that keys on them.
-const HARNESS_IDENTITY_KEYS = new Set([
-  "schemaVersion",
-  "distribution",
-  "name",
-  "kiroLayout",
-  "productName",
-  "configNextStep",
-  "hookActivation",
-  "newChatStep",
-  "directiveMaxBytes",
-  "harnessDir",
-  "rulesSubdir",
-  "statusLine",
-  "agentFinishRecorded",
-  "hostShell",
-]);
-
 const CLAUDE_SHIPPED_KEYS = [
   "companyAnnouncements",
   "permissions",
@@ -5619,6 +5597,10 @@ function preserveClaudeProviderFields(
     ...recordedHookTargets,
     ...attributableLegacyTargets,
   ]);
+  // A row an earlier release shipped for a check that one row of this release runs.
+  const ownsRow = (target: string, event: string, matcher: unknown) =>
+    ownedHookTargets.has(target) ||
+    Object.keys(incomingHookHashes).some((shipped) => replacedByHookGroup(shipped, target, event, matcher));
   if (prior === null) {
     for (const target of attributableLegacyTargets) {
       if (Object.hasOwn(incomingHookHashes, target)) continue;
@@ -5630,9 +5612,12 @@ function preserveClaudeProviderFields(
   }
   // Start with the shipped object's key order so a pristine refresh is byte-identical.
   if (canonical(current.hooks) !== canonical(staged.hooks)) {
+    // Only a record's one hash for all hooks, from before 2.11.0, counts the
+    // replaced rows. Beside a later record they were left there by the refresh
+    // that wrote it, so they are no change of the person's to report.
     const currentOwnedHooks = aidlcHookRegistrations(
       current.hooks,
-      ownedHookTargets,
+      priorEntries?.hooks !== undefined && priorEntries.hooksAidlc === undefined ? ownsRow : ownedHookTargets,
       projectDir,
     );
     const currentOwnedHash = sha256Bytes(canonical(currentOwnedHooks));
@@ -5658,7 +5643,7 @@ function preserveClaudeProviderFields(
         if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
         const items = group.hooks.filter((item: unknown) =>
           !isRecord(item) || typeof item.command !== "string" ||
-          !ownedHookTargets.has(aidlcHookTarget(item.command, projectDir) ?? "")
+          !ownsRow(aidlcHookTarget(item.command, projectDir) ?? "", event, group.matcher)
         );
         return items.length > 0 ? [{ ...group, hooks: items }] : [];
       });
@@ -6808,6 +6793,29 @@ function mergeKiroMcpServers(
   return owned;
 }
 
+// What is left of a Kiro project's settings/mcp.json when the release does not
+// ship the file (a switch from Kiro CLI to Kiro): AI-DLC's servers nobody
+// changed go, and every server the person added or changed stays, as a refresh
+// keeps them. `entries` is AI-DLC's record of its servers there. Null when
+// nothing of the person's is left or the file cannot be read per server; the
+// whole file then goes, or stops on the ownership check, as any other.
+function kiroMcpWithoutOwnServers(path: string, entries: Record<string, string> | undefined, force: boolean): string | null {
+  if (entries === undefined || !regularFile(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  let current: unknown;
+  try {
+    current = JSON.parse(withoutBom(text));
+  } catch {
+    return null;
+  }
+  if (!isRecord(current) || !isRecord(current.mcpServers)) return null;
+  const servers = { ...current.mcpServers };
+  mergeJsonMapEntries(servers, {}, entries, {}, force);
+  if (Object.keys(servers).length === 0 && Object.keys(current).length === 1) return null;
+  const kept = { ...current, mcpServers: servers };
+  return canonical(kept) === canonical(current) ? text : jsonFileText(kept, text);
+}
+
 // The person's own Kiro MCP settings, read and never written. Under the test
 // runner only a KIRO_HOME the test names is read, never the host's ~/.kiro.
 function personalKiroMcpPath(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -7082,6 +7090,9 @@ function prepareRefreshSource(
     try {
       JSON.parse(withoutBom(readFileSync(currentConfiguration, "utf-8")));
     } catch (error) {
+      // A read this user may not do is not a parse failure: it is named as such
+      // where config turns a failure into its fix.
+      if (unreadableProjectPath(error, projectDir) !== null) throw error;
       const reason = error instanceof Error ? error.message : String(error);
       throw new ProjectSettingsError(`${descriptor.harnessDir}/settings.json`, reason);
     }
@@ -7244,9 +7255,12 @@ function prepareRefreshSource(
     previousProvider,
   );
   // Kiro IDE's steering file carries the project's own memory text, not the
-  // release's reference form.
+  // release's reference form, and AI-DLC's own rules from the release staged here.
   if (descriptor.distribution === "kiro-ide" && regularFile(join(root, KIRO_IDE_STEERING))) {
-    writeFileSync(join(root, KIRO_IDE_STEERING), kiroIdeSteering(projectDir, activeSpace(projectDir)).text);
+    writeFileSync(
+      join(root, KIRO_IDE_STEERING),
+      kiroIdeSteering(projectDir, activeSpace(projectDir), join(root, descriptor.harnessDir)).text,
+    );
   }
   for (const directory of descriptor.managedDirectories) {
     const stagedDirectory = join(root, directory);
@@ -7779,15 +7793,24 @@ function kiroKeptChangedNote(count: number, harnessDir: string, force: string): 
 }
 
 // A run that removes agent files Kiro upgraded leaves the backups Kiro kept of
-// them: AI-DLC never recorded those, and they are the person's way back to the
-// files from before the upgrade. The line counts only those files; a backup of
-// an upgraded file that stays is what shows it is Kiro's upgrade of AI-DLC's
-// file, so the line says the backups stay and leaves them to the person.
-function kiroBackupsKeptNote(count: number, harnessDir: string, dryRun: boolean): string {
-  return `Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} this run ${
-    dryRun ? "would remove" : "removes"
-  } stay in ` +
-    `${harnessDir}/agents (\`<name>.json.bak\`, \`<name>.json.bak.1\` and on); AI-DLC does not use them.`;
+// them: AI-DLC never recorded those, and with the file gone kiroUpgradedAgentFile
+// never reads them again, so they are the person's to delete. Until the run,
+// they are what shows each file is Kiro's untouched upgrade (kiroUpgradeOfOwnFile),
+// so a preview says they can go after it. The line counts only those files. A
+// backup of an upgraded file that stays is what shows it is Kiro's upgrade of
+// AI-DLC's file, so when the run keeps one, `config` names the command that
+// would stop on that file without it.
+function kiroBackupsKeptNote(count: number, harnessDir: string, dryRun: boolean, config: string | null): string {
+  return `Kiro's backups of the ${count === 1 ? "agent file" : `${count} agent files`} ${
+    dryRun ? "that would be removed stay" : "removed here are still"
+  } in ` +
+    `${harnessDir}/agents (\`<name>.json.bak\`, \`<name>.json.bak.1\` and on); you can delete those${
+      dryRun ? " after the run" : ""
+    }.` +
+    (config === null
+      ? ""
+      : " Leave the backup beside any agent file that is still there: without it, AI-DLC takes Kiro's upgrade " +
+        `of that file for your own change, and \`${config}\` stops on it.`);
 }
 
 // A run that writes a model or effort value into a Kiro agent file that
@@ -8295,21 +8318,58 @@ class ProjectSettingsError extends Error {
   }
 }
 
-// The files an install record names, or null when there is none to read.
-function recordedFiles(path: string): string[] | null {
+// The project path, as the person names it, of a file or folder this user may
+// not read that stopped config: every copy and read of the project's files
+// throws it, or a reader that words its own failure carries it as the cause,
+// so it is named here once rather than at each of them. Only a path inside the
+// project that a read still refuses counts; a write that failed, a file another
+// program holds and any other failure keep their own words.
+function unreadableProjectPath(error: unknown, projectDir: string): string | null {
+  const denied = (code: unknown): boolean => code === "EACCES" || code === "EPERM";
+  let path: string | undefined;
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 8; cause = cause.cause, depth++) {
+    const errno = cause as NodeJS.ErrnoException;
+    if (denied(errno.code) && typeof errno.path === "string") {
+      path = errno.path;
+      break;
+    }
+  }
+  if (path === undefined) return null;
+  let rel: string;
+  try {
+    // Bun's realpath opens the file itself, so the folder holding it is
+    // resolved instead.
+    rel = relative(realpathSync(projectDir), join(realpathSync(dirname(path)), basename(path)));
+  } catch {
+    return null;
+  }
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  try {
+    if (lstatSync(path).isDirectory()) readdirSync(path);
+    else closeSync(openSync(path, "r"));
+    return null;
+  } catch (read) {
+    return denied((read as NodeJS.ErrnoException).code) ? rel.replaceAll("\\", "/") : null;
+  }
+}
+
+// The install record, or null when there is none to read.
+function installRecordAt(path: string): Baseline | null {
   try {
     const record = readBaseline(path);
-    return record ? Object.keys(record.files) : null;
+    return record && isRecord(record.files) ? record : null;
   } catch {
     return null;
   }
 }
 
-// A git checkout of the person's own inside a folder AI-DLC manages (Claude
-// Code keeps its worktrees in .claude/worktrees/): a folder with a real .git
-// entry where AI-DLC keeps none of its files, as `aidlcHas` answers.
-function personsCheckout(path: string, aidlcHas: (path: string) => boolean): boolean {
-  return lstatSync(path).isDirectory() && hasRealGitEntry(path) && !aidlcHas(path);
+// The environment for a git call about this project's own clone: git's
+// repository-redirect variables (set inside a git hook, say) would point it at
+// another one.
+function ownCloneGitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
+  return env;
 }
 
 function assertNoProjectLinks(
@@ -8382,13 +8442,21 @@ function copiedProjectSource(
   validateProjectionDescriptor(projectDir, stamp, descriptor, {
     allowMissingRootIntegrations: true,
   });
-  // AI-DLC's own files are the ones the install record names; with no record
-  // to read, every checkout is read as it was.
-  const recorded = recordedFiles(join(dataDir, "aidlc-manifest.json"));
+  // AI-DLC's own files are the ones the install record names, and with no
+  // record every checkout is read as it was, but for a worktree of the
+  // project's own repository: never release content, it is the person's
+  // whatever a record read from the project's files names. An older record is
+  // read as it is, since planManagedFiles would remove what it names that is
+  // left out here.
+  const record = installRecordAt(join(dataDir, "aidlc-manifest.json"));
+  const recorded = record === null ? null : Object.keys(record.files);
+  const worktree = record === null || recordReadProjectFiles(record)
+    ? repositoryWorktrees(projectDir, { env: ownCloneGitEnv(), timeout: 10_000 })
+    : () => false;
   const passedOver = (rel: string): boolean =>
     hostToolPath(rel) ||
-    (recorded !== null &&
-      personsCheckout(join(projectDir, rel), () => recorded.some((file) => file.startsWith(`${rel}/`))));
+    personsCheckout(join(projectDir, rel), (path) =>
+      !worktree(path) && (recorded === null || recorded.some((file) => file.startsWith(`${rel}/`))));
   for (const directory of descriptor.managedDirectories) {
     assertProjectionPathHasNoSymlinks(projectDir, directory);
     const source = join(projectDir, directory);
@@ -10407,10 +10475,11 @@ function planManagedFiles(
           (priorHash !== undefined && modelStamped.has(rel) && composedRecords.has(rel));
         // A file staged from the project's own CRLF checkout (Codex's
         // config.toml, Kiro CLI's mcp.json) keeps the record it equals once
-        // line endings are set aside, so a clone's refresh leaves it as committed.
+        // line endings are set aside, so a clone's refresh leaves it as
+        // committed; any other is recorded in its LF form (sha256Lf).
         const recordHash = priorHash !== undefined && hash !== priorHash && sha256FileMatching(source, [priorHash]) === priorHash
           ? priorHash
-          : hash;
+          : sha256Lf(readFileSync(source));
         const nextHash = retainBaseline
           ? regenerated.has(rel) && targetRegular && unmodified ? composedRecords.get(rel) ?? recordHash : priorHash
           : composedRecords.get(rel) ?? recordHash;
@@ -10527,6 +10596,10 @@ function planManagedFiles(
       });
     }
   }
+  // A record read from the project's own files can name the person's: a file
+  // this release does not ship stays, unlisted and unasked, --force or not,
+  // unless its bytes are ones a release shipped there.
+  const readProjectFiles = recordReadProjectFiles(prior);
   for (const [rel, priorHash] of Object.entries(prior?.files ?? {})) {
     // An earlier manifest may have taken over a host tool's own files; they
     // stay the tool's.
@@ -10538,6 +10611,21 @@ function planManagedFiles(
     ) continue;
     const target = join(projectDir, rel);
     if (!pathPresent(target)) continue;
+    if (readProjectFiles && !copyEraOwnFile(descriptor, rel, target)) continue;
+    // Not recorded again: from here on the file is the project's, and a switch
+    // back merges AI-DLC's servers into it as into any other.
+    const keptMcp = rel === `${descriptor.harnessDir}/settings/mcp.json`
+      ? kiroMcpWithoutOwnServers(target, prior?.entries?.[rel], force)
+      : null;
+    if (keptMcp !== null) {
+      if (keptMcp === readFileSync(target, "utf-8")) {
+        actions.push({ path: rel, action: "preserve", detail: "project-owned" });
+        continue;
+      }
+      operations.push(writeOperation(rel, keptMcp, expected(target), statSync(target).mode & 0o777));
+      actions.push({ path: rel, action: "update", detail: "AI-DLC's MCP servers taken out, the project's kept" });
+      continue;
+    }
     // An agent file Kiro upgraded from the one AI-DLC wrote, untouched since,
     // goes with the rest; its backups stay (kiroBackupsKeptNote).
     const regular = regularFile(target);
@@ -10642,8 +10730,7 @@ function retiredFilesReport(
 
 // The way back is named only when it works: git tracks every removed file.
 function gitTracksEvery(projectDir: string, paths: readonly string[]): boolean {
-  const env = { ...process.env };
-  for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[name];
+  const env = ownCloneGitEnv();
   // One pathspec per top-level entry keeps the command line short.
   const tops = [...new Set(paths.map((path) => path.split("/")[0]))];
   const listed = spawnSync(
@@ -10819,12 +10906,16 @@ function planRootIntegrations(
     const targetPath = join(projectDir, targetRel);
     const targetExists = pathPresent(targetPath);
     const targetRegular = targetExists && lstatSync(targetPath).isFile();
+    // A file config leaves as it is (leftAsIsWhenUnmergeable) is never a stop:
+    // one config cannot merge AI-DLC's part into stays as it is, as session
+    // start leaves it (addRootBlocks), and config records nothing new for it.
+    const conflict = (path: string, detail: string): void => {
+      actions.push(leftAsIsWhenUnmergeable(integration.path)
+        ? { path, action: "preserve", detail: `left as it is: ${detail}` }
+        : { path, action: "conflict", detail });
+    };
     if (targetExists && !targetRegular && !force) {
-      actions.push({
-        path: targetRel,
-        action: "conflict",
-        detail: "root integration is not a regular file",
-      });
+      conflict(targetRel, "root integration is not a regular file");
       continue;
     }
     const currentBytes = targetRegular ? readFileSync(targetPath) : Buffer.alloc(0);
@@ -10833,13 +10924,7 @@ function planRootIntegrations(
     // replaced, so config writes none (session start leaves it alone too,
     // aidlc-includes.ts). One config would leave as it is stays as it is.
     const lossless = Buffer.from(current, "utf-8").equals(currentBytes);
-    const notUtf8 = (): void => {
-      actions.push({
-        path: targetRel,
-        action: "conflict",
-        detail: `${targetRel} is not valid UTF-8; convert its encoding before config`,
-      });
-    };
+    const notUtf8 = (): void => conflict(targetRel, `${targetRel} is not valid UTF-8; convert its encoding before config`);
     const priorContribution = prior?.rootContributions[integration.path];
     if (integration.policy === "managed-block") {
       const marker = integration.marker || basename(integration.path);
@@ -10889,15 +10974,14 @@ function planRootIntegrations(
           .map((contribution) => contribution?.policy === "managed-block" ? contribution.hash : undefined),
       );
       if (merged.error) {
-        actions.push({ path: integration.path, action: "conflict", detail: merged.error });
+        conflict(integration.path, merged.error);
         continue;
       }
       if (missingCopy && !force && merged.value !== current) {
-        actions.push({
-          path: integration.path,
-          action: "conflict",
-          detail: `${typedHarnessName(missingCopy.distribution)} is missing its shipped block copy (${missingCopy.harnessDir}/tools/data/root-blocks/${marker}); run ${configCommand(`--harness ${typedHarnessName(missingCopy.distribution)}`)} first`,
-        });
+        conflict(
+          integration.path,
+          `${typedHarnessName(missingCopy.distribution)} is missing its shipped block copy (${missingCopy.harnessDir}/tools/data/root-blocks/${marker}); run ${configCommand(`--harness ${typedHarnessName(missingCopy.distribution)}`)} first`,
+        );
         continue;
       }
       let value = merged.value as string;
@@ -10965,13 +11049,13 @@ function planRootIntegrations(
         } else if (priorHash || !merged.currentBlockShipped) {
           // A part that is exactly what a release shipped (one a copy added
           // before config ran) is AI-DLC's own even without a record.
-          actions.push({
-            path: integration.path,
-            action: "conflict",
-            detail: priorHash ? "managed block was locally modified" : "managed block has no ownership baseline",
-          });
+          conflict(integration.path, priorHash ? "managed block was locally modified" : "managed block has no ownership baseline");
           continue;
         }
+      }
+      if (!lossless && value !== current) {
+        notUtf8();
+        continue;
       }
       contributions[integration.path] = {
         policy: "managed-block",
@@ -10980,8 +11064,6 @@ function planRootIntegrations(
       };
       if (value === current) {
         actions.push({ path: integration.path, action: "preserve", detail: keptTitle ? KEPT_TITLE_LINE_DETAIL : undefined });
-      } else if (!lossless) {
-        notUtf8();
       } else {
         operations.push(writeOperation(integration.path, value, expected(targetPath)));
         actions.push({
@@ -11325,6 +11407,33 @@ function planRootIntegrations(
   }
 }
 
+// Each write or removal this run plans for a file holding AI-DLC's marked
+// part (a managed-block integration of the release or of the prior record),
+// with the file's bytes as they are before it.
+function markedPartWrites(
+  projectDir: string,
+  descriptor: Pick<ProjectionDescriptor, "rootIntegrations">,
+  prior: Baseline | null,
+  operations: readonly TransactionOperation[],
+): SetupWrite[] {
+  const marked = new Set([
+    ...descriptor.rootIntegrations.filter((integration) => integration.policy === "managed-block")
+      .map((integration) => integration.path),
+    ...Object.entries(prior?.rootContributions ?? {}).filter(([, contribution]) => contribution.policy === "managed-block")
+      .map(([path]) => path),
+  ]);
+  return operations.flatMap((operation) => {
+    if (!marked.has(operation.path) || (operation.kind !== "write" && operation.kind !== "remove")) return [];
+    let found: Buffer | null;
+    try {
+      found = readFileSync(join(projectDir, operation.path));
+    } catch {
+      found = null;
+    }
+    return [{ path: operation.path, found, left: operation.kind === "write" ? Buffer.from(operation.data, "base64") : null }];
+  });
+}
+
 function planRemovedRootIntegrations(
   projectDir: string,
   descriptor: ProjectionDescriptor,
@@ -11366,8 +11475,7 @@ function planRemovedRootIntegrations(
         actions.push({ path, action: "conflict", detail: "retired managed block was locally modified" });
         continue;
       }
-      let value = `${text.slice(0, beginAt)}${text.slice(blockEnd)}`;
-      value = value.replace(/^\r?\n/, "").replace(/\r?\n\r?\n$/, "\n");
+      const value = withoutBlock(path, text, beginAt, blockEnd);
       if (!value) {
         operations.push({ kind: "remove", path: targetRel, expected: expected(targetPath) });
         actions.push({ path, action: "remove", detail: NO_LONGER_SHIPPED });
@@ -12752,6 +12860,24 @@ function openWorkflowLine(
     : null;
 }
 
+// The running work here that is not this person's, by the name config prints:
+// another person's build a pull brought, or the lead's plan in a teammate's
+// clone (workOfAnother, status's Also open rule). The routing is loaded only
+// when work runs, by a dynamic import: a require of it is refused where a
+// module it loads has a top-level await (a compiled install). A read that
+// fails keeps every name.
+async function othersOpenWork(projectDir: string): Promise<Set<string>> {
+  const running = runningWorkflows(projectDir);
+  if (running.length === 0) return new Set();
+  try {
+    const { workOfAnother } = await import("./aidlc-orchestrate.ts");
+    return new Set(running.filter((run) => workOfAnother(projectDir, run))
+      .map(({ space, dirName, slug }) => workflowDisplayName(space, { dirName, slug })));
+  } catch {
+    return new Set();
+  }
+}
+
 // A refresh that brings in release files is done while work is open too: one
 // line says so, and when it moved the project to another release, how to go
 // back. Natively a pin brings the earlier release back; a copied project takes
@@ -12773,13 +12899,16 @@ function refreshDoneLines(
     // Open work that needs a plugin this change turned off, by plugin.
     pluginsOff: ReadonlyArray<{ plugin: string; workflow: string }>;
   },
+  // The open work that is not this person's (othersOpenWork), left unsaid.
+  theirs: ReadonlySet<string>,
 ): string[] {
-  const open = activeWorkflowDescriptions(projectDir);
+  const open = activeWorkflowDescriptions(projectDir).filter((name) => !theirs.has(name));
   if (open.length === 0) return [];
   const listed = (items: readonly string[]): string =>
     items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-  const stopped = [...new Set(change.pluginsOff.map((item) => item.workflow))].sort();
-  const plugins = [...new Set(change.pluginsOff.map((item) => item.plugin))].sort();
+  const pluginsOff = change.pluginsOff.filter((item) => !theirs.has(item.workflow));
+  const stopped = [...new Set(pluginsOff.map((item) => item.workflow))].sort();
+  const plugins = [...new Set(pluginsOff.map((item) => item.plugin))].sort();
   const going = open.filter((name) => !stopped.includes(name));
   const carriesOn = stopped.length === 0
     ? `Your open work (${open.join(", ")}) carries on.`
@@ -12846,7 +12975,7 @@ function treesLeftBehindLines(
   const writtenTools = dirname(writtenTool);
   const tool = source.copyChannel
     ? ranFromProject(projectDir)
-      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
+      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir, written.distribution) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
       : `${bunLaunchAt(writtenTools)} ${quoteCommandArgument(writtenTool)}`
     : configInvocationFor(projectDir);
   const command = (args: string): string => `\`${tool} config ${args}${projectTarget(projectDir)}\``;
@@ -13315,29 +13444,6 @@ async function gatherConfigOutput(
   const code = typeof process.exitCode === "number" ? process.exitCode : EXIT.ok;
   process.exitCode = exitCode;
   return { stdout: stdout.join(""), output: output.join(""), code };
-}
-
-// The release a newer AI-DLC set up the tree a run refreshes with (the named
-// harness's, the one a named harness switches in place, or the only one), on a
-// native or package manager's install with no pin and no source named. A copied
-// project runs its tree's own tool, whose refresh fetches that release.
-function newerSetUpOf(
-  projectDir: string,
-  requested: string | undefined,
-  from: string | undefined,
-): { tree: ProjectHarness; version: string } | undefined {
-  if (aidlcInvocation() !== "aidlc" || from || pathPresent(join(projectDir, ".aidlc-version"))) return undefined;
-  const trees = discoverProjectHarnesses(projectDir);
-  const tree = requested
-    ? trees.find((candidate) => candidate.distribution === requested) ??
-      trees.find((candidate) => candidate.harnessDir === KIRO_SWITCH_DIR && switchesInPlace(candidate.distribution, requested))
-    : trees.length === 1
-    ? trees[0]
-    : undefined;
-  const version = tree?.frameworkVersion;
-  return tree && version !== undefined && VERSION_ID.test(version) && compareVersions(AIDLC_VERSION, version) < 0
-    ? { tree, version }
-    : undefined;
 }
 
 // This computer's AI-DLC is older than the one that set up the project's tree,
@@ -14076,14 +14182,14 @@ export async function main(
         }
         acquiring = true;
         releaseHold = holdPinnedRelease(need.version);
-        await installPinnedRelease({
+        const { repaired } = await installPinnedRelease({
           projectDir,
           version: need.version,
           distribution: need.distribution,
           ...releaseSettings,
         });
         acquiring = false;
-        sourceNotes.push(`Installed ${need.version}.`);
+        sourceNotes.push(repaired ? repairedReleaseLine(need.version) : `Installed ${need.version}.`);
         registerPin = { version: need.version, distribution: need.distribution };
         selected = selectSource(requestedHarness, undefined, existing.distribution, requiredVersion);
       } else {
@@ -14629,7 +14735,12 @@ export async function main(
     const kiroKeptChanged = actions.filter((action) => action.detail === KIRO_KEPT_CHANGED_DETAIL).length;
     if (kiroKeptChanged > 0) prepared.notes.push(kiroKeptChangedNote(kiroKeptChanged, descriptor.harnessDir, kiroForce));
     if (kiroUpgradesRemoved.size > 0) {
-      prepared.notes.push(kiroBackupsKeptNote(kiroUpgradesRemoved.size, descriptor.harnessDir, argv.includes("--dry-run")));
+      prepared.notes.push(kiroBackupsKeptNote(
+        kiroUpgradesRemoved.size,
+        descriptor.harnessDir,
+        argv.includes("--dry-run"),
+        kiroUpgraded + kiroKeptChanged > 0 ? configCommandForHarness(projectDir, descriptor.harnessDir) : null,
+      ));
     }
     const kiroPins = stamp.distribution === "kiro-ide"
       ? kiroAgentPinsNote(
@@ -14672,6 +14783,8 @@ export async function main(
       harnessDir: stamp.harnessDir,
       mcpMode,
       files,
+      // A record without the mark is read as one taken from the project's own
+      // files (recordReadProjectFiles in aidlc-config-diagnostics.ts).
       ...(!selected.projectProjection || prior?.shippedOnly ? { shippedOnly: true as const } : {}),
       entries: prepared.entries,
       rootContributions,
@@ -14918,6 +15031,13 @@ export async function main(
         return new Set([...next].filter((plugin) => !paused.has(plugin)));
       })())
       : [];
+    // What this run writes to the files holding AI-DLC's marked part, kept
+    // once it is in so the build's approval does not count it as the build's
+    // (keepSetupWrites). Only this release keeps it: an earlier one's tools read
+    // their files where they keep them, and the engine folder would move them.
+    const setupWrites = recordOnly || stamp.frameworkVersion !== AIDLC_VERSION
+      ? []
+      : markedPartWrites(projectDir, descriptor, prior, operations);
     if (refreshing) {
       withAuditLock(
         projectDir,
@@ -14931,6 +15051,7 @@ export async function main(
     } else {
       executeSettingsAndProjectMutation(settingsMutation, plan);
     }
+    keepSetupWrites(projectDir, setupWrites);
     // The copy of the active space's memory that the harness includes read is
     // written now, before a chat loads them, so the first chat holds the rules
     // it loaded and is not handed them again on every step (#1330). Best-effort,
@@ -15047,6 +15168,11 @@ export async function main(
       : null;
     if (openLine) changes.push(openLine);
     if (!recordOnly) {
+      // The repo list moves into aidlc/ only while this release's own files go
+      // in: an earlier release's tools (a pin, a --from) read it only at the root.
+      if (stamp.frameworkVersion === AIDLC_VERSION && moveReposManifestIntoAidlc(projectDir).tracked) {
+        changes.push(reposMovedAtTerminalLine());
+      }
       changes.push(...refreshDoneLines(projectDir, {
         added: existing.distribution || switchingFrom ? undefined : descriptor.harnessDir,
         switched: switchingFrom !== undefined,
@@ -15057,7 +15183,7 @@ export async function main(
         releaseBaseUrl: releaseSettings.baseUrl,
         harness: descriptor.distribution,
         pluginsOff,
-      }));
+      }, await othersOpenWork(projectDir)));
       changes.push(...treesLeftBehindLines(
         projectDir,
         { distribution: stamp.distribution, harnessDir: descriptor.harnessDir, version: stamp.frameworkVersion },
@@ -15405,6 +15531,18 @@ export async function main(
     }
     if (acquiring) {
       emitResult(failure(`${safeMessage}; the project was not changed`, EXIT.integrity), options);
+      return;
+    }
+    const unreadable = unreadableProjectPath(error, projectDir);
+    if (unreadable !== null) {
+      const rerun = configRerunWith(input, projectDir, []);
+      emitResult(failure(
+        `AI-DLC isn't allowed to read ${shownValue(unreadable)}`,
+        EXIT.integrity,
+        `make ${shownValue(unreadable)} readable, then run ${
+          rerun ? `\`${rerun}\`${sameMirror(input)}` : "the same command"
+        } again`,
+      ), options);
       return;
     }
     const copiedHarness = discoverProjectHarnesses(projectDir).find((candidate) =>

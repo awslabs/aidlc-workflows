@@ -50,7 +50,8 @@ import { basename, delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveAction } from "../../core/tools/aidlc.ts";
 import { parseWorkspaceManifest } from "../../core/tools/aidlc-workspace-manifest.ts";
-import { maskUserinfo, renameRetryingOnWindows } from "../../core/tools/aidlc-workspace-sync.ts";
+import { maskUserinfo, renameRetryingOnWindows, withoutExtTransport } from "../../core/tools/aidlc-workspace-sync.ts";
+import { extMarkerAddress } from "../harness/git-ext-marker.ts";
 
 // Real git repos + bare remotes + a shimmed sleep 1 per case exceed bun's 5s default under load.
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -724,9 +725,11 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
   });
 
   test("fails clearly when a child dir exists but is not a git checkout", () => {
-    // Present dir with NO .git - a broken state sync must not silently accept.
+    // Present dir with files and NO .git - a broken state sync must not
+    // silently accept. (An empty folder is a place to clone into.)
     const ws = freshWorkspace(MANIFEST, []);
     mkdirSync(join(ws, "checkout-api"), { recursive: true });
+    writeFileSync(join(ws, "checkout-api", "notes.txt"), "not a repo\n", "utf-8");
     const r = runSync(ws);
     expect(r.status).not.toBe(0);
     expect(r.out).toContain("not a git checkout");
@@ -782,6 +785,23 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     expect(gi).not.toContain("/checkout-web/");
     const cw = JSON.parse(readFileSync(join(ws, "aidlc.code-workspace"), "utf-8"));
     expect(cw.folders).toEqual([{ path: "." }, { path: "checkout-api" }]);
+  });
+
+  test("a large tracked-file listing still lets a clean pushed orphan move to recovery", () => {
+    const ws = freshRealWorkspace('{"repos":[]}');
+    const repo = makeRepo(ws, "large");
+    // Repeat the paths in Git's output without requiring thousands of loose objects.
+    const prefix = "tracked-".repeat(15);
+    for (let i = 0; i < 9000; i++) writeFileSync(join(repo, prefix + i), "");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "large tracked index");
+    git(repo, "push", "-q");
+
+    const result = runSync(ws, ["--force"]);
+    expect(result.status, result.out).toBe(0);
+    const recovery = readdirSync(ws).find((name) => name.startsWith(".aidlc-workspace-sync-recovery-"));
+    expect(recovery).toBeDefined();
+    expect(existsSync(join(ws, recovery!, "large", prefix + 8999))).toBe(true);
   });
 
   test("dirty orphan BLOCKS even with --force", () => {
@@ -1426,11 +1446,32 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     });
     expect(result.out).not.toContain("FAKE-TOKEN");
     expect(result.out).toContain(
-      "staging clone checkout-api from https://***@example.invalid/fake-org/checkout-api.git (branch main)",
+      "cloning checkout-api from https://***@example.invalid/fake-org/checkout-api.git (branch main) into " +
+        `${join(ws, "checkout-api").replaceAll("\\", "/")} ...`,
     );
-    expect(result.out).toContain(`staging clone checkout-web from ${plainRemote} (branch main)`);
+    expect(result.out).toContain(`cloning checkout-web from ${plainRemote} (branch main) into ${join(ws, "checkout-web").replaceAll("\\", "/")} ...`);
     expect(result.status).toBe(0);
     expect(git(join(ws, "checkout-api"), "config", "--get", "remote.origin.url")).toBe(tokenUrl);
+  });
+
+  // The org makes no address: a repo listed by name alone is not cloned, and
+  // git never hears of github.com under the org. The rewrite sends that address
+  // to a real repo, so a clone of it would go through.
+  test("a repo listed by name alone under an org is not cloned, and one line asks for its url", () => {
+    const sourceWs = freshRealWorkspace('{ "repos": [] }');
+    const remote = git(makeRepo(sourceWs, "source"), "remote", "get-url", "origin");
+    const ws = freshRealWorkspace(JSON.stringify({ org: "acme", repos: [{ name: "checkout-api" }] }));
+    const result = runSync(ws, [], {
+      ...GIT_ENV,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.${remote}.insteadOf`,
+      GIT_CONFIG_VALUE_0: "git@github.com:acme/checkout-api.git",
+    });
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain('repos.json gives it no "url" to clone it from: add its "url" in repos.json, or in ');
+    expect(result.out).not.toContain('"org"');
+    expect(result.out).not.toContain("github.com");
+    expect(existsSync(join(ws, "checkout-api"))).toBe(false);
   });
 
   test("clone-failure text from git hides userinfo; addresses without it print unchanged", () => {
@@ -1782,9 +1823,10 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
   });
 
   test("per-entry url override is accepted (validated, not derived from org)", () => {
-    // A non-empty "url" is valid and does not trip validation; an empty "url"
-    // is rejected before any git call. The clone path itself is covered with
-    // local bare remotes, so we only assert the validation contract here.
+    // A non-empty "url" is valid and does not trip validation; a blank "url"
+    // counts as not set, so the org default applies. The clone path itself is
+    // covered with local bare remotes, so we only assert the validation
+    // contract here.
     const GOOD = `{
   "org": "acme",
   "repos": [
@@ -1800,11 +1842,9 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     { "name": "checkout-api", "url": "" }
   ]
 }`;
-    const wsBad = freshWorkspace(BAD, ["checkout-api"]);
-    const r = runSync(wsBad);
-    expect(r.status).toBe(1);
-    expect(r.out).toContain("url");
-    expect(r.out).toContain("checkout-api");
+    const wsBlank = freshWorkspace(BAD, ["checkout-api"]);
+    expect(parseWorkspaceManifest(BAD).repos).toEqual([{ name: "checkout-api" }]);
+    expect(runSync(wsBlank).status).toBe(0);
   });
 });
 
@@ -2118,5 +2158,55 @@ describe("t255 workspace-sync - its own flags", () => {
     const result = runSync(ws, ["", "--force"]);
     expect(result.status, result.out).toBe(0);
     expect(existsSync(join(ws, "checkout-api", ".git"))).toBe(true);
+  });
+});
+
+describe("t255 workspace-sync - git's ext transport is never used", () => {
+  // git reads GIT_ALLOW_PROTOCOL over every protocol setting, so ext leaves
+  // that list too; the rest of the person's setup is kept as it is.
+  test("the person's command-scope settings and protocol list are kept, and ext is set to never after them", () => {
+    const theirs = {
+      PATH: "p",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "a.b",
+      GIT_CONFIG_VALUE_0: "1",
+      GIT_CONFIG_KEY_1: "c.d",
+      GIT_CONFIG_VALUE_1: "2",
+    };
+    expect(withoutExtTransport({ ...theirs, GIT_ALLOW_PROTOCOL: "file:ext:https:codecommit" })).toEqual({
+      ...theirs,
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_2: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_2: "never",
+      GIT_ALLOW_PROTOCOL: "file:https:codecommit",
+    });
+    expect(withoutExtTransport({ PATH: "p" })).toEqual({
+      PATH: "p",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_0: "never",
+    });
+    // A list of only ext stays set, and empty: it refuses every transport, as it refused all but ext.
+    expect(withoutExtTransport({ GIT_ALLOW_PROTOCOL: "ext" }).GIT_ALLOW_PROTOCOL).toBe("");
+  });
+
+  test("git then refuses an ext address and runs nothing, reads a local repository, and hands a named helper's address to that helper", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-t255-ext-"));
+    tmpRoots.push(root);
+    const ext = extMarkerAddress(root);
+    const bare = join(root, "plans.git");
+    expect(spawnSync("git", ["init", "-q", "--bare", bare], { env: GIT_ENV }).status).toBe(0);
+    const env = withoutExtTransport({ ...GIT_ENV, GIT_ALLOW_PROTOCOL: "file:ext:aidlcnone" });
+    const lsRemote = (address: string) => spawnSync("git", ["ls-remote", address], { cwd: root, env, encoding: "utf-8" });
+    const refused = lsRemote(ext.address);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("transport 'ext' not allowed");
+    expect(existsSync(ext.marker)).toBe(false);
+    const local = lsRemote(bare);
+    expect(local.status, local.stderr).toBe(0);
+    // No helper of that name is installed: git looks for one, which it never does for a transport it refuses.
+    const helper = lsRemote("aidlcnone::x");
+    expect(helper.stderr).not.toContain("not allowed");
+    expect(helper.stderr).toContain("remote-aidlcnone");
   });
 });

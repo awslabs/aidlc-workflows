@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { gitCommonDirectory, gitMetadataDirectory } from "./aidlc-locks.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 
 export function gitSubmoduleNames(checkoutDir: string, platformArgs: readonly string[], commit?: string): Map<string, string> {
@@ -38,6 +39,66 @@ export function git(pd: string, args: string[], outside = false): string | null 
   } catch {
     return null;
   }
+}
+
+// Those of `paths` an ignore rule matches, tracked or not (--no-index); null
+// when git cannot say.
+export function gitIgnoredPaths(dir: string, paths: readonly string[]): Set<string> | null {
+  const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin", "-z"], {
+    cwd: dir, input: paths.map((path) => `${path}\0`).join(""), encoding: "utf-8", maxBuffer: 64 * 1024 * 1024,
+  });
+  return ignored.status === 0 || ignored.status === 1 ? new Set(ignored.stdout.split("\0").filter(Boolean)) : null;
+}
+
+// The tree the index `env` names holds; null when it is empty or git fails.
+export function indexTree(dir: string, env: NodeJS.ProcessEnv): string | null {
+  const wt = spawnSync("git", ["write-tree"], { cwd: dir, env, encoding: "utf-8" });
+  const emptyTree = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: dir, env, input: "", encoding: "utf-8" });
+  if (wt.status !== 0 || emptyTree.status !== 0) return null;
+  const hash = wt.stdout.trim();
+  return /^[0-9a-f]{40,64}$/.test(hash) && hash !== emptyTree.stdout.trim() ? hash : null;
+}
+
+// `git add -A` into an empty index takes a file the repository tracks for an
+// ignored one where a rule matches it (committed with `add -f`, before the rule,
+// or matched only by this person's own global list), and leaves it out. Puts
+// those files into the index `env` names and has `add` read them as tracked ones.
+// False when there are none; null when git fails. `added` false: that `add`
+// failed, as it does on an ignored path it is given by name. Those are left to
+// `add -u`, and one that holds no tracked file is still a failure; without one of
+// them the failure was another, and stands.
+export function stageTrackedIgnored(
+  dir: string, env: NodeJS.ProcessEnv, paths: ReadonlyArray<{ original: string; normalized: string }>,
+  excluded: readonly string[], added: boolean,
+): boolean | null {
+  const run = (args: string[], input = "") =>
+    spawnSync("git", args, { cwd: dir, env, input, stdio: ["pipe", "ignore", "ignore"] }).status === 0;
+  const named = (some = paths) => some.map(({ original }) => original);
+  const without = (some = excluded) => some.map((path) => `:(exclude,literal)${path}`);
+  const held = spawnSync("git", [
+    "ls-files", "-c", "-i", "--exclude-standard", "-s", "-z", "--full-name", "--", ...named(), ...without(),
+  ], { cwd: dir, encoding: "utf-8", maxBuffer: 1024 ** 3 });
+  if (held.status !== 0) return null;
+  if (held.stdout === "") return false;
+  const ignored = gitIgnoredPaths(dir, [...excluded, ...paths.map(({ normalized }) => normalized)].filter(Boolean));
+  if (ignored === null) return null;
+  const refused = added ? [] : paths.filter(({ normalized }) => ignored.has(normalized));
+  if (!added && refused.length === 0) return null;
+  const rest = paths.filter((path) => !refused.includes(path));
+  const kept = without(excluded.filter((path) => !ignored.has(path)));
+  // `add -A` runs after the files are in, so a link or a file in the place of
+  // their folder wins. `add -u` takes no paths: from git 2.45 it fails on one
+  // that matches nothing, and this index holds only the scan's own files.
+  return run(["update-index", "-z", "--index-info"], held.stdout) &&
+    (rest.length === 0 || run(["add", "-A", "--", ...named(rest), ...kept])) &&
+    (refused.length === 0 || (run(["add", "-u"]) && run(["ls-files", "--error-unmatch", "--", ...named(refused)]))) || null;
+}
+
+// Whether git in `dir` reads a file's executable bit: not where core.fileMode
+// is false, as Git for Windows sets it in each repository it makes, so a change
+// of the bit alone is no change to git there.
+export function gitKeepsExecutableBit(dir: string): boolean {
+  return git(dir, ["config", "--type=bool", "--get", "core.filemode"])?.trim() !== "false";
 }
 
 // True when `pd` is inside a git work tree. (`--is-inside-work-tree` prints
@@ -130,6 +191,35 @@ export function hasRealGitEntry(dir: string): boolean {
   }
 }
 
+// A git checkout of the person's own inside a folder AI-DLC manages (Claude
+// Code keeps its worktrees in .claude/worktrees/): a folder with a real .git
+// entry where AI-DLC keeps none of its files, as `aidlcHas` answers.
+export function personsCheckout(path: string, aidlcHas: (path: string) => boolean): boolean {
+  return lstatSync(path).isDirectory() && hasRealGitEntry(path) && !aidlcHas(path);
+}
+
+// The git worktrees of the repository `dir` is in, as a test of a folder: its
+// .git file names a git folder whose commondir file names that repository's
+// common git folder. The repository is found from `dir` up, so a project in a
+// subfolder of its repository tells its worktrees apart too, and git runs
+// once, when a folder is first asked about. An unreadable .git pointer is no
+// worktree. `options` are the caller's, as for gitCommonDirOf.
+export function repositoryWorktrees(
+  dir: string,
+  options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
+): (path: string) => boolean {
+  let common: string | null | undefined;
+  return (path) => {
+    if (common === undefined) {
+      const repository = gitCommonDirOf(dir, options);
+      common = repository.ok && existsSync(repository.common) ? realpathSync(repository.common) : null;
+    }
+    const gitDir = common === null ? null : gitMetadataDirectory(path);
+    const own = gitDir === null ? null : gitCommonDirectory(gitDir);
+    return own !== null && own !== gitDir && own === common;
+  };
+}
+
 // Parse .gitmodules (ini-like) into submodule entries. Pure and exported for
 // direct unit testing. Line-oriented, tolerant: malformed content degrades to
 // whatever parses (total garbage yields []); it never throws. An entry with no
@@ -204,4 +294,106 @@ export function isProjectSubmodule(projectDir: string, name: string): boolean {
 // remove-repo and the Unit source manifest's reader read this one rule.
 export function submoduleLeavesProjectRepo(projectDir: string, name: string): boolean {
   return hasRealGitEntry(projectDir) && isProjectSubmodule(projectDir, name);
+}
+
+// Whether git keeps `name` in this repo's git folder now (rev-parse --git-path).
+function gitPathExists(dir: string, name: string): boolean {
+  const path = git(dir, ["rev-parse", "--git-path", name])?.trim();
+  return path !== undefined && path !== "" && existsSync(resolve(dir, path));
+}
+
+// A rebase git stopped in a repo, waiting for the person.
+export function rebaseUnderWay(dir: string): boolean {
+  return ["rebase-merge", "rebase-apply"].some((name) => gitPathExists(dir, name));
+}
+
+// The git operation of theirs under way in a repo, in plain words with git's
+// own way to finish it and to put it aside; null when none is.
+export function gitOperationUnderWay(dir: string): { what: string; finish: string; abort: string } | null {
+  if (rebaseUnderWay(dir)) return { what: "a rebase", finish: "git rebase --continue", abort: "git rebase --abort" };
+  if (gitPathExists(dir, "MERGE_HEAD")) return { what: "a merge", finish: "git commit", abort: "git merge --abort" };
+  if (gitPathExists(dir, "CHERRY_PICK_HEAD")) return { what: "a cherry-pick", finish: "git cherry-pick --continue", abort: "git cherry-pick --abort" };
+  if (gitPathExists(dir, "REVERT_HEAD")) return { what: "a revert", finish: "git revert --continue", abort: "git revert --abort" };
+  return null;
+}
+
+// AI-DLC's record as a commit of it takes it: aidlc/, and a repos.json still at
+// the project root unless the person's .gitignore lists it (the share's rule).
+export function recordPaths(dir: string): string[] {
+  return git(dir, ["check-ignore", "-q", "--", "repos.json"]) === null ? ["aidlc/", "repos.json"] : ["aidlc/"];
+}
+
+// Why AI-DLC's record cannot be committed here now, or null when it can: the
+// one check `unit commit-record` and every offer of it read, so an offer is
+// never put that the commit would refuse. With `paths` (AI-DLC's own files
+// after an update, ownFilesToCommit) it is those, none under aidlc/, so a
+// Unit's build does not stop them.
+export type RecordCommitBlock =
+  | { why: "no-git" | "unit-build" | "detached" | "nothing" }
+  | { why: "under-way"; underWay: { what: string; finish: string; abort: string } };
+export function recordCommitBlock(dir: string, unitBuild: boolean, paths?: readonly string[]): RecordCommitBlock | null {
+  if (git(dir, ["rev-parse", "--git-dir"]) === null) return { why: "no-git" };
+  if (unitBuild && paths === undefined) return { why: "unit-build" };
+  const underWay = gitOperationUnderWay(dir);
+  if (underWay !== null) return { why: "under-way", underWay };
+  if (git(dir, ["symbolic-ref", "--quiet", "HEAD"]) === null) return { why: "detached" };
+  if (paths !== undefined) return paths.length > 0 ? null : { why: "nothing" };
+  const changed = recordChanged(dir);
+  return changed === null ? { why: "no-git" } : changed ? null : { why: "nothing" };
+}
+
+// Whether AI-DLC's record here (recordPaths) has anything git would commit;
+// null when git cannot say.
+export function recordChanged(dir: string): boolean | null {
+  const changed = git(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...recordPaths(dir)]);
+  return changed === null ? null : changed !== "";
+}
+
+// A commit's whole file list, each path's mode as `git ls-tree -r -t` names it
+// (a folder is 040000), kept for the process: a commit's files never change,
+// and the checks of one step read the same Units' source claims at the same
+// commit many times over. gitSourceClaimHeadAndTree asks where HEAD is at every
+// manifest read (once for the reads of one snapshot or freshReviewReceipts
+// call), so a moved HEAD is a new key. Kept only for a full commit id git
+// listed; a list git could not give is asked for again. Only the eight used
+// last are kept, to bound memory: readCommittedUnitSourceManifest lists each
+// reviewed commit in a throwaway checkout of its own, and such a list is never
+// asked for again.
+const keptTreeModes = new Map<string, ReadonlyMap<string, string>>();
+
+export function committedTreeModes(repoDir: string, commit: string): ReadonlyMap<string, string> | null {
+  const key = `${resolve(repoDir)}\0${commit}`;
+  const kept = keptTreeModes.get(key);
+  if (kept !== undefined) {
+    keptTreeModes.delete(key);
+    keptTreeModes.set(key, kept);
+    return kept;
+  }
+  const listed = spawnSync(
+    "git",
+    [
+      "-C",
+      repoDir,
+      "ls-tree",
+      "-r",
+      "-t",
+      "-z",
+      "--full-tree",
+      commit,
+    ],
+    { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 },
+  );
+  if (listed.status !== 0) return null;
+  const treeModes = new Map<string, string>();
+  for (const record of listed.stdout.split("\0")) {
+    const tab = record.indexOf("\t");
+    if (tab === -1) continue;
+    const mode = /^(\d{6}) /.exec(record.slice(0, tab))?.[1];
+    if (mode !== undefined) treeModes.set(record.slice(tab + 1), mode);
+  }
+  if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+    keptTreeModes.set(key, treeModes);
+    if (keptTreeModes.size > 8) keptTreeModes.delete([...keptTreeModes.keys()][0]);
+  }
+  return treeModes;
 }

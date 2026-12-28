@@ -1362,6 +1362,32 @@ describe("t304 copied projection configuration", () => {
     }
   }, 240_000);
 
+  test("natively, a pinned release whose runtime is gone is put back by the download and says so, where a missing one says it was installed", async () => {
+    const { project, machine } = configuredNativeProject();
+    writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    const release = releaseServer(OTHER_VERSION);
+    const env = { ...machine, AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH };
+    // A refresh takes its files from the pinned release's runtime folder, so
+    // without that folder it needs the release again.
+    const args = ["config", "--harness", "claude", "--yes", "--download"];
+    const putBack = `Some of AI-DLC ${OTHER_VERSION}'s files on this computer were missing or changed, so they were put back.`;
+    const times = (text: string, line: string) => text.split(line).length - 1;
+    try {
+      const installed = await runCopiedAsync(project, args, { env });
+      expect(installed.status, installed.stdout + installed.stderr).toBe(0);
+      expect(installed.stdout).toContain(`Installed ${OTHER_VERSION}.`);
+      expect(installed.stdout).not.toContain(putBack);
+      rmSync(join(machine.AIDLC_INSTALL_ROOT as string, "versions", OTHER_VERSION, "runtime"), { recursive: true });
+      const repaired = await runCopiedAsync(project, args, { env });
+      expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+      expect(times(repaired.stdout, putBack), repaired.stdout).toBe(1);
+      expect(repaired.stdout).not.toContain(`Installed ${OTHER_VERSION}.`);
+      expect(frameworkVersionOf(project)).toBe(OTHER_VERSION);
+    } finally {
+      release.stop();
+    }
+  }, 240_000);
+
   test("natively, a refused refresh never registers the pin, and a tampered release is a hard stop", async () => {
     const { project, machine } = configuredNativeProject();
     writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);

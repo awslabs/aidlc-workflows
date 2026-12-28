@@ -336,10 +336,12 @@ describe("a new chat between a stage's review and its gate", () => {
         agent.host.newSession();
         return walk.toGate(`${stage} (after the review)`, stage, agent.personTypes("/aidlc --resume"), "awaiting-approval", true);
       }
-      // At the gate the person asks for a change; the agent revises, and the
-      // reviewer looks again. The chat ends right after that verdict.
+      // At the gate the person picks Request Changes and says what to change;
+      // the agent revises, and the reviewer looks again. The chat ends right
+      // after that verdict.
       agent.askPerson("approval", stage, `${stage} is ready for your review. How would you like to proceed?`,
         ["Approve", "Request Changes"], "Request Changes");
+      agent.person.say("Add the missing acceptance criterion to the requirements.");
       agent.report(stage, "--result", "rejected", "--user-input", "Request Changes");
       const doc = reviewedDocument(agent, stage);
       agent.host.write(doc, `${readFileSync(join(agent.host.proj, doc), "utf-8")}\nThe change the person asked for.\n`);

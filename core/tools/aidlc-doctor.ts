@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { envValue, resolveExecutableOnPath } from "./aidlc-executable-path.ts";
 import {
   errorMessage,
   harnessDir,
@@ -177,6 +179,137 @@ function windowsGitBashLauncherCheck(): DoctorCheck | null {
       : "Windows launcher (Git Bash): a bare `aidlc` does not run in Git Bash, so hooks that call it fail there",
     fix: state.fix,
   };
+}
+
+// How long this machine takes to start git, which AI-DLC starts many times
+// while it works. Judged by the fastest of a few starts, so one busy moment
+// cannot make it warn, and on the whole number the row prints, so it never says
+// 100 ms beside a pass. Advisory: what makes a start slow is the machine's, and
+// doctor changes nothing about it.
+const GIT_START_TRIES = 3;
+const GIT_START_SLOW_MS = 100;
+const GIT_START_LIMIT_MS = 5_000;
+
+export type GitStartTry = { ms: number; ok: boolean; timedOut: boolean; out: string };
+
+export type GitStartOptions = {
+  platform?: NodeJS.Platform;
+  pathValue?: string;
+  which?: (command: string, pathValue: string) => string | null;
+  start?: (file: string, args: readonly string[]) => GitStartTry;
+  isFile?: (path: string) => boolean;
+  sameProgram?: (a: string, b: string) => boolean;
+};
+
+// A start that did not finish counts as unanswered only once the clock reached
+// the limit: a Windows ETIMEDOUT can arrive early, and that start is a failed one.
+function startGit(file: string, args: readonly string[]): GitStartTry {
+  const started = performance.now();
+  const run = spawnSync(file, [...args], {
+    encoding: "utf-8",
+    timeout: GIT_START_LIMIT_MS,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const ms = performance.now() - started;
+  const ok = !run.error && run.status === 0;
+  return { ms, ok, timedOut: !ok && ms >= GIT_START_LIMIT_MS, out: run.stdout ?? "" };
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The folder git names for its own programs can hold a copy of the one PATH
+// finds (as when Git Bash puts git's own folders first): the same bytes are the
+// same program. When either cannot be read, it is taken as the same, so doctor
+// names no second git it cannot tell apart.
+function sameProgram(a: string, b: string): boolean {
+  try {
+    if (statSync(a).size !== statSync(b).size) return false;
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return true;
+  }
+}
+
+// Windows: the git.exe in the folder git itself names for its own programs
+// (`git --exec-path`), when that is a different program from the one PATH found.
+// Git for Windows puts cmd\git.exe on PATH, a different and smaller program;
+// the folder is never taken from a layout, which changes between versions.
+export function gitOwnProgram(found: string, options: GitStartOptions = {}): string | null {
+  const printed = (options.start ?? startGit)(found, ["--exec-path"]);
+  const folder = printed.ok ? printed.out.trim() : "";
+  if (folder.length === 0) return null;
+  const own = win32.join(folder.replaceAll("/", "\\"), "git.exe");
+  if (own.toLowerCase() === found.toLowerCase()) return null;
+  if (!(options.isFile ?? isFile)(own)) return null;
+  return (options.sameProgram ?? sameProgram)(found, own) ? null : own;
+}
+
+function startTime(ms: number): string {
+  return ms === 0 ? "under 1 ms" : `${ms} ms`;
+}
+
+const GIT_START_SLOW_FIX =
+  "AI-DLC starts git many times while it works, and on this machine each start takes this long, so its steps take longer here. " +
+  "Doctor only asked git for its version, which reads nothing of your project, so the slowness comes from this machine, not from your project. " +
+  "If the machine was busy just now, run doctor again when it is quiet. " +
+  "If it still warns, show this line to whoever looks after this machine (your IT support, if you have one).";
+
+// No row when git is not found (the stale-branches row says git is missing) or
+// a start fails: there is no time to say.
+export function gitStartCheck(options: GitStartOptions = {}): DoctorCheck | null {
+  const platform = options.platform ?? process.platform;
+  const which = options.which ?? ((command: string, pathValue: string) =>
+    resolveExecutableOnPath(command, pathValue, platform));
+  const found = which("git", options.pathValue ?? envValue(process.env, "PATH") ?? "");
+  if (found === null) return null;
+  const start = options.start ?? startGit;
+  const fastestOf = (file: string): number | "no answer" | null => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let tried = 0; tried < GIT_START_TRIES; tried++) {
+      const run = start(file, ["--version"]);
+      if (run.timedOut) return "no answer";
+      if (!run.ok) return null;
+      fastest = Math.min(fastest, run.ms);
+    }
+    return Math.round(fastest);
+  };
+  const fast = fastestOf(found);
+  if (fast === null) return null;
+  if (fast === "no answer") {
+    return {
+      pass: false,
+      severity: "warn",
+      label: `Git start time: git had not answered after ${GIT_START_LIMIT_MS / 1000} seconds on this machine (${found}), so doctor stopped waiting`,
+      fix:
+        "Doctor only asked git for its version, which reads nothing of your project, so the wait comes from this machine, not from your project. " +
+        "AI-DLC starts git many times while it works, so if git is often this slow to answer, its steps wait on it each time. " +
+        "Run doctor again when the machine is quiet; if it happens again, show this line to whoever looks after this machine.",
+    };
+  }
+  if (fast < GIT_START_SLOW_MS) {
+    return { pass: true, label: `Git start time: git starts in ${startTime(fast)} here (${found}, the fastest of ${GIT_START_TRIES} tries)` };
+  }
+  let label = `Git start time: git takes ${fast} ms to start on this machine (${found}, the fastest of ${GIT_START_TRIES} tries), and doctor warns from ${GIT_START_SLOW_MS} ms, a tenth of a second`;
+  let fix = GIT_START_SLOW_FIX;
+  if (platform === "win32") {
+    const own = gitOwnProgram(found, options);
+    const ownFast = own === null ? null : fastestOf(own);
+    // Named only when clearly faster: a tenth is above what a quiet machine
+    // varies by from one start to the next.
+    if (own !== null && typeof ownFast === "number" && ownFast <= fast * 0.9) {
+      label += `; a second git.exe, ${own}, starts in ${startTime(ownFast)}${ownFast > GIT_START_SLOW_MS ? ` (also over ${GIT_START_SLOW_MS} ms)` : ""}`;
+      fix += ` Doctor also found a second git.exe, in the folder git says it keeps its own programs in, and it started ${fast - ownFast} ms sooner. ` +
+        "Doctor only timed it; it has not checked that the second one does everything the first does for you, so pass this on to whoever looks after this machine.";
+    }
+  }
+  return { pass: false, severity: "warn", label, fix };
 }
 
 // A Windows project folder too deep for AI-DLC's records: advisory, as config
@@ -446,7 +579,7 @@ function humanReport(
   const frameworkPattern =
     /^(?:Agent filename|Scope filename|Cycle detection|Orphan stage|Uncompiled stage|Enabled stage compile coverage|Scope validation|Schema validation|Graph references|Keyword overlap|Rule drift|Paired sensor coverage|Stage graph|Scope grid|Sensor |Required sections|Upstream coverage|Traceability|Linter|Type check)/i;
   const machinePattern =
-    /^(?:Update:|Windows uninstall|Windows launcher|Runtime hook PATH|Harness CLI|Installed runtime|Command pointer|Rollback target|Plugin marketplace|Project pin registry|Transaction staging|Transaction recovery|Settings global)/i;
+    /^(?:Update:|Windows uninstall|Windows launcher|Git start time|Runtime hook PATH|Harness CLI|Installed runtime|Command pointer|Rollback target|Plugin marketplace|Project pin registry|Transaction staging|Transaction recovery|Settings global)/i;
   const machine = report.checks.filter((check) => machinePattern.test(check.label));
   const framework = report.checks.filter((check) => frameworkPattern.test(check.label));
   const project = report.checks.filter((check) =>
@@ -672,6 +805,8 @@ export async function main(argv: string[]): Promise<void> {
   if (launcher) checks.push(launcher);
   const gitBashLauncher = windowsGitBashLauncherCheck();
   if (gitBashLauncher) checks.push(gitBashLauncher);
+  const gitStart = gitStartCheck();
+  if (gitStart) checks.push(gitStart);
   checks.push(updateCheck(update));
   checks.push(pluginCheck(projectDir, flags.verbose === "true"));
   checks.push(...settingsDoctorChecks(projectDir));

@@ -11,14 +11,15 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { artifactFilename, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabulary.ts";
+import { PLUGIN_SYNC_LOCK } from "./aidlc-locks.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
+import { gitOperationUnderWay, personsCheckout, repositoryWorktrees } from "./aidlc-git.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -49,8 +50,8 @@ import {
   SAFE_PLUGIN_KEY,
 } from "./aidlc-plugin-rules.ts";
 import { recordedDigestMatches } from "./aidlc-review-manifest.ts";
-import { refreshActiveMemory } from "./aidlc-includes.ts";
-import { resolveInvokingSessionId } from "./aidlc-record-core.ts";
+import { ACTIVE_MEMORY_DIR, EARLIER_ACTIVE_MEMORY_DIR, refreshActiveMemory } from "./aidlc-includes.ts";
+import { resolveInvokingSessionId, SESSION_BINDING_SUFFIX, SESSIONS_DIR } from "./aidlc-record-core.ts";
 import {
   bunLaunchFlags,
   aidlcInvocation,
@@ -67,11 +68,13 @@ import {
   runtimeHarnessDir,
   runtimeHarnessName,
   runtimeProjectDir,
+  WORKSPACE_ENGINE_DIR,
 } from "./aidlc-runtime-paths.ts";
 import { HARNESS_PRODUCT_NAMES, isModelHarness } from "./aidlc-model-policy.ts";
 import {
   executePlan,
   TransactionBusyError,
+  TransactionTargetChangedError,
   withTransactionFix,
   transactionState,
   writeOperation,
@@ -1258,22 +1261,54 @@ function recordSkippedCommands(
   return lines;
 }
 
+// AI-DLC's own notes of the chats on this computer and its copy of the space's
+// rules, and where 2.11.5 and older kept the same two. The start hook of the
+// chat a sync starts with writes them while the sync walks and copies the
+// project. A note made after the copy would then read as a file another session
+// changed (each compose writes the chat's note into the copy), and one renamed
+// under the walk would stop it. So a sync neither walks, copies nor plans what
+// is in them; it writes the rules copy after its commit (refreshRulesCopy).
+const OWN_NOTES_DIRS: readonly string[] = [
+  `aidlc/${WORKSPACE_ENGINE_DIR}/${SESSIONS_DIR}`,
+  "aidlc/.aidlc-sessions",
+  ACTIVE_MEMORY_DIR,
+  EARLIER_ACTIVE_MEMORY_DIR,
+];
+
+const projectRel = (projectDir: string, path: string): string => relative(projectDir, path).split(sep).join("/");
+
+const insideOwnNotes = (rel: string): boolean => OWN_NOTES_DIRS.some((dir) => rel.startsWith(`${dir}/`));
+
+// The notes a compose reads, copied and never planned: which work a chat is on.
+const chatWorkNote = (rel: string): boolean =>
+  rel.startsWith(`${OWN_NOTES_DIRS[0]}/`) && rel.endsWith(SESSION_BINDING_SUFFIX);
+
+// `enter` keeps the walk out of a folder; the folder itself is still looked at.
 function firstLinkInside(
   directory: string,
   own: (name: string) => boolean = () => true,
+  enter: (path: string) => boolean = () => true,
 ): string | null {
   if (!existsSync(directory)) return null;
   for (const entry of readdirSync(directory).sort()) {
     if (!own(entry)) continue;
     const path = join(directory, entry);
-    const stat = lstatSync(path);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
     if (stat.isSymbolicLink()) return path;
-    if (stat.isDirectory()) {
-      const nested = firstLinkInside(path);
+    if (stat.isDirectory() && enter(path)) {
+      const nested = firstLinkInside(path, undefined, enter);
       if (nested !== null) return nested;
     }
   }
   return null;
+}
+
+// `own` keeps the check, at the folder's top, to the entries that are AI-DLC's.
+function refuseLinkedFolder(projectDir: string, folder: string, own?: (name: string) => boolean): void {
+  refuseLinkOnTheWay(projectDir, folder);
+  const inside = firstLinkInside(folder, own, (path) => !OWN_NOTES_DIRS.includes(projectRel(projectDir, path)));
+  if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
 }
 
 // A staged run reads AI-DLC's own folders and writes them back. A link on the
@@ -1281,28 +1316,39 @@ function firstLinkInside(
 // outside this project, so the command stops before anything changes.
 function refuseLinkedOwnFolders(projectDir: string, harnessDir: string): void {
   const location = { mutable: true, projectDir, harnessDir };
-  const refuse = (folder: string, own?: (name: string) => boolean): void => {
-    refuseLinkOnTheWay(projectDir, folder);
-    const inside = firstLinkInside(folder, own);
-    if (inside !== null) throw new LinkedFolderError(relative(projectDir, inside));
-  };
   for (const name of ["tools", "aidlc-common", "scopes", "sensors"]) {
-    refuse(resolveHarnessPath([name], location));
+    refuseLinkedFolder(projectDir, resolveHarnessPath([name], location));
   }
-  refuse(join(projectDir, "aidlc"));
+  refuseLinkedFolder(projectDir, join(projectDir, "aidlc"));
   // A person keeps their own agents and skills beside AI-DLC's.
   const aidlcNamed = (name: string): boolean => name.startsWith("aidlc");
-  refuse(resolveHarnessPath(["agents"], location), aidlcNamed);
-  refuse(resolveSkillsPath([], location), aidlcNamed);
+  refuseLinkedFolder(projectDir, resolveHarnessPath(["agents"], location), aidlcNamed);
+  refuseLinkedFolder(projectDir, resolveSkillsPath([], location), aidlcNamed);
 }
+
+type SurfaceSnapshot = Map<string, { hash: string; mode: number }>;
 
 export function copyProjectSurfaces(
   projectDir: string,
   stagedProject: string,
   harnessDir: string,
-): void {
+): SurfaceSnapshot {
   refuseLinkedOwnFolders(projectDir, harnessDir);
   mkdirSync(stagedProject, { recursive: true });
+  // A git worktree of the repository the project is in (a Claude Code
+  // worktree, say) holds nothing a sync composes, so it stays out of the copy,
+  // and so out of the plan, however large it is, whatever an install record
+  // names (one an earlier release wrote on a copied tree can name the files of
+  // one already there). Every other checkout is copied, and all of aidlc/, whose
+  // spaces a sync merges rules into. The repository is found from the project
+  // folder up, so a project in a subfolder of its repository tells its
+  // worktrees apart too.
+  const worktree = repositoryWorktrees(projectDir);
+  const aidlcHas = (path: string): boolean => {
+    const rel = projectRel(projectDir, path);
+    if (rel === "aidlc" || rel.startsWith("aidlc/")) return true;
+    return !worktree(path);
+  };
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
     const source = join(projectDir, entry);
     // No link reaches the staged copy, so nothing a staged step writes can
@@ -1311,10 +1357,22 @@ export function copyProjectSurfaces(
     if (existsSync(source)) {
       cpSync(source, join(stagedProject, entry), {
         recursive: true,
-        filter: (path) => !lstatSync(path).isSymbolicLink(),
+        filter: (path) => {
+          const rel = projectRel(projectDir, path);
+          if (insideOwnNotes(rel) && !chatWorkNote(rel)) return false;
+          const stat = lstatSync(path, { throwIfNoEntry: false });
+          return stat !== undefined && !stat.isSymbolicLink() && !personsCheckout(path, aidlcHas);
+        },
       });
     }
   }
+  // Compare composition with the exact copy it started from. Another session
+  // can change the live project even while those files are being copied.
+  const before: SurfaceSnapshot = new Map();
+  for (const [path, file] of allSurfaceFiles(stagedProject, harnessDir)) {
+    before.set(path, { hash: transactionState(file), mode: lstatSync(file).mode & 0o777 });
+  }
+  return before;
 }
 
 function composeEnvironment(
@@ -1361,7 +1419,8 @@ async function runComposer(
     const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
     Object.assign(process.env, env, { AIDLC_COMPILED_EXECUTABLE: executable });
     try {
-      const module = await import(`${pathToFileURL(composePath).href}?aidlc=${Date.now()}-${plugin.key}`) as {
+      // A plain path, not a file address: Bun drops the query of a file address, so a second compose would get the first one's module.
+      const module = await import(`${composePath}?aidlc=${Date.now()}-${plugin.key}`) as {
         compose?: () => void | Promise<void>;
       };
       if (typeof module.compose !== "function") {
@@ -2372,14 +2431,17 @@ export function refreshRulesCopy(projectDir: string): void {
 }
 
 // The same merge for a plugin known only by its root (the utility's
-// plugin-sync front, which composes in the live project): its key is the
-// name in its own manifest.
+// plugin-sync front, which composes in the live project, and the rules
+// command a compose hook runs without sync): its key is the name in its own
+// manifest. Both write into the project itself, not a staged copy, so a link
+// in aidlc/ stops them first, as it stops sync, whatever there is to merge.
 export function mergePluginRulesFromRoot(
   projectDir: string,
   harnessDir: string,
   root: string,
   enabled?: (key: string) => boolean,
 ): string[] {
+  refuseLinkedFolder(projectDir, join(projectDir, "aidlc"));
   let key: unknown;
   try {
     key = (readJson(join(root, ".aidlc-plugin", "plugin.json")) as { name?: unknown }).name;
@@ -2829,7 +2891,8 @@ function allSurfaceFiles(projectDir: string, harnessDir: string): Map<string, st
   for (const entry of [harnessDir, ".agents", ".github", ".opencode", "aidlc"]) {
     const root = join(projectDir, entry);
     for (const path of surfaceFiles(root)) {
-      files.set(relative(projectDir, path).split(sep).join("/"), path);
+      const rel = projectRel(projectDir, path);
+      if (!insideOwnNotes(rel)) files.set(rel, path);
     }
   }
   return files;
@@ -2839,28 +2902,25 @@ export function projectDiffPlan(
   projectDir: string,
   stagedProject: string,
   harnessDir: string,
+  before: SurfaceSnapshot,
 ): TransactionPlan {
-  const before = allSurfaceFiles(projectDir, harnessDir);
   const after = allSurfaceFiles(stagedProject, harnessDir);
   const operations: TransactionOperation[] = [];
   const paths = [...new Set([...before.keys(), ...after.keys()])].sort();
   for (const path of paths) {
-    const current = before.get(path);
+    const original = before.get(path);
     const staged = after.get(path);
     if (!staged) {
-      if (current) operations.push({ kind: "remove", path, expected: transactionState(current) });
+      if (original) operations.push({ kind: "remove", path, expected: original.hash, expectedMode: original.mode });
       continue;
     }
-    const stagedBytes = readFileSync(staged);
-    if (current && readFileSync(current).equals(stagedBytes) &&
-      (lstatSync(current).mode & 0o777) === (lstatSync(staged).mode & 0o777)) continue;
+    const mode = lstatSync(staged).mode & 0o777;
+    if (original?.mode === mode && original.hash === transactionState(staged)) continue;
     refuseLinkOnTheWay(projectDir, join(projectDir, ...path.split("/")));
-    operations.push(writeOperation(
-      path,
-      stagedBytes,
-      current ? transactionState(current) : "absent",
-      lstatSync(staged).mode & 0o777,
-    ));
+    operations.push({
+      ...writeOperation(path, readFileSync(staged), original?.hash ?? "absent", mode),
+      expectedMode: original?.mode,
+    });
   }
   return { schemaVersion: 1, root: projectDir, operations };
 }
@@ -2930,6 +2990,15 @@ function compositionIsCurrent(
   if ((selection === null || selection.has(plugin.key)) && rulesNeedMerge(projectDir, plugin)) return false;
   const ownership = evidence.ownership.get(plugin.key);
   if (!ownership) return false;
+  // A sync that placed nothing (AI-DLC 2.12.0 could) left the right stamp over
+  // an empty record. Rules and contributions are never on it, so the record of
+  // a plugin with nothing else is rightly empty: only files that the plugin
+  // ships and the project has none of show the miss.
+  if (
+    ownership.files.length === 0 &&
+    COMPOSE_DIRS.some((dir) => dir !== "contributions" && dir !== "memory" && regularFiles(join(plugin.root, dir)).length > 0) &&
+    pluginPrimitiveTargets(plugin, projectDir, harnessDir).length === 0
+  ) return false;
   // A project composed before a plugin's commands were recorded records them.
   if (!sameCommands(stamp.commands, ownedCommands(plugin, new Set(ownership.files.map((file) => file.path)), harnessDir))) {
     return false;
@@ -3053,8 +3122,35 @@ export function noPluginListLine(projectDir: string, harnessDir: string): string
     `Run this once for each plugin, with the folder that plugin is in: ${commands.join(", ")}.`;
 }
 
-// That line, thrown: the command prints it with nothing before it.
-class NoPluginListError extends Error {}
+// The line for a sync that met a file changed while it ran, again after it
+// started once more. The command does what was asked: the person's own options
+// go with it, each plugin's rules level on the command that composes that
+// plugin and a level for a plugin not in this run on the first.
+function changedWhileSyncingLine(
+  path: string,
+  plugins: readonly InstalledPlugin[],
+  harnessName: string,
+  levels: ReadonlyMap<string, RulesLevel>,
+  pruneOptions: string,
+): string {
+  const keysByCommand = new Map<string, string[]>();
+  for (const plugin of plugins) {
+    const command = syncCommand(harnessName, plugin.key, plugin.root);
+    keysByCommand.set(command, [...(keysByCommand.get(command) ?? []), plugin.key]);
+  }
+  if (keysByCommand.size === 0) keysByCommand.set(syncCommand(harnessName, "plugin", null), []);
+  const inRun = new Set(plugins.map((plugin) => plugin.key));
+  const commands = [...keysByCommand].map(([command, keys], index) => {
+    const own = [...levels].filter(([key]) => keys.includes(key) || (index === 0 && !inRun.has(key)));
+    const rulesLevel = own.length > 0 ? ` --rules-level ${own.map(([key, level]) => `${key}=${level}`).join(",")}` : "";
+    return `\`${command}${pruneOptions}${rulesLevel}\``;
+  });
+  return `The file ${path} changed while AI-DLC was updating your plugins, so AI-DLC stopped rather than overwrite it, ` +
+    `and nothing was updated. Run ${commands.join(", then ")} in your terminal to update them.`;
+}
+
+// A line for the person, thrown: the command prints it with nothing before it.
+class PlainLineError extends Error {}
 
 // When a plugin composes next, for every line that says so. Kiro CLI and
 // opencode run no compose hook (opencode reads no hooks.json), so there it is
@@ -3250,18 +3346,133 @@ export function layerOrder(
 }
 
 // A session start runs every installed plugin's sync hook at the same time.
-// Each sync copies the project, composes on the copy, then diffs the copy
-// against the live project; a sync that commits in between makes the next
-// diff undo its work (a lost update) or fail with "source changed after
-// planning". One lock per project, held from the copy to the commit, keeps a
-// sync from planning against a project another sync is about to change.
-// The name sets this lock apart from the workspace and intent locks. It is
-// passed as both intent and space so the lock never reads the active space.
-const SYNC_LOCK_NAME = "plugin-sync";
-
+// Each sync copies the project, composes on the copy, and writes only what
+// composing changed there, each file checked against what the copy saw; a sync
+// that commits in between would make the next one meet changed files and start
+// again. One lock per project (PLUGIN_SYNC_LOCK), held from the copy to the
+// commit, keeps a sync from planning against a project that another sync, or
+// the refresh of the same start, is about to change.
 // The audit lock is per process and not re-entrant, so syncs started from one
 // process wait for each other here before they contend for it across processes.
 const SYNC_QUEUE = new Map<string, Promise<unknown>>();
+
+// The staging folders this process made. Bun runs a signal listener only when
+// the event loop turns, never inside cpSync or spawnSync, so a sync turns it at
+// a stop point after each step: a stop sent during a step removes the folders
+// there and ends the process by that signal; one that lands in the commit lets
+// the commit finish first. A kill nothing catches leaves them in the temp
+// folder. On Windows no stop is held: none there is proved to reach a
+// listener, so a stop ends the sync as it always has.
+const OWN_STAGING = new Set<string>();
+const STAGING_STOPS: NodeJS.Signals[] = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+let stagingStopsHeld = false;
+
+// The stop always ends the process, even when a folder cannot be removed: a
+// sync that went on over a half-removed copy would plan its missing files as
+// removals from the project.
+function stopWithStaging(signal: NodeJS.Signals): void {
+  try {
+    for (const folder of OWN_STAGING) {
+      try {
+        rmSync(folder, { recursive: true, force: true });
+      } catch {
+        // One that cannot be removed stays in the temp folder.
+      }
+    }
+  } finally {
+    holdStagingStops(false);
+    try {
+      process.kill(process.pid, signal);
+    } finally {
+      // Reached only when another listener keeps the process alive, or when
+      // the signal cannot be sent.
+      process.exit(128 + (osConstants.signals[signal] ?? 0));
+    }
+  }
+}
+
+function holdStagingStops(hold: boolean): void {
+  if (hold === stagingStopsHeld) return;
+  stagingStopsHeld = hold;
+  for (const stop of STAGING_STOPS) {
+    if (hold) process.on(stop, stopWithStaging);
+    else process.off(stop, stopWithStaging);
+  }
+}
+
+function makeStagingFolder(prefix: string): string {
+  const folder = mkdtempSync(join(tmpdir(), prefix));
+  OWN_STAGING.add(folder);
+  holdStagingStops(true);
+  return folder;
+}
+
+const stagingStopPoint = (): Promise<void> => new Promise((resolveTurn) => setImmediate(resolveTurn));
+
+async function removeStagingFolder(folder: string): Promise<void> {
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } finally {
+    // The last stop point: a stop that came during the last step ends the sync
+    // here, by its signal, before the failure it caused is printed.
+    try {
+      await stagingStopPoint();
+    } finally {
+      OWN_STAGING.delete(folder);
+      if (OWN_STAGING.size === 0) holdStagingStops(false);
+    }
+  }
+}
+
+// Kiro was measured handing a hook its event 3.5 s after the hook started, on a
+// busy machine.
+const HOOK_EVENT_WAIT_MS = 10_000;
+
+let hookEvent: Promise<string> | undefined;
+
+// The name of the event a host hands its hook on stdin, "" when none comes. Read
+// until the event is whole, and then let go: a shell can leave stdin open with
+// nothing on it, and a read left waiting there would keep this process from ending.
+function hookEventOnStdin(): Promise<string> {
+  hookEvent ??= new Promise((settle) => {
+    const stdin = process.stdin;
+    let text = "";
+    const take = (chunk: Buffer | string): void => {
+      text += String(chunk);
+      let event: unknown;
+      try {
+        event = (JSON.parse(text) as { hook_event_name?: unknown } | null)?.hook_event_name;
+      } catch {
+        return; // Not whole yet.
+      }
+      done(typeof event === "string" ? event : "");
+    };
+    const none = (): void => done("");
+    const timer = setTimeout(none, HOOK_EVENT_WAIT_MS);
+    const done = (event: string): void => {
+      clearTimeout(timer);
+      stdin.off("data", take).off("end", none).off("error", none);
+      stdin.pause();
+      settle(event);
+    };
+    stdin.on("data", take).once("end", none).once("error", none);
+  });
+  return hookEvent;
+}
+
+// Whether a host began this sync at a chat's start; every other one was asked
+// for. A host names its plugin's folder to that plugin's hook in a variable no
+// guide has a person set (the Bun launcher sets both). Kiro names none, and its hook's
+// command reads as one a person types, so there the event on stdin tells. The
+// hooks AI-DLC builds pass these two options and no other, and never run at a
+// terminal. In doubt it was asked for: what a person asks for is never put off.
+async function begunByChatStart(argv: string[]): Promise<boolean> {
+  if (process.stdin.isTTY || process.stdout.isTTY) return false;
+  const options = argv.filter((arg) => arg.startsWith("--")).map((arg) => arg.split("=")[0]);
+  if (options.some((option) => option !== "--harness-dir" && option !== "--plugin-root")) return false;
+  if ([process.env.CLAUDE_PLUGIN_ROOT, process.env.PLUGIN_ROOT].some((root) => root?.trim())) return true;
+  return options.includes("--plugin-root") && /^sessionstart$/i.test(await hookEventOnStdin());
+}
 
 export function syncPlugins(
   projectDir: string,
@@ -3285,13 +3496,13 @@ async function syncPluginsExclusive(
   argv: string[],
   harnessDir: string,
 ): ReturnType<typeof syncPluginsLocked> {
-  if (!acquireAuditLock(projectDir, undefined, undefined, SYNC_LOCK_NAME, SYNC_LOCK_NAME)) {
+  if (!acquireAuditLock(projectDir, undefined, undefined, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK)) {
     throw new Error("plugin sync could not acquire the project plugin-sync lock");
   }
   try {
     return await syncPluginsLocked(projectDir, argv, harnessDir);
   } finally {
-    releaseAuditLock(projectDir, SYNC_LOCK_NAME, SYNC_LOCK_NAME);
+    releaseAuditLock(projectDir, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK);
   }
 }
 
@@ -3300,6 +3511,7 @@ async function syncPluginsLocked(
   argv: string[],
   harnessDir: string,
   lockRetry = 0,
+  startedAgain = false,
 ): Promise<{
   synced: string[];
   pruned: string[];
@@ -3311,6 +3523,7 @@ async function syncPluginsLocked(
   skippedCommands: string[];
   rules: string[];
   nothingToSync?: true;
+  waits?: true;
 }> {
   const harness = harnessKind(harnessDir, projectDir);
   const inventory = currentRoots().length > 0
@@ -3361,7 +3574,7 @@ async function syncPluginsLocked(
           synced: [], pruned: [], operations: 0, held: [], newlyHeld: [], paused: [], superseded: [], skippedCommands: [], rules: [],
           nothingToSync: true,
         };
-      if (line !== null) throw new NoPluginListError(line);
+      if (line !== null) throw new PlainLineError(line);
       throw new Error("host inventory unavailable; run sync through an installed plugin's host hook");
     }
     // An old aidlc-<name> copy's own hook leaves the composing to the rebuilt
@@ -3477,12 +3690,23 @@ async function syncPluginsLocked(
       rules: [],
     };
   }
-  const stagingRoot = mkdtempSync(join(tmpdir(), "aidlc-plugin-sync-"));
+  // A rebase, merge, cherry-pick or revert of theirs stopped where they are: what
+  // a sync writes changes files git tracks in the middle of it (a rebase then
+  // refuses to go on), so one a chat's start began waits for a later chat's start,
+  // said nowhere, as the refresh of AI-DLC's own files does.
+  if (gitOperationUnderWay(projectDir) !== null && await begunByChatStart(argv)) {
+    return {
+      synced: [], pruned: [], operations: 0, held: [], newlyHeld: [], paused: [], superseded: [], skippedCommands: [], rules: [],
+      waits: true,
+    };
+  }
+  const stagingRoot = makeStagingFolder("aidlc-plugin-sync-");
   const stagedProject = join(stagingRoot, "project");
   try {
-    copyProjectSurfaces(projectDir, stagedProject, harnessDir);
+    const before = copyProjectSurfaces(projectDir, stagedProject, harnessDir);
     const priorOwnedPaths = new Map<string, Set<string>>();
     for (const plugin of plugins) {
+      await stagingStopPoint();
       priorOwnedPaths.set(
         plugin.key,
         replaceOwnedPluginPrimitives(
@@ -3541,7 +3765,8 @@ async function syncPluginsLocked(
     }
     const skippedCommands = recordSkippedCommands(plugins, stagedData, evidence);
     if (pruned.length > 0) regenerateAfterPrune(stagedProject, harnessDir);
-    const plan = projectDiffPlan(projectDir, stagedProject, harnessDir);
+    const plan = projectDiffPlan(projectDir, stagedProject, harnessDir, before);
+    await stagingStopPoint();
     const failAfter = Number(process.env.AIDLC_PLUGIN_SYNC_FAIL_AFTER ?? "0");
     try {
       executePlan(plan, {
@@ -3560,7 +3785,13 @@ async function syncPluginsLocked(
         ) {
           await Bun.sleep(50);
         }
-        return syncPluginsLocked(projectDir, argv, harnessDir, lockRetry + 1);
+        return syncPluginsLocked(projectDir, argv, harnessDir, lockRetry + 1, startedAgain);
+      }
+      // A file this sync writes changed after the copy: compose once more from a
+      // copy of the project as it is now. That run's own check before the copy
+      // also sees whether an asked rules level is in place; the one below does not.
+      if (error instanceof TransactionTargetChangedError && !startedAgain) {
+        return syncPluginsLocked(projectDir, argv, harnessDir, lockRetry, true);
       }
       const refreshedEvidence = projectEvidence(projectDir, harnessDir);
       if (
@@ -3581,11 +3812,20 @@ async function syncPluginsLocked(
           rules: [],
         };
       }
+      if (error instanceof TransactionTargetChangedError) {
+        throw new PlainLineError(changedWhileSyncingLine(
+          error.path,
+          plugins,
+          harnessName,
+          requestedLevels,
+          prune ? ` --prune-missing${argv.includes("--yes") ? " --yes" : ""}` : "",
+        ));
+      }
       throw error;
     }
     // The chat's copy of the rules follows the rule files a plugin changed.
     if (plan.operations.some((operation) => operation.path.startsWith("aidlc/spaces/"))) refreshRulesCopy(projectDir);
-    // A sync that exits 0 must leave its plugins composed; a silent miss would
+    // A sync that went through must leave its plugins composed; a silent miss would
     // leave a blocking gate sensor absent with nothing to tell the user.
     if (pruned.length === 0) {
       const committed = projectEvidence(projectDir, harnessDir);
@@ -3611,7 +3851,7 @@ async function syncPluginsLocked(
       rules,
     };
   } finally {
-    rmSync(stagingRoot, { recursive: true, force: true });
+    await removeStagingFolder(stagingRoot);
   }
 }
 
@@ -3661,6 +3901,8 @@ export async function main(argv: string[]): Promise<void> {
         return;
       }
       const result = await syncPlugins(projectDir, argv);
+      // Exit 0, or the hook's command would go on to its fallback, which writes.
+      if (result.waits) return;
       sayAtNextStep(projectDir, [...result.newlyHeld.map((record) => record.reason), ...result.rules]);
       const message = result.nothingToSync ? "no installed plugins; nothing to sync" : `plugin sync complete: ${result.synced.length} plugin(s)` +
         (result.pruned.length > 0 ? `; pruned ${result.pruned.length} missing plugin(s)` : "") +
@@ -3689,7 +3931,7 @@ export async function main(argv: string[]): Promise<void> {
     const message = withTransactionFix(error, errorMessage(error));
     const code = error instanceof PluginUsageError ? 2 : 1;
     if (flags.json === "true") process.stdout.write(jsonEnvelope(code, message, null));
-    else process.stderr.write(error instanceof NoPluginListError ? `${message}\n` : `aidlc engine plugin: ${message}\n`);
+    else process.stderr.write(error instanceof PlainLineError ? `${message}\n` : `aidlc engine plugin: ${message}\n`);
     process.exitCode = code;
   }
 }

@@ -96,10 +96,12 @@
 // or user-escalated selections and never judges. See docs/reference/
 // 07-sensor-system.md "Gate-ritual handoff" for the round-trip.
 //
-// Three-concerns split (explainer section 6): detection + surfacing +
-// routing + writing are deterministic (this tool); the conflict-check
-// comparison is knowledge (orchestrator-LLM); revise/skip/escalate is
-// judgement (user). No LLM call lives in this tool.
+// Three-concerns split (explainer section 6): surfacing the keep questions
+// and writing the kept selections are deterministic (this tool); reading a
+// lasting correction in the person's words, routing it to a heading and the
+// conflict-check comparison are knowledge (orchestrator-LLM); what to keep,
+// for the project or the team, and revise/skip/escalate on a conflict are
+// judgement (person). No LLM call lives in this tool.
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -125,7 +127,6 @@ import {
   isoTimestamp,
   intentsDir,
   auditBlockField,
-  LEARNINGS_CORRECTION_CHOICES,
   LEARNINGS_NOTE_QUESTION_KIND,
   learningsCorrectionQuestion,
   learningsCorrectionText,
@@ -156,6 +157,8 @@ import {
   writeFileAtomic,
   harnessDir,
 } from "./aidlc-lib.ts";
+import { homeLocation, learningsCorrectionChoices, unitBuildOf } from "./aidlc-unit-teams.ts";
+import { leadsPlanWrite, planWriteNote } from "./aidlc-unit.ts";
 import { constructionCheckpointKind, resolveConstructionCheckpoint } from "./aidlc-construction-checkpoints.ts";
 import { LEARNED_DATE_SOURCE, learnedDate } from "./aidlc-learned-date.ts";
 import { TESTING_HEADING } from "./aidlc-testing-posture.ts";
@@ -593,7 +596,7 @@ function handleSurface(args: string[], projectDir: string): void {
     questions: candidates.map((c) => ({
       question: learningsCorrectionQuestion(c.correction),
       multi_select: false,
-      options: [...LEARNINGS_CORRECTION_CHOICES],
+      options: learningsCorrectionChoices(stateContent),
       question_kind: LEARNINGS_NOTE_QUESTION_KIND,
     })),
   };
@@ -1183,7 +1186,23 @@ function handlePersist(args: string[], projectDir: string): void {
     fail(`persist failed: ${errorMessage(e)}`, 1);
   }
 
+  // At a lead's project teams build for, a learning kept for the project or
+  // the team goes on the shared plan's rules, where a team's take reads them.
+  // One that does not go is said once, with the share that carries it.
+  let planNote: ReturnType<typeof planWriteNote> = null;
+  if (lockResult.rule_learned > 0) {
+    const state = readStateFile(projectDir, pinnedIntent, pinnedSpace);
+    if (homeLocation(state) !== null && unitBuildOf(state) === null) {
+      const what = "the practice you chose";
+      try {
+        planNote = planWriteNote(projectDir, leadsPlanWrite(projectDir, { what: "practices changed", take: { rules: true } }), what);
+      } catch (e) {
+        planNote = planWriteNote(projectDir, { kind: "refused", words: errorMessage(e), byRule: false }, what);
+      }
+    }
+  }
   const notes: string[] = [];
+  if (planNote !== null) notes.push(planNote.line);
   if (lockResult.bound_stages.length > 0) {
     const uniq = [...new Set(lockResult.bound_stages)];
     notes.push(
@@ -1196,6 +1215,9 @@ function handlePersist(args: string[], projectDir: string): void {
       rule_learned: lockResult.rule_learned,
       sensor_proposed: lockResult.sensor_proposed,
       notes,
+      ...(planNote === null ? {} : planNote.ask === undefined
+        ? { again: planNote.again }
+        : { ask_type: "lead-plan-change", choices: planNote.ask.choices, after_answer: planNote.again }),
     })
   );
 }
