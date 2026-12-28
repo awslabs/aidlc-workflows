@@ -7,6 +7,12 @@
 // with an extension and a line, any name with a line range, or a bare line
 // after a space or bracket. A value written `name: 123`, a port in a URL, a
 // time, and a name with neither extension nor range are not pointers.
+//
+// Markdown follows the same rule with the same pattern: the docs, and what
+// ships to users from core/, harness/ and plugins/. Every line is read, code
+// included, since a pointer there is usually written as inline code. AGENTS.md
+// is left out because it quotes pointers as examples of what not to write, and
+// CHANGELOG.md because a released entry stays as it shipped.
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +25,7 @@ import { runTestSourceGit } from "../lib/test-source.ts";
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 const FOLDERS = ["core", "harness", "scripts", "plugins", "tests"];
+const MARKDOWN = ["docs", "README.md", "CONTRIBUTING.md", "core", "harness", "plugins"];
 const SOURCE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/;
 // Fixtures are inputs the tests read as data, not code anyone maintains.
 const FIXTURES = "tests/fixtures/";
@@ -44,6 +51,12 @@ function sourceFiles(): string[] {
   return [...new Set(listed.split("\0"))].filter(
     (path) => SOURCE.test(path) && !path.startsWith(FIXTURES) && existsSync(join(REPO_ROOT, path)),
   );
+}
+
+/** The Markdown files people and agents read, listed the same way. */
+function markdownFiles(): string[] {
+  const listed = runTestSourceGit(REPO_ROOT, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...MARKDOWN]);
+  return [...new Set(listed.split("\0"))].filter((path) => path.endsWith(".md") && existsSync(join(REPO_ROOT, path)));
 }
 
 /** Every comment in a file, once, with the line it starts on. */
@@ -75,6 +88,24 @@ describe("t-comment-pointer-lint", () => {
         for (const pointer of pointersIn(comment.text)) {
           if (SKIP_POINTERS.has(`${path} ${pointer}`)) continue;
           findings.push(`${path}:${comment.line}: ${pointer} in a comment: name the function, test or section instead`);
+        }
+      }
+    }
+    expect(findings).toEqual([]);
+  });
+
+  test("no Markdown in docs/, README.md, CONTRIBUTING.md, core/, harness/ or plugins/ points at a line", () => {
+    const files = markdownFiles();
+    // A listing that came back short would pass without reading anything.
+    expect(files).toEqual(expect.arrayContaining(["README.md", "CONTRIBUTING.md"]));
+    for (const folder of ["docs/", "core/", "harness/", "plugins/"]) {
+      expect(files.some((path) => path.startsWith(folder)), folder).toBe(true);
+    }
+    const findings: string[] = [];
+    for (const path of files) {
+      for (const [index, line] of readFileSync(join(REPO_ROOT, path), "utf8").split("\n").entries()) {
+        for (const pointer of pointersIn(line)) {
+          findings.push(`${path}:${index + 1}: ${pointer} in Markdown: name the function or file, or link to the section by its heading, instead`);
         }
       }
     }
