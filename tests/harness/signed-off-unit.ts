@@ -1,9 +1,10 @@
-// The state the cases of the lead's sign-off after a later commit start from, which the t-unit-signoff-later-commit
-// files and t-unit-signoff-holds share: a Unit on the workspace's own repository, built and pushed through AI-DLC and
-// signed off by the lead before any merge, and the ways a commit reaches its branch without AI-DLC.
+// The state the cases of the lead's sign-off after a later commit or push start from, which the t-unit-signoff-later-commit
+// files, t-unit-signoff-holds, -later-push, -goes-back and -made-over share: a Unit on the workspace's own repository, built
+// and pushed through AI-DLC and signed off by the lead before any merge, and the ways a commit or a push reaches its branch
+// after that.
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fixtureIntentId8 } from "./fixtures.ts";
 import { builtHere, oneRepoTeams } from "./own-repo-teams.ts";
@@ -163,4 +164,66 @@ export function branchGone(home: Home): void {
   branchDeleted(home);
   spawnSync("git", ["update-ref", "-d", "refs/remotes/origin/refunds"], { cwd: home.dir });
   expect(branchCopy(home)).toBe("");
+}
+
+// src/refunds.ts as alice's first push has it, which is what the lead signs off first.
+export const AS_SIGNED = { "src/refunds.ts": 'export const built = "refunds";\n' };
+
+// A file of thirty lines that main has before the Unit, so main and the Unit can each change a line of it.
+const LINES = Array.from({ length: 30 }, (_, at) => `export const line${at + 1} = ${at + 1};`);
+export const withLine = (at: number, text: string): string => `${LINES.map((line, i) => (i === at - 1 ? text : line)).join("\n")}\n`;
+export const SHARED_FILE = { onMain: { "src/refunds.ts": `${LINES.join("\n")}\n` }, code: withLine(2, 'export const line2 = "refunds";') };
+
+// alice builds the Unit again and pushes it through AI-DLC: `files` written, `out` taken out, each on the list Code
+// Generation gives of what it wrote.
+export function pushesAgain(alice: string, record: string, files: Files, out: string[] = []): void {
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(alice, path), text);
+  for (const path of out) rmSync(join(alice, path));
+  const writes = [...new Set(["src/refunds.ts", ...Object.keys(files), ...out])].map((path) => ({ path }));
+  writeFileSync(join(record, "construction", "refunds", "code-generation", "source-manifest.json"),
+    `${JSON.stringify({ stage: "code-generation", unit: "refunds", version: 1, writes })}\n`);
+  const pushed = run(UNIT, ["push"], alice);
+  expect(pushed.status, pushed.out).toBe(0);
+}
+
+// A look of the lead that asks `question`, which they sign off, or asks nothing.
+export function looks(home: Home, question?: string): void {
+  const step = next(home.dir);
+  expect(asked(step), shown(step)).toEqual(question === undefined ? [undefined, undefined] : ["unit-signoff", question]);
+  if (question !== undefined) signs(home);
+}
+
+// Asked once more, not done before that yes, and done after it with no other question.
+export function askedThenDone(home: Home): void {
+  const step = next(home.dir);
+  expect(asked(step), shown(step)).toEqual(["unit-signoff", MERGED]);
+  expect(wordOf(home).done).toBeUndefined();
+  signs(home);
+  isDone(home);
+}
+
+// A clone of the host somebody works in with their own git, on `branch`.
+export function cloneOn(home: Home, branch: string): string {
+  const dir = join(tempDir("by-hand"), "repo");
+  git(tempDir("by-hand-parent"), ["clone", "-q", "--branch", branch, home.remote, dir]);
+  git(dir, ["config", "user.name", "reviewer"]);
+  git(dir, ["config", "user.email", "reviewer@example.test"]);
+  return dir;
+}
+
+// The Unit's files put on main by hand, edited on the way in and a commit for each: git proves no merge, and no one
+// commit changes every file of the Unit.
+export function editedOnTheWayIn(home: Home, files: Files): void {
+  const dir = cloneOn(home, "main");
+  for (const [path, text] of Object.entries(files)) {
+    puts(dir, { [path]: `// edited on the way in\n${text}` });
+    git(dir, ["commit", "-q", "-m", `${path}, by hand`]);
+  }
+  git(dir, ["push", "-q", "origin", "HEAD:main"]);
+}
+
+// The lead's own word that the Unit merged.
+export function saysMerged(home: Home): void {
+  const said = run(UNIT, ["merged", "refunds", "--repo", ".", "--person-words", "it is merged"], home.dir);
+  expect(said.status, said.out).toBe(0);
 }

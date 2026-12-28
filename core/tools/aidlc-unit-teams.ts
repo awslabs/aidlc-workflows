@@ -1534,6 +1534,10 @@ export function blobsAt(dir: string, commit: string, paths: readonly string[]): 
   return blobs;
 }
 
+// Whether a commit, as blobsAt lists it, has each of these paths as a result has it. One git could not list has none.
+const hasAs = (at: ReturnType<typeof blobsAt>, paths: readonly string[], result: RepoResult): boolean =>
+  at instanceof Map && paths.every((path) => (at.get(path) ?? null) === result.paths[path]);
+
 // The stable patch-id of the change from one commit to another over the paths.
 export function patchIdOf(dir: string, from: string, to: string, paths: readonly string[]): string | null {
   const diff = gitIn(dir, ["diff", "--no-ext-diff", "--no-textconv", from, to, "--", ...paths]);
@@ -1563,8 +1567,10 @@ export function knownPaths(result: RepoResult): string[] {
 // at most MERGE_RUN_MAX commits long, so the check is one bounded walk on a busy
 // integration branch: a squash or rebase merge further back than that is not found
 // and reads as not merged yet.
+// `since`: what went in before that commit does not count, but for a head that is in the branch; a run of commits
+// counts where it ends there or after. Where the walk does not reach that commit, everything counts.
 const MERGE_RUN_MAX = 50;
-export function unitMergeVerdict(dir: string, integration: string, result: RepoResult): MergeVerdict {
+export function unitMergeVerdict(dir: string, integration: string, result: RepoResult, since?: string): MergeVerdict {
   const head = result.heads.at(-1);
   if (head && gitIn(dir, ["merge-base", "--is-ancestor", head, integration]).ok) {
     return { merged: true, commit: head, how: "ancestry" };
@@ -1574,15 +1580,14 @@ export function unitMergeVerdict(dir: string, integration: string, result: RepoR
   const range = mergeWalkRange(dir, integration, result);
   const commits = gitIn(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", range])
     .out.split("\n").filter(Boolean);
-  for (const commit of commits) {
-    // A commit git could not list is no merge.
-    const at = blobsAt(dir, commit, paths);
-    if (at instanceof Map && paths.every((path) => (result.paths[path] === null ? !at.has(path) : at.get(path) === result.paths[path]))) {
+  const first = since === undefined ? 0 : Math.max(0, firstWith(dir, integration, commits, since));
+  for (const commit of commits.slice(first)) {
+    if (hasAs(blobsAt(dir, commit, paths), paths, result)) {
       return { merged: true, commit, how: "same content" };
     }
   }
   if (result.patch_id) {
-    for (const commit of commits) {
+    for (const commit of commits.slice(first)) {
       if (patchIdOf(dir, `${commit}^`, commit, paths) === result.patch_id) return { merged: true, commit, how: "same change" };
     }
     // A run starts and ends at a commit that changes the Unit's files.
@@ -1591,7 +1596,7 @@ export function unitMergeVerdict(dir: string, integration: string, result: RepoR
     for (const [n, from] of ends.entries()) {
       for (const to of ends.slice(n + 1)) {
         if (to - from >= MERGE_RUN_MAX) break;
-        if (patchIdOf(dir, `${commits[from]}^`, commits[to], paths) === result.patch_id) {
+        if (to >= first && patchIdOf(dir, `${commits[from]}^`, commits[to], paths) === result.patch_id) {
           return { merged: true, commit: commits[to], how: "same change" };
         }
       }
@@ -1706,7 +1711,32 @@ function isAncestor(dir: string, older: string, newer: string): boolean {
   return gitIn(dir, ["merge-base", "--is-ancestor", older, newer]).ok;
 }
 
+// Whether git's copy of a Unit's branch has the last push on record: as that commit or, made over by hand, as its files or
+// its change, which the last commit on record beneath the copy had not; with none beneath it, those alone say so.
+function copyHasPush(dir: string, result: RepoResult, copy: string): boolean {
+  if (isAncestor(dir, result.heads.at(-1) ?? "", copy)) return true;
+  const has = (line: string): boolean => unitMergeVerdict(dir, line, result).merged;
+  const beneath = result.heads.slice(0, -1).findLast((pushed) => isAncestor(dir, pushed, copy));
+  return has(copy) && (beneath === undefined || !has(beneath));
+}
+
+// Whether the copy is from before that push: beneath it, or a commit on record itself. Where the lead counted a merge
+// that git does not prove (`counted`), nothing shows which came first, so a copy without the push is taken for older
+// where this clone never had the push.
+export function copyIsBefore(dir: string, result: RepoResult, copy: string, counted: boolean): boolean {
+  const head = result.heads.at(-1) ?? "";
+  if (isAncestor(dir, copy, head) || result.heads.slice(0, -1).includes(copy)) return true;
+  return counted && !gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok && !copyHasPush(dir, result, copy);
+}
+
 const linesOf = (dir: string, args: string[]): string[] => gitIn(dir, args).out.split("\n").filter(Boolean);
+
+// Where a line of the integration branch's commits first has a commit in it, itself included; -1 where it never has.
+// One call of git for the whole line, since a look can walk 500 commits and a call is slow on Windows.
+function firstWith(dir: string, integration: string, line: readonly string[], commit: string): number {
+  const holding = new Set(linesOf(dir, ["rev-list", "--ancestry-path", `${commit}..${integration}`]));
+  return line.findIndex((own) => own === commit || holding.has(own));
+}
 
 // The merge commit that took a Unit's commit into the integration branch: what
 // that branch was before it, and the side it took in, which is the Unit's
@@ -1714,9 +1744,8 @@ const linesOf = (dir: string, args: string[]): string[] => gitIn(dir, args).out.
 // there, or a fast-forward made the Unit's commits part of the branch's own
 // line, where a merge of main into the Unit's branch is no merge of the Unit.
 function mergeThatTook(dir: string, integration: string, result: RepoResult, commit: string): { before: string; side: string } | null {
-  const holding = new Set(linesOf(dir, ["rev-list", "--ancestry-path", `${commit}..${integration}`]));
-  const merge = linesOf(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", mergeWalkRange(dir, integration, result)])
-    .find((own) => own === commit || holding.has(own));
+  const line = linesOf(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", mergeWalkRange(dir, integration, result)]);
+  const merge: string | undefined = line[firstWith(dir, integration, line, commit)];
   const [, before = "", ...sides] = merge === undefined ? [] : gitIn(dir, ["rev-list", "--parents", "--max-count=1", merge]).out.trim().split(" ");
   const side = sides.find((parent) => isAncestor(dir, commit, parent));
   return side === undefined ? null : { before, side };
@@ -1758,9 +1787,22 @@ export function codeWentIn(
     resultAtTip(dir, integration, result, commit, { own, rewritten: true, ...(from === undefined ? {} : { from }) });
   let known = proved;
   let by = verdict;
-  const later = tip === null ? null : at(tip);
-  const laterIn = later === null ? null : unitMergeVerdict(dir, integration, later);
-  if (later !== null && laterIn?.merged) [known, by] = [later, laterIn];
+  let files = proved.paths;
+  const head = result.heads.at(-1) ?? "";
+  // The copy says what went in where it is not from before the last push and has that push, and only where the integration
+  // branch had the copy: its head at any time, or from the proved merge on its change or every file of the two as it has
+  // them. Any other copy says nothing of what came in since, so the record stands.
+  const holds = tip !== null && !copyIsBefore(dir, result, tip, false) && copyHasPush(dir, result, tip);
+  const later = holds ? at(tip) : null;
+  const blobs = tip === null || later === null ? null : blobsAt(dir, tip, Object.keys(proved.paths));
+  if (later !== null && blobs instanceof Map) {
+    const paths = { ...Object.fromEntries(Object.keys(proved.paths).map((path) => [path, blobs.get(path) ?? null])), ...later.paths };
+    const laterIn = unitMergeVerdict(dir, integration, { ...later, paths }, verdict.commit);
+    // git finds the same change with white space left aside. Where the commit it found has every file of the two as the proved
+    // result has it, that result went in and not the copy; a file only the copy has is in no such result, so the copy counts.
+    const asProved = laterIn.merged && laterIn.how === "same change" && hasAs(blobsAt(dir, laterIn.commit, Object.keys(paths)), Object.keys(paths), proved);
+    if (laterIn.merged && !asProved) [known, by, files] = [later, laterIn, paths];
+  }
   const more = known === result ? null : known;
   if (by.how === "ancestry") {
     const meets = tip === null ? "" : gitIn(dir, ["merge-base", tip, integration]).out.trim();
@@ -1769,10 +1811,9 @@ export function codeWentIn(
   }
   // Only a commit that brought the whole result says what came with it; with
   // the last head not here, a file the branch had before reads as a new one.
-  const head = result.heads.at(-1) ?? "";
   const taken = gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok ? at(by.commit, `${by.commit}^`) : null;
   if (taken === null || !Object.keys(known.paths).every((path) => path in taken.paths)) return more;
-  const beside = Object.entries(taken.paths).filter(([path]) => !(path in known.paths));
+  const beside = Object.entries(taken.paths).filter(([path]) => !(path in files));
   return beside.length === 0 ? more : { ...known, paths: { ...known.paths, ...Object.fromEntries(beside) } };
 }
 

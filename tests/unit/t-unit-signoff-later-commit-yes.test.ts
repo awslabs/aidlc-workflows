@@ -116,7 +116,7 @@ describe("a commit by hand the lead signed off", () => {
     const named = run(UNIT, ["merged", "refunds", "--repo", ".", "--pull-request", "41", "--person-words", "pull request 41 is refunds"], home.dir);
     expect(named.status, named.out).toBe(0);
     expect(next(home.dir).ask_type).toBe("unit-signoff");
-    signs(home);
+    expect(signs(home)).toBe("Signed off refunds; it counts as done once every repo it changed has merged.");
     renameSync(home.remote, `${home.remote}-away`);
     const away = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-later-commit-away" }, [], ORCH, { lookAgain: false });
     renameSync(`${home.remote}-away`, home.remote);

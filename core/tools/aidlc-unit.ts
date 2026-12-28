@@ -270,6 +270,7 @@ import {
   type MergeVerdict,
   resultAtTip,
   codeWentIn,
+  copyIsBefore,
   knownPaths,
   mergeCandidate,
   pullRequestHeadRefs,
@@ -17564,11 +17565,12 @@ function resultVerdicts(
     if (now !== undefined) {
       const at = (commit: string | null, from?: string): RepoResult | null => commit === null ? null
         : resultAtTip(dir, integration, repo, commit, { own, rewritten: true, ...(from === undefined ? {} : { from }) });
-      // Counted merged where git proves none: the commit the board names, else the branch as it is.
+      // Counted merged where git proves none: the commit the board names. Else the branch as it is, but for a copy of it
+      // from before the last push, which says nothing of that push.
       const taken = verdict.merged || counted === null ? null : mergeCandidate(dir, integration, repo);
       const code = verdict.merged ? codeWentIn(dir, integration, repo, provedWith, verdict, tip, own)
         : taken !== null ? at(taken.commit, `${taken.commit}^`)
-        : at(tip) ?? (named === undefined ? null : atHead);
+        : at(tip !== null && copyIsBefore(dir, repo, tip, counted !== null) ? null : tip) ?? (named === undefined ? null : atHead);
       if (code !== null) now.code.set(repo.repo, code);
       else if (!verdict.merged && counted === null && named !== undefined && tip === null && !reached) now.unread.push(repo.repo);
     }
@@ -20644,10 +20646,10 @@ function signOff(args: string[], projectDir?: string): void {
   const pd = resolveProjectDir(projectDir);
   const given = personWordsOf(pd, flags);
   // A result as its branches have it, or as it went in where it is merged; a repo that cannot be read, as its record has it.
-  const asItIs = (payload: UnitClaimPayload, asRead = false): UnitClaimPayload => {
+  const asItIs = (payload: UnitClaimPayload, asRead = false): { files: Record<string, string>; unread: string[] } => {
     const now = codeNow(asRead, true);
     quietlyAt(pd, () => resultVerdicts(pd, payload, [], { unit }, undefined, now));
-    return withCodeNow(payload, now);
+    return { files: resultFiles(withCodeNow(payload, now)), unread: now.unread };
   };
   // Where the question was put, the result as the last look here had it, git's copy of its branches included: a push
   // since then is said with the answer.
@@ -20662,7 +20664,7 @@ function signOff(args: string[], projectDir?: string): void {
   const lead = leadsWord(pd, flags, "The sign-off");
   const words = lead.said ?? given;
   // What the next look compares, so this yes is not asked for again.
-  const files = resultFiles(asItIs(live.payload));
+  const { files } = asItIs(live.payload);
   const sent = writeUnitWord(pd, live, `${unit} signed off`, (word) => ({ ...word, signoff: { words, at: isoTimestamp(), files } }));
   failUnlessWritten(pd, sent, `${unit}'s sign-off`, lead.fields["Message Id"]);
   appendAuditEntry("QUESTION_ANSWERED", {
@@ -20671,7 +20673,10 @@ function signOff(args: string[], projectDir?: string): void {
   // The answer is this sign-off: once a push outgrows it, the sign-off is asked once again.
   clearEngineAskMark(pd, signOffAskName(unit));
   const merged = (live.payload.verdicts ?? []).length > 0 && live.payload.verdicts!.every((verdict) => verdict.merged);
-  const since = asked !== undefined && !sameByRepo(resultFiles(asked), files)
+  // A branch only the host has was not read for the question's side: of that repo the two records are compared.
+  const [before, after] = [onRecord, live.payload].map((payload) => (payload === undefined ? {} : resultFiles(payload)));
+  for (const repo of asked?.unread ?? []) if (before[repo] === after[repo]) asked!.files[repo] = files[repo];
+  const since = asked !== undefined && !sameByRepo(asked.files, files)
     ? ` ${unit} changed after I asked you, so your sign-off counts for what is there now.` : "";
   console.log(JSON.stringify({
     unit,
