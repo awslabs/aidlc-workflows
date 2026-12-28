@@ -1646,22 +1646,48 @@ export function pullRequestHeadRefs(message: string): string[] {
   return number === undefined ? [] : [`refs/pull/${number}/head`, `refs/merge-requests/${number}/head`];
 }
 
-// A result as at a later tip of its Unit branch that AI-DLC did not push (a
-// review fix by hand, a host's suggestion commit, Update branch): the tip as
-// its last head, and the files changed from where the tip leaves the
-// integration branch to the tip, each at the tip's blob. Null unless the tip
-// is here and descends from the last head. With `again`, the last head itself
-// is read too (a record with quoted names, knownPaths).
-export function resultAtTip(dir: string, integration: string, result: RepoResult, tip: string, again = false): RepoResult | null {
+// How a later commit is read (resultAtTip). `again`: the last head itself is
+// read too (a record with quoted names, knownPaths). `rewritten`: also a commit
+// the last head is not beneath, for what goes in, never to prove a merge.
+// `from`: what the integration branch was before the commit, where the caller
+// knows it, and then only what changed since it. `own`: whether a path is
+// AI-DLC's own file and not the Unit's code.
+export interface LaterCommit {
+  again?: boolean;
+  rewritten?: boolean;
+  from?: string;
+  own?: (path: string) => boolean;
+}
+
+// A result as at a later commit of its Unit branch (a review fix by hand, a
+// host's suggestion commit, Update branch, a push again): that commit as its
+// last head, and the files on record plus the ones changed since the last head,
+// each at its blob there. A file on record counts where it is not as the Unit
+// found it (its base); any other only where the branch itself changed it, so
+// nothing the integration branch brought, and none of AI-DLC's own. The lead's
+// look, the builder's and a push again all read it here, so a sign-off's
+// checksum (resultFiles) stands for the same code whoever read it last. Null
+// where the commit is not here, or changed nothing of that.
+export function resultAtTip(dir: string, integration: string, result: RepoResult, tip: string, reading: LaterCommit = {}): RepoResult | null {
   const head = result.heads.at(-1);
-  if (!head || (tip === head && !again) || !gitIn(dir, ["merge-base", "--is-ancestor", head, tip]).ok) return null;
-  // On the workspace's own repository, AI-DLC's record that went with the
-  // Unit's code (its second commit) is never the Unit's work.
-  const code = (paths: string[]): string[] => result.repo === "." ? paths.filter((path) => !path.startsWith("aidlc/")) : paths;
-  const names = (from: string): string[] => code(gitIn(dir, ["diff", "-z", "--name-only", "--no-renames", from, tip]).out.split("\0").filter(Boolean));
-  if (!again && names(head).length === 0) return null;
-  const from = gitIn(dir, ["merge-base", tip, integration]).out.trim() || result.base;
-  const changed = names(from);
+  if (!head || (tip === head && !reading.again)) return null;
+  const onTop = isAncestor(dir, head, tip);
+  if (!onTop && !reading.rewritten) return null;
+  // Where the caller names none: on the workspace's own repository, AI-DLC's
+  // record that went with the Unit's code (its second commit).
+  const own = reading.own ?? ((path: string): boolean => result.repo === "." && path.startsWith("aidlc/"));
+  const recorded = new Set(Object.keys(result.paths));
+  const names = (from: string): string[] => gitIn(dir, ["diff", "-z", "--name-only", "--no-renames", from, tip]).out.split("\0")
+    .filter((path) => path !== "" && (recorded.has(path) || !own(path)));
+  const from = reading.from ?? leavesAt(dir, integration, result, tip);
+  // With the last head not here, everything the commit has counts as changed since.
+  const since = new Set(names(gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok ? head : from));
+  if (!reading.again && since.size === 0) return null;
+  const itsOwn = names(from).filter((path) => reading.again || recorded.has(path) || since.has(path));
+  // A branch made over with nothing of its own on it is no build of the Unit.
+  if (!onTop && itsOwn.length === 0) return null;
+  const onRecord = reading.from === undefined ? names(result.base).filter((path) => recorded.has(path)) : [];
+  const changed = [...new Set([...itsOwn, ...onRecord])];
   const blobs = blobsAt(dir, tip, changed);
   // A tip git could not list is read as no later tip.
   if (!(blobs instanceof Map)) return null;
@@ -1674,6 +1700,80 @@ export function resultAtTip(dir: string, integration: string, result: RepoResult
     paths: Object.fromEntries(changed.map((path) => [path, blobs.get(path) ?? null])),
     ...(id ? { patch_id: id } : {}),
   };
+}
+
+function isAncestor(dir: string, older: string, newer: string): boolean {
+  return gitIn(dir, ["merge-base", "--is-ancestor", older, newer]).ok;
+}
+
+const linesOf = (dir: string, args: string[]): string[] => gitIn(dir, args).out.split("\n").filter(Boolean);
+
+// The merge commit that took a Unit's commit into the integration branch: what
+// that branch was before it, and the side it took in, which is the Unit's
+// branch as it was merged. Null where no merge commit took it in: it is not
+// there, or a fast-forward made the Unit's commits part of the branch's own
+// line, where a merge of main into the Unit's branch is no merge of the Unit.
+function mergeThatTook(dir: string, integration: string, result: RepoResult, commit: string): { before: string; side: string } | null {
+  const holding = new Set(linesOf(dir, ["rev-list", "--ancestry-path", `${commit}..${integration}`]));
+  const merge = linesOf(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", mergeWalkRange(dir, integration, result)])
+    .find((own) => own === commit || holding.has(own));
+  const [, before = "", ...sides] = merge === undefined ? [] : gitIn(dir, ["rev-list", "--parents", "--max-count=1", merge]).out.trim().split(" ");
+  const side = sides.find((parent) => isAncestor(dir, commit, parent));
+  return side === undefined ? null : { before, side };
+}
+
+// Where a commit of the Unit's branch leaves the integration branch, read
+// against that branch as it was before it took the commit in, so the commit's
+// files are the same before its merge and after it. A fast-forward leaves no
+// mark of that: there it is the last main merged into the Unit's branch, and
+// any other branch merged in by hand reads as that too; else where the Unit
+// starts, which for a branch made over on a main that moved on (a host's
+// rebase) is just before its first commit with a file on record.
+function leavesAt(dir: string, integration: string, result: RepoResult, tip: string): string {
+  const meets = (other: string): string => gitIn(dir, ["merge-base", tip, other]).out.trim() || result.base;
+  if (!isAncestor(dir, tip, integration)) return meets(integration);
+  const taken = mergeThatTook(dir, integration, result, tip);
+  if (taken !== null) return meets(taken.before);
+  const head = result.heads.at(-1) ?? tip;
+  const first = isAncestor(dir, head, tip) ? undefined
+    : linesOf(dir, ["rev-list", "--first-parent", "--reverse", `${result.base}..${tip}`, "--", ...Object.keys(result.paths)])[0];
+  const start = first === undefined ? result.base : `${first}^`;
+  const mainMerged = linesOf(dir, ["rev-list", "--first-parent", "--merges", "--max-count=500", `${start}..${tip}`])
+    .find((merge) => !isAncestor(dir, head, `${merge}^2`));
+  return mainMerged === undefined ? start : `${mainMerged}^2`;
+}
+
+// What went in with a merge git proved, where that is more than the result on
+// record; null where it is not. `proved` is the result the merge was proved
+// with (the recorded one, or one at a later commit), `tip` git's own copy of
+// the Unit's branch, which can be older than the merge, so the integration
+// branch's own evidence stands before it: the side a merge commit took in, or
+// all that one squash brought. A rebase merge and a fast-forward leave no such
+// mark, and there the copy is all there is.
+export function codeWentIn(
+  dir: string, integration: string, result: RepoResult, proved: RepoResult, verdict: Extract<MergeVerdict, { merged: true }>,
+  tip: string | null, own: (path: string) => boolean,
+): RepoResult | null {
+  const at = (commit: string, from?: string): RepoResult | null =>
+    resultAtTip(dir, integration, result, commit, { own, rewritten: true, ...(from === undefined ? {} : { from }) });
+  let known = proved;
+  let by = verdict;
+  const later = tip === null ? null : at(tip);
+  const laterIn = later === null ? null : unitMergeVerdict(dir, integration, later);
+  if (later !== null && laterIn?.merged) [known, by] = [later, laterIn];
+  const more = known === result ? null : known;
+  if (by.how === "ancestry") {
+    const meets = tip === null ? "" : gitIn(dir, ["merge-base", tip, integration]).out.trim();
+    const end = mergeThatTook(dir, integration, result, by.commit)?.side ?? (meets !== "" && isAncestor(dir, by.commit, meets) ? meets : by.commit);
+    return end === by.commit ? more : at(end);
+  }
+  // Only a commit that brought the whole result says what came with it; with
+  // the last head not here, a file the branch had before reads as a new one.
+  const head = result.heads.at(-1) ?? "";
+  const taken = gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok ? at(by.commit, `${by.commit}^`) : null;
+  if (taken === null || !Object.keys(known.paths).every((path) => path in taken.paths)) return more;
+  const beside = Object.entries(taken.paths).filter(([path]) => !(path in known.paths));
+  return beside.length === 0 ? more : { ...known, paths: { ...known.paths, ...Object.fromEntries(beside) } };
 }
 
 // The Unit outputs the home's stages after the per-Unit ones read (Build and

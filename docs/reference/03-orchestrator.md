@@ -1252,8 +1252,9 @@ Home Location; the step carries one line. With `Lead Sign-off: on`, a claim with
 same while a stage is left (`workflowFinished`), at a stage boundary rather than over an open gate; once none is,
 the work's end says it waits. The person's message while it is on screen answers it
 (`engineAskAnswered`), and `checkTeamResults` records done only after the sign-off.
-The sign-off names what the result changed in each repository (`signoff.files`, `resultFiles`), and `viewWithWord`
-takes it off the view once a pushed result changed something else, so the question comes once more and says why
+The sign-off names the Unit's files in each repository as its branch had them (`signoff.files`, `resultFiles`), and it
+comes off the view once a pushed result (`viewWithWord`), or a later commit the look reads on the branch or in its merge
+(`resultVerdicts`, `resultAtTip`), changed something else, so the question comes once more and says why
 (`signedBeforeLine`; `signOff` cleared the question's mark); one with no
 `files` (an earlier release wrote it, or the lead named a pull request) holds for the take. A turn-down and a
 send-back take it off the plan.

@@ -21694,6 +21694,8 @@ function teamHomeClaims(
     } catch (e) {
       sayWithStepOnce(projectDir, `The Units' results could not be checked just now: ${errorMessage(e)}`);
     }
+    // The look may have found other code on a signed-off Unit's branch: the rows and the question go by what it found.
+    if (results.size > 0 && leadSignOffOn(readStateFile(projectDir), projectDir)) overview = readOverview();
   }
   for (const candidate of maybe) sayWithStepOnce(projectDir, mergeCandidateLine(candidate.unit, candidate.repo, candidate));
   for (const line of noHead) sayWithStepOnce(projectDir, line);
