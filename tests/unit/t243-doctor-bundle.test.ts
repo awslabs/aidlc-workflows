@@ -54,6 +54,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -1648,5 +1649,32 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(malformedReport.findings.find((f) => f.id === "project-pin-registry")?.summary).toBe(
       "Project pin registry: stale registrations: <malformed pins.json>",
     );
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("40: the shared report says a workflow was run in other clones and leaves their machine names out", () => {
+    const proj = freshProject();
+    seedCanaryIntent(proj);
+    const auditDir = join(proj, "aidlc", "spaces", "default", "intents", INTENT_SLUG, "audit");
+    rmSync(join(auditDir, "seed.md"));
+    const hosts = ["zz-orchid-laptop", "zz-quartz-desktop"];
+    hosts.forEach((host, i) => {
+      writeFileSync(
+        join(auditDir, `${host}-0a1b2c3d4e5${i}.md`),
+        `## Stage Started\n**Timestamp**: 2026-05-19T1${i}:00:00Z\n**Event**: STAGE_STARTED\n**Stage**: feasibility\n`,
+        "utf-8",
+      );
+    });
+    const { bundleDir, archivePath, out } = runExport(proj);
+    expect(bundleDir, out).not.toBeNull();
+    // The person at the terminal still sees which machines to check.
+    expect(out).toContain(`This workflow was run in other clones (${hosts.join(", ")}); this clone has no hook record for it yet`);
+    const summary = "This workflow was run in other clones; this clone has no hook record for it yet";
+    const report = JSON.parse(readFileSync(join(bundleDir!, "report.json"), "utf-8")) as { findings: { id: string; summary: string }[] };
+    expect(report.findings.find((f) => f.id === "this-workflow-was-run-in-other-clones")?.summary).toBe(summary);
+    expect(readFileSync(join(bundleDir!, "report.md"), "utf-8")).toContain(summary);
+    const shared = [...walkFiles(bundleDir!).map((f) => readFileSync(f, "utf-8")), archiveText(archivePath!)];
+    for (const host of hosts) {
+      for (const body of shared) expect(body, `${host} leaked into the export`).not.toContain(host);
+    }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

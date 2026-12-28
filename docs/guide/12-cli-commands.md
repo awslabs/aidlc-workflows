@@ -1821,6 +1821,9 @@ variables, or command output. Every emitted string is redacted: your home dir
 becomes `~`, the project root becomes `<project>`, intent ids and Unit names are
 hashed, and secret-like values are scrubbed. The project pin registry row gives
 only how many stale registrations there are, not those other projects' folders.
+The warning that a workflow was run only in other clones leaves out the machine
+names recorded in their audit shard file names; the live `--doctor` still shows
+them.
 Inputs whose real path escapes the project root
 are refused (a symlinked leaf or parent is not followed out of the tree),
 per-file and total size are capped (truncations are recorded in the manifest),

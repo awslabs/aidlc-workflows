@@ -1667,7 +1667,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
     const knownSet = new Set(known);
     const unknown = [...new Set([...names, ...rulesLevels.keys()])].filter((name) => !knownSet.has(name));
     if (unknown.length > 0) {
-      die(`Unknown plugin name(s): ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
+      die(`Unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
     }
     // A plugin kept in the list whose base is left out is paused: off for
     // everything that runs, still in the person's list.
@@ -6058,6 +6058,9 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `This workflow was run in ${clones}${hosts.length > 0 ? ` (${hosts.join(", ")})` : ""}; this clone has no hook record for it yet`,
+        // The shared report carries this row without the machine names. No
+        // count: two clones can record the same name.
+        exportLabel: `This workflow was run in ${clones}; this clone has no hook record for it yet`,
         fix:
           "nothing to fix in this clone: its hooks record this workflow once you carry on with it here. " +
           `To check the hooks where it ran, run doctor in ${hosts.length > 1 ? "those clones" : "that clone"}`,
@@ -8076,7 +8079,7 @@ function enumerateSubmodulePaths(entries: SubmoduleEntry[]): string {
   return `${paths.slice(0, 5).join(", ")} (+${paths.length - 5} more)`;
 }
 
-const LANG_BY_EXT: Record<string, string> = {
+export const LANG_BY_EXT: Record<string, string> = {
   ".ts": "TypeScript",
   ".tsx": "TypeScript",
   ".js": "JavaScript",
