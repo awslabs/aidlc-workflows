@@ -351,3 +351,52 @@ export function inspectSubagentInflight(
     oldestAgeMs,
   };
 }
+
+/**
+ * Whether the record shows that a review request's retry went to no reviewer
+ * (#4693): a helper was recorded as sent since the request, so this record
+ * holds what is sent, and no row since the retry could be the reviewer: no
+ * dispatch or completion naming it in any case, a Kiro review copy, with no
+ * name, or naming a crew, and no trace since the retry of a helper's row the
+ * log-subagent hook could not write (in `healthDir`). A worktree, whose reviewers' rows land in
+ * another record, reads as false, as does every doubt.
+ * shortcut: a chat that is not the workflow's participant writes no dispatch
+ * row, so a reviewer it sends reads as not sent; the second retry is spent
+ * either way. Upgrade if such sends get their own trace.
+ */
+export function retryReachedNoReviewer(
+  projectDir: string,
+  healthDir: string,
+  events: ReadonlyArray<AuditShardEvent>,
+  reviewer: string,
+  request: AuditShardEvent,
+  retry: AuditShardEvent,
+): boolean {
+  try {
+    if (existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) return false;
+    const name = reviewer.toLowerCase();
+    let recordsSends = false;
+    for (const row of events) {
+      if (row.event !== "SUBAGENT_DISPATCHED" && row.event !== "SUBAGENT_COMPLETED") continue;
+      if (row.event === "SUBAGENT_DISPATCHED" && !attemptEventDefinitelyBefore(row, request)) recordsSends = true;
+      if (attemptEventDefinitelyBefore(row, retry)) continue;
+      const agent = (auditBlockField(row.block, "Agent Type") ?? "").trim().toLowerCase();
+      if (
+        agent === "" || agent === "unknown" || agent.includes(",") || agent.includes(name) ||
+        agent.startsWith("aidlc-scoped-review-")
+      ) return false;
+    }
+    if (!recordsSends) return false;
+    const retried = Date.parse(retry.timestamp);
+    if (!Number.isFinite(retried)) return false;
+    const drops = join(healthDir, "log-subagent.drops");
+    if (!existsSync(drops)) return true;
+    return readFileSync(drops, "utf-8").split("\n").every((line) => {
+      if (line.trim() === "") return true;
+      const at = Date.parse(line.split("\t", 1)[0]);
+      return Number.isFinite(at) && at < retried;
+    });
+  } catch {
+    return false;
+  }
+}
