@@ -165,24 +165,30 @@ describe("t234 adversarial review contract pins (reviewer-as-verifier)", () => {
     );
   });
 
-  test("architecture review uses supplied sensor evidence and only commands the brief names", () => {
-    // These are the actual prompts and example sent to the reviewer, not
-    // TypeScript implementation details. Pin the authored and shipped text.
+  test("reviewer guidance asks only for commands named in the brief", () => {
     for (const root of [join(REPO_ROOT, "core"), join(REPO_ROOT, "dist", "claude", ".claude")]) {
-      const persona = readFileSync(join(root, "agents", "aidlc-architecture-reviewer-agent.md"), "utf-8");
-      const guidance = readFileSync(join(root, "knowledge", "aidlc-architecture-reviewer-agent", "reviewing.md"), "utf-8");
+      const read = (...path: string[]) => readFileSync(join(root, ...path), "utf-8");
+      const protocol = read("aidlc-common", "protocols", "stage-protocol-reviewer.md");
+      const unit = read("aidlc-common", "protocols", "stage-protocol-reviewer-unit.md");
+      const product = read("agents", "aidlc-product-lead-agent.md");
+      const persona = read("agents", "aidlc-architecture-reviewer-agent.md");
+      const guidance = read("knowledge", "aidlc-architecture-reviewer-agent", "reviewing.md");
+      for (const text of [protocol, unit, product, persona, guidance]) {
+        expect(text).not.toMatch(/validation tools/i);
+      }
       for (const text of [persona, guidance]) {
-        expect(text).not.toMatch(/If the stage definition lists validation tools/i);
+        expect(text).not.toMatch(/sensor results?/i);
         expect(text).not.toContain("validate-domain-model");
         expect(text).not.toContain("validate-entities");
-        expect(text).toContain("sensor results");
         expect(text).toContain("commands the brief names");
       }
-      expect(persona).not.toContain("~5 running validation tools");
+      expect(guidance).not.toContain("### Validation Tool Results");
+      expect(protocol).toContain("test_command");
+      expect(unit).toContain("unit-test-instructions.md");
+      expect(unit).toContain("Construction Verification Command");
       expect(persona).toContain("Unit's test command");
       expect(persona).toContain("recorded verification command");
       expect(persona).toContain("a missing run is never by itself grounds for NOT-READY");
-      expect(guidance).not.toContain("### Validation Tool Results");
     }
   });
 

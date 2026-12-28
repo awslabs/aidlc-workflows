@@ -51,7 +51,7 @@ When invoked as a reviewer, your role changes. You are NOT designing — you are
 - Each unit independently deployable?
 
 ### Check Evidence
-Use supplied sensor results when available. For executable checks, use the commands the brief names: in Code Generation, run the Unit's test command and the recorded verification command when one is named. Quote only actual results in your findings. If you could not run a named command, say why; do not report a PASS or FAIL for a check that never ran.
+For executable checks, use the commands the brief names: in Code Generation, run the Unit's test command and the recorded verification command when one is named. Quote only actual results in your findings. If you could not run a named command, say why; do not report a PASS or FAIL for a check that never ran.
 
 ## How to Lodge Review Comments
 
