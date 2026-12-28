@@ -67,7 +67,7 @@ import {
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AIDLC_SRC,
@@ -996,4 +996,91 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
       expect(readFileSync(file, "utf-8")).toContain(again);
     });
   }
+});
+
+// persist puts a new file in the place of the project.md or team.md a kept
+// learning lands in, and the new file takes the permission bits of the one it
+// replaces: a file kept at 640 stays 640, and a read-only one takes the rule
+// and is read-only again.
+describe("persist keeps the mode of the rules file it replaces", () => {
+  const modeOf = (path: string): number => lstatSync(path).mode & 0o777;
+
+  // The space's rules file of `scope`, there with one heading line.
+  function rulesFile(pd: string, scope: "project" | "team"): string {
+    const memory = join(pd, "aidlc", "spaces", DEFAULT_SPACE, "memory");
+    mkdirSync(memory, { recursive: true });
+    const file = join(memory, `${scope}.md`);
+    writeFileSync(file, `# ${scope}\n`, "utf-8");
+    return file;
+  }
+
+  // The mode a file made now gets (0666 less the umask the tools run under too).
+  function newFileMode(pd: string): number {
+    const beside = join(pd, "a-new-file");
+    writeFileSync(beside, "");
+    return modeOf(beside);
+  }
+
+  // Windows keeps one part of a mode, a file's read-only mark: 600 and 640
+  // cannot be set or told apart there.
+  test.skipIf(process.platform === "win32")("a project.md set to 640 is 640 after a kept learning, and a team.md set to 600 after a team-scope one", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    const team = rulesFile(pd, "team");
+    chmodSync(project, 0o640);
+    chmodSync(team, 0o600);
+
+    const first = runPersist(pd, selectionsFile(pd, "mode-project", "The project rule keeps its file's mode"));
+    expect(first.status, first.out).toBe(0);
+    expect(readFileSync(project, "utf-8")).toContain("The project rule keeps its file's mode");
+    expect(modeOf(project)).toBe(0o640);
+
+    const second = runPersist(
+      pd,
+      selectionsFile(pd, "mode-team", "The team rule keeps its file's mode", { scope: "team", candidateId: "c2" }),
+    );
+    expect(second.status, second.out).toBe(0);
+    expect(readFileSync(team, "utf-8")).toContain("The team rule keeps its file's mode");
+    expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: 0o600, project: 0o640 });
+  });
+
+  test("a read-only project.md takes the kept learning and is read-only again", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    chmodSync(project, 0o444);
+    try {
+      // The file cannot be written before the save.
+      expect(modeOf(project) & 0o222).toBe(0);
+
+      const result = runPersist(pd, selectionsFile(pd, "read-only-project", "A read-only project.md still learns"));
+      expect(result.status, result.out).toBe(0);
+      expect(readFileSync(project, "utf-8")).toContain("A read-only project.md still learns");
+      expect(modeOf(project)).toBe(0o444);
+    } finally {
+      chmodSync(project, 0o644);
+    }
+  });
+
+  test("a project.md that is not there yet is made with the mode any new file gets", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    rmSync(project);
+
+    const result = runPersist(pd, selectionsFile(pd, "new-project", "A new project.md gets a new file's mode"));
+    expect(result.status, result.out).toBe(0);
+    expect(readFileSync(project, "utf-8")).toContain("A new project.md gets a new file's mode");
+    expect(modeOf(project)).toBe(newFileMode(pd));
+  });
+
+  test("a project.md with the mode a new file gets keeps it", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    const plain = newFileMode(pd);
+    chmodSync(project, plain);
+
+    const result = runPersist(pd, selectionsFile(pd, "plain-project", "A plain project.md keeps its mode"));
+    expect(result.status, result.out).toBe(0);
+    expect(readFileSync(project, "utf-8")).toContain("A plain project.md keeps its mode");
+    expect(modeOf(project)).toBe(plain);
+  });
 });
