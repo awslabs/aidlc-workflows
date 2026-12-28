@@ -3,15 +3,16 @@
 // The lead's sign-off of a Unit in two code repositories, after a commit made by hand in one of them: asked once more
 // for the Unit, also where the other repository is merged already, and done once both are merged and the new sign-off
 // is given. A commit that comes after its repository's merge is no part of what went in. And a code repository that cannot
-// be read in the lead's project: their yes and their word that it merged are taken there as the record stands.
+// be read in the lead's project: their yes and their word that it merged are taken there as the record stands. Last, the
+// project's own repository listed by a name: AI-DLC's own files stay left out of it.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { AGAIN, asked, noticesOf, shown } from "../harness/signed-off-unit.ts";
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { AGAIN, aliceLooks, asked, byHand, noticesOf, shown } from "../harness/signed-off-unit.ts";
 import {
-  cleanupTeamBuild, codeGenerated, commitOnHost, git, mergeOnHost, next, ORCH, planWordAt, refundsTaken, run, teamWorkspace, tempDir,
-  UNIT,
+  cleanupTeamBuild, cloneCode, cloneOf, codeGenerated, codeHost, commitOnHost, git, makeHome, mergeOnHost, next, ORCH, planWordAt,
+  refundsTaken, run, sharePlan, STATE, takeIn, teamWorkspace, tempDir, UNIT,
 } from "../harness/team-build.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 
@@ -20,14 +21,16 @@ setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
 
 const REVIEWED = { "lib/refund.ts": "export const refund = 1; // reviewed\n" };
+const TOOL_FILE = { ".claude/settings.json": "{}\n" };
 
-// refunds built in checkout-api and billing and pushed through AI-DLC, the sign-off switched on and not given yet.
-function pushedInTwo(): ReturnType<typeof refundsTaken> {
+// refunds built in checkout-api and billing and pushed through AI-DLC, the sign-off switched on and not given yet; with
+// `signOff` false it is off.
+function pushedInTwo(signOff = true): ReturnType<typeof refundsTaken> {
   const taken = refundsTaken();
   codeGenerated(taken.alice, taken.record);
   const pushed = run(UNIT, ["push"], taken.alice);
   expect(pushed.status, pushed.out).toBe(0);
-  expect(run(UNIT, ["lead-sign-off", "on"], taken.home.dir).status).toBe(0);
+  if (signOff) expect(run(UNIT, ["lead-sign-off", "on"], taken.home.dir).status).toBe(0);
   return taken;
 }
 
@@ -57,6 +60,18 @@ describe("a commit by hand in one of a Unit's two code repositories after the si
     const done = next(home.dir);
     expect(done.ask_type, shown(done)).toBeUndefined();
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
+  });
+
+  // Beside the project's own repository a sign-off leaves out .aidlc-source-paths.json alone, so a tool's folder counts here.
+  test("of .claude/settings.json alone is asked about, and that yes holds", () => {
+    const { home, alice } = signedOffInTwo();
+    byHand(join(alice, "billing"), TOOL_FILE);
+    const step = next(home.dir);
+    expect(asked(step), shown(step)).toEqual(["unit-signoff",
+      `refunds came back from alice: checkout-api not merged yet, billing not merged yet (0 of 2 merged). ${AGAIN}`]);
+    signs(home.dir);
+    const after = next(home.dir);
+    expect(after.ask_type, shown(after)).toBeUndefined();
   });
 
   test("is asked about where the other repository's merge is on the plan already", () => {
@@ -99,6 +114,18 @@ describe("a commit by hand in one of a Unit's two code repositories after the si
     expect(step.ask_type, shown(step)).toBeUndefined();
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
   });
+});
+
+test("with the lead's sign-off off, a commit by hand of .claude/settings.json alone in a code repository: nothing is asked, and it is done at the merge", () => {
+  const { hosts, home, alice } = pushedInTwo(false);
+  byHand(join(alice, "billing"), TOOL_FILE);
+  const before = next(home.dir);
+  expect(before.ask_type, shown(before)).toBeUndefined();
+  expect(planWordAt(home, "refunds")?.done).toBeUndefined();
+  for (const host of Object.values(hosts)) mergeOnHost(host, "refunds", "squash");
+  const after = next(home.dir);
+  expect(after.ask_type, shown(after)).toBeUndefined();
+  expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
 });
 
 // What the lead brought, or a host that is away: their yes and their word that it merged go on the plan all the same,
@@ -220,6 +247,81 @@ describe("a code repository AI-DLC cannot read in the lead's project", () => {
       }
       const after = next(home.dir);
       expect(after.ask_type, shown(after)).toBeUndefined();
+    });
+  }
+});
+
+// The project's own repository listed by a name at "." beside billing, as the first repository added to work that kept its
+// code in the project leaves it. The Unit's record has it by that name; what a sign-off leaves out there is the same.
+describe("a Unit in the project's own repository, listed by a name beside another one", () => {
+  const UNITS = "# Unit dependencies\n\n```yaml\nunits:\n" +
+    "  - name: refunds\n    kind: service\n    repos: [billing, shop]\n    depends_on: []\n" +
+    "  - name: reporting\n    kind: service\n    repos: [billing]\n    depends_on: [refunds]\n```\n";
+
+  // refunds built by alice in her clone of the project and in billing, pushed through AI-DLC and signed off by the lead.
+  function signedOffByName(): { home: ReturnType<typeof sharePlan>; billing: string; alice: string } {
+    const billing = codeHost("billing");
+    const made = makeHome({ repos: { billing }, dependencies: UNITS });
+    const registry = join(made.dir, "aidlc", "spaces", "default", "intents", "intents.json");
+    const works = JSON.parse(readFileSync(registry, "utf-8")) as Array<Record<string, unknown>>;
+    works[0].repos = ["billing", "shop"];
+    writeFileSync(registry, `${JSON.stringify(works, null, 2)}\n`);
+    writeFileSync(join(made.dir, "repos.json"),
+      `${JSON.stringify({ repos: [{ name: "billing", url: billing }, { name: "shop", path: ".", url: made.remote }] }, null, 2)}\n`);
+    expect(run(STATE, ["set-unit-ownership", "team"], made.dir).status).toBe(0);
+    git(made.dir, ["add", "-A"]);
+    git(made.dir, ["commit", "-q", "-m", "teams, billing beside the project"]);
+    git(made.dir, ["push", "-q", "origin", "main"]);
+    const home = sharePlan(made);
+    const alice = cloneOf(made.remote, "alice");
+    cloneCode(billing, alice, "billing", "alice");
+    const took = takeIn("payments", ["refunds", "--plan", home.id8, "--from", Object.values(home.hosts)[0]], alice);
+    expect(took.status, took.out).toBe(0);
+    const intents = join(alice, "aidlc", "spaces", "payments", "intents");
+    const stage = join(intents, readdirSync(intents).find((name) => name.endsWith("-refunds"))!, "construction", "refunds", "code-generation");
+    for (const [path, text] of [
+      [join(alice, "billing", "lib", "refund.ts"), "export const refund = 1;\n"],
+      [join(alice, "src", "refunds.ts"), "export const refunds = 1;\n"],
+      [join(stage, "code-summary.md"), "# Code summary\n\nRefunds.\n"],
+      [join(stage, "source-manifest.json"), `${JSON.stringify({
+        stage: "code-generation", unit: "refunds", version: 1,
+        writes: [{ repo: "billing", path: "lib/refund.ts" }, { repo: "shop", path: "src/refunds.ts" }],
+      })}\n`],
+    ]) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+    const pushed = run(UNIT, ["push"], alice);
+    expect(pushed.status, pushed.out).toBe(0);
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    signs(home.dir);
+    const step = next(home.dir);
+    expect(step.ask_type, shown(step)).toBeUndefined();
+    return { home, billing, alice };
+  }
+
+  // What the builder's own git brings: the notes a push leaves uncommitted there, and one file of a tool's folder.
+  for (const [what, commits] of [
+    ["AI-DLC's own notes", (alice: string) => {
+      git(alice, ["add", "--", "aidlc/"]);
+      git(alice, ["commit", "-q", "-m", "the notes"]);
+      expect(git(alice, ["diff", "--name-only", "HEAD^", "HEAD"]).split("\n").filter((path) => !path.startsWith("aidlc/"))).toEqual([]);
+      git(alice, ["push", "-q", "origin", "HEAD:refs/heads/refunds"]);
+    }],
+    [".claude/settings.json", (alice: string) => byHand(alice, TOOL_FILE)],
+  ] as const) {
+    test(`a commit of ${what} alone is not asked about, also after a step of the builder, and it is done at the merge`, () => {
+      const { home, billing, alice } = signedOffByName();
+      commits(alice);
+      const step = next(home.dir);
+      expect(step.ask_type, shown(step)).toBeUndefined();
+      aliceLooks(alice);
+      const after = next(home.dir);
+      expect(after.ask_type, shown(after)).toBeUndefined();
+      for (const host of [billing, home.remote]) mergeOnHost(host, "refunds", "squash");
+      const done = next(home.dir);
+      expect(done.ask_type, shown(done)).toBeUndefined();
+      expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
     });
   }
 });

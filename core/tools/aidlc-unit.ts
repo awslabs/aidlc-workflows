@@ -2396,11 +2396,13 @@ function withCodeNow(payload: UnitClaimPayload, now: CodeNow): UnitClaimPayload 
 // Whether a path of a repo is AI-DLC's own and not the Unit's code, so a later
 // commit of it keeps the lead's sign-off. The one place that says which files
 // those are: the rule a Unit's source accounting reads (aidlcOwnedSourceKey).
+// The project's own repository is told by where it is: the work can list it by a name.
 function leftOutOfTheCode(pd: string, repo: string): (path: string) => boolean {
+  const inProject = repo === "." || repoIsWorkspace(pd, repo);
   let own: ((pathKey: string) => boolean) | undefined;
   return (path) => {
     own ??= aidlcOwnedSourceKey(pd);
-    return own(sourcePathKey(repo === "." ? "" : repo, path));
+    return own(sourcePathKey(inProject ? "" : repo, path));
   };
 }
 
