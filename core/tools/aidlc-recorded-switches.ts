@@ -670,7 +670,9 @@ export function markSwitchOffNoticesSaid(projectDir: string, env: NodeJS.Process
 /**
  * Record how `config flags` changed the switches in one settings file, after
  * the write succeeded, and return what the person should read now: a line for
- * each check it turned off, and one for each it turned back on. A check it
+ * each check it turned off, and one for each it turned back on. A cleared
+ * switch that is not one of the person's checks (sensors, learnings) gets a line
+ * only while the piece of work alone still keeps its setting off. A check it
  * recorded off that the environment keeps from turning off gets the line that
  * says so (overriddenRecordingLine). A caller that already names the other
  * files still recording a cleared switch passes `otherFiles: false`, so the
@@ -690,7 +692,14 @@ export function recordSwitchChange(
   const after = new Set<string>(next?.flags?.bypasses ?? []);
   const added = PERSON_CHECK_SWITCHES.filter((name) => after.has(name) && !before.has(name));
   const removed = PERSON_CHECK_SWITCHES.filter((name) => before.has(name) && !after.has(name));
-  if (added.length === 0 && removed.length === 0) return [];
+  const heldLines = [...before].flatMap((recorded) => {
+    const name = recorded as RecordableProjectBypass;
+    const subject = backOnSubject(name);
+    if (after.has(name) || subject === null || PERSON_CHECK_SWITCHES.includes(name)) return [];
+    const held = heldByWorkAlone(projectDir, name, env);
+    return held === null ? [] : [clearedButHeldLine(subject, target, held.source)];
+  });
+  if (added.length === 0 && removed.length === 0) return heldLines;
   // Their words are behind a switch the agent set from their chat only through
   // the message the command named, proved theirs; with none named the record
   // claims nothing of theirs. A command they ran themselves, at their own
@@ -747,7 +756,7 @@ export function recordSwitchChange(
         : clearedButHeldLine(backOnSubject(name)!, target, held.source));
     }
   }
-  return lines;
+  return [...lines, ...heldLines];
 }
 
 /**
@@ -771,6 +780,17 @@ export function unrecordedSwitchLine(
   const held = heldOffByWork(projectDir, name, env);
   if (held !== null) return `${named}, but it is off for this piece of work: ${held.source}.`;
   return `The ${label}${settingPurpose(label)} is not off for this project, so there is nothing to turn back on.`;
+}
+
+// The piece of work's hold on a setting nothing else keeps off any more: null
+// while the environment or a settings file still does. A cleared switch's line
+// and the open work line both ask here.
+export function heldByWorkAlone(
+  projectDir: string,
+  name: RecordableProjectBypass,
+  env: NodeJS.ProcessEnv,
+): { source: string; key: string } | null {
+  return keptOffBy(projectDir, name, env) === null ? heldOffByWork(projectDir, name, env) : null;
 }
 
 // `changeControlSourceLabel` adds "from " to other sources (such as `scope bugfix`
