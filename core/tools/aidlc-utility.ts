@@ -8079,7 +8079,7 @@ function enumerateSubmodulePaths(entries: SubmoduleEntry[]): string {
   return `${paths.slice(0, 5).join(", ")} (+${paths.length - 5} more)`;
 }
 
-const LANG_BY_EXT: Record<string, string> = {
+export const LANG_BY_EXT: Record<string, string> = {
   ".ts": "TypeScript",
   ".tsx": "TypeScript",
   ".js": "JavaScript",
