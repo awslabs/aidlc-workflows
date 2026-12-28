@@ -2,14 +2,16 @@
 //
 // What keeps the lead's sign-off: a push that changes none of the Unit's code (AI-DLC's own files, what main brought),
 // also once the builder's AI-DLC has read the branch, before the merge or after it. A tool AI-DLC does not run in here
-// yet is the one case where its root files count as code. With the sign-off off nothing is asked at all.
+// yet is the one case where its root files count as code. With the sign-off off nothing is asked at all, and a merge is
+// found also where AI-DLC's own files went in with the Unit's code.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import {
-  aliceLooks, asked, byHand, type Files, FIX, isDone, merges, NOT_MERGED, rebaseOnHost, shown, signedOff, signs, updateBranchOnHost,
+  aliceLooks, asked, byHand, type Files, FIX, isDone, merges, NOT_MERGED, noticesOf, rebaseOnHost, shown, signedOff, signs,
+  updateBranchOnHost, wordOf,
 } from "../harness/signed-off-unit.ts";
 import { cleanupTeamBuild, next } from "../harness/team-build.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
@@ -20,9 +22,9 @@ afterEach(cleanupTeamBuild);
 
 const thenLooks = (looks: boolean): string => (looks ? ", then a step of the builder inside the Unit" : "");
 
-describe("a push that changes none of the Unit's code after the sign-off", () => {
-  const OWN_FILES = { ".claude/skills/test-pro-validation/SKILL.md": "# Validation\n", ".claude/settings.json": "{}\n" };
+const OWN_FILES = { ".claude/skills/test-pro-validation/SKILL.md": "# Validation\n", ".claude/settings.json": "{}\n" };
 
+describe("a push that changes none of the Unit's code after the sign-off", () => {
   for (const looks of [false, true]) {
     test(`AI-DLC's own files${thenLooks(looks)}: not asked, and done at the merge`, () => {
       const { home, alice } = signedOff();
@@ -111,4 +113,28 @@ test("with the lead's sign-off off, a commit pushed by hand changes nothing: the
   byHand(alice, FIX);
   merges(home, "merge");
   isDone(home);
+});
+
+// Where AI-DLC's own files came alone, the files on record prove the merge. With a fix beside them it is the later commit
+// that proves it, and those files are no part of how it is read.
+describe("with the lead's sign-off off, AI-DLC's own files pushed by hand", () => {
+  for (const [what, files] of [["alone", OWN_FILES], ["with a fix to the Unit's code", { ...OWN_FILES, ...FIX }]] as const) {
+    for (const how of ["squash", "rebase"] as const) {
+      for (const looks of [false, true]) {
+        test(`${what}${thenLooks(looks)}, merged (${how}): nothing asked, and the Unit is done at the merge`, () => {
+          const { home, alice } = signedOff({ signOff: false });
+          byHand(alice, files);
+          if (looks) aliceLooks(alice);
+          const before = next(home.dir);
+          expect(before.ask_type, shown(before)).toBeUndefined();
+          expect(wordOf(home).done, shown(before)).toBeUndefined();
+          merges(home, how);
+          const after = next(home.dir);
+          expect(after.ask_type, shown(after)).toBeUndefined();
+          expect(noticesOf(after)).toContain("refunds is merged in the repo. Written on the plan.");
+          expect(wordOf(home).done).toBe(true);
+        });
+      }
+    }
+  }
 });
