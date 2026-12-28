@@ -961,7 +961,7 @@ describe("finding #13 (#4379) — persist must not write team.md / project.md th
 
       const result = runPersist(pd, selectionsFile(pd, `hardlinked-${scope}`, text, { scope }));
       expectRefused(pd, result, text);
-      expect(result.out).toContain(`${join(memoryRel, `${scope}.md`)} is a hardlink`);
+      expect(result.out).toContain(`aidlc/spaces/${DEFAULT_SPACE}/memory/${scope}.md is a hardlink`);
       expect(readFileSync(target, "utf-8")).toBe(before);
       expect(readFileSync(file, "utf-8")).toBe(before);
     });
