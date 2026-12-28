@@ -1191,8 +1191,13 @@ the lead's project that you count merged in your own words is done on that word:
 is nothing to sign off.
 
 Your sign-off covers the Unit's code in each repository AI-DLC pushed it to, as it
-is there when you give it. AI-DLC's own files, your AI tools' folders and the root
-files they share with you (AGENTS.md, .gitignore, .mcp.json) are not part of it. If
+is there when you give it. In the project's own repository these are not part of it:
+the aidlc/ folder; the folders .claude, .codex, .cursor, .kiro, .opencode and .aidlc;
+AI-DLC's own entries in .github and .agents, as your own project folder has them, and
+.vscode/settings.json where AI-DLC is set up for Copilot; and the root files that a
+tool AI-DLC is set up for shares with you, such as AGENTS.md, .gitignore and
+.mcp.json. In a code repository of its own, a tool's folder or one of those root files
+counts like any other file. If
 a later push changes that code, by hand or through AI-DLC, the question comes once
 more, as it does for a new push after a turn-down or a send-back. AI-DLC cannot ask
 about a commit that was merged by a rebase or a fast-forward before it could read
