@@ -26004,7 +26004,7 @@ function validateUnitSourceManifestBytes(
   const allowedTopLevel = new Set(["stage", "unit", "version", "writes"]);
   const unknownTopLevel = Object.keys(value).filter((key) => !allowedTopLevel.has(key));
   if (unknownTopLevel.length > 0) {
-    return { ok: false, reason: `source-manifest.json has unknown field(s): ${unknownTopLevel.sort().join(", ")}` };
+    return { ok: false, reason: `source-manifest.json has unknown field(s): ${unknownTopLevel.sort().join(", ")}; allowed: ${[...allowedTopLevel].join(", ")}` };
   }
   if (value.stage !== stageSlug) return { ok: false, reason: `stage must equal ${JSON.stringify(stageSlug)}` };
   if (value.unit !== unit) return { ok: false, reason: `unit must equal ${JSON.stringify(unit)}` };
@@ -26099,7 +26099,10 @@ function validateUnitSourceManifestBytes(
     const allowedWriteFields = new Set(["repo", "path"]);
     const unknownWriteFields = Object.keys(write).filter((key) => !allowedWriteFields.has(key));
     if (unknownWriteFields.length > 0) {
-      return { ok: false, reason: `writes[${index}] has unknown field(s): ${unknownWriteFields.sort().join(", ")}` };
+      // With no recorded repo (a Bolt's worktree has none) every `repo` is refused
+      // below, so it is listed there only when the write already has that field.
+      const usable = [...allowedWriteFields].filter((key) => key !== "repo" || recordedRepos.length > 0 || "repo" in write);
+      return { ok: false, reason: `writes[${index}] has unknown field(s): ${unknownWriteFields.sort().join(", ")}; allowed: ${usable.join(", ")}` };
     }
     if (typeof write.path !== "string") return { ok: false, reason: `writes[${index}].path must be a string` };
     if ("repo" in write && typeof write.repo !== "string") {
