@@ -6058,6 +6058,9 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `This workflow was run in ${clones}${hosts.length > 0 ? ` (${hosts.join(", ")})` : ""}; this clone has no hook record for it yet`,
+        // The shared report carries this row without the machine names. No
+        // count: two clones can record the same name.
+        exportLabel: `This workflow was run in ${clones}; this clone has no hook record for it yet`,
         fix:
           "nothing to fix in this clone: its hooks record this workflow once you carry on with it here. " +
           `To check the hooks where it ran, run doctor in ${hosts.length > 1 ? "those clones" : "that clone"}`,
