@@ -7,7 +7,9 @@
 // pdftotext once the person installs it.
 //
 // The fixtures tests/fixtures/documents/pdf-*.pdf are synthetic: made with LibreOffice 26.8.2, tectonic (LaTeX)
-// and reportlab from invented text only (no record or workshop file went into them).
+// and reportlab from invented text only (no record or workshop file went into them). In pdf-lzw-runlength.pdf the page
+// text was packed by libtiff 4.5.1 (its LZW and PackBits), so the reader's decoders meet a writer that is not this
+// repository's; the plain PDF around it was written by hand.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -18,7 +20,7 @@ import { deflateSync } from "node:zlib";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { stubPdftotextPath } from "../harness/stub-pdftotext.ts";
 import { cleanupTestProject, createTestProject, DEFAULT_SPACE, FIXTURES_DIR, resetAidlcEnv } from "../harness/fixtures.ts";
-import { documentsDir, EXTRACT_PAGE_CAP, onboard, readIndex, shouldRetryExtraction, syncDocuments } from "../../core/tools/aidlc-knowledge.ts";
+import { documentsDir, EXTRACT_BATCH_DOC_CAP, EXTRACT_PAGE_CAP, onboard, readIndex, shouldRetryExtraction, syncDocuments } from "../../core/tools/aidlc-knowledge.ts";
 import { PDF_STREAM_INFLATE_MAX, PdfError, pdfText } from "../../core/tools/aidlc-pdf.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -111,6 +113,16 @@ function runLengthEncode(text: string): string {
   return `${parts.map((s) => (s.length > 2 && s === s[0].repeat(s.length) ? String.fromCharCode(257 - s.length) + s[0] : String.fromCharCode(s.length - 1) + s)).join("")}\x80`;
 }
 
+/** The text of pdf-lzw-runlength.pdf, line for line as it was made: page 2 has long runs of one sign, for RunLength. */
+function packedText(): string {
+  const things = "lamp kettle ladder window bucket pencil button basket carpet mirror saddle anchor".split(" ");
+  const colours = "green amber violet silver copper scarlet ivory teal".split(" ");
+  const line = (page: number, k: number) => page === 2 && k % 3 === 0
+    ? "=".repeat(20 + 7 * k)
+    : `${page}.${k + 1} The ${colours[(k * 5 + page) % 8]} ${things[(k * 7 + page) % 12]} no. ${(k * 7919) % 9973} stands by ${(k * 31) % 97} ${things[(k * 11 + 3 * page) % 12]}s (shelf ${(k * 13) % 41}).`;
+  return [160, 24, 60].map((count, n) => `${Array.from({ length: count }, (_, k) => line(n + 1, k)).join("\n")}\n\f`).join("");
+}
+
 /** Runs `body` (with the knowledge module as `kb`) in a child whose PATH is empty, so no pdftotext is on it on
  *  any machine; returns what `body` returns. */
 function withoutPdftotext<T>(p: string, body: string, extraEnv: Record<string, string> = {}): T {
@@ -145,7 +157,7 @@ describe("t-knowledge-pdf-fallback: a PDF is read where pdftotext is missing", (
     const p = project();
     const out = extractWithout(p, put(p, "handbook.pdf", fixture("pdf-libreoffice.pdf")));
     expect(out.record.state).toBe("extracted");
-    expect(out.record.extractor).toEqual({ name: "builtin-pdf", version: "1" });
+    expect(out.record.extractor).toEqual({ name: "builtin-pdf", version: "2" });
     expect(out.record.truncated).toBe(false);
     for (const line of ["Settlement handbook", "Writer token OKAPI-1180 closes the first section.", "Legacy field New field Rule", "POST_DT posted_at UTC, token GECKO-7127", "Third step: report token LEMUR-3391."]) {
       expect(out.text).toContain(line);
@@ -161,7 +173,7 @@ describe("t-knowledge-pdf-fallback: a PDF is read where pdftotext is missing", (
     expect(open.text).toContain("NUMBAT-7741");
     const locked = extractWithout(p, put(p, "locked.pdf", fixture("pdf-rc4-open-password.pdf")));
     expect(locked.record.state).toBe("extraction_failed");
-    expect(locked.record.extractor).toEqual({ name: "builtin-pdf", version: "1" });
+    expect(locked.record.extractor).toEqual({ name: "builtin-pdf", version: "2" });
     expect(locked.record.reason).toBe("AI-DLC could not read it as a PDF: it is protected by a password");
     expect(locked.record.detectedType).toBe("application/pdf");
   });
@@ -170,7 +182,7 @@ describe("t-knowledge-pdf-fallback: a PDF is read where pdftotext is missing", (
     const p = project();
     const blank = extractWithout(p, put(p, "blank.pdf", minimalPdf([""])));
     expect(blank.record.state).toBe("no_extractable_text");
-    expect(blank.record.extractor).toEqual({ name: "builtin-pdf", version: "1" });
+    expect(blank.record.extractor).toEqual({ name: "builtin-pdf", version: "2" });
     const broken = extractWithout(p, put(p, "broken.pdf", "%PDF-1.4\n"));
     expect(broken.record.state).toBe("extraction_failed");
     expect(broken.record.reason).toStartWith("AI-DLC could not read it as a PDF: it is damaged");
@@ -210,7 +222,64 @@ describe("t-knowledge-pdf-fallback: a PDF is read where pdftotext is missing", (
     expect(rows.first).toBe(1);
     expect(rows.second).toBe(0);
     expect(rows.state.state).toBe("extracted");
-    expect(rows.state.extractor).toEqual({ name: "builtin-pdf", version: "1" });
+    expect(rows.state.extractor).toEqual({ name: "builtin-pdf", version: "2" });
+  });
+
+  test("a PDF the older reader failed on is tried once more by the next sync, whether it reads now or fails again, and one that read well is left alone", () => {
+    const p = project();
+    put(p, "packed.pdf", fixture("pdf-lzw-runlength.pdf"));
+    put(p, "locked.pdf", fixture("pdf-rc4-open-password.pdf"));
+    put(p, "handbook.pdf", fixture("pdf-libreoffice.pdf"));
+    interface Row { source: { path: string }; extraction: { state: string; extractor: { name: string; version: string }; reason?: string } }
+    const out = withoutPdftotext<{ old: Row[]; first: string[]; then: Row[]; text: string; second: string[]; same: boolean; newer: boolean }>(p, `
+      const p = ${JSON.stringify(p)};
+      const failed = {
+        "documents/packed.pdf": "AI-DLC could not read it as a PDF: it is compressed with LZWDecode, which AI-DLC's reader does not decode (pdftotext does)",
+        "documents/locked.pdf": "AI-DLC could not read it as a PDF: it is protected by a password",
+      };
+      kb.onboard(p, "default", undefined, ${JSON.stringify(NOW)});
+      const index = kb.readIndex(p, "default");
+      for (const row of index.documents) {
+        const extractor = { name: "builtin-pdf", version: "1" }, reason = failed[row.source.path];
+        if (reason === undefined) { row.extraction = { ...row.extraction, extractor }; continue; }
+        row.extraction = { state: "extraction_failed", extractor, detectedType: "application/pdf", reason };
+        delete row.content;
+        delete row.content_sha256;
+      }
+      kb.writeIndex(p, "default", index);
+      const rows = () => kb.readIndex(p, "default").documents;
+      const sync = () => kb.syncDocuments(p, "default", ${JSON.stringify(NOW)}).changes.filter((c) => c.change !== "unchanged").map((c) => c.change + " " + c.path).sort();
+      const old = rows(), first = sync(), then = rows(), stored = JSON.stringify(then), second = sync();
+      const packed = then.find((row) => row.source.path === "documents/packed.pdf");
+      const newer = { ...packed, extraction: { ...old.find((row) => row.id === packed.id).extraction, extractor: { name: "builtin-pdf", version: "9" } } };
+      return { old, first, then, text: kb.showDocument(p, "default", packed.id).content, second, same: JSON.stringify(rows()) === stored, newer: kb.shouldRetryExtraction(newer, "") };`);
+    const row = (rows: Row[], name: string) => rows.find((one) => one.source.path === `documents/${name}`)!;
+    expect(out.first).toEqual(["retried documents/locked.pdf", "retried documents/packed.pdf"]);
+    expect(row(out.then, "packed.pdf").extraction).toMatchObject({ state: "extracted", extractor: { name: "builtin-pdf", version: "2" } });
+    expect(out.text).toBe(packedText());
+    expect(row(out.then, "locked.pdf").extraction).toEqual({ ...row(out.old, "locked.pdf").extraction, extractor: { name: "builtin-pdf", version: "2" } });
+    expect(row(out.then, "handbook.pdf")).toEqual(row(out.old, "handbook.pdf"));
+    // Never a third time, and a row a newer AI-DLC in the team wrote is left alone.
+    expect(out.second).toEqual([]);
+    expect(out.same).toBe(true);
+    expect(out.newer).toBe(false);
+  });
+
+  test("the PDFs the older reader failed on take only the room new files leave in a sync, and the rest are tried by the next one", () => {
+    const p = project();
+    const failed = ["a.pdf", "b.pdf", "c.pdf"].map((name) => put(p, name, "%PDF-1.4\n"));
+    for (let i = 0; i < EXTRACT_BATCH_DOC_CAP - 2; i++) put(p, `new-${i}.md`, `# New ${i}\n`);
+    const out = withoutPdftotext<{ first: string[]; second: string[]; third: string[] }>(p, `
+      const p = ${JSON.stringify(p)};
+      kb.onboard(p, "default", ${JSON.stringify(failed)}, ${JSON.stringify(NOW)});
+      const index = kb.readIndex(p, "default");
+      for (const row of index.documents) row.extraction = { ...row.extraction, extractor: { name: "builtin-pdf", version: "1" } };
+      kb.writeIndex(p, "default", index);
+      const sync = () => kb.syncDocuments(p, "default", ${JSON.stringify(NOW)}).changes.filter((c) => c.change !== "unchanged").map((c) => c.change).sort();
+      return { first: sync(), second: sync(), third: sync() };`);
+    expect(out.first).toEqual([...Array<string>(EXTRACT_BATCH_DOC_CAP - 2).fill("new"), "retried", "retried"]);
+    expect(out.second).toEqual(["retried"]);
+    expect(out.third).toEqual([]);
   });
 
   test("a team's own pdftotext that is missing stays missing, and the line says to install it", () => {
@@ -223,12 +292,16 @@ describe("t-knowledge-pdf-fallback: a PDF is read where pdftotext is missing", (
     const data = JSON.parse(readFileSync(harness, "utf-8")) as Record<string, unknown>;
     data.documentExtractors = { "application/pdf": { argv: ["pdftotext", "$IN", "-"] } };
     writeFileSync(harness, JSON.stringify(data));
-    const out = withoutPdftotext<{ state: string; unread: unknown }>(p, `
+    const out = withoutPdftotext<{ state: string; unread: unknown; olderFailure: boolean }>(p, `
       const p = ${JSON.stringify(p)};
       kb.onboard(p, "default", undefined, ${JSON.stringify(NOW)});
-      return { state: kb.readIndex(p, "default").documents[0].extraction.state, unread: kb.unreadDocuments(p, "default") };`,
+      const row = kb.readIndex(p, "default").documents[0];
+      const failed = { ...row, extraction: { state: "extraction_failed", extractor: { name: "builtin-pdf", version: "1" }, detectedType: "application/pdf", reason: "it is damaged" } };
+      return { state: row.extraction.state, unread: kb.unreadDocuments(p, "default"), olderFailure: kb.shouldRetryExtraction(failed, "") };`,
     { AIDLC_RUNTIME_HARNESS_ROOT: root, AIDLC_HARNESS_DIR: ".claude" });
     expect(out.state).toBe("extractor_unavailable");
+    // Nor does AI-DLC's reader try again what it failed on before the team chose its own.
+    expect(out.olderFailure).toBe(false);
     expect(out.unread).toEqual([{ path: "documents/handbook.pdf", reason: "no-extractor" }]);
   });
 
@@ -256,7 +329,7 @@ describe.skipIf(process.platform === "win32")("t-knowledge-pdf-fallback: pdftote
       mkdirSync(process.env.PATH, { recursive: true });
       expect(onboard(p, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
       const row = readIndex(p, DEFAULT_SPACE).documents[0];
-      expect(row.extraction.extractor).toEqual({ name: "builtin-pdf", version: "1" });
+      expect(row.extraction.extractor).toEqual({ name: "builtin-pdf", version: "2" });
       expect(shouldRetryExtraction(row, join(documentsDir(p, DEFAULT_SPACE), "handbook.pdf"))).toBe(false);
       process.env.PATH = stubPdftotextPath(p, 1);
       expect(shouldRetryExtraction(row, join(documentsDir(p, DEFAULT_SPACE), "handbook.pdf"))).toBe(true);
@@ -270,6 +343,12 @@ describe.skipIf(process.platform === "win32")("t-knowledge-pdf-fallback: pdftote
 });
 
 describe("t-knowledge-pdf-fallback: the reader itself", () => {
+  test("page text another program packed with LZW and RunLength is read to the letter", () => {
+    const { text, pages } = pdfText(fixture("pdf-lzw-runlength.pdf"));
+    expect(pages).toBe(3);
+    expect(text).toBe(packedText());
+  });
+
   test("two LaTeX columns read column by column, sections in order, and a word broken at a line end joined", () => {
     const { text, pages } = pdfText(fixture("pdf-latex-two-column.pdf"));
     expect(pages).toBe(2);

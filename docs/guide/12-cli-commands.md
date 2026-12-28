@@ -656,7 +656,8 @@ limits to new and changed work, not to already-current catalog rows. Rows `sync`
 reads again unchanged (an extractor installed, a reader added) take the room the
 limits leave, and the rest are read by the following runs of `sync`. Word, Excel
 and HTML files that an older version of AI-DLC read are all read again in one `sync`,
-outside those limits. An already-reconciled catalog can be larger. When a work batch
+outside those limits. A PDF that AI-DLC's own reader could not read in an older version is
+tried once more by the next `sync`, within them. An already-reconciled catalog can be larger. When a work batch
 exceeds a cap, onboard the affected files individually before syncing again. Nothing is indexed when a cap
 is hit, so the refusal is never half-finished. A single document over 32 MiB is
 refused without being read at all; the message says so, because "refused" and "read,
