@@ -107,7 +107,8 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { memoryDirFor } from "./aidlc-graph.ts";
+import { keptRuleFile, memoryDirFor } from "./aidlc-graph.ts";
+import { memoryLinkRefusal } from "./aidlc-runtime-paths.ts";
 import { unitStageDiaryTexts, withoutWaveCopies } from "./aidlc-stage-diary.ts";
 import {
   activeIntent,
@@ -155,6 +156,7 @@ import {
   validSpaceFlag,
   withAuditLock,
   writeFileAtomic,
+  writeRecordFileNoFollow,
   harnessDir,
 } from "./aidlc-lib.ts";
 import { homeLocation, learningsCorrectionChoices, unitBuildOf } from "./aidlc-unit-teams.ts";
@@ -1019,6 +1021,30 @@ function handlePersist(args: string[], projectDir: string): void {
         (s): s is LearningSelection => s.type === "learning"
       );
 
+      // Every method file a pick lands in is read through no link before the
+      // first audit row: a linked memory folder, or a linked or hardlinked
+      // team.md / project.md, would take the rule outside the project or copy
+      // an outside file in. The write checks the path again.
+      const practiceFiles = new Map<string, { rel: string; content: string }>();
+      for (const scope of new Set(learnings.map((s) => s.scope))) {
+        const rel = keptRuleFile(pinnedSpace, scope);
+        try {
+          const target = recordFileTargetOrThrow(projectDir, rel);
+          const content = existsSync(target)
+            ? readRegularFileNoFollowOrThrow(target, `${scope}.md`).toString("utf-8")
+            : practiceFileTemplate(scope);
+          practiceFiles.set(practiceFilePath(projectDir, scope, pinnedSpace), { rel, content });
+        } catch (e) {
+          fail(
+            `cannot persist selections: ${
+              memoryLinkRefusal(projectDir, rel, "persist") ??
+                `nothing was saved: ${rel} could not be read (${errorMessage(e)}).`
+            }`,
+            1
+          );
+        }
+      }
+
       // Bucket destination files; load (or template) each once. ensureFile
       // returns { path, content } so callers never re-fetch from the Map.
       const fileContent = new Map<string, string>();
@@ -1028,9 +1054,7 @@ function handlePersist(args: string[], projectDir: string): void {
         if (existing !== undefined) {
           return { path, content: existing };
         }
-        const initial = existsSync(path)
-          ? readFileSync(path, "utf-8")
-          : practiceFileTemplate(scope);
+        const initial = practiceFiles.get(path)!.content;
         fileContent.set(path, initial);
         return { path, content: initial };
       };
@@ -1115,8 +1139,7 @@ function handlePersist(args: string[], projectDir: string): void {
       }
 
       for (const [path, content] of fileContent) {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileAtomic(path, content);
+        writeRecordFileNoFollow(projectDir, practiceFiles.get(path)!.rel, content);
       }
 
       // --- Sensors: two-write bind (manifest + stage frontmatter). ---
