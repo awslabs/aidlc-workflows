@@ -211,6 +211,7 @@ import {
   readCodeGenerationWorktreeSourceBaseline,
   validateCodeGenerationWorktreeApproval,
   validateCodeGenerationForkApproval,
+  UnitsNotBuiltAtOnceError,
   WorktreeHoldsItsOwnWorkError,
 } from "./aidlc-testing-posture.ts";
 
@@ -397,7 +398,9 @@ function swarmCheckCommand(projectDir: string, supplied: string | undefined, act
   const state = readStateFile(projectDir);
   const authorization = authorizedVerificationCommand(projectDir, state);
   if (!authorization) {
-    fail(`${action} requires an authorized Construction Verification Command. ${verificationCommandRecovery()}`);
+    const elsewhere = authorizedVerificationCommand(projectDir, state, undefined, "elsewhere")?.command;
+    fail(`${action} requires an authorized Construction Verification Command. ` +
+      verificationCommandRecovery(undefined, undefined, undefined, elsewhere));
   }
   if (supplied !== undefined) {
     let digest: string;
@@ -2998,6 +3001,7 @@ function handlePrepare(rest: string[]): void {
         }
       }
     } catch (error) {
+      if (error instanceof UnitsNotBuiltAtOnceError) fail(error.message);
       fail(`prepare source preflight failed before creating worktrees: ${error instanceof Error ? error.message : String(error)}`);
     }
   }

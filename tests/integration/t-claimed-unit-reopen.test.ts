@@ -13,7 +13,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   artifactFilename,
   auditBlockField,
@@ -118,9 +118,9 @@ function makeSeed(workflowStarted = false): { seed: string; remote: string } {
   );
   writeFileSync(
     join(seed, ".gitignore"),
-    "aidlc/.aidlc-clone-id\naidlc/.aidlc-unit-scope.json\naidlc/.aidlc-unit-parked\n" +
-      "aidlc/.aidlc-claim-generations.json\naidlc/.aidlc-unit-participant\n" +
-      "aidlc/.aidlc-claim-registry.json\naidlc/.aidlc-unit-releases/\n",
+    "aidlc/.aidlc-engine/clone-id\naidlc/.aidlc-engine/units/claimed.json\naidlc/.aidlc-engine/units/parked\n" +
+      "aidlc/.aidlc-engine/units/claim-generations.json\naidlc/.aidlc-engine/units/participant\n" +
+      "aidlc/.aidlc-engine/units/claim-registry.json\naidlc/.aidlc-engine/units/releases/\n",
   );
   if (workflowStarted) {
     mkdirSync(seededAuditDir(seed), { recursive: true });
@@ -861,4 +861,69 @@ test("claimed current Code Generation: paused change reopens the approved plan f
   expect(next(checkout, [], NAMED_CHAT)).toMatchObject({
     kind: "run-stage", stage, unit: "alpha", plan_approval: { status: "revise" },
   });
+});
+
+// The claimed Unit's Code Generation, built with no Unit receipts, after the
+// chat compacted and the reviewer asked for repairs: its build comes back, as
+// in the project's own walk, and is not held at a gate that cannot open.
+describe("a claimed checkout's build comes back for the reviewer's repairs", () => {
+  for (const [label, shape] of SHAPES) {
+    test(`${label}: after the chat compacts and the review asks for repairs, next hands back the approved build`, () => {
+      const { checkout } = claimedPastFunctionalDesign(shape, true);
+      for (const slug of [NFR, "nfr-design", "infrastructure-design"]) {
+        expect(next(checkout, [], NAMED_CHAT)).toMatchObject({ kind: "run-stage", stage: slug, unit: "alpha" });
+        workStage(checkout, "alpha", slug, 1);
+        approveStage(checkout, "alpha", slug, "awaiting-approval");
+      }
+      const stage = "code-generation";
+      expect(next(checkout, [], NAMED_CHAT)).toMatchObject({ kind: "run-stage", stage, unit: "alpha" });
+      const dir = stageDir(checkout, "alpha", stage);
+      mkdirSync(dir, { recursive: true });
+      const plan = join(dir, "code-generation-plan.md");
+      writeFileSync(plan,
+        "# Code Generation Plan\n\n## Summary\n\n- Builds: retry\n- Touches: src/\n- Tests: unit test\n\n" +
+        "## Steps\n\n- [ ] Step 1: write `src/retry.ts`\n\n" + renderTestingContract(resolveTestingPosture(checkout)));
+      writeFileSync(join(dir, "unit-test-instructions.md"), "# Unit Test Instructions\n\nRun `bun test src/retry.test.ts`.\n");
+      expect(next(checkout, [], NAMED_CHAT)).toMatchObject({ kind: "ask", ask_type: "plan-approval", stage, unit: "alpha" });
+      says(checkout, "Approve Plan");
+      const approval = run(LOG, ["answer", "--stage", stage, "--checkpoint", "plan-approval",
+        "--details", "Approve Plan", "--session", SESSION], checkout,
+      { ...NAMED_CHAT, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0" });
+      expect(approval.status, approval.out).toBe(0);
+      expect(next(checkout, [], NAMED_CHAT)).toMatchObject({
+        kind: "run-stage", stage, unit: "alpha", plan_approval: { status: "approved" },
+      });
+      writeFileSync(plan, readFileSync(plan, "utf-8").replace("- [ ] Step 1", "- [x] Step 1"));
+      mkdirSync(join(checkout, "src"), { recursive: true });
+      writeFileSync(join(checkout, "src", "retry.ts"), "export const retry = true;\n");
+      for (const name of ["code-summary", "traceability"]) {
+        writeFileSync(join(dir, artifactFilename(name)), `# ${name}\n`);
+      }
+      writeFileSync(join(dir, "source-manifest.json"), JSON.stringify({
+        stage, unit: "alpha", version: 1, writes: [{ path: "src/retry.ts" }],
+      }));
+      const compacted = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "validate-state"], {
+        cwd: checkout, encoding: "utf-8",
+        env: { ...process.env, ...NAMED_CHAT, CLAUDE_PROJECT_DIR: checkout, AIDLC_PROJECT_DIR: checkout },
+        input: JSON.stringify({ hook_event_name: "PreCompact", session_id: SESSION, cwd: checkout }),
+      });
+      expect(compacted.status, `${compacted.stdout}${compacted.stderr}`).toBe(0);
+      const review = ["review", "--stage", stage, "--reviewer", REVIEWER, "--iteration", "1", "--unit", "alpha"];
+      const requested = run(LOG, review, checkout, NAMED_CHAT);
+      expect(requested.status, requested.out).toBe(0);
+      const reviewFile = String((JSON.parse(requested.stdout.trim().split("\n").at(-1) ?? "{}") as { reviewFile?: unknown }).reviewFile ?? "");
+      expect(reviewFile, requested.out).not.toBe("");
+      mkdirSync(dirname(join(checkout, reviewFile)), { recursive: true });
+      writeFileSync(join(checkout, reviewFile),
+        `## Review\n\n**Verdict:** NOT-READY\n**Reviewer:** ${REVIEWER}\n**Date:** 2026-01-01T00:00:00Z\n**Iteration:** 1\n\n` +
+        "### Findings\n\n**Prior findings**\n\n| ID | Now | Severity | Note |\n|---|---|---|---|\n\n" +
+        "**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
+        "| Major | src/retry.ts | retry never retries | retry three times |\n\n### Summary\n\nNot ready.\n");
+      const verdict = run(LOG, [...review, "--verdict", "NOT-READY"], checkout, NAMED_CHAT);
+      expect(verdict.status, verdict.out).toBe(0);
+      expect(next(checkout, [], NAMED_CHAT)).toMatchObject({
+        kind: "run-stage", stage, unit: "alpha", plan_approval: { status: "approved" },
+      });
+    });
+  }
 });

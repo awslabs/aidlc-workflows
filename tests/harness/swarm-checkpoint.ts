@@ -282,12 +282,15 @@ export function fixtureWithSource(addSource: (code: string) => void, units = ["a
 // records; false for every other fixture.
 let shippedGitignore = false;
 
-export function fixtureWithShippedGitignore(units = ["alpha"]): string {
+// `addSource` as fixtureWithSource takes it.
+export function fixtureWithShippedGitignore(units = ["alpha"], addSource: ((code: string) => void) | null = null, policy = "strict"): string {
   shippedGitignore = true;
+  addSourceBeforeBaseline = addSource;
   try {
-    return fixture(units);
+    return fixture(units, CHECK, false, null, policy);
   } finally {
     shippedGitignore = false;
+    addSourceBeforeBaseline = null;
   }
 }
 
@@ -371,8 +374,9 @@ export function starts(pd: string, unit = "alpha") {
     auditBlockField(row.block, "Bolt slug") === boltSlugForUnit(unit));
 }
 
-export function reviewRevisedSource(pd: string, unit = "alpha", writes = [`src/${unit}.ts`]): void {
-  const child = wt(pd, unit);
+// `child` is the Unit's worktree, named by the caller when the main checkout's
+// cursor is not on the Unit's work.
+export function reviewRevisedSource(pd: string, unit = "alpha", writes = [`src/${unit}.ts`], child = wt(pd, unit)): void {
   const dir = codeGenerationRecordDir(child, unit);
   writeFileSync(join(dir, "source-manifest.json"), JSON.stringify({
     stage: STAGE, unit, version: 1, writes: writes.map((path) => ({ path })),

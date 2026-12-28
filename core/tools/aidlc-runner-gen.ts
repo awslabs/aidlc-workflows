@@ -712,7 +712,7 @@ ahead of that run-stage. Adopt it for the whole run.
    tell the user about it. Every engine \`ask\` carries \`ask_type\` and
    \`response_route\`: \`next\` follows the chosen command, \`command\` runs
    \`resume_command\` only when the human chooses to resume and then re-runs
-   \`next\` (otherwise it waits for their direction), \`claim\` follows the Unit claim
+   \`next\`, \`claim\` follows the Unit claim
    contract, and \`execute-remedy\` offers only executable guard remedies and
    executes the human-selected command or action. An empty remedy list is
    terminal; wait for the human and invent no report, receipt, reset, or decision.

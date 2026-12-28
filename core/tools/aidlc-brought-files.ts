@@ -13,21 +13,28 @@
 // that Unit's Code Generation found them (unitListingName), so its way back
 // keeps what an earlier Unit's approval kept. Silent when no listing is here or
 // one cannot be read. A file AI-DLC's install or a refresh wrote, as its install
-// record says it wrote it, is AI-DLC's and not the build's change (an `aidlc
-// update` and `aidlc config` while the work was open rewrite them). After a
+// record or the fingerprints config keeps of its writes (keepSetupWrites) say,
+// is AI-DLC's and not the build's change (an `aidlc update` and `aidlc config`
+// while the work was open rewrite them). After a
 // `git pull`, a file exactly as the remote branch of its own repository holds
 // it is nobody's change in this work (remoteBranchCopies), and the readers of
-// the build's changes leave it out.
+// the build's changes leave it out. What changed while the person's own park
+// stood is theirs, not the build's: their park takes a listing here, and its
+// resume another when something changed (keepParkListing), and the build is
+// measured from where the resume left such a file (withParkedChanges).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { holdsRecordedWrite, markedPart, onlyMarkedPartChanged } from "./aidlc-distribution.ts";
-import { isReadOnlyEngineProbe, readRegularFileNoFollowOrThrow } from "./aidlc-locks.ts";
-import { discoverProjectHarnesses } from "./aidlc-runtime-paths.ts";
+import { gitKeepsExecutableBit } from "./aidlc-git.ts";
+import { isReadOnlyEngineProbe, readRegularFileNoFollowOrThrow, writeFileAtomic } from "./aidlc-locks.ts";
+import { runtimeRoot } from "./aidlc-install-paths.ts";
+import { discoverProjectHarnesses, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
 import {
   type AuditShardEvent,
   auditBlockField,
+  codeGenerationIsTheStep,
   committedTextSha256,
   constructionCheckpointsApply,
   currentFingerprintForm,
@@ -36,9 +43,11 @@ import {
   engineDir,
   getField,
   isSourceFileName,
+  parseCheckboxes,
   parseSourceListing,
   personLineHeard,
   readAuditShardEvents,
+  readIssuedDirectiveMarker,
   readRecordedSourceCheckouts,
   readUnitSourceManifest,
   recordDir,
@@ -48,6 +57,7 @@ import {
   serializeSourceListing,
   sourceClaimCovers,
   sourceListingChangedKeys,
+  sourceListingEntriesEqual,
   sourceListingSha256,
   sourcePathKey,
   splitSourcePathKey,
@@ -56,6 +66,9 @@ import {
   workspaceSourceState,
   writeEngineFileNoFollow,
 } from "./aidlc-lib.ts";
+import { HARNESS_IDENTITY_KEYS, jsoncDocumentValue, jsonEntryHash, refreshedTablesRel, unbaselinedGenerated } from "./aidlc-distribution.ts";
+import { reposMoveToCommit } from "./aidlc-workspace-manifest.ts";
+import { earlyStartBrought } from "./aidlc-unit-teams.ts";
 
 const STAGE = "code-generation";
 // As many as the line, and the note for the build, name before "and N more".
@@ -73,11 +86,18 @@ interface BroughtFile {
   deleted: boolean;
   // The content the build replaced, as the walk hashes it.
   sha: string;
+  // Changed while the person's own park stood, so `sha` is the content that park's resume left.
+  paused?: true;
 }
 
 interface ChangedFile extends BroughtFile {
   // The commit holding that content, as the person types it; null when none does.
   ref: string | null;
+  // The repo's folder as the person types it from the workspace ("" for the
+  // workspace itself): where repos.json or repos.local.json puts it.
+  gitDir: string;
+  // The folder is in no git repository.
+  noGit?: true;
 }
 
 function git(dir: string, args: string[], input?: string): Buffer | null {
@@ -221,7 +241,7 @@ export function remoteBranchCopies(
       const theirs = new Map(listed.map((path, index) => [path, blobs[index]]));
       // Where git keeps no executable bit (core.fileMode off, as Git for Windows sets it), the file now counts with
       // either mode; what the work found compares exactly, so a teammate's change of the bit alone is still a move.
-      const anyFileMode = git(dir, ["config", "--type=bool", "--get", "core.filemode"])?.toString("utf-8").trim() === "false";
+      const anyFileMode = !gitKeepsExecutableBit(dir);
       const file = (mode: string | undefined): boolean => mode === "100644" || mode === "100755";
       // Whether a listing entry is exactly the branch's copy: the same mode (`either`: the two file modes as one),
       // and the same content as the walk reads it, or for a submodule the same commit. An entry of the older listing
@@ -316,14 +336,19 @@ function heldOnHistory(dir: string, rev: string, found: ReadonlyMap<string, stri
 // What the project's AI-DLC installs recorded writing (each harness's
 // `tools/data/aidlc-manifest.json`, kept by `aidlc config`): the files written
 // whole, and the shared files that hold AI-DLC's marked part, each with the
-// hash written. A record that cannot be read records nothing.
+// hash written; the settings files config merges with the project's own; the
+// files written by a JSON policy with no hash of the whole; and the harness
+// folders whose record was read. A record that cannot be read records nothing.
 interface InstallRecord {
   whole: Map<string, string[]>;
   parts: Map<string, Array<{ marker: string; hash: string }>>;
+  merged: Set<string>;
+  unhashed: Set<string>;
+  harnessDirs: string[];
 }
 
 function installRecord(projectDir: string): InstallRecord {
-  const record: InstallRecord = { whole: new Map(), parts: new Map() };
+  const record: InstallRecord = { whole: new Map(), parts: new Map(), merged: new Set(), unhashed: new Set(), harnessDirs: [] };
   const add = <T>(map: Map<string, T[]>, path: string, value: T): void => {
     map.set(path, [...(map.get(path) ?? []), value]);
   };
@@ -337,12 +362,17 @@ function installRecord(projectDir: string): InstallRecord {
       } catch {
         continue;
       }
+      record.harnessDirs.push(harness.harnessDir);
       for (const [path, hash] of Object.entries(object(manifest.files))) {
         if (typeof hash === "string") add(record.whole, path, hash);
       }
+      for (const path of Object.keys(object(manifest.entries))) record.merged.add(path);
       for (const [path, value] of Object.entries(object(manifest.rootContributions))) {
         const part = object(value);
-        if (typeof part.hash !== "string") continue;
+        if (typeof part.hash !== "string") {
+          record.unhashed.add(path);
+          continue;
+        }
         if (part.policy === "whole-file") add(record.whole, path, part.hash);
         if (part.policy === "managed-block") {
           add(record.parts, path, { marker: typeof part.marker === "string" && part.marker ? part.marker : basename(path), hash: part.hash });
@@ -372,21 +402,105 @@ function wholeAsInstalled(record: InstallRecord, path: string, bytes: Buffer): b
 
 // Whether AI-DLC's install wrote this file as it is now: the whole file, or in
 // a shared file its marked part, with the person's part as it was before the
-// build (git's copy of it). With no copy, which part changed cannot be told,
-// and the file is named.
+// build (git's copy of it). With no copy, the fingerprints config kept of its
+// own writes decide (onlySetupWroteSince).
 function writtenByInstall(projectDir: string, record: InstallRecord, file: BroughtFile): boolean {
   if (!record.whole.has(file.path) && !record.parts.has(file.path)) return false;
   const bytes = bytesNow(projectDir, file.path);
-  if (bytes === null) return false;
-  if (wholeAsInstalled(record, file.path, bytes)) return true;
-  const text = bytes.toString("utf-8");
-  for (const { marker, hash } of record.parts.get(file.path) ?? []) {
-    const now = markedPart(file.path, text, marker);
-    if (now?.block == null || !holdsRecordedWrite(now.block, hash)) continue;
-    const copy = committedCopy(projectDir, file);
-    if (copy !== null && onlyMarkedPartChanged(file.path, text, copy.blob.toString("utf-8"), marker)) return true;
+  return bytes !== null &&
+    holdsInstallWrite(record, file.path, bytes, () => committedCopy(projectDir, file)?.blob.toString("utf-8") ?? null);
+}
+
+// What AI-DLC's setup and refreshes wrote to each file holding its marked part
+// (.gitignore, AGENTS.md). The listing a build starts from keeps only each
+// file's fingerprint, and with no commit holding the file as the build found
+// it, a refresh while the approval waits read as the build's change (#3981).
+// `aidlc config` keeps, in the workspace's machine-local engine folder, each
+// such file's run: the file as config found it, then as it left it after each
+// write, while each write finds the file as the run's last. Config never
+// changes the person's part, so every file in one run holds the person's part
+// as the run began. When git's HEAD holds the file as config finds it, git's
+// copy already tells the two apart (writtenByInstall) and no run is kept. A
+// copy install keeps no install record, so there git's copy cannot tell
+// AI-DLC's part, and the runs its session start writes (addRootBlocks) are
+// kept whatever git holds. Read only by the approval's check; a record that
+// cannot be read is none.
+const SETUP_WRITES = "setup-writes.json";
+// A run's newest fingerprints, as many as a long wait could need.
+const SETUP_WRITES_KEPT = 32;
+
+type SetupWrites = Record<string, string[]>;
+
+function readSetupWrites(projectDir: string): SetupWrites {
+  const runs: SetupWrites = {};
+  try {
+    const path = workspaceEngineFile(projectDir, SETUP_WRITES);
+    const value: unknown = JSON.parse(readRegularFileNoFollowOrThrow(path, "what AI-DLC's setup wrote").toString("utf-8"));
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return runs;
+    for (const [file, run] of Object.entries(value)) {
+      if (Array.isArray(run) && run.length > 0 && run.every((sha) => typeof sha === "string" && /^[0-9a-f]{64}$/.test(sha))) {
+        runs[file] = run;
+      }
+    }
+  } catch {
+    // No record, or one that cannot be read: none.
   }
-  return false;
+  return runs;
+}
+
+/** A file config writes: its bytes as config found them (null: not there) and as it leaves them (null: removed). */
+export interface SetupWrite {
+  path: string;
+  found: Buffer | null;
+  left: Buffer | null;
+}
+
+/**
+ * Keep the run of each file holding AI-DLC's marked part that `aidlc config`,
+ * or a copy install's session start, just wrote, once its changes are in.
+ * `recorded` is false for a writer with no install record of its part (the
+ * session start). Best-effort: never throws, and writes nothing where the
+ * engine folder is a link or cannot be made.
+ */
+export function keepSetupWrites(projectDir: string, writes: readonly SetupWrite[], recorded = true): void {
+  if (writes.length === 0) return;
+  try {
+    const path = workspaceEngineFile(projectDir, SETUP_WRITES);
+    const folder = lstatSync(dirname(path), { throwIfNoEntry: false });
+    if (folder === undefined || !folder.isDirectory() || folder.isSymbolicLink()) return;
+    const runs = readSetupWrites(projectDir);
+    const was = JSON.stringify(runs);
+    const found = writes.map((write) => ({
+      repo: "", path: write.path, deleted: false, sha: write.found === null ? "" : committedTextSha256(write.found),
+    }));
+    const held = recorded ? heldAtHead(projectDir, found.filter((file) => file.sha !== "")) : new Set<BroughtFile>();
+    writes.forEach((write, index) => {
+      const file = found[index];
+      const run = runs[write.path];
+      if (held.has(file) || write.left === null) {
+        delete runs[write.path];
+        return;
+      }
+      const from = file.sha === "" ? [] : run?.at(-1) === file.sha ? run : [file.sha];
+      runs[write.path] = [...from, committedTextSha256(write.left)].slice(-SETUP_WRITES_KEPT);
+    });
+    const now = JSON.stringify(runs);
+    if (now !== was) writeFileAtomic(path, `${JSON.stringify(runs, null, 2)}\n`);
+  } catch {
+    // The approval names the file, as with no record.
+  }
+}
+
+// Whether only AI-DLC's setup and refreshes wrote to the file since the build
+// found it as `start`: that is in the file's run, and the file now (`now`, its
+// listing entry) is the run's last.
+function onlySetupWroteSince(runs: SetupWrites, path: string, start: string, now: string | undefined): boolean {
+  // A person's file can have the name of a built-in object property.
+  const run = Object.hasOwn(runs, path) ? runs[path] : undefined;
+  const sha = now?.split(" ").at(-1);
+  if (run === undefined || sha === undefined || run.at(-1) !== sha) return false;
+  const current = currentFingerprintForm(start);
+  return run.includes(start) || (current !== null && run.includes(current));
 }
 
 // A key of the source listing as the project's own file; null for a link's
@@ -525,6 +639,52 @@ function unitStartListing(projectDir: string, start: WorkspaceSourceListing, uni
   return takenListing(projectDir, unitListingName(start, unit), false, () => null);
 }
 
+export function unitStartListings(projectDir: string, units: readonly string[]): WorkspaceSourceListing[] {
+  try {
+    const rows = readAuditShardEvents(projectDir);
+    const brought = broughtListing(projectDir, rows, false, false);
+    const start = brought === null ? null : attemptStart(projectDir, rows, brought);
+    return start === null ? [] : units.flatMap((unit) => unitStartListing(projectDir, start, unit) ?? []);
+  } catch {
+    return [];
+  }
+}
+
+const isLink = (listing: ReadonlyMap<string, string>, key: string): boolean =>
+  listing.get(key)?.startsWith("120000 ") === true;
+
+function linkPlace(listing: ReadonlyMap<string, string>, key: string): string | null {
+  for (let at = key.indexOf("@target"); at !== -1; at = key.indexOf("@target", at + 1)) {
+    const end = at + "@target".length;
+    if ((end === key.length || key[end] === "/") && isLink(listing, key.slice(0, at))) return key.slice(0, at);
+  }
+  return isLink(listing, key) ? key : null;
+}
+
+const placeEntries = (listing: ReadonlyMap<string, string>, place: string): WorkspaceSourceListing =>
+  new Map([...listing].filter(([key]) => linkPlace(listing, key) === place));
+
+export function withPlacesLinkedLate(
+  projectDir: string,
+  start: ReadonlyMap<string, string>,
+  current: ReadonlyMap<string, string>,
+  units: readonly string[],
+): ReadonlyMap<string, string> {
+  const late = [...current.keys()].filter((key) => linkPlace(current, key) === key && !start.has(key));
+  if (late.length === 0) return start;
+  const unitStarts = unitStartListings(projectDir, units);
+  if (unitStarts.length === 0 || unitStarts.length !== units.length) return start;
+  const joined = new Map(start);
+  for (const place of late) {
+    if (!unitStarts.every((listing) => linkPlace(listing, place) === place)) continue;
+    const found = unitStarts.map((listing) => placeEntries(listing, place));
+    for (const [key, entry] of found[0]) {
+      if (found.every((entries) => sourceListingEntriesEqual(entries.get(key), entry))) joined.set(key, entry);
+    }
+  }
+  return joined;
+}
+
 /**
  * The files as this build found them, for the paths it changed since
  * (`lookup source-changes`): a Unit's own listing when this machine took it,
@@ -563,25 +723,36 @@ export function broughtFilesChanged(
   if (brought === null) return null;
   const start = attemptStart(projectDir, rows, brought);
   if (start === null) return null;
-  const before = (unit === null ? null : unitStartListing(projectDir, start, unit)) ?? start;
+  const found = (unit === null ? null : unitStartListing(projectDir, start, unit)) ?? start;
+  const { listing: before, paused } = withParkedChanges(projectDir, start, found);
   const current = workspaceSourceState(projectDir);
   if (current === null) return null;
   const greenfield = declaredProjectType(getField(stateContent, "Project Type") ?? undefined) === "Greenfield";
   const recorded = recordedSourceListingForCompare(projectDir, before, current);
+  // A file an early start's branch brought is not one this build changed.
+  const branch = earlyStartBrought(projectDir, sourceListingChangedKeys(recorded, current.listing));
   const files: BroughtFile[] = [];
   let install: InstallRecord | undefined;
+  let setupWrites: SetupWrites | undefined;
   for (const key of sourceListingChangedKeys(recorded, current.listing)) {
     const entry = recorded.get(key);
-    if (entry === undefined || !brought.listing.has(key)) continue;
+    if (entry === undefined || !brought.listing.has(key) || branch.has(key)) continue;
     const parsed = listedFile(key);
     if (parsed === null) continue;
     const deleted = !current.listing.has(key);
     if ((brought.taken || (!deleted && !greenfield)) && isSourceFileName(basename(parsed.path))) continue;
-    const file = { repo: parsed.repo, path: parsed.path, deleted, sha: entry.split(" ").at(-1) ?? "" };
+    // A file the build deleted is put back as the build found it: an edit made to it while paused went with it.
+    const theirs = paused.has(key) && !deleted;
+    const was = paused.has(key) && deleted ? found.get(key) ?? entry : entry;
+    const file: BroughtFile = {
+      repo: parsed.repo, path: parsed.path, deleted, sha: was.split(" ").at(-1) ?? "", ...(theirs ? { paused: true } : {}),
+    };
     // AI-DLC installs at the project's root, never in a sibling repo.
     if (!deleted && file.repo === "") {
       install ??= installRecord(projectDir);
       if (writtenByInstall(projectDir, install, file)) continue;
+      setupWrites ??= readSetupWrites(projectDir);
+      if (onlySetupWroteSince(setupWrites, file.path, file.sha, current.listing.get(key))) continue;
     }
     files.push(file);
   }
@@ -594,7 +765,95 @@ export function broughtFilesChanged(
     return copy === undefined ? [file] : copy.held ? [] : [{ ...file, sha: copy.sha || file.sha }];
   });
   if (named.length === 0) return null;
-  return { files: named, attempt: sourceListingSha256(serializeSourceListing(before)) };
+  return { files: named, attempt: sourceListingSha256(serializeSourceListing(found)) };
+}
+
+// The part of a park's listing names that is the build attempt's: the first
+// 12 hex of its starting listing's hash, as the Units' listings are named from.
+const attemptName = (start: WorkspaceSourceListing): string => sourceListingSha256(serializeSourceListing(start)).slice(0, 12);
+
+/**
+ * At the person's own park (`paused`) while Code Generation is the step (the
+ * step the engine issued last, even when a state write since retired it, or
+ * Current Stage) and not yet approved (its Stage Progress row: the step issued
+ * last stays Code Generation's until the next is issued), and at its resume
+ * (`resumed`): the files as they are, kept as `<edge>-<attempt>-<Parked time>.tsv`
+ * beside the listings above, for withParkedChanges. `stateContent` holds that
+ * park. A park over their park still standing (`standing`, its Parked time)
+ * keeps the files as that park found them, whatever step is issued by then. The
+ * resume takes its listing only beside its park's, and none when nothing
+ * changed. Never throws.
+ */
+export function keepParkListing(
+  projectDir: string,
+  stateContent: string,
+  edge: "paused" | "resumed",
+  standing: string | null = null,
+): void {
+  try {
+    if (isReadOnlyEngineProbe()) return;
+    const time = (getField(stateContent, "Parked") ?? "").replace(/\D/g, "");
+    const building = (): boolean =>
+      codeGenerationIsTheStep(readIssuedDirectiveMarker(projectDir)?.stage ?? "", getField(stateContent, "Current Stage") ?? "") &&
+      !parseCheckboxes(stateContent).some((row) => row.slug === STAGE && row.state === "completed");
+    if (!time || (edge === "paused" && !standing && !building())) return;
+    const rows = readAuditShardEvents(projectDir);
+    const brought = broughtListing(projectDir, rows, false, false);
+    const start = brought === null ? null : attemptStart(projectDir, rows, brought);
+    if (start === null) return;
+    const name = (side: string, at: string): string => `${side}-${attemptName(start)}-${at}.tsv`;
+    const kept = (at: string): WorkspaceSourceListing | null => takenListing(projectDir, name("paused", at), false, () => null);
+    // A park over their own park still standing keeps what that park found, whatever step is issued by then.
+    const earlier = edge === "paused" && standing ? kept(standing.replace(/\D/g, "")) : null;
+    if (edge === "paused" && earlier === null && !building()) return;
+    const park = edge === "resumed" ? kept(time) : null;
+    if (edge === "resumed" && park === null) return;
+    const now = earlier ?? workspaceSourceState(projectDir)?.listing ?? null;
+    if (now === null || (park !== null && sourceListingChangedKeys(park, now).size === 0)) return;
+    writeEngineFileNoFollow(projectDir, `${TAKEN_DIR}/${name(edge, time)}`, serializeSourceListing(now));
+  } catch {
+    // Not taken: the build is measured from where it started, as before.
+  }
+}
+
+// `before`, with each file one of this attempt's parks (keepParkListing)
+// found as `before` has it and its resume left changed taken as the resume
+// left it, in the order the parks came, and the keys taken so; a pair that
+// cannot be read is left out. A file the build had changed before the park is
+// measured from `before` still.
+function withParkedChanges(
+  projectDir: string,
+  start: WorkspaceSourceListing,
+  before: WorkspaceSourceListing,
+): { listing: WorkspaceSourceListing; paused: Set<string> } {
+  const paused = new Set<string>();
+  const prefix = `resumed-${attemptName(start)}-`;
+  let names: string[];
+  try {
+    names = readdirSync(join(engineDir(projectDir), TAKEN_DIR)).filter((name) => name.startsWith(prefix)).sort();
+  } catch {
+    return { listing: before, paused };
+  }
+  const listing = new Map(before);
+  for (const name of names) {
+    let park: WorkspaceSourceListing | null;
+    let left: WorkspaceSourceListing | null;
+    try {
+      park = takenListing(projectDir, `paused-${name.slice("resumed-".length)}`, false, () => null);
+      left = takenListing(projectDir, name, false, () => null);
+    } catch {
+      continue;
+    }
+    if (park === null || left === null) continue;
+    for (const key of sourceListingChangedKeys(park, left)) {
+      if (!sourceListingEntriesEqual(listing.get(key), park.get(key))) continue;
+      const entry = left.get(key);
+      if (entry === undefined) listing.delete(key);
+      else listing.set(key, entry);
+      paused.add(key);
+    }
+  }
+  return { listing, paused };
 }
 
 /**
@@ -673,17 +932,26 @@ function inLineOrder<T extends BroughtFile>(files: readonly T[]): T[] {
 
 // Each file with the commit that holds what the build replaced: HEAD for all of
 // them in one read per repo, then the history of the named ones HEAD does not hold.
-function withWayBack(projectDir: string, files: readonly BroughtFile[]): ChangedFile[] {
+export function withWayBack(projectDir: string, files: readonly BroughtFile[]): ChangedFile[] {
   const ordered = inLineOrder(files);
   const atHead = new Set<BroughtFile>();
   for (const repo of new Set(ordered.map((file) => file.repo))) {
     const dir = repo === "" ? projectDir : repoDir(projectDir, repo);
     for (const file of heldAtHead(dir, ordered.filter((one) => one.repo === repo))) atHead.add(file);
   }
-  return ordered.map((file, index) => {
-    if (atHead.has(file)) return { ...file, ref: "HEAD" };
-    if (index >= NAMED_MAX) return { ...file, ref: null };
-    return { ...file, ref: olderCommit(file.repo === "" ? projectDir : repoDir(projectDir, file.repo), file) };
+  const gitDirOf = (repo: string): string =>
+    repo === "" ? "" : relative(projectDir, repoDir(projectDir, repo)).split(sep).join("/") || ".";
+  const dirOf = (repo: string): string => repo === "" ? projectDir : repoDir(projectDir, repo);
+  // Past the ten the line names, only HEAD is read; a file changed while the person's park stood is always looked
+  // up, as broughtFilesLine may say it in its own sentence.
+  let counted = 0;
+  return ordered.map((file) => {
+    const gitDir = gitDirOf(file.repo);
+    const index = file.paused ? 0 : counted++;
+    if (atHead.has(file)) return { ...file, ref: "HEAD", gitDir };
+    const ref = index >= NAMED_MAX ? null : olderCommit(dirOf(file.repo), file);
+    const noGit = ref === null && file.paused && git(dirOf(file.repo), ["rev-parse", "--git-dir"]) === null;
+    return { ...file, ref, gitDir, ...(noGit ? { noGit: true } : {}) };
   });
 }
 
@@ -710,13 +978,23 @@ export function quoted(path: string): string | null {
   return `"${path}"`;
 }
 
-// The file's path quoted, or null when it or its repo's folder cannot be.
-function quotedIn(file: ChangedFile): string | null {
-  return file.repo && quoted(file.repo) === null ? null : quoted(file.path);
+/**
+ * The line, the files in the order it names them (deleted, then top-level, then
+ * by path). A file the person changed while their own park stood that the
+ * build changed again, with no commit holding their version, has its own
+ * sentence after the others: no way back from git keeps their edit.
+ */
+export function broughtFilesLine(files: readonly ChangedFile[]): string {
+  const theirs = files.filter((file) => file.paused && file.ref === null);
+  const ordered = files.filter((file) => !theirs.includes(file));
+  const said = theirs.map((file, index) =>
+    `The build ${ordered.length > 0 || index > 0 ? "also " : ""}changed ${shown(file)}, after the edit you made to it while the work was paused. ` +
+    (file.noGit ? "There is no saved copy to go back to." : "Your edit was never saved in git, so putting the file back from git would remove your edit too.")
+  );
+  return [ordered.length > 0 ? changedLine(ordered) : "", ...said].filter(Boolean).join(" ");
 }
 
-/** The line, the files in the order it names them (deleted, then top-level, then by path). */
-export function broughtFilesLine(ordered: readonly ChangedFile[]): string {
+function changedLine(ordered: readonly ChangedFile[]): string {
   const named = ordered.slice(0, NAMED_MAX);
   const more = ordered.length - named.length;
   const one = ordered.length === 1;
@@ -732,15 +1010,16 @@ export function broughtFilesLine(ordered: readonly ChangedFile[]): string {
   const groups = new Map<string, string[]>();
   const fromGit: ChangedFile[] = [];
   for (const file of ordered) {
-    const path = file.ref === null ? null : quotedIn(file);
-    if (file.ref === null || path === null) continue;
+    const path = file.ref === null ? null : quoted(file.path);
+    const dir = file.gitDir === "" ? "" : quoted(file.gitDir);
+    if (file.ref === null || path === null || dir === null) continue;
     fromGit.push(file);
-    const command = `git${file.repo ? ` -C ${quoted(file.repo)}` : ""} checkout ${file.ref} --`;
+    const command = `git${dir ? ` -C ${dir}` : ""} checkout ${file.ref} --`;
     groups.set(command, [...(groups.get(command) ?? []), path]);
   }
   const commands = andList([...groups].map(([command, paths]) => `\`${command} ${paths.join(" ")}\``));
   const noCopy = named.filter((file) => file.ref === null);
-  const noCommand = named.filter((file) => file.ref !== null && quotedIn(file) === null);
+  const noCommand = named.filter((file) => file.ref !== null && (quoted(file.path) === null || (file.gitDir !== "" && quoted(file.gitDir) === null)));
   // Past the named ones, only HEAD is read, so nothing is said of the rest
   // that git may hold further back.
   if (fromGit.length === 0 && noCommand.length === 0) {
@@ -793,4 +1072,208 @@ export function unheardBroughtFilesLine(
     // A line the person may miss never stops the gate.
     return null;
   }
+}
+
+// Whether a file AI-DLC's install wrote holds that write now: the whole file,
+// or in a shared file its marked part, with the person's part as `before` has
+// it (git's copy of the file; null when there is none, and then which part
+// changed cannot be told). writtenByInstall and ownFilesToCommit both ask it.
+function holdsInstallWrite(record: InstallRecord, path: string, bytes: Buffer, before: () => string | null): boolean {
+  if (wholeAsInstalled(record, path, bytes)) return true;
+  const text = bytes.toString("utf-8");
+  for (const { marker, hash } of record.parts.get(path) ?? []) {
+    const now = markedPart(path, text, marker);
+    if (now?.block == null || !holdsRecordedWrite(now.block, hash)) continue;
+    const was = before();
+    if (was !== null && onlyMarkedPartChanged(path, text, was, marker)) return true;
+  }
+  return false;
+}
+
+// AI-DLC's own new files at the project root: a shared root file a release
+// added since the install git holds (the install record has a marked part for
+// it and the record at HEAD names none), untracked there and not ignored,
+// holding that part and nothing of the person's. Git lists a new file at the
+// root on its own, never inside a folder it tracks, so the update's offer
+// names these (the session start) and its commit takes them
+// (ownFilesToCommit) by this one test.
+export function ownNewRootFiles(projectDir: string): string[] {
+  return newRootFilesOf(projectDir, installRecord(projectDir));
+}
+
+function newRootFilesOf(projectDir: string, record: InstallRecord): string[] {
+  // The root files the install git holds already knew: in one nobody committed there is no record at HEAD, and
+  // every file of it is new, so none is offered.
+  const atHead = record.harnessDirs.map((dir) => {
+    try {
+      const head = git(projectDir, ["cat-file", "blob", `HEAD:./${dir}/tools/data/aidlc-manifest.json`]);
+      const parts = head === null ? null : (JSON.parse(head.toString("utf-8")) as { rootContributions?: unknown }).rootContributions;
+      return head === null ? null : Object.keys(typeof parts === "object" && parts !== null ? parts : {});
+    } catch {
+      return null;
+    }
+  });
+  if (atHead.every((known) => known === null)) return [];
+  const known = new Set(atHead.flatMap((paths) => paths ?? []));
+  const found: string[] = [];
+  for (const path of record.parts.keys()) {
+    // Untracked and not ignored: git lists it among the others.
+    if (path.includes("/") || known.has(path) || !git(projectDir, ["ls-files", "--others", "--exclude-standard", "--", path])?.length) continue;
+    try {
+      if (!lstatSync(join(projectDir, path)).isFile()) continue;
+    } catch {
+      continue;
+    }
+    const bytes = bytesNow(projectDir, path);
+    if (bytes !== null && holdsInstallWrite(record, path, bytes, () => "")) found.push(path);
+  }
+  return found.sort();
+}
+
+// The top-level keys whose values differ between two JSON (or JSONC) texts;
+// null when either is not an object.
+function changedTopKeys(text: string, before: string): string[] | null {
+  const object = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const now = jsoncDocumentValue(text);
+  const was = before === "" ? {} : jsoncDocumentValue(before);
+  if (!object(now) || !object(was)) return null;
+  const hash = (value: unknown): string => value === undefined ? "" : jsonEntryHash(value);
+  return [...new Set([...Object.keys(now), ...Object.keys(was)])].filter((key) => hash(now[key]) !== hash(was[key]));
+}
+
+// The installed release's own harness.json for a harness folder of the
+// project, parsed: where a refresh in a native install copies the keys it
+// takes from the release (installedSources in aidlc-init.ts). Not
+// releasedHarnessData, which reads the running program's own copy. Null where
+// this computer has no installed copy of the project's release, or it cannot
+// be read.
+function installedHarnessData(projectDir: string, harnessDir: string): Record<string, unknown> | null {
+  try {
+    const harness = discoverProjectHarnesses(projectDir).find((one) => one.harnessDir === harnessDir);
+    if (!harness?.frameworkVersion) return null;
+    const value = jsoncDocumentValue(readFileSync(
+      join(runtimeRoot(harness.frameworkVersion), harness.distribution, harnessDir, "tools", "data", "harness.json"),
+      "utf-8",
+    ));
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a yes to the offer after an update commits: AI-DLC's own files that git
+ * shows changed here (outside aidlc/, a new one only in a folder git already
+ * tracks or at the root as ownNewRootFiles finds it), each still holding
+ * exactly what AI-DLC wrote with nothing of the person's changed since HEAD,
+ * and the repo list's move with them.
+ * `left` is the rest of AI-DLC's changed files, for the person to commit. Worked
+ * out from the install records, the installed release's own harness.json and
+ * git each time, so nothing is kept and the person's work since the refresh
+ * counts.
+ *
+ * A settings file config merges with the project's own (the record's `entries`)
+ * keeps the person's uncommitted words in what it records as its write, so its
+ * hash cannot tell them apart: it goes in only when `changedBefore` says git
+ * showed it unchanged before the refresh (the session start lists git's changes
+ * before it refreshes), and with `changedBefore` null it is left. `held` names
+ * the ones left because they had changed before the refresh.
+ */
+export function ownFilesToCommit(
+  projectDir: string,
+  changedBefore: ((path: string) => boolean) | null,
+): { commit: string[]; left: string[]; held: string[] } {
+  const commit: string[] = [];
+  const left: string[] = [];
+  const held: string[] = [];
+  if (git(projectDir, ["rev-parse", "--verify", "--quiet", "HEAD"]) === null) return { commit, left, held };
+  const record = installRecord(projectDir);
+  const text = (out: Buffer | null): string[] => out?.toString("utf-8").split("\0").filter(Boolean) ?? [];
+  const status = new Map<string, string>();
+  const diff = text(git(projectDir, ["diff", "--name-status", "-z", "--no-renames", "--relative", "HEAD"]));
+  for (let at = 0; at + 1 < diff.length; at += 2) status.set(diff[at + 1], diff[at]);
+  const tracked = new Map<string, boolean>();
+  const folderTracked = (folder: string): boolean => {
+    if (!tracked.has(folder)) tracked.set(folder, (git(projectDir, ["ls-files", "--", folder])?.length ?? 0) > 0);
+    return tracked.get(folder) ?? false;
+  };
+  for (const path of text(git(projectDir, ["ls-files", "--others", "--exclude-standard", "-z"]))) {
+    const slash = path.indexOf("/");
+    if (slash > 0 && folderTracked(path.slice(0, slash))) status.set(path, "?");
+  }
+  for (const path of newRootFilesOf(projectDir, record)) status.set(path, "?");
+  const atHead = (path: string): string | null => git(projectDir, ["cat-file", "blob", `HEAD:./${path}`])?.toString("utf-8") ?? null;
+  const headRecords = new Map(record.harnessDirs.map((dir) => {
+    try {
+      const files = (JSON.parse(atHead(`${dir}/tools/data/aidlc-manifest.json`) ?? "{}") as { files?: Record<string, unknown> }).files;
+      return [dir, typeof files === "object" && files !== null ? files : {}] as const;
+    } catch {
+      return [dir, {}] as const;
+    }
+  }));
+  const generated = new Map<string, string>();
+  for (const dir of record.harnessDirs) {
+    for (const path of unbaselinedGenerated(dir)) generated.set(path, dir);
+    const tables = refreshedTablesRel(dir, (rel) => record.whole.has(rel));
+    if (tables !== undefined) generated.set(tables, dir);
+  }
+  // The graph, the grid and the tables are rendered from the person's own stage
+  // and scope files too; they wait while one of those is not in this commit.
+  const derived: string[] = [];
+  for (const [path, code] of [...status].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    if (path.startsWith("aidlc/")) continue;
+    const dir = generated.get(path);
+    const bytes = code === "D" ? null : bytesNow(projectDir, path);
+    const keysAsHead = (allowed: (key: string) => boolean): boolean => {
+      const changed = bytes === null ? null : changedTopKeys(bytes.toString("utf-8"), atHead(path) ?? "");
+      return changed?.every(allowed) === true;
+    };
+    let ours: boolean;
+    if (record.harnessDirs.some((harness) => path === `${harness}/tools/data/aidlc-manifest.json`)) {
+      ours = bytes !== null;
+    } else if (dir !== undefined && path.endsWith("/tools/data/harness.json")) {
+      // The keys a refresh takes from the release; the team's own (plugins, providers, trust) stay as HEAD has them.
+      // No hash is kept of this file, so each of those keys that changed must hold the installed release's own
+      // value: one the person changed after the refresh stays out with the file. With no installed copy of the
+      // release here, the keys alone decide.
+      const shipped = installedHarnessData(projectDir, dir);
+      const now = bytes === null ? null : jsoncDocumentValue(bytes.toString("utf-8")) as Record<string, unknown> | null;
+      const valueHash = (value: unknown): string => value === undefined ? "" : jsonEntryHash(value);
+      ours = keysAsHead((key) =>
+        HARNESS_IDENTITY_KEYS.has(key) && (shipped === null || valueHash(now?.[key]) === valueHash(shipped[key]))
+      );
+    } else if (dir !== undefined && (path.endsWith("/stage-graph.json") || path.endsWith("/scope-grid.json") || path.endsWith("/tables.md"))) {
+      derived.push(path);
+      continue;
+    } else if (record.whole.has(path) || record.parts.has(path)) {
+      const merged = record.merged.has(path);
+      if (merged && changedBefore?.(path) === true) held.push(path);
+      ours = bytes !== null && holdsInstallWrite(record, path, bytes, () => atHead(path) ?? "") &&
+        (!merged || changedBefore?.(path) === false);
+    } else if (record.unhashed.has(path) || dir !== undefined) {
+      ours = false;
+    } else if (code === "D") {
+      // A file a refresh removed: the last commit's record lists it, and HEAD holds what it wrote.
+      const harness = record.harnessDirs.find((name) => typeof headRecords.get(name)?.[path] === "string");
+      const hash = harness === undefined ? undefined : headRecords.get(harness)?.[path];
+      const blob = git(projectDir, ["cat-file", "blob", `HEAD:./${path}`]);
+      if (typeof hash !== "string" || blob === null) continue;
+      ours = holdsRecordedWrite(blob, hash);
+    } else {
+      continue;
+    }
+    (ours ? commit : left).push(path);
+  }
+  const sources = (harness: string): boolean =>
+    [...status.keys()].some((path) =>
+      (path.startsWith(`${harness}/aidlc-common/stages/`) || path.startsWith(`${harness}/scopes/`)) && !commit.includes(path)
+    ) || left.includes(`${harness}/tools/data/harness.json`);
+  const composed = (git(projectDir, ["status", "--porcelain", "-uall", "--", "aidlc/scopes"])?.length ?? 0) > 0;
+  for (const path of derived) {
+    const harness = generated.get(path) ?? "";
+    (composed || sources(harness) || bytesNow(projectDir, path) === null ? left : commit).push(path);
+  }
+  commit.push(...reposMoveToCommit(projectDir));
+  return { commit, left, held };
 }

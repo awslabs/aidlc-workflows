@@ -4,9 +4,11 @@
 // The agent learns the id of the person's message without meeting a refusal
 // first, and never from their words. On the work, the human-turn hook's line
 // to the agent names the message it just kept, on the hosts that hand that line
-// to the agent alone (Claude Code, Codex, Kiro CLI); Kiro IDE draws a chat card
-// for each command hook, unmeasured for what it shows, so there, as on Copilot,
-// the steps carry the ids. A check the person asks in chat to change with
+// to the agent (Claude Code, Codex, and Kiro: the kiro tree on Kiro CLI's v2
+// engine, and the kiro-ide tree on Kiro CLI's v3 engine, which shows the person
+// none of a hook's output, and on Kiro IDE, which shows it only inside the
+// card's Command output fold the person opens on purpose); on Copilot the steps
+// carry the ids. A check the person asks in chat to change with
 // nothing waiting on them needs the id too, or the setter refuses the first
 // call in engine words before the retry lands (nightly 2026-10-25, 9 of 9 chat
 // requests on Claude Code). A chat on finished work gets no line.
@@ -72,7 +74,7 @@ async function answer(proj: string, details: string, session = SESSION) {
 }
 
 describe("t-reply-ids-without-refusal: the hook's line names the kept message", () => {
-  for (const harness of ["claude", "codex", "kiro"] as const) {
+  for (const harness of ["claude", "codex", "kiro", "kiro-ide"] as const) {
     test(`${harness}: at an open question the line names the message and none of its words`, async () => {
       const proj = project();
       await buildQuestion(proj, "stage-question");
@@ -84,7 +86,7 @@ describe("t-reply-ids-without-refusal: the hook's line names the kept message", 
     });
   }
 
-  for (const harness of ["copilot", "kiro-ide"] as const) {
+  for (const harness of ["copilot"] as const) {
     test(`${harness}: the person may see what its adapter hands on, so no id line; the step names the ids instead`, async () => {
       const proj = project();
       await buildQuestion(proj, "stage-question");
@@ -116,7 +118,7 @@ describe("t-reply-ids-without-refusal: the hook's line names the kept message", 
     expect(after.stdout).not.toContain("thanks");
   });
 
-  for (const harness of ["claude", "codex", "kiro"] as const) {
+  for (const harness of ["claude", "codex", "kiro", "kiro-ide"] as const) {
     test(`${harness}: a guard change asked in chat with nothing open lands on the first call, naming the message the line gave`, async () => {
       const proj = project();
       await buildState(proj, "work-open");

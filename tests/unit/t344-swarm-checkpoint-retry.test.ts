@@ -98,7 +98,7 @@ describe("t344 explicit swarm checkpoint re-entry", () => {
     approvePlan(pd, "alpha", "dirty-parent");
     const refused = prepare(pd);
     expect(refused.code).not.toBe(0);
-    expect(refused.err).toContain("before creating worktrees");
+    expect(refused.err).toContain("some changes in your project aren't committed");
     expect(refused.err).toMatch(/commit/i);
     expect(existsSync(wt(pd))).toBe(false);
     expect(starts(pd)).toHaveLength(0);
@@ -190,7 +190,7 @@ describe("t344 explicit swarm checkpoint re-entry", () => {
     const checkpoint = next();
     expect(checkpoint.code, checkpoint.err).toBe(0);
     expect(JSON.parse(checkpoint.out).swarm_checkpoint, checkpoint.out).toBeTruthy();
-    expect(JSON.parse(checkpoint.out).protocol_modules).toEqual(["construction", "checkpoint", "swarm", "sensors"]);
+    expect(JSON.parse(checkpoint.out).protocol_modules).toEqual(["construction", "units", "checkpoint", "swarm", "sensors"]);
     if (approvalMode === "grouped") {
       for (const unit of units) {
         const approval = evaluateCodeGenerationApproval(pd, { unit });

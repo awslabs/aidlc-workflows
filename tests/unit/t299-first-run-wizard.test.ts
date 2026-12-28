@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { spawnSync } from "node:child_process";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { readTerminalLine } from "../../core/tools/aidlc-command.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import { TransactionFilesystemError } from "../../core/tools/aidlc-transaction.ts";
@@ -729,7 +730,7 @@ describe("t299 first-run setup wizard", () => {
       expect(result.stdout).not.toContain("to your User PATH in Windows Settings");
     }
     expect(result.stdout).toContain(
-      "Full diagnostics: bun .claude/tools/aidlc.ts config runtime --show",
+      "Full diagnostics: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show"),
     );
     expect(result.stdout).toContain('/aidlc "what you want built"');
     expect(existsSync(join(result.project, ".claude"))).toBe(true);
@@ -779,7 +780,7 @@ describe("t299 first-run setup wizard", () => {
 
   test("recommended defaults in a git repository say once what git does not track of the setup, before setup is complete", () => {
     const said = "Note: git does not track AI-DLC's setup for Claude Code in this project yet: .claude/, aidlc/, " +
-      ".gitignore, .mcp.json and aidlc.settings.json. Commit them so teammates who use Claude Code get the same setup.";
+      ".gitattributes, .gitignore, .mcp.json and aidlc.settings.json. Commit them so teammates who use Claude Code get the same setup.";
     const result = runWizard("\n", {
       gitOnPath: true,
       prepare: (project) => {
@@ -1900,7 +1901,7 @@ describe("t299 first-run setup wizard", () => {
       ...firstRunPathRemediation(process.platform, setupMachine.AIDLC_BIN_DIR)
         .map((line) => `    ${line}`),
       "",
-      "    Full diagnostics: bun .kiro/tools/aidlc.ts config runtime --show",
+      "    Full diagnostics: " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config runtime --show"),
       "",
       "  Setup complete. Start your first workflow:",
       "",
@@ -1941,13 +1942,13 @@ describe("t299 first-run setup wizard", () => {
       );
     }
     const ideWalk = walks["harness-kiro-ide"].stdout;
-    expect(ideWalk).toContain("\n  Full diagnostics: bun .kiro/tools/aidlc.ts config runtime --show\n");
+    expect(ideWalk).toContain("\n  Full diagnostics: " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config runtime --show") + "\n");
     expect(ideWalk).not.toContain("Models [Enter keep everything");
     // Kiro CLI's walk opens its session model and preset menu.
     expect(walks["harness-kiro"].stdout).toContain("Models [Enter keep everything, 1 session model, 2 preset]:");
     expect(walks["models-preset"].stdout).toContain([
       "Recorded in: nothing; every agent uses your Kiro session's model and effort unless a model or effort is set for that agent",
-      "Full per-agent list: bun .kiro/tools/aidlc.ts config models --show --json",
+      "Full per-agent list: " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config models --show --json"),
       "Pins bind in both directions, and shipped tiers never raise an agent above the session.",
       "Models [Enter keep everything, 1 preset, 2 group efforts, 3 set each one myself]: Presets:",
     ].join("\n"));
@@ -2778,6 +2779,7 @@ describe("t299 first-run guidance helpers", () => {
   // Every tree but Cursor's ships hook-activation advice: each names the step
   // that got its hooks running live, which the generic restart advice is not.
   test("only Kiro IDE ships first-run steps and an editor name; every tree but Cursor's ships hook-activation advice", () => {
+    const ownHostStep: string[] = [];
     for (const harness of HARNESS_NAMES) {
       const root = join(RUNTIME, harness);
       const harnessDir = readdirSync(root).find((entry) =>
@@ -2797,10 +2799,11 @@ describe("t299 first-run guidance helpers", () => {
       const copilot = harness === "copilot";
       expect(Object.hasOwn(shipped, "hookActivation"), harness).toBe(harness !== "cursor");
       // The agent's own step needs a hook on its shell command that beats in
-      // the record before the engine runs (Kiro IDE's guard does, #2167). Only
-      // Kiro IDE, whose tree also runs in Kiro CLI, gives its own host a line.
+      // the record before the engine runs (Kiro IDE's guard does, #2167). Two
+      // trees run in two hosts and give one host its own line: Kiro IDE's (also
+      // Kiro CLI) and Copilot's, whose CLI marks every command it starts.
       expect(Object.hasOwn(shipped.hookActivation ?? {}, "agentStep"), harness).toBe(harness !== "cursor");
-      expect(Object.hasOwn(shipped.hookActivation ?? {}, "agentStepInHost"), harness).toBe(kiroIde);
+      if (Object.hasOwn(shipped.hookActivation ?? {}, "agentStepInHost")) ownHostStep.push(harness);
       // notRunYet needs a heartbeat on the first chat message: the human-turn
       // hook leaves one, and the Kiro IDE and Copilot adapters too.
       expect(Object.hasOwn(shipped.hookActivation ?? {}, "notRunYet"), harness).toBe(harness !== "cursor");
@@ -2812,6 +2815,7 @@ describe("t299 first-run guidance helpers", () => {
       expect(Object.hasOwn(shipped.hookActivation ?? {}, "startedInsideProject"), harness)
         .toBe(harness === "claude" || harness === "codex");
     }
+    expect(ownHostStep.sort()).toEqual(["copilot", "kiro-ide"]);
   });
 
   // Kiro's CLI-first lines (#3596) lead only outside Kiro IDE (neither its

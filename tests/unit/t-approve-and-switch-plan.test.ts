@@ -14,6 +14,7 @@ import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, removeWo
 import { env, exec, next, say, type Exec } from "../harness/aidlc-input-corpus.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
+  auditBlockField,
   getField,
   readAuditShardEvents,
   stateFilePath,
@@ -142,6 +143,31 @@ describe("t-approve-and-switch-plan: an approval typed with a plan switch at an 
     await say(proj, "approve, and skip deployment pipeline", "claude");
     const step = await next(proj, ["--skip", "deployment-pipeline"]);
     expect(String(step.directive?.message ?? "")).toContain(ANSWER_STEP);
+  });
+
+  // The skip names the message they typed it in, which the recompose reads first: their approval in the same line
+  // still goes through after it.
+  test("approve and skip at the same gate: the skip keeps their words, then their approval is recorded", async () => {
+    const proj = await expressAtBuildAndTestGate();
+    const words = "approve, and skip deployment pipeline, we ship it by hand for now";
+    await say(proj, words, "claude");
+    const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+    expect(id).not.toBeNull();
+    const step = await next(proj, ["--skip", "deployment-pipeline"]);
+    const message = String(step.directive?.message ?? "");
+    expect(message).toContain(ANSWER_STEP);
+    const [change] = named(message, /engine recompose --skip deployment-pipeline/);
+    expect(change).toBe(withCopyLaunchOptions(
+      `bun .claude/tools/aidlc.ts engine recompose --skip deployment-pipeline --reason 'the person asked to skip it' --message ${id}`,
+    ));
+    await ran(proj, change);
+    const recomposed = readAuditShardEvents(proj).filter((row) => row.event === "RECOMPOSED").at(-1);
+    expect(recomposed === undefined ? null : auditBlockField(recomposed.block, "Reason")).toBe(`the person asked to skip it: ${words}`);
+    await ran(proj, named(message, /--result approved/)[0]);
+    expect(box(proj, "build-and-test")).toBe("x EXECUTE");
+    const log = events(proj);
+    expect(log.lastIndexOf("GATE_APPROVED")).toBeGreaterThan(log.lastIndexOf("RECOMPOSED"));
   });
 
   test("over parked work the switch keeps its still-paused question and names no gate report", async () => {

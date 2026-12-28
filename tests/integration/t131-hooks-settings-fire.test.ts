@@ -308,6 +308,7 @@ function makeProject(withState: boolean): string {
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
     "aidlc-command.ts",
+    "aidlc-source-file-record.ts",
     // aidlc-lib.ts reads a plugin command leading a line with this.
     "aidlc-plugin-commands.ts",
     "aidlc-color.ts",
@@ -315,7 +316,11 @@ function makeProject(withState: boolean): string {
     "aidlc-guard-switch.ts",
     "aidlc-guard-operation.ts",
     "aidlc-reply-reader.ts",
+    "aidlc-answer-mode.ts",
     "aidlc-audit.ts",
+    "aidlc-workspace-manifest.ts",
+    "aidlc-unit-teams.ts",
+    "aidlc-workspace-repos.ts",
   ]) {
     copyFileSync(join(SRC_TOOLS, t), join(proj, ".claude", "tools", t));
   }
@@ -326,7 +331,8 @@ function makeProject(withState: boolean): string {
   for (const h of ["aidlc-write-audit-log.ts", "aidlc-rebuild-stage-graph.ts"]) {
     copyFileSync(join(SRC_HOOKS, h), join(proj, ".claude", "hooks", h));
   }
-  writeFileSync(join(proj, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+  mkdirSync(join(proj, "aidlc", ".aidlc-engine"), { recursive: true });
+  writeFileSync(join(proj, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
   if (withState) {
     // State into the record so the active-intent cursor resolves → the hooks
     // anchor under the record (docsRoot/auditFilePath/runtimeGraphPath).

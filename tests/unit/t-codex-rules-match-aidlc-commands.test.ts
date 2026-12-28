@@ -96,6 +96,11 @@ const LIVE_COMMANDS: string[][] = [
   [...LAUNCH, tool("aidlc.ts"), "engine", "swarm", "finalize", "--batch", "1", "--units", "u1-shout,u2-version", "--claimed", "u1-shout,u2-version"],
   [...LAUNCH, tool("aidlc-worktree.ts"), "merge", "--slug", "u1-shout", "--target", "main", "--strategy", "squash"],
   [...LAUNCH, tool("aidlc-orchestrate.ts"), "next"],
+  // The three a step over a teammate's finished, pushed Unit build names (mainMovedNote): each fetches, pushes or
+  // takes a merge back out with git.
+  [...LAUNCH, tool("aidlc-unit.ts"), "push", "--merge-main"],
+  [...LAUNCH, tool("aidlc-unit.ts"), "push", "--undo-merge"],
+  [...LAUNCH, tool("aidlc-unit.ts"), "push", "--to-fork"],
 ];
 
 // What stays with Codex's sandbox and its ask: a config change, the commands
@@ -192,5 +197,31 @@ describe("Codex native channel: the shipped rules match the aidlc engine command
   test.skipIf(!codexOnPath)("Codex's own evaluator agrees", () => {
     expect(codexAllows(NATIVE_RULES, [...engine, "swarm", "prepare", "--batch", "1"])).toBe(true);
     expect(codexAllows(NATIVE_RULES, ["aidlc", "update"])).toBe(false);
+  });
+});
+
+// Each step of the issue report, as the built skills spell it: the shipped rules allow it, so Codex runs it outside
+// its sandbox, where the report reads the AI tools' chat logs and opens its folder.
+describe("Codex: the issue report's steps run as the rules have them", () => {
+  const steps = [
+    ["collect", "--project", "/p", "--since", "2026-10-17T08:00:00Z"],
+    ["set-version", "--out", "/p/aidlc/diagnostics/issue-reports/1", "--tool", "codex"],
+    ["hide", "--out", "/p/aidlc/diagnostics/issue-reports/1", "--everywhere"],
+    ["collect", "--from", "/p/aidlc/diagnostics/issue-reports/1"],
+    ["cover", "--out", "/p/aidlc/diagnostics/issue-reports/1"],
+    ["check", "--out", "/p/aidlc/diagnostics/issue-reports/1"],
+    ["finish", "--discard", "--out", "/p/aidlc/diagnostics/issue-reports/1"],
+  ];
+  const native = steps.map((step) => ["aidlc", TRUSTED_ROUTE_NAMESPACE, "issue-report", ...step]);
+  const copy = steps.map((step) => [...LAUNCH, tool("aidlc.ts"), TRUSTED_ROUTE_NAMESPACE, "issue-report", ...step]);
+
+  test("the native and the copy rules allow each step", () => {
+    expect(native.filter((argv) => !allowed(readRules(NATIVE_RULES), argv)).map((argv) => argv.join(" "))).toEqual([]);
+    expect(copy.filter((argv) => !allowed(readRules(COPY_RULES), argv)).map((argv) => argv.join(" "))).toEqual([]);
+  });
+
+  test.skipIf(!codexOnPath)("Codex's own evaluator agrees", () => {
+    for (const argv of native) expect([argv.join(" "), codexAllows(NATIVE_RULES, argv)]).toEqual([argv.join(" "), true]);
+    for (const argv of copy) expect([argv.join(" "), codexAllows(COPY_RULES, argv)]).toEqual([argv.join(" "), true]);
   });
 });
