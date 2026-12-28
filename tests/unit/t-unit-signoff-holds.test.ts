@@ -115,8 +115,8 @@ test("with the lead's sign-off off, a commit pushed by hand changes nothing: the
   isDone(home);
 });
 
-// Where AI-DLC's own files came alone, the files on record prove the merge. With a fix beside them it is the later commit
-// that proves it, and those files are no part of how it is read.
+// The files on record prove each of these merges but one; a step of the builder records the fix without AI-DLC's own
+// files. A squash of a fix that no such step recorded is proved by the branch's later commit, read without them too.
 describe("with the lead's sign-off off, AI-DLC's own files pushed by hand", () => {
   for (const [what, files] of [["alone", OWN_FILES], ["with a fix to the Unit's code", { ...OWN_FILES, ...FIX }]] as const) {
     for (const how of ["squash", "rebase"] as const) {
