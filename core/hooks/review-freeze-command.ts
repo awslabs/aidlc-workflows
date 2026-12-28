@@ -717,6 +717,35 @@ function parseShellArgs(
   return { operands, options, optionValues };
 }
 
+// BSD sed (the one macOS ships) takes -i's backup suffix as its own word:
+// `sed -i '' <expression> <file>`, `sed -Ei .bak ...`. GNU sed takes only an
+// attached suffix. The index of that word when -i ends its cluster and the
+// next word is empty or starts with a dot. BSD sed stops reading options at
+// the first operand or `--`, so the scan does too.
+function bsdSedSuffixIndex(args: string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--" || arg === "-" || !arg.startsWith("-")) return undefined;
+    if (arg.startsWith("--")) {
+      if (["--expression", "--file", "--line-length"].includes(arg)) i++;
+      continue;
+    }
+    for (let j = 1; j < arg.length; j++) {
+      // -e, -f and -l take the rest of the cluster, or the next word.
+      if ("efl".includes(arg[j])) {
+        if (j === arg.length - 1) i++;
+        break;
+      }
+      if (arg[j] !== "i") continue;
+      // GNU reads the rest of the cluster as -i's suffix.
+      if (j < arg.length - 1) break;
+      const next = args[i + 1];
+      if (next !== undefined && (next === "" || next.startsWith("."))) return i + 1;
+    }
+  }
+  return undefined;
+}
+
 function findTraversalRoots(args: string[]): string[] {
   let index = 0;
   while (["-H", "-L", "-P"].includes(args[index] ?? "")) index++;
@@ -2255,8 +2284,9 @@ function shellWriteTargetsFrom(
           : basic;
     for (const operand of parsed.operands) add(operand);
   } else if (commandName === "sed") {
+    const suffix = bsdSedSuffixIndex(args);
     const parsed = parseShellArgs(
-      args,
+      suffix === undefined ? args : args.filter((_, index) => index !== suffix),
       new Set(["-e", "-f", "-l"]),
       new Set(["--expression", "--file", "--line-length"]),
     );
@@ -2266,6 +2296,24 @@ function shellWriteTargetsFrom(
       parsed.optionValues.has("-f") ||
       parsed.optionValues.has("--expression") ||
       parsed.optionValues.has("--file");
+    // With -e or -f, GNU sed edits the word BSD sed takes as the suffix.
+    if (suffix !== undefined && programFromOption) add(args[suffix]);
+    const [program] = parsed.operands;
+    // GNU sed reads `-i ''` as an empty program, so the word BSD sed takes as
+    // the expression is then a file it edits. A lone word is always that file
+    // (BSD sed refuses -i with no file). Otherwise the empty program rewrites
+    // it unchanged unless -n empties it, so a word that names no place is
+    // read as BSD's expression.
+    if (suffix !== undefined && args[suffix] === "" && !programFromOption && program !== undefined) {
+      const quiet = parsed.options.has("-n") ||
+        [...parsed.options].some((name) => name.startsWith("--q") || name.startsWith("--si"));
+      if (
+        parsed.operands.length === 1 || quiet || resolveTarget(program) ||
+        homeReadings(program, powerShell).length > 0
+      ) {
+        add(program);
+      }
+    }
     for (const operand of parsed.operands.slice(programFromOption ? 0 : 1)) add(operand);
   } else if (commandName === "perl") {
     const parsed = parseShellArgs(
