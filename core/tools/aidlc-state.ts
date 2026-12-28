@@ -10468,13 +10468,13 @@ function handlePracticesPromote(args: string[]): void {
   // the user re-enters the gate. Identical project rules are deduplicated
   // above, so a retry cannot accumulate copies after this partial-write path.
   try {
-    writeRecordFileNoFollow(targetAnchor, guardrailsRel, newGuardrailsMd.replaceAll("\n", guardrailsNewline));
+    writeRecordFileNoFollow(targetAnchor, guardrailsRel, newGuardrailsMd.replaceAll("\n", guardrailsNewline), { keepMode: true });
   } catch (e) {
     fail(`writing project.md failed: ${errorMessage(e)}`);
     return;
   }
   try {
-    writeRecordFileNoFollow(targetAnchor, teamMdRel, newTeamMd.replaceAll("\n", teamNewline));
+    writeRecordFileNoFollow(targetAnchor, teamMdRel, newTeamMd.replaceAll("\n", teamNewline), { keepMode: true });
   } catch (e) {
     fail(
       `writing team.md failed AFTER project.md was written: ${errorMessage(e)}`

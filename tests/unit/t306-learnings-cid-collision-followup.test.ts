@@ -1044,7 +1044,9 @@ describe("persist keeps the mode of the rules file it replaces", () => {
     expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: 0o600, project: 0o640 });
   });
 
-  test("a read-only project.md takes the kept learning and is read-only again", () => {
+  // Windows will not replace a file that carries the read-only mark: the save
+  // stops at such a file there, as it did before, so it has no mode to keep.
+  test.skipIf(process.platform === "win32")("a read-only project.md takes the kept learning and is read-only again", () => {
     const pd = mkProject();
     const project = rulesFile(pd, "project");
     chmodSync(project, 0o444);

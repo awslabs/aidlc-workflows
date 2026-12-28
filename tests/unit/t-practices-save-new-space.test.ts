@@ -521,7 +521,9 @@ describe("Practices Discovery's save keeps the mode of team.md and project.md", 
     expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: 0o600, project: 0o640 });
   });
 
-  test("a read-only team.md and project.md are saved at Approve and are read-only again", () => {
+  // Windows will not replace a file that carries the read-only mark: the save
+  // stops at such a file there, as it did before, so it has no mode to keep.
+  test.skipIf(process.platform === "win32")("a read-only team.md and project.md are saved at Approve and are read-only again", () => {
     const { proj, draftDir, team, project } = atGate();
     chmodSync(team, 0o444);
     chmodSync(project, 0o440);
