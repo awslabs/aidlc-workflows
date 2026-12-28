@@ -185,7 +185,7 @@ describe("t327 top-level plugin authoring routes", () => {
       'plugin "test-pro" composed but is not enabled by tools/data/harness.json; test-pro is not installed in this project yet: install it there first, then run ' +
         `\`${SELECT}\` to expose its stages, scopes, and runners`,
     ]);
-    expect(utility(missing, ["select-plugins", "aidlc,test-pro"]).stderr).toContain("Unknown plugin name(s): test-pro");
+    expect(utility(missing, ["select-plugins", "aidlc,test-pro"]).stderr).toContain("Unknown plugin name: test-pro");
 
     const off = narrowedProject("narrowed-installed", true);
     const installedOff = run(["plugin", "test", "--install", off, "--json"], plugins.clean);

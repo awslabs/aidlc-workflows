@@ -331,11 +331,17 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
   });
 
   test("unknown plugin names hard-fail and list valid names", () => {
-    const result = runUtility(project, ["select-plugins", "aidlc,nope"]);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Unknown plugin name");
-    expect(result.stderr).toContain("aidlc");
-    expect(result.stderr).toContain("test-pro");
+    for (const [selection, expected] of [
+      ["aidlc,nope", "Unknown plugin name: nope. Valid plugins: "],
+      ["aidlc,nope,nope", "Unknown plugin name: nope. Valid plugins: "],
+      ["aidlc,nope,bogus", "Unknown plugin names: bogus, nope. Valid plugins: "],
+    ] as const) {
+      const result = runUtility(project, ["select-plugins", selection]);
+      expect(result.status, selection).not.toBe(0);
+      expect(result.stderr, selection).toContain(expected);
+      expect(result.stderr, selection).toContain("aidlc");
+      expect(result.stderr, selection).toContain("test-pro");
+    }
   });
 
   test("a composed plugin that owns no stage or scope can be selected, and disabling it strips its sensors (#1590)", () => {

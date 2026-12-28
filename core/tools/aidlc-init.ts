@@ -1358,7 +1358,7 @@ function showModels(
     const item = items[0];
     const label = item.layer === "agent-exception" && items.length === 1
       ? item.agent
-      : `${MODEL_GROUPS[item.group].label} (${items.length} agents)`;
+      : `${MODEL_GROUPS[item.group].label} (${items.length} ${items.length === 1 ? "agent" : "agents"})`;
     output += `  ${label}: ${item.model ?? "inherit"} / ${item.effort ?? "inherit"}\n`;
     // The sentence speaks of the medium baseline: under any other effort it is not so.
     if (item.group === "reviewing" && item.effort === "medium") {
@@ -3920,7 +3920,7 @@ function parsePluginAnswer(
   const unknown = names.filter((name) => !knownSet.has(name));
   if (unknown.length > 0) {
     throw new Error(
-      `unknown plugin name(s): ${unknown.join(", ")}; installed plugins: ${known.join(", ")}`,
+      `unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}; installed plugins: ${known.join(", ")}`,
     );
   }
   return names;
