@@ -2375,13 +2375,17 @@ export function planClaimOverview(projectDir: string, plan: PlanJson, seen: Read
 // finds it: the Unit's branch now, or what its merge brought in. A repo with
 // nothing else is not in it. `asRead`: from what git has here, with no fetch.
 // `unread`: the repos whose branch only the host has, and it was not reached.
+// `orRecord`: a repo that cannot be read here (no remote AI-DLC can choose, say)
+// goes by its record instead of stopping the reader: the lead's yes is theirs
+// whatever git says, and every later reading of it has to say the same.
 interface CodeNow {
   code: Map<string, RepoResult>;
   unread: string[];
   asRead: boolean;
+  orRecord: boolean;
 }
 
-const codeNow = (asRead = false): CodeNow => ({ code: new Map(), unread: [], asRead });
+const codeNow = (asRead = false, orRecord = asRead): CodeNow => ({ code: new Map(), unread: [], asRead, orRecord });
 
 // A record's payload with its result as `now` found it.
 function withCodeNow(payload: UnitClaimPayload, now: CodeNow): UnitClaimPayload {
@@ -2437,8 +2441,8 @@ function signOffsAsRead(pd: string, state: string, claims: Map<string, UnitClaim
     if (!signOffCanBeOutgrown(view, word)) continue;
     const moved = (repo: RepoResult): boolean => {
       const dir = repo.repo === "." ? pd : repoDir(pd, repo.repo);
-      const remote = isGitRepoDir(dir) ? repositoryRemote(dir) : null;
-      const tip = remote === null ? null : keptUnitTip(dir, remote, repo, false, pd);
+      const remote = isGitRepoDir(dir) ? startRemoteOf(dir, "") : "";
+      const tip = remote === "" ? null : keptUnitTip(dir, remote, repo, false, pd);
       return tip !== null && tip !== repo.heads.at(-1);
     };
     try {
@@ -17520,7 +17524,8 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // reads with its own git only, each repo's branch from `plan` where the caller
 // holds the claim's plan (a take with no build of that work here). With `now`,
 // for a sign-off to check, also what each repo has beyond the record, a repo
-// already counted merged included; the verdicts are the same.
+// already counted merged included; the verdicts are the same, and so is what
+// stops here: a counted repo counts though it cannot be read.
 function resultVerdicts(
   pd: string,
   payload: UnitClaimPayload,
@@ -17529,15 +17534,8 @@ function resultVerdicts(
   plan?: PlanJson,
   now?: CodeNow,
 ): NonNullable<UnitClaimPayload["verdicts"]> {
-  return (payload.result?.repos ?? []).map((repo) => {
-    const said = payload.said_merged?.find((entry) => entry.repo === repo.repo);
-    const proved = look === undefined ? undefined : (payload.verdicts as UnitWord["verdicts"])?.find((entry) =>
-      entry.repo === repo.repo && entry.merged && entry.head !== undefined && entry.head === repo.heads.at(-1));
-    const counted = said ? { repo: repo.repo, merged: true, how: `by your word: "${said.words}"` }
-      : proved !== undefined
-        ? { repo: repo.repo, merged: true, ...(proved.commit ? { commit: proved.commit } : {}), ...(proved.how ? { how: proved.how } : {}) }
-        : null;
-    if (counted !== null && now === undefined) return counted;
+  type Verdict = NonNullable<UnitClaimPayload["verdicts"]>[number];
+  const read = (repo: RepoResult, counted: Verdict | null): Verdict => {
     const dir = repo.repo === "." ? pd : repoDir(pd, repo.repo);
     if (!isGitRepoDir(dir)) return counted ?? { repo: repo.repo, merged: false };
     const repoRemote = repositoryRemote(dir);
@@ -17576,6 +17574,22 @@ function resultVerdicts(
     const candidate = verdict.merged || look?.maybe === undefined ? null : mergeCandidate(dir, integration, repo);
     if (candidate !== null) look?.maybe?.push({ unit: look.unit, repo: repo.repo, ...candidate });
     return verdict.merged ? { repo: repo.repo, merged: true, commit: verdict.commit, how: verdict.how } : { repo: repo.repo, merged: false };
+  };
+  return (payload.result?.repos ?? []).map((repo) => {
+    const said = payload.said_merged?.find((entry) => entry.repo === repo.repo);
+    const proved = look === undefined ? undefined : (payload.verdicts as UnitWord["verdicts"])?.find((entry) =>
+      entry.repo === repo.repo && entry.merged && entry.head !== undefined && entry.head === repo.heads.at(-1));
+    const counted = said ? { repo: repo.repo, merged: true, how: `by your word: "${said.words}"` }
+      : proved !== undefined
+        ? { repo: repo.repo, merged: true, ...(proved.commit ? { commit: proved.commit } : {}), ...(proved.how ? { how: proved.how } : {}) }
+        : null;
+    if (counted !== null && now === undefined) return counted;
+    try {
+      return read(repo, counted);
+    } catch (error) {
+      if (counted === null && now?.orRecord !== true) throw error;
+      return counted ?? { repo: repo.repo, merged: false };
+    }
   });
 }
 
@@ -18401,8 +18415,9 @@ export const BUILD_WAITING_CLAUSE = "Its build is waiting for you; say so to go 
 // AI-DLC did not push (a review fix by hand, a host's suggestion commit,
 // Update branch) goes onto its claim as the result's last head (resultAtTip),
 // so the lead's merge check reads the branch as it is, also once it is
-// deleted. Nothing is said; a write the lead's project does not take is tried
-// again at the next look.
+// deleted. A commit of AI-DLC's own files alone does not, and nothing does while
+// the branch it merges into is not reached. Nothing is said; a write the lead's
+// project does not take is tried again at the next look.
 function sendBranchTipsHome(pd: string, build: UnitBuild, home: HomeWork, cached: UnitClaimView): void {
   const result = cached.payload.result;
   if (cached.status !== "claimed" || cached.payload.done || cached.payload.turned_down || result === undefined) return;
@@ -20626,9 +20641,9 @@ function signOff(args: string[], projectDir?: string): void {
   if (!unit) fail(`usage: ${unitUsage("sign-off")}`);
   const pd = resolveProjectDir(projectDir);
   const given = personWordsOf(pd, flags);
-  // A result as its branches have it, or as it went in where it is merged.
+  // A result as its branches have it, or as it went in where it is merged; a repo that cannot be read, as its record has it.
   const asItIs = (payload: UnitClaimPayload, asRead = false): UnitClaimPayload => {
-    const now = codeNow(asRead);
+    const now = codeNow(asRead, true);
     quietlyAt(pd, () => resultVerdicts(pd, payload, [], { unit }, undefined, now));
     return withCodeNow(payload, now);
   };
