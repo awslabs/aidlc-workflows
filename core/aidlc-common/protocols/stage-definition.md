@@ -8,9 +8,9 @@ files all implement against this document.
 YAML frontmatter at the top of every stage `.md` is authoritative. The
 build step `{{INVOKE}} engine graph compile` regenerates
 `{{HARNESS_DIR}}/tools/data/stage-graph.json` from the YAML sources; the runtime
-reads the compiled JSON via the unchanged `loadStageGraph()` API. The CI
-drift check `aidlc-graph compile --check` fails the build
-if the JSON diverges from the YAML.
+reads the compiled JSON via the `loadStageGraph()` API. The CI drift check
+`aidlc-graph compile --check` fails the build if the JSON diverges from the
+YAML.
 
 ---
 
