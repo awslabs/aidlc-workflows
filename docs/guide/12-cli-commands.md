@@ -673,7 +673,9 @@ document). Scoping to an intent that has finished is refused unless you add
 
 **Text extraction**: Markdown, plain text and CSV are read as they are, and Word
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
-install: a Word file's paragraphs and tables, and every sheet of a workbook as a
+install: a Word file's paragraphs and tables (an inserted symbol such as a tick as
+its sign, a form's check box as ☐ or ☒, raised and lowered digits as 10⁶ and CO₂,
+and an equation on one line, a fraction as `(a/b)`), and every sheet of a workbook as a
 table, with each formula's last saved result (dates and numbers as the file stores
 them; images, charts, comments, headers and a cell past column XFD, Excel's last
 column, are not read). HTML pages (`.html`,

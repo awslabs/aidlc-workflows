@@ -171,7 +171,7 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
     const r = row(proj, "mapping.xlsx");
     expect(r.extraction.state).toBe("extracted");
-    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "3" });
+    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "4" });
     const t = text(proj, "mapping.xlsx");
     expect(t.indexOf("## Rules")).toBeGreaterThanOrEqual(0);
     expect(t.indexOf("## Rules")).toBeLessThan(t.indexOf("## Codes"));
@@ -474,7 +474,7 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     put(proj, "rels.xlsx", excelFile({ rels: `${RELS}${"<Relationship".repeat(K)}`, shared: "<si><t>BILBY-4298</t></si>" }));
     put(proj, "rules.md", "# Rules\n");
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
-    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "3" });
+    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "4" });
     expect(text(proj, "tags.docx")).toContain("WALLABY-4298");
     expect(text(proj, "rels.xlsx")).toContain("BILBY-4298");
     expect(row(proj, "rules.md").extraction.state).toBe("extracted");
@@ -549,6 +549,105 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
 // row skips before its first cell. Read as one column each, they moved every later value left, under the wrong
 // heading, and the document was still `extracted` with no warning (#4639). Each now takes its columns, with the
 // value in the first and the rest blank, as the Excel reader stores a merged range.
+// Word shows these to a person and stores none of them as text: an inserted symbol is an element naming a font
+// and a code, a form's check box is a field with a state, a power is formatting, and an equation keeps its
+// fraction and its power as structure. Real files read "Export to CSV | (nothing)", "checked: (nothing)",
+// 10 to the sixth as 106 and amount over 100 as amount100.
+describe("t-knowledge-office-readers: a Word file's symbols, check boxes, powers and equations are read as a person sees them", () => {
+  const read = (body: string) => officeText(wordFile(`<w:document><w:body>${body}</w:body></w:document>`), "word");
+  const run = (text: string, props = "") =>
+    `<w:r>${props === "" ? "" : `<w:rPr>${props}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+  const sym = (font: string, char: string) => `<w:r><w:sym w:font="${font}" w:char="${char}"/></w:r>`;
+  const para = (inner: string) => `<w:p>${inner}</w:p>`;
+  const mr = (text: string) => `<m:r><m:t>${text}</m:t></m:r>`;
+  const math = (inner: string) => para(`<m:oMath>${inner}</m:oMath>`);
+
+  test("an inserted symbol is read as its sign, in a table cell too", () => {
+    const cellOf = (inner: string) => `<w:tc>${para(inner)}</w:tc>`;
+    const table = "<w:tbl>" +
+      `<w:tr>${cellOf(run("Feature"))}${cellOf(run("In scope"))}</w:tr>` +
+      `<w:tr>${cellOf(run("Export to CSV"))}${cellOf(sym("Wingdings", "F0FC"))}</w:tr>` +
+      `<w:tr>${cellOf(run("Export to PDF"))}${cellOf(sym("Wingdings", "F0FB"))}</w:tr></w:tbl>`;
+    expect(read(table).split("\n")).toEqual([
+      "| Feature | In scope |", "| --- | --- |", "| Export to CSV | ✔ |", "| Export to PDF | ✗ |",
+    ]);
+    expect(read(para(sym("Wingdings", "F0FE") + run(" Signed off ") + sym("Wingdings", "F0A8") + run(" Deployed"))))
+      .toBe("☑ Signed off ☐ Deployed");
+    expect(read(para(sym("Wingdings 2", "F052") + sym("Wingdings 2", "0051") + sym("wingdings 2", "F050")))).toBe("☑☒✓");
+    expect(read(para(run("Uptime ") + sym("Symbol", "F0B3") + run(" 99.9%, drift ") + sym("Symbol", "F0B1") + run(" 2 ms"))))
+      .toBe("Uptime ≥ 99.9%, drift ± 2 ms");
+  });
+
+  test("a symbol with no reading is marked, never dropped; one from an ordinary font is its own character", () => {
+    expect(read(para(run("Monitoring") + sym("Wingdings", "F021") + run("ISO14644")))).toBe("Monitoring\uFFFDISO14644");
+    expect(read(para(run("A") + sym("Some Dingbats", "F041") + run("B")))).toBe("A\uFFFDB");
+    expect(read(para(run("caf") + sym("Arial", "00E9")))).toBe("café");
+    expect(read(para(run("done ") + sym("Segoe UI Symbol", "2713")))).toBe("done ✓");
+    // A code that is no number names no character.
+    expect(read(para(run("A") + '<w:r><w:sym w:font="Wingdings" w:char="zz"/></w:r><w:r><w:sym w:font="Wingdings"/></w:r>' + run("B")))).toBe("AB");
+  });
+
+  test("a form's check box is read with its state: checked, else its default, else clear", () => {
+    const box = (inner: string) =>
+      `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Check1"/><w:enabled/>${inner}</w:ffData></w:fldChar></w:r>` +
+      '<w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    expect(read(
+      para(run("Security review: ") + box('<w:checkBox><w:sizeAuto/><w:default w:val="0"/><w:checked/></w:checkBox>')) +
+        para(run("Load test: ") + box('<w:checkBox><w:sizeAuto/><w:default w:val="0"/></w:checkBox>')) +
+        para(run("Backups: ") + box('<w:checkBox><w:default w:val="1"/></w:checkBox>')) +
+        para(run("Rollback plan: ") + box('<w:checkBox><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>')) +
+        para(run("Runbook: ") + box("<w:checkBox/>")),
+    )).toBe("Security review: ☒\nLoad test: ☐\nBackups: ☒\nRollback plan: ☐\nRunbook: ☐");
+    // A text field's default is not a box, and a content control's box is already text.
+    expect(read(para(
+      run("Name: ") + '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput><w:default w:val="n/a"/></w:textInput></w:ffData></w:fldChar></w:r>' +
+        '<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="1"/></w14:checkbox></w:sdtPr><w:sdtContent>' + run("☒") + "</w:sdtContent></w:sdt>",
+    ))).toBe("Name: ☒");
+  });
+
+  test("raised and lowered digits are read in that form; other raised text is read as before", () => {
+    const up = '<w:vertAlign w:val="superscript"/>';
+    const down = '<w:vertAlign w:val="subscript"/>';
+    expect(read(para(run("Maximum records per tenant: 10") + run("6", up)))).toBe("Maximum records per tenant: 10⁶");
+    expect(read(para(run("Area in m") + run("2", up) + run(", CO") + run("2", down) + run(" below 10") + run("-3", up) + run(", delay 2") + run("n", up))))
+      .toBe("Area in m², CO₂ below 10⁻³, delay 2ⁿ");
+    expect(read(para(run("Due on the 1") + run("st", up) + run(" of March, Acme") + run("TM", up)))).toBe("Due on the 1st of March, AcmeTM");
+    expect(read(para(run("x") + run("2", '<w:vertAlign w:val="baseline"/>')))).toBe("x2");
+    // A paragraph mark's own properties and the formatting from before a tracked change raise nothing.
+    expect(read(`<w:p><w:pPr><w:rPr>${up}</w:rPr></w:pPr>${run("Limit 10")}${run("6")}</w:p>`)).toBe("Limit 106");
+    expect(read(para(run("Limit 10") + run("6", `<w:rPrChange><w:rPr>${up}</w:rPr></w:rPrChange>`)))).toBe("Limit 106");
+    expect(read(para(run("10") + run("6", up) + run("0")))).toBe("10⁶0");
+  });
+
+  test("an equation is read on one line: a fraction, a power, an index, a root and its brackets", () => {
+    const frac = (num: string, den: string) => `<m:f><m:fPr/><m:num>${num}</m:num><m:den>${den}</m:den></m:f>`;
+    const sup = (base: string, power: string) => `<m:sSup><m:e>${base}</m:e><m:sup>${power}</m:sup></m:sSup>`;
+    const sub = (base: string, index: string) => `<m:sSub><m:e>${base}</m:e><m:sub>${index}</m:sub></m:sSub>`;
+    expect(read(math(mr("fee=") + frac(mr("amount"), mr("100"))))).toBe("fee=(amount/100)");
+    expect(read(math(mr("d=") + sup(mr("2"), mr("n"))))).toBe("d=2ⁿ");
+    expect(read(math(sup(mr("e"), mr("x")) + mr("+") + sub(mr("a"), mr("0")) + mr("+") + sub(mr("a"), mr("k"))))).toBe("e^(x)+a₀+a_(k)");
+    expect(read(math(
+      mr("x=") + frac(
+        mr("-b±") + `<m:rad><m:radPr><m:degHide m:val="1"/></m:radPr><m:deg/><m:e>${sup(mr("b"), mr("2"))}${mr("-4ac")}</m:e></m:rad>`,
+        mr("2a"),
+      ),
+    ))).toBe("x=((-b±√(b²-4ac))/(2a))");
+    expect(read(math(`<m:rad><m:deg>${mr("3")}</m:deg><m:e>${mr("v")}</m:e></m:rad>`))).toBe("√[3](v)");
+    expect(read(math(`<m:d><m:e>${mr("a+b")}</m:e></m:d>` + mr("c")))).toBe("(a+b)c");
+    expect(read(math(`<m:d><m:dPr><m:begChr m:val="["/><m:endChr m:val=")"/><m:sepChr m:val=";"/></m:dPr><m:e>${mr("0")}</m:e><m:e>${mr("1")}</m:e></m:d>`)))
+      .toBe("[0;1)");
+    expect(read(math(
+      `<m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub>${mr("i=1")}</m:sub><m:sup>${mr("n")}</m:sup><m:e>${sub(mr("x"), mr("i"))}</m:e></m:nary>`,
+    ))).toBe("∑_(i=1)ⁿ x_(i)");
+    // Text around an equation, and a shape's own formula list, read as before.
+    expect(read(para(run("Late fee: ") + `<m:oMath>${frac(mr("1"), mr("12"))}</m:oMath>` + run(" of annual")))).toBe("Late fee: (1/12) of annual");
+    expect(read(para('<w:r><w:pict><v:shapetype><v:formulas><v:f eqn="sum 1 2 3"/></v:formulas></v:shapetype></w:pict></w:r>' + run("Kept"))))
+      .toBe("Kept");
+    // An equation cut off inside a part keeps the text it had.
+    expect(read(para("<m:oMath><m:f><m:num>" + mr("a") + "</m:oMath>" + run(" end")))).toBe("a end");
+  });
+});
+
 describe("t-knowledge-office-readers: a merged Word cell keeps every value under its own heading", () => {
   const cellOf = (value: string, props = "") =>
     `<w:tc>${props === "" ? "" : `<w:tcPr>${props}</w:tcPr>`}${value === "" ? "<w:p/>" : `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`}</w:tc>`;
