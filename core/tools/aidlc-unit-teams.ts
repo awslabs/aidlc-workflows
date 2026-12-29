@@ -405,7 +405,7 @@ export function leadRules(
   };
 }
 
-function readTextOrNull(path: string): string | null {
+export function readTextOrNull(path: string): string | null {
   try {
     return readFileSync(path, "utf-8");
   } catch {
@@ -1487,6 +1487,10 @@ export interface UnitResult {
   // Shared inputs the team's own edit was kept for, made on the version before
   // the home's change (record-relative).
   kept_edits?: string[];
+  // Of those, each input whose change the lead had turned down and whose copy
+  // lacks a later change of the lead's that had arrived at the build: the
+  // fingerprint of the lead's text it was kept over.
+  kept_over?: Record<string, string>;
   // The plan settings the build ran with otherwise than the plan it was taken
   // from, by name (OWN_SETTING_VALUES), as the build reads them (ownSettingsOf),
   // and under Guards Off and Guards On the checks its own lists switch from

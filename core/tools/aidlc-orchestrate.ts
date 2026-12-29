@@ -22160,14 +22160,17 @@ function emitTeamUnitMajorRunStage(
     }
   }
   const signOffAsks = teamHome && leadSignOffOn(stateContent, projectDir);
-  // A team kept its own edit of a shared input: tell the lead once.
+  // A team built with a copy of a shared input that was not the lead's text: tell the lead once. After the lead's no and
+  // over a later change of the lead's are two things to know, so both are said where both are so.
   for (const claim of teamHome && !isReadOnlyEngineProbe() ? overview?.claims.values() ?? [] : []) {
     for (const input of claim.status === "claimed" ? claim.payload.result?.kept_edits ?? [] : []) {
-      const rejected = claim.payload.proposals?.some((entry) => entry.input === input && entry.answer === "turned down");
-      sayWithStepOnce(projectDir, rejected
-        ? `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, but their copy still has their own text: what they built uses theirs.`
-        : `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
-          "made on the version before your change, and they kept it: what they built uses theirs.");
+      const down = claim.payload.proposals?.find((entry) => entry.input === input && entry.answer === "turned down");
+      const notTheLeadsText = `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, and when they pushed, their copy was not the same as your text: what they built uses theirs.`;
+      if (down !== undefined) sayWithStepOnce(projectDir, notTheLeadsText);
+      // After a no the list alone does not say whether their text also lacks a later change: the build's push does.
+      if (down !== undefined && !/^sha256:[0-9a-f]{64}$/.test(claim.payload.result?.kept_over?.[input] ?? "")) continue;
+      sayWithStepOnce(projectDir, `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
+        "made on the version before your change, and they kept it: what they built uses theirs.");
     }
     // What a team's build ran with otherwise than the plan, where the lead's sign-off is off (with it on, the sign-off
     // question says it): once in each chat until the Unit is merged. The step whose look first finds the merge still

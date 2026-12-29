@@ -1251,7 +1251,7 @@ describe("a change to a shared input", () => {
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
     expect(notices(next(home.dir))).toContain(
-      "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+      "You turned down alice's change to the requirements, and when they pushed, their copy was not the same as your text: what they built uses theirs.",
     );
   });
 
@@ -1357,7 +1357,7 @@ describe("a change to a shared input", () => {
       expect(run(UNIT, ["push"], alice).status).toBe(0);
       fetchRecords(home.dir);
       expect(notices(next(home.dir))).toContain(
-        "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+        "You turned down alice's change to the requirements, and when they pushed, their copy was not the same as your text: what they built uses theirs.",
       );
     });
   }
@@ -1377,7 +1377,7 @@ describe("a change to a shared input", () => {
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
-    expect(notices(next(home.dir)).join(" ")).not.toContain("their own text");
+    expect(notices(next(home.dir)).join(" ")).not.toContain("their copy was not the same as your text");
   });
 
   // Nothing is chosen before the no is heard: the copy they proposed takes the lead's newer text, as an answer to it.
