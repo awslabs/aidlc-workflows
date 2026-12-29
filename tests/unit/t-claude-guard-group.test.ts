@@ -434,7 +434,9 @@ describe("t-claude-guard-group the same refusal over and over stops the turn", (
       expect(fifth.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
       expect(fifth.decision?.hookSpecificOutput?.permissionDecisionReason).toContain("STANDIN-FREEZE");
       expect(fifth.decision?.continue).toBe(false);
-      expect(fifth.decision?.stopReason).toContain("the same Bash call 5 times in a row");
+      expect(fifth.decision?.stopReason).toBe(
+        "AI-DLC stopped the agent: it tried the same Bash call 5 times in a row, and AI-DLC refused it each time for the same reason. Ask the agent why, or tell it what to do next.",
+      );
       // After the stop the person decides; the agent's next try is counted from one.
       const sixth = call(project, "touch REFUSE");
       expect(sixth.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");

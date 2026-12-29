@@ -104,7 +104,7 @@ function readStreak(files: RecordFiles, path: string): Streak | null {
 export function repeatedRefusalStopReason(tool: string, count: number): string {
   return (
     `AI-DLC stopped the agent: it tried the same ${tool} call ${count} times in a row, ` +
-    "and AI-DLC refused it each time for the same reason. Read the refusal above, then tell the agent what to do next."
+    "and AI-DLC refused it each time for the same reason. Ask the agent why, or tell it what to do next."
   );
 }
 

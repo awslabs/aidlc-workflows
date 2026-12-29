@@ -88,8 +88,8 @@ five times in a row in one chat, its deny decision also carries
 `continue: false` and a
 `stopReason`, so Claude Code ends the turn and shows the person: "AI-DLC
 stopped the agent: it tried the same Bash call 5 times in a row, and AI-DLC
-refused it each time for the same reason. Read the refusal above, then tell the
-agent what to do next." A call the group lets through, a different refusal,
+refused it each time for the same reason. Ask the agent why, or tell it what to
+do next." A call the group lets through, a different refusal,
 the stop itself, and each message the person writes start the count over (the
 `fold-usage` row beside it does not), so the agent's first try after the
 person answers is never the one that stops. The Stop hook that runs after the
