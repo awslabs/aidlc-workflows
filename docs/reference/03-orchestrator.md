@@ -492,8 +492,11 @@ When a Unit's files are written and its remaining step is a review or completion
 record, Code Generation keeps a `run-stage` directive naming that Unit and
 carries the exact commands in `unit_record_step` (also its `gate_note`). The
 conductor runs those commands and `next`, without rebuilding the stage body or
-presenting the whole stage's gate. Normal directive publication refreshes stale
-state authority before the Plan Approval hook sees the command. Normal plan
+presenting the whole stage's gate. For a solo Unit after its first attempt, where
+the build-start check applies, a review recorded before an ordered build has
+started is no proof of that build: the build is handed out, not the completion.
+Normal directive publication refreshes stale state authority before the Plan
+Approval hook sees the command. Normal plan
 routing still applies: a changed or unapproved plan gets its repair or approval
 step instead of a completion command. Unit artifacts, fresh review, and the
 completion receipt keep their existing checks. Other stages retain their short

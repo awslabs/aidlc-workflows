@@ -1040,6 +1040,7 @@ import {
 } from "./aidlc-plan-approval-ask.ts";
 import {
   approvedPlanChangeLine,
+  approvedUnitBuildHasNotStarted,
   codeGenerationIssuance,
   codeGenerationPlanWaits,
   codeGenerationPlanWaitsStep,
@@ -20062,11 +20063,12 @@ interface UnitRecordStep { text: string; receipt: boolean }
 // round the same Unit step with no reason given. So the step names the exact
 // commands instead. A fresh final review
 // (READY, or NOT-READY once its review turns are spent, which goes to the
-// person as it is) is the evidence the files are this attempt's; without one,
-// as with reviews off (#2021), the evidence is that this is the stage's first
-// attempt for the Unit: nothing has moved its floor since the workflow (or the
-// stage) began, so no earlier attempt left files. Null whenever anything but
-// those records is left, or a wave owns the stage's completions.
+// person as it is) is the evidence the files are this attempt's, unless an
+// ordered build has not started, since the person may have its plan reviewed
+// first; without one, as with reviews off (#2021), the evidence is that this is
+// the stage's first attempt for the Unit: nothing has moved its floor since the
+// workflow (or the stage) began, so no earlier attempt left files. Null whenever
+// anything but those records is left, or a wave owns the stage's completions.
 function unitReceiptOnlyStep(
   projectDir: string,
   node: GraphStage,
@@ -20112,6 +20114,12 @@ function unitReceiptOnlyStep(
       const text = unitReviewStep(projectDir, node, unit, review, stateContent);
       return text === null ? null : { text, receipt: false };
     }
+    // A review asked before the build it follows was started, as the person may ask, is no proof of that build. On the
+    // stage's first attempt no review comes before the build, since its documents are not there yet.
+    if (
+      node.slug === "code-generation" && !unitFirstStageAttempt(projectDir, node.slug, unit, stateContent) &&
+      approvedUnitBuildHasNotStarted(projectDir, unit, stateContent, true)
+    ) return null;
   }
   const command = (action: string): string =>
     `\`${renderEngineInvocation({ route: "state", args: ["unit", action, "--stage", node.slug, "--unit", unit] })}\``;

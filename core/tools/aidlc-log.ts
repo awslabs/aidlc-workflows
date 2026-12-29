@@ -5085,10 +5085,9 @@ function handleReview(args: string[]): void {
             ? null
             : `--person-asked --message <id>${iteration === expected ? "" : ` --iteration ${expected}`}` +
               `${inPlaceOf === undefined ? "" : ` in place of ${inPlaceOf}`}${messageFill(pd)}`;
-        if (
-          !retryPending && node.slug === "code-generation" && flags.unit &&
-          approvedUnitBuildHasNotStarted(pd, flags.unit, state) && boundStands()
-        ) {
+        const beforeItsBuild = !retryPending && node.slug === "code-generation" && flags.unit !== undefined &&
+          approvedUnitBuildHasNotStarted(pd, flags.unit, state);
+        if (beforeItsBuild && boundStands()) {
           const retry = personAskedRetry();
           const refusal = unlessPersonAsked(
             `Start the approved build for Unit "${flags.unit}" before requesting its review. `,
@@ -5562,7 +5561,8 @@ function handleReview(args: string[]): void {
               `iteration is ${expected}. Retry with --iteration ${expected}.`,
           );
         }
-        if (recoveryEligible) {
+        // A review the person puts before the build leaves the one recovery pass to the review of that build.
+        if (recoveryEligible && !beforeItsBuild) {
           fields.Recovery = "stale-receipt";
           fields["Recovery Cause"] =
             artifactScopeStale && sourceScopeStale

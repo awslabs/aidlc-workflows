@@ -2708,27 +2708,29 @@ function startClearsPlanTicks(
  * stands aside where no hook can record that start: the local hook-off switch, a
  * work no hook ever ran for or whose plan-approval hook no longer runs, a
  * command the person types at their own terminal. Changing only the work's plan
- * setting does not disable it, except at the stage gate (below).
+ * setting does not disable it, except at the stage gate (below). `issuing` reads
+ * it for the Unit's run-stage this `next` issues, whatever step is on record now.
  */
 export function approvedUnitBuildHasNotStarted(
   projectDir: string,
   unit: string,
   state: string,
+  issuing = false,
 ): boolean {
   // A team Unit is built in its teammate's own checkout; this record does not
   // see that start, so the check is for the target this chat builds itself.
   if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
   // No hook to record the start: waiting for it would refuse the review for good.
   if (noHookRecordsHere(projectDir) || commandAtPersonsTerminal()) return false;
-  const marker = readActiveDirectiveMarker(projectDir, state);
-  if (
+  const marker = issuing ? null : readActiveDirectiveMarker(projectDir, state);
+  if (!issuing && (
     marker?.stage !== CODE_GENERATION_STAGE ||
     (marker.kind !== "run-stage" && marker.kind !== "load-steering") ||
     marker.unit !== unit
-  ) return false;
+  )) return false;
 
   try {
-    const earlier = earlierPlanApproval(projectDir, { unit });
+    const earlier = earlierPlanApproval(projectDir, { unit }, issuing ? { kind: "run-stage", unit } : undefined);
     if (earlier === null ||
       !startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false)) return false;
     const { authority, receipt } = earlier;
@@ -2740,7 +2742,7 @@ export function approvedUnitBuildHasNotStarted(
     // The stage gate is issued once routing finds every Unit covered. Under the
     // engine's plan-approval-off receipt no build is due there, so its review
     // goes ahead; a plan the person approved is judged below.
-    if (rejection === undefined && receipt.skipped !== undefined && signedGateStep(projectDir, marker)) return false;
+    if (rejection === undefined && receipt.skipped !== undefined && marker && signedGateStep(projectDir, marker)) return false;
     return !keptOnTheSamePlan(projectDir, rows, authority, receipt);
   } catch {
     return false;

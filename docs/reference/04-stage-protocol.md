@@ -1537,10 +1537,11 @@ requested, and one the message proof's request form proves (`proveMessage` in
 `aidlc-message-store.ts`)) is never refused, under every Guard Policy: the
 conductor records it the first time they ask, the request row carries `Person
 Asked` and their words, and the budget and the recovery bound only the passes
-the conductor starts on its own. When they spoke since the last decision and
-since that review was last requested but the flag is missing, the refusal is the
-conductor's step: it names the flag first, then the usual way on if they did not
-ask, and puts no question to the person.
+the conductor starts on its own. A review the person puts before an ordered
+build leaves the one recovery to the review of that build. When they spoke since
+the last decision and since that review was last requested but the flag is
+missing, the refusal is the conductor's step: it names the flag first, then the
+usual way on if they did not ask, and puts no question to the person.
 After Request Changes at a stage gate the count usually starts again from the
 rejection, and the conductor re-reviews the revision before it reports
 revised, with no `next` in between: the rejection's reply names that request's
