@@ -1083,13 +1083,13 @@ Contents:
 
 Pre-seeded reverse-engineering output for downstream stage tests. Copied into the test project's space-level repository store at `$PROJ/aidlc/spaces/default/codekb/<repo>/` during setup.
 
-Contents: 4 minimal .md files (architecture-overview, technology-stack, codebase-analysis, integration-points) describing the brownfield-todo app.
+Contents: 5 minimal .md files (architecture-overview, technology-stack, codebase-analysis, integration-points, reverse-engineering-timestamp) describing the brownfield-todo app.
 
 ### Inception Artifacts Fixture: `tests/fixtures/inception-artifacts/`
 
 Pre-seeded inception phase output for tests that jump into construction. Copied into `$PROJ/aidlc/spaces/default/intents/<record>/inception/{requirements-analysis,domain-design,units-generation}/` during setup.
 
-Contents: minimal .md files (requirements, the consolidated `components.md` catalogue, unit-of-work, unit-of-work-story-map) describing the Todo app. Unit name: `todo-core`.
+Contents: minimal .md files (requirements, the consolidated `components.md` catalogue, component-dependency, component-methods, services, unit-of-work, unit-of-work-story-map) describing the Todo app. Unit name: `todo-core`.
 
 ### Construction Artifacts Fixture: `tests/fixtures/construction-artifacts/`
 
@@ -1109,12 +1109,12 @@ What people reply to every question AI-DLC asks them: one item per reply at the 
 
 | Fixture | Project Type | Scope | State | Used By |
 |---------|-------------|-------|-------|---------|
-| `state-pre-workspace-detection.md` | -- | feature | Welcome+scaffold done, workspace-detection next | t70, t71 |
-| `state-initialization-done.md` | Greenfield | feature | Init done, intent-capture next | t73 |
+| `state-pre-workspace-detection.md` | -- | feature | Welcome+scaffold done, workspace-detection next | t115, t118 |
+| `state-initialization-done.md` | Greenfield | feature | Init done, intent-capture next | t-tui-t73 |
 | `state-brownfield-init-done.md` | Brownfield | bugfix | Init done, RE next | t72 |
-| `state-mid-inception.md` | Brownfield | bugfix | RE done, requirements-analysis next | t74 |
-| `state-mid-ideation.md` | Greenfield | feature | Intent+market done, feasibility next | t08, t10, t11, t12, t20, t22, t24, t25, t37 |
-| `state-construction.md` | -- | -- | Construction phase | t07, t10, t11, t26, t57 |
+| `state-mid-inception.md` | Brownfield | bugfix | RE done, requirements-analysis next | t-tui-t74 |
+| `state-mid-ideation.md` | Greenfield | feature | Intent+market done, feasibility next | t08, t10, t11, t12, t20, t22, t-tui-t24, t37 |
+| `state-construction.md` | -- | -- | Construction phase | t07, t10, t11, t25, t26, t57 |
 | `state-operation.md` | -- | -- | Operation phase | t07, t10, t11 |
 | `state-completed.md` | -- | -- | All stages done | t08, t11 |
 | `state-jumped.md` | Brownfield | bugfix | Mid-workflow with jump history | t11, t37, t42 |
