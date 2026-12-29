@@ -216,6 +216,35 @@ describe("t2477 every chat of the clone, not only the first", () => {
     expect(created.stdout).toContain("(space: teamx)");
   });
 
+  // Finished and archived work counts: the clone opens in its space all the same,
+  // and nothing asks about that work before new work goes there.
+  for (const [kind, status, row] of [["finished", "Completed", "complete"], ["archived", "Archived", "archived"]]) {
+    test(`only ${kind} work in the one named space: the clone opens there, and new work lands there with no question naming the space`, () => {
+      const [record] = cloneOf([["teamx", "spike-billing"]]);
+      const intents = join(proj, "aidlc", "spaces", "teamx", "intents");
+      const state = join(intents, record, "aidlc-state.md");
+      writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \*\*Status\*\*:.*$/m, `- **Status**: ${status}`));
+      const registry = JSON.parse(readFileSync(join(intents, "intents.json"), "utf-8")) as Array<{ status: string }>;
+      registry[0].status = row;
+      writeFileSync(join(intents, "intents.json"), `${JSON.stringify(registry, null, 2)}\n`);
+
+      openChat(SESSION);
+
+      expect(spaceCursor()).toBe("teamx");
+      expect(util(["status"]).stdout).toStartWith(kind === "finished"
+        ? `No work is selected in this conversation. Work in this project (space "teamx"):\n  spike-billing (record ${record}): finished\n\n`
+        : "No active AI-DLC workflow found.");
+      const kept = /--request ([0-9a-f]{8})/.exec(String(next(SESSION, ["fix the login page"]).message))?.[1];
+      expect(kept).toBeDefined();
+      const ask = next(SESSION, ["--request", kept!, "--propose", "bugfix"]);
+      expect(ask.ask_type, JSON.stringify(ask)).toBe("scope-confirm");
+      expect(String(ask.question)).not.toContain("teamx");
+      const created = util(["intent-create", "--scope", "bugfix", "--request", kept!, "--label", "login-page"]);
+      expect(created.code, created.stderr).toBe(0);
+      expect(created.stdout).toContain("(space: teamx)");
+    });
+  }
+
   test("two spaces hold work and default holds none: the session start picks neither", () => {
     cloneOf([["teamx", "spike-billing"], ["squad", "fix-login"]]);
     openChat(SESSION);
