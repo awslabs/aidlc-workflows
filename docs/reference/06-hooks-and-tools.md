@@ -392,6 +392,16 @@ hook output. Its capability note also explains that automatic rename.
 
 With Kiro IDE Workflows on, Kiro sends its own prompts through UserPromptSubmit with the same payload keys as a typed one (measured on 1.2.37): the workflow creator's brief under the chat's `session_id`, each step's brief under the step's own `session_id` (while the hook's `KIRO_SESSION_ID` still names the chat), and the finish notice that wakes the chat. The `record-human-turn` target decides who sent the turn before any session bookkeeping (`kiroTurnOrigin` in `aidlc-lib.ts`): Kiro's own chat record for the payload's session marks a message Kiro made with `_meta.kiro.syntheticUserMessageReason` and a typed one with `_meta.kiro.userMessageTag`; Kiro saves a step's brief, and the creator's, with no mark, so the brief's opening sentence is matched whole and anchored when the record says nothing; the finish notice is marked in the record however the workflow ended. A `session_id` other than `KIRO_SESSION_ID` decides nothing by itself: the variable named the chat even for the step's prompt, so it may not name the tab a message came from, and a message typed in another chat tab must stay the person's. A host's turn starts no session, is not remembered as the chat, opens no turn, and is forwarded with `origin: {kind: "host"}` so the core hook writes `HOST_TURN` and nothing of the person's. The Kiro CLI adapter's `verb-intercept` does the same with Kiro's chat record and the `[SYSTEM] Sub-agent synthesis:` opening (the prompt a newer kiro-cli injects after a sub-agent returns, as reported; its text beyond the opening is not captured yet). Anything unknown is the person's turn.
 
+The one PreToolUse registration, `guard-tool-call`, runs its checks
+(plan-approval, review-freeze and state-transition guards) and the two hooks
+that catch up with the command before the call (`rebuild-stage-graph`,
+`sync-workflow-state`) inside the adapter's process, as on Codex and Copilot:
+imported from beside the adapter through `runHookHere`, with the project pins
+its child would have been given set only while a hook runs. A hook that cannot
+be imported runs as a child as before; every other core hook the adapter starts,
+the human-turn hook among them, keeps its child. Run as children, the five would
+cost one card up to six engine loads instead of one (#4779).
+
 #### Copilot adapter
 
 Copilot forwards UserPromptSubmit to the core human-turn hook even before a
