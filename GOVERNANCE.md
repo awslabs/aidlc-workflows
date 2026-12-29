@@ -9,7 +9,7 @@ anyone who was not in the room.
 
 ## Roles and authority
 
-Maintainers ([`MAINTAINERS.md`](MAINTAINERS.md)) hold merge and release
+Maintainers hold merge and release
 authority. The tooling — PR checks, the merge queue, and AIDA's advisory review
 — informs their judgment; it does not replace it. AIDA never blocks a merge
 ([`CONTRIBUTING.md`](CONTRIBUTING.md)); the decision is always a maintainer's.
