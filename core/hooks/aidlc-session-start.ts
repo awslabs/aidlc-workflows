@@ -99,7 +99,13 @@ import {
   clearSessionRebindOffer,
   completeSubagentInflight,
 } from "../tools/aidlc-lib.ts";
-import { withWorkPinned } from "../tools/aidlc-locks.ts";
+import {
+  acquireAuditLock,
+  auditLockWaitMs,
+  PLUGIN_SYNC_LOCK,
+  releaseAuditLock,
+  withWorkPinned,
+} from "../tools/aidlc-locks.ts";
 import { leadsPlanNotHere } from "../tools/aidlc-unit-holders.ts";
 import { writeCurrentTranscriptPath } from "../tools/aidlc-usage.ts";
 import { recordRulesLoad } from "../tools/aidlc-rules-held.ts";
@@ -167,6 +173,21 @@ function completeHelpersOfEarlierProcess(projectDir: string, sessionId: string):
   }
 }
 
+type CaughtUp = {
+  told: string;
+  asked: string | null;
+  messageFile: string | null;
+  update: string | null;
+  leave: string[];
+  later: { told: string; command: string } | null;
+};
+
+// How long the refresh waits for a plugin's sync at work in the project: about
+// three times the slowest one measured (26 s, four chats starting at once on
+// Windows).
+const REFRESH_LOCK_WAIT_MS = 80_000;
+const REFRESH_LOCK_RETRY_MS = 100;
+
 // After `aidlc update`, a project's harness files are an earlier release's
 // while the hooks already run the new one (a native install's hooks call the
 // machine's aidlc; a pinned project runs its own release, and the copy channel
@@ -176,7 +197,10 @@ function completeHelpersOfEarlierProcess(projectDir: string, sessionId: string):
 // without --yes it never takes an in-place switch, and the deferral leaves the
 // Kiro questions to the person. A refresh that fails says nothing (doctor's
 // version row shows the project behind) and is tried again at the next chat's
-// start. A newer stamp is never touched. Two passes, as config refreshes a
+// start. A newer stamp is never touched. The host starts a plugin's sync beside
+// this hook, and both rewrite the same files, so the refresh holds the sync's
+// lock; when that sync is not through in time, the refresh is left to the next
+// start too, never run beside it. Two passes, as config refreshes a
 // folder only after a sibling it shares files with. The person's line when it
 // changed files git tracks, and the question that offers the update's own
 // commit when it can run (`update`: AI-DLC's own files, with the move of a
@@ -187,14 +211,7 @@ function completeHelpersOfEarlierProcess(projectDir: string, sessionId: string):
 function catchUpProjectFiles(
   projectDir: string,
   unitBuild: boolean,
-): {
-  told: string;
-  asked: string | null;
-  messageFile: string | null;
-  update: string | null;
-  leave: string[];
-  later: { told: string; command: string } | null;
-} | null {
+): CaughtUp | null {
   if (!isCompiledExecutable() || existsSync(join(projectDir, ".aidlc-version"))) return null;
   const major = AIDLC_VERSION.split(".")[0];
   const behind = () => {
@@ -212,12 +229,35 @@ function catchUpProjectFiles(
       return [];
     }
   };
-  let pending = behind();
-  if (pending.length === 0) return null;
   // A rebase, merge, cherry-pick or revert of theirs stopped where they are: a
   // refresh now would change files git tracks in the middle of it (a rebase
   // then refuses to go on), so it waits for a later chat's start, said nowhere.
-  if (gitOperationUnderWay(projectDir) !== null) return null;
+  const due = () => {
+    const folders = behind();
+    return folders.length > 0 && gitOperationUnderWay(projectDir) !== null ? [] : folders;
+  };
+  if (due().length === 0) return null;
+  const retries = Math.floor(auditLockWaitMs(REFRESH_LOCK_WAIT_MS) / REFRESH_LOCK_RETRY_MS);
+  if (!acquireAuditLock(projectDir, retries, REFRESH_LOCK_RETRY_MS, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK, false)) return null;
+  try {
+    // Asked again: while it waited, the person can have begun a rebase, or
+    // another chat's start have refreshed the project.
+    return refreshBehind(projectDir, unitBuild, due(), behind);
+  } finally {
+    releaseAuditLock(projectDir, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK);
+  }
+}
+
+// catchUpProjectFiles' refresh of the folders behind (`due`), with the lock
+// held: what git shows before it is read here, after any wait.
+function refreshBehind(
+  projectDir: string,
+  unitBuild: boolean,
+  due: ReturnType<typeof discoverProjectHarnesses>,
+  behind: () => ReturnType<typeof discoverProjectHarnesses>,
+): CaughtUp | null {
+  if (due.length === 0) return null;
+  let pending = due;
   const trackedList = trackedReposManifestAtRoot(projectDir);
   const before = projectChanges(projectDir);
   // The child resolves its own harness, as a typed config does: this hook's
@@ -247,7 +287,9 @@ function catchUpProjectFiles(
   }
   // The list's move, still to make: the update's own commit makes it on the yes its question names it in.
   const moving = trackedList && reposMoveToCommit(projectDir).length > 0;
-  const after = before === null ? null : projectChanges(projectDir);
+  // Nothing of AI-DLC's was updated when every folder is still behind,
+  // whatever else wrote in the project meanwhile.
+  const after = before === null || pending.length === due.length ? null : projectChanges(projectDir);
   const newRoot = new Set(after === null ? [] : ownNewRootFiles(projectDir));
   const changed = after === null ? [] : refreshChanged(projectDir, before ?? new Map(), after, newRoot);
   const told = catchUpChangedLine(AIDLC_VERSION, changed, false);

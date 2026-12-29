@@ -49,6 +49,7 @@ import {
   runtimeHarnessDir,
   hookSessionProjectDir,
   moduleProjectDir,
+  normalizeDriveLetter,
   runtimeProjectDir,
   runtimeProjectDirFrom,
   runtimeHarnessName,
@@ -3943,7 +3944,9 @@ async function dispatchPinnedVersion(
   }
   try {
     const child = Bun.spawnSync([result.executable, ...argv], {
-      cwd: process.cwd(),
+      // An older pinned release looks for its registration by the spelling of
+      // this folder, and canonicalProjectPath registers `C:\...`, not `c:\...`.
+      cwd: normalizeDriveLetter(process.cwd()),
       stdin: input === null ? "inherit" : new TextEncoder().encode(input),
       stdout: "inherit",
       stderr: "inherit",

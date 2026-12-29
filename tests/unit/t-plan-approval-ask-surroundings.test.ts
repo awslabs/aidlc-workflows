@@ -555,11 +555,47 @@ describe("the question's summary", () => {
     expect(planSummaryLines("# P\n\n- [ ] a\n- [x] b\n", "run it"))
       .toEqual(["2 plan steps", "Tests: see unit-test-instructions.md"]);
   });
+
+  // The Touches line names the person's own files the build changes, often at
+  // its end: it is shown whole, however long. Every other line is cut at 200
+  // characters, as before.
+  const LONG_TOUCHES = "`package.json`, `package-lock.json`, the config files at the root, `contracts/`, `src/shared/`, " +
+    "`src/server/`, `src/page/`, `public/`, `scripts/`, `tests/u1/`, and two of your files: new lines in " +
+    "`.gitignore` and a new section in `README.md`";
+
+  test("shows the Touches line whole, and cuts any other line at 200 characters", () => {
+    expect(`Touches: ${LONG_TOUCHES}`.length).toBeGreaterThan(200);
+    const long = "x".repeat(250);
+    expect(planSummaryLines(`# P\n\n## Summary\n\n- Builds: ${long}\n- Touches: ${LONG_TOUCHES}\n- Tests: ${long}\n`, "t"))
+      .toEqual([`Builds: ${long}`.slice(0, 197) + "...", `Touches: ${LONG_TOUCHES}`, `Tests: ${long}`.slice(0, 197) + "..."]);
+    for (const label of ["**Touches:**", "**Touches**:", "touches:", "Touches :", "* Touches:", "`Touches`:", "Touches (12 files):", "Touches -"]) {
+      const line = label.startsWith("* ") ? label : `- ${label}`;
+      const text = `${line.replace(/^[-*][ \t]+/, "")} ${LONG_TOUCHES}`;
+      expect(planSummaryLines(`# P\n\n## Summary\n\n${line} ${LONG_TOUCHES}\n`, "t"), label).toEqual([text]);
+    }
+    // A line that only starts with the word is cut as any other.
+    expect(planSummaryLines(`# P\n\n## Summary\n\n- Touchscreen: ${LONG_TOUCHES}\n`, "t"))
+      .toEqual([`Touchscreen: ${LONG_TOUCHES}`.slice(0, 197) + "..."]);
+  });
+
+  test("the question, its prose and its record show the whole Touches line", () => {
+    const proj = project();
+    writePlan(proj, "", null, LONG_TOUCHES);
+    const asked = next(proj);
+    expect(asked.ask_type, JSON.stringify(asked)).toBe("plan-approval");
+    expect(asked.plan_approval.targets?.[0].summary).toEqual([
+      "Builds: slugify for titles", `Touches: ${LONG_TOUCHES}`, "Tests: 3 unit tests",
+    ]);
+    const prose = (asked as unknown as Record<string, unknown>).numbered_prose_question as string;
+    expect(prose).toContain(`- Touches: ${LONG_TOUCHES}\n`);
+    expect(questions(proj)).toContain(`- Touches: ${LONG_TOUCHES}\n- Tests: 3 unit tests\n\nFull plan: `);
+  });
 });
 
 // In work with several repositories the question says which of them the plan
 // names files in, in one line the tool writes from the plan's own paths: a
-// summary line is cut at 200 characters, and a repository named after the cut
+// summary line other than Touches is cut at 200 characters, and a box too small
+// for the summary shows the plan's path alone, so a repository named only there
 // would not be on screen. In work with one repository nothing is added.
 describe("in work with several repositories the question names the plan's repositories", () => {
   const CUT_TOUCHES = "api/src/routes/orders.ts, api/src/routes/payments.ts, api/src/services/orders-service.ts, " +
@@ -590,17 +626,17 @@ describe("in work with several repositories the question names the plan's reposi
     return /^\[Approval Fingerprint\]: (\S+)$/m.exec(questions(proj))?.[1] ?? null;
   }
 
-  test("two repositories: the line is under the cut summary, whole, in the question, its prose and its record", () => {
+  test("two repositories: the line is under the summary, whole, in the question, its prose and its record", () => {
     const proj = reposProject(["api", "web"]);
     const asked = askedWith(proj, CUT_TOUCHES);
-    const cut = `Touches: ${CUT_TOUCHES}`.slice(0, 197) + "...";
-    expect(cut).not.toContain("web/");
+    const touches = `Touches: ${CUT_TOUCHES}`;
+    expect(touches.length).toBeGreaterThan(200);
     expect(asked.plan_approval.targets?.[0].summary).toEqual([
-      "Builds: slugify for titles", cut, "Tests: 3 unit tests", "Names files in api and web.",
+      "Builds: slugify for titles", touches, "Tests: 3 unit tests", "Names files in api and web.",
     ]);
     const prose = (asked as unknown as Record<string, unknown>).numbered_prose_question as string;
-    expect(prose).toContain(`- ${cut}\n- Tests: 3 unit tests\n- Names files in api and web.\n`);
-    expect(questions(proj)).toContain(`- ${cut}\n- Tests: 3 unit tests\n- Names files in api and web.\n\nFull plan: `);
+    expect(prose).toContain(`- ${touches}\n- Tests: 3 unit tests\n- Names files in api and web.\n`);
+    expect(questions(proj)).toContain(`- ${touches}\n- Tests: 3 unit tests\n- Names files in api and web.\n\nFull plan: `);
   });
 
   test("each form of the line, and nothing where the plan names no file in a repository", () => {

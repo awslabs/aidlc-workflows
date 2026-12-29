@@ -20,6 +20,12 @@ produces:
 consumes:
   - artifact: components
     required: true
+  - artifact: architecture
+    required: false
+    conditional_on: brownfield
+  - artifact: component-inventory
+    required: false
+    conditional_on: brownfield
   - artifact: decisions
     required: false
   - artifact: requirements
@@ -42,7 +48,7 @@ scopes:
   - mvp
   - classic
   - workshop
-inputs: <record>/inception/domain-design/components.md, <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)
+inputs: <record>/inception/domain-design/components.md (if produced), brownfield code knowledge (architecture and component inventory), <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)
 outputs: unit-of-work.md, unit-of-work-dependency.md, unit-of-work-story-map.md, traceability.json (under this stage's record dir, engine-resolved)
 ---
 
@@ -58,11 +64,13 @@ NOTE: **Stage 2.7 produces the dependency DAG (topology). Stage 2.9 Delivery Pla
 
 ### Step 1: Load Prior Context
 
-- Read the component catalogue from `<record>/inception/domain-design/components.md` (the fenced `yaml` block plus the diagram, summary, and rationale)
+- Read the component catalogue from `<record>/inception/domain-design/components.md` (if produced: the fenced `yaml` block plus the diagram, summary, and rationale)
 - Read the Architecture Decision Records from `<record>/inception/domain-design/decisions.md` (if produced) — the boundary/ownership ADRs constrain how components may be grouped into units (a decision to keep two components separately deployable, for instance, forbids bundling them into one unit)
 - Read `<record>/inception/requirements-analysis/requirements.md`
 - Read `<record>/inception/user-stories/stories.md` (if produced)
 - Read `<record>/inception/refined-mockups/mockups.md` and `interaction-spec.md` (if produced) — they list the screens, controls and commands the stories are reached through, and each one needs a Unit that builds it
+
+When Domain Design was skipped because the changes modify only existing components, its catalogue is absent by design. Work from the requirements and the reverse-engineered code knowledge base at `aidlc/spaces/<active-space>/codekb/<repo>/` (the directory `codekb-path --repo <repo>` prints). Read the architecture and component inventory if present, and treat the existing code structure as the de-facto domain design. Never invent the content of a missing artifact.
 
 ### Step 2: Create Decomposition Plan with Questions
 

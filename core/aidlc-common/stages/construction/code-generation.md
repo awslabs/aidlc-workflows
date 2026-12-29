@@ -279,10 +279,13 @@ more line, the count first:
 - Adds: <how many data-model elements no requirement asks for, then their names>; see Assumptions
 ```
 
+The question shows the `Touches` line whole, or only the plan's path where a
+question box is too small for it. It cuts every other Summary line at 200
+characters.
+
 When the Unit implements `UX` experience decisions, the Summary gets one more
 line, the count first, then in words the few decisions that shape the screens
-most, each with its ID. The question cuts a Summary line at 200 characters, so
-keep it under that:
+most, each with its ID. Keep it under 200 characters:
 
 ```
 - Experience: <7 decisions, among them one-page sign-in (UX1.1.1) and a failed save keeps what you typed (UX1.1.2)>

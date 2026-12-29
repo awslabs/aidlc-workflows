@@ -201,6 +201,15 @@ describe("t349 audit trail guard: file-write tools", () => {
         content: "printf x > .claude/hooks/aidlc-write-audit-log.ts\n",
       },
     })).toContain("Matched: .claude/hooks/aidlc-write-audit-log.ts.");
+    const reader = captured({
+      tool_name: "Write",
+      tool_input: {
+        file_path: "scripts/read.sh",
+        content: `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"\n`,
+      },
+    });
+    expect(reader).toContain("To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.");
+    expect(reader).toContain("(Scripts the agent writes or runs may not import these hooks either.) Matched: scripts/read.sh.");
     const trail = captured({
       tool_name: "Write",
       tool_input: { file_path: "infra/aws/deploy.sh", content: `#!/bin/sh\necho x >> ${AUDIT}/$(date +%s).md\n` },
@@ -349,6 +358,61 @@ describe("t349 audit trail guard: shell commands", () => {
       // An unquoted backslash path is read with POSIX escape semantics by the
       // shared parser, but a PowerShell host would write the shard.
       `echo x >> C:\\proj\\aidlc\\spaces\\default\\intents\\260925-login\\audit\\host.md`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("BSD sed's separate suffix word is not read as a file the edit writes (#4625)", () => {
+    // macOS sed takes -i's suffix as its own word (`-i ''`, `-i .bak`), so the
+    // word after it is the expression. An expression the parser cannot place
+    // (`*`, `?`, `$`, a backquote) must not be refused as an unplaceable write.
+    const DOC = `${RECORD}/construction/code-generation/code-summary.md`;
+    for (const command of [
+      `sed -i '' 's/CI.*21/done/' ${DOC}`,
+      `sed -i '' 's/CI ?21/done/' ${DOC}`,
+      `sed -i '' 's/end$/done/' ${DOC}`,
+      "sed -i '' 's/`x`/y/' " + DOC,
+      `sed -i .bak 's/CI.*21/done/' ${DOC}`,
+      `sed -Ei '' 's/CI.*21/done/' ${DOC}`,
+      `sed -i "" 's/CI.*21/done/' ${DOC}`,
+      `sed -n -i '' 's/CI/done/p' ${DOC}`,
+      `sed -i '' -E 's/CI.*21/done/' ${DOC}`,
+      `sed -i .bak -e 's/CI.*21/done/' ${DOC}`,
+      `sed -i .orig 's/end$/done/' ${DOC} ${RECORD}/aidlc-state.md`,
+      // The controls from the report, which already ran.
+      `sed -i '' 's/CI/done/' ${DOC}`,
+      `sed -i '' -e 's/CI.*21/done/' ${DOC}`,
+      `sed -i.bak 's/CI.*21/done/' ${DOC}`,
+      `sed -i 's/CI.*21/done/' ${DOC}`,
+      `sed -i '' 's/CI.*21/done/' src/notes.md`,
+    ]) {
+      expect(bash(command), command).toBeNull();
+    }
+    // A real write of the shard stays refused in either reading. GNU sed reads
+    // `-i ''` as an empty program, so a lone word after it is a file it edits,
+    // and so is a placeable word in the expression's place.
+    for (const command of [
+      `sed -i '' 's/CI.*21/done/' ${SHARD}`,
+      `sed -i '' ${SHARD}`,
+      `sed -Ei '' ${SHARD}`,
+      `sed -i '' ${SHARD} ${DOC}`,
+      `sed -i .bak 's/CI.*21/done/' ${SHARD}`,
+      `sed -i .bak 's/CI.*21/done/' ${DOC} ${SHARD}`,
+      `P=${SHARD}; sed -i '' "$P"`,
+      `cd ${RECORD} && sed -i '' "$F"`,
+      // With -e or -f, GNU sed edits the word after -i that BSD takes as the suffix.
+      `sed -i ./${SHARD} -e 's/a/b/'`,
+      `sed -Ei ./${SHARD} --expression='s/a/b/' ${DOC}`,
+      `sed -i ./${SHARD} -f prog.sed`,
+      `cd ${RECORD}/construction && sed -i ../audit/host-fixturecloneid01.md -e 's/a/b/'`,
+      // With -n, GNU's empty program empties every file it edits.
+      `P=${SHARD}; sed -ni '' "$P" ${DOC}`,
+      `P=${SHARD}; sed -i '' --quiet "$P" ${DOC}`,
+      `sed -i '' 's/CI.*21/done/' ${AUDIT}/*.md`,
+      `sed --in-place '' ${SHARD}`,
+      `sed --in-place '' 's/CI.*21/done/' ${DOC}`,
+      `sed -i -- '' ${SHARD}`,
     ]) {
       expect(bash(command), command).toBe("audit");
     }

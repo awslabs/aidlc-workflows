@@ -494,6 +494,26 @@ describe("t341 orchestrate wait: a review holds until its reviewer has finished"
     settles(file.rel);
   });
 
+  // Claude Code also sends SubagentStop for model calls of its own, the summary of a compaction for one, with
+  // no agent type and a transcript path it never writes; one can land while a reviewer works.
+  test("no exit: one of Claude Code's own model calls stops while the reviewer is out", () => {
+    project = reviewProject();
+    const file = reviewerOutWithReview();
+    holds(file.abs, file.rel);
+    for (const [id, words] of [["a7c31e5b90d24f816", "Reading the requirements"], ["a2f90b6d17c83e45a", "<summary>\n1. Primary Request and Intent:\n"]]) {
+      handsBack({
+        agent_id: id,
+        agent_type: "",
+        agent_transcript_path: join(project, "chat", "subagents", `agent-${id}.jsonl`),
+        last_assistant_message: words,
+      });
+      holds(file.abs, file.rel);
+    }
+    handsBack();
+    settles(file.rel);
+    expect(blocks("SUBAGENT_COMPLETED")).toHaveLength(1);
+  });
+
   test("exit: the completion hook ran since the request and left no row, or left a beat that does not read", () => {
     project = reviewProject();
     const file = reviewerOutWithReview();
