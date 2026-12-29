@@ -652,9 +652,16 @@ const MIRROR: Record<string, string> = { "(": ")", ")": "(", "[": "]", "]": "[",
 // closing bracket has the shapes.
 function readFromRight(glyphs: string[], kinds: string): string[] {
   const out = [...glyphs].reverse();
-  const back = [...kinds].reverse().join("");
-  for (const m of back.matchAll(/[LN][^RA]*L|L|%*N+(?:[:,-]N+)*%*|A+(?:[:,]A+)*/g)) {
-    out.splice(m.index, m[0].length, ...out.slice(m.index, m.index + m[0].length).reverse());
+  // "n" is a digit that no Latin letter follows before the next right-to-left one: no Latin text starts at it. To look
+  // for that letter from every digit, or for a digit from every "%" of a run and not only from its first, takes the
+  // square of the line's length.
+  const back = [...kinds].reverse().join("").replace(/[^RA]+/g, (part) => {
+    const end = part.lastIndexOf("L") + 1;
+    return part.slice(0, end) + part.slice(end).replaceAll("N", "n");
+  });
+  for (const m of back.matchAll(/[LN][^RA]*L|L|(?:(?<!%)%+)?[Nn]+(?:[:,-][Nn]+)*%*|A+(?:[:,]A+)*/g)) {
+    // Written in place: as the arguments of one call, a very long stretch is past what a call takes.
+    out.slice(m.index, m.index + m[0].length).reverse().forEach((ch, k) => { out[m.index + k] = ch; });
   }
   const bracket = out.find((ch) => ch in MIRROR);
   return bracket !== undefined && ")]}\u00bb".includes(bracket) ? out.map((ch) => MIRROR[ch] ?? ch) : out;
@@ -668,7 +675,7 @@ function readingOrder(glyphs: string[]): string {
   if (startsRight(kinds)) return readFromRight(letters, kinds).join("");
   for (const m of kinds.matchAll(/[RA](?:[^L]*[RA])?/g)) {
     const end = m.index + m[0].length;
-    letters.splice(m.index, m[0].length, ...readFromRight(letters.slice(m.index, end), m[0]));
+    readFromRight(letters.slice(m.index, end), m[0]).forEach((ch, k) => { letters[m.index + k] = ch; });
   }
   return letters.join("");
 }

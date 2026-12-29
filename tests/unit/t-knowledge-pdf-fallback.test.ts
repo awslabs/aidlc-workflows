@@ -81,12 +81,13 @@ function minimalPdf(pages: string[], image?: number, filter?: string, encode = (
   return Buffer.concat(parts);
 }
 
-/** A one-page PDF whose glyphs, drawn from left to right, map to the strings given through ToUnicode. */
-function drawnPdf(glyphs: string[]): Buffer {
+/** A one-page PDF whose glyphs, drawn from left to right, map to the strings given through ToUnicode. Each is drawn
+ *  once, or as `codes` says: 1 is the first. */
+function drawnPdf(glyphs: string[], codes = glyphs.map((_, k) => k + 1)): Buffer {
   const hex = (n: number, digits: number) => n.toString(16).padStart(digits, "0");
   const utf16 = (ch: string) => Array.from({ length: ch.length }, (_, k) => hex(ch.charCodeAt(k), 4)).join("");
   const cmap = `1 begincodespacerange\n<0000> <ffff>\nendcodespacerange\n${glyphs.length} beginbfchar\n${glyphs.map((ch, k) => `<${hex(k + 1, 4)}> <${utf16(ch)}>`).join("\n")}\nendbfchar`;
-  const content = `BT /F1 12 Tf 72 720 Td <${glyphs.map((_, k) => hex(k + 1, 4)).join("")}> Tj ET`;
+  const content = `BT /F1 12 Tf 72 720 Td <${codes.map((c) => hex(c, 4)).join("")}> Tj ET`;
   const stream = (body: string) => `<< /Length ${body.length} >>\nstream\n${body}\nendstream`;
   const objs = [
     "<< /Type /Catalog /Pages 2 0 R >>",
@@ -330,6 +331,26 @@ describe("t-knowledge-pdf-fallback: the reader itself", () => {
     ["Arabic inside English", [..."Branch \u0639\u0631\u0641 opens at 9"], "Branch \u0641\u0631\u0639 opens at 9"],
   ])("right-to-left lines read in logical order: %s", (_, drawn, expected) => {
     expect(pdfText(drawnPdf(drawn)).text.trim()).toBe(expected);
+  });
+
+  // The knowledge folder takes PDFs from anywhere, so one long line must not hold a sync.
+  test.each([
+    ["digits with a space after each", ["7", " "], 100_000, " 7"],
+    ["percent signs", ["%"], 300_000, "%"],
+  ])("a long line between two Arabic letters is read in linear time: %s", (_, between, times, expected) => {
+    const pdf = drawnPdf(["\u0645", ...between], [1, ...Array.from({ length: times }, () => between.map((_, k) => k + 2)).flat(), 1]);
+    const started = performance.now();
+    const { text } = pdfText(pdf);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(text.trim() === `\u0645${expected.repeat(times)}\u0645`).toBe(true);
+  });
+
+  test.each([
+    ["Latin letters inside Arabic", "\u0645", "a"],
+    ["Arabic letters inside English", "a", "\u0645"],
+  ])("a stretch of a million letters is read: %s", (_, ends, inside) => {
+    const { text } = pdfText(drawnPdf([ends, inside], [1, ...Array.from({ length: 1_000_000 }, () => 2), 1]));
+    expect(text.trim() === `${ends}${inside.repeat(1_000_000)}${ends}`).toBe(true);
   });
 
   test("a page cap leaves the later pages out and says so", () => {
