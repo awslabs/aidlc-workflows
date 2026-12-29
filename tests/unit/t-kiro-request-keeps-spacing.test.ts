@@ -10,8 +10,9 @@
 // person their own symptom string was wrong. Their spacing is now kept as
 // typed, on the record and on the request the work is created from, on every
 // harness: an unquoted run of spaces on Claude Code is kept the same way. The
-// words themselves never change, and any gap other than spaces and tabs (a
-// line break, a no-break space) stays one plain space, as before.
+// words themselves never change. A line break is kept too, a Windows line
+// ending as one line break; a no-break space with no line break beside it stays
+// one plain space.
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -91,12 +92,6 @@ function kiroSays(proj: string, prompt: string): void {
     { hook_event_name: "userPromptSubmit", prompt }, { CLAUDE_PROJECT_DIR: undefined });
 }
 
-// The call the hook told the agent to run, as the shell hands it to the engine.
-function latchedArgs(proj: string): string[] {
-  const latch = JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-forwarding-latch"), "utf-8")) as { args: string[] };
-  return latch.args;
-}
-
 function next(proj: string, args: string[]): { d: Record<string, unknown>; out: string } {
   const options = { env: env(proj) };
   const result = followProposal(runOrchestrateNext(ORCHESTRATE, proj, args, options), ORCHESTRATE, proj, options);
@@ -105,7 +100,7 @@ function next(proj: string, args: string[]): { d: Record<string, unknown>; out: 
 }
 
 function questionCopies(proj: string): string[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((name) => name.endsWith(".json"))
@@ -123,7 +118,8 @@ describe("Kiro CLI: a request is recorded with the person's spacing as typed", (
     expect(records.length, JSON.stringify(records)).toBe(1);
     expect(personsWordsText(records[0].text)).toBe(`/aidlc ${request}`);
     expect(records[0].words && personsWordsText(records[0].words)).toBe(request);
-    const { d, out } = next(proj, latchedArgs(proj));
+    // The skill's first command, which the hook names and which reads the recorded line.
+    const { d, out } = next(proj, ["--entry"]);
     expect(d.kind, out).toBe("ask");
     expect(String(d.question), out).toContain(request);
     const copies = questionCopies(proj);
@@ -134,7 +130,7 @@ describe("Kiro CLI: a request is recorded with the person's spacing as typed", (
     const confirm = String(d.confirm_command);
     const picked = runOrchestrateNext(ORCHESTRATE, proj, splitKiroCommandArgs(confirm.slice(confirm.indexOf(" next ") + 6)),
       { env: env(proj) });
-    const create = /`bun \S+aidlc\.ts (engine intent create [^`]+)`/.exec(String(picked.directive?.message ?? ""));
+    const create = /`bun (?:--config=\S+ --no-env-file )?\S+aidlc\.ts (engine intent create [^`]+)`/.exec(String(picked.directive?.message ?? ""));
     expect(create, picked.out).not.toBeNull();
     const made = spawnSync(BUN, [DISPATCHER, ...splitKiroCommandArgs(create![1].replace(/"<[^>]+>"/, "slug-spacing"))], {
       cwd: proj, env: env(proj), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
@@ -151,11 +147,10 @@ describe("Kiro CLI: a request is recorded with the person's spacing as typed", (
     kiroSays(proj, `/aidlc ${request}`);
     const words = listMessages(proj)[0].words;
     expect(words && personsWordsText(words)).toBe(request);
-    const args = latchedArgs(proj);
-    const first = runOrchestrateNext(ORCHESTRATE, proj, args, { env: env(proj) });
+    const first = runOrchestrateNext(ORCHESTRATE, proj, ["--entry"], { env: env(proj) });
     expect(first.directive?.kind, first.out).toBe("print");
     expect(String((first.directive as { message?: unknown }).message)).toContain("--max-length");
-    const { d, out } = next(proj, ["--", ...args]);
+    const { d, out } = next(proj, ["--", ...splitKiroCommandArgs(request)]);
     expect(d.kind, out).toBe("ask");
     const copies = questionCopies(proj);
     expect(copies.length, out).toBeGreaterThan(0);
@@ -192,11 +187,20 @@ describe("withTypedSpacing: only the separators take what was typed", () => {
     expect(withTypedSpacing("say Hello,  World! now", `say   "Hello,  World!"  now`)).toBe("say   Hello,  World!  now");
   });
 
-  test("a gap that is not spaces and tabs stays one plain space, as the split hands it on", () => {
+  test("a gap that is not spaces, tabs or line breaks stays one plain space, as the split hands it on", () => {
     // A no-break space pasted from a document reads as a plain space (the input corpus, cu03-w).
     expect(withTypedSpacing("fix the login", "fix\u00a0the  login")).toBe("fix the  login");
-    expect(withTypedSpacing("fix this and that", "fix  this\nand  that")).toBe("fix  this and  that");
-    expect(withTypedSpacing("fix this and that", "fix this \r\n and that")).toBe("fix this and that");
+  });
+
+  test("the line breaks typed between the words are kept, a Windows or older Mac line ending as one line break", () => {
+    expect(withTypedSpacing("fix this and that", "fix  this\nand  that")).toBe("fix  this\nand  that");
+    expect(withTypedSpacing("fix this and that", "fix this \r\n and that")).toBe("fix this \n and that");
+    expect(withTypedSpacing("fix this and that", "fix this\r\rand that")).toBe("fix this\n\nand that");
+  });
+
+  test("beside a line break, a no-break or other space indenting the next line is kept as a plain space", () => {
+    expect(withTypedSpacing("fix this and that", "fix this\n\u00a0\u00a0and that")).toBe("fix this\n  and that");
+    expect(withTypedSpacing("fix this and that", "fix this\r\n\u3000and that")).toBe("fix this\n and that");
   });
 
   test("the spacing comes only from the one stretch of the line that spells the words side by side", () => {

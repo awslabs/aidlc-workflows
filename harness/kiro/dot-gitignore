@@ -3,6 +3,7 @@ aidlc/active-space
 aidlc/spaces/*/intents/active-intent
 aidlc/.aidlc-clone-id
 aidlc.settings.local.json
+repos.local.json
 aidlc/.aidlc-unit-scope.json
 aidlc/.aidlc-unit-parked
 aidlc/.aidlc-claim-generations.json
@@ -14,6 +15,7 @@ aidlc/.aidlc-active-space-*.tmp
 aidlc/active-memory/
 aidlc/.aidlc-turn-counter
 aidlc/.aidlc-readonly-latch
+aidlc/.aidlc-forwarding-latch
 aidlc/.aidlc-sessions/
 aidlc/.aidlc-request-text/
 aidlc/spaces/*/intents/.aidlc-*
@@ -24,3 +26,5 @@ aidlc/spaces/*/knowledge/.sources.local.json
 aidlc/spaces/*/intents/*/runtime-graph.json
 aidlc/spaces/*/intents/*/.aidlc-*
 aidlc/diagnostics/
+.aidlc/worktree-meta.json
+.aidlc/base-source-listing.tsv

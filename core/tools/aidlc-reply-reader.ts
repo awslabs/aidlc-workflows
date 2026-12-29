@@ -33,6 +33,30 @@ export function stripRecommendedDecorator(text: string): string {
   return text.replace(RECOMMENDED_DECORATOR_RE, "").trim();
 }
 
+// The choices a question's labels mark as the agent's recommendation, with the
+// mark cut, in order: what the record keeps as `Recommended` so a report can
+// say whether the person followed it. A label that is only the mark names no
+// choice.
+export function recommendedChoices(labels: readonly string[]): string[] {
+  return labels.filter((label) => RECOMMENDED_DECORATOR_RE.test(label))
+    .map((label) => stripRecommendedDecorator(label))
+    .filter((choice) => choice !== "");
+}
+
+/**
+ * The choices a question's Options field (or the `--options` it was logged
+ * with, its `--option` choices joined in) lists, in order and trimmed. A list that starts with `|` separates
+ * its choices with `|`, so a choice may hold a comma ("|Refuse it, with a
+ * message|Save it as Untitled"); any other list is split on commas, as every
+ * list was written before, and a `|` inside it is part of its choice ("Use
+ * string | null"). Empty pieces are kept for the callers that number them; the
+ * one owner of the grammar.
+ */
+export function optionsList(text: string | null | undefined): string[] {
+  const value = (text ?? "").trimStart();
+  return (value.startsWith("|") ? value.slice(1).split("|") : value.split(",")).map((option) => option.trim());
+}
+
 const RECEIVED_REPLY_DISPLAY_LIMIT = 120;
 export function formatReceivedReply(text: string | undefined | null): string {
   const normalized = (text ?? "").trim().replace(/\s+/g, " ") || "(empty)";
@@ -82,9 +106,78 @@ export function exactOptionPick(
   return named;
 }
 
+// The offered choice the conductor's --details names: the label itself, in any
+// case, after an optional option prefix ("1." or "B)") and without the
+// "(Recommended)" decorator, optionally followed by what the person asked
+// (`rest`). This checks the conductor's input names an offered choice; it never
+// reads the person's meaning, which is the conductor's to read.
+export function offeredChoiceLabel(details: string, choices: readonly string[]): { choice: string; rest: string } | null {
+  const text = stripRecommendedDecorator(details.trim())
+    .replace(/^(?:(?:[A-Za-z]|\d+)[.)])\s*/, "")
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .trim();
+  for (const choice of choices) {
+    const head = text.slice(0, choice.length);
+    if (head.toLowerCase() !== choice.toLowerCase()) continue;
+    const tail = text.slice(choice.length);
+    if (tail === "" || /^[\s:;,.!-]/.test(tail)) {
+      return { choice, rest: tail.replace(/^[\s:;,.!-]+/, "").trim() };
+    }
+  }
+  return null;
+}
+/**
+ * The offered choice the conductor's --details names at a question whose
+ * choices are shown in this order: the label, as offeredChoiceLabel reads it,
+ * or the option's number as shown. In a workflow in another language the agent
+ * shows the labels translated, reads the person's reply ("1. Está correto") and
+ * passes the number of the option they picked. After the number the tool reads
+ * only exact shapes, never the meaning of words, so a reply is decided the same
+ * in every language: nothing, a stop or a bracket ("2", "2.", "(2)", full-width
+ * "１。"); that same option's English label ("2. Request changes: rename it");
+ * or a colon and what the person asked (`rest`, "2: rename it"). Anything else
+ * names no choice: a number the question did not offer, another option's label
+ * ("2. Looks correct"), or any other words ("1. Está correto", "1 test fails"),
+ * which the agent reads and passes in one of those shapes.
+ * `labels`: every label the conductor may name without a number, when it is
+ * more than the choices shown (a Plan Approval answer names "Approve Plan" for
+ * some Units of a question that showed "Approve all").
+ */
+export function offeredChoice(
+  details: string,
+  choices: readonly string[],
+  labels: readonly string[] = choices,
+): { choice: string; rest: string } | null {
+  const text = stripRecommendedDecorator(details.trim())
+    .replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0))
+    .replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, "").trim();
+  // Full-width stops, brackets and colons are how a number is typed in Chinese or Japanese.
+  const numbered = /^[([（]?\s*(\d{1,2})\s*[)\]）]?\s*([.:、。．：]?)/.exec(text);
+  if (numbered === null) return offeredChoiceLabel(details, labels);
+  const at = Number(numbered[1]) - 1;
+  if (at < 0 || at >= choices.length) return null;
+  const after = text.slice(numbered[0].length).trim();
+  if (after === "") return { choice: choices[at], rest: "" };
+  const named = offeredChoiceLabel(after, labels);
+  if (named !== null) return named.choice === choices[at] ? named : null;
+  return /^[:：]$/.test(numbered[2]) ? { choice: choices[at], rest: after } : null;
+}
 // --- The questions the engine asks -------------------------------------------
 
 export const APPROVAL_GATE_CHOICES = ["Approve", "Request Changes"] as const;
+
+// A change request waits for the person's words when their one reply is a
+// question box's pick of Request Changes with nothing typed beside it (the
+// box's structure, read by boxPickOfRequestChanges in aidlc-state.ts) and the
+// agent gave no reason of its own: none, or one that is itself only the
+// choice, the label or its number, as the report's copy of the pick. The step
+// is then ASK_WHAT_CHANGES, and the turn ends there.
+export function changeWaitsForTheirWords(boxPickOnly: boolean, reason: string | null | undefined): boolean {
+  return boxPickOnly &&
+    (!reason?.trim() || exactOptionPick(reason, APPROVAL_GATE_CHOICES) === APPROVAL_GATE_CHOICES.indexOf("Request Changes"));
+}
+
+export const ASK_WHAT_CHANGES = 'Ask "What should change?", end the turn, and pass their answer.';
 
 // What a question that needs the person's own reply (a Unit or batch
 // checkpoint, the verification command, a Construction policy change) offers,
@@ -159,5 +252,32 @@ export function aidlcEntryWords(prompt: string): string | null {
   const text = prompt.trim();
   const entry = /^[/$]aidlc(?:\s+|$)/i.exec(text);
   return entry === null ? null : text.slice(entry[0].length).trim();
+}
+
+// What a shortcut's line stands for as an `/aidlc` line: `/aidlc-compose <rest>`
+// is `compose <rest>`, `/aidlc-init <rest>` is `--new-intent <rest>`, and
+// `/aidlc-<name> <rest>` is `--scope <name> <rest>` when isPlan(name), the
+// arguments that shortcut's generated file runs (aidlc-runner-gen.ts). The name
+// is read as typed. Null for any other prompt, `/aidlc` included, and for a
+// shortcut typed as `$aidlc-<name>` (Codex's form).
+export function shortcutEntryWords(prompt: string, isPlan: (name: string) => boolean): string | null {
+  const text = prompt.trim();
+  const entry = /^\/aidlc-(\S+)(?:\s+|$)/i.exec(text);
+  if (entry === null) return null;
+  const name = entry[1];
+  const args = name === "compose" ? "compose" : name === "init" ? "--new-intent" : isPlan(name) ? `--scope ${name}` : null;
+  const rest = text.slice(entry[0].length).trim();
+  return args === null ? null : rest === "" ? args : `${args} ${rest}`;
+}
+
+// A gap typed between two of the person's words as their request keeps it: the
+// spaces, tabs and line breaks typed, a Windows or older Mac line ending as one
+// line break, and beside a line break any other space (a no-break space
+// indenting a pasted list) as a plain one. Null for a gap with no line break
+// that holds any other space, which stays one plain space, as the split hands
+// it on.
+export function typedWordGap(gap: string): string | null {
+  if (!/^[ \t]+$/.test(gap) && !(/^\s+$/.test(gap) && /[\r\n]/.test(gap))) return null;
+  return gap.replace(/\r\n?/g, "\n").replace(/[^\S\n\t ]/g, " ");
 }
 export const SUMMARY_CONFIRMATION_CHOICES = ["Looks correct", "Request changes"] as const;

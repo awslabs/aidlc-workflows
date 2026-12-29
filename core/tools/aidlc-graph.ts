@@ -10,11 +10,14 @@
 //     complete DAG. Compiled from YAML into stage-graph.json.
 //   - A scope is a sub-DAG: scope-mapping.json's EXECUTE slice +
 //     whichever requires_stage edges exist among those nodes.
-//   - The serial runtime linearizes each sub-DAG to numeric order for
-//     iteration. Numeric order is a valid topological sort of the full
-//     graph (proven by t65 assertion 17; protected by compile's
-//     edge-local invariant check below). The future worktree scheduler
-//     will consume the sub-DAG structure directly for parallel Bolts.
+//   - The serial runtime linearizes each sub-DAG to run order for
+//     iteration: numeric order, with each phase's per-Unit stages as one
+//     block (stageRouteOrder). Compile writes stage-graph.json in that
+//     order, and every runtime walk reads the file in it. Run order is a
+//     valid topological sort of the full graph (proven by t65 assertion 17;
+//     protected by compile's edge-local and run-order checks below). The
+//     future worktree scheduler will consume the sub-DAG structure directly
+//     for parallel Bolts.
 //   - topoSort and findCycles exist in the library for analysis
 //     (doctor consumes them) and for future scheduling; they do not
 //     gate runtime iteration today.
@@ -43,7 +46,7 @@
 //
 // See docs/reference/16-artifact-vocabulary.md for artifact naming.
 
-import { constants as fsConstants, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -53,12 +56,14 @@ import {
   resolveHarnessPath,
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
+import { TEAM_MEMORY_FILES } from "./aidlc-distribution.ts";
 import {
   agentFileText,
   _resetAgentsForTests,
   _resetHarnessDataForTests,
   _resetScopeMappingForTests,
   _resetStageGraphForTests,
+  anyIntentRecordExists,
   auditLockOwnedByProcess,
   type AgentMetadata,
   CEREMONY_ENV,
@@ -75,6 +80,7 @@ import {
   loadAgents,
   loadScopeMapping,
   loadScopeMetadata,
+  planWithChanges,
   loadScopeMetadataAll,
   harnessDir,
   PHASES,
@@ -94,6 +100,7 @@ import {
   type GuardPolicy,
   guardPolicyAtLeast,
   guardPolicyMemoryStrictRefusal,
+  isPerUnitStage,
   memoryGuardPolicyDeclarations,
   noteGuardPolicyRename,
   parseGuardPolicy,
@@ -115,12 +122,18 @@ import {
   withAuditLock,
   writeFileAtomic,
   writeRecordFileNoFollow,
+  effectivePlanAction,
+  escapeRegex,
+  getField,
+  parseCheckboxes,
 } from "./aidlc-lib.ts";
 import {
   parseRuleFrontmatter,
   type RuleFrontmatter,
   validateRuleFrontmatter,
 } from "./aidlc-rule-schema.ts";
+import { isMarkerArtifact } from "./aidlc-artifact-vocabulary.ts";
+import { PLUGIN_RULES_OPENING } from "./aidlc-plugin-rules.ts";
 import {
   parseSensorManifest,
   type SensorManifest,
@@ -138,6 +151,7 @@ import {
   type StageFrontmatter,
   validateStageFrontmatter,
 } from "./aidlc-stage-schema.ts";
+import { requestTypedProjectType } from "./aidlc-question-store.ts";
 
 // --- Types ---
 
@@ -256,7 +270,7 @@ export interface GraphStage extends StageEntry {
   summary_confirmation?: "required" | "if-present";
 }
 
-/** A stage a custom plan skips and the stages it keeps that use what it makes. */
+/** A stage a custom plan skips and the stages it keeps that use what it makes (none when no kept stage does). */
 export interface SkippedInput {
   stage: string;
   used_by: string[];
@@ -269,9 +283,13 @@ export interface ScopeValidation {
   // The deterministic ceremony count of the validated grid (stage/gate/per-unit
   // counts). The composer copies this into its proposal verbatim so the gate the
   // human sees leads with numbers the validator computed, not an LLM recount.
-  // A passing --custom run adds skipped_inputs when the plan's own skips leave a
-  // kept stage without what it uses: the offer says it once, in one line.
-  summary?: ScopeCostSummary & { skipped_inputs?: SkippedInput[] };
+  // A passing --custom run adds skipped_inputs when the plan drops a stage from
+  // its base or leaves a kept stage without what it uses, and skipped_note, the
+  // one line the offer says for them (skippedNote), so the words are the tool's
+  // on every harness. A passing --matched or --custom run adds depth, the
+  // depth the plan's work is created at unless the person named one
+  // (composedPlanDepth), which the offer's plan line names.
+  summary?: ScopeCostSummary & { skipped_inputs?: SkippedInput[]; skipped_note?: string; depth?: CreationDepth };
   // Graph/plugin-authored stock scopes ranked by grid distance from the
   // validated proposal; composer-authored entries are excluded. A front/report
   // matched-vs-custom verdict routes on nearest_stock[0].diff (match when <= 2
@@ -312,7 +330,19 @@ export interface ScopeValidation {
   // run that is not --matched so the composer copies them before it routes.
   // Absent when the classic scope is not enabled here.
   custom_start?: { guard_policy: GuardPolicy; scope_settings: ScopeSettings };
+  // The depth, Guard Policy and settings of the stock scope a matched plan
+  // carries (the one --matched names, else nearest_stock[0]), echoed on every
+  // run so the composer copies them, and checks the depth, instead of finding
+  // that scope's file: no other echo carries a stock scope's depth or settings.
+  matched_start?: MatchedPlanStart;
 }
+
+export type MatchedPlanStart = {
+  scope: string;
+  depth?: "minimal" | "standard" | "comprehensive";
+  guard_policy: GuardPolicy;
+  scope_settings: ScopeSettings;
+};
 
 // The scope-file settings a composer proposal carries beside its grid. The keys
 // are the scope frontmatter spellings, so the approved values are copied into
@@ -442,6 +472,16 @@ export function memoryDirFor(projectDir: string, space?: string): string {
   const resolvedSpace =
     space ?? resolveWorkflowSelection(projectDir).space;
   return join(projectDir, ...memorySegmentsForSpace(resolvedSpace));
+}
+
+/** The file a rule the person keeps is written to, relative to the project in
+ *  posix form: the space's `project.md` or `team.md`, the learning loop's two
+ *  scopes (practiceFilePath, aidlc-learnings.ts, writes the same files). A
+ *  claimed Unit's candidate carries it like the Unit's source
+ *  (candidateBoundary, aidlc-unit.ts). */
+export const KEPT_RULE_SCOPES = ["project", "team"] as const;
+export function keptRuleFile(space: string, scope: (typeof KEPT_RULE_SCOPES)[number]): string {
+  return [...memorySegmentsForSpace(space), `${scope}.md`].join("/");
 }
 
 /** The TPL template-override source-of-truth dir for a workspace:
@@ -892,7 +932,7 @@ export function backfillComposedScopeRecords(
  *  reader never observes a scope half-restored. */
 export function writeCompiledGraphLocked(projectDir: string): void {
   if (materializeComposedScopeIdentities(projectDir).length > 0) __resetGraphCache();
-  const { json, gridJson, composedScopes } = compileStageGraph();
+  const { json, gridJson, composedScopes } = compileStageGraph({ teamFolders: teamRuleFolders(projectDir) });
   writeFileAtomic(mutableStageGraphPath(projectDir), json);
   writeFileAtomic(mutableScopeGridPath(projectDir), gridJson);
   backfillComposedScopeRecords(projectDir, composedScopes.gridOnlyNames, gridJson);
@@ -1103,7 +1143,7 @@ function parseRuleHeadings(raw: string): Map<string, string> {
   let inFence = false;
   let inComment = false;
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (/^```/.test(line)) {
       inFence = !inFence;
       continue;
@@ -1126,7 +1166,10 @@ function parseRuleHeadings(raw: string): Map<string, string> {
     }
 
     if (/^## /.test(line)) {
-      current = line.slice(3).trim();
+      // A plugin's rules section says whose it is, so doctor's overlap row
+      // names the plugin, not the file's own layer, as the source.
+      const owner = PLUGIN_RULES_OPENING.exec(lines[index + 1]?.trim() ?? "")?.[1];
+      current = `${line.slice(3).trim()}${owner ? ` (plugin ${owner})` : ""}`;
       if (!out.has(current)) out.set(current, "");
       continue;
     }
@@ -1144,12 +1187,34 @@ function parseRuleHeadings(raw: string): Map<string, string> {
   return out;
 }
 
+/** The bundled copies of the team's own rule files (TEAM_MEMORY_FILES), which
+ *  stand in for a missing one until the project's first piece of work delivers
+ *  them. Null once work has begun: a compile then names only the files the
+ *  project holds, and a stage reads each file its graph names from the project.
+ *  The one check for the compile (teamRuleFolders) and the stage's read of its
+ *  rules (rulesContentEntries). */
+export function teamFileSeed(projectDir: string): string | null {
+  return anyIntentRecordExists(projectDir) ? null : frameworkMemorySeedDir();
+}
+
+/** Where a compile reads the team's own rule files (TEAM_MEMORY_FILES) that
+ *  the rules folder it walks leaves out: a copy runtime's leaves them out so a
+ *  copy never replaces the team's own, and config compiles in that runtime.
+ *  The project's own first; until its first piece of work delivers them, the
+ *  bundled copies (teamFileSeed), so every stage names them from the setup on. */
+export function teamRuleFolders(projectDir: string): string[] {
+  const own = join(projectDir, ...MEMORY_SEGMENTS);
+  const seed = teamFileSeed(projectDir);
+  return seed ? [own, seed] : [own];
+}
+
 /** Walk the rules directory and return parsed + validated rule files in
  *  precedence order. Public — the future doctor rule-drift check imports
  *  this same walker (single walking surface, no parser duplication).
  *  Tolerates a missing rules dir (returns []) so the zero-rules edge
- *  case stays clean. */
-export function loadRules(): RuleFile[] {
+ *  case stays clean. `teamFolders` (teamRuleFolders) supplies a team file
+ *  the rules dir does not hold, from the first folder holding it. */
+export function loadRules(teamFolders: readonly string[] = []): RuleFile[] {
   const dir = rulesDir();
   if (!existsSync(dir)) return [];
 
@@ -1175,6 +1240,13 @@ export function loadRules(): RuleFile[] {
       continue; // unreachable given the regex, but keep the guard explicit
     }
     candidates.push({ rel: f, filePath: join(dir, f), scope: scopeKey });
+  }
+  for (const name of TEAM_MEMORY_FILES) {
+    if (candidates.some((c) => c.rel === name)) continue;
+    const filePath = teamFolders.map((folder) => join(folder, name))
+      .find((path) => lstatSync(path, { throwIfNoEntry: false })?.isFile());
+    const scope = name.match(RULE_FILE_REGEX)?.[1];
+    if (filePath && (scope === "team" || scope === "project")) candidates.push({ rel: name, filePath, scope });
   }
 
   // 2. Phase-scoped files nested under phases/<phase>.md.
@@ -1224,7 +1296,7 @@ export function loadRules(): RuleFile[] {
  *  included; nothing drops. Length 3 (org+team+project) when no phase
  *  rule applies, 4 (org+team+project+phase) when the stage's
  *  `phase: <name>` matches a phase-rule filename. Length 0 only when
- *  the rules directory is empty.
+ *  loadRules found no rule file.
  *
  *  Pull authoring: org/team/project attach by filename to every stage
  *  (universal-default tier); the matching phase rule attaches because
@@ -1375,6 +1447,53 @@ export function loadGraph(): GraphStage[] {
   return _graph;
 }
 
+/** The project's own compiled graph, for the hook that runs its checks: the install's knows none that a plugin, the
+ *  team or a kept learning added. loadGraph() where the two are the same file or a test names one. */
+export function loadProjectGraph(projectDir: string): GraphStage[] {
+  const own = join(resolveHarnessPath(["tools", "data"], { projectDir, projectData: true }), "stage-graph.json");
+  if (process.env.AIDLC_STAGE_GRAPH || own === stageGraphPath()) return loadGraph();
+  return (JSON.parse(readFileSync(own, "utf-8")) as GraphStage[]).filter((stage) => stage.enabled !== false);
+}
+
+// A stage a plugin added after the work started has no row in the state file's
+// Stage Progress, so a transition onto it would write nothing and the stage
+// would never read as started or done. Its first transition writes the row
+// (not started, with the plan's action) after the rows of its phase that come
+// before it in the graph, or before the first one after it. A stage that has a
+// row, a slug the graph does not know, or a phase with no rows leaves the
+// content as it is.
+export function withStageProgressRow(content: string, slug: string): string {
+  if (parseCheckboxes(content).some((row) => row.slug === slug)) return content;
+  const graph = loadGraph();
+  const at = graph.findIndex((stage) => stage.slug === slug);
+  if (at === -1) return content;
+  const phase = graph[at].phase;
+  const lines = content.split("\n");
+  const rowsOf = (stages: GraphStage[]) =>
+    stages
+      .filter((stage) => stage.phase === phase)
+      .map((stage) => lines.findIndex((line) => new RegExp(`^- \\[[ xSR?-]\\] ${escapeRegex(stage.slug)} —`).test(line)))
+      .filter((row) => row !== -1);
+  const before = rowsOf(graph.slice(0, at));
+  const after = rowsOf(graph.slice(at + 1));
+  const insertAt = before.length > 0 ? Math.max(...before) + 1 : after.length > 0 ? Math.min(...after) : -1;
+  if (insertAt === -1) return content;
+  const eol = lines[before.length > 0 ? insertAt - 1 : insertAt].endsWith("\r") ? "\r" : "";
+  const action = effectivePlanAction(slug, getField(content, "Scope"), content) ?? "EXECUTE";
+  lines.splice(insertAt, 0, `- [ ] ${slug} — ${action}${eol}`);
+  return lines.join("\n");
+}
+
+// True when `slug` runs before the first per-Unit stage of `stages` (a graph in
+// run order): Inception and earlier, where the Unit plan itself is made. A team
+// that goes back there is changing its Unit plan, which leaves each Unit's own
+// work to its claim. False for a slug the graph does not know.
+export function beforePerUnitBlock(stages: readonly { slug: string; for_each?: string }[], slug: string): boolean {
+  const at = stages.findIndex((stage) => stage.slug === slug);
+  const firstPerUnit = stages.findIndex((stage) => isPerUnitStage(stage));
+  return at !== -1 && firstPerUnit !== -1 && at < firstPerUnit;
+}
+
 /** Stages that produce the given artifact. Empty array = orphan
  *  consumer candidate (doctor surfaces). Unions produces and
  *  optional_produces so a conditionally-produced artifact still resolves to
@@ -1449,11 +1568,7 @@ export const PATH_SET_SENSOR_IDS: ReadonlySet<string> = new Set(["required-secti
 
 export function templateEligibleArtifacts(produces: string[]): string[] {
   return (produces ?? []).filter(
-    (a) =>
-      typeof a === "string" &&
-      a.length > 0 &&
-      !a.endsWith("-questions") &&
-      !a.endsWith("-timestamp")
+    (a) => typeof a === "string" && a.length > 0 && !isMarkerArtifact(a)
   );
 }
 
@@ -1581,11 +1696,11 @@ export function findCycles(stages: GraphStage[]): string[][] {
   return cycles;
 }
 
-/** The scope's sub-DAG as a linear array, sorted by numeric order.
- *  Filter to scope-mapping's EXECUTE slice, then sort by number.
- *  No topological sort at runtime — numeric order is a valid topo-
+/** The scope's sub-DAG as a linear array, in the graph's run order
+ *  (stageRouteOrder, the order compile writes): scope-mapping's EXECUTE
+ *  slice. No topological sort at runtime — run order is a valid topo-
  *  order of the full graph (proven by t65, protected by compile's
- *  invariant) and therefore of any node subset. The future worktree
+ *  invariants) and therefore of any node subset. The future worktree
  *  scheduler will consume the sub-DAG structure directly for
  *  parallelism.
  *
@@ -1607,9 +1722,7 @@ export function subgraphForScope(scope: string): GraphStage[] {
       .filter(([, action]) => action === "EXECUTE")
       .map(([slug]) => slug)
   );
-  return loadGraph()
-    .filter((s) => executeSlugs.has(s.slug))
-    .sort((a, b) => numericStageOrder(a.number, b.number));
+  return loadGraph().filter((s) => executeSlugs.has(s.slug));
 }
 
 /** Rank every graph/plugin-authored stock scope by grid distance from the given
@@ -1664,8 +1777,6 @@ export function resolvePlanForScope(
   const entry = loadScopeGrid()[scope];
   const stages = entry?.stages ?? {};
   return loadGraph()
-    .slice()
-    .sort((a, b) => numericStageOrder(a.number, b.number))
     .map((s) => ({
       slug: s.slug,
       phase: s.phase,
@@ -1788,13 +1899,10 @@ export function validateGrid(
   // The ceremony count travels with the validation so the composer relays the
   // validator's numbers, not a hand recount. Computed over the raw proposal
   // entries; unknown slugs already produced errors above and contribute only to
-  // total/execute per gridCostSummary's graph-lookup guard. Creation skips
-  // reverse-engineering on a greenfield project, so a greenfield count leaves
-  // it out too and the offer's numbers are the ones creation prints.
+  // total/execute per gridCostSummary's graph-lookup guard. Counted as
+  // creation runs the grid, so the offer's numbers are the ones creation prints.
   const summary = gridCostSummary(
-    (opts?.projectType === "greenfield" && grid["reverse-engineering"] === "EXECUTE"
-      ? { ...grid, "reverse-engineering": "SKIP" }
-      : grid) as Record<string, "EXECUTE" | "SKIP">,
+    asCreated(grid, opts?.projectType) as Record<string, "EXECUTE" | "SKIP">,
   );
   // Distance to each stock scope travels with the validation for the same
   // reason as summary: the match decision must ride the validator's numbers.
@@ -1806,10 +1914,22 @@ export function validateGrid(
   return { valid: errors.length === 0, errors, advisories, summary, nearest_stock };
 }
 
+/** `grid` as creation runs it: a new project skips Reverse Engineering, so
+ *  the plan offer's counts and its skip line leave it out there too. */
+function asCreated(
+  grid: Record<string, string>,
+  projectType?: "brownfield" | "greenfield",
+): Record<string, string> {
+  return projectType === "greenfield" && grid["reverse-engineering"] === "EXECUTE"
+    ? { ...grid, "reverse-engineering": "SKIP" }
+    : grid;
+}
+
 /** Each required input `grid` leaves unmade: a stage it runs whose required
  *  artifact no stage it runs produces (`producers` empty when no stage in the
  *  graph does). In stage order, then consume order. The one walk behind
- *  validateGrid's errors and advisories and the plan offer's skippedInputs.
+ *  validateGrid's errors and advisories, the plan offer's skippedInputs and
+ *  the stages planChangeStarvation names.
  *  required: false is silent; projectType filters conditional_on consumes. */
 function unmadeInputs(
   grid: Record<string, string>,
@@ -1833,22 +1953,70 @@ function unmadeInputs(
   return unmade;
 }
 
-/** The stages a custom plan skips that a stage it keeps uses, where the plan's
- *  own changes cause it. A stock scope leaves some inputs unmade by design
- *  (t66 pins those edges), so a skipped producer is named only when one of the
- *  plan's unmade inputs it would make is not one `base`, the stock scope the
- *  plan runs on, leaves unmade too (the plan skipped it, or added a stage that
- *  needs it); it is then named with every kept stage that uses what it makes,
- *  so the offer's one line is whole. Display names, in stage order. */
+/** What a plan change newly leaves its stages without, judged strict: each
+ *  error the changed plan has that the plan before it does not, the stages
+ *  those errors name, once each, in stage order, and the stages the change
+ *  skips that make what they lose (`from`). The one check behind
+ *  recompose's refusal and the line a person's skip says, so the two never
+ *  disagree. A diff, since a stock scope may leave inputs unmade by design
+ *  (bugfix's code-generation reads unit-of-work from the skipped
+ *  units-generation). A stage already done counts as run in both plans; one
+ *  the change puts back (`putBack`) is judged as the plan had it before its
+ *  skip. */
+export function planChangeStarvation(
+  plan: (slug: string) => string | undefined,
+  stateContent: string,
+  change: { skip: readonly string[]; add: readonly string[]; putBack?: ReadonlySet<string> },
+  label: string,
+): { errors: string[]; stages: string[]; from: string[] } {
+  const base: Record<string, string> = {};
+  for (const stage of loadGraph()) base[stage.slug] = plan(stage.slug) === "EXECUTE" ? "EXECUTE" : "SKIP";
+  const proposed: Record<string, string> = { ...base };
+  for (const slug of change.skip) proposed[slug] = "SKIP";
+  for (const slug of change.add) proposed[slug] = "EXECUTE";
+  for (const box of parseCheckboxes(stateContent)) {
+    if (box.state !== "completed") continue;
+    base[box.slug] = "EXECUTE";
+    proposed[box.slug] = "EXECUTE";
+  }
+  for (const slug of change.add) if (change.putBack?.has(slug)) base[slug] = "EXECUTE";
+  const declared = (getField(stateContent, "Project Type") || "").toLowerCase();
+  const projectType = declared === "brownfield" || declared === "greenfield" ? declared : undefined;
+  const before = new Set(validateGrid(base, { strict: true, projectType, label }).errors);
+  const key = (gap: { stage: GraphStage; artifact: string }): string => `${gap.stage.slug} ${gap.artifact}`;
+  const had = new Set(unmadeInputs(base, projectType).map(key));
+  const gaps = unmadeInputs(proposed, projectType).filter((gap) => !had.has(key(gap)));
+  return {
+    errors: validateGrid(proposed, { strict: true, projectType, label }).errors.filter((error) => !before.has(error)),
+    stages: [...new Set(gaps.map((gap) => gap.stage.slug))],
+    from: change.skip.filter((slug) => gaps.some((gap) => gap.producers.some((producer) => producer.slug === slug))),
+  };
+}
+
+/** The stages a custom plan skips, for the offer's one line: every stage it
+ *  drops from `base`, the stock scope it runs on (planChangesBetween, the list
+ *  creation records as Stages skipped), and every skipped producer of an input
+ *  a kept stage needs that `base` does not leave unmade too (the plan added a
+ *  stage that needs it). A stock scope leaves some inputs unmade by design (t66
+ *  pins those edges), so those name nothing. Each is named with every kept stage
+ *  that uses what it makes, none when no kept stage does, so the line is whole.
+ *  Display names, in stage order. */
 function skippedInputs(
   plan: Record<string, string>,
-  base: Record<string, string>,
+  base: Record<string, "EXECUTE" | "SKIP">,
   projectType?: "brownfield" | "greenfield",
 ): SkippedInput[] {
   const key = (gap: { stage: GraphStage; artifact: string }): string => `${gap.stage.slug} ${gap.artifact}`;
   const onBase = new Set(unmadeInputs(base, projectType).map(key));
   const gaps = unmadeInputs(plan, projectType).filter((gap) => gap.producers.length > 0);
-  const named = new Set(gaps.filter((gap) => !onBase.has(key(gap))).flatMap((gap) => gap.producers.map((p) => p.slug)));
+  const dropped = planChangesBetween(
+    asCreated(base, projectType) as Record<string, "EXECUTE" | "SKIP">,
+    asCreated(plan, projectType),
+  ).skip;
+  const named = new Set([
+    ...dropped,
+    ...gaps.filter((gap) => !onBase.has(key(gap))).flatMap((gap) => gap.producers.map((p) => p.slug)),
+  ]);
   return loadGraph()
     .filter((s) => named.has(s.slug))
     .sort((a, b) => numericStageOrder(a.number, b.number))
@@ -1858,6 +2026,28 @@ function skippedInputs(
         gaps.filter((gap) => gap.producers.some((p) => p.slug === producer.slug)).map((gap) => gap.stage.name),
       )],
     }));
+}
+
+/** The offer's one line for what a custom plan skips (skippedInputs), as the
+ *  person reads it: each stage, with the kept stages that use what it makes.
+ *  Two stages join with ", and" when either is used by others, more than two
+ *  with semicolons then, so the "which" parts do not run together. A list of
+ *  names that holds one with "and" in it (Build and Test) takes a comma before
+ *  its last "and", so that name reads whole. */
+function skippedNote(skipped: readonly SkippedInput[]): string {
+  const names = (list: readonly string[]): string =>
+    list.length === 1
+      ? list[0]
+      : `${list.slice(0, -1).join(", ")}${list.some((name) => name.includes(" and ")) ? "," : ""} and ${list[list.length - 1]}`;
+  const parts = skipped.map(({ stage, used_by }) =>
+    used_by.length === 0 ? stage : `${stage}, which ${names(used_by)} ${used_by.length === 1 ? "uses" : "use"}`);
+  const which = skipped.some(({ used_by }) => used_by.length > 0);
+  const list = !which || parts.length === 1
+    ? names(parts)
+    : parts.length === 2
+      ? `${parts[0]}, and ${parts[1]}`
+      : `${parts.slice(0, -1).join("; ")}; and ${parts[parts.length - 1]}`;
+  return `This plan skips ${list}.`;
 }
 
 /** Check a composer proposal's `scopeSettings` member. All four keys are
@@ -1923,6 +2113,21 @@ export function customPlanStart(): { guard_policy: GuardPolicy; scope_settings: 
   const settings = scopeSettingsOf("classic");
   if (settings === null) return null;
   return { guard_policy: scopeGuardPolicyDefault("classic"), scope_settings: settings };
+}
+
+/** What a matched plan starts from: its stock scope's own depth, Guard Policy
+ *  and settings, read by the same resolvers the matched check and the
+ *  creation diff use. Null for a scope that is not enabled here. */
+export function matchedPlanStart(scope: string): MatchedPlanStart | null {
+  const settings = scopeSettingsOf(scope);
+  if (settings === null) return null;
+  const depth = (loadScopeMapping()[scope]?.depth ?? "").toLowerCase();
+  return {
+    scope,
+    ...(depth === "minimal" || depth === "standard" || depth === "comprehensive" ? { depth } : {}),
+    guard_policy: scopeGuardPolicyDefault(scope),
+    scope_settings: settings,
+  };
 }
 
 /** The errors for a front/report proposal that names its routing. Either route
@@ -2428,6 +2633,26 @@ function enabledScopeNames(): ReadonlySet<string> | null {
   return new Set(Object.keys(loadScopeMetadata()).sort());
 }
 
+// The order the work runs the stages in: number order, except that a phase's
+// per-Unit stages run as one block where its first per-Unit stage stands. Each
+// Unit walks the block, and the stages that run once per intent come after it.
+// Numbers are pinned and a plugin's new stage is numbered past its phase's
+// highest, so a plugin's per-Unit stage can be numbered after Build and Test;
+// it still runs with its Unit. compileStageGraph writes stage-graph.json in this
+// order and refuses a requires_stage edge it would break.
+export function stageRouteOrder<T extends { slug: string; number: string; phase: string; for_each?: string }>(
+  stages: readonly T[],
+): T[] {
+  const byNumber = [...stages].sort((a, b) => numericStageOrder(a.number, b.number));
+  const routed: T[] = [];
+  for (const stage of byNumber) {
+    if (routed.includes(stage)) continue;
+    if (!isPerUnitStage(stage)) routed.push(stage);
+    else routed.push(...byNumber.filter((other) => other.phase === stage.phase && isPerUnitStage(other)));
+  }
+  return routed;
+}
+
 /** Parse a numeric stage identifier like "3.5" into a tuple [phase, index]
  *  for total-ordering comparison. Returns negative, zero, or positive. */
 export function numericStageOrder(a: string, b: string): number {
@@ -2476,6 +2701,39 @@ export function stageGraphDrift(): {
     uncompiledStages: [...diskSlugs].filter((s) => !graphSlugs.has(s)).sort(),
     graphCount: graphSlugs.size,
   };
+}
+
+/** The project's rule files (the default space's, as a compile in the project
+ *  reads them) that an enabled stage of the compiled graph should be handed
+ *  and is not, each with how many stages miss it. Read only. One-way: a file
+ *  the graph names and the project does not hold is not reported. */
+export function ruleFilesNotHanded(): Array<{ path: string; stages: number }> {
+  const rules = loadRules();
+  const missing = new Map<string, number>();
+  for (const stage of loadGraph()) {
+    const handed = new Set((stage.rules_in_context ?? []).map((rule) => rule.path));
+    for (const rule of resolveRulesForStage(stage, rules)) {
+      if (!handed.has(rule.path)) missing.set(rule.path, (missing.get(rule.path) ?? 0) + 1);
+    }
+  }
+  return [...missing].map(([path, stages]) => ({ path, stages }));
+}
+
+/** The first piece of work has just put the team's rule files in the project:
+ *  when a stage of the graph the work reads is not handed one of the project's
+ *  rule files, compile it again, as `graph compile` does. The caller holds the
+ *  workspace lock. A graph that is not the project's own, a rule file the
+ *  compile refuses, or a failed compile leaves the graph as it is. */
+export function recompileForRuleFiles(projectDir: string): void {
+  try {
+    if (resolve(stageGraphPath()) !== resolve(mutableStageGraphPath(projectDir))) return;
+    if (ruleFilesNotHanded().length === 0) return;
+    writeCompiledGraphLocked(projectDir);
+  } catch {
+    // The graph stays as it was.
+  } finally {
+    __resetGraphCache();
+  }
 }
 
 /** Default display name for an auto-seeded stage: title-cased slug
@@ -2561,7 +2819,7 @@ export function selectionDroppedOrderingEdges(
  *  stage's `scopes:` into the compiled scope-grid.json (gridJson) — both
  *  artifacts derive from the same in-memory stages, so a single compile
  *  keeps stage-graph.json and scope-grid.json in lockstep. */
-export function compileStageGraph(): {
+export function compileStageGraph(options: { teamFolders?: readonly string[] } = {}): {
   json: string;
   gridJson: string;
   stages: GraphStage[];
@@ -2827,8 +3085,9 @@ export function compileStageGraph(): {
     }
   }
 
-  // Sort by numeric order (phase-prefix.index).
-  stages.sort((a, b) => numericStageOrder(a.number, b.number));
+  // Run order (stageRouteOrder): numeric order, with each phase's per-Unit
+  // stages as one block.
+  stages.splice(0, stages.length, ...stageRouteOrder(stages));
 
   // A team plugin's scope runs the base stages its include_stages names, so
   // each included stage's row carries that scope, as if the stage named it.
@@ -2854,7 +3113,7 @@ export function compileStageGraph(): {
   // validate happens once per compile; downstream consumers (dispatcher,
   // doctor) read pre-resolved arrays off graph nodes — no runtime walks
   // of .claude/rules/.
-  const rules = loadRules();
+  const rules = loadRules(options.teamFolders);
   for (const stage of stages) {
     stage.rules_in_context = resolveRulesForStage(stage, rules);
   }
@@ -2895,6 +3154,22 @@ export function compileStageGraph(): {
             `direction, or remove the offending requires_stage edge.`
         );
       }
+    }
+  }
+
+  // Run-order invariant: the runtime walks a phase's per-Unit stages as one
+  // block, so a per-Unit stage must not require a stage that runs once per
+  // intent after that block starts; each Unit would reach it before the stage
+  // it needs had run.
+  const runPosition = new Map(stages.map((s, i) => [s.slug, i]));
+  for (const stage of stages) {
+    for (const dep of stage.requires_stage ?? []) {
+      if ((runPosition.get(dep) ?? -1) < (runPosition.get(stage.slug) ?? -1)) continue;
+      throw new Error(
+        `Stage "${stage.slug}" runs once per Unit of Work, but it requires "${dep}", ` +
+          `which runs once for the whole intent after the Units. ` +
+          `Fix: remove "${dep}" from its requires_stage, or drop its for_each: unit-of-work.`
+      );
     }
   }
 
@@ -3084,7 +3359,7 @@ function buildGraphStage(
 }
 
 function runCompileCheck(): void {
-  const { json, gridJson } = compileStageGraph();
+  const { json, gridJson } = compileStageGraph({ teamFolders: teamRuleFolders(resolveProjectDir()) });
   const graphOnDisk = readFileSync(stageGraphPath(), "utf-8");
   if (json !== graphOnDisk) {
     console.error(
@@ -3662,7 +3937,7 @@ export function computeArs(
 // `validate-grid` keeps the plan its last routed run passed, the one the gate
 // shows, with the project type that run was given. Creation of that plan takes
 // its stage changes, and its type when the composer planned for another type
-// than that scan's (the person's word, never a scan the folder has outgrown),
+// than that scan's (the plan's type, never a scan the folder has outgrown),
 // writes the scores on WORKFLOW_STARTED, then removes the record. The plan
 // also keeps the depth, settings and Guard Policy the gate showed beside its
 // stages, so the creation that approves it runs at them. The plan the gate
@@ -3701,6 +3976,17 @@ export interface KeptComposerPlan {
 const KEPT_EARLIER_MAX = 8;
 type CreationDepth = NonNullable<ScopeValidation["creation_depth"]>;
 const CREATION_DEPTHS: readonly CreationDepth[] = ["minimal", "standard", "comprehensive"];
+
+/** The depth a composed plan's work is created at unless the person named one:
+ *  its own, which the record keeps only where it differs from the scope the
+ *  plan runs on and creation passes as --depth, else that scope's, which intent
+ *  create records when no depth is passed (handleIntentCreateStateBuild in
+ *  aidlc-utility.ts, not shared code: t351 holds the two to the same word). None
+ *  for a scope whose depth is not one of the three words. */
+export function composedPlanDepth(plan: Pick<KeptComposerPlan, "scope" | "depth">): CreationDepth | undefined {
+  const word = plan.depth ?? (loadScopeMapping()[plan.scope]?.depth ?? "").toLowerCase();
+  return CREATION_DEPTHS.find((depth) => depth === word);
+}
 
 /** A kept settings record whose every key is a setting and every value one of
  *  its words, or null: a record edited by hand never reaches a command. */
@@ -3844,6 +4130,25 @@ export function keptComposerPlans(
   return { ...shownAndUnseen(record.plan, record.earlier ?? [], seen), named: record.named === true };
 }
 
+/** The plan check's line (skippedNote) for the plan the record keeps last,
+ *  worked out again from that plan for Claude Code's plan question box
+ *  (composedPlanBoxInput), with the request it was composed for and when it was
+ *  kept. Its grid is its scope's with its kept changes, which customPlanBase
+ *  took as the difference from the proposal's grid, so the line is the one that
+ *  routed run printed (t190 holds the two to the same words). Null when the
+ *  record keeps no plan, the plan has no time, or the line would name nothing,
+ *  as for a matched plan, which keeps no changes. */
+export function keptPlanSkippedNote(projectDir: string): { request: string; at: string; note: string } | null {
+  const record = readComposerScores(projectDir);
+  const plan = record?.plan;
+  if (!record || plan?.at === undefined) return null;
+  const base = loadScopeGrid()[plan.scope]?.stages;
+  const planned = planWithChanges(plan.scope, plan.changes);
+  if (base === undefined || planned.errors.length > 0) return null;
+  const skipped = skippedInputs(planned.stages, base, plan.projectType);
+  return skipped.length > 0 ? { request: record.request, at: plan.at, note: skippedNote(skipped) } : null;
+}
+
 /** Creation named the approval of the plan the person saw for one of
  *  `requests`: once said, a creation typed with that plan's stages is created
  *  as typed, with any setting the person asked for in their own words. */
@@ -3873,10 +4178,11 @@ function shownAndUnseen(
  *  stage changes creation of the approved plan carries, whatever list was
  *  typed for it, and the project type it was validated for when that is not
  *  the type the scan found as the dispatch opened the record: the composer
- *  plans on the scan's type unless the person said otherwise, so only their
- *  word is carried. The depth, settings and Guard Policy the gate showed ride
- *  with it. Null when the record belongs to other work, keeps no plan (one an
- *  older version wrote), or the plan they saw runs on another scope. */
+ *  plans on the scan's type unless it read the request otherwise, so only a
+ *  type it chose over the scan is carried, and creation records it as the
+ *  plan's (projectTypeIsPlans). The depth, settings and Guard Policy the gate
+ *  showed ride with it. Null when the record belongs to other work, keeps no
+ *  plan (one an older version wrote), or the plan they saw runs on another scope. */
 export function approvedComposerPlan(
   projectDir: string,
   requests: readonly string[],
@@ -3898,6 +4204,34 @@ export function approvedComposerPlan(
   };
 }
 export type ApprovedComposerPlan = Omit<KeptComposerPlan, "scope" | "at">;
+
+/** Whether `typed`, the project type a creation for `requests` on `scope` is
+ *  given, is the approved plan's own rather than the person's word: the plan
+ *  they saw carries it over the scan's type (approvedComposerPlan), the
+ *  creation makes that plan's stage changes, and no type was typed with the
+ *  request (requestTypedProjectType). The engine puts the plan's type on the
+ *  creation command itself, and an agent may repeat it on the approval, so the
+ *  flag alone never says it was theirs. */
+export function projectTypeIsPlans(
+  projectDir: string,
+  requests: readonly string[],
+  scope: string,
+  typed: string | undefined,
+  changes: PlanChanges | undefined,
+  seen: (at: string) => boolean,
+): boolean {
+  if (typed === undefined) return false;
+  const plan = approvedComposerPlan(projectDir, requests, scope, seen);
+  if (plan?.projectType === undefined || plan.projectType !== typed.toLowerCase()) return false;
+  if (!sameStageChanges(plan.changes, changes ?? { skip: [], add: [] })) return false;
+  return !requests.some((id) => requestTypedProjectType(projectDir, id));
+}
+
+export function sameStageChanges(a: PlanChanges, b: PlanChanges): boolean {
+  const same = (x: readonly string[], y: readonly string[]): boolean =>
+    new Set(x).size === new Set(y).size && x.every((slug) => y.includes(slug));
+  return same(a.skip, b.skip) && same(a.add, b.add);
+}
 
 /** The WORKFLOW_STARTED fields for a plan being created for `requests` (its
  *  request id and the one it was composed from): the composer's scores when
@@ -4206,6 +4540,9 @@ const COMMANDS: Record<string, Handler> = {
       const start = customPlanStart();
       if (start !== null) r.custom_start = start;
     }
+    const startScope = matched ?? r.nearest_stock?.[0]?.scope;
+    const stockStart = startScope === undefined ? null : matchedPlanStart(startScope);
+    if (stockStart !== null) r.matched_start = stockStart;
     if (matched !== undefined || custom) {
       const routeErrors = composerProposalErrors(
         matched ?? null,
@@ -4239,7 +4576,10 @@ const COMMANDS: Record<string, Handler> = {
           r.base_scope = base.scope;
           r.plan_changes = base.changes;
           const skipped = skippedInputs(grid, loadScopeGrid()[base.scope]?.stages ?? {}, projectType);
-          if (skipped.length > 0 && r.summary) r.summary.skipped_inputs = skipped;
+          if (skipped.length > 0 && r.summary) {
+            r.summary.skipped_inputs = skipped;
+            r.summary.skipped_note = skippedNote(skipped);
+          }
           r.creation_settings = creationSettingsFor(base.scope, r.scope_settings);
           const baseDepth = (loadScopeMapping()[base.scope]?.depth ?? "").toLowerCase();
           if (planDepth !== undefined && planDepth !== baseDepth) r.creation_depth = planDepth;
@@ -4252,17 +4592,30 @@ const COMMANDS: Record<string, Handler> = {
       if (kept !== undefined) {
         const raised = r.guard_policy !== undefined && r.guard_policy !== scopeGuardPolicyDefault(kept) &&
           guardPolicyAtLeast(r.guard_policy, scopeGuardPolicyDefault(kept));
-        keepComposerPlan(resolveProjectDir(), {
+        const plan: KeptComposerPlan = {
           scope: kept,
           changes: r.plan_changes ?? { skip: [], add: [] },
           ...(projectType ? { projectType } : {}),
           ...(r.creation_depth ? { depth: r.creation_depth } : {}),
           ...(r.creation_settings && Object.keys(r.creation_settings).length > 0 ? { settings: r.creation_settings } : {}),
           ...(raised ? { guardPolicy: r.guard_policy } : {}),
-        });
+        };
+        keepComposerPlan(resolveProjectDir(), plan);
+        // Read from the plan creation reads, so the offer names the depth created.
+        const depth = composedPlanDepth(plan);
+        if (depth !== undefined && r.summary) r.summary.depth = depth;
       }
     }
-    process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    // The plan offer's line says the summary's stage and approval counts, and
+    // the work is created with the stages after Initialization. The counts of
+    // the whole grid take Initialization in, so the printed summary leaves them
+    // out and the line has one stage count to say.
+    const printed: Record<string, unknown> = { ...r };
+    if (r.summary) {
+      const { total: _total, execute: _execute, skip: _skip, ...offered } = r.summary;
+      printed.summary = offered;
+    }
+    process.stdout.write(`${JSON.stringify(printed, null, 2)}\n`);
     if (!r.valid) process.exit(1);
   },
   compile: (args) => {
@@ -4398,7 +4751,7 @@ Common forms:
   aidlc-graph export                   Emit designer-facing bundle (stdout)
   aidlc-graph export --check           CI drift guard against fixture
 
-See docs/reference/16-artifact-vocabulary.md for artifact rules.`);
+See https://awslabs.github.io/aidlc-workflows/reference/16-artifact-vocabulary/ for artifact rules.`);
 }
 
 export async function main(argv: string[]): Promise<void> {

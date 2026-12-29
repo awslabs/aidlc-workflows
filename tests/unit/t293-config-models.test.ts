@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import {
   activeModelGroups,
@@ -39,6 +40,7 @@ import {
   projectSettingsPath,
   resolveAidlcSettings,
 } from "../../core/tools/aidlc-settings.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -105,7 +107,7 @@ function install(harness: string): string {
     "--from",
     join(DIST_RELEASE, harness),
     "--harness",
-    harness,
+    typedHarnessName(harness),
     "--mcp",
     "none",
     "--yes",
@@ -547,6 +549,19 @@ describe("t293 config models CLI", () => {
     expect(noConfirm.status).toBe(2);
     expect(noConfirm.stdout).toContain("requires --yes");
 
+    // The reviewing sentence speaks of the medium baseline, so it stands under a
+    // medium row only, never under the effort a person raised it to.
+    const MEDIUM_BASELINE = "Review-only agents use the measured medium baseline";
+    const shippedShow = run([
+      "config",
+      "models",
+      "--project-dir",
+      project,
+      "--show",
+    ], project, runtimeEnv());
+    expect(shippedShow.status, shippedShow.stdout + shippedShow.stderr).toBe(0);
+    expect(shippedShow.stdout).toContain(`Reviewing (2 agents): sonnet / medium\n    ${MEDIUM_BASELINE}`);
+
     const applied = run([
       "config",
       "models",
@@ -578,6 +593,7 @@ describe("t293 config models CLI", () => {
       "All 14 agents inherit your session model and effort, except:",
     );
     expect(shown.stdout).toContain("Reviewing (2 agents): sonnet / xhigh");
+    expect(shown.stdout).not.toContain(MEDIUM_BASELINE);
     expect(shown.stdout).toContain(
       "Recorded override: group-dial; model shipped default, effort project.",
     );
@@ -848,7 +864,8 @@ describe("t293 config models CLI", () => {
     // Hooks find aidlc and bun, so nothing is left for the person to do.
     const ready = change("xhigh", hookPath(["aidlc", "bun"]));
     expect(ready.trimEnd().split("\n").at(-1)).toBe(
-      "  Recorded Reviewing effort xhigh in aidlc.settings.json. To undo: bun .claude/tools/aidlc.ts config models --reset --project --yes",
+      "  Recorded Reviewing effort xhigh in aidlc.settings.json. To undo: " +
+        withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --reset --project --yes"),
     );
     expect(ready).not.toContain("configured model policy");
     expect(ready).not.toContain("Outstanding actions:");
@@ -857,8 +874,9 @@ describe("t293 config models CLI", () => {
     expect(missing).not.toContain("configured model policy");
     expect(missing).toContain("Reviewing effort: xhigh -> max in aidlc.settings.json. To undo: ");
     expect(missing).toContain(
-      "Outstanding actions:\n  runtime/runtime-aidlc-missing: aidlc is absent from the non-interactive hook PATH - run `bun .claude/tools/aidlc.ts config runtime`",
+      "Outstanding actions:\n  runtime: aidlc is absent from the non-interactive hook PATH - run `bun .claude/tools/aidlc.ts config runtime`",
     );
+    expect(missing).not.toContain("runtime-aidlc-missing");
     // JSON and --quiet keep their one message.
     const json = JSON.parse(change("high", hookPath(["aidlc", "bun"]), ["--json"])) as { message: string };
     expect(json.message).toStartWith("configured model policy for ");
@@ -1586,6 +1604,40 @@ describe("t293 config models CLI", () => {
     expect(readFileSync(settingsPath, "utf-8")).toBe(newer);
     expect(`${failed.stdout}${failed.stderr}`).toContain("rollback was incomplete");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("config models --show uses singular when 1 grouped agent remains and plural for 2+", () => {
+    const project = install("claude");
+    const runModels = (...args: string[]) => run([
+      "config",
+      "models",
+      "--project-dir",
+      project,
+      ...args,
+    ], project, runtimeEnv());
+
+    const singleReviewer = runModels("--project", "--agent", "product-lead", "--effort", "high", "--yes");
+    expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    const shownReviewer = runModels("--show");
+    expect(shownReviewer.status, shownReviewer.stdout + shownReviewer.stderr).toBe(0);
+    expect(shownReviewer.stdout).toContain("Reviewing (1 agent): sonnet / medium");
+    expect(shownReviewer.stdout).toContain("product-lead: sonnet / high");
+    expect(shownReviewer.stdout).not.toContain("1 agents");
+
+    expect(runModels("--project", "--reset", "--yes").status).toBe(0);
+    for (const args of [
+      ["--project", "--writing-up-effort", "low", "--yes"],
+      ["--project", "--agent", "delivery", "--effort", "high", "--yes"],
+      ["--project", "--agent", "operations", "--effort", "medium", "--yes"],
+    ]) {
+      const applied = runModels(...args);
+      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    }
+    const shownWriter = runModels("--show");
+    expect(shownWriter.status, shownWriter.stdout + shownWriter.stderr).toBe(0);
+    expect(shownWriter.stdout).toContain("Writing up (1 agent): inherit / low");
+    expect(shownWriter.stdout).toContain("Reviewing (2 agents): sonnet / medium");
+    expect(shownWriter.stdout).not.toContain("1 agents");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
 describe("t293 doctor model policy advisory", () => {
@@ -1643,7 +1695,7 @@ describe("t293 doctor model policy advisory", () => {
     };
     const shared = check({ schemaVersion: 1, preset: "balanced", groups: { reviewing: { effort: "max" } } });
     expect(shared.status, shared.stdout).toBe(0);
-    expect(shared.stdout).toContain("model policy is reflected on kiro-ide");
+    expect(shared.stdout).toContain("model policy is reflected on kiro");
     // One agent's own model and effort are Kiro's: a file without them is drift.
     const named = check({
       schemaVersion: 1,

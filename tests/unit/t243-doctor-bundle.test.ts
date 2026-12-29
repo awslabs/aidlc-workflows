@@ -46,6 +46,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { gunzipSync } from "node:zlib";
 import { homedir } from "node:os";
 import {
   cpSync,
@@ -53,7 +54,9 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -64,6 +67,7 @@ import {
   createTestProject,
   seededRecordDir,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   adaptLegacyResult,
   isRecoveryBypass,
@@ -80,6 +84,7 @@ import type {
   GraphStageLite,
 } from "../../dist/claude/.claude/tools/aidlc-doctor-bundle.ts";
 import { classifyTerminalCommand } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { readTarGz } from "../../dist/claude/.claude/tools/aidlc-archive.ts";
 import { aidlcToolInvocation } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -173,12 +178,12 @@ interface ExportRun {
   archivePath: string | null;
 }
 
-function runExport(proj: string, tool: string = UTIL): ExportRun {
+function runExport(proj: string, tool: string = UTIL, env: Record<string, string> = {}): ExportRun {
   const outDir = join(proj, "out");
   const res = spawnSync(
     BUN,
     [tool, "doctor", "--export", "--project-dir", proj, "--output", outDir],
-    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env } },
+    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env, ...env } },
   );
   let bundleDir: string | null = null;
   let archivePath: string | null = null;
@@ -200,6 +205,14 @@ function runExport(proj: string, tool: string = UTIL): ExportRun {
     bundleDir,
     archivePath,
   };
+}
+
+/** Every file member of the export archive, as one text. */
+function archiveText(archivePath: string): string {
+  return readTarGz(archivePath)
+    .filter((e) => e.type === "file")
+    .map((e) => e.data.toString("utf-8"))
+    .join("\n");
 }
 
 /** Every regular file under a directory tree (absolute paths). */
@@ -230,15 +243,11 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
       }
     }
 
-    // (b) The packaged .tar.gz is clean too (extract every member to stdout).
-    if (archivePath) {
-      const extracted = spawnSync("tar", ["-xzOf", archivePath], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
-      expect(extracted.status).toBe(0);
-      for (const c of canaries) {
-        expect(extracted.stdout, `${c} leaked into the archive`).not.toContain(c);
-      }
-    } else {
-      expect(out).toContain("Archiving is unavailable on this system.");
+    // (b) The packaged .tar.gz is clean too (every member's bytes).
+    expect(archivePath, out).not.toBeNull();
+    const extracted = archiveText(archivePath!);
+    for (const c of canaries) {
+      expect(extracted, `${c} leaked into the archive`).not.toContain(c);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -434,7 +443,149 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(frozenFindings(bundleDir!)).toEqual([]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("3: report.json exposes findings + timeline.stages and the gate-unresolved error", () => {
+  // validate-state beats only before a compaction on Claude Code; the audit
+  // hook beats on every call.
+  test("2j: a hook that fires only at compaction does not read frozen while another hook beat within the day before the latest work", () => {
+    const proj = freshProject();
+    const record = seedIdleIntentBeats(proj);
+    const health = join(record, ".aidlc-engine", "hooks-health");
+    writeFileSync(join(health, "write-audit-log.last"), "2026-05-21T10:59:00Z\n", "utf-8");
+    writeFileSync(join(health, "validate-state.last"), "2026-05-19T11:00:00Z\n", "utf-8");
+    writeFileSync(
+      join(record, "audit", "later.md"),
+      "## Stage Started\n**Timestamp**: 2026-05-21T11:00:00Z\n" +
+        "**Event**: STAGE_STARTED\n**Stage**: requirements-analysis\n",
+      "utf-8",
+    );
+    const { bundleDir, out } = runExport(proj);
+    expect(bundleDir, out).not.toBeNull();
+    expect(frozenFindings(bundleDir!)).toEqual([]);
+    expect(out).not.toContain("hook-heartbeat-frozen");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("2h: the evidence shows autonomy, walk order, jumps and each Unit's progress, with Unit names hashed", () => {
+    const proj = freshProject();
+    // The shipped graph keeps core stage slugs readable, as in test 11.
+    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
+    const recDir = seededRecordDir(proj);
+    mkdirSync(join(recDir, "audit"), { recursive: true });
+    const UNIT = "ledger-sync";
+    const DOTTED_UNIT = "pay.v2"; // a legacy name the token scan cannot see whole
+    const WORDS = "carry on with the ledger please"; // the person's words: never emitted
+    writeFileSync(
+      join(recDir, "aidlc-state.md"),
+      [
+        "# AI-DLC State Tracking",
+        "",
+        "## Project Information",
+        "- **Status**: Running",
+        "- **Current Stage**: functional-design",
+        "- **Construction Autonomy Mode**: autonomous",
+        "- **Construction Iteration**: unit-major",
+        `- **Active Unit**: ${UNIT}`,
+        "- **State Version**: 8",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const block = (fields: Record<string, string>): string =>
+      `${Object.entries(fields).map(([k, v]) => `**${k}**: ${v}`).join("\n")}\n`;
+    writeFileSync(
+      join(recDir, "audit", "seed.md"),
+      [
+        block({ Timestamp: "2026-05-19T10:00:00Z", Event: "AUTONOMY_MODE_SET", Mode: "autonomous", "Message Id": "m0000001" }),
+        block({
+          Timestamp: "2026-05-19T10:01:00Z", Event: "CONSTRUCTION_POLICY_SET", Field: "Construction Iteration",
+          Value: "unit-major", "Previous Value": "stage-major", "Person Reply": WORDS, "Message Id": "m0000002",
+        }),
+        block({ Timestamp: "2026-05-19T10:02:00Z", Event: "UNIT_STARTED", Stage: "functional-design", Unit: UNIT, "Run floor": "STAGE_STARTED:2026-05-19T10:00:00Z#1" }),
+        block({ Timestamp: "2026-05-19T10:03:00Z", Event: "UNIT_COMPLETED", Stage: "functional-design", Unit: UNIT, "Run floor": "STAGE_STARTED:2026-05-19T10:00:00Z#1" }),
+        block({ Timestamp: "2026-05-19T10:04:00Z", Event: "UNIT_PAUSED", Stage: "functional-design", Unit: DOTTED_UNIT, Reason: WORDS }),
+        block({ Timestamp: "2026-05-19T10:05:00Z", Event: "GATE_APPROVED", Stage: "functional-design", Unit: UNIT }),
+        block({
+          Timestamp: "2026-05-19T10:06:00Z", Event: "STAGE_JUMPED", Direction: "FORWARD", Source: "functional-design",
+          Target: "build-and-test", Scope: "classic", Details: `FORWARD jump ${WORDS}`,
+        }),
+        block({
+          Timestamp: "2026-05-19T10:06:00Z", Event: "STAGE_SKIPPED", Stage: "nfr-requirements",
+          Reason: `Skipped by jump ${WORDS}`, "Skip Kind": "jump",
+        }),
+      ].join("\n"),
+      "utf-8",
+    );
+
+    const { bundleDir, out } = runExport(proj);
+    expect(bundleDir, out).not.toBeNull();
+    const normalized = JSON.parse(readFileSync(join(bundleDir!, "evidence", "normalized.json"), "utf-8"));
+    const unitId = `<id:${shortHash(UNIT)}>`;
+    const dottedId = `<id:${shortHash(DOTTED_UNIT)}>`;
+    expect(normalized.state).toMatchObject({
+      "Construction Autonomy Mode": "autonomous",
+      "Construction Iteration": "unit-major",
+      "Active Unit": unitId,
+    });
+    const rows = (event: string): Array<Record<string, string>> =>
+      normalized.auditEvents.filter((row: Record<string, string>) => row.Event === event);
+    expect(rows("AUTONOMY_MODE_SET")).toEqual([{ Event: "AUTONOMY_MODE_SET", Timestamp: "2026-05-19T10:00:00Z", Mode: "autonomous" }]);
+    expect(rows("CONSTRUCTION_POLICY_SET")).toEqual([{
+      Event: "CONSTRUCTION_POLICY_SET", Timestamp: "2026-05-19T10:01:00Z",
+      Field: "Construction Iteration", Value: "unit-major", "Previous Value": "stage-major",
+    }]);
+    expect(rows("UNIT_STARTED")).toEqual([{ Event: "UNIT_STARTED", Timestamp: "2026-05-19T10:02:00Z", Stage: "functional-design", Unit: unitId }]);
+    expect(rows("UNIT_COMPLETED")).toEqual([{ Event: "UNIT_COMPLETED", Timestamp: "2026-05-19T10:03:00Z", Stage: "functional-design", Unit: unitId }]);
+    expect(rows("UNIT_PAUSED")).toEqual([{ Event: "UNIT_PAUSED", Timestamp: "2026-05-19T10:04:00Z", Stage: "functional-design", Unit: dottedId }]);
+    expect(rows("GATE_APPROVED")).toEqual([{ Event: "GATE_APPROVED", Timestamp: "2026-05-19T10:05:00Z", Stage: "functional-design", Unit: unitId }]);
+    expect(rows("STAGE_JUMPED")).toEqual([{
+      Event: "STAGE_JUMPED", Timestamp: "2026-05-19T10:06:00Z",
+      Direction: "FORWARD", Source: "functional-design", Target: "build-and-test",
+    }]);
+    expect(rows("STAGE_SKIPPED")).toEqual([{ Event: "STAGE_SKIPPED", Timestamp: "2026-05-19T10:06:00Z", Stage: "nfr-requirements", "Skip Kind": "jump" }]);
+    // The Unit names and the person's words leave nothing in any file.
+    for (const file of walkFiles(bundleDir!)) {
+      const body = readFileSync(file, "utf-8");
+      for (const raw of [UNIT, DOTTED_UNIT, WORDS]) expect(body, `${raw} leaked into ${file}`).not.toContain(raw);
+    }
+    const manifest = JSON.parse(readFileSync(join(bundleDir!, "manifest.json"), "utf-8"));
+    expect(manifest.redactionsApplied).toContain("unit-name");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("2i: a paused Unit's reason and next action stay on the machine", () => {
+    const proj = freshProject();
+    const recDir = seededRecordDir(proj);
+    const REASON = "waiting for the vendor contract terms";
+    const NEXT = "ask the finance lead for sign-off";
+    writeFileSync(
+      join(recDir, "aidlc-state.md"),
+      [
+        "# AI-DLC State Tracking",
+        "",
+        "## Runtime State",
+        "- **Status**: Running",
+        "- **Unit Stage**: functional-design",
+        "- **Unit State**: paused",
+        `- **Unit Pause Reason**: ${REASON}`,
+        `- **Unit Next Action**: ${NEXT}`,
+        "- **State Version**: 8",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const { bundleDir, out } = runExport(proj);
+    expect(bundleDir, out).not.toBeNull();
+    const normalized = JSON.parse(readFileSync(join(bundleDir!, "evidence", "normalized.json"), "utf-8"));
+    // That a Unit is paused, and where, still leaves; the agent's words for why do not.
+    expect(normalized.state).toMatchObject({ "Unit Stage": "functional-design", "Unit State": "paused" });
+    expect(Object.keys(normalized.state)).not.toContain("Unit Pause Reason");
+    expect(Object.keys(normalized.state)).not.toContain("Unit Next Action");
+    for (const file of walkFiles(bundleDir!)) {
+      const body = readFileSync(file, "utf-8");
+      for (const raw of [REASON, NEXT]) expect(body, `${raw} leaked into ${file}`).not.toContain(raw);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A gate waiting for the person is healthy waiting, as the live report's
+  // "Approval gate pending" row says: the report keeps it, at info.
+  test("3: report.json exposes findings + timeline.stages and the waiting gate at info", () => {
     const proj = freshProject();
     seedCanaryIntent(proj);
     const { bundleDir } = runExport(proj);
@@ -444,7 +595,26 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(Array.isArray(report.timeline.stages)).toBe(true);
     const gate = report.findings.find((f: { id: string }) => f.id === "gate-unresolved");
     expect(gate).toBeDefined();
-    expect(gate.severity).toBe("error");
+    expect(gate.severity).toBe("info");
+    expect(report.timeline.stages.find((s: { gate: string }) => s.gate === "unresolved")).toBeDefined();
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("3c: a stage waiting at its gate is no warning in the live report or the export's printed findings", () => {
+    const proj = freshProject();
+    seedCanaryIntent(proj);
+    const live = spawnSync(BUN, [UTIL, "doctor", "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...process.env, NO_COLOR: "1" },
+    });
+    const liveOut = `${live.stdout ?? ""}${live.stderr ?? ""}`;
+    expect(liveOut).toContain("AI-DLC doctor");
+    expect(liveOut).not.toContain("gate-unresolved");
+    expect(liveOut).not.toContain("unresolved approval gate");
+    const { bundleDir, out } = runExport(proj);
+    expect(bundleDir, out).not.toBeNull();
+    expect(out).not.toContain("gate-unresolved");
+    expect(readFileSync(join(bundleDir!, "report.md"), "utf-8")).not.toContain("gate-unresolved");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // The remedy names the command this install's person types: $aidlc on Codex.
@@ -570,8 +740,6 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
       recordAbsDir: null,
       hooksHealth: { dirExists: false, heartbeats: [], degradedDrops: [] },
       runtimeGraphExists: true,
-      runtimeGraphMtimeMs: 1,
-      authoredInputsNewestMtimeMs: 0,
       markers: { planExists: false, planParseable: null, stopHookDirExists: false },
       ...over,
     };
@@ -777,7 +945,7 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(plain.status).toBe(0);
     const plainDir = JSON.parse((plain.stdout ?? "").trim());
     expect(plainDir.kind).toBe("print");
-    expect(plainDir.message).toContain("bun .claude/tools/aidlc.ts doctor");
+    expect(plainDir.message).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc.ts doctor"));
     expect(plainDir.message).not.toContain("--export");
   });
 
@@ -835,15 +1003,10 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
       );
     }
     // (b) The archive is clean too.
-    if (archivePath) {
-      const extracted = spawnSync("tar", ["-xzOf", archivePath], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
-      expect(extracted.status).toBe(0);
-      expect(extracted.stdout, `${SYMLINK_SECRET} leaked into the archive`).not.toContain(
-        SYMLINK_SECRET,
-      );
-    } else {
-      expect(out).toContain("Archiving is unavailable on this system.");
-    }
+    expect(archivePath, out).not.toBeNull();
+    expect(archiveText(archivePath!), `${SYMLINK_SECRET} leaked into the archive`).not.toContain(
+      SYMLINK_SECRET,
+    );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("11: CUSTOM-IDENTIFIER CANARY — a non-core stage slug is hashed, never emitted raw (Arden #2)", () => {
@@ -1109,6 +1272,26 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(() => JSON.parse(readFileSync(join(run.bundleDir!, "report.json"), "utf-8"))).not.toThrow();
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("19b: a refresh that rewrites the stage files does not call the compiled runtime graph out of date", () => {
+    // `aidlc config` after an update rewrites <harness>/aidlc-common/stages/*.md
+    // while work is open. The runtime compile never reads those files, so a
+    // graph older than them is not out of date, and recompiling changes nothing.
+    const proj = createTestProject();
+    created.push(proj);
+    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
+    const rec = seededRecordDir(proj);
+    mkdirSync(join(rec, "audit"), { recursive: true });
+    writeFileSync(join(rec, "aidlc-state.md"), "- **Status**: In-Progress\n", "utf-8");
+    const graph = join(rec, "runtime-graph.json");
+    writeFileSync(graph, JSON.stringify({ workflow_id: "", scope: "", started_at: "", stages: [] }), "utf-8");
+    const beforeRefresh = new Date(Date.now() - 60 * 60 * 1000);
+    utimesSync(graph, beforeRefresh, beforeRefresh);
+    const run = runExport(proj);
+    expect(run.bundleDir, run.out).not.toBeNull();
+    const report = JSON.parse(readFileSync(join(run.bundleDir!, "report.json"), "utf-8"));
+    expect(report.findings.map((f: { id: string }) => f.id)).not.toContain("runtime-graph-stale");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("20: withinProjectRoot boundary uses the platform separator (Arden r3 #3)", () => {
     // The POSIX-observable half of the Windows fix: the containment check must
     // still admit a real nested input and reject a sibling-prefix sibling. A
@@ -1160,27 +1343,31 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(withWf.some((f) => f.id === "runtime-graph-missing")).toBe(true);
   });
 
-  test("23b: both runtime-graph remedies name the compiler that writes the file", () => {
+  test("23b: the missing-graph remedy names the compiler that writes the file", () => {
     // aidlc-graph.ts compiles stage-graph.json + scope-grid.json and never
     // writes runtime-graph.json; aidlc-runtime.ts does. A remedy naming the
     // former is a no-op for the finding that printed it.
     const missing = runDiagnosis(
       diagInput({ runtimeGraphExists: false, stateContent: "- **Status**: In-Progress\n" }),
     ).find((f) => f.id === "runtime-graph-missing");
-    const stale = runDiagnosis(
-      diagInput({ runtimeGraphMtimeMs: 1, authoredInputsNewestMtimeMs: 2 }),
-    ).find((f) => f.id === "runtime-graph-stale");
-    for (const finding of [missing, stale]) {
-      expect(finding).toBeDefined();
-      expect(finding?.remedy, "remedy names the runtime compiler")
-        .toContain(`${aidlcToolInvocation("runtime")} compile`);
-      expect(finding?.remedy, "remedy must not send the user to the stage-graph compiler")
-        .not.toContain(aidlcToolInvocation("graph"));
-      // What the person reads names their next step, not AI-DLC's hook names.
-      expect(finding?.remedy).toContain("AI-DLC's hooks are not running here: doctor's hooks check says what to do.");
-      for (const internal of ["rebuild-stage-graph", "harness", "heartbeat"]) {
-        expect(finding?.remedy).not.toContain(internal);
-      }
+    expect(missing).toBeDefined();
+    expect(missing?.remedy, "remedy names the runtime compiler")
+      .toContain(`${aidlcToolInvocation("runtime")} compile`);
+    expect(missing?.remedy, "remedy must not send the user to the stage-graph compiler")
+      .not.toContain(aidlcToolInvocation("graph"));
+    // What the person reads names their next step, not AI-DLC's hook names.
+    expect(missing?.remedy).toContain("AI-DLC's hooks are not running here: doctor's hooks check says what to do.");
+    for (const internal of ["rebuild-stage-graph", "harness", "heartbeat"]) {
+      expect(missing?.remedy).not.toContain(internal);
+    }
+  });
+
+  test("23c: runtime-graph-missing still warns with no state when the trail shows a stage ran or the workflow started", () => {
+    const row = (event: string, stage?: string): string =>
+      ["## x", "**Timestamp**: 2026-05-19T10:00:00Z", `**Event**: ${event}`, ...(stage ? [`**Stage**: ${stage}`] : []), ""].join("\n");
+    for (const audit of [row("STAGE_STARTED", "requirements-analysis"), row("STAGE_SKIPPED", "user-stories"), row("WORKFLOW_STARTED")]) {
+      const findings = runDiagnosis(diagInput({ runtimeGraphExists: false, timeline: reconstructTimeline(audit, "") }));
+      expect(findings.some((f) => f.id === "runtime-graph-missing"), audit).toBe(true);
     }
   });
 
@@ -1397,5 +1584,97 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     expect(() => JSON.parse(reportRaw), "report.json no longer parses").not.toThrow();
     // And the secret is actually gone, not merely syntactically intact.
     expect(normalizedRaw).not.toContain("abcdef123456");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  test("38: the archive's entries carry no user or group name and keep owner-only modes", () => {
+    const proj = freshProject();
+    seedCanaryIntent(proj);
+    const { bundleDir, archivePath, out } = runExport(proj);
+    expect(archivePath, out).not.toBeNull();
+    const tar = gunzipSync(readFileSync(archivePath!));
+    const top = bundleDir!.split(/[\\/]/).pop()!;
+    const field = (h: Buffer, start: number, length: number): string =>
+      h.subarray(start, start + length).toString("utf-8").replace(/\0.*$/s, "").trim();
+    const seen: string[] = [];
+    for (let offset = 0; offset + 512 <= tar.length;) {
+      const h = tar.subarray(offset, offset + 512);
+      if (h.every((b) => b === 0)) break;
+      const name = field(h, 0, 100);
+      const prefix = field(h, 345, 155);
+      const path = prefix ? `${prefix}/${name}` : name;
+      const type = String.fromCharCode(h[156]);
+      seen.push(path);
+      expect(field(h, 265, 32), `user name in ${path}`).toBe("");
+      expect(field(h, 297, 32), `group name in ${path}`).toBe("");
+      expect(Number.parseInt(field(h, 108, 8) || "0", 8), `uid of ${path}`).toBe(0);
+      expect(Number.parseInt(field(h, 116, 8) || "0", 8), `gid of ${path}`).toBe(0);
+      expect(Number.parseInt(field(h, 100, 8), 8), `mode of ${path}`).toBe(type === "5" ? 0o700 : 0o600);
+      const size = Number.parseInt(field(h, 124, 12) || "0", 8);
+      offset += 512 + Math.ceil(size / 512) * 512;
+    }
+    expect(seen.sort()).toEqual(
+      [top, `${top}/evidence`, `${top}/evidence/normalized.json`, `${top}/manifest.json`, `${top}/report.json`, `${top}/report.md`].sort(),
+    );
+    for (const e of readTarGz(archivePath!).filter((x) => x.type === "file")) {
+      expect(e.data.toString("utf-8"), e.path).toBe(readFileSync(join(bundleDir!, e.path.slice(top.length + 1)), "utf-8"));
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("39: the shared report counts stale pin registrations and leaves other projects' folders out", () => {
+    const proj = freshProject();
+    const installRoot = join(proj, "zz-install-root");
+    mkdirSync(installRoot, { recursive: true });
+    writeFileSync(join(installRoot, "active-version"), "2.11.5\n", "utf-8");
+    const others = [
+      join(homedir(), "zz-moved-away", "orchid-ledger"),
+      join(proj, "zz-gone", "quartz-planner"),
+      join(proj, "zz-gone", "saffron-kiosk"),
+    ];
+    writeFileSync(join(installRoot, "pins.json"), JSON.stringify(Object.fromEntries(others.map((p) => [p, "2.11.5"]))), "utf-8");
+    const { bundleDir, archivePath, out } = runExport(proj, UTIL, { AIDLC_INSTALL_ROOT: installRoot });
+    expect(bundleDir, out).not.toBeNull();
+    // The person at the terminal still sees which registrations to heal.
+    expect(out).toContain(`Project pin registry: stale registrations: ${others.slice().sort().join(", ")}`);
+    const report = JSON.parse(readFileSync(join(bundleDir!, "report.json"), "utf-8")) as { findings: { id: string; summary: string }[] };
+    expect(report.findings.find((f) => f.id === "project-pin-registry")?.summary).toBe("Project pin registry: 3 stale registration(s)");
+    expect(readFileSync(join(bundleDir!, "report.md"), "utf-8")).toContain("Project pin registry: 3 stale registration(s)");
+    const shared = [...walkFiles(bundleDir!).map((f) => readFileSync(f, "utf-8")), archiveText(archivePath!)];
+    for (const name of ["zz-moved-away", "orchid-ledger", "quartz-planner", "saffron-kiosk"]) {
+      for (const body of shared) expect(body, `${name} leaked into the export`).not.toContain(name);
+    }
+
+    writeFileSync(join(installRoot, "pins.json"), "{not json", "utf-8");
+    const malformed = runExport(freshProject(), UTIL, { AIDLC_INSTALL_ROOT: installRoot });
+    expect(malformed.bundleDir, malformed.out).not.toBeNull();
+    const malformedReport = JSON.parse(readFileSync(join(malformed.bundleDir!, "report.json"), "utf-8")) as { findings: { id: string; summary: string }[] };
+    expect(malformedReport.findings.find((f) => f.id === "project-pin-registry")?.summary).toBe(
+      "Project pin registry: stale registrations: <malformed pins.json>",
+    );
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("40: the shared report says a workflow was run in other clones and leaves their machine names out", () => {
+    const proj = freshProject();
+    seedCanaryIntent(proj);
+    const auditDir = join(proj, "aidlc", "spaces", "default", "intents", INTENT_SLUG, "audit");
+    rmSync(join(auditDir, "seed.md"));
+    const hosts = ["zz-orchid-laptop", "zz-quartz-desktop"];
+    hosts.forEach((host, i) => {
+      writeFileSync(
+        join(auditDir, `${host}-0a1b2c3d4e5${i}.md`),
+        `## Stage Started\n**Timestamp**: 2026-05-19T1${i}:00:00Z\n**Event**: STAGE_STARTED\n**Stage**: feasibility\n`,
+        "utf-8",
+      );
+    });
+    const { bundleDir, archivePath, out } = runExport(proj);
+    expect(bundleDir, out).not.toBeNull();
+    // The person at the terminal still sees which machines to check.
+    expect(out).toContain(`This workflow was run in other clones (${hosts.join(", ")}); this clone has no hook record for it yet`);
+    const summary = "This workflow was run in other clones; this clone has no hook record for it yet";
+    const report = JSON.parse(readFileSync(join(bundleDir!, "report.json"), "utf-8")) as { findings: { id: string; summary: string }[] };
+    expect(report.findings.find((f) => f.id === "this-workflow-was-run-in-other-clones")?.summary).toBe(summary);
+    expect(readFileSync(join(bundleDir!, "report.md"), "utf-8")).toContain(summary);
+    const shared = [...walkFiles(bundleDir!).map((f) => readFileSync(f, "utf-8")), archiveText(archivePath!)];
+    for (const host of hosts) {
+      for (const body of shared) expect(body, `${host} leaked into the export`).not.toContain(host);
+    }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

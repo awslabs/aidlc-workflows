@@ -24,6 +24,14 @@ consumes:
     required: true
   - artifact: code-summary
     required: true
+  - artifact: mockups
+    required: false
+  - artifact: interaction-spec
+    required: false
+  - artifact: design-system-mapping
+    required: false
+  - artifact: accessibility-checklist
+    required: false
 requires_stage:
   - code-generation
 sensors:
@@ -38,6 +46,7 @@ scopes:
   - bugfix
   - refactor
   - security-patch
+  - infra
   - classic
   - workshop
   - express
@@ -55,14 +64,21 @@ Read code generation outputs across all units from
 `<record>/construction/*/code-generation/code-summary.md` and per-unit test
 instructions from
 `<record>/construction/*/code-generation/unit-test-instructions.md`. For a
-zero-Unit scope such as `express`, read the stage-level equivalents under
-`<record>/construction/code-generation/`.
+zero-Unit scope such as `express` or `infra`, read the stage-level equivalents
+under `<record>/construction/code-generation/`.
 
 Build a source-complete inventory of every measurable quality target before
 generating instructions. Read all applicable stage-level and per-unit sources:
 
 - every artifact under `nfr-requirements/`
 - every artifact under `nfr-design/`
+- the approved `mockups.md`, `interaction-spec.md`, `design-system-mapping.md`,
+  and `accessibility-checklist.md` under `<record>/inception/refined-mockups/`
+  when they exist, to test what they decided where a test fits. Their `UX`
+  decisions and accessibility checks are not targets in this inventory: Step
+  10's coverage lines report each decision built or not built, and Step 12
+  names every decision and every measurable accessibility check no test
+  exercised, so neither is silently dropped and neither is a failure here.
 - every current `## Testing Contract` in `code-generation-plan.md`, including
   postapproval edits permitted by Code Generation Step 3's lowered-fence rule;
   do not describe those edits as human-approved.
@@ -90,6 +106,10 @@ Create `<record>/construction/build-and-test/build-instructions.md`:
 - Environment setup (env vars, config files, local services)
 - Build commands (compile, bundle, transpile)
 - Build verification steps
+- For infrastructure-as-code, the static checks for each changed IaC root or
+  app: format and validation (for example `terraform fmt -check` and
+  `terraform validate`, `cdk synth`, `cfn-lint`), plus any policy-as-code
+  rules the project runs
 - Troubleshooting common build issues
 
 ### Step 3-7: Generate Test Instructions (Strategy-Aware)
@@ -192,6 +212,11 @@ Attempt to execute the build and test commands documented in the instruction fil
    path. A deferred target remains `Unverified` and cannot contribute to a
    successful stage result. If no later owning stage is scheduled, the target
    is `Unverified`, not deferred successfully.
+   For infrastructure-as-code, a preview of the change against real
+   environments (`terraform plan`, `cdk diff`, a CloudFormation change set) is
+   such a check when it needs cloud credentials or remote state: Environment
+   Provisioning owns it when the plan runs that stage. Never apply or deploy
+   from this stage.
 5. **Finalize and report results**: Create or update
    `<record>/construction/build-and-test/test-results.md` and the Build and Test
    Summary on every exit path, including loop-back, halt-and-ask, abort, and
@@ -291,12 +316,15 @@ the Build and Test Summary with a successful readiness result.
 
 This is a stage-level gate, not the Construction phase boundary. Run
 `{{INVOKE}} engine sensor-traceability --stage build-and-test`: it prints every
-requirement and acceptance criterion this run traced, whether it is built or
-marked `N/A` with its reason, and the Units and files that build it. Write
+requirement, acceptance criterion, and owed `UX` experience decision this run
+traced, whether it is built or marked `N/A` with its reason, and the Units and
+files that build it. Write
 `<record>/construction/build-and-test/cross-unit-traceability.md` from that
 output with a pass/fail verdict, per-ID coverage, owning stage/Unit, target
 file, and every uncovered element. Any uncovered ID is a build-and-test finding
-that must be surfaced at the approval gate.
+that must be surfaced at the approval gate. A criterion one Unit marked `N/A`
+by handing it to another Unit, when no Unit built it, is uncovered: the output
+lists it under `handed_off` with who handed it to whom; say so in the finding.
 
 ### Step 11: Completion Handoff
 
@@ -319,6 +347,15 @@ in a browser was checked only in Node or a DOM emulator, say so once, in one
 line, naming what and where it ran, for example: "The transfer journey was
 checked in Happy DOM, not a real browser." The person decides at the gate with
 that in front of them.
+
+When Refined Mockups ran, say in one line the `UX` decisions and the
+measurable checks of `accessibility-checklist.md` (keyboard, contrast, screen
+reader) no test exercised, only when there are any. When
+`<record>/inception/refined-mockups/mockups-preview.html` exists, say in one
+line which built screens to compare with it; when Refined Mockups wrote none
+(API-only work, or one approved before the preview existed), name no file. Whether
+the build matches the experience they approved, brand and feel included, is the
+person's judgement at this gate; the tests cannot settle it.
 
 ```
 **Review:** `<record>/construction/build-and-test/`

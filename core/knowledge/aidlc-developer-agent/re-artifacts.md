@@ -10,7 +10,7 @@ All RE artifacts are created under `aidlc/spaces/<active-space>/codekb/<repo>/` 
 2. **architecture.md** — System architecture, patterns, component relationships, Mermaid diagrams
 3. **code-structure.md** — Package/module organization, file classification, code patterns
 4. **api-documentation.md** — External and internal API surfaces, endpoints, contracts
-5. **component-inventory.md** — Complete component list with responsibilities and dependencies
+5. **component-inventory.md** — Complete component list with responsibilities and dependencies, ending with a `## User Interface` section when the code has one
 6. **technology-stack.md** — Languages, frameworks, libraries with versions
 7. **dependencies.md** — External dependencies, internal cross-package dependencies
 8. **code-quality-assessment.md** — Test coverage, linting, CI/CD, documentation quality, tech debt
@@ -39,6 +39,12 @@ All RE artifacts are created under `aidlc/spaces/<active-space>/codekb/<repo>/` 
 
 ### Frameworks & Libraries
 - [name] — [version] — [purpose]
+
+### User Interface
+- **UI library**: [name] — [version], or "None" when the code has no user interface
+- **Shared components**: [component] — [file] — [where it is used]
+- **Screen patterns**: [pattern, such as a list with inline edit or a form page] — [example file]
+- **Theme tokens**: [colours, type, spacing] — [file that defines them]
 
 ### Test Coverage
 - **Test Directories**: [list]
@@ -136,7 +142,7 @@ How the tools read this block (everything you need to fill it):
   (omit `--repo` only for an unrecorded project-root repo) and paste its
   output verbatim.
 - The fingerprint covers the files under `analyzed.paths` as they are on disk,
-  committed or not. It leaves out ignored files, .NET `bin/`, `obj/` and `out/`
+  committed or not. It leaves out ignored files git does not track, .NET `bin/`, `obj/` and `out/`
   beside a project file, and, when the repository is the workspace root,
   AI-DLC's own workspace, install and settings. So `./` is right for a full
   scan that left build output unopened.
@@ -144,7 +150,7 @@ How the tools read this block (everything you need to fill it):
   next run's coverage compare reads `analyzed.paths` and `components`. A list
   with nothing in it is written `paths: []`.
 - `intent:` is shown back by the tools and checked by none; write the
-  intent's `slug` from `intents.json`.
+  `intent` that `{{INVOKE}} engine workspace codekb --repo <repo> --json` prints.
 - Publishing checks that the staging directory holds exactly the nine files,
   that this block parses under the rules below, that the snapshot paths cover
   `analyzed.paths`, and that `fingerprint:` equals a fresh mint over
@@ -160,7 +166,7 @@ Rules:
 - `kind: full` only when the scan genuinely covered the whole repo deeply; `analyzed.paths` MUST include the repo root (`./`). Anything less is `kind: partial`.
 - `kind: partial` MUST NOT include `./` in `analyzed.paths`.
 - `analyzed.paths` entries are repo-relative, directories end with `/`, no glob characters.
-- Component names must match `component-inventory.md` headings verbatim - the rerun guard compares them literally.
+- Component names must match `component-inventory.md` headings verbatim - the rerun guard compares them literally. Its `## User Interface` section is not a component.
 - A folder the scan left out (the developer's **Left out** list, such as build output) does not go in `shallow.paths`: it stays out of the block.
 - A full rescan wholesale replaces all 9 artifacts and builds this block only from the new run.
 - For a focused scan of an existing store, read all 9 existing artifacts and the prior Scope of Analysis block first. Update or extend prose for the newly analyzed area and preserve prior prose outside it.
@@ -168,6 +174,6 @@ Rules:
 - With a STALE or UNVERIFIED store, record only this run in `analyzed.paths` and `analyzed.components`, preserve the prior prose, and demote the store's prior analyzed paths into `shallow.paths`.
 - With an UNKNOWN_SCOPE legacy store, merge the prior prose best-effort but record only this run in the new scope block.
 - Mint `fingerprint` over the final `analyzed.paths` in the merged or replaced block.
-- Build all 9 candidate artifacts under the temporary `<record>/.aidlc-engine/codekb-stage-<repo>/` directory. Never write a cumulative merge directly into the shared CodeKB.
+- Build all 9 candidate artifacts under the temporary `<record>/.aidlc-engine/codekb-stage-<repo>/` directory, the `stage` that the same command prints; run it again once they are written, and its `staged` must list exactly the nine names. Never write a cumulative merge directly into the shared CodeKB.
 - The pre-scan `codekb-snapshot` paths bound verified coverage. If the scan discovers a deep path outside that set, take a new snapshot and repeat the scan over the expanded set.
 - Publish only through `codekb-publish` with the snapshot's store generation and source fingerprint. A store-generation conflict requires re-reading and re-merging the winner's store; a source conflict requires a fresh scan.

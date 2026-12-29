@@ -8,8 +8,9 @@
 // agent changed src\app.js at the Requirements Analysis gate, after the plan
 // pick and before any code plan, and only its own words said so). Each write
 // goes through AI-DLC's PreToolUse guard, as the host runs it, and then
-// happens; the person's own edits reach no hook and are never named. The
-// guard's answer is the same as before in every case.
+// happens; the person's own edits reach no hook and are never named, and what
+// the agent writes for them while their own park stands is not named either.
+// The guard's answer is the same as before in every case.
 
 import { afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -160,6 +161,16 @@ function approved(proj: string, stage = "requirements-analysis"): string {
   typed(proj, "Approve");
   run(proj, ["approve", stage, "--user-input", "Approve"], GATE_SETUP);
   return next(proj);
+}
+
+/** The work paused at its gate, through the engine's own park: the person's when they asked for it. */
+function park(proj: string, personAsked: boolean): void {
+  const r = spawnSync(process.execPath, [
+    join(TOOLS, "aidlc-orchestrate.ts"), "park", ...(personAsked ? ["--person-asked"] : []), "--project-dir", proj,
+  ], { cwd: proj, env: chatEnv(proj), encoding: "utf-8" });
+  expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+  expect(JSON.parse(r.stdout.trim().split("\n").at(-1) ?? "{}").kind, r.stdout).toBe("parked");
+  expect(readFileSync(seededStateFile(proj), "utf-8").includes("- **Parked By**: person")).toBe(personAsked);
 }
 
 /** The work's record, rewritten as a stage's own tool would leave it (a jump, a Unit's build step). */
@@ -330,6 +341,54 @@ describe("t-changed-before-codegen: what the agent changed before Code Generatio
     setState(proj, (state) => state.replace("- **Current Stage**: code-generation", "- **Current Stage**: functional-design"));
     agentWrites(proj, "CHANGELOG.md", "# Changelog\n\n- built\n");
     expect(engineFile(proj, "during-work.json")).toBeNull();
+  });
+
+  // Work the person paused themselves is theirs to change while it is paused:
+  // what the agent writes for them then is not the work's, so the approval
+  // after the resume does not name it; what it wrote before the pause still is,
+  // and a pause nobody asked for keeps every write, as before.
+  test("parked by the person: what the agent writes while it is paused is not named at the approval after the resume", () => {
+    proj = bugfixAtRequirements();
+    typed(proj, "let's stop here for today");
+    park(proj, true);
+    agentWrites(proj, "README.md", `${GREETER["README.md"]}\nFixed a typo.\n`);
+    agentWrites(proj, "src/app.js", FIXED);
+    run(proj, ["unpark"]);
+    expect(said(approved(proj))).toBeNull();
+  });
+
+  test("parked by the person: a write while it is paused is not named, and a write after the resume is", () => {
+    proj = bugfixAtRequirements();
+    typed(proj, "let's stop here for today");
+    park(proj, true);
+    agentWrites(proj, "README.md", `${GREETER["README.md"]}\nFixed a typo.\n`);
+    run(proj, ["unpark"]);
+    agentWrites(proj, "src/app.js", FIXED);
+    expect(said(approved(proj))).toBe(
+      "During Requirements Analysis, src/app.js was changed; `git checkout HEAD -- src/app.js` puts it back as last committed.",
+    );
+  });
+
+  test("a write before the person's own park is still named at the approval after the resume", () => {
+    proj = bugfixAtRequirements();
+    agentWrites(proj, "src/app.js", FIXED);
+    typed(proj, "let's stop here for today");
+    park(proj, true);
+    agentWrites(proj, "README.md", `${GREETER["README.md"]}\nFixed a typo.\n`);
+    run(proj, ["unpark"]);
+    expect(said(approved(proj))).toBe(
+      "During Requirements Analysis, src/app.js was changed; `git checkout HEAD -- src/app.js` puts it back as last committed.",
+    );
+  });
+
+  test("a write on a park nobody asked for is still named at the approval after the resume", () => {
+    proj = bugfixAtRequirements();
+    park(proj, false);
+    agentWrites(proj, "src/app.js", FIXED);
+    run(proj, ["unpark"]);
+    expect(said(approved(proj))).toBe(
+      "During Requirements Analysis, src/app.js was changed; `git checkout HEAD -- src/app.js` puts it back as last committed.",
+    );
   });
 
   test("Copilot CLI: its edit during Reverse Engineering, as the CLI hands it to AI-DLC's hook, is said at the approval", () => {

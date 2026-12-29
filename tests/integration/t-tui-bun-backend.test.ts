@@ -3,7 +3,7 @@ import { setDefaultTimeout, afterAll, describe, expect, spyOn, test } from "bun:
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
-  existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+  existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import fs from "node:fs";
 import { connect, type Socket } from "node:net";
@@ -715,6 +715,117 @@ setTimeout(() => process.exit(99), ${PROGRAM_BACKSTOP_MS});
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // Claude Code's skill asks a question with more choices than its question box
+  // takes as a numbered list in the agent's own text, and the turn then ends at
+  // an empty prompt with no menu. Each program shows the agent at work until the
+  // gate has polled, then its last screen; the question program shows the agent
+  // at work again for ten seconds after an answer, so the gate on a loaded host
+  // still sees it, then the same list.
+  test("a question asked as a numbered list at an idle prompt is answered once by its default choice's number, and a numbered summary is not", async () => {
+    const rule = "\u2500".repeat(120);
+    const prompt = [rule, "\u276f ", rule, "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"];
+    const working = ["\u23fa Writing the questions file.", "", "\u273b Charting\u2026 (3s \u00b7 esc to interrupt)", "", ...prompt];
+    const question = ["\u23fa Which chart should the weekly report open with?", "",
+      "  1. Bar chart", "  2. Line chart (Recommended)", "  3. Pie chart", "  4. Table only", "  5. Heat map", "",
+      "  Reply with a number (or just tell me).", "", "\u273b Worked for 41s", "", ...prompt];
+    const summary = ["\u23fa Update(report/notes.md)", "  \u23bf  Added 1 line", "      11  Which chart should it open with?",
+      "      12  1. Bar chart", "      13 +2. Line chart", "", "\u23fa The report now has:", "",
+      "  1. A bar chart", "  2. A table", "  3. A summary", "", "\u273b Worked for 41s", "", ...prompt];
+    // An owned fixture sits in the temporary folder itself, as the lone pick's does; it holds only its marker.
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "aidlc-tui-")));
+    const marker = join(fixture, TUI_TEST_FIXTURE_MARKER);
+    writeFileSync(marker, JSON.stringify({ cwd: fixture, ownerPid: process.pid }));
+    const personTurns = { AIDLC_PERSON_TURNS_DIR: mkdtempSync(join(scratch, "person-turns-")) };
+    const events = (trace: string): Record<string, unknown>[] => existsSync(trace)
+      ? readFileSync(trace, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+      : [];
+    // The question run is checked last, so a red on it comes after the other three have passed.
+    const runs: { name: string; idle: string[]; cwd: string; flags: string[]; replies: string[] }[] = [
+      { name: "a numbered summary", idle: summary, cwd: root, flags: [], replies: [] },
+      { name: "a question before an approval stop", idle: question, cwd: root, flags: ["--stop-at-approval-gate"], replies: [] },
+      { name: "a question before the gate to send back", idle: question, cwd: root, flags: ["--reject-first-gate"], replies: [] },
+      { name: "a question", idle: question, cwd: fixture, flags: [], replies: ["2"] },
+    ];
+    // The case's own failure comes first: a fixture folder that cannot be removed after it must not replace it.
+    let failure: unknown = null;
+    try {
+      const results = await Promise.all(runs.map(async ({ name, idle, cwd, flags }) => {
+        const session = `numbered-${randomUUID()}`;
+        const go = join(root, `${session}-go`);
+        const replies = join(root, `${session}-replies`);
+        const trace = join(process.env.AIDLC_TEST_LOG_DIR ?? root, `${session}.ndjson`);
+        const program = join(root, `${session}.ts`);
+        writeFileSync(program, `
+import { appendFileSync, existsSync } from "node:fs";
+process.stdin.setRawMode(true);
+process.stdin.resume();
+const esc = String.fromCharCode(27);
+const paint = (rows) => process.stdout.write(esc + "[2J" + rows.map((row, at) => esc + "[" + (at + 1) + ";1H" + row).join(""));
+const working = ${JSON.stringify(working)};
+const idle = ${JSON.stringify(idle)};
+paint(working);
+const finish = () => existsSync(${JSON.stringify(go)}) ? paint(idle) : setTimeout(finish, 50);
+finish();
+let typed = "";
+process.stdin.on("data", (bytes) => {
+  for (const key of String(bytes)) {
+    if (key !== "\\r") { typed += key; continue; }
+    appendFileSync(${JSON.stringify(replies)}, typed + "\\n");
+    typed = "";
+    paint(working);
+    setTimeout(() => paint(idle), 10000);
+  }
+});
+setTimeout(() => process.exit(99), ${PROGRAM_BACKSTOP_MS});
+`);
+        sessions.add(session);
+        try {
+          const started = await drive(["start", "--session", session, "--cwd", cwd, "--width", "120", "--height", "24",
+            "--", process.execPath, program], personTurns);
+          expect(started.code, `${name}: ${started.stderr}`).toBe(0);
+          await ok(["wait", "--session", session, "--pattern", "Charting", "--stable-ms", "0", "--timeout-ms", String(NATIVE_STARTUP_TIMEOUT_MS)]);
+          const answering = drive(["answer-gate", "--session", session, "--project-dir", cwd, ...flags,
+            "--until-file", join(root, `${session}-never`), "--overall-timeout-ms", String(NATIVE_STARTUP_TIMEOUT_MS),
+            "--per-gate-timeout-ms", String(NATIVE_STARTUP_TIMEOUT_MS)], { ...personTurns, AIDLC_TUI_TRACE_FILE: trace });
+          // The screen of the gate's first poll row was captured before the go file is written, so the gate has
+          // seen the agent at work.
+          const deadline = Date.now() + remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS)!;
+          while (!events(trace).some((event) => event.event === "answer_gate_poll") && Date.now() < deadline) await Bun.sleep(20);
+          writeFileSync(go, "");
+          const result = await answering;
+          return {
+            name, result, events: events(trace),
+            replies: existsSync(replies) ? readFileSync(replies, "utf8").split("\n").filter(Boolean) : [],
+          };
+        } finally {
+          if (sessions.has(session)) await stop(session);
+        }
+      }));
+      for (const { name, result, events: rows, replies } of results) {
+        const expected = runs.find((run) => run.name === name)!.replies;
+        expect(result.code, `${name}: ${result.stdout}${result.stderr}`).toBe(1);
+        expect(result.stderr, name).toContain("the agent ended its turn with no menu");
+        expect(replies, name).toEqual(expected);
+        const answers = rows.filter((row) => row.event === "answer_gate_action" && row.action === "numbered_question_default");
+        expect(answers.map(({ choice, reply }) => ({ choice, reply })), name)
+          .toEqual(expected.map((reply) => ({ choice: "Line chart (Recommended)", reply })));
+      }
+      const folder = personTurns.AIDLC_PERSON_TURNS_DIR;
+      const [ledger] = readdirSync(folder).filter((entry) => entry.startsWith("ledger-"));
+      const lines = readFileSync(join(folder, ledger), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+      expect(lines.filter((line) => line.kind === "turn")).toEqual([{ kind: "turn", words: "2", cursor: [] }]);
+    } catch (error) {
+      failure = error;
+    }
+    try {
+      rmSync(marker, { force: true });
+      rmdirSync(fixture);
+    } catch (error) {
+      failure ??= error;
+    }
+    if (failure !== null) throw failure;
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   // Kiro CLI 2.33.1 paints its V3 offer before the chat, with the caret on
   // "Switch to V3 and upgrade my configs"; the live Kiro files only wait.
   // After the answer the offer stays painted while Kiro starts its chat, whose
@@ -762,6 +873,103 @@ setTimeout(() => process.exit(99), ${PROGRAM_BACKSTOP_MS});
       if (sessions.has(session)) await stop(session);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Kiro CLI 3.14.0 asks about full screen at the first start in a home: at once on its V2 engine, after the trust
+  // question on V3. The picture under the question never stops moving. Esc skips it; Enter takes the first choice,
+  // which writes the person's settings. "panels" is a question of the same shape that the drive does not know.
+  const KIRO_CHAT = "ask a question or describe a task";
+  async function kiroStart(
+    screens: ("trust" | "fullscreen" | "panels")[],
+    check: (session: string, keys: () => string[]) => Promise<void>,
+  ): Promise<void> {
+    const session = `kiro-start-${randomUUID()}`;
+    const log = join(root, `${session}-keys`);
+    const program = join(root, `${session}.ts`);
+    writeFileSync(program, `
+import { appendFileSync } from "node:fs";
+process.stdin.setRawMode(true);
+process.stdin.resume();
+const esc = String.fromCharCode(27);
+const screens = ${JSON.stringify([...screens, "chat"])};
+let at = 0, picture = 0, leaving = false;
+const question = (title, options) => [title, "* one made-up reason", "* another made-up reason", "",
+  "❯ "+options[0], "  "+options[1], "  "+options[2], "-".repeat(60), "esc to skip · ↑↓ to navigate · ↵ to select", "",
+  "| "+"=".repeat(4 + picture % 12).padEnd(16)+" |  | "+"=".repeat(15 - picture % 12).padEnd(16)+" |",
+  "| › ask a question |  | › ask a question |"];
+const lines = {
+  trust: () => ["Trust this workspace?", "❯ Trust, continue", "  Don't trust, exit", "esc to exit · ↑↓ to navigate · ↵ to select"],
+  fullscreen: () => question("Fullscreen is here. We suggest it:", ["Use fullscreen", "Skip for now", "Keep inline, don't ask again"]),
+  panels: () => question("Side panels are here. We suggest them:", ["Use side panels", "Not today", "Keep one panel, don't ask again"]),
+  chat: () => ["›  ask a question or describe a task ↵"],
+};
+// Only a new screen clears the old one. The picture's rows keep their width and are painted over, so that no read of
+// the screen falls on an empty one.
+const paint = clear => process.stdout.write((clear ? esc+"[2J" : "")+esc+"[H"+lines[screens[at]]().join("\\r\\n"));
+const next = () => { at++; leaving = false; paint(true); };
+paint(true);
+setInterval(() => { picture++; if (["fullscreen", "panels"].includes(screens[at])) paint(false); }, 100);
+process.stdin.on("data", bytes => {
+  const key = { "\\r": "enter", [esc]: "esc" }[String(bytes)] ?? JSON.stringify(String(bytes));
+  appendFileSync(${JSON.stringify(log)}, screens[at]+":"+key+"\\n");
+  if (screens[at] === "chat" || leaving) return;
+  if (screens[at] === "trust") { if (key === "esc") process.exit(3); if (key === "enter") next(); return; }
+  // The answered question stays painted, its picture still moving, while Kiro starts its chat.
+  if (key === "esc" || key === "enter") { leaving = true; setTimeout(next, 1000); }
+});
+setTimeout(() => process.exit(99), ${PROGRAM_BACKSTOP_MS});
+`);
+    sessions.add(session);
+    try {
+      await ok(["start", "--session", session, "--cwd", root, "--width", "200", "--height", "50", "--", process.execPath, program]);
+      await check(session, () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+    } finally {
+      if (sessions.has(session)) await stop(session);
+    }
+  }
+  // The answer takes about two settles; the bound keeps a red run short.
+  const kiroWait = (session: string, pattern: string, timeoutMs = 60_000) =>
+    drive(["wait", "--session", session, "--pattern", pattern, "--stable-ms", "0", "--timeout-ms", String(timeoutMs)]);
+
+  test("Kiro's full screen question is skipped with one Esc before the wait matches", () =>
+    kiroStart(["fullscreen"], async (session, keys) => {
+      const waited = await kiroWait(session, KIRO_CHAT);
+      expect(waited.code, waited.stderr).toBe(0);
+      expect(keys()).toEqual(["fullscreen:esc"]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("Kiro's full screen question after the trust question is skipped with one Esc, and the trust question gets none", () =>
+    kiroStart(["trust", "fullscreen"], async (session, keys) => {
+      const asked = await kiroWait(session, `Trust this workspace|${KIRO_CHAT}`);
+      expect(asked.code, asked.stderr).toBe(0);
+      expect(keys()).toEqual([]);
+      await ok(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
+      const waited = await kiroWait(session, KIRO_CHAT);
+      expect(waited.code, waited.stderr).toBe(0);
+      expect(keys()).toEqual(["trust:enter", "fullscreen:esc"]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a Kiro that asks nothing at its start gets no key", () =>
+    kiroStart([], async (session, keys) => {
+      const waited = await kiroWait(session, KIRO_CHAT);
+      expect(waited.code, waited.stderr).toBe(0);
+      expect(keys()).toEqual([]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A new question of Kiro has to stop a live journey with its screen, so that a person decides its answer.
+  test("a start question the drive does not know gets no key and ends the wait with its screen", () =>
+    kiroStart(["panels"], async (session, keys) => {
+      const painted = await kiroWait(session, "Side panels are here");
+      expect(painted.code, painted.stderr).toBe(0);
+      const waited = await kiroWait(session, KIRO_CHAT, 5_000);
+      expect(waited.code).toBe(1);
+      expect(waited.stderr).toContain("Side panels are here. We suggest them:");
+      expect(keys()).toEqual([]);
+      // Esc would have closed it, so the wait failed because no key was sent.
+      await ok(["send", "--session", session, "--keys", "Escape", "--no-enter"]);
+      const after = await kiroWait(session, KIRO_CHAT);
+      expect(after.code, after.stderr).toBe(0);
+      expect(keys()).toEqual(["panels:esc"]);
+    }), NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("plain/ANSI/cell capture, literal/named input, bracketed paste, and real resize", async () => {
     const session = await start("interaction");

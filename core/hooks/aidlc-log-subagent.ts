@@ -1,13 +1,13 @@
 // SubagentStop hook: Emit SUBAGENT_COMPLETED when a subagent finishes.
 //
 // Receives JSON on stdin with subagent info. Audits only while a workflow is
-// running, or with no work while a stage run on its own is open in the space's
-// own record. Its pair, SUBAGENT_DISPATCHED (a helper was sent), is written by
-// recordSubagentDispatch: from the dispatch hook every adapter but Cursor's and
-// Kiro IDE's runs, and here for a `hook_event_name: "SubagentStart"` those two
-// forward.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+// running or a stage run on its own is open on it, or with no work while such a
+// run is open in the space's own record. Its pair, SUBAGENT_DISPATCHED (a
+// helper was sent), is written by recordSubagentDispatch: from the dispatch
+// hook every adapter but Cursor's and Kiro IDE's runs, and here for a
+// `hook_event_name: "SubagentStart"` those two forward.
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { appendAuditEntry } from "../tools/aidlc-audit.ts";
 import {
   workflowParticipation,
@@ -18,6 +18,7 @@ import {
   hooksHealthDir,
   writeHookStatusFile,
   isClaudeCodeHookInput,
+  isolatedRunIsOpen,
   isolatedRunWithoutWork,
   isoTimestamp,
   isScopedReviewCopy,
@@ -37,8 +38,10 @@ import {
   validSessionId,
 } from "../tools/aidlc-lib.ts";
 
-// The selection's record takes a helper's rows while its workflow runs, or with
-// no work while a stage run on its own is open in the space's own record.
+// The selection's record takes a helper's rows while its workflow runs or a
+// stage run on its own is open on it (finished work is live then, as every hook
+// that writes into it reads it: selectedRecordIsFinished), or with no work while
+// such a run is open in the space's own record.
 function recordsHelpers(projectDir: string, selection: ReturnType<typeof resolveWorkflowSelection>): boolean {
   let stateContent: string;
   try {
@@ -46,7 +49,7 @@ function recordsHelpers(projectDir: string, selection: ReturnType<typeof resolve
   } catch {
     return isolatedRunWithoutWork(projectDir, selection);
   }
-  return getField(stateContent, "Status") === "Running";
+  return getField(stateContent, "Status") === "Running" || isolatedRunIsOpen(projectDir, selection);
 }
 
 /**
@@ -89,6 +92,19 @@ export function recordSubagentDispatch(projectDir: string, rawSessionId: unknown
   }
 }
 
+/**
+ * A SubagentStop that names no agent type and an absolute transcript path where
+ * no file is, as Claude Code sends for model calls of its own, the summary of a
+ * compaction for one. A stop that names a type is recorded with or without its
+ * transcript; one with no type that names no transcript stays an `unknown`
+ * finish, a doubt to the review checks.
+ */
+function hostInternalModelCall(parsed: ClaudeCodeHookInput): boolean {
+  const transcript = parsed.agent_transcript_path;
+  return (typeof parsed.agent_type !== "string" || parsed.agent_type.trim() === "") &&
+    typeof transcript === "string" && isAbsolute(transcript) && !existsSync(transcript);
+}
+
 export async function run(input: string): Promise<number> {
   const projectDir = resolveProjectDirFromHook(import.meta.url);
 
@@ -113,6 +129,8 @@ export async function run(input: string): Promise<number> {
     recordSubagentDispatch(projectDir, rawSessionId, [typeof parsed.agent_type === "string" ? parsed.agent_type : ""]);
     return 0;
   }
+  // Before the heartbeat too: a beat with no row reads as a finish that was lost.
+  if (hostInternalModelCall(parsed)) return 0;
   const sessionId =
     typeof rawSessionId === "string" && rawSessionId.length > 0
       ? validSessionId(rawSessionId)
