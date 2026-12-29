@@ -1615,8 +1615,10 @@ describe("t293 config models CLI", () => {
       ...args,
     ], project, runtimeEnv());
 
-    const singleReviewer = runModels("--project", "--agent", "product-lead", "--effort", "high", "--yes");
-    expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    for (const [agent, effort] of [["product-lead", "high"], ["code-reviewer", "low"]]) {
+      const singleReviewer = runModels("--project", "--agent", agent, "--effort", effort, "--yes");
+      expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    }
     const shownReviewer = runModels("--show");
     expect(shownReviewer.status, shownReviewer.stdout + shownReviewer.stderr).toBe(0);
     expect(shownReviewer.stdout).toContain("Reviewing (1 agent): sonnet / medium");
@@ -1635,7 +1637,7 @@ describe("t293 config models CLI", () => {
     const shownWriter = runModels("--show");
     expect(shownWriter.status, shownWriter.stdout + shownWriter.stderr).toBe(0);
     expect(shownWriter.stdout).toContain("Writing up (1 agent): inherit / low");
-    expect(shownWriter.stdout).toContain("Reviewing (2 agents): sonnet / medium");
+    expect(shownWriter.stdout).toContain("Reviewing (3 agents): sonnet / medium");
     expect(shownWriter.stdout).not.toContain("1 agents");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
