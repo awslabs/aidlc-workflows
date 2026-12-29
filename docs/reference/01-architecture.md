@@ -691,7 +691,8 @@ remain outside the full transaction contract. See the [storage compatibility mat
 ### Release assembly and provenance
 
 `scripts/build-binaries.ts` regenerates projections, compiles the dispatcher
-from `dist-release/claude/.claude/tools/aidlc.ts`, stages every native runtime beside
+from `dist-release/claude/.claude/tools/aidlc.ts` (with `--splitting`, so a start
+parses only the parts of the engine its command loads), stages every native runtime beside
 each target artifact for smoke gates, and writes one
 `build-results-<target>.json`. A host-runnable artifact is `VERIFIED` only after
 the complete native/final-layout gate set; a cross artifact is explicitly
