@@ -33,11 +33,19 @@ function tableRows(): Array<{ fixture: string; usedBy: string[] }> {
   }));
 }
 
-/** Whether a line other than a comment names the fixture: headers often list fixtures the test does not load. */
+// Matched leftmost first, so a quote inside a comment and a "//" inside a string are not misread.
+const STRING_OR_COMMENT = /(["'`])((?:\\.|(?!\1)[^\\])*)\1|\/\/.*|\/\*.*?(?:\*\/|$)/g;
+
+/**
+ * Whether a string literal outside a comment is exactly the fixture's name, with
+ * the same quote on both sides. A comment or a test title that only mentions the
+ * fixture does not count.
+ */
 function loads(path: string, fixture: string): boolean {
   return readFileSync(path, "utf8")
     .split("\n")
-    .some((line) => !/^\s*(?:\/\/|\/?\*)/.test(line) && line.includes(fixture));
+    .filter((line) => !/^\s*\*/.test(line))
+    .some((line) => [...line.matchAll(STRING_OR_COMMENT)].some((token) => token[2] === fixture));
 }
 
 describe("t-state-fixtures-table", () => {
@@ -48,7 +56,7 @@ describe("t-state-fixtures-table", () => {
     for (const { fixture, usedBy } of rows) {
       if (!existsSync(join(FIXTURES_DIR, fixture))) findings.push(`${fixture}: no such file in tests/fixtures/`);
       for (const name of usedBy) {
-        // A number can be shared across tiers (unit/t11, e2e/t11-...), so one match that loads it is enough.
+        // Several ids exist in more than one tier, and any one file that loads the fixture is enough.
         const matches = testFiles.filter((file) => file.name.startsWith(`${name}.`) || file.name.startsWith(`${name}-`));
         if (matches.length === 0) findings.push(`${fixture}: no test file is named ${name}`);
         else if (!matches.some((file) => loads(file.path, fixture))) findings.push(`${fixture}: ${name} does not load it`);
