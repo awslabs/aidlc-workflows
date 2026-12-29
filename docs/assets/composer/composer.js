@@ -69,8 +69,9 @@ function mount(root, data) {
   const fallback = data.scopes.some((s) => s.name === "feature") ? "feature" : data.scopes[0].name;
   let state = fromHash(data, location.hash, fallback);
   // A shared link that changes a setting opens the advanced options, so the reader sees it.
-  let advancedOpen = [...new URLSearchParams(toHash(data, state).slice(1)).keys()]
+  const changesSettings = () => [...new URLSearchParams(toHash(data, state).slice(1)).keys()]
     .some((key) => !["scope", "skip", "add"].includes(key));
+  let advancedOpen = changesSettings();
   const stageName = new Map(data.stages.map((stage) => [stage.slug, `${stage.number} ${stage.name}`]));
 
   const scopesBox = el("div", { class: "aidlc-composer__section" });
@@ -301,6 +302,16 @@ function mount(root, data) {
     renderLost();
     history.replaceState(null, "", `${location.pathname}${location.search}${toHash(data, state)}`);
   }
+
+  // A link pasted into this tab changes the address without loading the page again. An address that
+  // names no scope, such as a heading of this page, leaves the plan as it is.
+  window.addEventListener("hashchange", () => {
+    const name = new URLSearchParams(location.hash.slice(1)).get("scope");
+    if (!data.scopes.some((s) => s.name === name)) return;
+    state = { ...fromHash(data, location.hash, fallback), description: state.description };
+    advancedOpen ||= changesSettings();
+    render();
+  });
 
   render();
 }

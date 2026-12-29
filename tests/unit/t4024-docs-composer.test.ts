@@ -19,6 +19,9 @@
 //     the stock scope already leaves unmade;
 //   - readNextLine reads every line the page builds as `exact`.
 //
+// One case runs the page's own script (composer.js) on a few lines that stand
+// in for the browser: a link pasted into the open page shows its plan.
+//
 // Nothing is hardcoded: both sides read the shipped graph, so a scope, stage or
 // flag change moves both together, and a rule change in either one fails here.
 //
@@ -307,5 +310,90 @@ describe("t4024 - Interactive composer review counts and settings lines", () => 
     // With no explicit test strategy, the strategy follows the depth and stays off the line.
     expect(logic.buildCommand(data, { ...state, depth: other })).not.toContain("--test-strategy");
     expect(logic.buildCommand(data, { ...state, review: logic.effectiveReview(data, state) })).not.toContain("--review");
+  });
+});
+
+/** As much of a page element as composer.js uses. */
+class PageNode {
+  className = "";
+  value = "";
+  dataset: Record<string, string> = {};
+  attributes: Record<string, string> = {};
+  children: Array<PageNode | string> = [];
+  listeners: Record<string, () => void> = {};
+  constructor(readonly tag: string) {}
+  get textContent(): string {
+    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
+  }
+  set textContent(text: string) {
+    this.children = [text];
+  }
+  append(...nodes: Array<PageNode | string>): void {
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes: Array<PageNode | string>): void {
+    this.children = nodes;
+  }
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
+  }
+  addEventListener(type: string, listener: () => void): void {
+    this.listeners[type] = listener;
+  }
+  all(): PageNode[] {
+    return [this, ...this.children.flatMap((child) => (typeof child === "string" ? [] : child.all()))];
+  }
+}
+
+describe("t4024 - Interactive composer follows its address", () => {
+  test("a link pasted into the open page shows its plan and keeps the typed description; a heading's address changes nothing", async () => {
+    const root = new PageNode("div");
+    const address = { hash: "#scope=poc", pathname: "/", search: "" };
+    const onWindow: Record<string, () => void> = {};
+    const browser = {
+      document: { readyState: "complete", getElementById: () => root, createElement: (tag: string) => new PageNode(tag) },
+      window: { addEventListener: (type: string, listener: () => void) => { onWindow[type] = listener; } },
+      location: address,
+      history: { replaceState: (_state: unknown, _title: string, url: string) => { address.hash = url.slice(url.indexOf("#")); } },
+      fetch: async () => ({ ok: true, json: async () => data }),
+    };
+    const before = Object.keys(browser).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+    for (const [key, value] of Object.entries(browser)) {
+      Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+    }
+    try {
+      const page = join(LOGIC_PATH, "..", "composer.js");
+      await import(page);
+      await Bun.sleep(0);
+      const find = (match: (node: PageNode) => boolean): PageNode => {
+        const node = root.all().find(match);
+        if (!node) throw new Error(`not on the page: ${root.textContent.slice(0, 200)}`);
+        return node;
+      };
+      const line = () => find((node) => node.tag === "pre").textContent;
+      const lineOf = (state: ComposerState) => logic.buildCommand(data, { ...state, description: "Add CSV export" });
+
+      const field = find((node) => node.attributes.id === "aidlc-composer-description");
+      field.value = "Add CSV export";
+      field.listeners.input();
+      expect(line()).toBe(lineOf(logic.scopeDefaults(data, "poc")));
+
+      const bugfix = logic.scopeDefaults(data, "bugfix");
+      const shared = { ...bugfix, depth: data.flags.depth.find((depth) => depth !== bugfix.depth) ?? bugfix.depth };
+      address.hash = logic.toHash(data, shared);
+      onWindow.hashchange?.();
+      expect(line()).toBe(lineOf(shared));
+      // The link changes a setting, so the options it changes are in sight.
+      expect(find((node) => node.tag === "details").attributes.open).toBe("");
+
+      address.hash = "#next-steps";
+      onWindow.hashchange?.();
+      expect(line()).toBe(lineOf(shared));
+    } finally {
+      for (const [key, descriptor] of before) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
   });
 });
