@@ -41,7 +41,8 @@
 // interactive CLI, gateNoticesInBox), a line the engine owes the person that
 // its writer marked `tool` (a move forward's) is taken from the chat's waiting
 // lines and shown as a `systemMessage`, right under the shell call that made
-// it, and the agent is handed nothing. Beside a relay line or a say-once note
+// it, and the agent is handed nothing. In the terminal of Codex only the line on what a cut step
+// goes without goes this way (linesAHookShows). Beside a relay line or a say-once note
 // it waits for the chat's next shell call; elsewhere a step carries it. A line
 // kept for the reply (a landing settled by hand, a plan closed) is this hook's
 // only after the call that ends the turn in a question (a question the agent

@@ -75,8 +75,8 @@ outputs: intent-statement.md, stakeholder-map.md, intent-capture-questions.md (u
   returns `matches` instead: offer them as a numbered pick, quoting each path
   as data, write the chosen path to the same file, and run it again. With none
   it says so: ask the user for the path.
-- For a PDF or Word file the user named, write its path the same way and run
-  the fixed command
+- For a PDF, Word or Excel file the user named, write its path the same way and
+  run the fixed command
   `bun {{HARNESS_DIR}}/tools/aidlc-utility.ts document-input --onboard`
   instead. It copies the file into the active space's `knowledge/documents/`
   folder, adds it to the knowledge base, and returns its `document_id`, an

@@ -15,6 +15,7 @@ import { inflateRawSync } from "node:zlib";
 export const OOXML_ENTRIES_MAX = 4096;
 export const OOXML_ENTRY_INFLATE_MAX = 64 * 1024 * 1024;
 export const OOXML_TOTAL_INFLATE_MAX = 128 * 1024 * 1024;
+export const XLSX_COLUMNS_MAX = 16_384;
 
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
@@ -167,6 +168,13 @@ function decode(text: string): string {
   });
 }
 
+// Excel stores a character XML cannot hold, such as a carriage return, as _xHHHH_ (ECMA-376 Part 1, 22.9.2.19), and
+// a typed "_xHHHH_" as _x005F_xHHHH_. One pass turns each code back into its character, so _x005F_x000D_ reads
+// _x000D_. Word text has no such codes: a typed _x000D_ there is the text itself.
+function unescapeXlsx(text: string): string {
+  return text.replace(/_x([0-9A-Fa-f]{4})_/g, (_whole, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+}
+
 function attr(attrs: string, name: string): string | undefined {
   const m = new RegExp(`(?:^|\\s)(?:[\\w.-]+:)?${name}\\s*=\\s*"([^"]*)"`).exec(attrs);
   return m ? decode(m[1]) : undefined;
@@ -223,10 +231,14 @@ function dropFallbacks(xml: string): string {
   return without(xml, /<(?:[\w.-]+:)?Fallback\b/g, /<\/(?:[\w.-]+:)?Fallback>/g);
 }
 
-// Each whitespace run that holds a line break becomes " / ", whole, as `\s*\n\s*` replaced it; that pattern was
-// quadratic on a long run of spaces.
+// Each whitespace run that holds a line break (LF, or a carriage return on its own) becomes " / ", whole, as
+// `\s*\n\s*` replaced it; that pattern was quadratic on a long run of spaces.
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, (run) => /[\r\n]/.test(run) ? " / " : run);
+}
+
 function cell(text: string): string {
-  return text.replace(/\s+/g, (run) => run.includes("\n") ? " / " : run).replace(/\|/g, "\\|").trim();
+  return oneLine(text).replace(/\|/g, "\\|").trim();
 }
 
 /** The widest a merged cell makes a row: HTML's own cap on `colspan` (a Word table has at most 63 columns). The
@@ -277,18 +289,22 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml",
   const cited: string[] = [];
   const noteTexts = new Map([...wordNotes(notes.footnote, "footnote"), ...wordNotes(notes.endnote, "endnote")]);
   const numbers = new Map<string, number>();
+  let movedAway = 0;
+  const add = (piece: string) => {
+    if (movedAway === 0) para += piece;
+  };
   for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
     const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
-      if (inText) para += decode(text);
+      if (inText) add(decode(text));
       continue;
     }
     if (name === "t") inText = closing !== "/" && selfClosing !== "/";
-    else if (name === "tab" && closing !== "/") para += "\t";
-    else if (name === "noBreakHyphen" && closing !== "/") para += "-";
-    // A tracked deletion keeps its note's reference, though its text (w:delText) is not read.
+    else if (name === "tab" && closing !== "/") add("\t");
+    else if (name === "noBreakHyphen" && closing !== "/") add("-");
+    // A tracked deletion keeps its note's reference, though its text (w:delText) is not read; moved text keeps it at both places.
     else if (name === "del" && selfClosing !== "/") deleted = closing === "/" ? Math.max(0, deleted - 1) : deleted + 1;
-    else if ((name === "footnoteReference" || name === "endnoteReference") && closing !== "/" && deleted === 0) {
+    else if ((name === "footnoteReference" || name === "endnoteReference") && closing !== "/" && deleted === 0 && movedAway === 0) {
       const key = `${name.slice(0, -"Reference".length)} ${attr(attrs, "id")}`;
       const note = noteTexts.get(key);
       if (note === undefined) continue;
@@ -296,8 +312,8 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml",
         numbers.set(key, numbers.size + 1);
         cited.push(`[^${numbers.size}]: ${note}`);
       }
-      para += `[^${numbers.get(key)}]`;
-    } else if ((name === "br" || name === "cr") && closing !== "/") para += "\n";
+      add(`[^${numbers.get(key)}]`);
+    } else if ((name === "br" || name === "cr") && closing !== "/") add("\n");
     else if (name === "p" && closing === "/") {
       if (depth > 0) cellParas.push(para);
       else out.push(para);
@@ -328,6 +344,8 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml",
       }
     } else if (name === "tcPrChange" || name === "trPrChange") {
       if (selfClosing !== "/") changes = closing === "/" ? Math.max(0, changes - 1) : changes + 1;
+    } else if (name === "moveFrom") {
+      if (selfClosing !== "/") movedAway = closing === "/" ? Math.max(0, movedAway - 1) : movedAway + 1;
     } else if (name === "gridSpan" && depth === 1 && changes === 0 && closing !== "/") {
       span = spanOf(attr(attrs, "val"));
     } else if (name === "gridBefore" && depth === 1 && changes === 0 && closing !== "/") {
@@ -368,7 +386,7 @@ function columnIndex(ref: string): number | null {
 function runsText(xml: string): string {
   const runs = without(xml, /<(?:[\w.-]+:)?rPh\b/g, /<\/(?:[\w.-]+:)?rPh>/g);
   return [...elements(runs, /<(?:[\w.-]+:)?t(?:\s[^<>]*)?>/g, /<\/(?:[\w.-]+:)?t>/g)]
-    .map((t) => decode(t.body ?? "")).join("");
+    .map((t) => unescapeXlsx(decode(t.body ?? ""))).join("");
 }
 
 /** An Excel workbook's text: each sheet, in workbook order, as a "## <name>" section and a Markdown table. */
@@ -388,7 +406,7 @@ export function xlsxText(parts: Map<string, string>): string {
     .map((si) => runsText(si.body ?? ""));
   const out: string[] = [];
   for (const m of workbook.matchAll(/<(?:[\w.-]+:)?sheet\b([^<>]*?)\/?>/g)) {
-    const name = attr(m[1], "name") ?? "Sheet";
+    const name = oneLine(unescapeXlsx(attr(m[1], "name") ?? "Sheet"));
     const path = rels.get(attr(m[1], "id") ?? "");
     const xml = path === undefined ? undefined : parts.get(path);
     if (xml === undefined) continue;
@@ -401,6 +419,10 @@ export function xlsxText(parts: Map<string, string>): string {
       for (const c of elements(r.body ?? "", cellTags, /<\/(?:[\w.-]+:)?c>/g, (tag) => tag[2] === "/")) {
         const attrs = c.tag[1];
         const at = columnIndex(attr(attrs, "r") ?? "") ?? next;
+        if (at >= XLSX_COLUMNS_MAX) {
+          next = at;
+          continue;
+        }
         const body = c.body ?? "";
         const type = attr(attrs, "t");
         const v = elements(body, /<(?:[\w.-]+:)?v>/g, /<\/(?:[\w.-]+:)?v>/g).next().value?.body;
@@ -410,7 +432,7 @@ export function xlsxText(parts: Map<string, string>): string {
           ? runsText(body)
           : type === "b" && v !== undefined
           ? (v.trim() === "1" ? "TRUE" : "FALSE")
-          : decode(v ?? "");
+          : unescapeXlsx(decode(v ?? ""));
         while (cells.length < at) cells.push("");
         cells[at] = value;
         next = at + 1;
