@@ -631,6 +631,30 @@ describe("t114 orchestrator-verb routing", () => {
     expect(existsSync(engineTouchMarkerPath(proj))).toBe(true);
   });
 
+  // The board the step names is one the copy tree's own settings let run (each
+  // rule read as Claude Code reads its `*`), so after the person typed
+  // `/aidlc team-board` Claude Code does not ask them again.
+  test("`team-board` -> the command it names is one the copy tree's settings let run", () => {
+    proj = createOrchestrationTestProject();
+    seedStateFile(proj, MID_IDEATION);
+    const allow = (JSON.parse(readFileSync(join(AIDLC_SRC, "settings.json"), "utf-8")) as {
+      permissions: { allow: string[] };
+    }).permissions.allow;
+    const allowed = (command: string): boolean =>
+      allow.some((rule) => {
+        const body = /^Bash\((.*)\)$/.exec(rule)?.[1];
+        if (body === undefined) return false;
+        const glob = body.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*");
+        return new RegExp(`^${glob}$`).test(command);
+      });
+    for (const args of [["team-board"], ["team-board", "--snapshot", "--intent", "260901-x"]]) {
+      const out = runNext(proj, args).out;
+      const command = /Run `([^`]*team-board[^`]*)`/.exec(out)?.[1];
+      expect(command, out).toBeDefined();
+      expect(allowed(command as string), command).toBe(true);
+    }
+  });
+
   test("sole `unpark` -> error naming --resume, not a creation ask", () => {
     proj = createOrchestrationTestProject();
     const out = runNext(proj, ["unpark"]).out;

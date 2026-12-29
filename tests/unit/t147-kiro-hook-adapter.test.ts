@@ -45,11 +45,13 @@ import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  addPendingPersonLines,
   auditBlockField,
   createIntent,
   getField,
   hostEnvelopeTurnText,
   markSubagentInflight,
+  pendingPersonLines,
   readAuditShardEvents,
   readIntentRegistry,
   readSessionBinding,
@@ -65,9 +67,12 @@ import {
   personsWordsText,
 } from "../../core/tools/aidlc-lib.ts";
 import {
+  agentRulesLabel,
+  agentRulesText,
   DEFAULT_RECORD_DIR,
   DEFAULT_SPACE,
   intentsDirOf,
+  memoryCopyText,
   seedAidlcMemory,
   seededAuditDir,
   seededRecordDir,
@@ -1292,6 +1297,91 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
+  // The real engine behind the hook, in a chat that holds its rules (so a stage step fits the packet): a line kept
+  // for the person rides the step the hook hands over and counts as said only once the hook's output holds it.
+  describe("3j: a line kept for the person and the hook's own next", () => {
+    const CHAT = "6f1c2d3e-4b5a-4c6d-8e7f-901234567890";
+    const KEPT = "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record.";
+    const PICK_UP = "Picking up where we left off, at ";
+    const STAGE_LINE = /^- \[[ x-]\] ([a-z0-9-]+) \u2014 EXECUTE$/gm;
+    const chatEnv = { CLAUDECODE: undefined, CLAUDE_CODE_SESSION_ID: undefined, KIRO_SESSION_ID: CHAT, AIDLC_SESSION_OVERRIDE: CHAT };
+    const waiting = (dir: string): string[] => pendingPersonLines(dir, CHAT).lines;
+    function agentNext(dir: string): Record<string, unknown> {
+      let step = runEngine(dir, ["next"], chatEnv).directive as Record<string, unknown>;
+      while (step.kind === "load-steering") step = runEngine(dir, ["continue", String(step.receipt)], chatEnv).directive;
+      return step;
+    }
+    // At `stage`, after this chat's start (a first chat's start points the agent's memory include at the space) and
+    // `steps` of the agent's own next: one hands the rules in full, a second the step naming the rules it holds.
+    function chatAt(stage: string, steps: number): string {
+      const dir = scratchProject(true);
+      const state = readFileSync(seededStateFile(dir), "utf-8");
+      const stages = [...state.matchAll(STAGE_LINE)].map((match) => match[1] ?? "");
+      const at = stages.indexOf(stage);
+      writeFileSync(seededStateFile(dir), state
+        .replace(/^(- \*\*(?:Current Stage|In Progress)\*\*: ).*$/gm, `$1${stage}`)
+        .replace(STAGE_LINE, (line, slug: string) => {
+          const index = stages.indexOf(slug);
+          return line.replace(/^- \[[ x-]\]/, `- [${index < at ? "x" : index === at ? "-" : " "}]`);
+        }));
+      for (const id of [crypto.randomUUID(), CHAT]) {
+        const start = runAdapter(dir, "session-start", { hook_event_name: "agentSpawn", cwd: dir, session_id: id },
+          [], id === CHAT ? chatEnv : { KIRO_SESSION_ID: id });
+        expect(start.code, start.stderr).toBe(0);
+      }
+      for (let step = 0; step < steps; step++) expect(agentNext(dir).kind).toBe("run-stage");
+      expect(addPendingPersonLines(dir, CHAT, [KEPT])).toBe(true);
+      return dir;
+    }
+    // Kiro names the chat in the hook's environment; a 2.6.1 payload names none (the userPromptSubmit fixture), and
+    // nothing but Kiro names it then.
+    const resume = (dir: string, payloadNamesIt = true) =>
+      runAdapter(dir, "verb-intercept", {
+        cwd: dir, prompt: "/aidlc --resume", ...(payloadNamesIt ? { session_id: CHAT } : {}),
+      }, [], payloadNamesIt ? chatEnv : { ...chatEnv, AIDLC_SESSION_OVERRIDE: undefined });
+    const lead = (stdout: string): string => stdout.slice(0, stdout.indexOf("--- DIRECTIVE ---"));
+
+    test("the step handed back unchanged fits: its lead says the line and where it picks up, once, and neither waits", () => {
+      const dir = chatAt("reverse-engineering", 2);
+      try {
+        const r = resume(dir);
+        expect(r.stdout, r.stderr).toContain("has already run");
+        expect(lead(r.stdout).split(KEPT)).toHaveLength(2);
+        expect(lead(r.stdout).split(PICK_UP)).toHaveLength(2);
+        expect(waiting(dir)).toEqual([]);
+        expect(JSON.stringify(agentNext(dir))).not.toContain(KEPT);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    test("a payload that names no chat: where it picks up is said once and counted on the chat Kiro names", () => {
+      const dir = chatAt("reverse-engineering", 2);
+      try {
+        const r = resume(dir, false);
+        expect(r.stdout, r.stderr).toContain("has already run");
+        expect(lead(r.stdout).split(PICK_UP)).toHaveLength(2);
+        expect(waiting(dir).filter((line) => line.startsWith(PICK_UP))).toEqual([]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    test("a new step too large for the packet: the hook hands the agent its next, and the line and where it picks up wait", () => {
+      const dir = chatAt("requirements-analysis", 1);
+      try {
+        const r = resume(dir);
+        expect(r.stdout).toContain(ENTRY_STEP);
+        expect(r.stdout).not.toContain(KEPT);
+        expect(waiting(dir)).toContain(KEPT);
+        expect(waiting(dir).some((line) => line.startsWith(PICK_UP))).toBe(true);
+        // The agent's own next --entry is the step handed back unchanged, and it says them.
+        let step = runEngine(dir, ["next", "--entry"], chatEnv).directive as Record<string, unknown>;
+        while (step.kind === "load-steering") step = runEngine(dir, ["continue", String(step.receipt)], chatEnv).directive;
+        const said = (Array.isArray(step.change_notices) ? step.change_notices : []) as string[];
+        expect(said.filter((line) => line === KEPT), JSON.stringify(step)).toHaveLength(1);
+        expect(said.filter((line) => line.startsWith(PICK_UP))).toHaveLength(1);
+        expect(waiting(dir)).toEqual([]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  });
+
   test("3e: steering of any size and incomplete JSON go to the skill's next --entry under every native shell alias", () => {
     const dir = scratchProject(false);
     try {
@@ -1385,7 +1475,8 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       // The skill's first command runs the line they typed, once.
       let packet = runEngine(dir, ["next", "--entry"], chat);
       expect(packet.directive.kind).toBe("load-steering");
-      expect(Buffer.byteLength(packet.stdout)).toBeGreaterThan(10 * 1024);
+      // The first part opens with AI-DLC's own rules; the rule file follows whole across the parts.
+      expect((packet.directive.rules_content as Array<{ path: string }>)[0]?.path).toBe(agentRulesLabel(".kiro"));
       expect(started()).toBe(before + 1);
       const texts = new Map<string, string>();
       const parts = packet.directive.parts;
@@ -1404,7 +1495,11 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       }
       expect(packet.directive).toMatchObject({ kind: "run-stage", stage: "reverse-engineering", single: true });
       expect([...texts.keys()]).toEqual(packet.directive.rules_in_context);
-      for (const [path, text] of texts) expect(text).toBe(readFileSync(join(dir, path), "utf8"));
+      // AI-DLC's own rules come first, then each rule file as it is.
+      expect(packet.directive.rules_in_context[0]).toBe(agentRulesLabel(".kiro"));
+      for (const [path, text] of texts) {
+        expect(text).toBe(path === agentRulesLabel(".kiro") ? agentRulesText() : readFileSync(join(dir, path), "utf8"));
+      }
       expect(texts.get(`aidlc/spaces/${DEFAULT_SPACE}/memory/org.md`)).toBe(rule);
       expect(readFileSync(seededStateFile(dir), "utf8")).toBe(stateBefore);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1804,10 +1899,9 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       expect(shipped.stderr).toBe("");
       // The copy the shipped glob reads now holds this space's files, and the
       // worker file itself was not touched.
-      // The copy is the file behind one line naming the file to edit.
+      // The copy is one line naming the file to edit, AI-DLC's own rules, then the file.
       expect(readFileSync(join(copy, "org.md"), "utf-8")).toBe(
-        "<!-- AI-DLC keeps this copy in step with aidlc/spaces/default/memory/org.md. Edit that file; this copy is replaced. -->\n" +
-          "# Organization\n\nKeep the mandated review.\n",
+        memoryCopyText("default", "org.md", "# Organization\n\nKeep the mandated review.\n"),
       );
       expect(JSON.parse(readFileSync(workerFile, "utf-8")).resources).toContain("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       // An edit reaches the copy at the next dispatch.

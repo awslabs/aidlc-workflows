@@ -16,7 +16,7 @@
 // one unit; collectDoctorReport calls workspaceManifestChecks() and adds its rows.
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   discoverSiblingRepos,
   errorMessage,
@@ -29,8 +29,11 @@ import type { ProjectionDescriptor } from "./aidlc-distribution.ts";
 import { committedRecordIgnoreConflicts, untrackedSetupLine } from "./aidlc-gitignore.ts";
 import { onlyOwnLookRows } from "./aidlc-record-core.ts";
 import { discoverProjectHarnesses, workspaceSyncInvocation } from "./aidlc-runtime-paths.ts";
+import { generatedList } from "./aidlc-workspace-sync.ts";
 import {
+  notRegularFile,
   parseWorkspaceManifest,
+  readReposListFile,
   readWorkspaceRepos,
   reposManifestPath,
   type WorkspaceManifest,
@@ -294,12 +297,18 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
 
   // W2/W3 - only when a repos.json manifest is present (the declared multi-repo signal).
   const manifestPath = reposManifestPath(projectDir);
-  if (existsSync(manifestPath)) {
+  if (notRegularFile(manifestPath)) {
+    // A FIFO would hold doctor on the read; a device could exhaust its memory.
+    results.push({
+      pass: true,
+      label: `Workspace repos: ${relative(projectDir, manifestPath).replaceAll("\\", "/")} is not a regular file, so it is not read (advisory)`,
+    });
+  } else if (existsSync(manifestPath)) {
     // Parse through the exact schema used by sync so doctor never reports a
     // manifest as synchronized when sync would reject it.
     let manifest: WorkspaceManifest | null = null;
     try {
-      manifest = parseWorkspaceManifest(readFileSync(manifestPath, "utf-8"));
+      manifest = parseWorkspaceManifest(readReposListFile(manifestPath));
     } catch (e) {
       results.push({
         pass: true,
@@ -342,13 +351,15 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
       }
 
       // W3 - Stale .gitignore managed block. The block between the frozen
-      // markers is regenerated from repos.json by aidlc-workspace-sync; if it
-      // doesn't match the manifest, it needs regeneration.
+      // markers is read against generatedList, the list workspace-sync and
+      // add-repo write it from, so a repo they leave out is not one the block
+      // lacks, and a block that differs is one the next sync rewrites.
       const gitignorePath = join(projectDir, ".gitignore");
       const gi = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf-8") : "";
       const b = gi.indexOf(GATE_BEGIN);
       const e = gi.indexOf(GATE_END);
-      const expected = workspaceGitignoreEntries(manifest).sort();
+      const listed = generatedList(projectDir, manifest);
+      const expected = workspaceGitignoreEntries(listed).sort();
       if (b === -1 || e === -1 || e < b) {
         results.push({
           pass: true,
@@ -374,7 +385,7 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
         results.push({
           pass: true,
           label: inSync
-            ? `Workspace .gitignore: managed block matches repos.json (${manifestNames.length} repo dir(s))`
+            ? `Workspace .gitignore: managed block matches repos.json (${listed.repos.length} repo dir(s))`
             : `Workspace .gitignore: managed block stale vs repos.json (advisory - run \`${syncCmd}\` to regenerate it)`,
         });
       }
@@ -405,7 +416,7 @@ const AUDIT_LOG_PATH = /\/audit\/[^/]+\.md$/;
 
 // One entry per changed path; a rename or copy carries its old path in the
 // next field, which is not a change of its own.
-function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: string }> {
+export function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: string }> {
   const fields = new TextDecoder().decode(bytes).split("\0");
   const changes: Array<{ status: string; path: string }> = [];
   for (let i = 0; i < fields.length; i++) {

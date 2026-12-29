@@ -461,6 +461,21 @@ describe("t230 dispatcher route parity", () => {
       fixture: true,
     },
     {
+      name: "intent delete maps through workspace parser",
+      routerArgs: ["engine", "intent", "delete", "no-such-intent"],
+      tool: "aidlc-utility.ts",
+      toolArgs: ["intent", "delete", "no-such-intent"],
+      fixture: true,
+    },
+    {
+      // The yes is a global flag the dispatcher hands back to the utility.
+      name: "intent delete maps through workspace parser with its yes",
+      routerArgs: ["engine", "intent", "delete", "no-such-intent", "--yes"],
+      tool: "aidlc-utility.ts",
+      toolArgs: ["intent", "delete", "no-such-intent", "--yes"],
+      fixture: true,
+    },
+    {
       name: "intent add-repo maps through workspace parser with its name",
       routerArgs: ["engine", "intent", "add-repo", "no-such-repo"],
       tool: "aidlc-utility.ts",
@@ -1260,6 +1275,71 @@ describe("t230 dispatcher route parity", () => {
     expect(`${inside.stdout}${inside.stderr}`).toContain(
       "cannot use an AI-DLC machine install or command directory",
     );
+  });
+
+  // Every entry outside .git, each file with its bytes.
+  const folderListing = (dir: string): string[] =>
+    readdirSync(dir, { recursive: true }).map(String)
+      .filter((rel) => rel.split(/[\\/]/)[0] !== ".git")
+      .sort()
+      .map((rel) => statSync(join(dir, rel)).isDirectory() ? `${rel}/` : `${rel}: ${readFileSync(join(dir, rel), "utf-8")}`);
+
+  // A folder with no AI-DLC project in it is the person's own: the doctor
+  // reads it and leaves it as it was, on disk and in git.
+  test("doctor where there is no AI-DLC project leaves an empty folder and a git project as they were", () => {
+    const empty = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-empty-"));
+    const repo = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-repo-"));
+    tempProjects.add(empty);
+    tempProjects.add(repo);
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], {
+        cwd: repo,
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+    writeFileSync(join(repo, "README.md"), "hello\n");
+    for (const args of [["init", "-q"], ["add", "README.md"], ["commit", "-qm", "first"]]) {
+      expect(git(...args).status, args.join(" ")).toBe(0);
+    }
+    // As typed in a terminal: a chat's own variables would have it record that chat.
+    const terminal = {
+      CLAUDECODE: "",
+      CLAUDE_CODE_SESSION_ID: "",
+      CLAUDE_PID: "",
+      CODEX_SESSION_ID: "",
+      CODEX_THREAD_ID: "",
+      KIRO_SESSION_ID: "",
+      AIDLC_SESSION_OVERRIDE: "",
+    };
+    for (const dir of [empty, repo]) {
+      const before = folderListing(dir);
+      const doctor = viaDispatcher(["doctor"], dir, terminal);
+      expect(doctor.stdout.toString(), dir).toContain("AI-DLC doctor");
+      expect(folderListing(dir), dir).toEqual(before);
+    }
+    expect(git("status", "--porcelain", "--ignored").stdout).toBe("");
+  });
+
+  test("doctor in a fresh clone of a project still makes AI-DLC's own copy of the space's method, kept out of git", () => {
+    // What a clone holds: the committed aidlc/ and harness files, and none of
+    // the engine folder, which git never carries. The seed is copied here
+    // without one, since an earlier test in the same checkout can leave one in it.
+    const project = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-clone-"));
+    tempProjects.add(project);
+    const seed = join(REPO_ROOT, "dist", "claude", "aidlc");
+    cpSync(seed, join(project, "aidlc"), { recursive: true, filter: (src) => src !== join(seed, ".aidlc-engine") });
+    const dataDir = join(project, ".claude", "tools", "data");
+    mkdirSync(dataDir, { recursive: true });
+    cpSync(join(REPO_ROOT, "dist", "claude", ".claude", "tools", "data", "aidlc-stamp.json"), join(dataDir, "aidlc-stamp.json"));
+    const engine = join(project, "aidlc", ".aidlc-engine");
+    expect(existsSync(engine)).toBe(false);
+    const doctor = viaDispatcher(["doctor"], project);
+    expect(doctor.stdout.toString()).toContain("AI-DLC doctor");
+    expect(readFileSync(join(engine, ".gitignore"), "utf-8")).toBe("*\n");
+    const memory = join(project, "aidlc", "spaces", "default", "memory");
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { recursive: true }).map(String).filter((rel) => rel.endsWith(".md")).sort();
+    expect(files(join(engine, "active-memory"))).toEqual(files(memory));
   });
 
   test("host hooks stand aside in a folder that holds the machine roots, and AI-DLC itself names the step", () => {
@@ -2781,7 +2861,7 @@ describe("t230 native review-brief dispatch", () => {
           expect(output).toContain("**Stage:** Requirements Analysis");
           expect(output).toContain("**Review outcome:** Concerns remain for your decision.");
           expect(output).not.toContain("Why now");
-          // The gate's line says what Approve accepts, and its question lists the choices.
+          // The gate's line says what a plain Approve leaves open, and its question lists the choices.
           expect(output).not.toContain("**Decision options:**");
         }
       }

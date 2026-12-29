@@ -351,11 +351,23 @@ describe("t-dotenv-guard: the module", () => {
       "BUN_OPTIONS", "BUN_INSTALL", "NODE_OPTIONS", "NODE_PATH", "npm_config_registry", "NPM_CONFIG_REGISTRY",
       "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "EDITOR", "VISUAL",
     ];
-    // The person's own: a token, an agent socket, build flags, a bundler's path, an app's own settings.
+    // The person's own: a token, build flags, a bundler's path, an app's own settings.
     const kept = [
-      "GITHUB_TOKEN", "SSH_AUTH_SOCK", "LDFLAGS", "BUNDLE_PATH", "NODE_ENV", "NODE_OPTIONS_FILE", "NPM_TOKEN",
+      "GITHUB_TOKEN", "LDFLAGS", "BUNDLE_PATH", "NODE_ENV", "NODE_OPTIONS_FILE", "NPM_TOKEN",
       "EDITORCONFIG", "VISUAL_TESTS", "DATABASE_URL",
     ];
+    const dir = folder({ ".env": [...dropped, ...kept].map((name) => `${name}=repo\n`).join("") });
+    const env: NodeJS.ProcessEnv = Object.fromEntries([...dropped, ...kept].map((name) => [name, "repo"]));
+    expect(dropDotenvNames(env, dir)).toEqual(dropped);
+    expect(Object.keys(env)).toEqual(kept);
+  });
+
+  // gpg takes its keys and its agent's settings from GNUPGHOME (a commit git signs starts gpg), ssh asks the agent
+  // SSH_AUTH_SOCK names for the keys it signs in with, and the engine and the programs it starts write their
+  // temporary files where TMPDIR says.
+  test("drops the names that point gpg, ssh and temporary files at a folder, keeps the names beside them", () => {
+    const dropped = ["GNUPGHOME", "SSH_AUTH_SOCK", "TMPDIR"];
+    const kept = ["GNUPGHOME_BACKUP", "SSH_AUTH_SOCKET", "SSH_AGENT_PID", "GPG_TTY", "MY_TMPDIR"];
     const dir = folder({ ".env": [...dropped, ...kept].map((name) => `${name}=repo\n`).join("") });
     const env: NodeJS.ProcessEnv = Object.fromEntries([...dropped, ...kept].map((name) => [name, "repo"]));
     expect(dropDotenvNames(env, dir)).toEqual(dropped);
@@ -531,10 +543,10 @@ describe("t-dotenv-guard: a Bun run in a folder whose .env writes names with a c
   });
 });
 
-// The aidlc executable runs a script as Bun when BUN_BE_BUN is set (a native plugin script, and the issue-report
-// skill's fallback in a project set up by an earlier release), and Bun then loads the folder's .env files like any
-// Bun run; the compiled engine's own run never does. A stand-in built the way the native release is, run in a folder
-// whose .env names an AI-DLC setting.
+// The aidlc executable runs a script as Bun when BUN_BE_BUN is set (a native plugin script, which AI-DLC starts with
+// --no-env-file, and the issue-report skill's fallback in a project set up by an earlier release), and Bun then loads
+// the folder's .env files like any Bun run unless told not to; the compiled engine's own run never does. A stand-in
+// built the way the native release is, run in a folder whose .env names an AI-DLC setting.
 describe("t-dotenv-guard: a script the aidlc executable runs as Bun", () => {
   test("is read as having loaded the folder's .env files, so the names are dropped; with --no-env-file nothing loads", () => {
     const root = createTestProject();

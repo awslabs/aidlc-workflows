@@ -25,6 +25,7 @@ import {
   HOME_RECORD,
   makeHome,
   next,
+  ORCH,
   recordAt,
   refundsTakenInClone,
   run,
@@ -137,7 +138,7 @@ describe("the person's own git, on steps nobody typed", () => {
     const askpass = join(tempDir("askpass-bin"), "askpass.sh");
     writeFileSync(askpass, `#!/bin/sh\necho asked >> '${marker}'\necho nobody\n`);
     chmodSync(askpass, 0o755);
-    const step = next(home.dir, { ...ENV, GIT_ASKPASS: askpass, SSH_ASKPASS: askpass, GIT_ALLOW_PROTOCOL: "file:http" });
+    const step = next(home.dir, { ...ENV, GIT_ASKPASS: askpass, SSH_ASKPASS: askpass, GIT_ALLOW_PROTOCOL: "file:http" }, [], ORCH, { lookAgain: false });
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(existsSync(asked)).toBe(true);
     expect(existsSync(marker)).toBe(false);

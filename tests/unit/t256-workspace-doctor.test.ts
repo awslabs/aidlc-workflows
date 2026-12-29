@@ -67,6 +67,32 @@ function writeManifest(root: string, body: string): void {
   writeFileSync(join(root, "repos.json"), body, "utf-8");
 }
 
+// repos.json puts tools in .claude/tools, where AI-DLC makes no clone. "held":
+// a folder that is not its checkout already sits there (a Claude Code
+// project's own tools), so the sync and add-repo leave tools out of the block.
+// "unreadable": .claude is a file, so the place cannot be looked at.
+function leftOutWorkspace(tools: "held" | "empty" | "absent" | "unreadable"): string {
+  const ws = freshGitWorkspace();
+  writeManifest(ws, '{ "repos": [{ "name": "checkout-api" }, { "name": "tools", "path": ".claude/tools" }] }');
+  makeSibling(ws, "checkout-api");
+  if (tools === "held" || tools === "empty") mkdirSync(join(ws, ".claude", "tools"), { recursive: true });
+  if (tools === "held") writeFileSync(join(ws, ".claude", "tools", "aidlc-x.ts"), "export const x = 1;\n", "utf-8");
+  if (tools === "unreadable") writeFileSync(join(ws, ".claude"), "not a folder\n", "utf-8");
+  return ws;
+}
+
+function writeManagedBlock(root: string, lines: string[]): void {
+  writeFileSync(
+    join(root, ".gitignore"),
+    "# >>> aidlc workspace-sync managed (do not edit inside; regenerated from repos.json) >>>\n" +
+      "/.aidlc-workspace-sync-recovery-*/\n" +
+      "/.aidlc-workspace-sync-txn-*/\n" +
+      lines.map((line) => `${line}\n`).join("") +
+      "# <<< aidlc workspace-sync managed <<<\n",
+    "utf-8",
+  );
+}
+
 // Assert the load-bearing invariant on rows that represent healthy or skipped state.
 function expectAllAdvisory(rows: Array<{ pass: boolean; label: string }>): void {
   for (const r of rows) expect(r.pass).toBe(true);
@@ -536,6 +562,41 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
     expect(gi?.label).toContain("matches repos.json");
   });
 
+  test("W3: the block the sync writes matches where it leaves out a repo whose place holds a folder that is not its checkout", () => {
+    const ws = leftOutWorkspace("held");
+    writeManagedBlock(ws, ["/checkout-api/"]);
+    const rows = workspaceManifestChecks(ws);
+    expectAllAdvisory(rows);
+    const gi = rows.find((r) => r.label.includes("Workspace .gitignore"));
+    expect(gi?.label).toContain("matches repos.json (1 repo dir(s))");
+    expect(gi?.label).not.toContain("aidlc-workspace-sync.ts");
+  });
+
+  test("W3: a block that still lists a repo the sync leaves out is stale, and names the sync", () => {
+    const ws = leftOutWorkspace("held");
+    writeManagedBlock(ws, ["/checkout-api/", "/.claude/tools/"]);
+    const gi = workspaceManifestChecks(ws).find((r) => r.label.includes("Workspace .gitignore"));
+    expect(gi?.label).toContain("stale vs repos.json");
+    expect(gi?.label).toContain("aidlc-workspace-sync.ts");
+  });
+
+  test("W3: a block that misses a repo is still stale where another repo is left out, and names the sync", () => {
+    const ws = leftOutWorkspace("held");
+    writeManagedBlock(ws, []);
+    const gi = workspaceManifestChecks(ws).find((r) => r.label.includes("Workspace .gitignore"));
+    expect(gi?.label).toContain("stale vs repos.json");
+    expect(gi?.label).toContain("aidlc-workspace-sync.ts");
+  });
+
+  test("W3: a repo whose place in a dot folder is empty, not there or cannot be looked at keeps its line, and the block with it matches", () => {
+    for (const tools of ["empty", "absent", "unreadable"] as const) {
+      const ws = leftOutWorkspace(tools);
+      writeManagedBlock(ws, ["/checkout-api/", "/.claude/tools/"]);
+      const gi = workspaceManifestChecks(ws).find((r) => r.label.includes("Workspace .gitignore"));
+      expect(gi?.label, tools).toContain("matches repos.json (2 repo dir(s))");
+    }
+  });
+
   test("W2 reports drift both ways: declared-but-not-cloned AND on-disk-but-undeclared", () => {
     const ws = freshGitWorkspace();
     writeManifest(ws, MANIFEST);
@@ -608,10 +669,11 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
   });
 });
 
-// Every doctor run in a project with an audit trail writes its own entries
-// (Guardrail Loaded, Health Check) into this clone's audit log. Those entries
-// are doctor's receipt, not records a teammate needs, so the next run must not
-// count them as uncommitted records and tell the person to commit and push.
+// A doctor run in a project with an audit trail, on work not yet finished,
+// writes its own entries (Guardrail Loaded, Health Check) into this clone's
+// audit log. Those entries are doctor's receipt, not records a teammate needs,
+// so the next run must not count them as uncommitted records and tell the
+// person to commit and push.
 describe("t256 workspace-doctor - doctor's own audit log entries", () => {
   // A committed project laid out as the Claude install lays it out (managed
   // .gitignore included), with an intent whose audit log is committed.

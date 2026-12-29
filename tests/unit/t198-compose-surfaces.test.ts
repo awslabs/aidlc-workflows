@@ -1,5 +1,6 @@
 // covers: subcommand:aidlc-orchestrate:next, subcommand:aidlc-utility:detect
 // covers: function:classifyTerminalCommand, function:composerProposalPath, subcommand:aidlc-graph:validate-grid
+// covers: function:composedPlanBoxAsked, function:composedPlanBoxInput
 //
 // t198 - the compose surfaces (adaptive workflows):
 //   - `compose` as a LEADING verb reaches the composer-dispatch branch (Branch
@@ -22,6 +23,10 @@
 //     the project and ignored by every shipped gitignore (Kiro IDE on Windows
 //     could not write the OS temp dir the composer used), and `validate-grid`
 //     with no --proposal reads it.
+//   - on Claude Code the plan question's box names the stages a custom plan
+//     skips, from the plan the composer record keeps, for the chat that asked
+//     for the plan until it answers (the shipped guard-tool-call row before the
+//     box, the human-turn hook after it).
 //
 // Mechanism: CLI spawn of the shipped dist engine (same convention as t114/
 // t179); no LLM, no network - unit tier.
@@ -43,6 +48,7 @@ import {
   FIXTURES_DIR,
   followProposal,
   intentsDirOf,
+  proposalFollowUp,
   removeWorkspaceRecord,
   REPO_ROOT,
   resetAidlcEnv,
@@ -52,7 +58,10 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
-import { classifyTerminalCommand, MESSAGE_FILL, MESSAGE_SLOT } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { classifyTerminalCommand, composerProposalPath, MESSAGE_FILL, MESSAGE_SLOT, personsWordsText } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { openPlanQuestion } from "../../dist/claude/.claude/tools/aidlc-question-store.ts";
+import { DISPATCHER, env, exec, next, say, SECOND_SESSION, SESSION } from "../harness/aidlc-input-corpus.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -153,11 +162,18 @@ describe("t198 cold-start compose surfaces -> composer dispatch", () => {
     expect(String(d.message)).toContain("pass `--guard-policy <value>` for `strict` or `relaxed`, never for `off`");
     expect(String(d.message)).toContain("flips a matched plan's value below its stock default");
     expect(String(d.message)).toContain("a flip above the default keeps the plan matched");
-    // Every stage a custom plan skips reaches the offer in one line, once; the
-    // tables stay on request.
-    expect(String(d.message).split("when the summary carries skipped_inputs").length).toBe(2);
-    expect(String(d.message)).toContain("one plain line saying so, once, for all of them together");
-    expect(String(d.message)).toContain("Apart from the skipped_inputs line, keep the composer's stage-decision table");
+    // Every stage a custom plan skips reaches the offer in the plan check's own
+    // line, once; the tables stay on request. The print hands that line on and
+    // does not say what the list holds, so an agent is given no recipe to write
+    // one for a plan the check gave none.
+    const message = String(d.message);
+    expect([
+      ...(message.split("when the summary carries skipped_note, that line, once").length === 2 ? [] : ["the plan check's skip line, once"]),
+      ...(message.includes("Apart from the skipped_note line, keep the composer's stage-decision table")
+        ? [] : ["the tables stay on request apart from that line"]),
+      ...(message.includes("skipped_inputs") ? ["no recipe for the skip line: the list"] : []),
+      ...(message.includes("each a stage this plan skips") ? ["no recipe for the skip line: what it holds"] : []),
+    ]).toEqual([]);
   });
 
   test("--report <path> consumes its value (no leak into the intent text)", () => {
@@ -334,7 +350,7 @@ describe("t198 mid-flow compose -> in-flight dispatch, not an advance", () => {
       expect(String(d.message)).toContain("Dispatch the composer subagent with this message as its task");
       expect(String(d.message)).toContain("use its validated proposal at the approval gate");
       // A recompose validates strictly, so an unmade input is refused, never a line on the offer.
-      expect(String(d.message)).not.toContain("skipped_inputs");
+      expect(String(d.message)).not.toContain("skipped_note");
       expect(String(d.message)).toContain("Keep the composer's stage-decision table");
       // The counterfactual: a guard-less engine routes this to the current
       // run-stage. Pin the absence.
@@ -1103,5 +1119,152 @@ describe("t198 the composer's grid proposal lives in the project, not the temp d
       expect(composer, harness.name).not.toContain("temp file");
       expect(composer, harness.name).not.toContain("--proposal <path>");
     }
+  });
+});
+
+// ===========================================================================
+// Claude Code's plan question box names what a custom plan skips. The plan
+// check's line reached the person only when the agent passed it on, and once
+// it did not: the person approved, and saved, a plan whose gap nobody named.
+// The guard-tool-call row before the box puts that line under the agent's own
+// question, from the plan the composer record keeps, in the chat that asked for
+// the plan and only until that chat answers; the step still tells the agent to
+// say it after the plan line, so it can be read twice and is never missed in
+// the box. Nothing reads what the question or its choices say.
+// ===========================================================================
+describe("t198 the plan question's box on Claude Code names the stages a custom plan skips", () => {
+  const TASK = "a made-up tool that sorts recipe cards by season";
+  const QUESTION = "How would you like to go on with this plan?";
+  const CLI = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const SDK = { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" };
+  const SETTINGS = {
+    sensors: "on", learnings: "on", summary_confirmation: "off", plan_approval: "on", collaborators: "off", review_cap: "advisory",
+  };
+  const EXPRESS_SETTINGS = {
+    sensors: "off", learnings: "off", summary_confirmation: "off", plan_approval: "off", collaborators: "off", review_cap: "none",
+  };
+  interface Box { question: string; header: string; multiSelect: boolean; options: Array<{ label: string; description: string }> }
+  const planBox = (question = QUESTION): Box => ({
+    question, header: "Plan", multiSelect: false,
+    options: [
+      { label: "Approve", description: "Set this plan up and start." },
+      { label: "Approve and save as scope", description: "Set it up and keep the plan for next time." },
+      { label: "Edit the plan", description: "Change the plan first." },
+      { label: "Reject", description: "Set nothing up." },
+    ],
+  });
+  const grids = (): Record<string, { stages: Record<string, string> }> =>
+    JSON.parse(readFileSync(join(AIDLC_SRC, "tools", "data", "scope-grid.json"), "utf-8")) as Record<string, { stages: Record<string, string> }>;
+  const projects: string[] = [];
+  afterEach(() => {
+    for (const project of projects.splice(0)) cleanupTestProject(project);
+  });
+
+  // The guard-tool-call row before Claude Code opens the box: the box it hands Claude Code, or null when it prints nothing.
+  async function beforeBox(project: string, box: Box, extra: Record<string, string> = CLI, session = SESSION): Promise<Box | null> {
+    const res = await exec([process.execPath, DISPATCHER, "engine", "hook", "guard-tool-call"], {
+      cwd: project, env: env(project, { session, env: extra }),
+      input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: project, tool_name: "AskUserQuestion", tool_input: { questions: [box] } }),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe("");
+    if (res.stdout.trim() === "") return null;
+    const output = JSON.parse(res.stdout) as { hookSpecificOutput: { updatedInput: { questions: Box[] }; permissionDecision?: string } };
+    expect(output.hookSpecificOutput.permissionDecision).toBeUndefined();
+    return output.hookSpecificOutput.updatedInput.questions[0];
+  }
+
+  // Claude Code's PostToolUse for the box as it was shown.
+  async function answered(project: string, shown: Box, answer: string, extra: Record<string, string> = CLI): Promise<void> {
+    const res = await exec([process.execPath, DISPATCHER, "engine", "hook", "record-human-turn"], {
+      cwd: project, env: env(project, { env: extra }),
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse", session_id: SESSION, cwd: project, tool_name: "AskUserQuestion",
+        tool_input: { questions: [shown] }, tool_response: { questions: [shown], answers: { [shown.question]: answer } },
+      }),
+    });
+    expect(res.status, res.stderr).toBe(0);
+  }
+
+  // A project where one chat asked for new work, another chat of it said
+  // something before (or, with `secondAsks`, asked for new work of its own
+  // first), the composer was sent for the request, and its final plan check
+  // passed `stages` in a later second than the request (the box reads a reply to
+  // the second). The check's summary comes back with the project.
+  async function planKept(
+    stages: Record<string, string>,
+    proposal: Record<string, unknown>,
+    route: string[],
+    { secondAsks = false }: { secondAsks?: boolean } = {},
+  ): Promise<{ project: string; note?: string }> {
+    const project = createTestProject();
+    projects.push(project);
+    const other = "a made-up list of birthdays to remember";
+    expect((await say(project, secondAsks ? `/aidlc compose "${other}"` : "a made-up note in another chat", "claude",
+      { session: SECOND_SESSION })).status).toBe(0);
+    if (secondAsks) {
+      const asked = await next(project, ["compose", other], { session: SECOND_SESSION });
+      expect(String(asked.directive?.message), asked.out).toContain("aidlc-composer-agent");
+    }
+    expect((await say(project, `/aidlc compose "${TASK}"`, "claude")).status).toBe(0);
+    let step = await next(project, ["compose", TASK]);
+    const follow = proposalFollowUp(step.directive);
+    if (follow !== null) step = await next(project, follow);
+    expect(String(step.directive?.message), step.out).toContain("aidlc-composer-agent");
+    await Bun.sleep(1100);
+    const target = composerProposalPath(project);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, JSON.stringify({ stages, ...proposal }), "utf-8");
+    const checked = await exec(
+      [process.execPath, DISPATCHER, "engine", "graph", "validate-grid", "--project-type", "greenfield", ...route],
+      { cwd: project, env: env(project) },
+    );
+    expect(checked.status, `${checked.stdout}${checked.stderr}`).toBe(0);
+    return { project, note: (JSON.parse(checked.stdout) as { summary: { skipped_note?: string } }).summary.skipped_note };
+  }
+  const customPlan = (opts: { secondAsks?: boolean } = {}): Promise<{ project: string; note?: string }> =>
+    planKept({ ...grids().express.stages, "functional-design": "EXECUTE" }, { scopeSettings: SETTINGS, depth: "minimal" },
+      ["--custom", "--guard-policy", "off"], opts);
+
+  test("the box the asking chat opens before it answers shows the plan check's line under its question, on the terminal and under the SDK", async () => {
+    const { project, note } = await customPlan();
+    expect(note ?? "").toStartWith("This plan skips ");
+    for (const extra of [CLI, SDK]) {
+      const shown = await beforeBox(project, planBox(), extra);
+      expect(shown, JSON.stringify(extra)).toEqual({ ...planBox(), question: `${QUESTION}\n\n${note}` });
+    }
+  });
+
+  test("a plan that matches a stock plan gets nothing in its box", async () => {
+    const { project, note } = await planKept(grids().express.stages, { scopeSettings: EXPRESS_SETTINGS },
+      ["--matched", "express", "--guard-policy", "off"]);
+    expect(note).toBeUndefined();
+    expect(await beforeBox(project, planBox())).toBeNull();
+    expect(await beforeBox(project, planBox(), SDK)).toBeNull();
+  });
+
+  test("another chat's box gets nothing, and the asking chat's answer keeps the box as shown and ends the line", async () => {
+    const { project, note } = await customPlan({ secondAsks: true });
+    // The other chat's own plan question is still open, so only the chat the
+    // kept plan's request names keeps the line out of its box.
+    expect(openPlanQuestion(project, SECOND_SESSION)).not.toBeNull();
+    expect(await beforeBox(project, planBox(), CLI, SECOND_SESSION)).toBeNull();
+    const shown = await beforeBox(project, planBox());
+    expect(shown?.question).toBe(`${QUESTION}\n\n${note}`);
+    await answered(project, shown as Box, "Approve");
+    const picked = listMessages(project).filter((message) => message.session === SESSION && message.source === "picker");
+    expect(picked.length, JSON.stringify(picked)).toBe(1);
+    expect(picked[0].picker?.map((entry) => [entry.question, entry.reply === null ? null : personsWordsText(entry.reply)]))
+      .toEqual([[`${QUESTION}\n\n${note}`, "Approve"]]);
+    // Answered: a box after it, such as the name to save the plan under, is the agent's own.
+    expect(await beforeBox(project, planBox("What should the saved plan be called?"))).toBeNull();
+  });
+
+  test("a question with no room left for the line, and another harness, leave the box as written", async () => {
+    const { project, note } = await customPlan();
+    const long = `${QUESTION} ${"Say which way you would like to go with it. ".repeat(60)}`.slice(0, 1995);
+    expect(long.length + 2 + (note ?? "").length).toBeGreaterThan(2000);
+    expect(await beforeBox(project, planBox(long))).toBeNull();
+    expect(await beforeBox(project, planBox(), { ...CLI, AIDLC_HARNESS_NAME: "codex" })).toBeNull();
   });
 });

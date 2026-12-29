@@ -840,7 +840,9 @@ describe("t295 flags section", () => {
     // One way back everywhere: the no-layer clear (at the person's own terminal
     // it clears every file that records the switch), the form every other line
     // and the skills name.
-    expect(mine.stdout).toContain("To undo: bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes");
+    expect(mine.stdout).toContain(
+      `To undo: ${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes")}`,
+    );
     expect(mine.stdout).not.toContain("--clear-bypass AIDLC_DISABLE_SENSORS --local --yes");
     expect(bypasses("aidlc.settings.local.json")).toEqual(["AIDLC_DISABLE_SENSORS"]);
     expect(bypasses("aidlc.settings.json")).toBeUndefined();
@@ -922,7 +924,7 @@ describe("t295 flags section", () => {
     expect(said[0]).toStartWith(
       "The review freeze check (it stops edits to work you already approved) is still off: " +
         "the switch is recorded in aidlc.settings.local.json. To clear it there: " +
-        "bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes",
+        withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes"),
     );
     expect(aimed.stdout).not.toContain("stays on");
     expect(existsSync(shared)).toBe(false);
@@ -970,7 +972,7 @@ describe("t295 flags section", () => {
 
   const STILL_OFF_LOCALLY = "The review freeze check (it stops edits to work you already approved) is still off: " +
     "the switch is recorded in aidlc.settings.local.json. To clear it there: " +
-    "bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes";
+    withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes");
 
   test("a clear aimed at the shared file with the message it was asked in says the file that keeps the check off", () => {
     const { flags, local, shared, recorded } = heldOffLocally();
@@ -1291,6 +1293,15 @@ describe("t295 project section", () => {
     );
   });
 
+  // GitHub Copilot's copy tree writes its launch's config argument in double quotes.
+  test("a GitHub Copilot copy tree's completion line names its own launch", () => {
+    const copilot = temp("aidlc-t295-copilot-completions-");
+    cpSync(join(DIST, "copilot"), copilot, { recursive: true });
+    expect(completionInstruction(copilot, ".aidlc", "bash")).toBe(
+      `eval "$(${withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts system completions bash", "copilot")})"`,
+    );
+  });
+
   test("MCP consent is rerunnable and --yes never adds defaults", () => {
     const project = install("claude", "none");
     const noConsent = run([
@@ -1479,6 +1490,27 @@ describe("t295 project section", () => {
     // Nothing was recorded before, so --reset puts it back exactly.
     expect(result.stdout).toContain("config project --reset --yes");
     expect(result.stdout).toContain(`Updated. Your open work (default/${dirName}) carries on.`);
+  });
+
+  test("config project --plugins uses singular for one unknown name and plural for multiple", () => {
+    const project = install();
+    for (const [pluginsArg, expected] of [
+      ["no-such-plugin", "unknown plugin name: no-such-plugin; installed plugins: "],
+      ["dup,dup", "unknown plugin name: dup; installed plugins: "],
+      ["alpha,beta", "unknown plugin names: alpha, beta; installed plugins: "],
+    ] as const) {
+      const result = run([
+        "config",
+        "project",
+        "--project-dir",
+        project,
+        "--plugins",
+        pluginsArg,
+        "--yes",
+      ], project, runtimeEnv());
+      expect(result.status, pluginsArg).toBe(2);
+      expect(result.stdout, pluginsArg).toContain(expected);
+    }
   });
 });
 

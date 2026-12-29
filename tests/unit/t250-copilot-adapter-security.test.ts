@@ -131,7 +131,7 @@ const AUDIT_TOOL_STUB = `export function appendAuditEntry(_k: string, _d: unknow
 const LIB_TOOL_STUB = `import { join } from "node:path";
 // The engine's own reading of a line is pure, so the rig uses the real one, and
 // the real in-process hook runner, which runs the stub guards beside it.
-export { beforeDelimiter, boundDirectiveMessage, ENGINE_OWNED_STATE_TRANSITIONS, nextLineFlags, readOrchestratorLauncherOptions, runHookHere, sessionsDir, validSessionId } from ${JSON.stringify(join(REPO_ROOT, "core", "tools", "aidlc-lib.ts"))};
+export { beforeDelimiter, boundDirectiveMessage, ENGINE_OWNED_STATE_TRANSITIONS, hostTemplateOrigin, nextLineFlags, readOrchestratorLauncherOptions, runHookHere, sessionsDir, validSessionId } from ${JSON.stringify(join(REPO_ROOT, "core", "tools", "aidlc-lib.ts"))};
 export function decideFence(): { decision: "hold" | "stand-aside" } {
   return { decision: process.env.T250_STATE_TRANSITION_STANDS_ASIDE === "1" ? "stand-aside" : "hold" };
 }
@@ -177,7 +177,8 @@ export function enterHookWorkflow(projectDir: string, sessionId?: unknown) {
 }
 export function hookStandsOutside(): boolean { return false; }
 export function recordHookDrop(): void {}
-export function recordPreWorkflowHeartbeat(): void {}\n`;
+export function recordPreWorkflowHeartbeat(): void {}
+export function writeSessionPidAncestry(): void {}\n`;
 
 interface Scratch {
   projectRoot: string;
@@ -205,6 +206,7 @@ function scratch(): Scratch {
   writeFileSync(join(toolsDir, "aidlc-audit.ts"), AUDIT_TOOL_STUB, "utf-8");
   writeFileSync(join(toolsDir, "aidlc-question-store.ts"), QUESTION_STORE_STUB, "utf-8");
   writeFileSync(join(toolsDir, "aidlc-lib.ts"), LIB_TOOL_STUB, "utf-8");
+  writeFileSync(join(toolsDir, "aidlc-record-core.ts"), "export function writeChatUnlessNamed(): void {}\n", "utf-8");
   copyFileSync(RUNTIME_PATHS_SRC, join(toolsDir, "aidlc-runtime-paths.ts"));
   writeFileSync(join(toolsDir, "aidlc-launcher-voucher.ts"), `export * from ${JSON.stringify(LAUNCHER_VOUCHER_SRC)};\n`, "utf-8");
   for (const source of DISPATCHER_SRCS) copyFileSync(source, join(toolsDir, basename(source)));
@@ -607,6 +609,45 @@ describe("t250 Copilot adapter security (fail-open + path confinement)", () => {
         hook_event_name: "PostToolUse",
         tool_name: "insert_edit_into_file", // → Edit
         tool_input: { path: "src/legit.ts" },
+      });
+      expect(r.code).toBe(0);
+      expect(reached(s.captureDir, "aidlc-write-audit-log.ts")).toBe(1);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  test("8a: an extended-length Windows cwd still confines plain-form paths", () => {
+    if (process.platform !== "win32") return;
+    const s = scratch();
+    try {
+      // Copilot desktop reports the session root as \\?\C:\..., while the
+      // agent writes ordinary C:\... paths. Both spellings name the same file.
+      const r = runAdapter(s, "post-tool", {
+        cwd: `\\\\?\\${s.projectRoot}`,
+        hook_event_name: "PostToolUse",
+        tool_name: "insert_edit_into_file", // → Edit
+        tool_input: { path: join(s.projectRoot, "src", "legit.ts") },
+      });
+      expect(r.code).toBe(0);
+      expect(reached(s.captureDir, "aidlc-write-audit-log.ts")).toBe(1);
+    } finally {
+      s.cleanup();
+    }
+  });
+
+  test("8b: an extended-length prefix written with forward slashes still confines in-project paths", () => {
+    if (process.platform !== "win32") return;
+    const s = scratch();
+    try {
+      // Windows reads //?/C:/... as the same file as C:\..., so a target the
+      // agent spells that way is inside the project too.
+      const forwardSlashed = `//?/${s.projectRoot.replaceAll("\\", "/")}/src/legit.ts`;
+      const r = runAdapter(s, "post-tool", {
+        cwd: `\\\\?\\${s.projectRoot}`,
+        hook_event_name: "PostToolUse",
+        tool_name: "insert_edit_into_file",
+        tool_input: { path: forwardSlashed },
       });
       expect(r.code).toBe(0);
       expect(reached(s.captureDir, "aidlc-write-audit-log.ts")).toBe(1);

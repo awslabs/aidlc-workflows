@@ -22,10 +22,12 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { AuditShardEvent } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { PREVIEW_POLICY_TAG } from "../../dist/claude/.claude/tools/aidlc-artifact-resolution.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { cleanupTestProject, proposalFollowUp, REPO_ROOT, setupIntegrationProject } from "./fixtures.ts";
 import { COPY_LAUNCH_CONFIG } from "./copy-launch.ts";
 import { PersonTurnLedger } from "./person-turns.ts";
+import { lookedAgain, looksAgainIn, type Taken } from "./look-again.ts";
 import { testGuardEnvironment } from "./runner-profile.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import kiroManifest from "../../harness/kiro/manifest.ts";
@@ -38,6 +40,7 @@ export type Directive = Record<string, unknown> & { kind?: string };
 type AuditReader = Pick<
   typeof import("../../dist/claude/.claude/tools/aidlc-lib.ts"),
   "auditBlockField" | "readAuditShardEvents" | "classifyRuntimeCompileCommand" | "findStageBySlug" | "summaryConfirmationOwed"
+  | "personsWordsText"
 >;
 let reader: AuditReader | undefined;
 function lib(): AuditReader {
@@ -45,6 +48,13 @@ function lib(): AuditReader {
   return reader;
 }
 export const field = (block: string, name: string): string | null => lib().auditBlockField(block, name);
+
+type MessageStore = Pick<typeof import("../../dist/claude/.claude/tools/aidlc-message-store.ts"), "listMessages">;
+let store: MessageStore | undefined;
+function messageStore(): MessageStore {
+  store ??= require("../../dist/claude/.claude/tools/aidlc-message-store.ts") as MessageStore;
+  return store;
+}
 
 // ---------------------------------------------------------------------------
 // Expectations, read from the source
@@ -688,6 +698,12 @@ export interface StandInOptions {
   atGate?: (stage: string, unit: string | null, agent: AgentStandIn) => void;
   /** Follow each refusal's named step instead of stopping (the guard matrix). */
   followRefusals?: boolean;
+  /**
+   * Take a step whose look at the team's repositories did not come back once more, after the person's /aidlc
+   * (look-again.ts): on unless false, and never on an unattended host. False for a case that keeps a repository
+   * unreachable, broken or slow on purpose, reads an offer or a question the engine puts once, or counts the looks.
+   */
+  lookAgain?: boolean;
   /** The drive returns when the person stops for the day, before their next chat; `resume` carries on from there. */
   pauseAtStop?: boolean;
   /** The drive returns at the first directive this picks, before the stand-in acts on it. */
@@ -749,6 +765,7 @@ export class AgentStandIn {
   private readonly pauseAtStop: boolean;
   private readonly until?: StandInOptions["until"];
   private paused = false;
+  private readonly lookAgain: boolean;
 
   constructor(
     readonly host: ScopeHost,
@@ -767,6 +784,7 @@ export class AgentStandIn {
     this.followRefusals = options.followRefusals ?? false;
     this.pauseAtStop = options.pauseAtStop ?? false;
     this.until = options.until;
+    this.lookAgain = options.lookAgain ?? true;
   }
 
   /**
@@ -777,7 +795,7 @@ export class AgentStandIn {
   private named(dev: string, installed = dev): RegExp {
     const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
     const prefix = this.host.launcher === null
-      ? `bun (?:--config=\\S+ --no-env-file )?${literal(`${this.host.dir}/tools/`)}${dev}`
+      ? `bun (?:--config=\\S+ --no-env-file |"--config=[^"\\s]+" --no-env-file )?${literal(`${this.host.dir}/tools/`)}${dev}`
       : `${literal("aidlc ")}${installed}`;
     return new RegExp(`\`(${prefix})\``);
   }
@@ -947,9 +965,23 @@ export class AgentStandIn {
     return true;
   }
 
-  /** `next`, following load-steering continuations as the skill does. */
+  /**
+   * `next`, following load-steering continuations as the skill does. A step whose look at the team's repositories
+   * did not come back is taken once more after the person's /aidlc (look-again.ts), unless the stand-in was made with
+   * `lookAgain: false` or its host runs unattended.
+   */
   next(...args: string[]): Directive {
-    return this.follow(this.host.engine("orchestrate", "next", ...args));
+    const first = this.taken(() => this.follow(this.host.engine("orchestrate", "next", ...args)));
+    if (!this.lookAgain || !looksAgainIn(this.host.env)) return first.step;
+    return lookedAgain(first, () => this.taken(() =>
+      this.fromTurn(this.person.say("/aidlc")) ?? this.follow(this.host.engine("orchestrate", "next", ...args))), args, this.host.proj);
+  }
+
+  /** A step, and every directive it printed on the way to it, that one last. */
+  private taken(step: () => Directive): Taken<Directive> {
+    const from = this.directives.length;
+    const d = step();
+    return { step: d, passed: this.directives.slice(from) };
   }
 
   /** The directive a `next` printed, after its load-steering continuations. */
@@ -1456,15 +1488,38 @@ export class AgentStandIn {
     const path = join(this.host.proj, questions);
     if (existsSync(path) && /^\[Answer\]:[ \t]*\S/m.test(readFileSync(path, "utf-8"))) return;
     this.host.write(questions, questionsText(stage, ""));
-    this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
-      "--options", "Guide me,I'll edit the file,Chat", ...unit);
-    const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
-      ["Guide me", "I'll edit the file", "Chat"], this.answers.questionMode(stage));
-    this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
-    this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
-    const answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
-    this.host.write(questions, questionsText(stage, answer));
-    this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+    let answer: string;
+    if (String(d.answer_mode_note ?? "").includes("choosing for them")) {
+      // The person left the questions to the agent for the later stages too:
+      // the step says to choose for them, and the answer stands on that.
+      answer = "A";
+      this.host.write(questions, questionsText(stage, answer));
+      this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+    } else {
+      this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
+        "--options", "Guide me,I'll edit the file,Chat", ...unit);
+      const words = this.answers.questionMode(stage);
+      const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
+        ["Guide me", "I'll edit the file", "Chat"], words);
+      // The stand-in's reading of their own words, where a live agent reads
+      // them: words that name the later stages leave the questions to it.
+      if (/later stages/i.test(words)) {
+        const theirs = messageStore().listMessages(this.host.proj)
+          .filter((message) => lib().personsWordsText(message.words ?? message.text) === words).at(-1);
+        if (!theirs) this.fail(`no message record holds the person's words: ${words}`, d);
+        this.must("log", "answer", "--stage", stage, "--details", "Use your recommendations", "--later-stages",
+          "--on-instruction", "--message", theirs.id, ...unit);
+        answer = "A";
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+      } else {
+        this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
+        this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
+        answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+      }
+    }
     const ceremony = d.ceremony as Record<string, string> | undefined;
     if (ceremony?.summary_confirmation === "on" && sourceStage(stage)?.summaryConfirmation) {
       this.host.write(questions, questionsText(stage, answer, ""));
@@ -1852,6 +1907,10 @@ function artifactText(path: string, stage: string): string {
   const name = path.split("/").pop() ?? path;
   if (SHAPED_ARTIFACTS[name]) return SHAPED_ARTIFACTS[name];
   if (name.endsWith(".json")) return "{}\n";
+  // Refined Mockups' preview, as the stage says to write it: the policy tag first in its head.
+  if (name.endsWith(".html")) {
+    return `<!doctype html><html><head>${PREVIEW_POLICY_TAG}<title>${stage}</title></head><body>Written by the scope run.</body></html>\n`;
+  }
   return `# ${name.replace(/\.md$/, "")}\n\n## Overview\n\nWritten by the scope run for ${stage}.\n\n## Details\n\n- Covers FR1.\n`;
 }
 

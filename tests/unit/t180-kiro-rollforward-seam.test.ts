@@ -725,8 +725,10 @@ describe("t180 verb-intercept relay says the lines waiting for this chat", () =>
   const turn = (dir: string, args: string) =>
     runAdapter(dir, "verb-intercept", { session_id: SID, prompt: promptWithNext(args), cwd: dir }, chat);
   const personLinesPath = (dir: string) => join(dir, "aidlc", ".aidlc-engine", "sessions", `${SID}.person-lines`);
+  // A line a step or a relay has said stays on the record marked handed, and only a reply line handed still waits.
   const waiting = (dir: string): string[] => existsSync(personLinesPath(dir))
-    ? (JSON.parse(readFileSync(personLinesPath(dir), "utf-8")) as { lines: Array<{ line: string }> }).lines.map((l) => l.line)
+    ? (JSON.parse(readFileSync(personLinesPath(dir), "utf-8")) as { lines: Array<{ line: string; handed?: true; reply?: true }> })
+      .lines.filter((l) => l.handed !== true || l.reply === true).map((l) => l.line)
     : [];
   const count = (text: string, part: string) => text.split(part).length - 1;
 

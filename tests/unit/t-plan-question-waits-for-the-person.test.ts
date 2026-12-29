@@ -194,6 +194,24 @@ describe("t-plan-question-waits-for-the-person", () => {
     expect(startsWork(next(proj, answerArgs(ask.confirm_command), env))).toBe(true);
   });
 
+  // With Claude Code's question auto-continue timeout on, the plan question's
+  // box closes by itself when the person is away and the agent is told to go on
+  // by its own judgment. Nobody picked a plan, so none starts.
+  test("a Claude Code plan question box that ran out answers nothing: no plan starts until the person replies", () => {
+    proj = fresh();
+    const env = chatEnv(proj, SESSION);
+    const ask = planQuestion(proj, env);
+    const questions = [{ question: "Which plan?", header: "Plan", multiSelect: false,
+      options: [{ label: 'Go ahead with the "bugfix" plan' }, { label: "Use a different plan" }] }];
+    hook(proj, SESSION, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions },
+      tool_response: { questions, answers: {}, annotations: {}, afkTimeoutMs: 60000 },
+    });
+    expect(waits(next(proj, answerArgs(ask.confirm_command), env))).toBe(true);
+    typed(proj, SESSION, "1");
+    expect(startsWork(next(proj, answerArgs(ask.confirm_command), env))).toBe(true);
+  });
+
   test("a Claude Code wake-up after the question is no reply once its own row is on record; the person's reply is", () => {
     proj = fresh();
     const env = chatEnv(proj, SESSION);

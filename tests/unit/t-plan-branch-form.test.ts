@@ -23,6 +23,7 @@ import {
   makePlanHome,
   makePlanHomeWithRemote,
   next,
+  ORCH,
   planRefOf,
   recordHostOf,
   refundsTaken,
@@ -130,7 +131,8 @@ describe("a record its repository holds as a branch", () => {
     const object = join(host, "objects", later.slice(0, 2), later.slice(2));
     expect(existsSync(object)).toBe(true);
     unlinkSync(object);
-    board(home.dir, "lead-2");
+    // Taken as it is: the look fails on purpose here, and a look once more would fail the same way.
+    next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "lead-2" }, [], ORCH, { lookAgain: false });
     expect(leadsCopy(home.dir, host, home.id8, "refunds")).toBe(tip);
   });
 });

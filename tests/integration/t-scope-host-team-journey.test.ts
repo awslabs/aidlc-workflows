@@ -33,7 +33,7 @@ import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { type HostName, hostFor, OpencodeScopeHost } from "../harness/scope-hosts.ts";
-import { AgentStandIn, type Directive, PersonScript } from "../harness/scope-run.ts";
+import { AgentStandIn, type Directive, PersonScript, type StandInOptions } from "../harness/scope-run.ts";
 import {
   cleanupTeamBuild,
   cloneCode,
@@ -238,12 +238,13 @@ function choose(team: Team, question: string, choices: Array<{ label: string; co
 
 // The lead's chat at the home; the journey ends at the first step after Build
 // and Test (the fixture's state lists Construction only).
-function homeStandIn(home: Home) {
+function homeStandIn(home: Home, options: Pick<StandInOptions, "lookAgain"> = {}) {
   const host = hostFor("claude", home.dir, GIT_ENV);
   const person = new PersonScript(host);
   const agent = new AgentStandIn(host, person, {
     units: PLAN.map((p) => p.unit),
     until: (d: Directive) => d.kind === "run-stage" && d.stage !== "build-and-test",
+    ...options,
   });
   host.sessionStart("startup");
   return { host, person, agent };
@@ -334,7 +335,7 @@ describe("one piece of work, a team on every tool", () => {
     const board = lead.agent.next();
     expect(board.kind, JSON.stringify(board)).toBe("print");
     expect(String(board.narration)).toContain("- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)");
-    expect(String(board.narration)).toContain("- reporting, open: waiting for someone to take it");
+    expect(String(board.narration)).toContain("- reporting: waiting for refunds");
 
     // Each repo merges its own way.
     for (const p of FIRST) for (const { repo, merge } of p.repos) mergeOnHost(hosts[repo], p.unit, merge);
@@ -488,7 +489,7 @@ describe("a teammate on Copilot CLI and the open Units", () => {
     expect(readFileSync(join(sam.dir, "aidlc", "active-space"), "utf-8").trim()).toBe("web");
     // The lead's board: refunds with alice, checkout-ui open, and the note
     // naming the command that builds an open Unit at the lead's project.
-    const lead = homeStandIn(home);
+    const lead = homeStandIn(home, { lookAgain: false });
     lead.person.say("/aidlc");
     const board = lead.agent.next();
     expect(board.kind, JSON.stringify(board).slice(0, 400)).toBe("print");

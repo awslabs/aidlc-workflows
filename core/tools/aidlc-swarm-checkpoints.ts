@@ -221,7 +221,10 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     (row) => !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
   ));
   if (unreadable.length) throw new Error("Swarm checkpoint audit evidence is unreadable.");
-  const verificationCommand = shared ? shared.verificationCommand : authorizedVerificationCommand(pd, state, rows);
+  // Batches already checked and approved are read with the command the record approved, in this copy or another:
+  // only running it needs this copy's approval, and swarm check and finalize ask for that.
+  const verificationCommand = shared ? shared.verificationCommand ?? shared.approvedElsewhere
+    : authorizedVerificationCommand(pd, state, rows) ?? authorizedVerificationCommand(pd, state, rows, "elsewhere");
   const workflow = shared ? shared.workflow : latest(rows.filter((row) => row.event === "WORKFLOW_STARTED"));
   if (!workflow) errors.push("A current, unambiguous WORKFLOW_STARTED record is required.");
   const floor = latestMainWorkflowStageRunFloorForProject(pd, STAGE, false, undefined, rows);

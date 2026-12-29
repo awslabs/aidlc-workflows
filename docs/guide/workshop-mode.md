@@ -70,7 +70,8 @@ for a person or a team to take; when that is asked for later, the Units not star
 started stays with this session. Team approvals come after every stage (`per-stage`)
 unless the lead asks for one approval at the end of each Unit
 (`set-unit-gate-rhythm unit-end`) before the first team approval question;
-the first team step offers it. On the claim flow, while nobody has
+the first team step offers it. That change is made only when the lead asks for it; the agent cannot
+make it on its own, and a run with nobody there never does, because it means fewer approvals. On the claim flow, while nobody has
 taken a Unit, that step also says once that this session builds the Units
 here, starting with the first DAG Unit (the walking skeleton, when the scope
 runs one). With a shared remote, the step that would start a Unit here asks
@@ -103,7 +104,11 @@ a protected main, before any team starts.
 
 When the scope records `skeleton: on`, the first DAG Unit is the walking
 skeleton. It runs on unscoped main before claims open and needs no merge-back
-gate; claims open once its Unit Progress row on the pushed main is complete.
+gate. Claims open once you have approved it. Where the work has code repos of
+its own, that is when you share the plan, or at your approval when that comes
+later. Where it has none and its code is in the workspace's own repository, it
+is once that code is in the branch the work merges into; the share sends it
+there with the plan.
 With `skeleton: off`, or `Skeleton Stance: off` recorded in the work's state,
 dependency-ready Units open immediately. When the team's practices answer
 whether to build a thin end-to-end slice first, that answer is read at the
@@ -170,7 +175,11 @@ question is not put again; ask again when it can be reached. A Unit you add to
 the plan after sharing it is not in the shared plan until you share again, so
 the question comes back once, naming it. Until
 you answer it, the board asks whether whoever builds a Unit approves it after every
-stage, as it does by default, or once at the end of each Unit.
+stage, as it does by default, or once at the end of each Unit. Whoever takes a
+Unit needs AI-DLC 2.12 or newer on their computer. On an older one, asking which
+Units they can take is answered once with the question whether to update AI-DLC
+now and carry on; AI-DLC itself asks them to update only once your records under
+`aidlc/` are on main (commit and push them, as `aidlc doctor` says).
 
 Claims open by dependency batch. "Delivery planning is complete" does not mean
 every Unit is claimable; a Unit remains blocked until every `depends_on` row is
@@ -286,9 +295,10 @@ Normal scoped `next`, lifecycle, review, and gate work is offline-first. Network
 access is confined to explicit claim, share, publish, status, pin, and merge-ref
 verification operations, and to the board on a checkout that holds no Unit
 claim: each `/aidlc` there in team mode fetches the teams' claim refs, and only
-those, from the shared remote (best effort, a few seconds at most, no prompt;
-when the remote does not answer, the board says once that it shows what this
-clone last saw).
+those, from the shared remote (it waits up to five seconds for an answer, up to
+thirty on a computer where that remote has lately been slow or silent, and never
+asks you to sign in; when no answer comes in that time, the board says once that
+it shows what this clone last saw).
 
 ### Claim, build, and publish
 
@@ -404,14 +414,17 @@ with git object plumbing, not by merging or creating a worktree:
 - `UNIT_COMPLETED` receipts for active stages;
 - team gate approvals at the claim rhythm;
 - each required review's `READY` verdict, or the team's approval of the stage
-  after a review that stayed `NOT-READY`, accepting its open findings (an
-  approval that asked for a finding to be fixed waits for the next review). The
+  after a review that stayed `NOT-READY`, with its open points left open,
+  accepted or set aside as not applying (an approval that asked for a point to
+  be fixed, or said a fixed one is not, waits for the next review). The
   evidence's `reviewers_ready` holds only stages approved with nothing open;
   `reviewers_approved_over_concerns` names every stage approved with a finding
   open, under either verdict, with each finding's id, severity and what the
   approval recorded for it;
 - for a Unit that ran Code Generation, the plan fingerprint and either its
-  approval or the record that it was built with plan approval off;
+  approval or the record that it was built with plan approval off, a
+  `unit-test-instructions.md` that is not blank, and a Testing Contract in the
+  plan that still matches the project's current one;
 - the candidate state row;
 - the transportable team audit shard;
 - a merge with main that leaves no file in conflict, tried with
@@ -421,7 +434,8 @@ with git object plumbing, not by merging or creating a worktree:
   bring the owner nothing).
 
 **Trust model.** The claim-bound team shard may carry that team's own
-attempt-keyed `UNIT_COMPLETED`, team-gate, and reviewer receipts. Those rows are
+attempt-keyed `UNIT_COMPLETED`, team-gate, reviewer, and plan approval
+(`PLAN_APPROVAL_RECORDED`, `PLAN_APPROVAL_SKIPPED`) receipts. Those rows are
 team assertions: pin re-verifies required artifacts and fingerprints, and the
 human reviews the remaining trust at the pinned merge gate. A team shard may
 never carry `HUMAN_TURN`, `MERGE_DISPATCH_*`, `UNIT_MERGED`, a unit-merge gate,
@@ -567,8 +581,8 @@ and no incomplete merge transaction remains, main resumes the normal
 Construction walk.
 
 When a fresh clone has several intents and no active-intent cursor, the picker
-annotates a mixed team workspace with statuses such as `team construction, 2
-units claimable` and `parked at code-generation`. Finished intents are left out
+annotates a mixed team workspace with statuses such as `built by teams, 2 Units
+open to take` and `paused at Code Generation`. Finished intents are left out
 of the picker in every workspace, because they have nothing left to carry on;
 `/aidlc intent list` still shows them. Every other piece of work is listed with
 where it stands (`at Requirements Analysis`). A bare `/aidlc` or `/aidlc --resume` there always asks; it
@@ -634,6 +648,17 @@ For team work on a remote, whatever repository its code is in (code repos of
 its own, or the workspace's own repository), choosing **Several teams or people** records
 `Home Location`, and whoever takes a Unit builds it as a piece of work of its own.
 Each of them needs to reach the lead's project's repository with their own login.
+
+Each repo's Units start from, and are merged back into, one branch: the one your
+team named for that repo (its line in team.md), else the repo's default branch.
+The share question names them ("Work on the Units starts from the main branch in
+checkout and the develop branch in billing, and is merged back into the same
+branch; tell me if one of them should be a different branch."); name another and
+AI-DLC writes it in your team.md. Everyone who takes a Unit starts from that
+branch, whatever their own clone's default is, and a Unit counts as merged once
+it is in that branch. When code you have in a repo has not reached that branch
+yet (commits not pushed or merged, or changes not committed), the share question
+says so, and your board says it while a Unit there is left to take.
 
 Before Build and Test at the lead's project, when this checkout does not have
 every merged Unit yet (on the workspace's own repository, your main is behind
@@ -714,6 +739,8 @@ another, ask about one) act on it at once, and words that ask what is left get
 the Units it can start. At the lead's
 project, the learnings question's first choice
 reads **Yes, for this project, and offered to whoever takes a Unit**.
+Taking a Unit needs AI-DLC 2.12 or newer on your computer; with an older one,
+AI-DLC asks once whether to update it now and carry on.
 
 - **A clone of the lead's own workspace**: the lead's work is here too, and its
   Units are offered to take. **Carry on <work> here, as the lead** is offered
@@ -749,8 +776,8 @@ taken is offered, once each. A Unit that waits on another is listed as waiting
 until that Unit is done at the lead's project, and a Unit already being built is
 listed with who took it and where (a build in a default space by who took it
 alone), or as being built at the lead's project. AI-DLC reads the lead's project's claims as the
-lead's project has them now, once per chat and at each look while nothing is ready, so
-nobody has to fetch.
+lead's project has them now, once per chat, at each look while nothing is ready, and
+again at your next message when a look could not read them, so nobody has to fetch.
 
 Picking one runs `aidlc unit take <unit> --plan <work id> --from <address>`, the
 address of the code repository the plan is shared in. Its claim there is the take: the first take wins, and anyone after it is told who
@@ -764,8 +791,14 @@ notes stay theirs. A file the lead changed after its stage was approved goes as
 the lead changed it, and the take says so ("from what the lead approved, with
 the requirements as the lead changed them since"): its stage gets no approval
 time in `approved-inputs.md`, and at that share the lead hears that anyone
-already building keeps the version they have until the lead redoes that stage,
-which then sends it to them. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
+already building keeps the version they have until the lead tells AI-DLC to send
+it to them. The take also says who last changed the plan and
+when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
+where ana is the lead), and names any check the plan has off that you normally
+have on, such as plan approval, and that you can turn it back on
+(`/aidlc --plan-approval on`, or say so in the chat). A check that a strict
+Guard Policy in your team's rules keeps on is not named: it stays on. A check you
+turned off yourself for your next work is not named either. A build keeps the record its take wrote. The build records the lead's repos, cloned here or not
 yet. The lead's Inception shows as done there and does not run again, and its
 approvals stay the lead's. Your team approves its Unit the way the lead's
 work does: after every stage, or once at its end.
@@ -792,7 +825,9 @@ work does: after every stage, or once at its end.
   address) answers, one line says so and nothing is taken or sent. Once the
   lead's project records your Unit merged, the look that first brings that news
   says once "Your <unit> is merged."; status lists it as merged among your own
-  builds.
+  builds. Once the plan is closed, a bare `/aidlc` in your Unit's build tells you
+  when there is nothing left to take, with "Your <unit> is merged." once in each
+  chat.
 - A lead's project you can read but not push to, with nowhere else to push: the
   take goes on and the build starts, and one line, said once, gives git's reason
   and says your take is not written there, so someone else could still take the
@@ -807,7 +842,7 @@ work does: after every stage, or once at its end.
 - A repo the lead's work records that your workspace has no checkout of is
   said once, with where to clone it or how to give its path in
   `aidlc/repos.local.json`. When `repos.json` has its address, the build's first step
-  asks instead, once: "billing is not at ../billing yet, where repos.json puts
+  asks instead, once: "billing is not at /home/you/src/billing yet, where repos.json puts
   it. Do you want me to clone it there?" On your yes it is cloned there with your own git, and its
   files are nobody's change at the Unit's gates. While your own
   `repos.local.json` cannot be read, the take says what is wrong with it and
@@ -884,7 +919,8 @@ newer main after a turn-down), the push asks whether to replace it, keeping its
 pull request (`unit push --replace`, only over what this computer last pushed
 there, never over a commit someone else added), or to push a new branch. Where
 your take could not be written because that repository takes no push from you,
-and your clone of it has your fork as its one other remote, the step after the
+and your clone of it has your fork as its one other remote (not set to push
+to the plan's repository), the step after the
 take offers once to push a branch for the Unit to your fork early, with one
 empty commit on it, for a pull request you open yourself (`unit push
 --to-fork`); a replace of that branch later is known on this computer only. A
@@ -930,9 +966,11 @@ hook or your host refuses the record, the code stays pushed, the branch stays
 where the code's push left it, the line says so once in their words, and the
 record is yours to check in. The lead's merge check reads only the Unit's code.
 Pull and merge requests from branches made after AI-DLC's `.gitattributes` is
-on your default branch show that record folded and the code open (on GitHub,
-and on GitLab 16.11 or newer); a line of yours below AI-DLC's part in that file
-wins.
+on your default branch show the documents in AI-DLC's notes on the work folded
+and leave open, with the code, the work's audit trail, its entry in the list of
+work and where it stands (on GitHub, and on GitLab 16.11 or newer), so a
+reviewer reads what was approved and decided; a line of yours below AI-DLC's
+part in that file wins.
 
 Get it merged in each repo your usual way (a pull request, where your host has
 them): a merge commit, a squash or a rebase. The push also sends the result
@@ -947,13 +985,14 @@ or a Unit waits for someone to take it,
 and at each step that shows or acts on them, and
 checks every pushed Unit's repos against their integration branch, with the
 lead's own login and never a password prompt, then shows the board (when a
-remote cannot be reached, one line says the board may be behind):
+remote cannot be reached, one line says the board may be behind, and your next message
+looks again):
 
 ```text
 Units of checkout-revamp:
 - refunds, payments space: built by bea, checkout-api merged, billing not merged yet (1 of 2 merged)
 - checkout-ui, web space: building since 14 Nov, taken by sam
-- reporting, open: waiting for someone to take it
+- reporting: waiting for refunds
 ```
 
 Each take's row names the space its build is in (a take in a default space has
@@ -963,7 +1002,14 @@ gone quiet is plain to see.
 
 A Unit the lead's project builds itself reads where its Unit Progress has it:
 done once it is through its gate, the stage it is at, waiting for your
-approval while its gate is open, or not started yet. A look at the board on its
+approval while its gate is open, or not started yet. The shared plan shows it
+done from the moment you share the plan, or from your approval when that comes
+later (where it wrote code in the workspace's own repository, once that code is
+in the branch the work merges into), and the Units waiting on it open for the
+teams then. If the plan's
+repository cannot be reached or refuses the change, or after a run of one stage
+on its own, its row says so as a team's merge does ("not recorded yet: ...")
+and the Units waiting on it read "waiting for refunds". A look at the board on its
 own (`/aidlc team-board`) records nothing: a Unit whose repos it sees merged reads
 "not recorded yet", and the next step at the lead's project records it and opens
 the Units waiting on it; with no Unit of its own to build, that step starts
@@ -1184,24 +1230,51 @@ waits for your answer".
 An approved change is written into the lead's record, and the stages there
 that used it stay current, so nothing at the lead's project is asked again. Every team
 whose Unit's stages read it gets the new version on its claim (a Unit's build
-fetches its claim from the lead's project once per chat, and when it takes or pushes) and
-hears it once, on every Guard Policy; a team that pushed already hears it as a
+fetches its claim from the lead's project once per chat, when it takes or pushes, and again
+at your next message when a look could not read it) and
+hears it once, on every Guard Policy, with who made the change; a team that pushed already hears it as a
 fact, and the others hear the offer to redo a stage that used it:
-"Something Functional Design used changed after it finished. I'm carrying on
-with it as it is. Do you want me to redo Functional Design with the change?"
+"ana changed the requirements after Functional Design used them. I'm keeping
+Functional Design as it is and carrying on. Do you want me to redo it with the
+new requirements?"
 A team that edited its own copy and never sent that edit to the lead keeps its copy as
 it left it: the new version is put beside it (`<file>.from-lead.md`), said once,
 and when its result comes to the lead's project the lead hears once that the team's copy has its
-own edit, made on the version before the change.
+own edit, made on the version before the change. The same goes for a turned-down
+text the team put back in its copy.
 A team whose Unit was
 already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
-words.
+words. If the team's copy still holds exactly the turned-down text, AI-DLC puts
+the approved version back, on the computer the change was sent from; a copy
+edited since stays as they left it. A stage made with that text meanwhile is
+named, with the way to have it redone: "Functional Design was made with your
+change to the requirements, and I've left it as it is. Ask me if you want it
+redone with the approved ones."
+
+The lead can also change a shared input themselves, with no team proposing it:
+at their project they say the change, or edit their copy and ask AI-DLC to send
+it, and it reaches each team building with it as an approved change does, once.
+When the agent has written the text since the lead's last message, in their
+copy or in a file of its own, the change is not sent yet: AI-DLC says how long
+the new text is against the one on the plan and where it is, and it goes when
+the lead says yes. A lead who says they do not need to see it reads that line
+once too, and their yes sends it. Each send says the two lengths. A text in a
+file written before their message goes at once, as a draft they were shown
+does, and so does a copy the agent rewrote through a shell. To take a change
+back, ask the agent to send the text that was there before, from the plan's
+history or a team's copy.
 
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
 take hears "Nothing to take: the plan of <work> in <repository> is closed."
+A teammate whose Unit is merged hears the same at the end of their build when
+nothing is left to take; asking which Units they can take shows what any other
+plan in the workspace offers. While the plan is closed, every Unit the lead built with
+code in this repository is merged, and the lead is on the branch the work merges
+into, which holds those Units' files as last fetched from its remote, the end of
+their work names those Units and the branch each time they type `/aidlc`.
 A team with a Unit under way hears once who closed it and when, and its build
 stays: carry it on, or hand it back. An unarchive, or a step back at the lead's
 project, opens the plan again.
@@ -1234,8 +1307,9 @@ it says in one line who took which Unit. Nothing is asked again. The lead's proj
 take once its Units are being built: once when a chat starts, and once at each
 boundary between Units, however many steps that takes, so the lead never fetches
 for it and never starts a Unit a teammate took; once every Unit is built there,
-it no longer looks. Each look takes a few seconds at
-most, and nothing is said when the remote cannot be reached. The board names each
+it no longer looks. Each look waits up to five seconds for an answer, up to
+thirty on a computer where the remote has lately been slow or silent, and
+nothing is said when the remote cannot be reached. The board names each
 teammate by their own git name.
 
 The lead's sign-off is off by default. With `aidlc unit lead-sign-off on` at
@@ -1244,7 +1318,11 @@ as the result arrives ("refunds came back from bea: ... Sign it off?"),
 and the Unit counts as done only once it is signed off and every repo it
 changed has merged; the board says "waiting for your sign-off" meanwhile. The
 answer counts: after a **Not now** the question is not put again, and the board
-offers **Sign it off** once in each later chat. When solo work switches to
+offers **Sign it off** once in each later chat. When the team built the Unit
+with a setting your plan has otherwise (their own, for the work they took, or
+one they changed while building it), the question says so ("bea built it with
+sensors off, even though your plan has them on."); with the sign-off off, you
+hear it once in each chat until the Unit is merged. When solo work switches to
 teams because a teammate took a Unit, the one line the lead hears says they can
 ask for this; asked in their own words ("I want to sign off Bob's part myself"),
 AI-DLC switches it on, and the record keeps their words whole

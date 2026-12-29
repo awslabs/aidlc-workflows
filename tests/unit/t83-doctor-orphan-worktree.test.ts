@@ -760,7 +760,12 @@ describe("t83 doctor parked attempts", () => {
     const latestAge = Math.floor((Date.now() - Date.UTC(2024, 0, 1)) / 86_400_000);
     expect(result.code).toBe(baseline.code);
     expect(result.data.failed).toBe(baseline.data.failed);
-    expect(result.data.warnings).toBe(baseline.data.warnings);
+    // Each run times this box's own git starts, so the git start row alone may
+    // pass in one run and warn in the other; it is left out of the comparison.
+    const otherWarnings = (report: { data: { warnings: number; checks: Array<{ severity?: string; label: string }> } }) =>
+      report.data.warnings -
+      (report.data.checks.some((check) => check.severity === "warn" && check.label.startsWith("Git start time: ")) ? 1 : 0);
+    expect(otherWarnings(result)).toBe(otherWarnings(baseline));
     expect(result.data.parked_attempts).toHaveLength(1);
     const attempt = result.data.parked_attempts[0];
     expect(attempt).toMatchObject({

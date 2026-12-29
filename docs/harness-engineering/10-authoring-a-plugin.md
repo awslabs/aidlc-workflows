@@ -534,7 +534,11 @@ your stage prose names it the same way, `{{INVOKE}} test-pro-report`, which
 becomes the right form for each install.
 AI-DLC starts the script with its own runtime, the way doctor starts a doctor
 check: Bun on a copy install, the `aidlc` binary on a native one, with no shell
-in between, so it works in PowerShell, cmd, and POSIX shells alike. The script
+in between, so it works in PowerShell, cmd, and POSIX shells alike. On both
+installs AI-DLC does not load the project's `.env` files or read its
+`bunfig.toml` when it starts your script; if your script needs a value from a
+`.env` file, have it read that file itself (the project's folder is in
+`AIDLC_PROJECT_DIR`). The script
 gets every argument after the name, stdin, stdout, stderr, and its exit code
 passes through. `AIDLC_PROJECT_DIR`, `AIDLC_HARNESS_DIR`, and
 `AIDLC_PLUGIN_NAME` are set. On a native install an `aidlc` command the script

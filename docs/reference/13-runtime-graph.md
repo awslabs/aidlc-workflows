@@ -343,8 +343,9 @@ transition-class emit, and every compile re-derives it from the whole log.
 Five recovery sources, in human read order:
 
 1. **Artefact tree** (`<record>/<phase>/<stage>/`) — what was produced.
-2. **memory.md** (`<record>/<phase>/<stage>/memory.md`) — what the
-   conductor chose to capture.
+2. **memory.md** (`<record>/<phase>/<stage>/memory.md`, or
+   `<record>/construction/<unit>/<stage>/memory.md` for one Unit's step) —
+   what the conductor chose to capture.
 3. **audit/ shards** — the canonical event log; what actually happened.
 4. **aidlc-state.md**: the active-stage cursor.
 5. **runtime-graph.json** — the materialised view; faster to query
@@ -523,7 +524,7 @@ main's location. Its lifecycle is:
 - **The lifecycle that triggers compile** — the workflow / phase /
   stage transitions whose audit emits drive the compile hook. See
   [State Machine](12-state-machine.md).
-- **The audit log this graph is derived from** - the 144-event taxonomy
+- **The audit log this graph is derived from** - the 145-event taxonomy
   and the emitter registry. See [State Machine](12-state-machine.md)
   and the User Guide's [State and Audit
   Trail](../guide/10-state-and-audit.md).

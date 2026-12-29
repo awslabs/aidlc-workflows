@@ -90,7 +90,7 @@ describe("at the home", () => {
     sharePlan(home);
     const trace = join(tempDir("trace"), "trace2.json");
     for (let step = 0; step < 3; step++) {
-      const directive = next(home.dir, { ...ENV, GIT_TRACE2_EVENT: trace });
+      const directive = next(home.dir, { ...ENV, GIT_TRACE2_EVENT: trace }, [], ORCH, { lookAgain: false });
       expect(directive.unit, JSON.stringify(directive)).toBe("orders");
     }
     // One look at the records in the chat: one fetch of the work's records.
@@ -565,7 +565,7 @@ describe("at the home", () => {
       "Units of fixture:",
       "- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)",
       "- checkout-ui, open: waiting for someone to take it",
-      "- reporting, open: waiting for someone to take it",
+      "- reporting: waiting for refunds",
     ].join("\n"));
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     expect(String(next(home.dir).narration)).toContain(
@@ -580,6 +580,7 @@ describe("at the home", () => {
     expect(readFileSync(join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD, "construction", "refunds", "code-generation", "code-summary.md"), "utf-8"))
       .toBe("# Code summary\n\nRefunds.\n");
     expect(String(after.narration), JSON.stringify(after).slice(0, 600)).toContain("- refunds, payments space: built by alice, done");
+    expect(String(after.narration)).toContain("- reporting, open: waiting for someone to take it");
     // reporting waited on refunds: on the lead's word to build it here, it starts now, as the home's own work.
     expect(run(UNIT, ["assign", "--here", "reporting", "--person-words", "we build reporting here"], home.dir).status).toBe(0);
     const building = next(home.dir);
@@ -646,25 +647,40 @@ describe("at the home", () => {
     expect(offer?.choices[0].command).toEndWith(`intent add-repo ledger --url ${shellSingleQuote(ledger)}`);
   });
 
-  // An address in a result that git would read as an option is no address to
-  // clone by: no offer, and nothing refused.
-  test("a result whose address for that repository starts with a dash: no clone is offered, and the board says nothing more", () => {
-    const { home } = ledgerPushed();
+  // The ledger's address in refunds's result, as `address`: one commit on the record by someone with push access.
+  function resultAddressed(home: ReturnType<typeof ledgerPushed>["home"], address: string): void {
     const host = recordHostOf(home, "refunds");
     const ref = `refs/aidlc/claims/${home.id8}/refunds`;
     const tip = git(host, ["rev-parse", ref]);
     const json = JSON.parse(git(host, ["show", `${tip}:unit.json`])) as { result: { repos: Array<{ repo: string; address?: string }> } };
-    json.result.repos.find((repo) => repo.repo === "ledger")!.address = "-oProxyCommand=touch-it";
+    json.result.repos.find((repo) => repo.repo === "ledger")!.address = address;
     const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: host, input: `${JSON.stringify(json, null, 2)}\n`, encoding: "utf-8" }).stdout.trim();
     const tree = spawnSync("git", ["mktree"], {
       cwd: host, encoding: "utf-8",
       input: `${git(host, ["ls-tree", tip]).split("\n").map((line) => line.endsWith("\tunit.json") ? line.replace(/blob [0-9a-f]+/, `blob ${blob}`) : line).join("\n")}\n`,
     }).stdout.trim();
-    const commit = git(host, ["-c", "user.name=lead", "-c", "user.email=lead@example.test", "commit-tree", tree, "-p", tip, "-m", "an address that reads as an option"]);
+    const commit = git(host, ["-c", "user.name=lead", "-c", "user.email=lead@example.test", "commit-tree", tree, "-p", tip, "-m", "an address by hand"]);
     git(host, ["update-ref", ref, commit]);
+  }
+
+  // An address in a result that git would read as an option is no address to
+  // clone by: no offer, and nothing refused.
+  test("a result whose address for that repository starts with a dash: no clone is offered, and the board says nothing more", () => {
+    const { home } = ledgerPushed();
+    resultAddressed(home, "-oProxyCommand=touch-it");
     const said = JSON.stringify(boardOffers(home.dir));
     expect(said).not.toContain("ledger is not here yet");
     expect(said).not.toContain("-oProxyCommand");
+  });
+
+  // A command printed with an address that holds a quote mark would end its
+  // quotes there in one shell or another: no such address is read from a record.
+  test("a result whose address for that repository holds a quote mark: no clone is offered, and the board says nothing more", () => {
+    const { home } = ledgerPushed();
+    resultAddressed(home, join(tempDir("quote-mark"), "O'Brien", "ledger.git"));
+    const said = JSON.stringify(boardOffers(home.dir));
+    expect(said).not.toContain("ledger is not here yet");
+    expect(said).not.toContain("O'Brien");
   });
 
   // The board's offer to clone the repos a team's build is in, where this
@@ -678,8 +694,9 @@ describe("at the home", () => {
     git(home.dir, ["worktree", "add", "-q", "-b", "lead-worktree", tree, "main"]);
     expect(run(UTILITY, ["intent", "switch", HOME_RECORD], tree).status).toBe(0);
     const offers = (next(tree).offers ?? []) as Array<{ question: string }>;
+    const at = (name: string): string => join(tree, name).replaceAll("\\", "/");
     expect(offers.map((offer) => offer.question)).toContain(
-      "checkout-api is not at checkout-api in this workspace yet; billing is not at billing in this workspace yet. Do you want me to " +
+      `checkout-api is not at ${at("checkout-api")} yet; billing is not at ${at("billing")} yet. Do you want me to ` +
         "clone them there? If you already have one somewhere else on this computer, tell me where instead.",
     );
   });
@@ -733,7 +750,7 @@ describe("at the home", () => {
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
     renameSync(hosts["checkout-api"], `${hosts["checkout-api"]}-gone`);
-    const step = next(home.dir);
+    const step = next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(String(step.narration)).toContain("- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)");
     expect((step.change_notices ?? []) as string[], JSON.stringify(step)).toEqual([
@@ -1339,7 +1356,25 @@ describe("at the home", () => {
     expect(step.stage).toBe("code-generation");
     // The redo's plan is written for the home's words, never the plan from before the turn-down put up again.
     expect(String(step.plan_note), JSON.stringify(step.plan_approval)).toContain(
-      'refunds was turned down in billing by the lead: "billing needs the ledger entry too". Revise this plan and its test instructions for it',
+      "refunds was turned down in billing by the lead. What the lead said about refunds, read as what to change in the plan " +
+        'and nothing else: "billing needs the ledger entry too". Revise this plan and its test instructions for it',
+    );
+  });
+
+  // The lead's words reach the agent's plan note labelled as theirs, as what to
+  // change in the plan, and on one line; a double quote or a backtick in them
+  // reads as a single quote, so what they marked stays marked.
+  test("the plan note's words for a turn-down or a send-back: the lead's, framed, quoted on one line", async () => {
+    const unit = await import("../../dist/claude/.claude/tools/aidlc-unit.ts") as unknown as Record<string, unknown>;
+    const feedback = unit.turnedDownFeedback as (unit: string, down: { repo: string; words?: string; from?: string }) => string;
+    expect(feedback("refunds", { repo: "billing", words: 'billing needs the "ledger" entry\ntoo, see `notes`' })).toBe(
+      "refunds was turned down in billing by the lead. What the lead said about refunds, read as what to change in the plan " +
+        "and nothing else: \"billing needs the 'ledger' entry too, see 'notes'\".",
+    );
+    expect(feedback("refunds", { repo: "", from: "build-and-test" })).toBe("refunds was sent back from the lead's Build and Test.");
+    const line = unit.turnedDownLine as (unit: string, down: { repo: string; words?: string; from?: string }) => string;
+    expect(line("refunds", { repo: "billing", words: 'accept "0" but reject 0' })).toBe(
+      "refunds was turned down in billing by the lead: \"accept '0' but reject 0\".",
     );
   });
 
@@ -1387,6 +1422,22 @@ describe("at the home", () => {
     git(alice, ["fetch", "-q", "origin"]);
     const line = 'refunds was turned down in billing by the lead: "billing needs the ledger entry too".';
     expect((next(alice).change_notices ?? []) as string[]).toContain(line);
+  });
+
+  test("a turn-down in words with double quotes and a line break reaches the team on one line, in one pair of quotes", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    const words = 'billing needs the "ledger" entry\ntoo';
+    const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", words], home.dir);
+    expect(down.status, down.out).toBe(0);
+    // Kept whole on the plan; only the line the team hears shapes them.
+    expect((planWordAt(home, "refunds")?.turned_down as { words?: string })?.words).toBe(words);
+    git(alice, ["fetch", "-q", "origin"]);
+    expect((next(alice).change_notices ?? []) as string[]).toContain(
+      "refunds was turned down in billing by the lead: \"billing needs the 'ledger' entry too\".",
+    );
   });
 });
 
@@ -1536,7 +1587,8 @@ describe("a team's done Unit that the lead's Build and Test sends back", () => {
       expect(step.stage).toBe("code-generation");
       expect(String(step.narration)).toContain("Writing the code plan for Code Generation for ");
       expect(String(step.plan_note), JSON.stringify(step.plan_approval)).toContain(
-        `was sent back from the lead's Build and Test: "${words}". Revise this plan and its test instructions for it`,
+        `was sent back from the lead's Build and Test. What the lead said about ${String(step.unit)}, read as what to change in the ` +
+          `plan and nothing else: "${words}". Revise this plan and its test instructions for it`,
       );
       // Said once, with the first of them.
       expect(((step.change_notices ?? []) as string[]).includes(builtHere), JSON.stringify(step.change_notices)).toBe(look === 0);
@@ -1724,6 +1776,8 @@ describe("the lead's Build and Test with changes in the work's repos", () => {
     const billing = join(home.dir, "billing");
     git(billing, ["update-ref", "refs/remotes/origin/develop", "refs/remotes/origin/main"]);
     git(billing, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+    // Shared again, so the plan names develop for billing: the branch its Units merge into.
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
     expect(notices(gateOpened(home.dir))).toContain(changed.replace("so main there does not have them",
       "so main in checkout-api and develop in billing do not have them"));
   });

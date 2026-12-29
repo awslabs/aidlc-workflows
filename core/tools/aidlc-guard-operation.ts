@@ -248,8 +248,9 @@ export function sameGuardOperation(left: unknown, right: unknown): boolean {
 
 export interface GuardRestartContinuation {
   operation: Extract<GuardRecoveryOperation, { kind: "restart-stage" }>;
-  // "reopen" is the restart a checkout scoped to a team Unit makes: the Unit's
-  // own reopen of the stage and every later per-Unit stage (`stages`, `unit`).
+  // "reopen" is the restart of a team Unit's step, made by a checkout scoped to
+  // that Unit or by the team's own checkout that works it: the Unit's own
+  // reopen of the stage and every later per-Unit stage (`stages`, `unit`).
   direction: "redo" | "backward" | "reopen";
   scope: string;
   stages?: string[];
@@ -260,8 +261,9 @@ export interface GuardRestartContinuation {
 // complete native command, not a shell invocation extracted from a larger
 // program: wrappers, redirections, extra commands and flags are not a reset.
 // The hook separately checks the human selection and resolves the direction
-// against the current effective plan before admitting this continuation. In a
-// checkout scoped to a team Unit the restart is that Unit's reopen,
+// against the current effective plan before admitting this continuation. For a
+// team Unit's step (in a checkout scoped to the Unit, or in the team's own
+// checkout that works it) the restart is that Unit's reopen,
 // `jump reopen --target <stage> --stages <list> --units <unit> --scope <scope>`,
 // or for the Unit's own step its redo, the same with `--via redo` before `--scope`.
 // A source install prints the same continuation as

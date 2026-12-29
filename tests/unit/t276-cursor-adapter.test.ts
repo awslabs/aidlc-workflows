@@ -61,6 +61,7 @@ import {
   hooksHealthDir,
   readAllAuditShards,
   readAuditShardEvents,
+  resolveSessionIdFromAncestry,
   setActiveIntentCursor,
   writeActiveDirectiveMarker,
   writeSessionPidEntry,
@@ -593,6 +594,64 @@ describe("t276 cursor adapter payload conversion", () => {
     seedStateFile(proj, "state-construction.md");
     const r = runAdapter(proj, "guards", payload("preToolUseShell", proj));
     expectAllowJson(r);
+  });
+
+  // The chats of one window share its processes, and an AI-DLC command finds
+  // its chat by the nearest of them on record (this test process stands for
+  // the window). A shell call of a chat names that chat there before the
+  // command runs; a helper's or a background agent's names nobody.
+  const FIRST_CHAT = "11111111-2222-4333-8444-555555555555";
+  const SECOND_CHAT = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+  const chatStarts = (proj: string, chat: string, extra: Record<string, unknown> = {}): void => {
+    expect(runAdapter(proj, "session-start", payload("sessionStart", proj, { conversation_id: chat, session_id: chat, ...extra })).code).toBe(0);
+  };
+  const shellCall = (proj: string, chat: string): void => {
+    expect(runAdapter(proj, "guards", payload("preToolUseShell", proj, { conversation_id: chat, session_id: chat })).code).toBe(0);
+  };
+  // Each record of whose window process is whose, with its last write and its bytes.
+  function windowRecords(proj: string): Record<string, string> {
+    const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "pids");
+    if (!existsSync(dir)) return {};
+    return Object.fromEntries(readdirSync(dir).sort().map((name) => {
+      const path = join(dir, name);
+      return [name, `${statSync(path).mtimeMs} ${readFileSync(path, "utf-8")}`];
+    }));
+  }
+
+  test("4d: in a window with two chats, a Shell call of the first names it to the command it runs", () => {
+    const proj = installedProject();
+    seedStateFile(proj, "state-construction.md");
+    chatStarts(proj, FIRST_CHAT);
+    chatStarts(proj, SECOND_CHAT);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+    shellCall(proj, FIRST_CHAT);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(FIRST_CHAT);
+  });
+
+  test("4e: a Task helper's or a background agent's Shell call leaves the window's chat as it was", () => {
+    const proj = installedProject();
+    seedStateFile(proj, "state-construction.md");
+    const background = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+    chatStarts(proj, background, { is_background_agent: true });
+    chatStarts(proj, SECOND_CHAT);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+    // A helper's call: a conversation that never started as a chat of its own.
+    shellCall(proj, String(PAYLOADS.preToolUseSubagentRead.conversation_id));
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+    shellCall(proj, background);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+  });
+
+  test("4f: with one chat in the window, its Shell calls leave the window's records as they were", () => {
+    const proj = installedProject();
+    seedStateFile(proj, "state-construction.md");
+    chatStarts(proj, SECOND_CHAT);
+    const before = windowRecords(proj);
+    expect(Object.keys(before).length).toBeGreaterThan(0);
+    shellCall(proj, SECOND_CHAT);
+    shellCall(proj, SECOND_CHAT);
+    expect(windowRecords(proj)).toEqual(before);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
   });
 
   // A sibling-only swarm worktree whose delegated metadata does not validate

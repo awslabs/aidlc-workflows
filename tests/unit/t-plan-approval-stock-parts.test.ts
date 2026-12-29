@@ -3,10 +3,10 @@
 // One approval starts the build, in the shapes a real install produces when
 // Code Generation's rules do not fit beside its step:
 //
-//   - a stock Kiro install whose first stage is Code Generation: that step
-//     carries the conductor's persona, so even the stock rules travel as one
-//     separate part (part 1 of 1), and the person's "1" is read by Kiro's own
-//     userPromptSubmit hook;
+//   - a Kiro install with a few rules of the team's own, whose first stage is
+//     Code Generation: that step carries the conductor's persona, so its rules
+//     travel as one separate part (part 1 of 1), and the person's "1" is read
+//     by Kiro's own userPromptSubmit hook;
 //   - one Unit under classic scope, unit-major Construction, Guard Policy off;
 //   - under a relaxed Guard Policy, a plan edited after approval keeps
 //     building through its rule parts, as it does when the rules fit.
@@ -23,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  addTeamRules,
   AIDLC_SRC,
   cleanupTestProject,
   createOrchestrationTestProject,
@@ -139,11 +140,12 @@ function withRulesInParts(proj: string): string {
 }
 
 describe("one approval starts the build however the rules travel", () => {
-  test("a stock Kiro install whose rules come as one separate part", () => {
+  test("a Kiro install with a few rules of the team's own, whose rules come as one separate part", () => {
     const proj = createTestProject();
     created.push(proj);
     cpSync(join(REPO_ROOT, "dist", "kiro", "aidlc"), join(proj, "aidlc"), { recursive: true });
     cpSync(join(REPO_ROOT, "dist", "kiro", ".kiro"), join(proj, ".kiro"), { recursive: true });
+    addTeamRules(proj);
     // A quick task that goes straight to Code Generation.
     writeFileSync(seededStateFile(proj), `# AI-DLC State Tracking
 

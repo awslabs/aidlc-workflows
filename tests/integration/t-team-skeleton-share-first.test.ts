@@ -8,7 +8,9 @@
 // reading step, offered nothing. Now the share has the agent read the answer
 // first (the report the engine already has, then the share again), the board
 // reads it before it decides anything, and while the lead's answer is here and
-// not in the plan the teams have, the board says so once.
+// not in the plan the teams have, the board says so once. The lead's own word
+// for this work, given before Construction over the team's yes, is what the
+// shared plan carries.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -46,6 +48,9 @@ const ALWAYS = "We always build a thin end-to-end slice first, before any other 
 const HELD_BACK = "The shared plan still has every Unit waiting on alpha, because your answer about building a " +
   "thin slice first hasn't been shared yet. I can share the plan when you say so, or you can run `";
 const CHAT = { AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000003652", AIDLC_SESSION_OVERRIDE_SOURCE: "payload" };
+// The share's reading step says the person's own word for this work comes before the memory text.
+const PERSONS_WORD_FIRST = "when the person has said whether this work builds a thin end-to-end slice first, that " +
+  "is the stance: on if they want one, off if they do not. Otherwise read";
 
 type Directive = Record<string, unknown> & {
   kind?: string;
@@ -77,16 +82,35 @@ function writeAnswer(dir: string, answer: string): void {
   writeFileSync(team, next);
 }
 
+// The Stage Progress separator the state file uses.
+const D = String.fromCharCode(0x2014);
+
+// The same work one stage earlier: Delivery Planning in progress, nothing of
+// Construction started.
+function atDeliveryPlanning(body: string): string {
+  const next = body
+    .replace("### CONSTRUCTION PHASE\n- [-] functional-design",
+      `### INCEPTION PHASE\n- [x] units-generation ${D} EXECUTE\n- [-] delivery-planning ${D} EXECUTE\n\n` +
+        "### CONSTRUCTION PHASE\n- [ ] functional-design")
+    .replace("- **Lifecycle Phase**: CONSTRUCTION", "- **Lifecycle Phase**: INCEPTION")
+    .replace("- **Current Stage**: functional-design", "- **Current Stage**: delivery-planning");
+  expect(next).toContain("- **Current Stage**: delivery-planning");
+  expect(next).toContain("- [-] delivery-planning");
+  expect(next).toContain("- **Lifecycle Phase**: INCEPTION");
+  return next;
+}
+
 // The lead's checkout of feature work several teams build, its plan pushed to
 // a bare remote with a plain push and no walking-skeleton stance recorded yet:
 // the moment right after the lead picked Several teams.
-function makeLead(answer: string | null): { lead: string; remote: string } {
+function makeLead(answer: string | null, at: "functional-design" | "delivery-planning" = "functional-design"): { lead: string; remote: string } {
   const seed = createTestProject();
   tempDirs.push(seed);
   seedAidlcMemory(seed);
+  const body = stateBody().replace(/\| skeleton \| - \|[^\n]*\n/, "");
   writeFileSync(
     seededStateFile(seed),
-    stateBody().replace(/\| skeleton \| - \|[^\n]*\n/, ""),
+    at === "delivery-planning" ? atDeliveryPlanning(body) : body,
   );
   const depDir = join(seededRecordDir(seed), "inception", "units-generation");
   mkdirSync(depDir, { recursive: true });
@@ -220,6 +244,20 @@ describe("the share and the team board read the lead's walking-skeleton answer b
     expect(sharedState(remote, lead)).toContain("- **Skeleton Stance**: off");
   });
 
+  test("the lead says no after their team's yes, before the share: the teams can take every Unit", () => {
+    const { lead, remote } = makeLead(ALWAYS, "delivery-planning");
+    const first = share(lead);
+    expect(first.shared, JSON.stringify(first)).toBe(false);
+    expect(String(first.step)).toContain(PERSONS_WORD_FIRST);
+    // What the agent read from team.md, then the lead's own word for this work.
+    report(lead, "on");
+    report(lead, "off");
+    const second = share(lead);
+    expect(second.shared, JSON.stringify(second)).toBe(true);
+    expect(sharedState(remote, lead)).toContain("- **Skeleton Stance**: off");
+    expect(claimableInAClone(remote).sort()).toEqual(["alpha", "beta"]);
+  });
+
   test("a team that always builds the slice first: read first, and the Units still wait on the first", () => {
     const { lead, remote } = makeLead(ALWAYS);
     expect(share(lead).shared).toBe(false);
@@ -246,6 +284,19 @@ describe("the share and the team board read the lead's walking-skeleton answer b
     writeAnswer(mate, NO);
     const shared = share(mate);
     expect(shared.shared, JSON.stringify(shared)).toBe(true);
+    expect(readFileSync(seededStateFile(mate), "utf-8")).not.toContain("Skeleton Stance");
+  });
+
+  test("a teammate's fresh clone before Construction records no stance over the lead's record", () => {
+    const { remote } = makeLead(ALWAYS, "delivery-planning");
+    const mate = clone(remote, "team-d");
+    const ran = runMergeTool(ORCH, ["report", "--skeleton-stance", "off"], mate, false, CHAT);
+    const printed = JSON.parse(ran.stdout) as { kind?: string; message?: string };
+    expect(printed.kind, ran.out).toBe("error");
+    expect(printed.message).toBe(
+      "Nothing was changed: whether this work builds a thin end-to-end slice first is set in the lead's project, and " +
+        "your copy follows the lead's plan. To have it changed, ask the lead; if you are the lead, say it in that project.",
+    );
     expect(readFileSync(seededStateFile(mate), "utf-8")).not.toContain("Skeleton Stance");
   });
 });

@@ -1,6 +1,16 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
-import { hasStoredMessages, proveMessage, requestMessageStep, type StoredMessage } from "./aidlc-message-store.ts";
+import {
+  answersEngineAsk,
+  composerPlanSeen,
+  hasStoredMessages,
+  proveMessage,
+  requestMessageLead,
+  requestMessageStep,
+  skipReasonWithTheirWords,
+  type StoredMessage,
+} from "./aidlc-message-store.ts";
+import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   constants as fsConstants,
@@ -30,19 +40,22 @@ import {
   extname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   sep,
 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
+import { describedOnApproval, QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
 import { sayWritesBeforePick } from "./aidlc-before-pick.ts";
 import { planApprovalAskState } from "./aidlc-plan-approval-ask.ts";
 import { shownSubagentInflightPath } from "./aidlc-subagent-inflight.ts";
 import {
   appendAuditEntries,
   appendAuditEntry,
+  appendAuditEntryAtPathUnlocked,
   appendAuditEntryUnlocked,
+  auditForkedWorktree,
   maskSecretShapes,
   saySecretMaskedOnce,
 } from "./aidlc-audit.ts";
@@ -53,6 +66,7 @@ import {
   CONFIG_KEYS,
   type ConfigKey,
   ceremoniesCreationGranted,
+  checksNamed,
   consumeCeremoniesCreationGrant,
   consumeFencesOffCreationGrant,
   consumeGuardPolicyCreationGrant,
@@ -73,6 +87,7 @@ import {
   resolvePlanApprovalSetting,
   RETIRED_CONFIG_KEYS,
   type ReviewOverride,
+  scopeReviewLevel,
   settingTheirs,
   storedReviewOverride,
   VALID_DEPTHS,
@@ -118,6 +133,7 @@ import {
   saveComposedScope,
   memoryDirFor,
   planChangeStarvation,
+  projectTypeIsPlans,
   recompileForRuleFiles,
   ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
@@ -139,19 +155,21 @@ import {
   cursorTrustedShell,
 } from "./aidlc-command.ts";
 import {
+  assertRegularFile,
   capInlineContextPaths,
   markdownFilesUnder,
   readBoundedRegularFile,
   shippedInlineContextEntries,
 } from "./aidlc-inline-context.ts";
-import { workspaceManifestChecks } from "./aidlc-workspace-doctor.ts";
+import { porcelainChanges, workspaceManifestChecks } from "./aidlc-workspace-doctor.ts";
 import {
   displayRepoPath,
   hostedAddressOwner,
   mappedRepoDir,
   repoCloneable,
-  placeOfAnotherComputer,
+  noCloneAtSharedPlace,
   parseWorkspaceManifest,
+  readReposListFile,
   readWorkspaceRepos,
   REPOS_LOCAL_FILE,
   REPOS_LOCAL_PLACE,
@@ -162,13 +180,14 @@ import {
   type WorkspaceRepoEntry,
   withoutCredentials,
 } from "./aidlc-workspace-manifest.ts";
-import { isProjectSubmodule, parseGitmodules, submoduleLeavesProjectRepo, submodulePath } from "./aidlc-git.ts";
+import { isProjectSubmodule, parseGitmodules, projectInRepo, submoduleLeavesProjectRepo, submodulePath } from "./aidlc-git.ts";
 export { parseGitmodules };
 import {
   CloneFailure,
   discardStagedWorkspaceRepo,
   installWorkspaceManifest,
   installWorkspaceRepo,
+  isExtAddress,
   workspaceCloneUrl,
   maskUserinfo,
   originUrl,
@@ -195,7 +214,14 @@ import {
   localUnitClaimOverviewForIntent,
   archiveEndLines,
   archivesWithSharedPlan,
+  chatLatestMessage,
+  dayOf,
+  handBackUnit,
+  type HandBack,
+  keptPlanClosed,
+  othersUnitsUnderWay,
   planEndNow,
+  unitTakeOfBuild,
   planNotSharedHere,
   main as unitMain,
 } from "./aidlc-unit.ts";
@@ -206,6 +232,7 @@ import {
   checkInState,
   checkInStatus,
   homeLocation,
+  planSettingName,
   PROJECT_TYPE_SOURCE_FIELD,
   PROJECT_TYPE_SOURCE_HOME,
   recordsNoReposFromHere,
@@ -254,6 +281,10 @@ import {
   guardSwitchRefusal,
   guardFenceFromConfigKey,
   guardPolicyStateField,
+  GUARDS_OFF_FIELD,
+  GUARDS_ON_FIELD,
+  parseGuardsOffLine,
+  parseGuardsOnLine,
   resolveFences,
   fenceCheckName,
   fenceSourceLabel,
@@ -376,6 +407,9 @@ import {
   parseBoltName,
   parseCheckboxes,
   parseRefsList,
+  emitRefsList,
+  setFieldStrict,
+  displaySlugFromDirName,
   parseStageFrontmatter,
   parseStateStageSuffixes,
   asReviewClass,
@@ -399,6 +433,8 @@ import {
   splitSlugList,
   readAllAuditShards,
   readAuditShardEvents,
+  parseAuditShardEvents,
+  GATE_RESOLUTION_EVENTS,
   sortAttemptEvents,
   resolveBoltDag,
   ACCEPT_AS_IS_REVISION_CYCLES,
@@ -430,6 +466,7 @@ import {
   mintIntentRecord,
   selectIntentForSession,
   resolveWorkflowSelection,
+  selectedRecordIsFinished,
   intentUuidForSelection,
   readStateFile,
   keepActiveDirectiveOverSettingWrite,
@@ -556,10 +593,28 @@ import {
   pathContainedBy,
   replaceWithStaged,
   sameDirectory,
+  splitKiroCommandArgs,
+  asksForHelp,
 } from "./aidlc-lib.ts";
-import { CLAIM_REF_FOLDERS, claimHere } from "./aidlc-unit-holders.ts";
-import { chatTookStep, relativeRecordDirForSelection } from "./aidlc-record-core.ts";
-import { GUARD_POLICY_GLOSS, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
+import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
+import { unitRowMerged } from "./aidlc-unit-landing.ts";
+import {
+  agentHostMark,
+  applicableTeamUnitScopeStamp,
+  atATerminal,
+  auditShardName,
+  carriesAgentHostSign,
+  chatIdOnCommand,
+  chatTookStep,
+  readListedIntents,
+  RECORD_ENTRY_FILE,
+  relativeRecordDirForSelection,
+  UNIT_SCOPE_FILE,
+  worktreesDir,
+  type UnitScopeStamp,
+} from "./aidlc-record-core.ts";
+import { forgetRecordQuestions } from "./aidlc-questions.ts";
+import { GUARD_POLICY_GLOSS, isSwitchableGuardFence, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
 import { validateStageFrontmatter } from "./aidlc-stage-schema.ts";
 import { isRuleStale } from "./aidlc-rule-schema.ts";
 import {
@@ -616,6 +671,7 @@ import {
   type ProjectHarness,
   pinNamedHarness,
   quoteCommandArgument,
+  refuseLinkOnTheWay,
   resolveHarnessPath,
   resolveSkillsPath,
   runtimeHarnessDir,
@@ -626,9 +682,10 @@ import {
   syncFolderLabel,
   syncServiceHolding,
   withoutBunLaunchOptions,
+  workspaceEngineFile,
 } from "./aidlc-runtime-paths.ts";
 import { KIRO_REPLY_TEE_ENV } from "./aidlc-kiro-ide-terminal.ts";
-import { sayWhileWaitingForLocks } from "./aidlc-locks.ts";
+import { ENGINE_DIR, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
@@ -801,8 +858,9 @@ let errorSelection: { intent?: string; space?: string } = {};
 // outside the workspace is kept for the reply (forReply), so every AI-DLC step
 // the agent speaks from in that turn carries it, a decision log included, and
 // the reply the turn ends on says it once, with no age limit; the agent may not
-// pass the command's own output on. With no chat it is printed after the add's
-// line.
+// pass the command's own output on. On Claude Code's interactive CLI a hook shows
+// it instead (showReplyLinesWithThisCall). With no chat it is printed after the
+// add's line.
 let stagingLeftChat: string | null = null;
 
 function stagingLeftToSay(projectDir: string): string[] {
@@ -976,6 +1034,7 @@ Utilities:
   intent switch <name>  Switch the active intent (bare intent <name> still works)
   intent archive <name> [--reason <text>]  Retire an in-flight or completed intent; its record stays on disk and leaves the default list
   intent unarchive <name>  Bring an archived intent back as it was (in-flight or complete)
+  intent delete <name>  Delete archived work: its files and its place in your list go, and it says whether git can bring it back
   intent add-repo <name> [--path <folder>] [--url <address>] [--reason <text>] [--person-words <their words>]  Add a repo to the active piece of work: where repos.json puts it, at the folder the person named (--path, which repos.json then lists), or cloned first when it is not here yet (from repos.json, or --url)
   intent remove-repo <name>  Take a sibling repo out of the active piece of work; its folder and its repos.json line stay
   intent set-repos <name,...> | --all  Set exactly which sibling repos the active piece of work covers, or keep them all
@@ -1069,6 +1128,71 @@ export function renderHelpText(): string {
 
 function handleHelp(): void {
   process.stdout.write(`${renderHelpText()}\n`);
+}
+
+// The flags of each verb that answers `<verb> --help`, phrased as the command
+// the agent runs. The handlers' own refusals print the same line, so a verb's
+// flags are written once.
+const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: string }> = {
+  detect: {
+    route: "workspace detect",
+    flags: "[--json]",
+    about: "Prints the project type, languages, frameworks, build system, and where scope data is read. Read-only.",
+  },
+  reclassify: {
+    route: "workspace reclassify",
+    flags: "--project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]",
+    about: "Records the project type the person said. Required: --project-type.",
+  },
+  "codekb-path": {
+    route: "workspace codekb",
+    flags: "[--repo <name>] [--json]",
+    about: "Prints the repo's codekb folder; with --json also the record, intent, staging folder, and staged files. Read-only.",
+  },
+  "codekb-scope-diff": {
+    route: "workspace codekb-scope-diff",
+    flags: "[--repo <name>] [--json] [--mint --paths <path,...> | --check <file> | --compare <file>]",
+    about: "With no mode, compares the stored codekb scan with the source now. --mint prints a fingerprint for the paths; " +
+      "--check checks a timestamp file written for publication; --compare compares a scope draft with the stored scan, then removes the draft.",
+  },
+  "codekb-snapshot": {
+    route: "workspace codekb-snapshot",
+    flags: "--paths <path,...> [--repo <name>] [--json]",
+    about: "Takes the store generation and source fingerprint a scan is built from, right before scanning. Required: --paths.",
+  },
+  "codekb-publish": {
+    route: "workspace codekb-publish",
+    flags: "--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir> [--repo <name>] [--json]",
+    about: "Publishes the staged scan into the codekb store. Required: --expect-store and --expect-source from codekb-snapshot, " +
+      "--staged containing the candidate files, and --paths covering every analyzed path.",
+  },
+  "project-description": {
+    route: "workspace project-description",
+    flags: "",
+    about: "Prints the project description the work was started with, as JSON. Read-only.",
+  },
+  "document-input": {
+    route: "workspace document-input",
+    flags: "[--onboard] [--include-ignored]",
+    about: "Reads the one file named in the record's document input request. --onboard copies a PDF, Word or Excel file into the knowledge base.",
+  },
+  recompose: {
+    route: "recompose",
+    flags: "[--skip <slug,...>] [--add <slug,...>] " +
+      "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
+      "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Changes which stages run, and the settings approved with them. Pass at least one --skip or --add. Repeat either flag to list more stages.",
+  },
+  "scope-save": {
+    route: "scope save",
+    flags: "--name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Saves the work's plan as a named scope. Required: --name.",
+  },
+};
+
+function utilityVerbUsage(verb: keyof typeof UTILITY_VERB_USAGE): string {
+  const { route, flags, about } = UTILITY_VERB_USAGE[verb];
+  return `Usage: ${aidlcDispatcherInvocation(route)}${flags === "" ? "" : ` ${flags}`}\n  ${about}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1544,7 +1668,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
     const knownSet = new Set(known);
     const unknown = [...new Set([...names, ...rulesLevels.keys()])].filter((name) => !knownSet.has(name));
     if (unknown.length > 0) {
-      die(`Unknown plugin name(s): ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
+      die(`Unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
     }
     // A plugin kept in the list whose base is left out is paused: off for
     // everything that runs, still in the person's list.
@@ -3662,13 +3786,9 @@ function defaultGlobalExcludesId(env: NodeJS.ProcessEnv): string {
 function kiroIdeFrameworkReads(projectDir: string, harness: string): string[] {
   const root = join(projectDir, harness);
   const reads = new Set<string>();
-  // Doctor only needs paths: a stat-only preflight admits regular files (a
-  // symlink counts when its target is one) and never reads a checkout's bytes.
-  const regularFileOnly = (path: string): void => {
-    if (!statSync(path).isFile()) throw new Error("not a regular file");
-  };
+  // Doctor only needs paths: a stat-only preflight never reads a checkout's bytes.
   const markdownUnder = (rel: string): string[] =>
-    markdownFilesUnder(join(root, rel), join(harness, rel), [], regularFileOnly).map((file) => file.rel);
+    markdownFilesUnder(join(root, rel), join(harness, rel), [], assertRegularFile).map((file) => file.rel);
   for (const path of markdownUnder("aidlc-common/protocols")) {
     if (/\/stage-protocol(-[a-z0-9-]+)?\.md$/.test(path)) reads.add(path);
   }
@@ -3717,7 +3837,7 @@ function kiroIdeFrameworkReads(projectDir: string, harness: string): string[] {
       } as unknown as GraphStage;
       // Minimal prunes before the cap, so it can reach a file Standard cuts off.
       for (const depth of [null, "minimal"]) {
-        const roster = shippedInlineContextEntries(stage, root, harness, [], depth, regularFileOnly).map((entry) => entry.rel);
+        const roster = shippedInlineContextEntries(stage, root, harness, [], depth, assertRegularFile).map((entry) => entry.rel);
         for (const path of capInlineContextPaths(roster).paths) reads.add(path);
       }
     }
@@ -4015,6 +4135,20 @@ export function firingHooksLastFired(projectDir: string, now = Date.now()): stri
 // A hook failure this recent is a doctor warning; an older one is history.
 const HOOK_FAILURE_RECENT_MS = 24 * 60 * 60 * 1000;
 
+// The reasons `emit` (aidlc-orchestrate.ts) records under active-directive when a
+// step it worked out is set aside, not handed to the agent. Doctor reads each such
+// line as one time a step was not passed on, so these words are written only
+// there: a branch that hands the step over later must not write them. Every
+// release since each was added writes the same words, so an older record reads
+// the same.
+export const STEP_NOT_PASSED_REASONS = {
+  overtakenNext: "tracked fresh next attempt was superseded before publication",
+  overtakenContinue: "tracked continue attempt was superseded before publication",
+  resumeWaits: "fresh next arrived while the resume question waits",
+} as const;
+
+const STEP_NOT_PASSED_WORDS: ReadonlySet<string> = new Set(Object.values(STEP_NOT_PASSED_REASONS));
+
 // Before the Stop hook wrote its normal waits and its interactive
 // recursion-guard release to continue-workflow.trace it wrote them to its
 // .drops file, each carrying one of these fixed fragments, which none of its
@@ -4083,6 +4217,62 @@ function hookDropEntry(hook: string, lines: readonly string[]): string {
     .slice(0, 3)
     .map(([reason, { count }]) => `${count}x "${reason}"`);
   return `${hook} x${lines.length} (last ${lastTs})${top.length > 0 ? `, top reasons: ${top.join(", ")}` : ""}`;
+}
+
+// A step line has a whole time and one of the fixed reasons, exactly; a torn
+// line stays with the hook rows, which already name one.
+function stepNotPassedLine(line: string): boolean {
+  return Number.isFinite(hookDropStamp(line)) &&
+    STEP_NOT_PASSED_WORDS.has(line.split("\t").slice(1).join(" ").trim());
+}
+
+// The row for steps `emit` worked out and set aside. The record holds when and
+// which fixed reason, never the cause, so the row says what can cause it; a
+// line is one time, and a retry of the same step is another. The file is named
+// for deleting only when it holds no other line, which the hook rows send the
+// person to read.
+function stepsNotPassedRow(lines: readonly string[], file: string, shared: boolean, sinceMs: number): DoctorCheck {
+  const times = (count: number): string => `${count} time${count === 1 ? "" : "s"}`;
+  const latest = Math.max(...lines.map(hookDropStamp));
+  const when = `${new Date(latest).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const inDay = lines.filter((line) => hookDropStamp(line) >= sinceMs).length;
+  const head = "Steps not passed to the agent: ";
+  if (inDay === 0) {
+    return { pass: true, label: `${head}none in the last day (${times(lines.length)} earlier, the latest at ${when}; nothing to do)` };
+  }
+  const waited = lines.filter((line) =>
+    line.split("\t").slice(1).join(" ").trim() === STEP_NOT_PASSED_REASONS.resumeWaits
+  ).length;
+  const overtaken = lines.length - waited;
+  const canCause =
+    "can happen when working out a step takes longer than GitHub Copilot will wait, so GitHub Copilot stops waiting before the step is ready, " +
+    "or when the chat moves on first (for example you send a new message, or GitHub Copilot compacts a long chat).";
+  const typeContinue = "type continue in the chat you are working in, and let it answer before you send anything else.";
+  const gitWarning =
+    "look in this report for a Git start time warning: if there is one, this machine is slow to start git, which makes steps take longer, and that warning says what to do.";
+  const earlierChat = "an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet";
+  const closing = shared
+    ? "This warning goes away by itself a day after the latest one."
+    : `This warning goes away by itself a day after the latest one, or sooner if you delete ${file}.`;
+  const fix = waited === 0
+    ? "Each time, AI-DLC had worked out the next step, but by the time it was ready it could not be passed on any more, so it was set aside. " +
+      `That ${canCause} If the work carried on afterwards, there is nothing to do. If it stopped, ${typeContinue} ` +
+      `If it happens again after that, ${gitWarning} ${closing}`
+    : overtaken === 0
+    ? `Each time, AI-DLC had worked out the next step, but ${earlierChat}, so the step was held back. ` +
+      "If that chat is still open and still asking, answer it there. If you cannot find it, type /aidlc --resume in the chat you are working in. " +
+      closing
+    : `Each time, AI-DLC had worked out the next step and did not pass it on. Of the ${lines.length} in all: ` +
+      `${times(overtaken)} it could not be passed on any more by the time it was ready; ${times(waited)} ${earlierChat}. ` +
+      `The first ${canCause} ` +
+      "If the earlier chat is still open and still asking, answer it there first (if you cannot find it, type /aidlc --resume in the chat you are working in). " +
+      `Then, if the work has stopped, ${typeContinue} If steps still cannot be passed on after that, ${gitWarning} ${closing}`;
+  return {
+    pass: false,
+    severity: "warn",
+    label: `${head}${times(inDay)} in the last day${inDay === lines.length ? "" : ` (${lines.length} in all)`}, the latest at ${when}`,
+    fix,
+  };
 }
 
 function harnessTreeProduct(tree: ProjectHarness): string | undefined {
@@ -4229,8 +4419,8 @@ export function registeredRepoDoctorChecks(projectDir: string): DoctorCheck[] {
         severity: "warn",
         label: `Registered repo "${repo}" has no folder at ${displayRepoPath(repos.entries.get(repo)?.path ?? repo)}, where ${source} puts it: ` +
           "Reverse Engineering would analyse the whole workspace under its name",
-        // Nothing is cloned at another computer's place (placeOfAnotherComputer), so the fix does not say to.
-        fix: `${placeOfAnotherComputer(projectDir, repo) ? "" : `${clone}, or `}${source === REPOS_LOCAL_FILE ? "change" : "give"} its path in ` +
+        // Nothing is cloned where the shared list's place takes no clone (noCloneAtSharedPlace), so the fix does not say to.
+        fix: `${noCloneAtSharedPlace(projectDir, repo) ? "" : `${clone}, or `}${source === REPOS_LOCAL_FILE ? "change" : "give"} its path in ` +
           `${REPOS_LOCAL_PLACE}; ${drop}`,
       });
       continue;
@@ -4240,7 +4430,8 @@ export function registeredRepoDoctorChecks(projectDir: string): DoctorCheck[] {
       severity: "warn",
       label:
         `Registered repo "${repo}" has no folder in the workspace: Reverse Engineering would analyse the whole workspace under its name`,
-      fix: `restore or clone "${repo}" into the workspace folder; ${drop}`,
+      // A name the shared list gives that starts with a dot takes no clone either.
+      fix: noCloneAtSharedPlace(projectDir, repo) ? `give its path in ${REPOS_LOCAL_PLACE}; ${drop}` : `restore or clone "${repo}" into the workspace folder; ${drop}`,
     });
   }
   return rows;
@@ -4798,13 +4989,17 @@ export async function collectDoctorReport(
         fix: `run \`${aidlcInvocation()} config --pin ${pinned}\``,
       });
       const targetState = inspectProjectPinTarget(projectDir, pinned);
-      results.push({
-        pass: targetState.valid,
-        label: targetState.valid
-          ? `Project pin target: ${pinned} resolves before engine startup`
-          : `Project pin target: ${targetState.reason ?? "invalid"}`,
-        fix: `run \`${aidlcInvocation()} config --pin ${pinned}\``,
-      });
+      // A pin naming the release running here runs with no target marker
+      // (resolvePinnedDispatch), so a missing or stale one is nothing to fix.
+      if (targetState.valid || pinned !== AIDLC_VERSION) {
+        results.push({
+          pass: targetState.valid,
+          label: targetState.valid
+            ? `Project pin target: ${pinned} resolves before engine startup`
+            : `Project pin target: ${targetState.reason ?? "invalid"}`,
+          fix: `run \`${aidlcInvocation()} config --pin ${pinned}\``,
+        });
+      }
     }
   }
 
@@ -5864,6 +6059,9 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `This workflow was run in ${clones}${hosts.length > 0 ? ` (${hosts.join(", ")})` : ""}; this clone has no hook record for it yet`,
+        // The shared report carries this row without the machine names. No
+        // count: two clones can record the same name.
+        exportLabel: `This workflow was run in ${clones}; this clone has no hook record for it yet`,
         fix:
           "nothing to fix in this clone: its hooks record this workflow once you carry on with it here. " +
           `To check the hooks where it ran, run doctor in ${hosts.length > 1 ? "those clones" : "that clone"}`,
@@ -5964,8 +6162,10 @@ export async function collectDoctorReport(
   // a recent failure, so the person who runs doctor because
   // something went wrong today sees it without --verbose; it clears itself a
   // day later or when the file is deleted. A hook's normal decisions are in its
-  // .trace file, never counted.
+  // .trace file, never counted. Steps `emit` set aside (STEP_NOT_PASSED_REASONS)
+  // are not a hook's failures: they are counted apart, in a row of their own.
   const advisoryEntries: string[] = [];
+  let stepsNotPassed: { lines: string[]; file: string; shared: boolean } | null = null;
   const recentEntries: string[] = [];
   const recentFiles: string[] = [];
   const recentSinceMs = Date.now() - HOOK_FAILURE_RECENT_MS;
@@ -5976,9 +6176,12 @@ export async function collectDoctorReport(
       for (const f of dropFiles) {
         try {
           const hook = f.replace(".drops", "");
-          const lines = readFileSync(join(healthDir, f), "utf-8")
+          const read = readFileSync(join(healthDir, f), "utf-8")
             .split("\n")
             .filter((l) => l.trim().length > 0 && !legacyStopHookTraceLine(hook, l));
+          const steps = hook === "active-directive" ? read.filter(stepNotPassedLine) : [];
+          const lines = steps.length > 0 ? read.filter((l) => !stepNotPassedLine(l)) : read;
+          if (steps.length > 0) stepsNotPassed = { lines: steps, file: join(healthDir, f), shared: lines.length > 0 };
           if (lines.length === 0) continue;
           const reasons = lines.map((l) => l.split("\t").slice(1).join(" "));
           const degraded = reasons.filter((r) => r.includes("[degraded]"));
@@ -6039,6 +6242,9 @@ export async function collectDoctorReport(
         `${recentFiles.join(", ")} for every line and fix the cause; this warning clears 24 hours ` +
         `after the latest failure, or when you delete ${recentFiles.length === 1 ? "the file" : "the files"}`,
     });
+  }
+  if (stepsNotPassed) {
+    results.push(stepsNotPassedRow(stepsNotPassed.lines, stepsNotPassed.file, stepsNotPassed.shared, recentSinceMs));
   }
 
   // 6c. Workspace source boundary. Plan Approval binds a plan to the source
@@ -6352,20 +6558,25 @@ export async function collectDoctorReport(
         }
       })
     );
-  if (teamClaimDiagnostics) {
-    try {
-    const overviewForIdentity = (
-      space: string,
-      intentUuid: string,
-    ): ReturnType<typeof cachedUnitClaimOverview> | null => {
-      const intent = listIntents(projectDir, space).find(
-        (candidate) =>
-          candidate.uuid === intentUuid &&
-          candidate.dirName !== null,
-      );
-      if (!intent?.dirName) return null;
+  // One work's claims as this checkout has them, never fetched; null when they do
+  // not read. Read once a run: each read asks git for every claim of the work.
+  const overviews = new Map<string, ReturnType<typeof cachedUnitClaimOverview> | null>();
+  const overviewForIdentity = (
+    space: string,
+    intentUuid: string,
+  ): ReturnType<typeof cachedUnitClaimOverview> | null => {
+    const key = `${space}/${intentUuid}`;
+    const read = overviews.get(key);
+    if (read !== undefined) return read;
+    let overview: ReturnType<typeof cachedUnitClaimOverview> | null = null;
+    const intent = listIntents(projectDir, space).find(
+      (candidate) =>
+        candidate.uuid === intentUuid &&
+        candidate.dirName !== null,
+    );
+    if (intent?.dirName) {
       try {
-        return localUnitClaimOverviewForIntent(projectDir, {
+        overview = localUnitClaimOverviewForIntent(projectDir, {
           space,
           intentUuid,
           stateContent: readStateFile(projectDir, intent.dirName, space),
@@ -6375,32 +6586,33 @@ export async function collectDoctorReport(
           ),
         });
       } catch {
-        return null;
+        // They do not read: null.
       }
-    };
+    }
+    overviews.set(key, overview);
+    return overview;
+  };
+  // A claim's stamp in a checkout is over once this repository's own claims show
+  // the Unit released or claimed again. A claim that cannot be read says nothing.
+  const claimSuperseded = (stamp: UnitScopeStamp): boolean => {
+    const current = overviewForIdentity(stamp.space, stamp.intent_uuid)?.claims.get(stamp.unit);
+    return current !== undefined && (
+      current.status === "released" ||
+      current.generation !== stamp.generation ||
+      current.nonce !== stamp.nonce
+    );
+  };
+  if (teamClaimDiagnostics) {
+    try {
     const stamp = readUnitScopeStamp(projectDir);
-    if (stamp) {
-      const overview = overviewForIdentity(
-        stamp.space,
-        stamp.intent_uuid,
-      );
-      const current = overview?.claims.get(stamp.unit);
-      if (
-        current &&
-        (
-          current.status === "released" ||
-          current.generation !== stamp.generation ||
-          current.nonce !== stamp.nonce
-        )
-      ) {
-        results.push({
-          pass: false,
-          label:
-            `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
-          fix:
-            `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
-        });
-      }
+    if (stamp && claimSuperseded(stamp)) {
+      results.push({
+        pass: false,
+        label:
+          `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
+        fix:
+          `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
+      });
     }
 
     const claimCache = readUnitClaimRegistryCache(projectDir);
@@ -6480,6 +6692,8 @@ export async function collectDoctorReport(
           }
           if (homeWork) knownIntentIds.add(idSuffix(homeWork));
         }
+        // Work deleted here keeps the team's refs: they are the team's, not orphans.
+        for (const deleted of deletionRecords(projectDir, space.name)) if (deleted.uuid) knownIntentIds.add(idSuffix(deleted.uuid));
       }
       const orphanRefs = [
         ...new Set(
@@ -6521,12 +6735,13 @@ export async function collectDoctorReport(
     return m ? m[1].trim() : null;
   };
 
-  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null };
+  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null; state: string };
   const selectedBoltRecord: BoltDoctorRecord = {
     audit: auditMd,
     events: auditShardEvents,
     refs: boltRefs,
     recordPrefix: relativeRecordDir(projectDir, doctorIntent, doctorSelection.space),
+    state: stateMd,
   };
   // A slug is terminated only when the causal frontier of its own lifecycle rows
   // is a single WORKTREE_MERGED/WORKTREE_DISCARDED. A slug may be re-created, so
@@ -6536,6 +6751,33 @@ export async function collectDoctorReport(
       (row.event === "WORKTREE_CREATED" || row.event === "WORKTREE_MERGED" || row.event === "WORKTREE_DISCARDED") &&
       auditBlockField(row.block, "Bolt slug") === slug));
     return frontier.length === 1 && frontier[0].event !== "WORKTREE_CREATED";
+  };
+  // A worktree a Unit was claimed in (aidlc-worktree create, then a claim
+  // there) is that Unit's checkout while the claim is live. No Bolt Refs name it
+  // and no merge or discard closes it, and its local record keeps rows no
+  // commit carries, so it is in use, never an orphan to discard (#4618). A
+  // Bolt forked from a claimed checkout carries a copy of the stamp, so the
+  // fork row tells it apart: it stays an orphan once its Bolt Refs are gone. The
+  // claim is over once this project's state of the claimed work has the Unit
+  // merged (the worktree learns it only from a pull) or its claims show it
+  // released or claimed again; the worktree is then reported as any other left
+  // behind. A worktree with a claim whose log or claims cannot be read counts as
+  // in use: a discard is not offered on a guess.
+  const claimedWorktree = (record: BoltDoctorRecord, slug: string, wtDir: string): boolean => {
+    if (boltSlugTerminated(record, slug)) return false;
+    let stamp: UnitScopeStamp | null;
+    try {
+      stamp = applicableTeamUnitScopeStamp(wtDir);
+    } catch {
+      return false;
+    }
+    if (stamp === null || claimSuperseded(stamp)) return false;
+    if (unitRowMerged((boltDoctorRecord(stamp.intent_id8) ?? record).state, stamp.unit)) return false;
+    try {
+      return !auditForkedWorktree(wtDir);
+    } catch {
+      return true;
+    }
   };
   let boltIntentSelectors: Map<string, { intent: string; space: string } | null> | undefined;
   const boltRecords = new Map<string, BoltDoctorRecord | null>();
@@ -6568,6 +6810,7 @@ export async function collectDoctorReport(
       events: readAuditShardEvents(projectDir, selector.intent, selector.space),
       refs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
       recordPrefix: relativeRecordDir(projectDir, selector.intent, selector.space),
+      state,
     };
     boltRecords.set(intentId8, record);
     return record;
@@ -6598,6 +6841,7 @@ export async function collectDoctorReport(
     let observed = 0;
     const activeForks: string[] = [];
     const preservedByAbort: string[] = [];
+    const claimedHere: string[] = [];
     const orphanActive: string[] = []; // dir present but no audit/Bolt Refs trail
     const cleanupOrphans: string[] = []; // dir present, merge succeeded, cleanup failed
 
@@ -6643,6 +6887,10 @@ export async function collectDoctorReport(
           }
           continue;
         }
+        if (claimedWorktree(record, slug, join(worktreesDir, entry))) {
+          claimedHere.push(name);
+          continue;
+        }
 
         // Cleanup-orphan: a WORKTREE_MERGED landed (or ERROR_LOGGED carries
         // [merge-succeeded:<sha>] on a post-merge cleanup failure) but the
@@ -6677,6 +6925,7 @@ export async function collectDoctorReport(
       const segments: string[] = [];
       if (activeForks.length > 0) segments.push(`${activeForks.length} active fork${activeForks.length === 1 ? "" : "s"}: ${activeForks.join(", ")}`);
       if (preservedByAbort.length > 0) segments.push(`${preservedByAbort.length} preserved-by-abort (awaiting resume): ${preservedByAbort.join(", ")}`);
+      if (claimedHere.length > 0) segments.push(`${claimedHere.length} holding a Unit claim: ${claimedHere.join(", ")}`);
       label = `Orphan worktrees: 0 (${segments.join(", ")})`;
     } else {
       const parts: string[] = [];
@@ -6809,6 +7058,7 @@ export async function collectDoctorReport(
         if (!existsSync(wtStatePath)) continue;
         observed.push(name);
         if (record.refs.includes(slug)) continue;
+        if (claimedWorktree(record, slug, wtDir)) continue;
         if (findAllEvents(record.audit, "WORKTREE_DISCARDED", slug).length > 0) continue;
         orphan.push(name);
       }
@@ -7577,12 +7827,12 @@ export async function collectDoctorReport(
   // Manifest ids are bare ("required-sections"); a rule's pairing value is
   // aidlc-prefixed — strip "aidlc-" before matching (milestone-7b-frozen join).
   //
-  // Emits GUARDRAIL_LOADED once per doctor run — but ONLY when an audit trail
-  // already exists (cold-safe, see auditExists below); appendAuditEntry
+  // Emits GUARDRAIL_LOADED once per doctor run, but ONLY under the receipt
+  // gate (cold-safe, see writesReceipts below); appendAuditEntry
   // self-creates the audit shard/dir, so an unconditional emit on a pristine
   // project would create a record as a side effect, making --doctor NOT
   // read-only. Doctor runs on a fresh checkout before any workflow is created, so
-  // it must create nothing. On a project with a created intent the emit goes
+  // it must create nothing. Under the gate the emit goes
   // through appendDoctorReceipt (a busy lock skips it; a real write failure
   // still propagates).
   let pairedRuleCount: number | null = null;
@@ -7723,13 +7973,17 @@ export async function collectDoctorReport(
   results.push(...extraChecks);
   const reportResults = collapseLegacyPolicyChecks(results);
 
-  // Cold-safe gate: only emit audit when an audit trail already exists. On a
-  // pristine project (no audit shard / flat audit.md) doctor prints its health
-  // report and creates NOTHING — it stays a pure read-only diagnostic. On an
-  // initialized project both GUARDRAIL_LOADED and HEALTH_CHECKED emit as before.
-  const auditExists = auditShards(projectDir).length > 0;
+  // The receipt gate. Cold-safe: only emit audit when an audit trail already
+  // exists, so on a pristine project (no audit shard) doctor prints its health
+  // report and creates nothing. And finished work's record stays as the work
+  // left it: on Completed or Archived work with no stage run of its own open,
+  // the test every hook that writes into the record reads, doctor still reports
+  // and writes neither row. doctorSelection is the same resolution the append
+  // makes, so the test reads the record the rows would land in.
+  const writesReceipts =
+    auditShards(projectDir).length > 0 && !selectedRecordIsFinished(projectDir, doctorSelection);
 
-  if (auditExists && pairedRuleCount !== null) {
+  if (writesReceipts && pairedRuleCount !== null) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("GUARDRAIL_LOADED", {
       Scope: "all",
       Path: `${harnessDir()}/${rulesSubdir()}/`,
@@ -7750,10 +8004,8 @@ export async function collectDoctorReport(
     }
   }
 
-  // Audit only if audit.md already existed when doctor started (cold-safe —
-  // see auditExists above). A pristine project gets the stdout report and no
-  // file side effects; an initialized project records HEALTH_CHECKED as before.
-  if (auditExists) {
+  // HEALTH_CHECKED under the same receipt gate (writesReceipts above).
+  if (writesReceipts) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("HEALTH_CHECKED", {
       Request: `/aidlc --doctor`,
       Details: `${passed} passed, ${failed} failed`,
@@ -7808,6 +8060,8 @@ const SUBMODULE_INIT_REMEDY = "git submodule update --init --recursive";
 export { PROJECT_TYPE_SOURCE_FIELD, PROJECT_TYPE_SOURCE_HOME };
 export const PROJECT_TYPE_SOURCE_SCAN = "workspace scan";
 export const PROJECT_TYPE_SOURCE_PERSON = "you";
+// A type the plan the person approved carries over the scan's (projectTypeIsPlans).
+export const PROJECT_TYPE_SOURCE_PLAN = "the plan you approved";
 
 export { declaredProjectType };
 
@@ -7826,7 +8080,7 @@ function enumerateSubmodulePaths(entries: SubmoduleEntry[]): string {
   return `${paths.slice(0, 5).join(", ")} (+${paths.length - 5} more)`;
 }
 
-const LANG_BY_EXT: Record<string, string> = {
+export const LANG_BY_EXT: Record<string, string> = {
   ".ts": "TypeScript",
   ".tsx": "TypeScript",
   ".js": "JavaScript",
@@ -8561,13 +8815,16 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // The requests this creation answers: its own and the one it was composed
   // from (a report-only or task-less composition), for the composer's scores.
   const answers: string[] = [];
+  let session: string | undefined;
+  let described = false;
   if (questionId !== undefined) {
-    const session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
+    session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
     if (answerAlreadyStarted(projectDir, questionId, session)) return;
     const question = readQuestion(projectDir, questionId);
     if (!question) die(QUESTION_UNAVAILABLE);
     answers.push(questionId, ...(question.composedFrom ? [question.composedFrom] : []));
     flags.arguments = question.text;
+    described = describedOnApproval(projectDir, question);
     flags.scope ||= question.proposedScope;
     // Depth, test strategy and review the person set in this chat before any
     // work existed, kept by the setter for the request this creation answers
@@ -8599,6 +8856,13 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       `Unknown scope: "${scope}". Valid scopes: ${[...validScopes()].join(", ")}.`
     );
   }
+  // The Request the work's first rows record. A Unit's build a take starts
+  // records the take's own request (the person's words of it, or that the take
+  // started it), and a plan composed with no request of theirs records the
+  // description the agent wrote for it as the plan's: never a /aidlc line nobody
+  // typed.
+  const startRequest = flags["take-request"] ??
+    (described ? `From the plan you approved: ${flags.arguments}` : `/aidlc ${flags.arguments || scope}`);
 
   const depthOverride = flags.depth;
   if (depthOverride && !Object.hasOwn(VALID_DEPTHS, depthOverride.toLowerCase())) {
@@ -8662,6 +8926,10 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   if (plannedStages.errors.length > 0) {
     die(`intent-create refused: ${plannedStages.errors.join(" ")}`);
   }
+  // A typed type the approved plan carries is the plan's, not the person's
+  // word; read before WORKFLOW_STARTED spends the composer's record.
+  const typeIsPlans = questionId !== undefined &&
+    projectTypeIsPlans(projectDir, answers, scope, flags["project-type"], planChanges, composerPlanSeen(projectDir, session ?? null));
   // The creation target. An explicit --space is the one selector creation takes:
   // the intent is created under that space, that space's memory layers govern
   // its Change Control, and the refusal rows land under that space (main seeds
@@ -8702,16 +8970,20 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // Settings kept for this work as a command's, not the person's: applied as
   // kept, and written as the command's (keptSettingsNotTheirs).
   const keptAsCommands = keptSettingsNotTheirs(projectDir, initialSelection.sessionId);
+  // A Unit's build (createUnitBuild in aidlc-unit.ts, the one caller of
+  // --take-request) gets what this chat kept for its next work once the lead's
+  // plan is written on it (config-kept), so creating it spends none of it.
+  const spends = flags["take-request"] === undefined;
   // Guard Policy relaxed or off the person typed in this chat with this work,
   // or before it existed: the human-turn hook kept their words for it.
   const guardPolicyAsked = preflightMemoryStrict === null
     ? guardPolicyCreationGranted(projectDir, initialSelection.sessionId, questionId ?? null) : null;
-  consumeGuardPolicyCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumeGuardPolicyCreationGrant(projectDir, initialSelection.sessionId);
   // So are the checks they turned off with it, or before it.
   const fencesAsked = preflightMemoryStrict === null
     ? fencesOffCreationGranted(projectDir, initialSelection.sessionId, questionId ?? null) : [];
   const fencesGranted = [...fencesAsked];
-  consumeFencesOffCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumeFencesOffCreationGrant(projectDir, initialSelection.sessionId);
   const wantedChangeControl = flaggedChangeControl ?? guardPolicyAsked;
   // Kept before the work existed: their call already made, so no lowering check
   // asks again. Whose it reads as is separate (guardPolicySetByPerson).
@@ -8727,7 +8999,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   const planApprovalAsked = planApprovalCreationAsked(projectDir, initialSelection.sessionId, questionId ?? null);
   // The words cover the next piece of work this chat creates, and no later one:
   // a rejected plan, another request, or a failed attempt leaves nothing behind.
-  consumePlanApprovalCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumePlanApprovalCreationGrant(projectDir, initialSelection.sessionId);
   if (planApprovalAsked && requestedCeremony.plan_approval === undefined && preflightMemoryStrict === null) {
     requestedCeremony.plan_approval = "off";
   }
@@ -8737,7 +9009,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // A ceremony the person typed with this request, or before it, at the value
   // the creation sets: their words, so the work says they set it.
   const ceremoniesAsked = ceremoniesCreationGranted(projectDir, initialSelection.sessionId, questionId ?? null);
-  consumeCeremoniesCreationGrant(projectDir, initialSelection.sessionId);
+  if (spends) consumeCeremoniesCreationGrant(projectDir, initialSelection.sessionId);
   // Whose a setting this creation carries reads as: the one rule the setter
   // uses (settingTheirs), on their own terminal, their own typed line or the
   // message of theirs the agent names; a creation that names no request takes
@@ -8915,7 +9187,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       // the workspace was migrated into this intent (lands in the migrated
       // intent's audit shard — the cursor points there now). No state rebuild.
       appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-        Request: `/aidlc ${flags.arguments || scope}`,
+        Request: startRequest,
         Scope: scope,
         Details: `Migrated flat aidlc-docs/ into ${migration.intentDirName}`,
         ...(reviewOverride !== undefined
@@ -9048,10 +9320,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     // audit alone. Lands in the created intent's audit (relocated from --init).
     appendAuditEvent(projectDir, "WORKFLOW_STARTED", {
       Scope: scope,
-      // A Unit's build a take starts records the take's own request (the
-      // person's words of it, or that the take started it), never a /aidlc
-      // line nobody typed.
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       ...startRecord,
       ...(reviewOverride !== undefined
         ? {
@@ -9117,7 +9386,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
 
     const phaseDirDetail = `${runningPhases.size} in-scope phase dirs + verification/ + space-level knowledge/ ensured`;
     appendAuditEvent(projectDir, "WORKSPACE_SCAFFOLDED", {
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       Details: `${phaseDirDetail} (shell shipped by SEED)`,
     }, created.dirName, created.space);
     appendAuditEvent(projectDir, "STAGE_COMPLETED", {
@@ -9138,6 +9407,8 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       ceremonySetByPerson,
       composedPlan ? plannedStages.stages : null,
       startRecord,
+      typeIsPlans,
+      startRequest,
     );
     // The checks the person turned off for this work start off, set by them;
     // one they typed on starts on.
@@ -9219,6 +9490,10 @@ function handleIntentCreateStateBuild(
   composedPlan: Record<string, "EXECUTE" | "SKIP"> | null,
   // What the work started from (WORKFLOW_STARTED's Source Baseline).
   startRecord: Record<string, string>,
+  // The typed type is the approved plan's (projectTypeIsPlans).
+  typeIsPlans: boolean,
+  // The Request of the work's first rows (handleIntentCreate).
+  startRequest: string,
 ): void {
   const depthOverride = flags.depth;
   const testStrategyOverride = flags["test-strategy"];
@@ -9230,10 +9505,13 @@ function handleIntentCreateStateBuild(
   }, createdDir, createdSpace);
 
   const scan = detectWorkspace(projectDir);
-  // The person's word decides the type; the scan still fills in the stack.
+  // A typed type decides the type, the person's word or the plan they
+  // approved; the scan still fills in the stack.
   const declaredType = declaredProjectType(flags["project-type"]);
   const projectType = declaredType ?? scan.projectType;
-  const projectTypeSource = declaredType ? PROJECT_TYPE_SOURCE_PERSON : PROJECT_TYPE_SOURCE_SCAN;
+  const projectTypeSource = !declaredType
+    ? PROJECT_TYPE_SOURCE_SCAN
+    : typeIsPlans ? PROJECT_TYPE_SOURCE_PLAN : PROJECT_TYPE_SOURCE_PERSON;
   const uninitSubmodules = scan.submodules.filter((s) => !s.initialized);
   const submoduleRemedy =
     uninitSubmodules.length > 0
@@ -9505,7 +9783,7 @@ ${stageProgress}
   // only its creation stub, which `next` refuses to route, so an interrupted
   // creation never leaves a routable workflow without its initialization audit.
   appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-    Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+    Request: startRequest,
     "Project Type": projectType,
     [PROJECT_TYPE_SOURCE_FIELD]: projectTypeSource,
     Scope: scope,
@@ -9563,7 +9841,7 @@ ${stageProgress}
   process.stdout.write(
     `Intent created: ${createdDir} (space: ${createdSpace})
 State initialized: ${scope} scope, ${shownInScope} stages, ${effectiveDepth} depth
-${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${declaredType ? " (you said so)" : ""}
+${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${projectTypeSource === PROJECT_TYPE_SOURCE_PERSON ? " (you said so)" : ""}
 ${declaredType === "Brownfield" && scan.projectType !== "Brownfield" ? `${NO_CODE_FOUND_YET}\n` : ""}Languages: ${scan.languages}
 Frameworks: ${scan.frameworks}
 Build System: ${scan.buildSystem}
@@ -9769,6 +10047,10 @@ function handleIntent(
     handleIntentLifecycle(projectDir, verbOrTarget, positional[2], flags, missingValueFlags);
     return;
   }
+  if (verbOrTarget === "delete") {
+    handleIntentDelete(projectDir, positional[2], positional.slice(3), flags, missingValueFlags);
+    return;
+  }
   if (verbOrTarget === "add-repo" || verbOrTarget === "remove-repo") {
     handleIntentRepos(projectDir, verbOrTarget, positional[2], flags, missingValueFlags);
     return;
@@ -9856,7 +10138,7 @@ function handleIntent(
       recordSessionIntentSwitch(projectDir, sid, priorUuid, recordIntentKey(space, match.dirName));
     }
   }
-  const kept = sid ? applyKeptToPickedWork(projectDir, sid, space, match.dirName) : [];
+  const kept = sid ? applyKeptToPickedWork(projectDir, sid, space, match.dirName).lines : [];
   if (quiet) {
     if (sid && kept.length > 0 && !addPendingPersonLines(projectDir, sid, kept)) process.stdout.write(`${kept.join("\n")}\n`);
     return;
@@ -10018,14 +10300,17 @@ function handleIntentLifecycle(
   const selection = resolveWorkflowSelection(projectDir);
   const space = selection.space;
   const intents = listIntents(projectDir, space, selection.intent);
+  if (verb === "unarchive") sayWayBackIfDeleted(projectDir, space, intents, target, ranInChat(selection));
   const match = resolveIntentByName(intents, target, space);
   const dirName = match.dirName;
-  if (match.uuid === "") {
+  const relisted = match.uuid === "" && verb === "unarchive" ? relistDeleted(projectDir, space, dirName) : null;
+  if (match.uuid === "" && relisted === null) {
     die(
       `Intent "${dirName}" has no intents.json row in space "${space}", so its lifecycle status cannot change. Repair the registry first (${entrySkillInvocation()} --doctor names the mismatch).`,
     );
   }
-  const { stage, completed, boltRefs } = withAuditLock(projectDir, () => {
+  const uuid = relisted?.uuid ?? match.uuid;
+  const { standing, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
     return withAuditLock(projectDir, () => {
       const row = readIntentRegistry(projectDir, space).find((entry) =>
         recordDirMatches(entry, dirName),
@@ -10057,9 +10342,10 @@ function handleIntentLifecycle(
         writeStateFile(projectDir, content, dirName, space);
         updateIntentStatus(projectDir, dirName, ARCHIVED_INTENT_STATUS, space);
         return {
-          stage: currentStage,
+          standing: workStanding(state),
           completed: priorStatus === "Completed",
           boltRefs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
+          wasArchived: false,
         };
       }
       const stateArchived = getField(state, "Status") === "Archived";
@@ -10073,17 +10359,22 @@ function handleIntentLifecycle(
       const restoreCompleted = stateArchived
         ? getField(state, ARCHIVED_FROM_FIELD) === "Completed"
         : getField(state, "Status") === "Completed";
+      const deletedBolts = boltsDeletedWith(projectDir, space, dirName, row.uuid);
       appendAuditEntryUnlocked("WORKFLOW_UNARCHIVED", { Stage: currentStage }, projectDir, dirName, space);
       let content = setField(state, "Status", restoreCompleted ? "Completed" : "Running");
       content = removeField(content, ARCHIVED_FROM_FIELD);
       content = setField(content, "Last Updated", timestamp);
+      const refs = getField(content, "Bolt Refs");
+      if (deletedBolts.size > 0 && refs !== null && refs !== undefined) {
+        content = setFieldStrict(content, "Bolt Refs", emitRefsList(parseRefsList(refs).filter((slug) => !deletedBolts.has(slug))));
+      }
       writeStateFile(projectDir, content, dirName, space);
       updateIntentStatus(projectDir, dirName, restoreCompleted ? "complete" : "in-flight", space);
-      return { stage: currentStage, completed: restoreCompleted, boltRefs: [] };
+      return { standing: workStanding(state), completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
     }, dirName, space);
   });
   // The plan's end of team work led here whose plan is shared, said after the line.
-  const work = { space, dirName, uuid: match.uuid };
+  const work = { space, dirName, uuid };
   const endLines = (): string => {
     if (verb === "unarchive") {
       const end = planEndNow(projectDir, work, true);
@@ -10093,12 +10384,28 @@ function handleIntentLifecycle(
     const lines = archiveEndLines(projectDir, work, existsSync(dependencyPath) ? readFileSync(dependencyPath, "utf-8") : "");
     return lines.map((line) => `${line}\n`).join("");
   };
+  // The work by the name the person knows, the command by the name that finds
+  // it, and the space only when it is not the default one.
+  const invocation = entrySkillInvocation();
+  const workSlug = relisted?.slug ?? match.slug;
+  const subject = `\`${intentDisplayLabel({ slug: workSlug, dirName })}\`${space === DEFAULT_SPACE ? "" : ` in space \`${space}\``}`;
+  const typed = typedName(intents, workSlug, dirName);
   if (verb === "unarchive") {
-    const back = completed
-      ? `it is complete again and back in the default ${entrySkillInvocation()} intent list.`
-      : `it is in-flight again at "${stage}". Switch to it with ${entrySkillInvocation()} intent ${dirName}.`;
+    // After a line that named the work, the next says "It", with the space at its end.
+    const spaceAtEnd = space === DEFAULT_SPACE ? "" : `, in space \`${space}\``;
+    const place = standing === "" ? "" : ` ${standing}`;
+    const switchTo = `Switch to it with \`${invocation} intent ${typed}\`.`;
+    const complete = `is complete again and back in the default \`${invocation} intent list\``;
+    const where = relisted === null
+      ? completed ? `${subject} ${complete}.` : `${subject} is back in progress${place}. ${switchTo}`
+      : wasArchived
+        ? completed ? `It ${complete}${spaceAtEnd}.` : `It is back in progress${place}${spaceAtEnd}. ${switchTo}`
+        : completed
+          ? "It is finished, as that commit had it."
+          : `It is back in progress${place}${spaceAtEnd}, as that commit had it. ${switchTo}`;
     process.stdout.write(
-      `Unarchived intent → ${dirName} (space: ${space}); ${back}\n` +
+      (relisted === null ? "" : `${subject} is back in your list of work.\n`) +
+        `${where}\n` +
         (reasonGiven ? "The --reason was not recorded: only intent archive records a reason.\n" : "") +
         endLines(),
     );
@@ -10119,15 +10426,1090 @@ function handleIntentLifecycle(
     clearSessionIntentUuid(projectDir, sid);
   }
   process.stdout.write(
-    `Archived intent → ${dirName} (space: ${space}). Its record and audit trail stay on disk; ${entrySkillInvocation()} intent list --all shows it and ${entrySkillInvocation()} intent unarchive ${dirName} brings it back.\n` +
+    `${subject} is archived. Its record and audit trail stay on disk; \`${invocation} intent list --all\` shows it and \`${invocation} intent unarchive ${typed}\` brings it back.\n` +
       (completed
-        ? `It was complete, so it now leaves the default ${entrySkillInvocation()} intent list; unarchive brings it back as complete.\n`
+        ? `It was complete, so it now leaves the default ${invocation} intent list; unarchive brings it back as complete.\n`
         : "") +
       (boltRefs.length > 0
-        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); ${entrySkillInvocation()} intent unarchive ${dirName} brings that work back.\n`
+        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); \`${invocation} intent unarchive ${typed}\` brings that work back.\n`
         : "") +
       endLines(),
   );
+}
+
+// --- `/aidlc intent delete <name> [--yes]` ---------------------------------
+//
+// Takes archived work out of the project in one step: its Bolts, the per-user
+// files kept for it, its folder and its row. The engine asks first, from this
+// handler's own look (`--dry-run`), whenever deleting would lose something for
+// good or leave the team's plan open; the person's yes comes back bound to what
+// was shown (`--expect-shown`), or typed ahead (`--yes`). The record of the
+// deletion is written first, to the space's own audit, since the work's own
+// trail goes with its folder: a run cut part way is finished from it, and it
+// carries the work's row for the way back.
+
+const DELETION_EVENT = "INTENT_DELETED";
+// Beside the `Bolt slug` field the Bolt rows write.
+const DELETED_BOLTS_FIELD = "Bolt slugs";
+
+interface DeletionRecord {
+  dirName: string;
+  uuid: string;
+  row: Record<string, unknown> | null;
+  // The full id of the commit that had its files, when one did.
+  commit: string | null;
+  at: string;
+  boltSlugs: string[];
+}
+
+// The deletions this space's own audit records, oldest first. A row arrives by
+// merge from other clones, so a carried row is read only in a row's shape, and
+// the rows are read in the shared audit order, never by their files' names.
+function deletionRecords(pd: string, space: string): DeletionRecord[] {
+  const found: DeletionRecord[] = [];
+  for (const event of sortAttemptEvents(readAuditShardEvents(pd, undefined, space))) {
+    if (event.event !== DELETION_EVENT) continue;
+    if ((auditBlockField(event.block, "Space") ?? "").trim() !== space) continue;
+    let row: Record<string, unknown> | null = null;
+    try {
+      const parsed = JSON.parse(auditBlockField(event.block, "Row") ?? "");
+      if (isPlainObject(parsed) && typeof parsed.uuid === "string" && typeof parsed.dirName === "string") row = parsed;
+    } catch {
+      // No row to carry back: the record still names the folder by its uuid's row.
+    }
+    const uuid = (auditBlockField(event.block, "Intent") ?? "").trim();
+    const dirName = typeof row?.dirName === "string" ? row.dirName : "";
+    const commit = (auditBlockField(event.block, "Commit") ?? "").trim();
+    const boltSlugs = (auditBlockField(event.block, DELETED_BOLTS_FIELD) ?? "").split(",").map((slug) => slug.trim()).filter(Boolean);
+    if (dirName && isBindableIntentRecordName(dirName)) {
+      found.push({ dirName, uuid, row, commit: /^[0-9a-f]{40,64}$/.test(commit) ? commit : null, at: event.timestamp, boltSlugs });
+    }
+  }
+  return found;
+}
+
+// The part of a line that offers to do it for them. Only the chat that ran the
+// command has someone to ask; typed in a terminal, the line leaves it out.
+function askMe(words: string, chat: boolean): string {
+  return chat ? words : "";
+}
+
+// Whether a chat ran this command: the host names the chat a command runs in,
+// or the process tree reaches it. Nothing names one in a terminal of their own.
+function ranInChat(selection: { sessionId: string | null }): boolean {
+  return selection.sessionId !== null;
+}
+
+// The name a printed command gives for a piece of work: its slug, unless
+// another piece of work here shares it or the label is not the slug.
+function typedName(intents: readonly IntentInfo[], slug: string, dirName: string): string {
+  return intents.filter((i) => i.slug === slug).length > 1 || intentDisplayLabel({ slug, dirName }) !== slug ? dirName : slug;
+}
+
+// unarchive of a name that only a deletion names now: how to bring it back,
+// in place of the unknown-name line, so a later chat finds the commit too.
+function sayWayBackIfDeleted(pd: string, space: string, intents: readonly IntentInfo[], target: string, chat: boolean): void {
+  if (intents.some((i) => i.dirName !== null && (i.dirName === target || i.slug === target))) return;
+  const gone = deletionRecords(pd, space).reverse().find((d) => d.dirName === target || d.row?.slug === target);
+  const folder = gone ? join(intentsDir(pd, space), gone.dirName) : null;
+  if (!gone || !folder || existsSync(folder)) return;
+  const slug = typeof gone.row?.slug === "string" ? gone.row.slug : displaySlugFromDirName(gone.dirName);
+  const when = dayOf(gone.at);
+  const deleted = `\`${intentDisplayLabel({ slug, dirName: gone.dirName })}\` was deleted${when ? ` on ${when}` : ""}.`;
+  const folderRel = toPosix(relative(pd, folder));
+  // The commit the deletion recorded arrives by merge, and a squash or a rebase
+  // elsewhere can leave it out of this clone: then the last one here that had it.
+  const commit = gone.commit !== null && commitHasFolder(pd, gone.commit, folderRel) ? gone.commit : commitHolding(pd, folderRel);
+  if (commit === null) die(`${deleted} It was not in git, so it cannot be brought back.`);
+  // A Unit's build keeps its row in its own folder, so git alone brings both back.
+  const build = gitIn(pd, ["cat-file", "-e", `${commit}:./${folderRel}/${RECORD_ENTRY_FILE}`]).ok;
+  const then = build
+    ? "; it is then back in your list as that commit had it."
+    : `, and \`${entrySkillInvocation()} intent unarchive ${target}\` again puts it back in your list.`;
+  die(
+    `${deleted} The commit \`${commit.slice(0, 7)}\` still has it: to bring it back, ${askMe("ask me; or ", chat)}run ` +
+      `\`git checkout ${commit} -- ${folderRel}\` in a terminal in your project folder${then}`,
+  );
+}
+
+const RELISTED_ROW_STATUSES = new Set(["in-flight", "complete", ARCHIVED_INTENT_STATUS]);
+
+// A folder git brought back after its deletion goes back in the list with the
+// row the deletion carried, set aside, for unarchive to bring on as its state
+// file says: only when the space's own audit names this folder, no row has its
+// id or its folder now, and the carried row has a row's shape, since that
+// audit arrives by merge from other clones. Anything else is left out.
+function relistDeleted(pd: string, space: string, dirName: string): IntentRegistryEntry | null {
+  return withAuditLock(pd, () => {
+    const carried = deletionRecords(pd, space).reverse().find((d) => d.dirName === dirName)?.row;
+    if (
+      !carried || typeof carried.uuid !== "string" || carried.uuid === "" || typeof carried.slug !== "string" ||
+      carried.dirName !== dirName || typeof carried.status !== "string" || !RELISTED_ROW_STATUSES.has(carried.status)
+    ) {
+      return null;
+    }
+    const rows = readIntentRegistry(pd, space);
+    if (rows.some((entry) => entry.uuid === carried.uuid || recordDirMatches(entry, dirName))) return null;
+    const entry = { ...(carried as unknown as IntentRegistryEntry), status: ARCHIVED_INTENT_STATUS };
+    writeIntentRegistry(pd, [...rows, entry], space);
+    return entry;
+  });
+}
+
+// The Bolts the latest deletion of this work took, until an unarchive has run
+// since it: a state file brought back from git still names them in Bolt Refs.
+function boltsDeletedWith(pd: string, space: string, dirName: string, uuid: string): Set<string> {
+  const deletion = deletionRecords(pd, space).filter((d) => d.dirName === dirName && d.uuid === uuid).at(-1);
+  if (!deletion || deletion.boltSlugs.length === 0) return new Set();
+  const since = readAuditShardEvents(pd, dirName, space)
+    .some((event) => event.event === "WORKFLOW_UNARCHIVED" && event.timestamp >= deletion.at);
+  return since ? new Set() : new Set(deletion.boltSlugs);
+}
+
+function spaceShardPath(pd: string, space: string): string {
+  return join(intentsDir(pd, space), "audit", auditShardName(pd));
+}
+
+// A folder name the space uses for itself is never a piece of work's.
+function deletableFolderName(name: string): boolean {
+  return isBindableIntentRecordName(name) && name !== "audit" && !name.startsWith(".");
+}
+
+type GitRun = { ok: boolean; out: string; err: string; ran: boolean };
+function gitIn(cwd: string, args: string[]): GitRun {
+  const r = spawnSync("git", args, { cwd, encoding: "utf-8", timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS, maxBuffer: 1 << 26 });
+  return { ok: r.status === 0, out: r.stdout ?? "", err: (r.stderr ?? "").trim(), ran: !r.error };
+}
+
+// Whether git here has the work's files at `rev`: a commit a merge or a rebase
+// left behind elsewhere is not here. A link committed in the folder's place is
+// no file of the work's, so a checkout of it would bring nothing back.
+function commitHasFolder(pd: string, rev: string, folderRel: string): boolean {
+  const listed = gitIn(pd, ["ls-tree", "-r", "-z", "--name-only", rev, "--", folderRel]);
+  return listed.ok && listed.out.split("\0").some((path) => path.startsWith(`${folderRel}/`));
+}
+
+// The commit that has the work's files: the current one, else the last one that
+// had them (a deletion by hand that was committed). Null when none ever had them.
+function commitHolding(pd: string, folderRel: string): string | null {
+  const has = (rev: string): boolean => commitHasFolder(pd, rev, folderRel);
+  const full = (rev: string): string | null => {
+    const parsed = gitIn(pd, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+    return parsed.ok ? parsed.out.trim() : null;
+  };
+  if (has("HEAD")) return full("HEAD");
+  const last = gitIn(pd, ["rev-list", "-1", "HEAD", "--", folderRel]);
+  const sha = last.ok ? last.out.trim() : "";
+  if (!sha) return null;
+  if (has(sha)) return full(sha);
+  return has(`${sha}^`) ? full(`${sha}^`) : null;
+}
+
+// The work's own bookkeeping, which deleting takes with it by intent: its state
+// file, its row file, its audit trail, and the working files AI-DLC keeps beside
+// them (ENGINE_DIR and the other `.aidlc-` entries, the runtime graph).
+function ownBookkeeping(relInFolder: string): boolean {
+  if (relInFolder === "aidlc-state.md" || relInFolder === RECORD_ENTRY_FILE || relInFolder === "runtime-graph.json") return true;
+  const parts = relInFolder.split("/");
+  return parts[0] === "audit" || parts.some((part) => part === ENGINE_DIR || part.startsWith(".aidlc-"));
+}
+
+// Whether a work's folder holds a file or a link of the person's: anything but
+// its own bookkeeping, by the "/"-joined path ownBookkeeping reads. An empty
+// folder holds nothing, and a link is counted, never entered; a folder that is
+// not there, is a file or cannot be read holds nothing.
+function holdsTheirFiles(folder: string, rel = ""): boolean {
+  let names: string[];
+  try {
+    names = readdirSync(rel === "" ? folder : join(folder, rel));
+  } catch {
+    return false;
+  }
+  return names.some((name) => {
+    const inFolder = rel === "" ? name : `${rel}/${name}`;
+    if (ownBookkeeping(inFolder)) return false;
+    try {
+      const stat = lstatSync(join(folder, inFolder));
+      return stat.isDirectory() && !stat.isSymbolicLink() ? holdsTheirFiles(folder, inFolder) : true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+type GitFacts =
+  | { kind: "no-git" }
+  | { kind: "git-failed"; said: string }
+  | {
+      kind: "git";
+      commit: string | null;
+      // Documents git lacks that could still be committed, by folder-relative path.
+      unsaved: string[];
+      // Files the person's own ignore rules keep out (AI-DLC's own never count).
+      ignored: string[];
+      // Git keeps the whole folder out by the person's own rules.
+      allIgnored: boolean;
+      // The audit trail holds an approval or answer the commit's copy lacks.
+      laterDecisions: boolean;
+    };
+
+function gitFacts(pd: string, folderRel: string, dirName: string, space: string): GitFacts {
+  const version = gitIn(pd, ["--version"]);
+  if (!version.ran) return { kind: "git-failed", said: version.err || "git did not start" };
+  const inside = gitIn(pd, ["rev-parse", "--is-inside-work-tree"]);
+  if (!inside.ok || inside.out.trim() !== "true") return { kind: "no-git" };
+  const place = projectInRepo(pd);
+  if (place === null) return { kind: "git-failed", said: inside.err || "git could not name the repository" };
+  const repoFolder = `${place.prefix}${folderRel}/`;
+  const status = spawnSync(
+    "git",
+    ["-c", "status.showUntrackedFiles=all", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--", folderRel],
+    { cwd: pd, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS, maxBuffer: 1 << 26 },
+  );
+  if (status.status !== 0) return { kind: "git-failed", said: new TextDecoder().decode(status.stderr).trim() };
+  const unsaved: string[] = [];
+  const ignored: string[] = [];
+  let allIgnored = false;
+  for (const change of porcelainChanges(status.stdout)) {
+    if (change.status === "!!" && repoFolder.startsWith(change.path) && change.path.endsWith("/")) {
+      allIgnored = true;
+      continue;
+    }
+    if (!change.path.startsWith(repoFolder)) continue;
+    const rel = change.path.slice(repoFolder.length).replace(/\/$/, "");
+    if (rel === "" || ownBookkeeping(rel)) continue;
+    if (change.status === "!!") ignored.push(rel);
+    else if (!change.status.includes("D")) unsaved.push(rel);
+  }
+  const commit = commitHolding(pd, folderRel);
+  if (commit === null && ignored.length > 0 && unsaved.length === 0) allIgnored = true;
+  const laterDecisions = commit !== null && decidedSince(pd, folderRel, dirName, space, commit);
+  return { kind: "git", commit, unsaved: unsaved.sort(), ignored: ignored.sort(), allIgnored, laterDecisions };
+}
+
+// An approval or answer in the work's audit trail that `commit`'s copy of the
+// trail does not hold. Setting it aside, and its state file's own fields, are
+// no decision of theirs.
+function decidedSince(pd: string, folderRel: string, dirName: string, space: string, commit: string): boolean {
+  const key = (event: { event: string; timestamp: string; block: string }): string =>
+    `${event.event}\0${event.timestamp}\0${event.block.replaceAll("\r\n", "\n").trim()}`;
+  const decided = readAuditShardEvents(pd, dirName, space).filter((event) => GATE_RESOLUTION_EVENTS.has(event.event));
+  if (decided.length === 0) return false;
+  const listed = gitIn(pd, ["ls-tree", "-r", "--name-only", commit, "--", `${folderRel}/audit`]);
+  const kept = new Set<string>();
+  for (const path of listed.out.split(/\r?\n/).filter(Boolean)) {
+    const shown = gitIn(pd, ["show", `${commit}:./${path}`]);
+    if (shown.ok) for (const event of parseAuditShardEvents(shown.out, path, 0)) kept.add(key(event));
+  }
+  return decided.some((event) => !kept.has(key(event)));
+}
+
+// Each Bolt of the work, live and parked, in each repository its audit names.
+interface BoltTry {
+  slug: string;
+  repo: string | null;
+  // A saved try's stamp; absent for the live Bolt.
+  stamp?: string;
+  // Its code is on a branch of theirs (nothing uncommitted, tip reachable).
+  onTheirBranch: boolean;
+  // A restored copy of a saved try, which is the person's own and left alone.
+  restored?: string;
+  // When the try was saved, for the person's line.
+  at?: string;
+}
+
+// Code a Bolt holds outside AI-DLC's own forks of the work's records (aidlc/,
+// .aidlc/), which its own merge and discard carry: what the person would lose.
+const BOLT_CODE_PATHSPEC = ["--", ".", ":(exclude)aidlc", ":(exclude).aidlc"];
+
+function boltCheckoutClean(dir: string): boolean {
+  if (!existsSync(dir)) return true;
+  const status = gitIn(dir, ["status", "--porcelain", "--untracked-files=all", ...BOLT_CODE_PATHSPEC]);
+  return status.ok && status.out.trim() === "";
+}
+
+function onTheirBranch(repoCwd: string, tip: string): boolean {
+  const branches = gitIn(repoCwd, ["for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads/"]);
+  if (!branches.ok) return false;
+  return branches.out.split(/\r?\n/).some((ref) =>
+    ref.startsWith("refs/heads/") && !/^refs\/heads\/(?:bolt-|restore\/|claim\/|aidlc\/)/.test(ref)
+  );
+}
+
+function boltTries(pd: string, dirName: string, space: string, id8: string, state: string): BoltTry[] {
+  const tries: BoltTry[] = [];
+  const rows = readAuditShardEvents(pd, dirName, space);
+  // Each repository's own Bolt branches of this work, first: a live checkout
+  // is the root's only when no repository holds its branch.
+  const branchesIn = new Map<string | null, Set<string>>();
+  for (const [repo] of recoveryRepoCandidates(pd, rows)) {
+    const repoCwd = repo === null ? pd : repoDir(pd, repo);
+    if (!existsSync(join(repoCwd, ".git"))) continue;
+    const branches = gitIn(repoCwd, ["for-each-ref", "--format=%(refname:short)", `refs/heads/bolt-${id8}_*`]);
+    const slugs = new Set<string>();
+    for (const branch of branches.out.split(/\r?\n/)) {
+      const parsed = parseBoltName(branch.trim());
+      if (parsed?.intentId8 === id8) slugs.add(parsed.slug);
+    }
+    branchesIn.set(repo, slugs);
+  }
+  const live = new Set(parseRefsList(getField(state, "Bolt Refs") ?? ""));
+  try {
+    for (const name of readdirSync(worktreesDir(pd))) {
+      const parsed = parseBoltName(name);
+      if (parsed?.intentId8 === id8) live.add(parsed.slug);
+    }
+  } catch {
+    // No worktree folder: no live Bolt checkout here.
+  }
+  const inARepository = (slug: string): boolean =>
+    [...branchesIn].some(([repo, slugs]) => repo !== null && slugs.has(slug));
+  for (const [repo, branchSlugs] of branchesIn) {
+    const repoCwd = repo === null ? pd : repoDir(pd, repo);
+    const slugsHere = new Set(branchSlugs);
+    if (repo === null) {
+      for (const slug of live) if (existsSync(worktreePath(pd, id8, slug)) && !inARepository(slug)) slugsHere.add(slug);
+    }
+    for (const slug of slugsHere) {
+      const dir = worktreePath(pd, id8, slug);
+      const tip = gitIn(repoCwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${boltName(id8, slug)}^{commit}`]);
+      tries.push({ slug, repo, onTheirBranch: tip.ok && boltCheckoutClean(dir) && onTheirBranch(repoCwd, tip.out.trim()) });
+    }
+    const parked = gitIn(repoCwd, ["for-each-ref", "--format=%(refname)", `refs/aidlc/parked/${id8}/`]);
+    const attempts = new Map<string, Set<string>>();
+    for (const ref of parked.out.split(/\r?\n/)) {
+      const at = /^refs\/aidlc\/parked\/[0-9a-f]{8}\/([^/]+)\/([^/]+)\/(head|snapshot|branch-tip)$/.exec(ref.trim());
+      if (!at) continue;
+      const key = `${at[1]}/${at[2]}`;
+      if (!attempts.has(key)) attempts.set(key, new Set());
+      attempts.get(key)?.add(at[3]);
+    }
+    for (const [key, kinds] of attempts) {
+      const [slug, stamp] = key.split("/");
+      const prefix = `${parkedRefPrefix(id8, slug)}${stamp}`;
+      const tipRef = kinds.has("branch-tip") ? `${prefix}/branch-tip` : `${prefix}/head`;
+      const tip = gitIn(repoCwd, ["rev-parse", "--verify", "--quiet", `${tipRef}^{commit}`]);
+      const sameTree = !kinds.has("snapshot") ||
+        gitIn(repoCwd, ["diff", "--quiet", tipRef, `${prefix}/snapshot`, ...BOLT_CODE_PATHSPEC]).ok;
+      const restoredPath = resolve(pd, ".aidlc", "restored", `${boltName(id8, slug)}-${stamp}`);
+      const instant = parseParkedStampInstant(stamp);
+      tries.push({
+        slug,
+        repo,
+        stamp,
+        onTheirBranch: tip.ok && sameTree && onTheirBranch(repoCwd, tip.out.trim()),
+        ...(existsSync(restoredPath) ? { restored: toPosix(relative(pd, restoredPath)) } : {}),
+        ...(instant === null ? {} : { at: new Date(instant).toISOString() }),
+      });
+    }
+  }
+  return tries;
+}
+
+// Run the worktree tool on this work's own Bolts, as Bolt abort does.
+function worktreeTool(pd: string, args: string[]): { ok: boolean; said: string } {
+  const r = Bun.spawnSync({
+    cmd: [process.execPath, ...bunLaunchFlags(), resolveHarnessPath(["tools", "aidlc-worktree.ts"], { projectDir: pd }), ...args, "--project-dir", pd],
+    cwd: pd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, AIDLC_HARNESS_DIR: harnessDir(), AIDLC_PROJECT_DIR: pd },
+  });
+  const out = `${new TextDecoder().decode(r.stderr)}${new TextDecoder().decode(r.stdout)}`.trim();
+  let said = out;
+  try {
+    const parsed = JSON.parse(out.split("\n").filter(Boolean).at(-1) ?? "");
+    if (isPlainObject(parsed) && typeof parsed.error === "string") said = parsed.error;
+  } catch {
+    // Not JSON: its own words as they are.
+  }
+  return { ok: r.exitCode === 0, said: said.slice(0, 600) };
+}
+
+// The documents a person added for this work alone: they stay tied to it.
+function documentsOfWork(pd: string, space: string, uuid: string): { id: string; path: string }[] {
+  if (!uuid) return [];
+  try {
+    // Loaded only here: the knowledge tool is large and most deletions have none.
+    const kb = require("./aidlc-knowledge.ts") as typeof import("./aidlc-knowledge.ts");
+    return kb.listDocuments(pd, space)
+      .filter((doc) => doc.intents !== undefined && doc.intents.length === 1 && doc.intents[0] === uuid)
+      .map((doc) => ({ id: doc.id, path: doc.path }));
+  } catch {
+    return [];
+  }
+}
+
+interface DeleteTarget {
+  kind: "record" | "row-only" | "leftovers";
+  dirName: string;
+  // What the person knows it by, and what a printed command names.
+  label: string;
+  commandName: string;
+  row: IntentRegistryEntry | null;
+  uuid: string;
+  // Its folder here is a link or junction: what that leads to is not the
+  // work's, so nothing is read through it and only the link is removed.
+  linked: boolean;
+}
+
+// Which work the name means, as delete reads it: a record and its row, a row
+// whose folder is gone, or what a deletion this space recorded left behind.
+// A folder no row and no deletion names is never taken. A link in place of
+// a work's folder takes its row from intents.json alone, never from a row
+// file read through the link.
+function resolveDeleteTarget(pd: string, space: string, target: string, selected: string | null): DeleteTarget {
+  const intents = listIntents(pd, space, selected);
+  const rows = readIntentRegistry(pd, space);
+  const deleted = deletionRecords(pd, space);
+  const named = (slug: string, dirName: string): { label: string; commandName: string } => ({
+    label: intentDisplayLabel({ slug, dirName }),
+    commandName: typedName(intents, slug, dirName),
+  });
+  const linkedHere = (dirName: string): boolean => isLinkEntry(join(intentsDir(pd, space), dirName));
+  const record = intents.find((i) => i.dirName === target) ??
+    (() => {
+      const bySlug = intents.filter((i) => i.slug === target && i.dirName !== null);
+      if (bySlug.length > 1) {
+        die(`Ambiguous intent "${target}" in space "${space}" (${bySlug.length} match). Use the full record-dir name: ${bySlug.map((i) => i.dirName).join(", ")}.`);
+      }
+      return bySlug[0];
+    })();
+  if (record?.dirName) {
+    const dirName = record.dirName;
+    const linked = linkedHere(dirName);
+    const row = (linked ? readListedIntents(pd, space) : rows).find((entry) => recordDirMatches(entry, dirName)) ?? null;
+    if (row) return { kind: "record", dirName, ...named(row.slug, dirName), row, uuid: row.uuid, linked };
+    const record0 = [...deleted].reverse().find((d) => d.dirName === dirName);
+    if (record0) {
+      return { kind: "leftovers", dirName, ...named(record.slug, dirName), row: null, uuid: record0.uuid, linked };
+    }
+    // Named only by a row read through the link: the link is all there is to take.
+    if (linked && rows.some((entry) => recordDirMatches(entry, dirName))) {
+      return { kind: "leftovers", dirName, ...named(displaySlugFromDirName(dirName), dirName), row: null, uuid: "", linked };
+    }
+  } else {
+    const row = rows.find((entry) => entry.dirName === target) ??
+      (() => {
+        const bySlug = rows.filter((entry) => entry.slug === target);
+        return bySlug.length === 1 ? bySlug[0] : undefined;
+      })();
+    if (row?.dirName && deletableFolderName(row.dirName)) {
+      const leftover = existsSync(join(intentsDir(pd, space), row.dirName));
+      const recorded = deleted.some((d) => d.dirName === row.dirName);
+      return {
+        kind: leftover && recorded ? "leftovers" : "row-only",
+        dirName: row.dirName,
+        ...named(row.slug, row.dirName),
+        row,
+        uuid: row.uuid,
+        linked: linkedHere(row.dirName),
+      };
+    }
+    const record0 = [...deleted].reverse().find((d) => d.dirName === target || d.row?.slug === target);
+    if (record0 && existsSync(join(intentsDir(pd, space), record0.dirName))) {
+      const slug = typeof record0.row?.slug === "string" ? record0.row.slug : record0.dirName;
+      return {
+        kind: "leftovers",
+        dirName: record0.dirName,
+        ...named(slug, record0.dirName),
+        row: null,
+        uuid: record0.uuid,
+        linked: linkedHere(record0.dirName),
+      };
+    }
+  }
+  return die(
+    `Unknown intent "${target}" in space "${space}". This command only acts on existing intents - run ${entrySkillInvocation()} intent list --all to see them. Do not start a new workflow to recover from this error.`,
+  );
+}
+
+// "`a.md`", "`a.md` and 2 more files": one file by name, then how many more.
+function namedFiles(files: readonly string[], noun = "file"): string {
+  const shown = files.slice(0, 1).map((file) => `\`${file.split("/").at(-1)}\``);
+  const more = files.length - shown.length;
+  return more === 0 ? shown.join("") : `${shown.join("")} and ${more} more ${noun}${more === 1 ? "" : "s"}`;
+}
+
+interface DeleteLook {
+  target: DeleteTarget;
+  state: string;
+  stage: string;
+  git: GitFacts;
+  bolts: BoltTry[];
+  documents: { id: string; path: string }[];
+  // `kind` is what binds a yes: the reason's words can be git's, which differ on each try.
+  plan: { closed: boolean; reason: string | null; kind: string; repo: string | null; team: boolean };
+  // A team's Units of it under way with someone else, as last read here.
+  underWay: Array<{ unit: string; by: string }>;
+  // Their build's Unit, still taken by it or out of reach, which the delete hands back first.
+  unit: { name: string; repo: string; build: NonNullable<ReturnType<typeof unitBuildOf>> } | null;
+  // A row whose folder lost its state file still holds files of the person's,
+  // which the delete takes: git is looked at for them as for any work's folder.
+  leftFiles: boolean;
+  // The reasons to ask, each its clause and tail, in the question's order.
+  // `forGood`: deleting loses something nothing can bring back, so the yes
+  // must stand as personsYesRefusal decides it (the person's own, where the
+  // command carries a sign of an agent's host). Not in the digest: the token a
+  // question showed stays the same.
+  reasons: { code: string; clause: string; tail: string | null; facts: string; forGood: boolean }[];
+  digest: string;
+}
+
+function lookAtDeletion(pd: string, space: string, target: DeleteTarget, chat: boolean): DeleteLook {
+  const folderRel = toPosix(relative(pd, join(intentsDir(pd, space), target.dirName)));
+  // Nothing behind a link in place of the work's folder is read.
+  const own = target.kind === "record" && !target.linked;
+  const leftFiles = target.kind === "row-only" && !target.linked && holdsTheirFiles(join(intentsDir(pd, space), target.dirName));
+  const folderThere = !target.linked && existsSync(join(intentsDir(pd, space), target.dirName, "aidlc-state.md"));
+  let state = "";
+  try {
+    state = folderThere ? readStateFile(pd, target.dirName, space) : "";
+  } catch {
+    state = "";
+  }
+  const stage = (getField(state, "Current Stage") ?? "").trim() || "none";
+  const git = own || leftFiles ? gitFacts(pd, folderRel, target.dirName, space) : { kind: "git", commit: null, unsaved: [], ignored: [], allIgnored: false, laterDecisions: false } as GitFacts;
+  const id8 = target.uuid ? idSuffix(target.uuid) : "";
+  const bolts = own && id8 ? boltTries(pd, target.dirName, space, id8, state) : [];
+  const documents = target.kind === "record" ? documentsOfWork(pd, space, target.uuid) : [];
+  const work = { space, dirName: target.dirName, uuid: target.uuid };
+  let plan: DeleteLook["plan"] = { closed: true, reason: null, kind: "", repo: null, team: false };
+  let underWay: DeleteLook["underWay"] = [];
+  if (own && target.uuid && archivesWithSharedPlan(pd, work)) {
+    // One more try of the archive's own close, as every step of the work makes it.
+    const end = planEndNow(pd, work, true);
+    // The plan's place is read from the work's own state, not the chat's work.
+    const kept = withWorkPinned({ space, intent: target.dirName }, () => keptPlanSaysClosed(pd, target.uuid));
+    const kind = kept.closed ? "" : end !== null && "change" in end ? "change" : end !== null && "unsent" in end && end.unsent ? "unsent" : "silent";
+    plan = {
+      team: true,
+      repo: kept.repo,
+      closed: kept.closed,
+      kind,
+      reason: kind === "" ? null : kind === "change" ? "it has changes made elsewhere that wait for your answer"
+        : kind === "unsent" && end !== null && "unsent" in end && end.unsent ? end.unsent.trim().replace(/[.!?]+$/, "") : "it did not answer in time",
+    };
+    const dependencyPath = unitDependencyPath(pd, target.dirName, space);
+    underWay = othersUnitsUnderWay(pd, work, existsSync(dependencyPath) ? readFileSync(dependencyPath, "utf-8") : "");
+  }
+  const name = target.label;
+  const reasons: DeleteLook["reasons"] = [];
+  if (git.kind === "no-git") {
+    reasons.push({ code: "R3", clause: `this project is not in git, so deleting \`${name}\` loses it for good`, tail: null, facts: "no-git", forGood: true });
+  } else if (git.kind === "git-failed") {
+    reasons.push({ code: "R4", clause: `I could not check git here (${git.said}), so I cannot tell whether \`${name}\` could be brought back`, tail: null, facts: "git-failed", forGood: true });
+  } else if (git.commit === null && git.allIgnored) {
+    reasons.push({ code: "R2", clause: `your git ignore rules keep \`${name}\` out of git, so deleting it loses it for good`, tail: null, facts: "ignored", forGood: true });
+  } else if (git.unsaved.length > 0) {
+    const lost = git.ignored.length > 0
+      ? `; \`${git.ignored[0].split("/").at(-1)}\` would still be lost, because your git ignore rules keep it out.`
+      : ".";
+    reasons.push({
+      code: "R1",
+      clause: `\`${name}\` has work that is not saved in git (${namedFiles(git.unsaved)}), and deleting it loses that work for good`,
+      tail: `To keep a way back, commit it first${askMe(" (or ask me to)", chat)}, then delete it again${lost}`,
+      facts: git.unsaved.map((file) => `${file}:${fileStamp(join(pd, folderRel, file))}`).join(","),
+      forGood: true,
+    });
+  }
+  if (plan.team && !plan.closed) {
+    reasons.push({
+      code: "R5",
+      clause: `the team's plan in \`${plan.repo ?? "its repository"}\` could not be marked closed just now (${plan.reason}), and once \`${name}\` is deleted it can no longer be closed from here, so your teammates would keep seeing it as open`,
+      tail: "Delete it again once that is sorted out, and I will close the plan first.",
+      facts: plan.kind,
+      forGood: false,
+    });
+  }
+  const lostCode = bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
+  if (lostCode.length > 0) {
+    // Every Bolt whose code would go is named, and its earlier tries counted.
+    const slugs = [...new Set(lostCode.map((bolt) => bolt.slug))].sort();
+    const earlier = slugs.reduce((sum, slug) => sum + lostCode.filter((bolt) => bolt.slug === slug && bolt.stamp !== undefined).length -
+      (lostCode.some((bolt) => bolt.slug === slug && bolt.stamp === undefined) ? 0 : 1), 0);
+    const also = earlier > 0 ? `, and ${earlier} earlier ${earlier === 1 ? "try" : "tries"} at it,` : "";
+    const named = slugs.map((slug) => `\`${slug}\``);
+    const forWhat = named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`;
+    reasons.push({
+      code: "R7",
+      clause: `the code \`${name}\` was building for ${forWhat}${also} is on no branch of yours, so deleting it loses that code for good`,
+      tail: `To keep that code, ${askMe("ask me to ", chat)}save it on a branch first.`,
+      facts: lostCode.map((bolt) => `${bolt.repo ?? "."}/${bolt.slug}/${bolt.stamp ?? "live"}`).join(","),
+      forGood: true,
+    });
+  }
+  // A build's Unit, read on its record through the build's own work: only one
+  // still taken by it is asked about, and the delete hands it back first.
+  const build = state ? unitBuildOf(state) : null;
+  const take = build !== null && !unitHandedBack(pd, target.dirName, space)
+    ? withWorkPinned({ space, intent: target.dirName }, () => unitTakeOfBuild(pd, build))
+    : null;
+  const unit = build !== null && take !== null && take.kind !== "not-taken" ? { name: build.unit, repo: take.repo, build } : null;
+  if (unit !== null && take?.kind === "taken") {
+    reasons.push({
+      code: "R9",
+      clause: `\`${unit.name}\` is still marked as taken by you in the team's plan at \`${unit.repo}\`, and deleting your build of it hands it back to the team, so someone else can take it`,
+      tail: null,
+      facts: "taken",
+      forGood: false,
+    });
+  } else if (unit !== null && take?.kind === "unreached") {
+    // Its own code, so a yes shown one of the two R9s is told which way it changed.
+    reasons.push({
+      code: "R9u",
+      clause: `\`${unit.name}\` is still marked as taken by you in the team's plan at \`${unit.repo}\`, which could not be reached just now (${take.why.trim().replace(/[.!?]+$/, "")}), so deleting your build now would leave it taken, and only the lead could open it again`,
+      tail: "Delete it again once it can be reached, and I will hand it back first.",
+      facts: "unreached",
+      forGood: false,
+    });
+  }
+  const digest = createHash("sha256")
+    .update(JSON.stringify(reasons.map((reason) => [reason.code, reason.facts])))
+    .digest("hex")
+    .slice(0, 16);
+  return { target, state, stage, git, bolts, documents, plan, underWay, unit, leftFiles, reasons, digest };
+}
+
+// A file's size and change time: what the question showed of it.
+function fileStamp(path: string): string {
+  try {
+    const stat = lstatSync(path);
+    return `${stat.size}-${Math.floor(stat.mtimeMs)}`;
+  } catch {
+    return "gone";
+  }
+}
+
+// A build handed back is archived by the give-back itself, with its reason.
+function unitHandedBack(pd: string, dirName: string, space: string): boolean {
+  const archived = readAuditShardEvents(pd, dirName, space).filter((event) => event.event === "WORKFLOW_ARCHIVED").at(-1);
+  return archived !== undefined && (auditBlockField(archived.block, "Reason") ?? "").trim() === "given back";
+}
+
+// Whether this checkout's copy of the team's plan says closed, and its repository.
+function keptPlanSaysClosed(pd: string, uuid: string): { closed: boolean; repo: string | null } {
+  const kept = keptPlanClosed(pd, idSuffix(uuid));
+  return kept === null ? { closed: true, repo: null } : kept;
+}
+
+function deletionQuestion(look: DeleteLook): string {
+  return reasonsSaid("Nothing is deleted yet", look.reasons.map((reason) => `${reason.clause}.${reason.tail ? ` ${reason.tail}` : ""}`));
+}
+
+// The reasons after their lead: one in the lead's own sentence, several as a list.
+function reasonsSaid(lead: string, said: readonly string[]): string {
+  if (said.length === 1) return `${lead}: ${said[0]}`;
+  const count = said.length === 2 ? "two" : said.length === 3 ? "three" : String(said.length);
+  return `${lead}, for ${count} reasons:\n${said.map((line) => `- ${line[0].toUpperCase()}${line.slice(1)}`).join("\n")}`;
+}
+
+// The person's yes, bound to what the question showed: a short code per reason
+// and the digest, so a changed fact can be named when it comes back different.
+function shownToken(look: DeleteLook): string {
+  return `${look.reasons.map((reason) => reason.code).join(".")}-${look.digest}`;
+}
+
+function whatChanged(before: string, look: DeleteLook): string {
+  const was = new Set(before.split("-")[0].split(".").filter(Boolean));
+  const now = new Set(look.reasons.map((reason) => reason.code));
+  if (was.has("R5") && !now.has("R5")) return "the team's plan is now closed";
+  const built = unitBuildOf(look.state);
+  const asked = was.has("R9") || was.has("R9u");
+  if (asked && !now.has("R9") && !now.has("R9u") && built !== null) return `\`${built.unit}\` is no longer taken by you`;
+  if (was.has("R9") && now.has("R9u")) return `the team's plan at \`${look.unit?.repo}\` could not be reached just now`;
+  if (was.has("R9u") && now.has("R9")) return `the team's plan at \`${look.unit?.repo}\` can be reached again`;
+  const r7 = look.reasons.find((reason) => reason.code === "R7");
+  if (r7) return `the code it was building for \`${(look.bolts.find((bolt) => !bolt.onTheirBranch)?.slug) ?? "it"}\` changed`;
+  if (was.has("R5") && now.has("R5")) return "the team's plan can be reached again";
+  const files = look.git.kind === "git" ? look.git.unsaved : [];
+  return files.length === 1 ? `\`${files[0].split("/").at(-1)}\` changed` : `${files.length} of its files changed`;
+}
+
+// The engine's read-only look: what the question would be, for its entry step.
+// It refuses as the run would (not archived, unknown), in the same words.
+// With the token a question showed, it also says what changed since, in the
+// person's line, so the engine can put it ahead of the question it asks again.
+// `question` is the one this exact command would put: none when its yes (`--yes`,
+// or the token the question showed) would delete, the person's own where
+// deleting loses something for good (`notTheirs`).
+function printDeletionLook(
+  pd: string, space: string, target: DeleteTarget, before: string | undefined, chat: boolean, yes: boolean,
+  notTheirs: (look: DeleteLook) => string | null,
+): void {
+  requireDeletable(pd, space, target);
+  const look = lookAtDeletion(pd, space, target, chat);
+  const shown = shownToken(look);
+  const deletes = look.reasons.length === 0 || ((yes || before === shown) && notTheirs(look) === null);
+  process.stdout.write(`${JSON.stringify({
+    name: target.commandName,
+    label: target.label,
+    reasons: look.reasons.map((reason) => reason.code),
+    question: deletes ? null : deletionQuestion(look),
+    shown,
+    // Whether Not now can say it stays set aside: a record is asked about only
+    // once set aside (requireDeletable); a row whose folder lost its state file
+    // is asked about as its row is, and archive cannot set that one aside.
+    archived: target.kind !== "row-only" || (target.row !== null && isArchivedIntent(target.row)),
+    ...(before !== undefined && before !== shown
+      ? { changed: `Nothing was deleted: \`${target.label}\` changed since you were asked (${whatChanged(before, look)}), so I checked it again.` }
+      : {}),
+  })}\n`);
+}
+
+function requireDeletable(pd: string, space: string, target: DeleteTarget): void {
+  // A linked folder could never be set aside first: archiving writes into it, and that write refuses the link.
+  if (target.kind !== "record" || target.row === null || target.linked) return;
+  let state = "";
+  try {
+    state = readStateFile(pd, target.dirName, space);
+  } catch {
+    state = "";
+  }
+  const archived = isArchivedIntent(target.row) || getField(state, "Status") === "Archived";
+  if (archived) return;
+  const finished = target.row.status === "complete" || getField(state, "Status") === "Completed";
+  die(
+    `\`${target.label}\` is still in your list of work (${finished ? "finished" : "in progress"}), so nothing was deleted. ` +
+      `Only work you have set aside can be deleted: set it aside first (\`${entrySkillInvocation()} intent archive ${target.commandName}\`), then delete it again.`,
+  );
+}
+
+// Whether the entry itself is a link or a junction: lstat never follows it.
+function isLinkEntry(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+// Everything under the folder, the state file first (a folder without it is no
+// record, so a stopped run can never be unarchived half empty), then the rest,
+// deepest first. The folder itself, or any entry in it, that is not a real
+// folder (a link, a junction or a file) is removed as an entry, never entered.
+function deleteRecordFolder(folder: string): void {
+  const remove = (path: string, stateFirst = false): void => {
+    const stat = lstatSync(path);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      const state = join(path, "aidlc-state.md");
+      if (stateFirst && existsSync(state)) unlinkSync(state);
+      for (const name of readdirSync(path)) remove(join(path, name));
+      rmdirSync(path);
+    } else if (stat.isSymbolicLink() && process.platform === "win32") {
+      // A junction or directory link on Windows is removed as a directory entry.
+      try {
+        unlinkSync(path);
+      } catch {
+        rmdirSync(path);
+      }
+    } else {
+      unlinkSync(path);
+    }
+  };
+  remove(folder, true);
+}
+
+// The per-user files kept for this work alone, which nothing reads once it is gone.
+function forgetWorkRuntime(pd: string, space: string, dirName: string, uuid: string): void {
+  forgetRecordQuestions(pd, auditFilePath(pd, dirName, space));
+  for (const file of [workspaceEngineFile(pd, CLAIM_REGISTRY_CACHE_FILE), workspaceEngineFile(pd, UNIT_SCOPE_FILE)]) {
+    try {
+      const held = JSON.parse(readFileSync(file, "utf-8"));
+      if (isPlainObject(held) && held.intent_uuid === uuid) unlinkSync(file);
+    } catch {
+      // Not there, or another work's: left as it is.
+    }
+  }
+}
+
+// Whether the yes on this delete stands, for work that deleting would lose for
+// good (a reason marked `forGood`): the delete's sibling of settingTheirs and
+// saidInChat (aidlc-guard-switch.ts), which hold the same facts for a setting,
+// with its own window (the chat's latest line only). Null when it stands: a
+// command with no sign of an agent's host on it (carriesAgentHostSign: their
+// own terminal, cron, CI, a script), as the documented --yes; their own typed
+// `/aidlc intent delete <this work> --yes` as this chat's latest line; or the
+// message the agent named (--message) as their answer to the question shown
+// for this work as it stands: the command carries that question's token
+// (`--expect-shown`), proveMessage's request form proves the message, and it
+// came after the question was shown (answersEngineAsk), so an earlier request
+// of theirs never stands in for it where the record can tell. Otherwise
+// nothing is deleted, and one line says why to whoever reads it
+// (notTheirsLine), then, on the question's own command, for the agent the
+// messages of theirs it can name, so a person reads their own line before any
+// id: in a terminal an AI tool runs, or a shell with its mark, a person's own
+// line cannot be told from the agent's. It reads ids, times, the record's
+// order and the structure of a typed line, never what their words mean.
+function personsYesRefusal(
+  pd: string, sessionId: string | null, target: string, found: DeleteTarget, flags: Record<string, string>, look: DeleteLook,
+): string | null {
+  if (!carriesAgentHostSign()) return null;
+  const message = flags.message;
+  if (flags.yes === "true" && sessionId !== null && typedTheirYes(pd, sessionId, target, found)) return null;
+  const asked = flags["expect-shown"] === shownToken(look);
+  if (message !== undefined) {
+    const proof = proveMessage(pd, message, "request", { request: true });
+    if ("refusal" in proof) return proof.refusal;
+    if (asked && answersEngineAsk(pd, readAuditShardEvents(pd), proof.message, "intent-delete")) return null;
+  }
+  const line = notTheirsLine(look);
+  const lead = asked ? requestMessageLead(pd, "intent-delete") : null;
+  return lead === null ? line : `${line} ${lead}`;
+}
+
+// The refusal, for the person and the agent alike: what would be lost, in the
+// question's own words (each reason's clause), that the command may have been
+// an agent's, and what works. Keeping a way back first is named only where it
+// takes the question away with nothing lost: not with no git, git that could
+// not be read, or a file the ignore rules keep out, which would still be lost.
+function notTheirsLine(look: DeleteLook): string {
+  const lost = look.reasons.filter((reason) => reason.forGood);
+  const codes = new Set(lost.map((reason) => reason.code));
+  const ignored = look.git.kind === "git" && look.git.ignored.length > 0;
+  const keep = ignored || codes.has("R2") || codes.has("R3") || codes.has("R4")
+    ? null
+    : codes.has("R1") && codes.has("R7")
+    ? "commit its work and save its code on a branch first"
+    : codes.has("R1")
+    ? "commit its work first"
+    : codes.has("R7")
+    ? "save its code on a branch first"
+    : null;
+  return `${reasonsSaid("Nothing was deleted", lost.map((reason) => `${reason.clause}.`))}${lost.length === 1 ? " " : "\n"}` +
+    "I cannot tell from here whether you or an AI agent ran this command. To delete it, ask for it in your AI tool's " +
+    `chat, or ${terminalWay()}${keep === null ? "" : `; or ${keep}, and then \`--yes\` deletes it`}.`;
+}
+
+// The terminal way, worded here alone. At a terminal with no chat id on the
+// command (the readers commandAtPersonsTerminal asks) the mark is the person's
+// own: a terminal program an AI tool runs is named as agentHostMark names it,
+// so they leave that program; otherwise each variable their shell carries
+// that a mark is read from, often from their profile, is named as agentHostMark
+// reads each variable alone, so they know what to unset. Through a pipe or with
+// a chat id the tool set its marks itself: the plain form.
+function terminalWay(env: NodeJS.ProcessEnv = process.env): string {
+  const outside = "run the same command in a terminal outside that tool, ";
+  const plain = `${outside}in a shell that carries none of its settings`;
+  if (!atATerminal(env) || chatIdOnCommand(env)) return plain;
+  const program = agentHostMark({ TERM_PROGRAM: env.TERM_PROGRAM });
+  if (program !== null) return `run the same command in a terminal outside ${program}`;
+  const named = Object.keys(env).filter((key) => key !== "TERM_PROGRAM" && agentHostMark({ [key]: env[key] }) !== null)
+    .sort().map((key) => `\`${key}\``);
+  if (named.length === 0) return plain;
+  if (named.length === 1) return `${outside}with ${named[0]} not set (your shell profile may set it)`;
+  return `${outside}with none of ${named.slice(0, -1).join(", ")} or ${named.at(-1)} set (your shell profile may set them)`;
+}
+
+// This chat's latest message (chatLatestMessage, as entryTokens reads it) is the
+// person's own typed line for this delete with its `--yes`: a prompt kept whole
+// with no words of theirs beside the command, read as setterCommandNames reads
+// a typed setter line, by the dispatcher's own parse of it, and naming this
+// work by the name given, its folder or the name a printed command gives it.
+function typedTheirYes(pd: string, sessionId: string, target: string, found: DeleteTarget): boolean {
+  const message = chatLatestMessage(pd, sessionId);
+  if (message === null || message.source !== "prompt" || message.cut === true || message.words !== null) return false;
+  const typed = aidlcEntryWords(personsWordsText(message.text));
+  if (typed === null) return false;
+  try {
+    const { resolveAction } = require("./aidlc.ts") as typeof import("./aidlc.ts");
+    const action = resolveAction(["engine", ...splitKiroCommandArgs(typed)]);
+    return action.type === "delegate" && action.tool === "aidlc-utility.ts" && action.args.length === 4 &&
+      action.args[0] === "intent" && action.args[1] === "delete" && action.args[3] === "--yes" &&
+      [target, found.dirName, found.commandName].includes(action.args[2]);
+  } catch {
+    // The dispatcher is not readable from here: the yes is asked about, never taken.
+    return false;
+  }
+}
+
+function handleIntentDelete(
+  projectDir: string,
+  target: string | undefined,
+  extra: readonly string[],
+  flags: Record<string, string>,
+  missingValueFlags: ReadonlySet<string>,
+): void {
+  if (
+    !target || target.startsWith("--") || extra.length > 0 || missingValueFlags.has("expect-shown") ||
+    missingValueFlags.has("message")
+  ) {
+    die(`Usage: ${aidlcDispatcherInvocation("intent delete")} <name>`);
+  }
+  const selection = resolveWorkflowSelection(projectDir);
+  const space = selection.space;
+  // AI-DLC's own folders on the way to the work are never deleted through: a
+  // link there can lead out of the project. Its record writes refuse one too.
+  refuseLinkOnTheWay(projectDir, intentsDir(projectDir, space));
+  const found = resolveDeleteTarget(projectDir, space, target, selection.intent);
+  const chat = ranInChat(selection);
+  const notTheirs = (look: DeleteLook): string | null =>
+    look.reasons.some((reason) => reason.forGood) ? personsYesRefusal(projectDir, selection.sessionId, target, found, flags, look) : null;
+  if (flags["dry-run"] === "true") {
+    printDeletionLook(projectDir, space, found, flags["expect-shown"], chat, flags.yes === "true", notTheirs);
+    return;
+  }
+  requireDeletable(projectDir, space, found);
+  const look = lookAtDeletion(projectDir, space, found, chat);
+  const name = found.label;
+  if (look.reasons.length > 0 && flags.yes !== "true") {
+    const shown = flags["expect-shown"];
+    if (shown === undefined) die(deletionQuestion(look));
+    if (shown !== shownToken(look)) {
+      die(`Nothing was deleted: \`${name}\` changed since you were asked (${whatChanged(shown, look)}), so I checked it again.`);
+    }
+  }
+  const refused = look.reasons.length > 0 ? notTheirs(look) : null;
+  if (refused !== null) die(refused);
+  const pd = projectDir;
+  const folder = join(intentsDir(pd, space), found.dirName);
+  const folderRel = toPosix(relative(pd, folder));
+  const commit = look.git.kind === "git" ? look.git.commit : null;
+  const takenCode = look.bolts.filter((bolt) => !bolt.onTheirBranch && bolt.restored === undefined);
+  const slugs = [...new Set(look.bolts.filter((bolt) => bolt.restored === undefined).map((bolt) => bolt.slug))].sort();
+  const row = found.row ?? deletionRecords(pd, space).reverse().find((d) => d.dirName === found.dirName)?.row ?? null;
+  // A Unit's build keeps its row in its own folder, so git brings both back.
+  const rowInFolder = !found.linked && existsSync(join(folder, RECORD_ENTRY_FILE));
+  // Their build's Unit goes back to the team before anything of the build goes,
+  // as the question said (and as a typed --yes asks too).
+  const unit = look.unit;
+  let handedBack: HandBack | null = null;
+  if (unit !== null) {
+    try {
+      handedBack = withWorkPinned({ space, intent: found.dirName }, () => handBackUnit(pd, unit.build));
+    } catch (cause) {
+      handedBack = { kind: "refused", repo: unit.repo, why: errorMessage(cause) };
+    }
+  }
+  // The record first, under the workspace lock, so a run cut at any later step
+  // is found and finished from it, and the row rides with it for the way back.
+  if (found.kind !== "leftovers") {
+    withAuditLock(pd, () => {
+      appendAuditEntryAtPathUnlocked(
+        "INTENT_DELETED",
+        {
+          Space: space,
+          Intent: found.uuid,
+          Row: JSON.stringify(row ?? { dirName: found.dirName }),
+          Stage: look.stage,
+          ...(commit ? { Commit: commit } : {}),
+          ...(slugs.length > 0 ? { [DELETED_BOLTS_FIELD]: slugs.join(", ") } : {}),
+          ...(look.documents.length > 0 ? { Documents: look.documents.map((doc) => doc.id).join(", ") } : {}),
+        },
+        pd,
+        spaceShardPath(pd, space),
+      );
+    });
+  }
+  // The Bolts, before any file of the work goes: the discard and the purge both
+  // read this work's own row and audit for their authority.
+  const discardScope = ["--intent", found.dirName, "--space", space];
+  const discarded = new Set<string>();
+  for (const bolt of look.bolts) {
+    if (bolt.stamp !== undefined || discarded.has(`${bolt.repo ?? "."}/${bolt.slug}`)) continue;
+    discarded.add(`${bolt.repo ?? "."}/${bolt.slug}`);
+    const done = worktreeTool(pd, ["discard", "--slug", bolt.slug, ...(bolt.repo ? ["--repo", bolt.repo] : []), ...discardScope]);
+    if (!done.ok) {
+      die(`None of \`${name}\`'s documents were deleted: the code it was building for \`${bolt.slug}\` could not be deleted (${done.said}). If a terminal or program is open in that code's folder, close it, then delete it again.`);
+    }
+  }
+  if (found.kind === "record" && found.uuid && !found.linked) {
+    const id8 = idSuffix(found.uuid);
+    for (const bolt of boltTries(pd, found.dirName, space, id8, look.state)) {
+      if (bolt.stamp === undefined || bolt.restored !== undefined) continue;
+      const purged = worktreeTool(pd, ["purge", "--slug", bolt.slug, "--parked", bolt.stamp, "--repo", bolt.repo ?? ".", ...discardScope]);
+      if (!purged.ok) {
+        die(`None of \`${name}\`'s documents were deleted: the code it was building for \`${bolt.slug}\` could not be deleted (${purged.said}). If a terminal or program is open in that code's folder, close it, then delete it again.`);
+      }
+    }
+  }
+  // This chat lets go of it, as after an archive; other chats let go by themselves.
+  clearActiveIntentCursor(pd, space, found.dirName);
+  const sid = selection.sessionId ?? readCurrentSessionId(pd);
+  const live = sid ? resolveWorkflowSelection(pd, { sessionId: sid }) : null;
+  if (sid && live?.space === space && live.intent === found.dirName) {
+    writeSessionBinding(pd, sid, space, null, "archive");
+    clearSessionRebindOffer(pd, sid);
+    clearSessionIntentUuid(pd, sid);
+  }
+  forgetWorkRuntime(pd, space, found.dirName, found.uuid);
+  if (found.linked || existsSync(folder)) {
+    try {
+      deleteRecordFolder(folder);
+    } catch (cause) {
+      const back = commit
+        ? ` To get back what the commit \`${commit.slice(0, 7)}\` has of it instead, ${askMe("ask me, or ", chat)}run \`git checkout ${commit} -- ${folderRel}\` in your project folder.`
+        : "";
+      die(`Only part of \`${name}\` was deleted. If a program has its files open, close it, then delete it again to finish.${back} (The system said: ${errorMessage(cause)}.)`);
+    }
+  }
+  if (found.row !== null) {
+    withAuditLock(pd, () => {
+      writeIntentRegistry(pd, readIntentRegistry(pd, space).filter((entry) => entry.uuid !== found.uuid || entry.dirName !== found.dirName), space);
+    });
+  }
+  const lines: string[] = [];
+  if (found.linked) {
+    lines.push(`Deleted \`${name}\`. Its folder in this project was only a link to another folder, so I removed just the link and did not touch that other folder or anything in it.`);
+  } else if (found.kind === "row-only" && !look.leftFiles) {
+    lines.push(`\`${name}\` was already gone from this project, so only its place in your list was left; that is gone now too.`);
+  } else if (found.kind === "leftovers") {
+    lines.push(`Deleted \`${name}\`: what was left of it is gone from this project now.`);
+  } else {
+    lines.push(`Deleted \`${name}\`: its files and its place in your list of work are gone from this project.`);
+  }
+  for (const slug of [...new Set(takenCode.map((bolt) => bolt.slug))]) {
+    lines.push(`The code it was building for \`${slug}\` is gone too; bringing \`${name}\` back does not bring that code back.`);
+  }
+  const rowOnlyCommit = found.kind === "row-only" && !found.linked ? commitHolding(pd, folderRel) : null;
+  const holding = commit ?? rowOnlyCommit;
+  const git = look.git;
+  if (holding) {
+    const later = git.kind === "git" && git.laterDecisions ? ", without what you approved or answered after" : "";
+    const checkout = `\`git checkout ${holding} -- ${folderRel}\` in a terminal in your project folder`;
+    const then = rowInFolder
+      ? "; it is then back in your list as that commit had it."
+      : `, and \`${entrySkillInvocation()} intent unarchive ${found.commandName}\` puts it back in your list.`;
+    lines.push(`The commit \`${holding.slice(0, 7)}\` still has it, as it was when that commit was made${later}. To bring it back, ${askMe("ask me; or ", chat)}run ${checkout}${then}`);
+    if (git.kind === "git" && git.ignored.length > 0 && git.unsaved.length === 0) {
+      lines.push(`${namedFiles(git.ignored)} ${git.ignored.length === 1 ? "was" : "were"} not in git (your git ignore rules keep ${git.ignored.length === 1 ? "it" : "them"} out), so ${git.ignored.length === 1 ? "it is" : "they are"} gone.`);
+    }
+    if (git.kind === "git" && git.unsaved.length > 0) {
+      lines.push(`That commit does not have your latest ${namedFiles(git.unsaved)}, so ${git.unsaved.length === 1 ? "it is" : "those are"} gone.`);
+    }
+  } else if (git.kind === "git-failed") {
+    lines.push("I could not check git, so I cannot tell whether it can be brought back.");
+  } else if (found.kind !== "leftovers" && !found.linked) {
+    lines.push("It was not in git, so it cannot be brought back.");
+  }
+  for (const bolt of look.bolts) {
+    if (bolt.restored === undefined) continue;
+    lines.push(`Your restored copy of the code it was building for \`${bolt.slug}\` is still at \`${bolt.restored}\`; it is yours to keep.`);
+  }
+  if (look.documents.length > 0) {
+    const docs = look.documents.map((doc) => doc.path.split("/").at(-1) ?? doc.id);
+    const more = docs.length - 1;
+    const again = holding ? `; ${more > 0 ? "they are" : "it is"} used again if you bring it back` : "";
+    lines.push(`\`${docs[0]}\`${more > 0 ? ` and ${more} more document${more === 1 ? "" : "s"}` : ""} you added for this work ${more > 0 ? "are" : "is"} still in your project, but no other work uses ${more > 0 ? "them" : "it"}${again}.`);
+  }
+  // What the look read of the plan: the work's own state, which it read it from, is gone now.
+  if (look.plan.team) {
+    if (look.plan.closed) {
+      lines.push("It is gone from your copy of the project only. The team's plan keeps it, marked closed, and your teammates keep theirs until you commit and push this deletion.");
+      for (const { unit, by } of look.underWay.slice(0, 10)) lines.push(`When I last looked, ${by} was building \`${unit}\`; that stays theirs.`);
+    } else {
+      lines.push(`It is gone from your copy of the project only. The team's plan in \`${look.plan.repo ?? "its repository"}\` could not be marked closed (${look.plan.reason}), so your teammates still see \`${name}\` as open there, and they keep their copies until you commit and push this deletion.`);
+    }
+  }
+  if (unit !== null && handedBack?.kind === "given-back") {
+    lines.push(`\`${unit.name}\` is handed back: it is open in the team's plan at \`${handedBack.repo}\` for anyone to take.`);
+  } else if (unit !== null && (handedBack?.kind === "unreached" || handedBack?.kind === "refused")) {
+    lines.push(
+      `\`${unit.name}\` could not be handed back (${handedBack.why.trim().replace(/[.!?]+$/, "")}), so it still shows as taken by you in the team's plan at \`${handedBack.repo}\`. ` +
+        `Only the lead can open it again now, with \`${entrySkillInvocation()} --release ${unit.name}\` in their project.`,
+    );
+  }
+  process.stdout.write(`${lines.join("\n")}\n`);
 }
 
 // `/aidlc intent add-repo <name> [--path <folder>] [--url <address>] [--reason
@@ -10205,10 +11587,14 @@ function handleIntentRepos(
       const url = clone.address;
       const address = maskUserinfo(url);
       const why = err instanceof CloneFailure ? err.reason : maskUserinfo(errorMessage(err));
-      // The clone stageWorkspaceRepo makes, with the credential left for the person to put back.
-      const byHand = `git clone ${clone.repo.branch ? `--branch ${clone.repo.branch} ` : ""}-- ` +
-        `${address === url ? `"${url}"` : "<the address with its credential>"} "${target}"`;
-      die(`Could not clone ${name} from ${address}: ${why}. ${nothingChanged()}. To clone it yourself, run ${byHand}, then add it again.`);
+      // The clone stageWorkspaceRepo makes, with the credential left for the
+      // person to put back; none for an address git's ext transport would
+      // take, which the clone just refused.
+      const pasted = (value: string): string => quoteCommandArgument(value, undefined, "pasted");
+      const byHand = `git clone ${clone.repo.branch ? `--branch ${quoteCommandArgument(clone.repo.branch)} ` : ""}-- ` +
+        `${address === url ? pasted(url) : "<the address with its credential>"} ${pasted(target)}`;
+      const yourself = isExtAddress(url) ? "" : ` To clone it yourself, run ${byHand}, then add it again.`;
+      die(`Could not clone ${name} from ${address}: ${why}. ${nothingChanged()}.${yourself}`);
     }
   }
   // A repos.json the add makes is noted by what it wrote, so the offer to list
@@ -10477,7 +11863,7 @@ function workspaceBesideFirstRepo(
   if (kept === undefined && (own === name || repos.entries.has(own))) return null;
   const written = mapping ?? clone?.manifest ?? null;
   const file = reposManifestPath(projectDir);
-  const raw = written?.raw ?? (existsSync(file) ? readFileSync(file, "utf-8") : null);
+  const raw = written?.raw ?? (existsSync(file) ? readReposListFile(file) : null);
   let next = written?.next ?? null;
   let entry: WorkspaceRepoEntry | null = null;
   let credentialLeftOut = false;
@@ -10572,7 +11958,7 @@ function plannedRepoPath(
   const address = url ?? originUrl(dir) ?? undefined;
   const kept = address === undefined ? undefined : withoutCredentials(address);
   const file = reposManifestPath(projectDir);
-  const raw = existsSync(file) ? readFileSync(file, "utf-8") : null;
+  const raw = existsSync(file) ? readReposListFile(file) : null;
   const next = workspaceManifestWith(raw, { name, path: shown, ...(kept === undefined ? {} : { url: kept }) });
   if (next === null) die(`${name} could not be added to repos.json, which has no repos list. Nothing was changed.`);
   // Its commit is offered at the next look (reposCommitOffer), never asked of the person here.
@@ -10637,7 +12023,7 @@ function pathEntryExists(path: string): boolean {
 // The repo names repos.json lists, or none when it is absent or unreadable.
 function workspaceManifestNames(projectDir: string): string[] {
   try {
-    return parseWorkspaceManifest(readFileSync(reposManifestPath(projectDir), "utf-8")).repos.map((repo) => repo.name);
+    return parseWorkspaceManifest(readReposListFile(reposManifestPath(projectDir))).repos.map((repo) => repo.name);
   } catch {
     return [];
   }
@@ -10660,16 +12046,15 @@ function plannedRepoClone(
   note: string | null;
   credentialLeftOut: boolean;
 } {
-  if (placeOfAnotherComputer(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
+  if (noCloneAtSharedPlace(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
   const path = reposManifestPath(projectDir);
-  const raw = existsSync(path) ? readFileSync(path, "utf-8") : null;
+  let raw: string | null = null;
   let manifest: WorkspaceManifest | null = null;
-  if (raw !== null) {
-    try {
-      manifest = parseWorkspaceManifest(raw);
-    } catch (err) {
-      die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
-    }
+  try {
+    raw = existsSync(path) ? readReposListFile(path) : null;
+    if (raw !== null) manifest = parseWorkspaceManifest(raw);
+  } catch (err) {
+    die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
   }
   const entry = manifest?.repos.find((repo) => repo.name === name);
   if (manifest !== null && entry !== undefined) {
@@ -11020,7 +12405,7 @@ function handleSpace(projectDir: string, positional: string[], flags: Record<str
   // only moves AIDLC's own resolver).
   refreshActiveMemory(projectDir, target);
   // Landing on the space's one piece of work is the chat picking it up.
-  const kept = sessionId && loneIntent ? applyKeptToPickedWork(projectDir, sessionId, target, loneIntent) : [];
+  const kept = sessionId && loneIntent ? applyKeptToPickedWork(projectDir, sessionId, target, loneIntent).lines : [];
   // The person's words for the move, as the intent switch says it.
   process.stdout.write(`Now working in space \`${target}\`.\n`);
   if (kept.length > 0) process.stdout.write(`${kept.join("\n")}\n`);
@@ -11082,7 +12467,7 @@ function handleCodekbPath(projectDir: string, flags: Record<string, string>): vo
 // and content beyond the same 200k-character delivery cap used by DocumentKB.
 // Successful output carries DocumentKB's path/content trust notices in the
 // same JSON object as the bytes they govern. No state write or audit event,
-// except that `--onboard` copies a PDF or Word file into the knowledge base
+// except that `--onboard` copies a PDF, Word or Excel file into the knowledge base
 // (see onboardDocumentInput). The stage says the line naming which file it read
 // or copied as soon as it gets it.
 function handleProjectDescription(projectDir: string): void {
@@ -11123,7 +12508,7 @@ const DOCUMENT_INPUT_WALK_CAP = 50_000;
 // configuration, credential, or key file the person did not point at.
 const DOCUMENT_INPUT_EXTENSIONS = new Set([
   "md", "markdown", "txt", "text", "rst", "adoc", "asciidoc", "org", "html", "htm",
-  "pdf", "docx", "doc", "rtf", "odt",
+  "pdf", "docx", "doc", "rtf", "odt", "xlsx",
 ]);
 
 // Names a looked-up file is never offered under, in its own name or any folder
@@ -11256,7 +12641,7 @@ async function handleDocumentInput(
   } = kb;
   const onboarding = flags.onboard !== undefined;
   const form = onboarding ? "document-input --onboard" : "document-input";
-  // A PDF or Word file is usually larger than the direct text cap, so the
+  // A PDF, Word or Excel file is usually larger than the direct text cap, so the
   // onboarding form reads under DocumentKB's per-document cap instead. The
   // text it returns is still held to the same 200k-character cap.
   const documentInputByteCap = onboarding
@@ -11409,7 +12794,7 @@ async function handleDocumentInput(
         `cannot read ${JSON.stringify(portablePath)} directly: ${errorMessage(error)} ` +
           "The path is resolved from the project root. Provide one accessible regular file " +
           "inside the project" +
-          (onboarding ? "." : "; for a PDF or Word file, run document-input --onboard."),
+          (onboarding ? "." : "; for a PDF, Word or Excel file, run document-input --onboard."),
       );
     }
   })();
@@ -11419,16 +12804,16 @@ async function handleDocumentInput(
   // that takes its markup out is the knowledge base's.
   const direct = mime === "text/plain" || mime === "text/markdown" || (mime === "text/html" && kb.decodesAsUtf8(bytes));
   if (!direct) {
-    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME) {
+    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME && mime !== kb.XLSX_MIME) {
       refuse(
         `${JSON.stringify(portablePath)} is ${mime}, not direct UTF-8 text, Markdown, PDF, ` +
-          "or Word, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
-          "or Word version.",
+          "Word or Excel, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
+          "Word or Excel version.",
       );
     }
     if (!onboarding) {
       refuse(
-        `${JSON.stringify(portablePath)} is a PDF or Word file, not direct UTF-8 text or ` +
+        `${JSON.stringify(portablePath)} is a PDF, Word or Excel file, not direct UTF-8 text or ` +
           "Markdown. Run document-input --onboard to add it to the knowledge base and read " +
           "its text.",
       );
@@ -11468,7 +12853,7 @@ async function handleDocumentInput(
   );
 }
 
-// `document-input --onboard`: a PDF or Word file the person named is copied
+// `document-input --onboard`: a PDF, Word or Excel file the person named is copied
 // into the active space's knowledge/documents/ and onboarded in-process by the
 // same `onboard` the knowledge command runs, so the person never runs a command
 // or types a document id. The bytes copied are the ones read above, bound to
@@ -12633,9 +14018,10 @@ function handleCodekbPublish(
 // INVALID with the parse error. Needs no store, so a first scan can check its
 // candidate before publication.
 //
-// Always exits 0 with the verdict in the output (read-only query - mirrors
-// codekb-path; refusals are for lifecycle verbs). No mkdir, no state write,
-// no audit. The one write: the compared repo's own `scope-draft-<repo>.md` in
+// Exits 0 with the verdict in the output (read-only query - mirrors
+// codekb-path), except a usage error, which is refused like any other with
+// exit 1. No mkdir and no state write; a verdict records no audit row. The one
+// write: the compared repo's own `scope-draft-<repo>.md` in
 // the active record's `inception/reverse-engineering/` is the stage's
 // temporary input, written only for this compare, so the compare removes it
 // whatever the verdict (no shell delete). `record` is the record the handler
@@ -12678,6 +14064,29 @@ function scannedThisAttempt(projectDir: string, repo: string): boolean {
   }
 }
 
+// The file --check or --compare names, read whole. A folder is refused here:
+// reading one fails with the runtime's own words, which name neither the flag
+// nor the path. A path with no root starts at the project folder, which need
+// not be the folder the command runs in, so a missing file names that folder,
+// last: the audit row swaps it for <project-dir> only before a separator, a
+// space or the end of the text (redactProjectDirPrefix).
+function scopeDiffFile(projectDir: string, flag: "check" | "compare", value: string): { path: string; text: string } {
+  const given = value !== "true" ? value : "";
+  if (!given) die(`codekb-scope-diff --${flag}: no file was given. Put the path of the file to ${flag} right after --${flag}.`);
+  const path = resolve(projectDir, given);
+  if (!existsSync(path)) {
+    const from = parse(given).root === ""
+      ? ". The path you gave was looked up starting from the project folder, so write it from that folder " +
+        `or give the full path. The project folder is ${resolve(projectDir)}`
+      : "";
+    die(`codekb-scope-diff --${flag}: file not found: ${path}${from}`);
+  }
+  if (statSync(path).isDirectory()) {
+    die(`codekb-scope-diff --${flag}: ${path} is a folder, not a file. Give the path of the file to ${flag}.`);
+  }
+  return { path, text: readFileSync(path, "utf-8") };
+}
+
 function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>): void {
   const asJson = flags.json === "true";
   const selection = resolveWorkflowSelection(projectDir);
@@ -12715,11 +14124,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   // timestamp written for it: does its scope block parse, and does its
   // fingerprint match the source now.
   if (flags.check !== undefined) {
-    const checkPath = flags.check;
-    if (!checkPath || checkPath === "true" || !existsSync(checkPath)) {
-      die(`codekb-scope-diff --check: file not found: ${checkPath && checkPath !== "true" ? checkPath : "(missing path)"}`);
-    }
-    const checked = parseReScope(readFileSync(checkPath, "utf-8"));
+    const checked = parseReScope(scopeDiffFile(projectDir, "check", flags.check).text);
     if (!checked.ok) {
       emit(
         { verdict: "INVALID", reason: checked.reason, detail: checked.detail },
@@ -12759,13 +14164,10 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   let removed: { draft_removed?: true } = {};
   let removedLine = "";
   if (flags.compare !== undefined) {
-    const incomingPath = flags.compare;
-    if (!incomingPath || !existsSync(incomingPath)) {
-      die(`codekb-scope-diff --compare: file not found: ${incomingPath || "(missing path)"}`);
-    }
-    incomingText = readFileSync(incomingPath, "utf-8");
+    const incomingFile = scopeDiffFile(projectDir, "compare", flags.compare);
+    incomingText = incomingFile.text;
     const record = selection.intent === null ? null : recordDir(projectDir, selection.intent, space);
-    const draft = comparedScopeDraft(record, incomingPath, repo);
+    const draft = comparedScopeDraft(record, incomingFile.path, repo);
     if (draft !== null) {
       removeRecordFileNoFollow(draft.record, draft.rel);
       removed = { draft_removed: true };
@@ -12848,7 +14250,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   }
   const currentFingerprint =
     store.analyzedPaths.length > 0
-      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes)
+      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes, store.fingerprint)
       : null;
   const scopeLines = store.analyzedPaths.map((p) => `  - ${p}`).join("\n");
   if (store.fingerprint === null || currentFingerprint === null) {
@@ -12940,13 +14342,14 @@ export function projectTypeRecordedAsPersons(content: string, type: string): boo
     getField(content, PROJECT_TYPE_SOURCE_FIELD) === PROJECT_TYPE_SOURCE_PERSON;
 }
 
-// The work was set up as a new project by the scan (nobody said so), it has
-// not reached Construction, and the folder now scans as existing code. Returns
-// that scan so the question can say what was found; null otherwise.
+// The work was set up as a new project by the scan (nobody said so, and no
+// plan they approved), it has not reached Construction, and the folder now
+// scans as existing code. Returns that scan so the question can say what was
+// found; null otherwise.
 export function greenfieldWorkspaceGainedCode(projectDir: string, content: string): ScanResult | null {
   if (declaredProjectType(getField(content, "Project Type") ?? "") !== "Greenfield") return null;
   const source = getField(content, PROJECT_TYPE_SOURCE_FIELD);
-  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_HOME) return null;
+  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_PLAN || source === PROJECT_TYPE_SOURCE_HOME) return null;
   // Teams build this work: the code their Units merge is its own.
   if (homeLocation(content) !== null) return null;
   if (constructionHasStarted(content, recordDir(projectDir))) return null;
@@ -13004,8 +14407,7 @@ function projectTypeWords(type: string): string {
 // project, skips a Reverse Engineering that has not finished. One locked
 // write, audited first. Moving the workflow back to run it is `next`'s job.
 function handleReclassify(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("reclassify")}`);
   const allowed = new Set([
     "project-type", "intent", "space", "message", "person-words", "person-words-file", "then-rerun", "project-dir",
   ]);
@@ -13943,21 +15345,20 @@ function finishedWorkRecomposeRefusal(content: string, added: string[]): string 
 }
 
 function handleRecompose(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never => die(
-    `${message}\nUsage: recompose [--skip <slug,...>] [--add <slug,...>] ` +
-    "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
-    "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>] - repeat --skip/--add to list more stages.",
-  );
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("recompose")}`);
   const flips = { skip: new Set<string>(), add: new Set<string>() };
   // Settings approved together with the stage changes land in the same state
   // write, so one approval never leaves the plan half-applied.
   const settingKeys = new Set<ConfigKey>(["sensors", "learnings", "summary-confirmation", "collaborators", "review"]);
   const settings: IntentSettingsRequest = {};
-  // Why the plan changed, when the engine knows (a jump to a skipped stage).
+  // Why the plan changed, when the engine knows (a jump to a skipped stage, or
+  // the engine's own reason for a skip the person named).
   let reason: string | undefined;
   // The message of theirs that approved the settings, as the agent names it
-  // (--message): proved before the settings are recorded as theirs. Words from
-  // the form before it (--person-words, --person-words-file) are the agent's.
+  // (--message): proved before the settings are recorded as theirs. With no
+  // setting it is the message the person named their skip in, whose words the
+  // row keeps. Words from the form before it (--person-words,
+  // --person-words-file) are the agent's.
   const named: Record<string, string> = {};
   const allowed = new Set<string>([
     "skip", "add", "reason", "message", "person-words", "person-words-file", "intent", "space", "project-dir",
@@ -13994,7 +15395,12 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       settings[name as ConfigKey] = { value, source: "you" };
     }
   }
-  const asked = setterMessage(projectDir, named, false, { request: Object.keys(settings).length === 0 });
+  // With a setting, the message named proves the setting is theirs
+  // (setterMessage); with none, it only adds their words to the engine's reason
+  // for their skip (skipReasonWithTheirWords), which never refuses.
+  const noSettings = Object.keys(settings).length === 0;
+  const asked: ReturnType<typeof setterMessage> = noSettings ? {} : setterMessage(projectDir, named, false);
+  const recorded = reason !== undefined && noSettings ? skipReasonWithTheirWords(projectDir, reason, named.message) : reason;
   const skipList = [...flips.skip];
   const addList = [...flips.add];
   if (skipList.length === 0 && addList.length === 0) {
@@ -14225,7 +15631,7 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
           "Stages skipped": skipList.length > 0 ? skipList.join(", ") : "none",
           "Stages added": addList.length > 0 ? addList.join(", ") : "none",
           "Stages in Scope": String(executeStages.length),
-          ...(reason ? { Reason: reason } : {}),
+          ...(recorded ? { Reason: recorded } : {}),
           ...(isPersonAskedSkipReason(reason) || approvedAtCompose ? personGitNameField(projectDir) : {}),
         },
       },
@@ -14274,8 +15680,7 @@ function scopeNameTaken(name: string): boolean {
 }
 
 function handleScopeSave(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: scope-save --name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("scope-save")}`);
   const allowed = new Set(["name", "keywords", "intent", "space", "project-dir"]);
   for (const arg of rawArgs) {
     if (!arg.startsWith("--")) continue;
@@ -14622,21 +16027,89 @@ function writeSettings(
 // it just picked (keptForPickedWork): through the setter's one transaction, as
 // the person's own setting where it was kept as theirs, as creation takes it for
 // new work, and as the command's where it was kept as one. Spent either way, so
-// new work started later does not get it too. A team's strict Guard Policy set
-// since keeps the check on, and its line is what is said.
-function applyKeptToPickedWork(projectDir: string, sessionId: string, space: string, intent: string): string[] {
+// new work started later does not get it too. When the setter will not apply
+// them (a team's strict Guard Policy set since, say), nothing of them is, and
+// its line is what is said (`refused`). `kept`: the settings the chat kept, by
+// setting key.
+function applyKeptToPickedWork(
+  projectDir: string, sessionId: string, space: string, intent: string,
+): { lines: string[]; kept: string[]; refused: boolean } {
   const kept = keptForPickedWork(projectDir, sessionId);
-  if (kept === null) return [];
+  if (kept === null) return { lines: [], kept: [], refused: false };
   let lines: string[];
+  let refused = false;
   try {
     lines = writeSettings(projectDir, intent, space, kept, {
       sessionId, typedByPerson: true, notTheirs: keptSettingsNotTheirs(projectDir, sessionId),
     }).lines;
   } catch (e) {
     lines = [errorMessage(e)];
+    refused = true;
   }
   consumeKeptSettings(projectDir, sessionId);
-  return lines;
+  return { lines, kept: Object.keys(kept), refused };
+}
+
+// `config-kept --intent <record> --space <space>`: what this chat kept for the
+// work it picks up or starts next, put on that work (applyKeptToPickedWork) by
+// a Unit's take, whose build has the lead's plan written on it only after
+// intent create made it, and by its carry-on (keptOnBuild in aidlc-unit.ts,
+// which may not load the setter's module). One JSON line for the take:
+// `kept`, the keys kept, so the plan is never said to have turned the
+// person's own setting off;
+// `became`, each setting the work reads otherwise after the setter's
+// transaction than before it, named as a person reads it; `refused`, the
+// setter's line when it would not apply them.
+function handleConfigKept(projectDir: string, flags: Record<string, string>): void {
+  const selection = resolveWorkflowSelection(projectDir, { intent: flags.intent, space: flags.space });
+  const where = { intent: selection.intent ?? undefined, space: selection.space };
+  if (!selection.sessionId || selection.intent === null || !existsSync(stateFilePath(projectDir, where.intent, where.space))) {
+    process.stdout.write(`${JSON.stringify({ kept: [], became: [] })}\n`);
+    return;
+  }
+  // `guard.plan-approval` reads as `plan-approval`: one setting.
+  const keys = CONFIG_KEYS.filter((key) => key !== "guard.plan-approval");
+  // Each setting as the work reads it, and the work's own line for it: a check by the work's own off and on lists,
+  // so a check the Guard Policy alone moves is not one the setter wrote.
+  const read = (): { values: Record<string, string>; lines: Record<string, string>; scope: string | null } => {
+    const content = readConfigState(projectDir, where);
+    const line = (key: string): string => {
+      const fence = guardFenceFromConfigKey(key);
+      if (fence !== null) {
+        return parseGuardsOffLine(getField(content, GUARDS_OFF_FIELD)).includes(fence) ? "off"
+          : parseGuardsOnLine(getField(content, GUARDS_ON_FIELD)).includes(fence) ? "on" : "";
+      }
+      const field = key === "guard-policy" ? guardPolicyStateField(content) : configFieldForKey(key);
+      return field === null ? "" : getField(content, field) ?? "";
+    };
+    return {
+      values: Object.fromEntries(keys.map((key) => [key, readConfigField(projectDir, content, configFieldForKey(key)!, where)])),
+      lines: Object.fromEntries(keys.map((key) => [key, line(key)])),
+      scope: getField(content, "Scope"),
+    };
+  };
+  const before = read();
+  const put = applyKeptToPickedWork(projectDir, selection.sessionId, selection.space, selection.intent);
+  const after = read();
+  // A value as the line says it: its first word, the reviews' none as off. Where the work held no review class line
+  // before, `was` is empty: the reviews ran as the scope gives them (its cap, or each stage's own class), which the
+  // line does not name.
+  const word = (key: string, raw: string): string => {
+    const value = raw.trim().split(/\s/)[0].toLowerCase();
+    return key === "review" && value === "none" ? "off" : value;
+  };
+  // The setter stores a review class equal to the scope's own level as no line (storedReviewOverride), so a class line
+  // it emptied is that level now.
+  const now = (key: string): string => key === "review" && after.lines.review === "" && before.lines.review !== ""
+    ? word(key, scopeReviewLevel(after.scope)) : word(key, after.values[key]);
+  const became = keys.filter((key) => before.lines[key] !== after.lines[key] &&
+    word(key, before.values[key]) !== now(key)).map((key) => {
+    const fence = guardFenceFromConfigKey(key);
+    const name = fence !== null && isSwitchableGuardFence(fence) ? `the ${checksNamed([fence])}`
+      : planSettingName(configFieldForKey(key) ?? key);
+    return { name, now: now(key), was: word(key, before.values[key]) };
+  });
+  process.stdout.write(`${JSON.stringify({ kept: put.kept, became, ...(put.refused ? { refused: put.lines.join(" ") } : {}) })}\n`);
 }
 
 
@@ -15081,6 +16554,17 @@ function handleResolveEnvScope(): void {
 export async function main(argv: string[]): Promise<void> {
   const rawArgs = argv;
   errorArgs = [...rawArgs];
+  // Help is answered before any flag is read or any turn settled: it changes
+  // nothing. Only the token right after the verb counts, so a flag value that
+  // reads like help is still the value.
+  if (asksForHelp(rawArgs)) {
+    handleHelp();
+    return;
+  }
+  if (rawArgs[0] !== undefined && Object.hasOwn(UTILITY_VERB_USAGE, rawArgs[0]) && asksForHelp(rawArgs.slice(1))) {
+    process.stdout.write(`${utilityVerbUsage(rawArgs[0])}\n`);
+    return;
+  }
   const { positional, flags, bareFlags, blankFlags } = parseArgs(rawArgs);
   const subcommand = positional[0];
   const isIntentCreate =
@@ -15196,7 +16680,7 @@ export async function main(argv: string[]): Promise<void> {
       break;
     // document-input - direct-document boundary used by Intent Capture and
     // Requirements Analysis. One path in, one trust-marked JSON object out;
-    // read-only except `--onboard`, which adds a PDF or Word file to the
+    // read-only except `--onboard`, which adds a PDF, Word or Excel file to the
     // knowledge base.
     case "document-input":
       await handleDocumentInput(projectDir, flags);
@@ -15279,6 +16763,9 @@ export async function main(argv: string[]): Promise<void> {
       break;
     case "config-list":
       handleConfigList(projectDir, flags);
+      break;
+    case "config-kept":
+      handleConfigKept(projectDir, flags);
       break;
     case "set-status":
       handleSetStatus(projectDir, flags);

@@ -106,7 +106,7 @@ Every row shows its state — one of these nine:
 | `no_extractable_text` | the extractor ran and produced nothing (e.g. a scanned PDF with no text layer) | the document is catalogued and citable by name; OCR is out of scope |
 | `extractor_unavailable` | the file needs an external extractor that is not installed | install it, then run `sync` — `onboard` on the same unchanged path reports `already` and does not retry extraction |
 | `extraction_failed` | the extractor ran and failed | `show <id>` for the reason; `sync` retries after the extractor's version changes |
-| `unsupported_type` | no extractor is configured for this file type (e.g. `.docx` with none set up) | configure an extractor, then run `sync` — the unchanged row is retried |
+| `unsupported_type` | no extractor is configured for this file type (e.g. a binary file AI-DLC does not recognise, such as a `.pptx`, recorded as `application/octet-stream`) | configure an extractor, then run `sync` — the unchanged row is retried |
 | `invalidated` | `rebind` repaired the row's identity; its text is stale | run `sync` — it re-extracts |
 | `source_unavailable` | a linked original is not reachable right now | not data loss — the link is broken, not the record |
 | `tombstoned` | the original was deleted, and the catalog remembers that | intentional; `sync` keeps it |

@@ -42,6 +42,7 @@ import {
   mergeOnHost,
   next,
   ORCH,
+  personsChat,
   type PlanHome,
   planFrom,
   planRefOf,
@@ -63,9 +64,16 @@ import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
 
-const UNITS = ["refunds", "checkout-ui", "reporting"];
+// The board's rows once the plan is shared: reporting builds on refunds, which nobody has finished.
+const SHARED_ROWS = ["- refunds, open: waiting for someone to take it", "- checkout-ui, open: waiting for someone to take it",
+  "- reporting: waiting for refunds"];
 const RHYTHM_OFFER = "Whoever builds a Unit will approve it after every stage. Do you want them to approve once at the end of " +
   "each Unit instead? I'd keep after every stage, so a wrong turn is caught at the stage where it happens.";
+// The agent's commands for the offer's two answers, beside the offer said as a line.
+const RHYTHM_NOTE = "When the person asks for one approval at the end of each Unit, run " +
+  `\`${withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts set-unit-gate-rhythm")} unit-end --message <id>\` with the id ` +
+  "of the message they asked in (`per-stage` when they ask to keep approvals after every stage); then tell them in plain " +
+  "words what it reports.";
 
 // Said once, last, on the lead's first share of team work that an older
 // AI-DLC stops at (State Version 9).
@@ -73,6 +81,8 @@ const TEAMMATES = "Taking a Unit of this work needs AI-DLC 2.12 or newer.";
 // The share question at Home Location work, as far as the lead's own rules.
 const SHARE_ASKED = "Do you want me to share the plan? I'd put it in app: the Units " +
   "(refunds in checkout-api and billing, checkout-ui in checkout-web, reporting in billing) and what each is built from";
+// The share question's last sentence where the work's code is in a repo of its own: the branch its Units start from.
+const BRANCH_SAID = "Work on the Units starts from the main branch in app, and is merged back into it; tell me if it should be a different branch.";
 
 type Offer = { question: string; choices: Array<{ label: string; detail?: string; command?: string; recommended?: boolean }> };
 
@@ -257,15 +267,15 @@ describe("after choosing teams the plan goes to them the way main's share questi
     chooseTeams(plain.dir);
     const asked = next(plain.dir);
     expect(String(asked.question)).toStartWith(SHARE_ASKED);
-    expect(String(asked.question)).toEndWith("Nothing is added to a branch or to your files. Everyone who can read app can read it.");
+    expect(String(asked.question)).toEndWith(`Nothing is added to a branch or to your files. Everyone who can read app can read it. ${BRANCH_SAID}`);
     const one = makeHome();
     chooseTeams(one.dir);
     expect(run(UNIT, ["assign", "--here", "refunds", "--person-words", "build refunds here"], one.dir).status).toBe(0);
-    expect(String(next(one.dir).question)).toEndWith("Everyone who can read app can read it. I'd also record that refunds is built here.");
+    expect(String(next(one.dir).question)).toEndWith(`Everyone who can read app can read it. I'd also record that refunds is built here. ${BRANCH_SAID}`);
     const two = makeHome();
     chooseTeams(two.dir);
     expect(run(UNIT, ["assign", "--here", "refunds,checkout-ui", "--person-words", "build both here"], two.dir).status).toBe(0);
-    expect(String(next(two.dir).question)).toEndWith("I'd also record that refunds and checkout-ui are built here.");
+    expect(String(next(two.dir).question)).toEndWith(`I'd also record that refunds and checkout-ui are built here. ${BRANCH_SAID}`);
     const sharedTwo = run(UNIT, ["share", "--plan"], two.dir);
     expect(sharedTwo.status, sharedTwo.out).toBe(0);
     // Each record goes to its Unit's own repository, here the plan's.
@@ -911,7 +921,7 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
       hostMergesPlan(home.remote, how, edited);
       if (deleted) git(home.remote, ["branch", "-D", PLAN_BRANCH]);
       const chat = chatOf(`back-${how}-${edited}-${deleted}`);
-      const back = next(home.dir, chat);
+      const back = next(home.dir, chat, [], ORCH, { lookAgain: false });
       expect(String(back.question), `${how}: ${JSON.stringify(back).slice(0, 600)}`).toBe(BACK_OFFER);
       expect(labelsOf(back)).toEqual(["Switch back to main", "Not now"]);
       expect(commandOf(back, "Switch back to main")).toMatch(/ unit share --back$/);
@@ -940,7 +950,7 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
         git(home.dir, ["update-ref", "refs/heads/main", own]);
       }
       if (blocker === "change") writeFileSync(join(home.dir, UNITS_FILE), "the person's own edit\n");
-      const back = next(home.dir, chatOf(`stay-${blocker}-look`));
+      const back = next(home.dir, chatOf(`stay-${blocker}-look`), [], ORCH, { lookAgain: false });
       expect(String(back.question), blocker).toBe(BACK_OFFER);
       const main = git(home.dir, ["rev-parse", "main"]);
       const stayed = runPrinted(commandOf(back, "Switch back to main"), home.dir);
@@ -1245,14 +1255,14 @@ describe("the plan's share fits the team's own git: a protected main, a branch o
 });
 
 describe("after the share nothing is built at the lead's project until the lead asks", () => {
-  test("the step is the board, each Unit open and waiting for someone to take it", () => {
+  test("the step is the board, each Unit open to take or waiting for the one it builds on", () => {
     const home = makeHome();
     chooseTeams(home.dir);
     share(home.dir);
     const step = next(home.dir);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(String(step.narration)).toStartWith("Units of fixture:");
-    for (const unit of UNITS) expect(String(step.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    for (const row of SHARED_ROWS) expect(String(step.narration)).toContain(row);
     expect(tellsWhatToType(step.message, step.offers)).toBe(false);
     expect(next(home.dir).kind).toBe("print");
     expect(readAuditShardEvents(home.dir).some((row) => row.event === "UNIT_STARTED")).toBe(false);
@@ -1267,22 +1277,54 @@ describe("after the share nothing is built at the lead's project until the lead 
     const chat = (name: string): NodeJS.ProcessEnv => ({ ...ENV, AIDLC_SESSION_OVERRIDE: `t-unit-assignment-rhythm-${name}` });
     const rhythm = (step: Record<string, unknown>) =>
       ((step.offers ?? []) as Offer[]).find((offer) => offer.question === RHYTHM_OFFER);
-    const board = next(home.dir, chat("first"));
+    const board = next(home.dir, chat("first"), [], ORCH, { lookAgain: false });
     expect(board.kind, JSON.stringify(board)).toBe("print");
     const offer = rhythm(board);
     expect(offer, JSON.stringify(board.offers)).toBeDefined();
     expect(offer!.choices.map((choice) => choice.label)).toEqual(["Keep approvals after every stage", "Approve once at the end of each Unit"]);
     expect(offer!.choices[0]).toMatchObject({ label: "Keep approvals after every stage", recommended: true });
     expect(offer!.choices[0].command).toEndWith("aidlc-state.ts set-unit-gate-rhythm per-stage");
-    expect(offer!.choices[1].command).toEndWith("aidlc-state.ts set-unit-gate-rhythm unit-end");
+    // Fewer approvals, so the command names the message the lead picked it in.
+    expect(offer!.choices[1].command).toEndWith("aidlc-state.ts set-unit-gate-rhythm unit-end --message <id>");
     // Not answered yet: a later chat is offered it again.
-    expect(rhythm(next(home.dir, chat("later"))), "unanswered, offered again").toBeDefined();
+    expect(rhythm(next(home.dir, chat("later"), [], ORCH, { lookAgain: false })), "unanswered, offered again").toBeDefined();
     // The lead keeps it: never offered again.
     expect(run(STATE, ["set-unit-gate-rhythm", "per-stage"], home.dir).status).toBe(0);
     const after = next(home.dir, chat("after"));
     expect(after.kind, JSON.stringify(after)).toBe("print");
     expect(rhythm(after)).toBeUndefined();
     expect(JSON.stringify(after.offers ?? [])).not.toContain("Whoever builds a Unit will approve it");
+  });
+
+  // The pick is fewer approvals, so the choice's command names the message the
+  // lead picked it in: run as handed, with that id, it goes in one step, and no
+  // second question is put. Its commands run with a home folder the case made.
+  test("the lead's pick of one approval at the end of each Unit goes through in one step, on the message they picked it in", () => {
+    const home = makeHome();
+    chooseTeams(home.dir);
+    share(home.dir);
+    const session = "t-unit-assignment-rhythm-picked";
+    const scratch = tempDir("lead-home");
+    const lead: NodeJS.ProcessEnv = { ...personsChat(session), HOME: scratch, USERPROFILE: scratch };
+    const says = (prompt: string): string => {
+      expect(hook(home.dir, lead, { hook_event_name: "UserPromptSubmit", session_id: session, prompt }).status).toBe(0);
+      const turn = readAuditShardEvents(home.dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+      return auditBlockField(turn?.block ?? "", "Message Id") ?? "";
+    };
+    says("/aidlc");
+    const board = next(home.dir, lead, [], ORCH, { lookAgain: false });
+    const offer = ((board.offers ?? []) as Offer[]).find((entry) => entry.question === RHYTHM_OFFER);
+    expect(offer, JSON.stringify(board.offers)).toBeDefined();
+    const handed = offer!.choices.find((choice) => choice.label === "Approve once at the end of each Unit")?.command ?? "";
+    const id = says("Approve once at the end of each Unit");
+    expect(id).toMatch(/^[0-9a-f]{8}$/);
+    const set = run(STATE, handed.replace(/^.*aidlc-state\.ts /, "").replace("<id>", id).split(" "), home.dir, lead);
+    expect(set.status, set.out).toBe(0);
+    expect(field(stateOf(home.dir), "Unit Gate Rhythm")).toBe("unit-end");
+    const rows = readAuditShardEvents(home.dir).filter((row) => row.event === "UNIT_GATE_RHYTHM_SET");
+    expect(rows.map((row) => auditBlockField(row.block, "Message Id"))).toEqual([id]);
+    const later = next(home.dir, lead);
+    expect(JSON.stringify(later.offers ?? [])).not.toContain("Whoever builds a Unit will approve it");
   });
 
   // A computer of the lead's that has not recorded the merges yet still shows
@@ -1460,7 +1502,7 @@ describe("the lead's word builds a Unit here: assign --here", () => {
 describe("the walking skeleton is built at the lead's project first, and every other Unit is open", () => {
   const stance = (dir: string) => field(readFileSync(join(dir, "aidlc", "spaces", "default", "intents", "fixture-8000000000000001", "aidlc-state.md"), "utf-8"), "Skeleton Stance");
 
-  test("the lead's own answer on it is read first: settled off, no question names a part as built first and every Unit is open", () => {
+  test("the lead's own answer on it is read first: settled off, no question names a part as built first and no Unit waits on one", () => {
     const home = makeHome({ state: homeState().replace("- **Skeleton Stance**: off\n", "") });
     // Their team's practices answer it (Practices Discovery writes this section).
     const memory = join(home.dir, "aidlc", "spaces", "default", "memory");
@@ -1477,7 +1519,7 @@ describe("the walking skeleton is built at the lead's project first, and every o
     share(home.dir);
     const board = next(home.dir);
     expect(board.kind, JSON.stringify(board)).toBe("print");
-    for (const unit of UNITS) expect(String(board.narration)).toContain(`- ${unit}, open: waiting for someone to take it`);
+    for (const row of SHARED_ROWS) expect(String(board.narration)).toContain(row);
   });
 
   // A live run (Claude Code, Linux): the share question said every Unit was
@@ -1534,6 +1576,27 @@ describe("the approval rhythm is offered only while it can still change", () => 
     expect(board.kind, JSON.stringify(board)).toBe("print");
     expect(JSON.stringify(board.offers ?? [])).not.toContain("Whoever builds a Unit will approve it");
     expect(run(STATE, ["set-unit-gate-rhythm", "unit-end"], home.dir).status).not.toBe(0);
+  });
+
+  // Said as a line with the step of a Unit the lead builds, the offer carries
+  // the commands for its two answers there, as the board's choices carry
+  // theirs; recording teams hands none, so nothing runs before anyone is asked.
+  test("the lead's own Unit step that says the approval offer hands the agent both answers' commands, and the board's offer has none in a note", () => {
+    const home = makeHome();
+    const teams = run(STATE, ["set-unit-ownership", "team"], home.dir);
+    expect(teams.status, teams.out).toBe(0);
+    expect(teams.out).not.toContain("set-unit-gate-rhythm");
+    share(home.dir);
+    const board = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-assignment-rhythm-board" }, [], ORCH, { lookAgain: false });
+    expect(board.kind, JSON.stringify(board).slice(0, 600)).toBe("print");
+    expect(((board.offers ?? []) as Offer[]).some((offer) => offer.question === RHYTHM_OFFER), JSON.stringify(board.offers)).toBe(true);
+    expect(String(board.change_notices_note ?? "")).not.toContain(RHYTHM_NOTE);
+    const here = run(UNIT, ["assign", "--here", "refunds", "--person-words", "build refunds here"], home.dir);
+    expect(here.status, here.out).toBe(0);
+    const step = next(home.dir, { ...ENV, AIDLC_SESSION_OVERRIDE: "t-unit-assignment-rhythm-walk" });
+    expect(step, JSON.stringify(step).slice(0, 600)).toMatchObject({ kind: "run-stage", unit: "refunds" });
+    expect((step.change_notices ?? []) as string[], JSON.stringify(step).slice(0, 800)).toContain(RHYTHM_OFFER);
+    expect(String(step.change_notices_note), JSON.stringify(step).slice(0, 800)).toContain(RHYTHM_NOTE);
   });
 });
 
@@ -1849,8 +1912,8 @@ describe("built here, in a checkout that does not lead the work", () => {
     expect(here.status, here.out).toBe(0);
     expect(here.json).toMatchObject({ taken: true, unit: "checkout-ui" });
     const said = `${String(here.json?.notice ?? "")} ${JSON.stringify(next(carl).change_notices ?? [])}`;
-    expect(said).toContain("checkout-ui is yours. You build it under your team's rules, from what the lead approved. " +
-      "If it is not yours to build, tell me and I will hand it back.");
+    expect(said).toMatch(new RegExp("checkout-ui is yours\\. You build it under your team's rules, from what the lead approved\\. " +
+      "\\S+ last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. If it is not yours to build, tell me and I will hand it back\\."));
     expect(said).toContain("refunds is already taken: alice builds it");
     expect(said).toContain("reporting is still open: a take is one Unit at a time, so say if you want it too.");
     expect(said).not.toContain("Do you lead");

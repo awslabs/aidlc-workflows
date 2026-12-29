@@ -18,7 +18,10 @@ display label. Use the exact Unit and kind the engine emitted:
 `verify` runs the intent's recorded, human-authorized **Construction Verification
 Command**, reused at every Unit/batch checkpoint. If
 `construction_checkpoint.command_authorized` is false (no recorded command, no
-matching receipt, or a changed state field), **do not run `verify`**. Propose a
+matching receipt, a changed state field, or a command approved in another copy
+of the project), **do not run `verify`**. When
+`construction_checkpoint.verification_command` holds a command, ask about it
+with the question the step gives; otherwise propose a
 real project check from the project scan, such as `bun test`, `pytest`, or
 `make check`. It must demonstrate the skeleton's integrated slice end to end and
 check completed Units' working results, and it must run every test level the
@@ -227,10 +230,13 @@ say more). When their reply only picked Request Changes, ask what should change
 before you record it. A reply typed in a new chat is kept for the question while it is the
 newest question asked; run the approve or reject command there, with no session,
 and never ask it again. A reply to a different question does not count. When they approved and asked for a change,
-approve, then make the change and say in one line what you changed. Add
-`--fix-finding "<review-artifact>#R-NN"` to `approve` for each review finding they
-asked to have fixed, and `--reject-finding '<review-artifact>#R-NN=<their reason>'`
-to `reject` for each one they rejected. The response is
+approve, then make the change and say in one line what you changed. When they
+said what they want for a review finding, add its flag to `approve` as at a
+stage's gate (the Approve step of `stage-protocol.md` Part 0): `--fix-finding`,
+`--accept-finding`, `--reject-finding` or `--reopen-finding`, once per finding;
+one they did not name is left open. Add
+`--reject-finding '<review-artifact>#R-NN=<their reason>'` to `reject` for each
+one they rejected. The response is
 one-shot and bound to this Unit, kind, current fingerprint, verification proof ID,
 and authorized command digest. If the checkpoint changes, obtain a new directive,
 re-verify, and ask again; a reply captured before re-verification cannot approve

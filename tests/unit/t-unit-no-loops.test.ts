@@ -629,11 +629,11 @@ describe("a step that waits on the person, and every way on the round added, nev
     // Once in a chat: the next look in the same chat says where things stand, and offers it no more.
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "lead-laptop" };
     const desk = leadsCopy();
-    expect((next(desk, chat).offers as Offer[] | undefined)?.length).toBe(1);
+    expect((next(desk, chat, [], ORCH, { lookAgain: false }).offers as Offer[] | undefined)?.length).toBe(1);
     expect(next(desk, chat).offers).toBeUndefined();
     // A second chat on that clone hears it once too, and switching between them offers it to neither again.
     const other = { ...ENV, AIDLC_SESSION_OVERRIDE: "lead-desk-2" };
-    expect((next(desk, other).offers as Offer[] | undefined)?.length).toBe(1);
+    expect((next(desk, other, [], ORCH, { lookAgain: false }).offers as Offer[] | undefined)?.length).toBe(1);
     expect(next(desk, chat).offers).toBeUndefined();
     expect(next(desk, other).offers).toBeUndefined();
     // A teammate's clone of the same workspace hears where things stand, and is offered nothing it should not take.
@@ -895,11 +895,11 @@ describe("the take's own line reaches the person with the build's next step, onc
     expect(offer.ask_type, JSON.stringify(offer)).toBe("unit-take");
     const took = runPrinted(bob, chat, choice(offer, "Start refunds"));
     expect(took.status, took.out).toBe(0);
-    const line = "refunds is yours. You build it in the payments space under your team's rules, from what the lead approved. " +
-      "If it is not yours to build, tell me and I will hand it back.";
+    const line = new RegExp("^refunds is yours\\. You build it in the payments space under your team's rules, from what the lead " +
+      "approved\\. lead last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. If it is not yours to build, tell me and I will hand it back\\.$");
     expect(JSON.parse(took.out.trim().split("\n").at(-1)!).notice, took.out).toBeUndefined();
     const step = next(bob, chat);
-    expect((step.change_notices ?? []) as string[], JSON.stringify(step)).toContain(line);
+    expect(((step.change_notices ?? []) as string[]).some((said) => line.test(said)), JSON.stringify(step)).toBe(true);
     expect(JSON.stringify(next(bob, chat))).not.toContain("is yours");
   });
 });

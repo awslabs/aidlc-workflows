@@ -4,8 +4,6 @@ ACTIVE_DIRECTIVE_MAX_BYTES
 ACTIVE_DIRECTIVE_MESSAGE_MAX_BYTES
 ACTIVE_DIRECTIVE_RELEASE_HELD
 ACTIVE_DIRECTIVE_TRANSACTIONS
-AGENT_HOST_PREFIXES
-AGENT_HOST_TERMINALS
 AIDLC_AGENT_KEYS
 AIDLC_ROOT_SETTINGS_FILES
 AIDLC_SENSOR_CACHE_GLOBS
@@ -83,7 +81,6 @@ CONSTRUCTION_POLICY_CHECKPOINT
 CONSTRUCTION_STAFFING_ASK
 CREATION_RECEIPT_FILE
 CURRENT_FINGERPRINTS
-CURRENT_SESSION_FILE
 CeremonyKey
 CeremonyPolicy
 CeremonyResolution
@@ -208,8 +205,6 @@ HostTurnTemplate
 HumanTurnState
 INSTRUCTION_KINDS
 INTENT_SELECTOR_REGEX
-INTENT_VERBS
-IntentLifecycleVerb
 IntentRepoVerb
 KEPT_OUTPUTS_FIELD
 KIRO_CLI_HOST_TEMPLATES
@@ -249,7 +244,6 @@ LEGACY_SOURCE_REVIEW_DIR
 LEGACY_SUMMARY_AUTHORIZATION_DIR
 LEGACY_SUMMARY_CONFIRMATION_HASH_SCOPES
 LIVE_CLAIM_PAYLOADS
-LONE_INTENT_PREFIX
 LatestSensorResult
 LegacyReviewAppendixBinding
 MAIN_CHECKOUT_CHANGE_STAGE
@@ -264,7 +258,6 @@ NEXT_OWN_COMMAND_WORDS
 NON_REPO_WORKSPACE_DIRS
 NOT_ANSWERED_YET_STEP
 NO_CHECK_OFF_OFFER
-NO_PRIOR_INTENT
 NextFlagShape
 NextLineReading
 NextReviewStep
@@ -338,7 +331,6 @@ ProtectedResponse
 QUESTION_TURN_REPLY
 RAW_FINGERPRINTS
 READ_ONLY_FLAGS
-RECORD_INTENT_PREFIX
 REDO_REUSE_SOURCE
 REPOSITORY_ANALYSIS_MINUTES
 REPO_BASELINE_ADDITION_FIELD
@@ -401,7 +393,6 @@ SCOPE_CHANGE_STEP
 SCOPE_NAME
 SCOPE_NAME_RULE
 SELECTION_NOTICE_FOLLOW
-SESSION_INTENT_HANDOFF_TTL_MS
 SINGLE_RUN_REQUEST_DIR
 SINGLE_RUN_REQUEST_FIELD
 SKELETON_STANCES
@@ -444,7 +435,6 @@ ScopeDefinition
 ScopeGridForMapping
 ScopeMetadata
 SensorFixStage
-SessionIntentHandoff
 ShippedHarnessData
 ShownWriting
 SourceBaselineResult
@@ -520,7 +510,6 @@ WorkspaceSourceState
 WorkspaceSourceWalk
 WorktreeReviewAttemptProjection
 _agents
-_errorEmitInProgress
 _harnessDir
 _legacyWorkspaceSourceFingerprintForTests
 _resetAgentsForTests
@@ -553,8 +542,6 @@ addedStagesPassedOver
 advanceContinuationCursor
 afterSummaryFloor
 agentFileText
-agentHostMark
-agentTerminalHost
 agentsDir
 aidlcAgentClaim
 aidlcOwnedSourceKey
@@ -585,7 +572,6 @@ asksForHelp
 assertChangeControlLedgerWritable
 assertRecordPathNoFollow
 assumptionExclusionStart
-atATerminal
 attemptEventAfterFrontier
 attemptEventIsCrossShardTied
 auditBlockFieldNamesOnce
@@ -657,9 +643,6 @@ clearPlanApprovalLegacyWindowsForMarker
 clearPlanApprovalReceipt
 clearPlanApprovalViolation
 clearProjectTypeAsked
-clearSessionIntentHandoff
-clearSessionIntentSwitch
-clearSessionIntentUuid
 clearSessionPlanApprovalBypass
 clearSessionRebindOffer
 clearSourceFailure
@@ -686,7 +669,6 @@ coerceScalar
 collectHookOutput
 collectStalePlanApprovalReceipts
 commandArgSpans
-commandAtPersonsTerminal
 commandTurnHint
 commitPlanApprovalBatch
 committedTextSha256
@@ -726,7 +708,6 @@ currentGitPathMode
 currentGuardRecoveryAskMarker
 currentPipelineLinkReceipts
 currentPipelineReuseEvidence
-currentSessionPath
 currentStageSourceBaseline
 currentSwarmAttemptObligations
 currentSwarmSourceMergeChain
@@ -745,7 +726,6 @@ defaultScope
 defaultScopeResolution
 deriveHarnessDir
 developerHandoffPaths
-dictatedReviewNotice
 discardSubagentInflight
 discoverSiblingRepos
 dispatchStep
@@ -756,7 +736,6 @@ dropLegacyPoisonNamingFreshAuthority
 dropSessionSelectionNotice
 earlierBoundarySources
 earlierBoundaryWorkspaceSources
-editedReviewNotice
 effectivePlanAction
 effectiveSupportAgents
 effectiveSupportAgentsForProject
@@ -966,7 +945,6 @@ isGitRepoDir
 isGuardRemedyOp
 isHarnessDirName
 isHarnessShellManifest
-isIntentLifecycleVerb
 isIntentRepoVerb
 isKillSwitchSource
 isKiroConductorAgentFile
@@ -1132,7 +1110,6 @@ nextStageClaimSha256
 nextStageInvocation
 nextTokenKind
 noReviewerFinishedSinceReview
-noReviewerNotice
 normalizeGenerationPath
 normalizeGitObjectId
 normalizeGuardRecoveryText
@@ -1151,7 +1128,6 @@ noteRepoScopeAsked
 noteSourceFailure
 noteUnitsReposAsked
 objectListField
-offeredChoiceLabel
 offeredGuardRemedy
 openDecisionBlock
 openDecisionMenu
@@ -1196,7 +1172,6 @@ parseMemoryHeadings
 parseParkedStampInstant
 parsePluginCommand
 parseReScope
-parseRecordIntentKey
 parseRefsList
 parseReviewRecordBytes
 parseSourceListing
@@ -1302,7 +1277,6 @@ readApprovedPlanCopy
 readBaselineSourceSnapshot
 readClaimGenerations
 readCommittedUnitSourceManifest
-readCurrentSessionId
 readGateWords
 readGuardRefusalRecord
 readHeartbeats
@@ -1330,8 +1304,6 @@ readProtectedQuestion
 readProtectedResponse
 readRecordedSourceCheckouts
 readReviewRecord
-readSessionIntentHandoff
-readSessionIntentUuid
 readSessionRebindOffer
 readShippedHarnessData
 readSourceSnapshot
@@ -1360,10 +1332,8 @@ recordGuardStoodAside
 recordHookDrop
 recordHookTrace
 recordHostHookCall
-recordIntentKey
 recordPreWorkflowHeartbeat
 recordRelativeFileName
-recordSessionIntentSwitch
 recordSessionPlanApprovalBypass
 recordSessionPresenceBypass
 recordStateText
@@ -1415,7 +1385,6 @@ repliesAfter
 repoBaselineAdditionField
 repoChangeWords
 repoCwdOrThrow
-repoDir
 repoIsWorkspace
 repoScopeAsked
 repoScopePassedOver
@@ -1506,7 +1475,6 @@ runtimeCompileReport
 runtimeCompileSelf
 runtimeCompileTool
 runtimeGraphPath
-runtimeSessionHint
 runtimeSessionSegment
 safeIntentRecordName
 sameArtifactIdentity
@@ -1547,7 +1515,6 @@ sensorsReadDir
 serializeReviewRecord
 serializeSourceListing
 serializeUnitSourceListing
-sessionIntentHandoffPath
 sessionPlanApprovalBypassRecorded
 sessionPresenceBypassRecorded
 sessionRebindOfferPath
@@ -1625,8 +1592,6 @@ splitFlagShapedArguments
 splitKiroCommandArgs
 splitSlugList
 splitSourcePathKey
-stableFileSha256
-stableFileShas
 stageAddedBack
 stageDeclaresSummaryQuestions
 stageDir
@@ -1772,7 +1737,6 @@ unitsRepoChangeAcceptance
 unitsRepoChangeLine
 unitsRepoChangeQuestion
 unitsReposAskPassedOver
-unknownRuntimeSessionWarning
 unlistedRecordForQuestion
 unmergedRootSettingsNotices
 unmetProducerInPlan
@@ -1798,14 +1762,12 @@ validateLiveUnitScope
 validateReviewAppendix
 validateUnitSourceManifestBytes
 verificationCommandDetails
-verificationCommandRecovery
 visibleAtxHeading
 visibleH2Title
 visibleHeading
 visibleHtmlHeading
 visibleQuestionId
 visibleSetextHeading
-waitAtErrorEmitSelectionBarrier
 walkSourceCheckouts
 walkWorkspaceSource
 warnOfflineClaimBoundaryOnce
@@ -1856,7 +1818,6 @@ writeApprovedPlanCopy
 writeBaselineSourceSnapshot
 writeBaselineSourceSnapshotUnderStages
 writeClaimGeneration
-writeCurrentSessionId
 writeEngineErrorRelay
 writeEngineFileNoFollow
 writeGuardAgentContext
@@ -1876,8 +1837,6 @@ writeProjectHookStatusFile
 writeProtectedResponse
 writeRecordFileNoFollow
 writeRecordedSourceCheckouts
-writeSessionIntentHandoff
-writeSessionIntentUuid
 writeSessionPidAncestry
 writeSessionPidEntry
 writeSessionPidRecord

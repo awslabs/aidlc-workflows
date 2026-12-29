@@ -20,7 +20,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileS
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { checkTeamResults, planNotFollowedLine, planShareAgainOffer, sendLeadsApprovedChanges, skeletonCodeInMain, viewWithWord, type UnitClaimView, type UnitWord } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
+import { checkTeamResults, planNotFollowedLine, planShareAgainOffer, sendLeadsApprovedChanges, skeletonCodeInMain, resultFiles, viewWithWord, type UnitClaimView, type UnitWord } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { AIDLC_SRC, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
 import {
   cleanupTeamBuild,
@@ -91,7 +91,7 @@ describe("the lead's word goes on the plan", () => {
     expect(recordTip(home, "refunds")).toBe(record);
   });
 
-  test("a turn-down and a sign-off are written on the plan, and the team reads the turn-down at its next step", () => {
+  test("a sign-off is written on the plan, a turn-down after it takes its place, and the team reads the turn-down at its next step", () => {
     const { home, alice } = refundsPushed();
     const record = recordTip(home, "refunds");
     expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
@@ -99,11 +99,14 @@ describe("the lead's word goes on the plan", () => {
     expect(plan.settings["Lead Sign-off"]).toBe("on");
     const signed = run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir);
     expect(signed.status, signed.out).toBe(0);
+    expect(planWordAt(home, "refunds")).toMatchObject({ generation: 1, signoff: { words: "looks right" } });
     const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", "the totals are wrong"], home.dir);
     expect(down.status, down.out).toBe(0);
-    expect(planWordAt(home, "refunds")).toMatchObject({
-      generation: 1, signoff: { words: "looks right" }, turned_down: { repo: "billing", words: "the totals are wrong" },
-    });
+    expect(planWordAt(home, "refunds")).toMatchObject({ generation: 1, turned_down: { repo: "billing", words: "the totals are wrong" } });
+    expect(planWordAt(home, "refunds")!.signoff).toBeUndefined();
+    // The words of the sign-off stay in the plan's history.
+    const before = JSON.parse(git(Object.values(home.hosts)[0], ["show", `${planRefOf(home.id8)}^:plan.json`])) as { units: Array<{ name: string; word: unknown }> };
+    expect(before.units.find((entry) => entry.name === "refunds")!.word).toMatchObject({ signoff: { words: "looks right" } });
     expect(recordTip(home, "refunds")).toBe(record);
     expect(JSON.stringify(next(alice))).toContain('refunds was turned down in billing by the lead: \\"the totals are wrong\\".');
   });
@@ -371,6 +374,20 @@ describe("a merge the lead counts by word for a Unit whose record has no result"
       auditBlockField(row.block, "Question Type") === "unit-signoff")).toHaveLength(0);
   });
 
+  test("with the lead's sign-off on and two repositories, the same code pushed again keeps the sign-off, and other code in one of them waits for a new one", () => {
+    const { home, alice } = refundsPushed();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    expect(run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], home.dir).status).toBe(0);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    expect(next(home.dir).ask_type).toBeUndefined();
+    writeFileSync(join(alice, "billing", "lib", "refund.ts"), "export const refund = 2;\n");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const again = next(home.dir);
+    expect([again.ask_type, again.question]).toEqual(["unit-signoff",
+      "refunds came back from alice: checkout-api not merged yet, billing not merged yet (0 of 2 merged). refunds has changed since you signed it off, " +
+      "so I'm asking again. Sign it off?"]);
+  });
+
   // Beside it, unchanged: a Unit with a pushed result keeps the sign-off the lead asked for.
   test("with the lead's sign-off on and a pushed result, the word for every repository does not close the Unit, and the next step asks the sign-off", () => {
     const { home } = refundsPushed();
@@ -447,6 +464,28 @@ describe("a change on the plan this computer did not write", () => {
     expect(down.status, down.out).toBe(0);
     return { ...taken, laptop };
   }
+
+  // Signed off on the laptop and not kept here yet: the question here is its first, about a result nobody changed.
+  test("a sign-off made on the lead's other computer, left with Not now: the sign-off question here says nothing of a change to the result", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    expect(run(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    codeGenerated(alice, record);
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    const laptop = leadsLaptop(home);
+    next(laptop);
+    expect(run(UNIT, ["sign-off", "refunds", "--person-words", "looks right"], laptop).status).toBe(0);
+    const chat = "t-plan-leads-word-signed-elsewhere";
+    says(home.dir, chat, "/aidlc");
+    let step = next(home.dir, personsChat(chat));
+    const asked = [String(step.ask_type)];
+    for (let left = 3; left > 0 && step.ask_type !== "unit-signoff"; left--) {
+      picks(home.dir, chat, step, "Not now");
+      step = next(home.dir, personsChat(chat));
+      asked.push(String(step.ask_type));
+    }
+    expect(asked, JSON.stringify(step).slice(0, 1500)).toEqual(["lead-plan-change", "unit-signoff"]);
+    expect(step.question).toBe("refunds came back from alice: checkout-api not merged yet, billing not merged yet (0 of 2 merged). Sign it off?");
+  });
 
   test("is asked about once at the lead's next step, and Keep it writes the lead's next word on top", () => {
     const { home } = changedOnTheLaptop();
@@ -619,7 +658,7 @@ describe("a change on the plan this computer did not write", () => {
       expect(run(UTILITY, ["status"], alice).out).not.toContain("not made here");
       const later = `${chat}-later`;
       says(home.dir, later, "/aidlc");
-      const offered = planOffers(next(home.dir, personsChat(later)));
+      const offered = planOffers(next(home.dir, personsChat(later), [], ORCH, { lookAgain: false }));
       expect(offered.map((offer) => [offer.question, offer.choices.map((choice) => [choice.label, choice.detail])]))
         .toEqual([[String(ask.question), [["Keep it", KEEP], ["Take it out", TAKE_OUT], ["Not now", NOT_NOW]]]]);
       expect(planOffers(next(home.dir, personsChat(later)))).toEqual([]);
@@ -983,6 +1022,48 @@ describe("the walking skeleton's code", () => {
     expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
     git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
     expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // Each side is read in one git call for every 8,000 characters of paths: a folder claimed with its slash and a
+    // file in it claimed too, names a shell or a pattern would read as more than text, and a second call's paths give
+    // the answer they give read one file at a time.
+    // The accented name is built from its code points, so this file keeps to keyboard characters.
+    const accented = `src/unicod${String.fromCharCode(0xe9)}-na${String.fromCharCode(0xef)}ve.ts`;
+    const odd = ["src/with space [id] {brace} #hash +plus 'quote'.ts", accented, "src/-leading-dash.ts"];
+    const many = Array.from({ length: 130 }, (_, n) => `lib/batch/a-long-file-name-to-fill-the-command-line-of-the-call-${String(n).padStart(3, "0")}.ts`);
+    mkdirSync(join(home.dir, "lib", "batch"), { recursive: true });
+    for (const path of [...odd, ...many]) writeFileSync(join(home.dir, path), `export const at = ${JSON.stringify(path)};\n`);
+    const writes = [{ path: "src/" }, { path: "src/skeleton.ts" }, ...[...odd, ...many].map((path) => ({ path }))];
+    writeFileSync(manifest, `${JSON.stringify({ stage: "code-generation", unit: "skeleton", version: 1, writes }, null, 2)}\n`);
+    const commit = (message: string): void => {
+      git(home.dir, ["add", "-A"]);
+      git(home.dir, ["commit", "-q", "-m", message]);
+    };
+    commit("more of the skeleton");
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // The folder is compared whole: a file in it that no claim names, committed here and not on main, holds it back.
+    writeFileSync(join(home.dir, "src", "unnamed.ts"), "export const unnamed = 1;\n");
+    commit("a file in the skeleton's folder");
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // The second call's last file, changed here and not on main, holds it back.
+    writeFileSync(join(home.dir, many[many.length - 1]), "export const at = 2;\n");
+    commit("the last file changed");
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(false);
+    git(home.dir, ["push", "-q", "origin", "aidlc-plan-skeleton:main"]);
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(true);
+    // A path the one call does not list (as a name spelled other than the tree spells it, or every path of a call
+    // that fails) is read the old way, one git rev-parse each, and answers as it did: a git that reads a name ending
+    // in -g and a commit's short id as that commit, where no committed file has the name, finds it, and git ls-tree
+    // lists nothing.
+    const named = `docs/notes-g${git(home.dir, ["rev-parse", "--short=7", "HEAD"])}`;
+    mkdirSync(join(home.dir, "docs"), { recursive: true });
+    writeFileSync(join(home.dir, named), "notes\n");
+    writeFileSync(manifest, `${JSON.stringify({ stage: "code-generation", unit: "skeleton", version: 1, writes: [...writes, { path: named }] }, null, 2)}\n`);
+    const oldRead = (at: string): string => spawnSync("git", ["rev-parse", "--verify", "--quiet", `${at}:${named}`], { cwd: home.dir, encoding: "utf-8", env: GIT_ENV }).stdout.trim();
+    expect(skeletonCodeInMain(home.dir, "skeleton")).toBe(oldRead("HEAD") !== "" && oldRead("refs/remotes/origin/main") === oldRead("HEAD"));
   });
 });
 
@@ -1014,7 +1095,8 @@ describe("a record repository that does not answer", () => {
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
     mergeOnHost(hosts.billing, "refunds", "squash");
     renameSync(hosts["checkout-web"], `${hosts["checkout-web"]}-gone`);
-    next(home.dir);
+    // Taken as it is: checkout-web stays away on purpose, and a look once more would miss it the same way.
+    next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(planWordAt(home, "refunds")).toMatchObject({ done: true });
   });
 });
@@ -1025,7 +1107,7 @@ describe("which take and push a word is for", () => {
     payload: {
       version: 1, status: "claimed", owner: "payments", space: "default", intent_uuid: "u", intent_id8: "i", unit: "refunds",
       generation, nonce: "n", base_oid: "", integration_ref: "", claim_ref: "r", predecessor_oid: null, gate_rhythm: "per-stage",
-      result: { by: "alice", outputs: [], repos: Object.entries(heads).map(([repo, head]) => ({ repo, branch: "refunds", base: "b", heads: [head], paths: {} })) },
+      result: { by: "alice", outputs: [], repos: Object.entries(heads).map(([repo, head]) => ({ repo, branch: "refunds", base: "b", heads: [head], paths: { [`src/${repo}.ts`]: head } })) },
     },
   });
   const word: UnitWord = {
@@ -1035,16 +1117,32 @@ describe("which take and push a word is for", () => {
     signoff: { words: "ok", at: "t" },
   };
 
-  test("a word holds for its take and push; a new push clears the turn-down and the verdicts, never the sign-off", () => {
-    expect(viewWithWord(view(1, { billing: "h1" }), word).payload).toMatchObject({ turned_down: { words: "no" }, signoff: { words: "ok" } });
-    const pushedAgain = viewWithWord(view(1, { billing: "h2" }), word).payload;
+  test("a word holds for its take and push; a new push clears the turn-down, the verdicts and the sign-off", () => {
+    const files = resultFiles(view(1, { billing: "h1" }).payload);
+    const signed: UnitWord = { ...word, signoff: { words: "ok", at: "t", files } };
+    expect(viewWithWord(view(1, { billing: "h1" }), signed).payload).toMatchObject({ turned_down: { words: "no" }, signoff: { words: "ok" } });
+    const pushedAgain = viewWithWord(view(1, { billing: "h2" }), signed).payload;
     expect(pushedAgain.turned_down).toBeUndefined();
     expect(pushedAgain.verdicts).toBeUndefined();
-    expect(pushedAgain.signoff).toEqual({ words: "ok", at: "t" });
+    expect(pushedAgain.signoff).toBeUndefined();
+  });
+
+  test("a sign-off holds for the same changes in the same repos and for a Unit already done; one with no files, as an earlier release wrote it, holds for the take", () => {
+    const both = view(1, { billing: "h1", web: "w1" });
+    const signed: UnitWord = { generation: 1, signoff: { words: "ok", at: "t", files: resultFiles(both.payload) } };
+    expect(viewWithWord(view(1, { web: "w1", billing: "h1" }), signed).payload.signoff).toBeDefined();
+    // A push that only moves the head.
+    both.payload.result!.repos[0].heads.push("notes");
+    expect(viewWithWord(both, signed).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), signed).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(1, { billing: "h1", web: "w1", api: "a1" }), signed).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), { ...signed, done: true }).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h1" }), word).payload.signoff).toBeDefined();
+    expect(viewWithWord(view(1, { billing: "h2" }), word).payload.signoff).toBeDefined();
   });
 
   test("a new take starts clean, a send-back from Build and Test hides the result, and an open-again reads as given back", () => {
-    expect(viewWithWord(view(2, { billing: "h1" }), word).payload.signoff).toBeUndefined();
+    expect(viewWithWord(view(2, { billing: "h1" }), { ...word, done: true }).payload.signoff).toBeUndefined();
     const sent = viewWithWord(view(1, { billing: "h1" }), { generation: 1, done: true, turned_down: { repo: "", heads: { billing: "h1" }, words: "fails", at: "t", from: "build-and-test" } });
     expect(sent.payload.result).toBeUndefined();
     expect(sent.payload.done).toBeUndefined();
@@ -1080,6 +1178,11 @@ describe("the lead's words in a checkout that does not lead the work", () => {
     expect(hookRun(dir, personsChat(chat), { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: words }).status).toBe(0);
   };
   const field = (content: string, name: string) => new RegExp(`^- \\*\\*${name}\\*\\*: ?(.*)$`, "m").exec(content)?.[1]?.trim();
+  // The id of the latest message the chat's prompt hook kept here.
+  const latestMessageOf = (dir: string, chat: string): string => {
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === chat);
+    return auditBlockField(turn?.block ?? "", "Message Id") ?? "";
+  };
 
   test("each of the lead's words writes nothing there and asks once whether they lead the work, word for word", () => {
     const { plan, carl } = scene();
@@ -1163,12 +1266,39 @@ describe("the lead's words in a checkout that does not lead the work", () => {
     const tip = tipOf(plan);
     for (const [args, name] of [[["sign-off", "refunds"], "refunds's sign-off"], [["lead-sign-off", "off"], "the sign-off setting"]] as const) {
       say(carl, chat, `${args.join(" ")} please`);
-      const later = run(UNIT, [...args], carl, personsChat(chat));
+      // Turning the sign-off off names the message they asked in, as its step does.
+      const asking = args[0] === "lead-sign-off" ? ["--message", latestMessageOf(carl, chat)] : [];
+      const later = run(UNIT, [...args, ...asking], carl, personsChat(chat));
       expect(later.json?.error, later.out).toBe(`You said you do not lead fixture from here, so ${name} stays with the lead and nothing is written. ` +
         "If you do lead it from here now, say so.");
       expect(String(later.json?.on_yes)).toStartWith("When they say they lead it from here, run `");
     }
     expect(tipOf(plan)).toBe(tip);
+  });
+
+  // Their own typed command is their word for it, also once their yes to
+  // leading the work from here came after it. Each command here runs with a
+  // home folder the case made.
+  test("a typed lead-sign-off off goes after their yes to leading the work from here, by the command put back", () => {
+    const { carl } = scene({ signOff: true, merged: true });
+    const chat = "carl-typed-off";
+    const scratch = tempDir("carl-home");
+    const own: NodeJS.ProcessEnv = { ...personsChat(chat), HOME: scratch, USERPROFILE: scratch };
+    const types = (words: string): void => {
+      Bun.sleepSync(1000 - (Date.now() % 1000) + 20);
+      expect(hookRun(carl, own, { hook_event_name: "UserPromptSubmit", session_id: chat, prompt: words }).status).toBe(0);
+    };
+    types("/aidlc unit lead-sign-off off");
+    const first = run(UNIT, ["lead-sign-off", "off"], carl, own);
+    expect(first.json?.error, first.out).toBe(asked("The sign-off setting", "the lead's to change", "changed it"));
+    const again = wordAgain(String(first.json?.on_yes), "lead-sign-off");
+    types("yes, I lead it from here");
+    const lifted = run(UNIT, ["lead-here"], carl, own);
+    expect(String(lifted.json?.notice), lifted.out).toBe("This checkout carries the work on as yours, the lead's, from here.");
+    next(carl, own);
+    const off = run(UNIT, again, carl, own);
+    expect(off.status, off.out).toBe(0);
+    expect(field(stateOf(carl), "Lead Sign-off")).toBe("off");
   });
 
   test("the writers that carry no word of the person's write nothing there and say nothing", () => {

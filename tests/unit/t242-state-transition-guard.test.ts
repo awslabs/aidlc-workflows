@@ -331,6 +331,15 @@ describe("t242 state-transition ownership guard", () => {
       ],
       ["aidlc intent archive other-intent", "aidlc intent archive"],
       [
+        "bun .claude/tools/aidlc-utility.ts intent delete other-intent",
+        "aidlc-utility.ts intent delete",
+      ],
+      [
+        "bun .claude/tools/aidlc.ts intent delete other-intent --yes",
+        "aidlc.ts intent delete",
+      ],
+      ["aidlc intent delete other-intent", "aidlc intent delete"],
+      [
         "bun .claude/tools/aidlc.ts space create other-space",
         "aidlc.ts space create",
       ],
@@ -363,6 +372,9 @@ describe("t242 state-transition ownership guard", () => {
       ["bun .claude/tools/aidlc-unit.ts gate u1 --decision approve", "aidlc-unit.ts gate"],
       ["bun .claude/tools/aidlc-unit.ts land u1", "aidlc-unit.ts land"],
       ["aidlc unit pin u1", "aidlc unit pin"],
+      // The lead's sign-off setting is the lead's own word, as the approval rhythm's setter is.
+      ["bun .claude/tools/aidlc-unit.ts lead-sign-off off", "aidlc-unit.ts lead-sign-off"],
+      ["aidlc unit lead-sign-off off", "aidlc unit lead-sign-off"],
       ["bun .claude/tools/aidlc-utility.ts claim u1", "aidlc-utility.ts claim"],
       ["bun .claude/tools/aidlc-bolt.ts set-autonomy --mode gated", "aidlc-bolt.ts set-autonomy"],
       ["bun .claude/tools/aidlc-swarm.ts finalize", "aidlc-swarm.ts finalize"],
@@ -1376,6 +1388,71 @@ describe("t242 state-transition ownership guard", () => {
     ] as const) {
       const r = guard(tool_name, tool_input);
       expect(r.status, `${tool_name} ${JSON.stringify(tool_input)}`).toBe(0);
+    }
+  });
+
+  // Printed under the host's own frame, to the person and to the agent, so the
+  // cases hold the sentence whole and where it stands in the line.
+  const READ_STEP = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+  const READ_STEP_IN_PLACE = `replace installed enforcement files. ${READ_STEP} Use the engine commands for workflow work.`;
+  const MESSAGES = "aidlc/.aidlc-engine/sessions/messages";
+  const MESSAGE = `${MESSAGES}/01995000-7a11-7000-8000-00000000c0de.json`;
+  const guardCall = (tool_name: string, tool_input: Record<string, unknown>, cwd?: string) =>
+    spawnSync(process.execPath, [HOOK], {
+      ...(cwd ? { cwd } : {}),
+      input: JSON.stringify({ hook_event_name: "PreToolUse", ...(cwd ? { cwd } : {}), tool_name, tool_input }),
+      encoding: "utf-8",
+      env: unownedEnv(),
+    });
+
+  test("the refusal of a record named in code says how to read it", () => {
+    for (const record of [MESSAGE, GATE_WORDS]) {
+      for (const command of [
+        `python3 -c "from pathlib import Path; print(Path('${record}').read_text())"`,
+        `node -e "console.log(require('node:fs').readFileSync('${record}', 'utf-8'))"`,
+        `bun -e "console.log(await Bun.file('${record}').text())"`,
+        `bash -c "cat ${record}"`,
+      ]) {
+        const r = guardCall("Bash", { command });
+        expect(r.status, command).toBe(2);
+        expect(r.stderr, command).toContain(READ_STEP_IN_PLACE);
+      }
+    }
+  });
+
+  test("the way to read a record is also said for a script that names it and for a read that moves into its folder and saves under a bare name", () => {
+    const project = createTestProject();
+    projects.push(project);
+    const line = `python3 -c "print(open('${MESSAGE}').read())"`;
+    writeFileSync(join(project, "read.sh"), `${line}\n`);
+    for (const [command, matched] of [
+      ["sh read.sh", null],
+      [`cat > again.sh <<'EOF'\n${line}\nEOF`, null],
+      // shellDirectoryRoots also reads the save from the folder the line moves
+      // into, so this read is refused as a write there. The row holds what the
+      // line then says, not that stop.
+      [`(cd ${MESSAGES} && cat a.json) > notes.json`, `Matched: ${MESSAGES}/notes.json.`],
+    ] as const) {
+      const r = guardCall("Bash", { command }, project);
+      expect(r.status, command).toBe(2);
+      expect(r.stderr, command).toContain(READ_STEP_IN_PLACE);
+      if (matched) expect(r.stderr, command).toContain(matched);
+      else expect(r.stderr, command).not.toContain("Matched:");
+    }
+  });
+
+  test("a plain read of a kept message passes with nothing said", () => {
+    for (const [tool_name, tool_input] of [
+      ["Read", { file_path: MESSAGE }],
+      ["Bash", { command: `cat ${MESSAGE}` }],
+      ["Bash", { command: `head -n 5 ${MESSAGE}` }],
+      ["Bash", { command: `tail -n 5 ${MESSAGE}` }],
+      ["Bash", { command: `grep -n text ${MESSAGE}` }],
+      ["Bash", { command: `sed -n '1,20p' ${MESSAGE}` }],
+      ["Bash", { command: `jq . ${MESSAGE}` }],
+    ] as const) {
+      const r = guardCall(tool_name, tool_input);
+      expect({ status: r.status, said: `${r.stdout}${r.stderr}` }, JSON.stringify(tool_input)).toEqual({ status: 0, said: "" });
     }
   });
 

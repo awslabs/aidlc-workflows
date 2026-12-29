@@ -69,7 +69,7 @@ import { _resetSettingsCacheForTests } from "../../core/tools/aidlc-settings.ts"
 import { transactionState } from "../../core/tools/aidlc-transaction.ts";
 import { releaseSupportsRootLifecycle, ROOT_LIFECYCLE_CAPABILITY } from "../../core/tools/aidlc-release.ts";
 import { assertSafeUninstallRoot } from "../../core/tools/aidlc-uninstall-plan.ts";
-import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import {
   scanWindowsUninstallJournals,
@@ -1516,6 +1516,43 @@ describe("t244 management lifecycle", () => {
     expect(existsSync(join(machine, "versions", REMOVABLE_VERSION))).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("a pin to an earlier stable release says the work here needs a newer one, after the pin's own sentence", () => {
+    // A release from before the State Version 9 this work is in.
+    const EARLIER = "2.10.0";
+    const release = fixture(AIDLC_VERSION, { binary: "executable" });
+    const earlierRelease = fixture(EARLIER, { binary: "bytes" });
+    const machine = temp("aidlc-t244-work-pin-");
+    const env = envFor(machine);
+    const record = "work-0123456789abcdef";
+    const projectWith = (stateVersion: string): string => {
+      const project = temp(`aidlc-t244-work-pin-${stateVersion}-`);
+      mkdirSync(join(project, ".git"));
+      const dir = join(project, "aidlc", "spaces", "default", "intents", record);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "aidlc-state.md"), [
+        "# AI-DLC State Tracking", "", "## Project Information", `- **State Version**: ${stateVersion}`, "",
+        "## Current Status", "- **Current Stage**: domain-design", "- **Status**: Running", "",
+      ].join("\n"));
+      return project;
+    };
+    const newer = projectWith("9");
+    expect(run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], newer, env).status).toBe(0);
+    expect(run(LIFECYCLE, ["versions", "install", EARLIER, "--from", earlierRelease], newer, env).status).toBe(0);
+    const pinned = run(INIT, ["config", "--pin", EARLIER, "--project-dir", newer], newer, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    expect(pinned.stdout.trim()).toBe(
+      `Pinned this project to aidlc ${EARLIER}. Commit .aidlc-version to share the pin. But AI-DLC ${EARLIER} can't ` +
+        `carry on the work already in this project (default/${record}), because that work was set up with AI-DLC 2.12 ` +
+        `or newer. To take the pin off, run \`${aidlcInvocation()} config --unpin\`; if the pin was already committed, ` +
+        "commit that change too and it comes off for everyone on the project.",
+    );
+    // Work that release reads: the pin's sentence as it is.
+    const current = projectWith("8");
+    const plain = run(INIT, ["config", "--pin", EARLIER, "--project-dir", current], current, env);
+    expect(plain.status, plain.stdout + plain.stderr).toBe(0);
+    expect(plain.stdout.trim()).toBe(`Pinned this project to aidlc ${EARLIER}. Commit .aidlc-version to share the pin.`);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   // install.sh runs the first install under `umask 077`; a later `aidlc update`
   // runs under the user's shell umask (typically 022), so the re-extracted
   // candidate carries different modes than the installed tree. Same-release
@@ -1990,6 +2027,8 @@ describe("t244 a release whose files on this computer are missing or changed is 
     `Some of AI-DLC ${version}'s files on this computer were missing or changed, so they were put back.`;
   const PROGRAM = process.platform === "win32" ? "aidlc.exe" : "aidlc";
   const SETTINGS = join("runtime", "claude", ".claude", "settings.json");
+  // How the JSON names a file it put back: by its place in the release's folder, on every platform.
+  const NAMED_SETTINGS = "runtime/claude/.claude/settings.json";
   let release: string;
   let nextRelease: string;
   beforeAll(() => {
@@ -2034,38 +2073,51 @@ describe("t244 a release whose files on this computer are missing or changed is 
     return [...rows, ...readdirSync(machine).filter((name) => name.startsWith(".aidlc-"))];
   }
 
-  const DAMAGE: Array<{ name: string; posixOnly?: boolean; apply: (folder: string) => void; check?: (folder: string) => void }> = [
+  // `named`: what the JSON result says was put back.
+  const DAMAGE: Array<{
+    name: string;
+    named: string[];
+    posixOnly?: boolean;
+    apply: (folder: string) => void;
+    check?: (folder: string) => void;
+  }> = [
     {
       name: "the program changed",
+      named: [PROGRAM],
       apply: (folder) => writeFileSync(join(folder, PROGRAM), Buffer.concat([readFileSync(join(folder, PROGRAM)), Buffer.from("\n# changed\n")])),
     },
-    { name: "the program gone", apply: (folder) => rmSync(join(folder, PROGRAM)) },
+    { name: "the program gone", named: [PROGRAM], apply: (folder) => rmSync(join(folder, PROGRAM)) },
     {
       name: "the program's permissions changed",
+      named: [PROGRAM],
       posixOnly: true,
       apply: (folder) => chmodSync(join(folder, PROGRAM), 0o644),
       check: (folder) => expect(statSync(join(folder, PROGRAM)).mode & 0o777).toBe(0o755),
     },
-    { name: "the runtime folder gone", apply: (folder) => rmSync(join(folder, "runtime"), { recursive: true }) },
-    { name: "a runtime file gone", apply: (folder) => rmSync(join(folder, SETTINGS)) },
-    { name: "a runtime file changed", apply: (folder) => writeFileSync(join(folder, SETTINGS), "{}\n") },
+    { name: "the runtime folder gone", named: ["runtime"], apply: (folder) => rmSync(join(folder, "runtime"), { recursive: true }) },
+    { name: "a runtime file gone", named: [NAMED_SETTINGS], apply: (folder) => rmSync(join(folder, SETTINGS)) },
+    { name: "a runtime file changed", named: [NAMED_SETTINGS], apply: (folder) => writeFileSync(join(folder, SETTINGS), "{}\n") },
     {
       name: "a file added in the runtime folder",
+      named: ["runtime/claude/added.txt"],
       apply: (folder) => writeFileSync(join(folder, "runtime", "claude", "added.txt"), "added\n"),
       check: (folder) => expect(existsSync(join(folder, "runtime", "claude", "added.txt"))).toBe(false),
     },
     {
+      // No file in the folder differs from the release's, so the folder is named.
       name: "only a runtime file's permissions changed",
+      named: ["runtime"],
       posixOnly: true,
       apply: (folder) => {
         const path = join(folder, SETTINGS);
         chmodSync(path, (statSync(path).mode & 0o777) === 0o600 ? 0o644 : 0o600);
       },
     },
-    { name: "version.json gone", apply: (folder) => rmSync(join(folder, "version.json")) },
-    { name: "version.json no longer JSON", apply: (folder) => writeFileSync(join(folder, "version.json"), "{ not json\n") },
+    { name: "version.json gone", named: ["version.json"], apply: (folder) => rmSync(join(folder, "version.json")) },
+    { name: "version.json no longer JSON", named: ["version.json"], apply: (folder) => writeFileSync(join(folder, "version.json"), "{ not json\n") },
     {
       name: "version.json naming another program",
+      named: ["version.json"],
       apply: (folder) => {
         const path = join(folder, "version.json");
         const manifest = JSON.parse(readFileSync(path, "utf-8")) as { assets: Array<{ kind: string; sha256: string }> };
@@ -2073,20 +2125,27 @@ describe("t244 a release whose files on this computer are missing or changed is 
         writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
       },
     },
-    { name: "runtime-integrity.json gone", apply: (folder) => rmSync(join(folder, "runtime-integrity.json")) },
+    { name: "runtime-integrity.json gone", named: ["runtime-integrity.json"], apply: (folder) => rmSync(join(folder, "runtime-integrity.json")) },
     {
       name: "runtime-integrity.json changed",
+      named: ["runtime-integrity.json"],
       apply: (folder) => writeFileSync(join(folder, "runtime-integrity.json"), `${readFileSync(join(folder, "runtime-integrity.json"), "utf-8")}\n`),
     },
   ];
 
   for (const damage of DAMAGE) {
     test.skipIf(damage.posixOnly === true && process.platform === "win32")(
-      `${damage.name}: the update puts the release back and says so once`,
+      `${damage.name}: the update puts the release back, says so once, and its JSON names what it put back`,
       () => {
         const { machine, project, env, folder } = installed("repair");
         damage.apply(folder);
         expect(complete(machine, project)).toBe(false);
+        const json = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
+        expect(json.status, json.stdout + json.stderr).toBe(0);
+        expect(JSON.parse(json.stdout).data.repaired).toBe(true);
+        expect(JSON.parse(json.stdout).data.repairedFiles).toEqual(damage.named);
+        expect(complete(machine, project)).toBe(true);
+        damage.apply(folder);
         const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
         expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
         expect(repaired.stdout).toContain(`You're on the latest version of aidlc (${AIDLC_VERSION}).`);
@@ -2109,15 +2168,18 @@ describe("t244 a release whose files on this computer are missing or changed is 
     const whole = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
     expect(whole.status, whole.stdout + whole.stderr).toBe(0);
     expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repaired");
+    expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repairedFiles");
     writeFileSync(join(folder, SETTINGS), "{}\n");
     const repaired = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
     expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
     expect(JSON.parse(repaired.stdout).data.repaired).toBe(true);
+    expect(JSON.parse(repaired.stdout).data.repairedFiles).toEqual([NAMED_SETTINGS]);
     const again = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release], project, env);
     expect(again.status, again.stdout + again.stderr).toBe(0);
     expect(again.stdout).not.toContain(PUT_BACK(AIDLC_VERSION));
     const againJson = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
     expect(JSON.parse(againJson.stdout).data).not.toHaveProperty("repaired");
+    expect(JSON.parse(againJson.stdout).data).not.toHaveProperty("repairedFiles");
     // Everything a repair put back is the release's own, so uninstall leaves nothing behind.
     const uninstalled = run(LIFECYCLE, ["uninstall", "--yes"], project, env);
     expect(uninstalled.status, uninstalled.stdout + uninstalled.stderr).toBe(0);
@@ -2149,6 +2211,7 @@ describe("t244 a release whose files on this computer are missing or changed is 
     const json = run(LIFECYCLE, ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--json"], project, env);
     expect(json.status, json.stdout + json.stderr).toBe(0);
     expect(JSON.parse(json.stdout).data.repaired).toBe(true);
+    expect(JSON.parse(json.stdout).data.repairedFiles).toEqual([NAMED_SETTINGS]);
     expect(complete(machine, project)).toBe(true);
   });
 
@@ -2164,10 +2227,11 @@ describe("t244 a release whose files on this computer are missing or changed is 
     const back = run(LIFECYCLE, ["use", AIDLC_VERSION, "--from", release, "--json"], project, env);
     expect(back.status, back.stdout + back.stderr).toBe(0);
     expect(JSON.parse(back.stdout).data).toMatchObject({ version: AIDLC_VERSION, repaired: true });
+    expect(JSON.parse(back.stdout).data.repairedFiles).toEqual(["version.json"]);
     expect(complete(machine, project)).toBe(true);
   });
 
-  test("system versions install puts the release back and says so, with no repaired field", () => {
+  test("system versions install puts the release back and says so, and its JSON names what it put back", () => {
     const { machine, project, env, folder } = installed("repair-versions");
     writeFileSync(join(folder, SETTINGS), "{}\n");
     const human = run(LIFECYCLE, ["versions", "install", AIDLC_VERSION, "--from", release], project, env);
@@ -2176,11 +2240,16 @@ describe("t244 a release whose files on this computer are missing or changed is 
     rmSync(join(folder, "runtime-integrity.json"));
     const json = run(LIFECYCLE, ["versions", "install", AIDLC_VERSION, "--from", release, "--json"], project, env);
     expect(json.status, json.stdout + json.stderr).toBe(0);
-    expect(JSON.parse(json.stdout).data).not.toHaveProperty("repaired");
+    expect(JSON.parse(json.stdout).data.repaired).toBe(true);
+    expect(JSON.parse(json.stdout).data.repairedFiles).toEqual(["runtime-integrity.json"]);
     expect(complete(machine, project)).toBe(true);
+    const whole = run(LIFECYCLE, ["versions", "install", AIDLC_VERSION, "--from", release, "--json"], project, env);
+    expect(whole.status, whole.stdout + whole.stderr).toBe(0);
+    expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repaired");
+    expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repairedFiles");
   });
 
-  test("a pin to a damaged release puts it back, and the pinned project reads it as installed", () => {
+  test("a pin to a damaged release puts it back, its JSON names what it put back, and the pinned project reads it as installed", () => {
     const { machine, project, env, folder } = installed("repair-pin");
     rmSync(join(folder, SETTINGS));
     const pinned = run(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project], project, env);
@@ -2193,8 +2262,24 @@ describe("t244 a release whose files on this computer are missing or changed is 
     writeFileSync(join(folder, SETTINGS), "{}\n");
     const json = run(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project, "--json"], project, env);
     expect(json.status, json.stdout + json.stderr).toBe(0);
-    expect(JSON.parse(json.stdout).data).not.toHaveProperty("repaired");
+    expect(JSON.parse(json.stdout).data).toMatchObject({ pinned: true, repaired: true });
+    expect(JSON.parse(json.stdout).data.repairedFiles).toEqual([NAMED_SETTINGS]);
     expect(complete(machine, project)).toBe(true);
+    const whole = run(INIT, ["config", "--pin", AIDLC_VERSION, "--from", release, "--project-dir", project, "--json"], project, env);
+    expect(whole.status, whole.stdout + whole.stderr).toBe(0);
+    expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repaired");
+    expect(JSON.parse(whole.stdout).data).not.toHaveProperty("repairedFiles");
+  });
+
+  test("doctor has no failing pin target row for a pin that names the release running", () => {
+    // A teammate's pin to the release this computer runs, pulled into a clone
+    // that no command has registered: the project runs as it is.
+    const { project, env } = installed("running-pin");
+    writeFileSync(join(project, ".aidlc-version"), `${AIDLC_VERSION}\n`);
+    const doctor = run(DISPATCHER, ["doctor", "--json", "--project-dir", project], project, env);
+    const checks = (JSON.parse(doctor.stdout) as { data: { checks: Array<{ pass: boolean; label: string }> } }).data.checks;
+    expect(checks).toContainEqual(expect.objectContaining({ pass: true, label: `Project pin: ${AIDLC_VERSION} is installed` }));
+    expect(checks.filter((check) => check.label.startsWith("Project pin target") && !check.pass)).toEqual([]);
   });
 
   test("doctor's fix for a damaged release is aidlc use, which puts it back", () => {
@@ -2449,10 +2534,12 @@ describe("t244 a release whose files on this computer are missing or changed is 
       expect(plain.stdout).not.toContain(PUT_BACK(AIDLC_VERSION));
       const json = await runAsync(LIFECYCLE, ["update", "--json"], project, hostEnv);
       expect(JSON.parse(json.stdout).data).not.toHaveProperty("repaired");
+      expect(JSON.parse(json.stdout).data).not.toHaveProperty("repairedFiles");
       for (const args of [["use", AIDLC_VERSION, "--json"], ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--json"]]) {
         const result = run(LIFECYCLE, args, project, env);
         expect(result.status, args.join(" ") + result.stdout + result.stderr).toBe(0);
         expect(JSON.parse(result.stdout).data, args.join(" ")).not.toHaveProperty("repaired");
+        expect(JSON.parse(result.stdout).data, args.join(" ")).not.toHaveProperty("repairedFiles");
         expect(JSON.parse(result.stdout).message, args.join(" ")).not.toContain(PUT_BACK(AIDLC_VERSION));
       }
     } finally {
@@ -2460,6 +2547,40 @@ describe("t244 a release whose files on this computer are missing or changed is 
       await server.stop();
     }
     expect(entries()).toEqual(before);
+  });
+
+  // The installer keeps its files private (umask 077) and a later update uses the shell's, so the records, which
+  // hold each file's permissions, and the plugins folder, whose files are all the release's, are put back as well
+  // as the file that changed.
+  test.skipIf(process.platform === "win32")("a release installed under the installer's private permissions is put back by a later update, and its JSON names the records and folders too", () => {
+    const machine = temp("aidlc-t244-repair-umask-");
+    const project = temp("aidlc-t244-repair-umask-project-");
+    mkdirSync(join(project, ".git"));
+    const env = envFor(machine);
+    const originalUmask = process.umask(0o077);
+    try {
+      const applied = run(LIFECYCLE, ["install-apply", "--from", release, "--version", AIDLC_VERSION, "--quiet"], project, env);
+      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    } finally {
+      process.umask(originalUmask);
+    }
+    writeFileSync(join(machine, "versions", AIDLC_VERSION, SETTINGS), "{}\n");
+    const previous = process.umask(0o022);
+    try {
+      const json = run(LIFECYCLE, ["update", "--version", AIDLC_VERSION, "--from", release, "--json"], project, env);
+      expect(json.status, json.stdout + json.stderr).toBe(0);
+      expect(JSON.parse(json.stdout).data.repairedFiles)
+        .toEqual(["installed-files.json", "plugins", "runtime-integrity.json", NAMED_SETTINGS, "version.json"]);
+    } finally {
+      process.umask(previous);
+    }
+    expect(complete(machine, project)).toBe(true);
+  });
+
+  // The update's own commit reads each harness's harness.json from here (ownFilesToCommit).
+  test("an installed release keeps each harness's own harness.json in its runtime folder", () => {
+    const { folder } = installed("layout");
+    expect(existsSync(join(folder, "runtime", "claude", ".claude", "tools", "data", "harness.json"))).toBe(true);
   });
 });
 

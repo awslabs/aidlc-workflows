@@ -461,6 +461,23 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(resolveSwarmCheckpoint(pd, 1, BATCH).approved).toBe(true);
   });
 
+  // A copy that holds no approval of the command, as a teammate's clone: the
+  // case's own list of approved check commands holds another one only.
+  test("an approved batch stays approved in a copy that holds no approval of the command, and a new check asks first", () => {
+    const pd = fixture(true);
+    converge(pd);
+    const approved = approveSwarmCheckpoint(pd, 1, BATCH);
+    expect(approved.approved).toBe(true);
+    writeFileSync(join(pd, "aidlc", ".aidlc-engine", "approved-check-commands"), `${"0".repeat(64)}\n`);
+    expect(authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))).toBeNull();
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({
+      ready: true, approved: true, fingerprint: approved.fingerprint, errors: [],
+    });
+    const checked = tool(pd, "swarm", ["check", "alpha"]);
+    expect(checked.code).not.toBe(0);
+    expect(checked.out).toContain("This copy of the project holds no approval for the check command");
+  });
+
   // A batch that landed under an earlier command and was not approved cannot be
   // approved, but the person can still send it back, so it is checked again
   // with the current command (#4097).
@@ -578,6 +595,28 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(approved.code, approved.out).toBe(0);
     expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status: "Fix requested" }]]);
     expect(alphaFindings(pd)).toEqual([{ id: "R-01", status: "New" }]);
+  });
+
+  // A plain Approve of the batch leaves the point open, decided by nobody; what
+  // the person says about it as they approve is recorded on the batch's one
+  // approval row as they said it.
+  test.each([
+    { said: "Approve", named: [] as string[], status: "Left open" },
+    { said: "Approve, I'm fine with R-01", named: ["--accept-finding", "R-01"], status: "Accepted risk" },
+    {
+      said: "Approve, R-01 does not apply, retry is out of scope", named: ["--reject-finding", "R-01=retry is out of scope"],
+      status: "Rejected: retry is out of scope",
+    },
+  ])("approving a batch with $said records $status on its one approval row", ({ said, named, status }) => {
+    const pd = fixture();
+    openFinding(pd);
+    converge(pd);
+    human(pd, said);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-checkpoint", "--user-input", "Approve", ...named]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(gates(pd)).toHaveLength(1);
+    expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status }]]);
   });
 
   test("a misspelled finding flag on a batch is refused with no row, and the retry approves with no new question", () => {
