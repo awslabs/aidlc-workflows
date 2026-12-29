@@ -27,6 +27,7 @@ import {
   seededStateFile,
 } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
+import { COPY_LAUNCH_CONFIG } from "../harness/copy-launch.ts";
 import {
   argumentIsFlagShaped,
   auditBlockField,
@@ -551,7 +552,7 @@ describe("the engine routes a seeded slice of those lines", () => {
     return proj;
   }
 
-  const questionDir = (proj: string) => join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const questionDir = (proj: string) => join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
 
   function questionIds(proj: string): string[] {
     const dir = questionDir(proj);
@@ -804,10 +805,13 @@ describe("the chain from a bare next ends, and sets each thing once", () => {
           ended = "said";
           break;
         }
+        // The script and the copy launch's config file both come from the shipped tree, which this project lacks.
         const argv = command.split(/\s+/).map((token) =>
           /^\.[\\/]?[a-z-]*[\\/]tools[\\/]aidlc[a-z-]*\.ts$/.test(token)
             ? join(AIDLC_SRC, "tools", token.split(/[\\/]/).pop() as string)
-            : token);
+            : /^--config=\.[a-z-]*[\\/]tools[\\/]aidlc-bunfig\.toml$/.test(token)
+              ? `--config=${join(AIDLC_SRC, "tools", COPY_LAUNCH_CONFIG)}`
+              : token);
         const result = spawnSync(argv[0] === "bun" ? BUN : argv[0], argv.slice(1), {
           cwd: proj,
           env: env(proj),
@@ -866,7 +870,7 @@ describe("a line of settings and words at the open code plan question", () => {
     writeFileSync(seededStateFile(proj), state, "utf-8");
     mkdirSync(join(proj, "src"), { recursive: true });
     writeFileSync(join(proj, "src", "base.ts"), "export const base = true;\n", "utf-8");
-    const sessions = join(proj, "aidlc", ".aidlc-sessions");
+    const sessions = join(proj, "aidlc", ".aidlc-engine", "sessions");
     mkdirSync(sessions, { recursive: true });
     writeFileSync(join(sessions, ".current-session"), `${SESSION}\n`, "utf-8");
     const stage = join(proj, "aidlc", "spaces", "default", "intents");

@@ -2,8 +2,9 @@
 // aidlc-cursor-adapter.ts — the Cursor hook shim (AUTHORED shell file; the
 // aidlc-*.ts hook bodies beside it are PACKAGED core, byte-shared with the
 // Claude Code harness). Modeled on codex's aidlc-codex-adapter.ts: ONE shim
-// normalizes the Cursor payload to the ClaudeCodeHookInput shape and
-// subprocess-pipes into the named core hook.
+// normalizes the Cursor payload to the ClaudeCodeHookInput shape and hands it
+// to the named core hook: the guards run inside this process, the rest as a
+// subprocess.
 //
 // Cursor payloads (live corpus, cursor-agent 2026.07.23 on Linux; the IDE
 // shares the hooks.json surface) are near-isomorphic to Claude Code's with
@@ -63,9 +64,14 @@ import {
   enterHookWorkflow,
   promptMovesSelection,
   recordHookDrop,
+  runHookHere,
+  sessionsDir,
   takeSessionSelectionNotice,
+  writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
-import { aidlcInvocation, knownActiveSpace } from "../tools/aidlc-runtime-paths.ts";
+import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
+import { aidlcDispatcherInvocation, aidlcInvocation, bunLaunchFlags, CURSOR_WITNESS_DIR, knownActiveSpace, workspaceEnginePath } from "../tools/aidlc-runtime-paths.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -134,12 +140,14 @@ export async function run(
     ? projectDirRaw
     : resolve(process.cwd(), projectDirRaw);
   const sessionId = cursor.session_id ?? cursor.conversation_id;
-  const projectEnv = {
-    ...process.env,
+  // What a core hook is given on top of this process's environment, as a child
+  // or (runGuard) while it runs here.
+  const projectPins = {
     AIDLC_PROJECT_DIR: projectDir,
     CLAUDE_PROJECT_DIR: projectDir,
     CURSOR_PROJECT_DIR: projectDir,
   };
+  const projectEnv = { ...process.env, ...projectPins };
 
   // --- Core-hook subprocess plumbing ------------------------------------------
 
@@ -154,11 +162,11 @@ export async function run(
       : authorityToken
         ? [
             process.execPath,
-            join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+            ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
             "--internal-aidlc-record-human-turn",
             join(HOOKS_DIR, hookFile),
           ]
-        : [process.execPath, join(HOOKS_DIR, hookFile)];
+        : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
     const r = Bun.spawnSync(command, {
       stdin: Buffer.from(stdinText, "utf-8"),
       stdout: "pipe",
@@ -185,11 +193,11 @@ export async function run(
       : authorityToken
         ? [
             process.execPath,
-            join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+            ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
             "--internal-aidlc-record-human-turn",
             join(HOOKS_DIR, hookFile),
           ]
-        : [process.execPath, join(HOOKS_DIR, hookFile)];
+        : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
     const r = Bun.spawnSync(command, {
       stdin: Buffer.from(stdinText, "utf-8"),
       stdout: "pipe",
@@ -237,8 +245,8 @@ export async function run(
   const REVIEWER_DISPATCH_TTL_MS = 6 * 60 * 60 * 1000;
   const AMBIGUOUS_REVIEWER = "__aidlc_ambiguous_reviewer__";
   const REVIEW_AGENT_RE = /^aidlc-(architecture-reviewer|product-lead)-agent$/;
-  const AIDLC_RUNTIME_DIR = join(projectDir, "aidlc");
-  const LEDGER_DIR = join(projectDir, "aidlc", ".aidlc-cursor-subagents");
+  const WITNESS_DIR = workspaceEnginePath(projectDir, CURSOR_WITNESS_DIR);
+  const LEDGER_DIR = join(sessionsDir(projectDir), "cursor-subagents");
   const ledgerPrefix = "spawn-";
   const witnessPrefix = ".aidlc-cursor-subagent-";
 
@@ -265,10 +273,7 @@ export async function run(
   }
 
   function witnessFile(parent: string, task: string): string {
-    return join(
-      AIDLC_RUNTIME_DIR,
-      `${witnessPrefix}${digest(parent)}-${digest(task)}.json`,
-    );
+    return join(WITNESS_DIR, `${witnessPrefix}${digest(parent)}-${digest(task)}.json`);
   }
 
   function ledgerFiles(): string[] {
@@ -283,9 +288,9 @@ export async function run(
 
   function witnessFiles(): string[] {
     try {
-      return readdirSync(AIDLC_RUNTIME_DIR)
+      return readdirSync(WITNESS_DIR)
         .filter((name) => name.startsWith(witnessPrefix) && name.endsWith(".json"))
-        .map((name) => join(AIDLC_RUNTIME_DIR, name));
+        .map((name) => join(WITNESS_DIR, name));
     } catch {
       return [];
     }
@@ -1454,7 +1459,7 @@ export async function run(
     const reviewerDispatch = new RegExp(`${engineDirFor("").replaceAll("\\", "/").replaceAll(".", "\\.")}/+reviewer-dispatch\\.json`);
     if (
       reviewerDispatch.test(serialized) ||
-      [".aidlc-cursor-subagents", "aidlc-cursor-subagent-"].some((token) => serialized.includes(token))
+      ["cursor-subagents", ".aidlc-cursor-subagents", "aidlc-cursor-subagent-"].some((token) => serialized.includes(token))
     ) {
       return true;
     }
@@ -1634,12 +1639,30 @@ export async function run(
     );
   }
 
+  // The guards run their core hook inside this process, as on Codex and
+  // Copilot: a child loads the whole engine again, so as children a shell
+  // call's four guards cost five engine loads. A guard that cannot be imported
+  // or exports no run() runs as a child. The engine's hook route settles the
+  // project's waiting Claude Code turns before a hook runs; a guard run here
+  // skips that route, so under the compiled engine the chain settles once,
+  // before its first guard.
+  let turnsSettled = false;
+  async function runGuard(
+    file: string,
+    input: string,
+  ): Promise<{ stdout: string; stderr: string; code: number; signal: string | null }> {
+    if (!turnsSettled && process.env.AIDLC_COMPILED_EXECUTABLE) settleClaudeTurnsFirst(projectDir);
+    turnsSettled = true;
+    const here = await runHookHere(join(HOOKS_DIR, file), input, projectPins);
+    return here === null ? runCoreWithStderr(file, input) : { ...here, signal: null };
+  }
+
   // Exit 2 is a guard's refusal. A guard that fails on its own (it throws, its
   // file is missing, it is killed) refuses nothing, as in the core hook group;
   // its error line goes where doctor reads hook drops, with a severity tag in
   // it neutralized so only the hook that writes a drop decides doctor's verdict.
-  function blockedByGuard(file: string, input: string): boolean {
-    const r = runCoreWithStderr(file, input);
+  async function blockedByGuard(file: string, input: string): Promise<boolean> {
+    const r = await runGuard(file, input);
     if (r.code === 0) return false;
     if (r.code !== 2) {
       const hook = file.replace(/^aidlc-|\.ts$/g, "");
@@ -1683,7 +1706,7 @@ export async function run(
             "AIDLC's own files under .cursor/ (its hooks, tools, skills, agents, " +
             "and aidlc rules); other Cursor configuration such as .cursor/mcp.json " +
             "is fine to change. Reading any of them and running " +
-            "`bun .cursor/tools/aidlc.ts status` are fine. If asked to do AIDLC " +
+            `\`${aidlcDispatcherInvocation("status")}\` are fine. If asked to do AIDLC ` +
             "work, tell the user to do it from the foreground chat. Do your task " +
             "and report back.",
         })}\n`);
@@ -1813,6 +1836,19 @@ export async function run(
       // Cursor's {"permission":"deny","agent_message"} stdout JSON
       // (live-verified: the deny blocks the call and relays the reason).
       // Allow paths write {"permission":"allow"} — required under failClosed.
+      //
+      // The chats of one window share its processes, and an AI-DLC command
+      // finds its chat by the nearest of them on record. A Shell call is the
+      // last moment Cursor names the chat the command belongs to, so a
+      // top-level chat's call puts it there unless the record already names
+      // it; a Task helper or a background agent has no chat of its own to put.
+      if (toolName === "Bash" && sessionId && isKnownMain(cursor.conversation_id ?? "") && !isBackground()) {
+        try {
+          writeChatUnlessNamed(projectDir, sessionId, writeSessionPidAncestry);
+        } catch {
+          // The record stays as it was; the call goes on either way.
+        }
+      }
       if (toolName === "Task") {
         const parentAgent = activeSubagent();
         if (parentAgent) {
@@ -1826,7 +1862,7 @@ export async function run(
           })}\n`);
           return 0;
         }
-        if (blockedByGuard("aidlc-plan-approval-guard.ts", claudeShaped("PreToolUse"))) {
+        if (await blockedByGuard("aidlc-plan-approval-guard.ts", claudeShaped("PreToolUse"))) {
           return 0;
         }
         const sub = cursor.tool_input?.subagent_type;
@@ -1878,7 +1914,7 @@ export async function run(
       // An attributed Bash call was already classified by the exact exported
       // review-freeze target parser while checking protected attribution
       // paths. Reuse that result: an empty target set is the hook's first allow
-      // condition, so spawning a second Bun process can add no decision value.
+      // condition, so running the freeze hook again can add no decision value.
       // Undefined/null are not classifications and always retain the guard.
       if (
         toolName !== "Bash" ||
@@ -1899,7 +1935,7 @@ export async function run(
         });
       }
       for (const guard of guards) {
-        if (blockedByGuard(guard.file, guard.input)) return 0;
+        if (await blockedByGuard(guard.file, guard.input)) return 0;
       }
       writeAllow();
       return 0;

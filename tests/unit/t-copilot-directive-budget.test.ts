@@ -65,6 +65,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AGENT_RULES_HEADING,
+  agentRulesLabel,
   cleanupTestProject,
   createTestProject,
   FIXTURES_DIR,
@@ -165,11 +167,12 @@ function stateAt(stage: string): string {
 }
 
 // A team's memory grown past one message: 20 sections of 1,500 characters
-// appended to the shipped org.md (about 30 KB more rule text).
-function inflateMemory(proj: string): void {
+// appended to the shipped org.md (about 30 KB more rule text). Fewer sections
+// give a team a few rules of its own beside the shipped ones.
+function inflateMemory(proj: string, sections = 20): void {
   appendFileSync(
     join(proj, "aidlc", "spaces", "default", "memory", "org.md"),
-    Array.from({ length: 20 }, (_, index) => `\n## Team practice ${index}\n${"x".repeat(1500)}\n`).join(""),
+    Array.from({ length: sections }, (_, index) => `\n## Team practice ${index}\n${"x".repeat(1500)}\n`).join(""),
   );
 }
 
@@ -553,7 +556,9 @@ describe("t-copilot-directive-budget: every Copilot directive fits VS Code's ter
     const memory = join(proj, "aidlc", "spaces", "default", "memory");
     writeFileSync(join(memory, "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
     writeFileSync(join(memory, "phases", "ideation.md"), "# Ideation\n\nAsk before assuming.\n");
-    addKnowledge(proj, ".aidlc", "aidlc-product-agent", 110);
+    // Short of the 110 files the case above uses, so AI-DLC's own rules, which
+    // every step carries, still fit beside the step once the persona has gone.
+    addKnowledge(proj, ".aidlc", "aidlc-product-agent", 40);
     const delivery = await deliverIn(proj, ".aidlc", "intent-capture");
     expectWholeDeliveries([delivery]);
     const [persona, stage] = delivery.results.map(({ directive }) => directive);
@@ -613,7 +618,11 @@ describe("t-copilot-directive-budget: every Copilot directive fits VS Code's ter
     expect(kinds(stock.find(({ stage }) => stage === "functional-design"))).toEqual(["load-steering", "run-stage"]);
     expect(kinds(stock.find(({ stage }) => stage === "requirements-analysis"))).toEqual(["load-steering", "run-stage"]);
     expect(existsSync(join(CLAUDE_ROOT, ".claude"))).toBe(true);
-    const claude = await deliver(CLAUDE_ROOT, ".claude", "requirements-analysis", false);
+    // With a few rules of the team's own, the step is longer than Copilot's
+    // limit, and on Claude it is still one message.
+    const claudeProject = projectFor(CLAUDE_ROOT, ".claude", "requirements-analysis", false);
+    inflateMemory(claudeProject, A_FEW_TEAM_RULES);
+    const claude = await deliverIn(claudeProject, ".claude", "requirements-analysis");
     expect(kinds(claude)).toEqual(["run-stage"]);
     expect(claude.final.rules_content?.length ?? 0).toBeGreaterThan(0);
     expect(Buffer.byteLength(claude.results[0]?.stdout ?? "", "utf-8")).toBeGreaterThan(copilotBudget());
@@ -670,9 +679,11 @@ describe("t-copilot-directive-budget: a workflow already under way when AI-DLC i
     const proj = releasedProject("functional-design", (data) => {
       data.directiveMaxBytes = own;
     });
+    // A few rules of the team's own make the rules longer than one part under
+    // the project's own budget; under the release's 19,000 bytes they are one.
+    inflateMemory(proj, 5);
     const { results } = await deliverIn(proj, ".aidlc", "functional-design", nativeEngine(nativeRelease("shipped")));
     for (const { stdout } of results) expect(Buffer.byteLength(stdout, "utf-8")).toBeLessThanOrEqual(own);
-    // Under the release's 19,000 bytes the shipped rules would be one part.
     expect(results[0]?.directive.parts ?? 0).toBeGreaterThan(1);
   });
 
@@ -734,6 +745,8 @@ describe("t-copilot-directive-budget: a workflow already under way when AI-DLC i
     ] as const;
     for (const { runtime, change } of cases) {
       const proj = releasedProject("requirements-analysis", change);
+      // A few rules of the team's own: a step longer than Copilot's limit, one message under the old one.
+      inflateMemory(proj, A_FEW_TEAM_RULES);
       const { results, final } = await deliverIn(proj, ".aidlc", "requirements-analysis", nativeEngine(nativeRelease(runtime)));
       expect(results.map(({ directive }) => directive.kind), runtime).toEqual(["run-stage"]);
       expect(final.rules_content?.length ?? 0, runtime).toBeGreaterThan(0);
@@ -875,11 +888,15 @@ async function codeGenerationStep(proj: string, first: string[]): Promise<CodeGe
   throw new Error("code-generation: steering did not end in 20 hops");
 }
 
+// A team's own few rules beside the shipped ones: enough that Code Generation's
+// rules no longer ride with its build on Copilot, and still one part.
+const A_FEW_TEAM_RULES = 3;
+
 describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan Approval on Copilot (#1411)", () => {
-  for (const memory of ["stock", "grown"] as const) {
+  for (const memory of ["light", "grown"] as const) {
     test(`approved once, the plan is built after its rules parts and is not asked about again (${memory} memory)`, async () => {
       const proj = codeGenerationProject("on");
-      if (memory === "grown") inflateMemory(proj);
+      inflateMemory(proj, memory === "grown" ? 20 : A_FEW_TEAM_RULES);
       const asked = await codeGenerationStep(proj, ["next"]);
       expect(asked.at(-1), JSON.stringify(asked.at(-1))).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
       expect(buildAllowed(proj)).toBe(false);
@@ -887,7 +904,7 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
       agentRecords(proj, "Approve Plan");
       const approved = () => readFileSync(join(codeGenerationDir(proj), "code-generation-questions.md"), "utf-8");
       expect(approved()).toContain("[Answer]: A. Approve Plan");
-      // Even the stock rules do not fit beside the build under the budget.
+      // The rules do not fit beside the build under the budget.
       const engine = projectEngine(proj, ".aidlc");
       const step = async (args: string[]) => {
         const stdout = await orchestrate(proj, engine, args, LIVE_GUARDS);
@@ -896,7 +913,7 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
       };
       const part = await step(["next"]);
       expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", part: 1 });
-      if (memory === "stock") expect(part.parts).toBe(1);
+      if (memory === "light") expect(part.parts).toBe(1);
       else expect(part.parts ?? 0).toBeGreaterThan(1);
       // An agent that starts building before it runs the `continue` is told to
       // run it, by the exact command, and nothing is written.
@@ -934,8 +951,25 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
     });
   }
 
+  test("with the rules as shipped, the approved build arrives in one message that holds every rule once", async () => {
+    const proj = codeGenerationProject("on");
+    const asked = await codeGenerationStep(proj, ["next"]);
+    expect(asked.at(-1), JSON.stringify(asked.at(-1))).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
+    reply(proj, "1");
+    agentRecords(proj, "Approve Plan");
+    // AI-DLC's own rules, then org.md without the copy of them it carries.
+    const build = await codeGenerationStep(proj, ["next"]);
+    expect(build.map(({ kind }) => kind)).toEqual(["run-stage"]);
+    expect(build[0]?.plan_approval).toEqual({ status: "approved" });
+    const rules = build[0]?.rules_content ?? [];
+    expect(rules.map(({ path }) => path)).toEqual(build[0]?.rules_in_context ?? []);
+    expect(rules[0]?.path).toBe(agentRulesLabel(".aidlc"));
+    expect(rules.filter(({ text }) => text.includes(AGENT_RULES_HEADING)).length).toBe(1);
+  });
+
   test("with Plan Approval off, the build is handed over after the rules part with its record, so it can start", async () => {
     const proj = codeGenerationProject("off");
+    inflateMemory(proj, A_FEW_TEAM_RULES);
     const engine = projectEngine(proj, ".aidlc");
     const part = JSON.parse(await orchestrate(proj, engine, ["next"], LIVE_GUARDS)) as CodeGenDirective;
     expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", part: 1, parts: 1 });
@@ -959,10 +993,10 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
     expect(brief.status, brief.out).toBe(0);
     expect(buildAllowed(proj)).toBe(true);
   });
-  for (const memory of ["stock", "grown"] as const) {
+  for (const memory of ["light", "grown"] as const) {
     test(`with Plan Approval off, a handover whose record could not be written is finished by the next \`next\` (${memory} memory)`, async () => {
       const proj = codeGenerationProject("off");
-      if (memory === "grown") inflateMemory(proj);
+      inflateMemory(proj, memory === "grown" ? 20 : A_FEW_TEAM_RULES);
       const engine = projectEngine(proj, ".aidlc");
       let part = JSON.parse(await orchestrate(proj, engine, ["next"], LIVE_GUARDS)) as CodeGenDirective;
       expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", part: 1 });

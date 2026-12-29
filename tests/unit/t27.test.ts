@@ -524,9 +524,22 @@ describe("t27 aidlc-utility doctor", () => {
     const summary = human.stdout.match(/\n(\d+) problems?, (\d+) warnings?\.\n/);
     expect(summary, human.stdout).not.toBeNull();
     const [, failed, warnings] = summary!;
-    const counts = new RegExp(`, ${warnings} warnings, ${failed} failed$`);
+    // Each run times this box's own git starts, so the git start row alone may
+    // pass in one run and warn in another; every other row must count the same.
+    const gitWarnedHuman = /\n {2}warn {2}Git start time: /.test(human.stdout) ? 1 : 0;
+    const otherWarnings = Number(warnings) - gitWarnedHuman;
     const json = JSON.parse(util(["doctor", "--json"], p).stdout.trim().split("\n").at(-1) ?? "{}");
-    expect(json.message).toMatch(counts);
+    const gitWarnedJson = json.data.checks.some((check: { severity?: string; label: string }) =>
+      check.severity === "warn" && check.label.startsWith("Git start time: ")
+    ) ? 1 : 0;
+    const counted = (line: string): number[] => {
+      const match = line.match(/^(\d+) passed, (\d+) warnings, (\d+) failed$/);
+      expect(match, line).not.toBeNull();
+      return match!.slice(1).map(Number);
+    };
+    const [jsonPassed, jsonWarnings, jsonFailed] = counted(json.message);
+    expect(jsonFailed).toBe(Number(failed));
+    expect(jsonWarnings - gitWarnedJson).toBe(otherWarnings);
     expect(json.status).toBe(failed === "0" ? "warning" : "failed");
     expect(json.code).toBe(human.status);
     expect(
@@ -534,7 +547,12 @@ describe("t27 aidlc-utility doctor", () => {
         check.severity === "warn" && check.label.startsWith("[runtime-graph-missing] ")
       ),
     ).toBe(true);
-    expect(util(["doctor", "--quiet"], p).stdout.trim()).toMatch(counts);
+    // --quiet shows no rows, so its run may count the git start row either way,
+    // and only that row.
+    const [quietPassed, quietWarnings, quietFailed] = counted(util(["doctor", "--quiet"], p).stdout.trim());
+    expect(quietFailed).toBe(Number(failed));
+    expect(quietPassed + quietWarnings).toBe(jsonPassed + jsonWarnings);
+    expect([0, 1]).toContain(quietWarnings - otherWarnings);
   });
 
   test("70b: the human report's workflow rows keep their words and place", () => {
@@ -547,6 +565,30 @@ describe("t27 aidlc-utility doctor", () => {
     expect(row, out).toBeGreaterThan(out.indexOf("\nProject"));
     expect(row).toBeLessThan(out.indexOf("\nFramework integrity"));
     expect(out.slice(row).split("\n").find((line) => /^ {2}ok {4}\d+ checks passed$/.test(line))).toBeDefined();
+  });
+
+  // An installed project with no failed check: the workflow findings alone
+  // decide the status a script reads, and warnings never fail doctor.
+  test("70c: with no failed check, workflow findings alone make doctor --json say warning, and doctor still exits 0", () => {
+    const p = installedProj(withStatusLineOn);
+    seedStateFile(p, STATE_FIXTURE);
+    seedAuditFile(p);
+    // Its hooks ran: a heartbeat newer than the workflow's last step.
+    const health = join(recordDirOf(p), ".aidlc-engine", "hooks-health");
+    mkdirSync(health, { recursive: true });
+    writeFileSync(join(health, "write-audit-log.last"), `${new Date().toISOString()}\n`, "utf-8");
+    const human = util(["doctor"], p, { NO_COLOR: "1" });
+    expect(human.stdout).toContain("  warn  [runtime-graph-missing] ");
+    expect(human.stdout, human.stdout).toMatch(/\n0 problems, [1-9]\d* warnings?\.\n/);
+    const run = util(["doctor", "--json"], p);
+    const json = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}");
+    expect(json.status).toBe("warning");
+    expect(json.ok).toBe(true);
+    expect(json.code).toBe(0);
+    expect(run.status).toBe(0);
+    const quiet = util(["doctor", "--quiet"], p);
+    expect(quiet.status).toBe(0);
+    expect(quiet.stdout.trim()).toMatch(/, [1-9]\d* warnings, 0 failed$/);
   });
 
   // COLD-SAFE contract (#4): on a project with NO audit shard, --doctor is

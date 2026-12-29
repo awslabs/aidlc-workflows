@@ -1,8 +1,9 @@
-// covers: function:askedQuestionFields, function:noteQuestionRow, function:turnQuestionFields, function:boxQuestionId
+// covers: function:engineAskQuestionId, function:askedQuestionFields, function:noteQuestionRow, function:turnQuestionFields, function:boxQuestionId
 // covers: function:questionEntryDigests, function:recordQuestionStep, function:planApprovalQuestionId
 // covers: audit:QUESTION_ASKED, audit:QUESTION_SHOWN, audit:STAGE_AWAITING_APPROVAL, audit:DECISION_RECORDED, audit:HUMAN_TURN
 // covers: hook:aidlc-record-human-turn, subcommand:aidlc-orchestrate:report, subcommand:aidlc-log:decision
-// covers: subcommand:aidlc-bolt:checkpoint
+// covers: subcommand:aidlc-bolt:checkpoint, subcommand:aidlc-bolt:set-autonomy, audit:AUTONOMY_MODE_SET
+// covers: function:recordAutonomyOffer, function:openSlotQuestionId
 //
 // Every question AI-DLC asks is recorded with its own id, so a later record of
 // the person's answer can name the question it answers (Move 1, S1; Arden's D1
@@ -10,8 +11,9 @@
 // person's screen. Each kind of ask writes exactly one id, with its type, the
 // chat it was asked in and what it shows, and the step that asks hands the
 // agent that id: the gate, every question the agent logs, the verification
-// command and a Unit checkpoint, an engine question (QUESTION_ASKED) and the
-// code plan question. Shown again in a chat that had not seen it, the same
+// command and a Unit checkpoint, an engine question (QUESTION_ASKED), the
+// Construction autonomy offer a run-stage carries as a note (answered by
+// set-autonomy under its id) and the code plan question. Shown again in a chat that had not seen it, the same
 // question writes one QUESTION_SHOWN, and a clone finds it under the same id.
 // Each turn of the person's carries the ids open in their chat (a turn in
 // another chat does not, an answered gate leaves), and the digest of each
@@ -20,15 +22,19 @@
 // answered by its id.
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { activeDirectiveStorageDir, sessionsDir } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { cleanupTestProject, resetAidlcEnv, seededRecordDir } from "../harness/fixtures.ts";
+import { ENGINE_ASK_TYPES } from "../../dist/claude/.claude/tools/aidlc-questions.ts";
+import { cleanupTestProject, REPO_ROOT, resetAidlcEnv, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
   A, B, BUN, C, D, built, codeGeneration, engine, field, inception, lastTurn, openIn, reviewedStage, rows, say, shellQuote,
   STAGE, staffing, step, tool,
 } from "../harness/question-record.ts";
+import {
+  cleanupTeamBuild, codeGenerated, ENV, git, next as teamNext, refundsTakenInClone, run as teamRun, UNIT,
+} from "../harness/team-build.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 resetAidlcEnv();
@@ -39,6 +45,7 @@ const SHOWS = /^sha256:[0-9a-f]{64}$/;
 const projects: string[] = [];
 afterEach(() => {
   while (projects.length) cleanupTestProject(projects.pop());
+  cleanupTeamBuild();
 });
 
 // --- The gate ---
@@ -102,6 +109,7 @@ describe("a question the agent logs", () => {
       [[], "stage-question"],
       [["--question-kind", "answer-mode"], "answer-mode"],
       [["--question-kind", "learnings-note"], "learnings-note"],
+      [["--question-kind", "artifact-reuse"], "artifact-reuse"],
     ];
     for (const [extra, type] of kinds) {
       const printed = tool(proj, A, "log", ["decision", "--stage", STAGE, "--decision", `Which ${type}?`,
@@ -115,6 +123,21 @@ describe("a question the agent logs", () => {
     }
     const ids = rows(proj, "DECISION_RECORDED").map((row) => field(row, "Question Id"));
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("the keep, modify or redo question stays listed as a stage's own question once answered, and leaves when its gate is approved", () => {
+    const proj = inception(projects);
+    tool(proj, A, "log", ["decision", "--stage", STAGE, "--decision", "Keep it, modify it, or redo it from scratch?",
+      "--options", "Keep,Modify,Redo from scratch", "--question-kind", "artifact-reuse"]);
+    const id = field(rows(proj, "DECISION_RECORDED").at(-1), "Question Id")!;
+    say(proj, A, "keep it");
+    expect(openIn(proj)).toContain(id);
+    tool(proj, A, "log", ["answer", "--stage", STAGE, "--details", "Keep"]);
+    say(proj, A, "thanks");
+    expect(openIn(proj)).toContain(id);
+    appendAuditEntry("GATE_APPROVED", { Stage: STAGE, "User Input": "Approve" }, proj);
+    say(proj, A, "on we go");
+    expect(openIn(proj)).not.toContain(id);
   });
 
   test("a question box's answer names the question it answered by its id", () => {
@@ -168,6 +191,85 @@ describe("a checkpoint question", () => {
   });
 });
 
+// --- The Construction autonomy offer ---
+
+describe("the Construction autonomy offer", () => {
+  // Two Units, checkpoints on, no autonomy choice on record: every Construction
+  // run-stage offers it (construction_policy_note).
+  function offering(): string {
+    const p = built(projects);
+    const file = seededStateFile(p);
+    writeFileSync(file, readFileSync(file, "utf-8").replace("- **Construction Autonomy Mode**: gated\n", ""));
+    return p;
+  }
+  const offers = (p: string) => rows(p, "QUESTION_ASKED").filter((row) => field(row, "Question Type") === "autonomy-choice");
+
+  test("is recorded once when the step offers it, shown again in a new chat, and set-autonomy answers it under its id", () => {
+    const p = offering();
+    const offer = step(p, A, ["next"]) as { kind?: string; construction_policy?: { offer_autonomy?: boolean } };
+    expect(offer.kind, JSON.stringify(offer)).toBe("run-stage");
+    expect(offer.construction_policy?.offer_autonomy).toBe(true);
+    expect(offers(p)).toHaveLength(1);
+    const [asked] = offers(p);
+    const id = field(asked, "Question Id") ?? "";
+    expect(id).toMatch(ID);
+    expect(field(asked, "Question Chat")).toBe(A);
+    expect(field(asked, "Question Shows")).toMatch(SHOWS);
+    expect(field(asked, "Options")).toBe(JSON.stringify(["Continue automatically", "Review each checkpoint"]));
+    expect(field(asked, "Stage")).toBe("code-generation");
+    expect(field(asked, "Unit")).toBe("alpha");
+    // Handed out again, it is the same offer: no second row, and a new chat is shown it.
+    step(p, A, ["next"]);
+    expect(offers(p)).toHaveLength(1);
+    expect(rows(p, "QUESTION_SHOWN")).toEqual([]);
+    step(p, B, ["next"]);
+    expect(offers(p)).toHaveLength(1);
+    expect(rows(p, "QUESTION_SHOWN").map((row) => [field(row, "Question Id"), field(row, "Question Chat")]))
+      .toEqual([[id, B]]);
+    say(p, B, "Continue automatically");
+    expect(openIn(p)).toContain(id);
+    const message = field(lastTurn(p), "Message Id") ?? "";
+    tool(p, B, "bolt", ["set-autonomy", "--mode", "autonomous", "--message", message]);
+    const [set] = rows(p, "AUTONOMY_MODE_SET");
+    expect(field(set, "Question Id")).toBe(id);
+    expect(field(set, "Question Type")).toBe("autonomy-choice");
+    expect(field(set, "Message Id")).toBe(message);
+    // Answered, it is no longer open, and the step no longer offers it.
+    say(p, B, "thanks");
+    expect(openIn(p)).not.toContain(id);
+    const after = step(p, B, ["next"]) as { construction_policy?: { offer_autonomy?: boolean } };
+    expect(after.construction_policy?.offer_autonomy).not.toBe(true);
+    expect(offers(p)).toHaveLength(1);
+  });
+
+  test("a gated answer closes it too, and a choice made with no offer names no question", () => {
+    const p = offering();
+    step(p, A, ["next"]);
+    const id = field(offers(p)[0], "Question Id") ?? "";
+    tool(p, A, "bolt", ["set-autonomy", "--mode", "gated"]);
+    expect(field(rows(p, "AUTONOMY_MODE_SET")[0], "Question Id")).toBe(id);
+    say(p, A, "ok");
+    expect(openIn(p)).not.toContain(id);
+    // Asked again, unprompted: the offer was answered, so this choice names none.
+    tool(p, A, "bolt", ["set-autonomy", "--mode", "gated"]);
+    expect(field(rows(p, "AUTONOMY_MODE_SET")[1], "Question Id")).toBeNull();
+    expect(offers(p)).toHaveLength(1);
+  });
+
+  test("turning checkpoints off withdraws it: it leaves the turn, and a later choice names no question", () => {
+    const p = offering();
+    step(p, A, ["next"]);
+    const id = field(offers(p)[0], "Question Id") ?? "";
+    say(p, A, "turn the Construction checkpoints off");
+    const message = field(lastTurn(p), "Message Id") ?? "";
+    tool(p, A, "state", ["set-construction-checkpoints", "disabled", "--message", message]);
+    say(p, A, "ok");
+    expect(openIn(p)).not.toContain(id);
+    tool(p, A, "bolt", ["set-autonomy", "--mode", "gated"]);
+    expect(field(rows(p, "AUTONOMY_MODE_SET")[0], "Question Id")).toBeNull();
+  });
+});
+
 // --- An engine question ---
 
 describe("an engine question", () => {
@@ -197,6 +299,46 @@ describe("an engine question", () => {
     expect(step(proj, C, ["next"]).question_id).toBe(ask.question_id);
     expect(rows(proj, "QUESTION_ASKED")).toHaveLength(1);
     expect(rows(proj, "QUESTION_SHOWN").map((row) => field(row, "Question Chat"))).toEqual([B, C]);
+  });
+});
+
+// Teams building their Units as work of their own: the lead's sign-off on a
+// team's result is an engine ask like the others. (The take offer in a fresh
+// clone is not recorded: no work is selected there to keep the record in.)
+describe("an engine question of teams building their Units", () => {
+  test("is recorded once, asked again under its id, and open in a turn only while it is the open step", () => {
+    const { home, alice, record } = refundsTakenInClone();
+    expect(teamRun(UNIT, ["lead-sign-off", "on"], home.dir).status).toBe(0);
+    codeGenerated(alice, record);
+    expect(teamRun(UNIT, ["push"], alice).status).toBe(0);
+    git(home.dir, ["fetch", "-q", "origin"]);
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: A, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" };
+    const ask = teamNext(home.dir, chat);
+    expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-signoff");
+    expect(ask.question_id).toMatch(ID);
+    expect(teamNext(home.dir, chat).question_id).toBe(ask.question_id);
+    const asked = rows(home.dir, "QUESTION_ASKED").filter((row) => field(row, "Question Type") === "unit-signoff");
+    expect(asked.map((row) => field(row, "Question Id"))).toEqual([ask.question_id as string]);
+    say(home.dir, A, "looks right, sign it off");
+    expect(openIn(home.dir)).toEqual([ask.question_id as string]);
+    expect(teamRun(UNIT, ["sign-off", "refunds", "--person-words", "looks right, sign it off"], home.dir, chat).status).toBe(0);
+    // Signed off, the board is the step: no question is open at the next turn.
+    const board = teamNext(home.dir, chat);
+    expect(board.kind, JSON.stringify(board)).toBe("print");
+    say(home.dir, A, "thanks");
+    expect(openIn(home.dir)).toEqual([]);
+  });
+
+  test("every ask the engine hands out is on its list of engine asks, the code plan question and the update offer aside", () => {
+    const tools = join(REPO_ROOT, "core", "tools");
+    const types = new Set<string>();
+    for (const file of readdirSync(tools).filter((name) => name.endsWith(".ts"))) {
+      for (const match of readFileSync(join(tools, file), "utf-8").matchAll(/ask_type: "([a-z-]+)"/g)) types.add(match[1]);
+    }
+    types.delete("plan-approval");
+    // The update offer is put for a record this build cannot read, so it writes no question row.
+    types.delete("ai-dlc-update");
+    expect([...types].filter((type) => !ENGINE_ASK_TYPES.has(type)).sort()).toEqual([]);
   });
 });
 

@@ -151,7 +151,22 @@ interface WrapperOptionSpec {
 
 interface ShellInvocationParseState {
   executableResolutionChanged: boolean;
+  // Collects the names of the variables the command is handed, when asked for.
+  variables?: string[];
 }
+
+// ripgrep's options that take a value, by long name and by short letter. A
+// word written apart after one of them is its value, never another option.
+export const RG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "--after-context", "--before-context", "--color", "--colors", "--context",
+  "--context-separator", "--dfa-size-limit", "--encoding", "--engine",
+  "--field-context-separator", "--field-match-separator", "--file", "--generate",
+  "--glob", "--hostname-bin", "--hyperlink-format", "--iglob", "--ignore-file",
+  "--max-columns", "--max-count", "--max-depth", "--max-filesize", "--path-separator",
+  "--pre", "--pre-glob", "--regex-size-limit", "--regexp", "--replace", "--sort",
+  "--sortr", "--threads", "--type", "--type-add", "--type-clear", "--type-not",
+]);
+export const RG_SHORT_VALUE_OPTIONS = "ABCEMdefgjmrtT";
 
 function changesExecutableResolution(name: string): boolean {
   return /^(?:PATH|PATHEXT)$/i.test(name);
@@ -240,6 +255,7 @@ function shellInvocation(
       if (changesExecutableResolution(match[1])) {
         state.executableResolutionChanged = true;
       }
+      state.variables?.push(match[1]);
       index++;
     }
   };
@@ -564,6 +580,26 @@ export function shellCommandAltersExecutableResolution(command: string): boolean
   return false;
 }
 
+// Each command of a shell line that is handed variables on its own command
+// line (`NAME=value cmd`, `env NAME=value cmd`), with their names. A variable a
+// separate `export` sets, or the shell already holds, is not on the line.
+export function shellCommandVariables(
+  command: string,
+): { invocation: ShellInvocationDetails; variables: string[] }[] {
+  const handed: { invocation: ShellInvocationDetails; variables: string[] }[] = [];
+  for (const segment of shellCommandSegments(command)) {
+    const state: ShellInvocationParseState = {
+      executableResolutionChanged: false,
+      variables: [],
+    };
+    const invocation = shellInvocation(shellWords(segment), 0, false, [], state);
+    if (invocation && state.variables?.length) {
+      handed.push({ invocation, variables: state.variables });
+    }
+  }
+  return handed;
+}
+
 export function shellCommandInvocations(command: string): ShellInvocation[] {
   return shellCommandInvocationDetails(command).map(
     ({
@@ -679,6 +715,35 @@ function parseShellArgs(
   }
 
   return { operands, options, optionValues };
+}
+
+// BSD sed (the one macOS ships) takes -i's backup suffix as its own word:
+// `sed -i '' <expression> <file>`, `sed -Ei .bak ...`. GNU sed takes only an
+// attached suffix. The index of that word when -i ends its cluster and the
+// next word is empty or starts with a dot. BSD sed stops reading options at
+// the first operand or `--`, so the scan does too.
+function bsdSedSuffixIndex(args: string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--" || arg === "-" || !arg.startsWith("-")) return undefined;
+    if (arg.startsWith("--")) {
+      if (["--expression", "--file", "--line-length"].includes(arg)) i++;
+      continue;
+    }
+    for (let j = 1; j < arg.length; j++) {
+      // -e, -f and -l take the rest of the cluster, or the next word.
+      if ("efl".includes(arg[j])) {
+        if (j === arg.length - 1) i++;
+        break;
+      }
+      if (arg[j] !== "i") continue;
+      // GNU reads the rest of the cluster as -i's suffix.
+      if (j < arg.length - 1) break;
+      const next = args[i + 1];
+      if (next !== undefined && (next === "" || next.startsWith("."))) return i + 1;
+    }
+  }
+  return undefined;
 }
 
 function findTraversalRoots(args: string[]): string[] {
@@ -2219,8 +2284,9 @@ function shellWriteTargetsFrom(
           : basic;
     for (const operand of parsed.operands) add(operand);
   } else if (commandName === "sed") {
+    const suffix = bsdSedSuffixIndex(args);
     const parsed = parseShellArgs(
-      args,
+      suffix === undefined ? args : args.filter((_, index) => index !== suffix),
       new Set(["-e", "-f", "-l"]),
       new Set(["--expression", "--file", "--line-length"]),
     );
@@ -2230,6 +2296,24 @@ function shellWriteTargetsFrom(
       parsed.optionValues.has("-f") ||
       parsed.optionValues.has("--expression") ||
       parsed.optionValues.has("--file");
+    // With -e or -f, GNU sed edits the word BSD sed takes as the suffix.
+    if (suffix !== undefined && programFromOption) add(args[suffix]);
+    const [program] = parsed.operands;
+    // GNU sed reads `-i ''` as an empty program, so the word BSD sed takes as
+    // the expression is then a file it edits. A lone word is always that file
+    // (BSD sed refuses -i with no file). Otherwise the empty program rewrites
+    // it unchanged unless -n empties it, so a word that names no place is
+    // read as BSD's expression.
+    if (suffix !== undefined && args[suffix] === "" && !programFromOption && program !== undefined) {
+      const quiet = parsed.options.has("-n") ||
+        [...parsed.options].some((name) => name.startsWith("--q") || name.startsWith("--si"));
+      if (
+        parsed.operands.length === 1 || quiet || resolveTarget(program) ||
+        homeReadings(program, powerShell).length > 0
+      ) {
+        add(program);
+      }
+    }
     for (const operand of parsed.operands.slice(programFromOption ? 0 : 1)) add(operand);
   } else if (commandName === "perl") {
     const parsed = parseShellArgs(

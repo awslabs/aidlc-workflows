@@ -8,8 +8,10 @@
 // swarm referee consume the same contract.
 
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
-import { gitSubmoduleNames } from "./aidlc-git.ts";
+import { gitCommonDirOf, gitSubmoduleNames, isWindowsDeviceName } from "./aidlc-git.ts";
+import { markdownBlocks, withoutCommentBlocks } from "./aidlc-markdown.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { pinnedWork, withWorkPinned } from "./aidlc-locks.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -50,6 +52,7 @@ import {
   isGitRepoDir,
   latestLedgerSession,
   latestMainWorkflowStageRunFloorForProject,
+  lastWorkspaceSourceFailure,
   legacyBoltName,
   legacyWorktreePath,
   maximalAttemptEvents,
@@ -63,6 +66,7 @@ import {
   clearPlanApprovalReceipt,
   isolatedCodeGenerationTestStrategy,
   codeGenerationIsTheStep,
+  normalizeStageName,
   readActiveDirectiveMarker,
   readApplicableTeamUnitScopeStamp,
   singleStageAttemptIsOpen,
@@ -107,6 +111,7 @@ import {
   renderSourcePathKeys,
   governedChangeControl,
   intentRepos,
+  repoDir,
   resolveBoltDag,
   resolveBoltIdentity,
   resolveAuditWorktreePath,
@@ -182,14 +187,23 @@ import {
   PLAN_APPROVAL_ASKED_BY_ENGINE,
   planApprovalAskIsOpen,
   TESTING_POSTURE_SUBCOMMANDS,
+  hooksNeverRanHere,
+  CEREMONY_ENV,
+  resolveProjectFlag,
   readWorkspaceSourceSnapshot,
   recordedSourceListingUnderCurrentBoundary,
+  removeField,
 } from "./aidlc-lib.ts";
 import { swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
+import { leadRuleFiles } from "./aidlc-unit-teams.ts";
 import { CHECK_GLOSS } from "./aidlc-guard-fences.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { noReplySince, personTurnStands, proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
-import { aidlcToolInvocation, entrySkillInvocation, quoteCommandArgument, swarmUnitTestCommand, syncFolderClause } from "./aidlc-runtime-paths.ts";
+import { aidlcHookRegistrations, readJsonFile } from "./aidlc-distribution.ts";
+import {
+  aidlcToolInvocation, entrySkillInvocation, quoteCommandArgument, runtimeHarnessDir, runtimeHarnessName, swarmUnitTestCommand,
+  syncFolderClause,
+} from "./aidlc-runtime-paths.ts";
 import {
   APPROVAL_GATE_CHOICES, exactOptionPick, isNonAnswer, isOneOfChoices, pickerOffersChoices, protectedQuestionPick,
 } from "./aidlc-reply-reader.ts";
@@ -490,8 +504,11 @@ function judgePlanSourceDrift(
 
 // Files moved since the approval, and none of them is the person's: AI-DLC's
 // own (an update they took) or a repo's that joined the work since, as it was
-// when it joined. Nothing of theirs changed, so the start records no change and
-// says nothing. Read from the listing kept for the approved source.
+// when it joined, or, side by side, a file Git ignores (aidlc-swarm-source.ts).
+// Nothing of theirs changed, so the start records no change and says nothing.
+// Read from the listing kept for the approved source; side by side on a machine
+// without it, from the build's own compare, when the plan was approved after the
+// landing the files are as (a landing after it moved files the person hears of).
 function onlyAidlcFilesMovedSinceApproval(
   projectDir: string,
   receipt: PlanApprovalRuntimeReceipt,
@@ -499,7 +516,22 @@ function onlyAidlcFilesMovedSinceApproval(
 ): boolean {
   const moved = workspaceSourceChangedPaths(projectDir, CODE_GENERATION_STAGE, receipt.certifiedSourceSha256, current);
   const start = moved !== null && moved.length > 0 ? approvedSourceListing(projectDir, receipt, current) : null;
-  return start !== null && sourceChangedOutsideAidlc(projectDir, start, current.listing).length === 0;
+  if (start !== null && sourceChangedOutsideAidlc(projectDir, start, current.listing).length === 0) return true;
+  if (!underSwarmDirective(projectDir)) return false;
+  if (start !== null) return swarmSourceChanged(projectDir, start, current.listing).length === 0;
+  if (moved !== null) return false;
+  const since = swarmSourceUnchangedInStage(projectDir, CODE_GENERATION_STAGE, current);
+  if (since.state !== "unchanged" || since.since === null) return since.state === "unchanged";
+  const approval = approvalRowOf(readAuditShardEvents(projectDir), receipt);
+  return approval !== undefined && attemptEventDefinitelyBefore(since.since, approval);
+}
+
+// The row that recorded the approval (or the skipped one) of the plan a receipt names.
+function approvalRowOf(rows: readonly AuditShardEvent[], receipt: PlanApprovalRuntimeReceipt): AuditShardEvent | undefined {
+  return sortAttemptEvents(rows.filter((row) =>
+    (row.event === "PLAN_APPROVAL_RECORDED" || row.event === "PLAN_APPROVAL_SKIPPED") &&
+    auditBlockField(row.block, "Plan Target") === receipt.targetId &&
+    auditBlockField(row.block, "Approval Fingerprint") === receipt.fingerprint)).at(-1);
 }
 
 // The listing kept for the source the person approved, under the current
@@ -514,12 +546,8 @@ function approvedSourceListing(
   const recorded = readWorkspaceSourceSnapshot(projectDir, CODE_GENERATION_STAGE, receipt.certifiedSourceSha256);
   if (recorded === null) return null;
   const rows = readAuditShardEvents(projectDir);
-  const approval = sortAttemptEvents(rows.filter((row) =>
-    (row.event === "PLAN_APPROVAL_RECORDED" || row.event === "PLAN_APPROVAL_SKIPPED") &&
-    auditBlockField(row.block, "Plan Target") === receipt.targetId &&
-    auditBlockField(row.block, "Approval Fingerprint") === receipt.fingerprint)).at(-1);
   const joined = withRepoBaselineAdditions(
-    projectDir, CODE_GENERATION_STAGE, { state: "ready", listing: recorded }, rows, approval ?? null,
+    projectDir, CODE_GENERATION_STAGE, { state: "ready", listing: recorded }, rows, approvalRowOf(rows, receipt) ?? null,
   );
   return recordedSourceListingUnderCurrentBoundary(joined.state === "ready" ? joined.listing : recorded, current.listing);
 }
@@ -949,6 +977,45 @@ function visiblePostureText(section: string): string {
   return markdownWithoutHtmlComments(section).trim();
 }
 
+// What an approved plan's contract binds of a Testing Posture section: the
+// text as the agent is handed it (the stage's rules drop comment blocks the
+// same way, readRuleBundle), its spacing aside: no blank line at either end or
+// after another, and no trailing whitespace outside code and HTML blocks,
+// whose bytes stay as written. A comment inside a line is handed to the agent,
+// so it is bound; `shown` cuts it, for the notes a person reads.
+function postureAsHanded(section: string): { handed: string; shown: string } {
+  const text = withoutCommentBlocks(section.replace(/\r\n?/g, "\n"));
+  const blocks = markdownBlocks(text).lines;
+  const handed: string[] = [];
+  const shown: string[] = [];
+  text.split("\n").forEach((line, index) => {
+    const block = blocks[index];
+    if (block.kind === "blank") {
+      if (handed.length > 0 && handed.at(-1) !== "") {
+        handed.push("");
+        shown.push("");
+      }
+      return;
+    }
+    const asWritten = block.kind === "codeFenced" || block.kind === "codeIndented" || block.kind === "htmlFlow";
+    let visible = "";
+    let cursor = 0;
+    for (const span of block.invisible) {
+      if (span.kind !== "htmlComment") continue;
+      visible += line.slice(cursor, span.start);
+      cursor = span.end;
+    }
+    visible += line.slice(cursor);
+    handed.push(asWritten ? line : line.trimEnd());
+    shown.push(asWritten ? visible : visible.trimEnd());
+  });
+  while (handed.at(-1) === "") {
+    handed.pop();
+    shown.pop();
+  }
+  return { handed: handed.join("\n"), shown: shown.join("\n") };
+}
+
 function classifiablePostureText(section: string): string {
   const lines = markdownWithoutHtmlComments(section).split("\n");
   const structuralLines = structuralMarkdownLines(section);
@@ -972,9 +1039,9 @@ function classifiablePostureText(section: string): string {
 }
 
 // Find the real Testing Posture section while ignoring headings hidden inside
-// HTML comments or fenced examples. Return the original raw lines so comments
-// and fences remain part of input_sha256 even though classification uses the
-// visible projection above.
+// HTML comments or fenced examples. Return the original raw lines: the earlier
+// contract reading hashes them as they are, and postureAsHanded reads its own
+// form from them.
 function extractTestingPostureSection(content: string): string {
   const rawLines = content.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
   const visibleLines = structuralMarkdownLines(content);
@@ -1218,6 +1285,12 @@ export function buildPlanProfile(
   };
 }
 
+/**
+ * The Testing Contract for these sections. `read` "raw" is the reading a plan
+ * approved on v2.11.4 or a preview since carries (the raw section text hashed,
+ * the notes cut by visiblePostureText), kept byte for byte so that approval is
+ * checked the way it was given (testingContractCurrent).
+ */
 export function resolveTestingPostureFromSections(
   sections: TestingPostureSections,
   options: {
@@ -1225,6 +1298,7 @@ export function resolveTestingPostureFromSections(
     testStrategy: TestStrategy;
     projectType: ProjectType;
   },
+  read: "as-handed" | "raw" = "as-handed",
 ): TestingPostureContract {
   const classified = {
     org: classifyPosture(sections.org ?? ""),
@@ -1259,17 +1333,21 @@ export function resolveTestingPostureFromSections(
                 components: ["test-after" as const],
               },
             };
-  const applicableNotes = (["org", "team", "project"] as const)
-    .map((layer) => ({
-      layer,
-      text: visiblePostureText(sections[layer] ?? ""),
-    }))
+  const layers = (["org", "team", "project"] as const).map((layer) => {
+    const section = sections[layer] ?? "";
+    if (read === "raw") return { layer, bound: section, shown: visiblePostureText(section) };
+    const { handed, shown } = postureAsHanded(section);
+    return { layer, bound: handed, shown };
+  });
+  const applicableNotes = layers
+    .map(({ layer, shown }) => ({ layer, text: shown }))
     .filter((entry) => entry.text.length > 0);
+  const bound = Object.fromEntries(layers.map(({ layer, bound }) => [layer, bound]));
   const input = {
     sections: {
-      org: sections.org ?? "",
-      team: sections.team ?? "",
-      project: sections.project ?? "",
+      org: bound.org,
+      team: bound.team,
+      project: bound.project,
     },
     scope: options.scope,
     test_strategy: options.testStrategy,
@@ -1309,6 +1387,7 @@ export function setTestingPostureRoute(isolatedTestStrategy: string | null): voi
 
 export function resolveTestingPosture(
   projectDir: string,
+  read: "as-handed" | "raw" = "as-handed",
 ): TestingPostureContract {
   const space = resolveWorkflowSelection(projectDir).space;
   const memoryDir = join(projectDir, "aidlc", "spaces", space, "memory");
@@ -1324,6 +1403,16 @@ export function resolveTestingPosture(
   } catch {
     // Pre-creation and focused tests use deterministic defaults.
   }
+  // A team's build taken with the lead's rules too reads them as the rules
+  // reach it (aidlc-steering.ts): the lead's file of a layer before the
+  // team's own, so the team's Testing Posture wins where it says one (a
+  // template's notes say none: a team's own default space keeps them).
+  for (const lead of leadRuleFiles(projectDir, state)) {
+    // By its file name: the lead's memory file, or the plan's rules/ copy of it.
+    const layer = (["team", "project"] as const).find((name) => lead.path.slice(lead.path.lastIndexOf("/") + 1) === `${name}.md`);
+    if (layer === undefined || visiblePostureText(sections[layer] ?? "") !== "" || lead.text === null) continue;
+    sections[layer] = extractTestingPostureSection(lead.text);
+  }
   return resolveTestingPostureFromSections(sections, {
     scope: (getField(state, "Scope") ?? "feature").trim().toLowerCase(),
     // An isolated Code Generation run builds to its own test strategy; the
@@ -1335,7 +1424,7 @@ export function resolveTestingPosture(
         getField(state, "Test Strategy") ?? "standard",
     ),
     projectType: normalizeProjectType(getField(state, "Project Type") ?? "greenfield"),
-  });
+  }, read);
 }
 
 export function renderTestingContract(contract: TestingPostureContract): string {
@@ -1505,6 +1594,22 @@ export function testingContractDefectMessage(
 function testingContractDefectReason(plan: string): string | null {
   const read = readTestingContract(plan);
   return "defect" in read ? testingContractDefectMessage(read.defect) : null;
+}
+
+/**
+ * Whether a plan's Testing Contract is the one in force: the one owner of that
+ * rule, every reader calls it. A plan approved before the contract was read as
+ * handed carries the raw reading's hash; it is in force while that reading of
+ * the memory is the same now, byte for byte, and only then.
+ */
+export function testingContractCurrent(
+  projectDir: string,
+  embedded: TestingPostureContract | null,
+  current: TestingPostureContract = resolveTestingPosture(projectDir),
+): boolean {
+  if (embedded === null) return false;
+  if (embedded.contract_sha256 === current.contract_sha256) return true;
+  return embedded.contract_sha256 === resolveTestingPosture(projectDir, "raw").contract_sha256;
 }
 
 /** Hash validity alone does not make a contract executable. */
@@ -1833,10 +1938,13 @@ function swarmUnitTestsLine(projectDir: string, unit: string | null): string {
     "`\"converged\":true` when they pass.\n";
 }
 
-export function workerBrief(
+// The brief as the worker is handed it, assembled with no record written: a
+// hook hands it over at the worker's start, where the conductor's `brief`
+// run, which keeps the lowered fence's records, may not have happened.
+export function assembleWorkerBrief(
   projectDir: string,
   target: CodeGenerationTarget,
-): WorkerBrief {
+): WorkerBrief & { continuation: CodeGenerationContinuation | null; skipped: boolean; resume: CodeGenerationResume | null } {
   refuseWhileRulesArrive(projectDir);
   // Under Guard Policy off a build step set aside since it was issued is still
   // the step: its target and the approval for it decide, as when it was current.
@@ -1894,16 +2002,169 @@ export function workerBrief(
     `${projectedPlan}\n` +
     `\n${continuation ? instructionHeadings[1] : instructionHeadings[0]}\n\n` +
     projectInstructionsContent(instructions);
-  if (continuation) recordContinuedStaleContract(projectDir, continuation);
   return {
     unit: approval.unit,
     contractHash,
     brief,
     appendixStripped: planReviewAppendix(plan.replace(/^\uFEFF/, "")).length > 0,
+    continuation,
+    skipped: approval.skipped === true,
+    resume,
+  };
+}
+
+export function workerBrief(
+  projectDir: string,
+  target: CodeGenerationTarget,
+): WorkerBrief {
+  const { continuation, skipped: _skipped, resume: _resume, ...assembled } = assembleWorkerBrief(projectDir, target);
+  if (continuation) recordContinuedStaleContract(projectDir, continuation);
+  return {
+    ...assembled,
     ...(continuation ? {
       changeNotices: recordCodeGenerationContinuation(projectDir, continuation, "brief"),
     } : {}),
   };
+}
+
+// --- The brief handed over by a tool as the developer starts ---------------------
+//
+// Where a hook can put text into the developer's first turn, the conductor
+// leaves the plan out of its message (the step's plan note says so):
+//   - Claude Code (SubagentStart context): the two record files to read, with
+//     what the brief carries beside the plan: the files rule, and for a build
+//     picked up after an interruption its progress. Claude Code shows such a
+//     context inline only up to about 10,000 characters and saves a longer one
+//     to a file it shows the first 2,000 of; a Sonnet developer did not read
+//     that file in a measure, and read the two record files it was pointed at.
+//   - Copilot and opencode (the input rewrite): the whole brief.
+// Codex, Kiro CLI, Kiro IDE and Cursor stay with the conductor's
+// paste: on Codex the plan-approval guard runs beside the rewrite, never after
+// it, so it could not tell the brief was handed. A parallel batch stays with the paste on
+// every tool: a starting developer cannot be paired with its Unit on Claude
+// Code. The step note, the guard and the delivery hook all read these.
+
+export const BRIEF_REWRITE_HARNESSES: ReadonlySet<string> = new Set(["copilot", "opencode"]);
+
+/**
+ * Whether the developer's start hands it the brief on this install by the
+ * start context: Claude Code with the SubagentStart entry that runs the
+ * stage-rules hook registered in its own settings. Claude Code runs a
+ * project's hooks under one switch, so a registered entry runs whenever the
+ * plan-approval guard does. Where this is false the guard asks the message
+ * itself to carry the brief.
+ */
+export function briefHandedAtStart(projectDir: string): boolean {
+  try {
+    if (runtimeHarnessName(projectDir) !== "claude") return false;
+    const settings = readJsonFile(join(projectDir, runtimeHarnessDir(projectDir), "settings.json")) as { hooks?: unknown };
+    const registered = aidlcHookRegistrations(settings.hooks, new Set(["deliver-stage-rules"]), projectDir);
+    return Array.isArray(registered.SubagentStart) && registered.SubagentStart.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a tool hands this install's developer its brief, by the start
+ * context or by the input rewrite. Not where the work's hooks never ran (a
+ * host that runs none, with the presence check switched off): no tool runs to
+ * hand it over, so the conductor passes it. Not by the rewrite with the
+ * plan-approval check switched off: only that check refuses a start a tool
+ * left without the brief (a project's opencode adapter from before an update
+ * drops the rewrite), so the conductor passes it (the rewrite adds nothing to
+ * a message that already carries it).
+ */
+export function briefHandedByTool(projectDir: string): boolean {
+  if (hooksNeverRanHere(projectDir)) return false;
+  return briefHandedAtStart(projectDir) || (BRIEF_REWRITE_HARNESSES.has(runtimeHarnessName(projectDir)) &&
+    resolveProjectFlag(CEREMONY_ENV.plan_approval, process.env, projectDir) !== "1");
+}
+
+/** The sentence the rewrite's copy of the brief opens with. */
+export function briefOpening(current: boolean): string {
+  return current
+    ? "This is the plan and its test instructions this build follows; build from this, not from a summary of it."
+    : "This is the plan and its test instructions as the person approved them; build from this, not from a summary of it.";
+}
+
+/** What the developer is told when the tool could not hand it the plan. */
+export const BRIEF_NOT_HANDED =
+  "AI-DLC could not hand you this build's plan and its test instructions. Write no code: end your turn and say so, " +
+  "so the conductor runs its next step and starts you again.";
+
+/** The one Code Generation target the step on record builds, when it builds exactly one; else null. */
+export function handedBriefTarget(projectDir: string, prompt: string | null = null): CodeGenerationTarget | null {
+  try {
+    // With no work selected, an isolated run's: the empty state its step binds.
+    const state = runStateContent(projectDir);
+    if (state === null) return null;
+    const marker = readActiveDirectiveMarker(projectDir, state);
+    const issued = (marker?.version === 2 && marker.stage === CODE_GENERATION_STAGE
+      ? codeGenerationIssuance(marker) : null) ?? setAsideBuildUnderOff(projectDir, marker);
+    if (issued?.kind !== "run-stage") return null;
+    const target: CodeGenerationTarget = { unit: issued.unit?.trim() || null };
+    if (prompt !== null) {
+      // A message that names a target names this one, or the tool hands nothing.
+      const units = promptUnitMarkers(prompt);
+      const stages = promptStageMarkers(prompt);
+      if (units.length + stages.length > 1) return null;
+      if (units.length === 1 && units[0] !== target.unit) return null;
+      if (stages.length === 1 && (stages[0] !== CODE_GENERATION_STAGE || target.unit !== null)) return null;
+    }
+    return target;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What a Claude Code developer is handed as it starts, after the read-the-file
+ * sentence when its start context is still over the size Claude Code shows whole.
+ * `head` sits in the 2,000 characters Claude Code shows inline when it saves a
+ * long start context to a file (a Sonnet developer read only what was shown),
+ * all but the tail of the files rule: the two record files to read, a line for
+ * a review section an earlier protocol left at the plan's end, then the files
+ * rule the brief carries. `progress` (an interrupted build's progress, any
+ * length) goes after it, outside that part; the plan file's own ticks say what
+ * is done. Null when the brief itself could not be made: the files no longer
+ * hold what the approval covers.
+ */
+export function briefPointer(projectDir: string, target: CodeGenerationTarget): { head: string; progress: string } | null {
+  try {
+    const assembled = assembleWorkerBrief(projectDir, target);
+    const folder = toPosix(relative(projectDir, codeGenerationRecordDir(projectDir, target.unit)));
+    return {
+      head: "Read your plan `code-generation-plan.md` and its test instructions `unit-test-instructions.md`, in " +
+        `\`${folder}/\`, whole with your file-read tool before you write any file, and build from them, not from a ` +
+        "summary of them. Tick each step's box in the plan file as you finish the step: that is the only change you " +
+        "make to that file.\n" +
+        (assembled.appendixStripped
+          ? "The plan file's closing `## Review` section is an earlier review's notes: build none of it.\n"
+          : "") +
+        `\n${FILE_TOOLS_RULE}\n`,
+      progress: assembled.resume ? progressSection(assembled.resume, false) : "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The brief as the rewrite hands it over (`text`: its opening sentence, then
+ * the brief) and the brief alone, to tell a message that already carries it;
+ * null when it cannot be made.
+ */
+export function handedBrief(projectDir: string, target: CodeGenerationTarget): { text: string; brief: string } | null {
+  try {
+    const assembled = assembleWorkerBrief(projectDir, target);
+    return {
+      text: `${briefOpening(assembled.continuation !== null || assembled.skipped)}\n\n${assembled.brief}`,
+      brief: assembled.brief,
+    };
+  } catch {
+    return null;
+  }
 }
 
 // --- An approved plan that changed before the build ---------------------------------
@@ -2336,9 +2597,15 @@ export function codeGenerationResume(
     const questionsPath = join(authority.stageDir, "code-generation-questions.md");
     const fingerprint = existsSync(questionsPath)
       ? questionsFileApprovalFingerprint(readFileSync(questionsPath, "utf-8")) : null;
-    const receipt = fingerprint
+    const own = fingerprint
       ? readPlanApprovalReceipt(projectDir, { targetId: authority.targetId, runFloor: authority.runFloor, fingerprint })
       : null;
+    // An approval the person's own Request Changes carried into this attempt
+    // keeps its receipt at the attempt their rejection closed, and the build of
+    // the revision starts on it there (prepareCodeGenerationStart): it is this
+    // attempt's build, read from that receipt.
+    const continuation = own === null ? codeGenerationContinuation(projectDir, target, known.issued) : null;
+    const receipt = own ?? (continuation?.carried ? continuation.receipt : null);
     if (receipt?.status !== "generation" || receipt.delegation !== undefined) return null;
     const plan = known.plan ?? readFileSync(join(authority.stageDir, "code-generation-plan.md"), "utf-8");
     const content = known.content ?? buildContentFingerprint(
@@ -2350,6 +2617,9 @@ export function codeGenerationResume(
     let next: number | null = steps.findIndex((step) => !step.ticked) + 1 || null;
     let from: CodeGenerationResume["from"] = "ticks";
     if (ticked.length === 0) {
+      // A carried receipt's source is the attempt the person's rejection closed:
+      // the files written since are that build's, so only ticks count here.
+      if (own === null) return null;
       const run = stepsWithWrittenFiles(projectDir, receipt.certifiedSourceSha256, steps);
       // Nothing changed since the build started: it has not got anywhere, so
       // there is nothing to pick up and the build starts as it always did.
@@ -2371,7 +2641,7 @@ export function codeGenerationResume(
     // A multi-repo intent's plan may name paths inside a repository, and a step
     // may name one of this stage's own record files. A bare file name (no
     // folder) is in the project when a file of that name is anywhere in it.
-    const roots = [projectDir, ...intentRepos(projectDir).map((repo) => join(projectDir, repo)), authority.stageDir];
+    const roots = [projectDir, ...intentRepos(projectDir).map((repo) => repoDir(projectDir, repo)), authority.stageDir];
     let names: Set<string> | null = null;
     const anywhere = (name: string): boolean => {
       names ??= new Set(renderSourcePathKeys(workspaceSourceState(projectDir)?.listing.keys() ?? []).map((path) => basename(path)));
@@ -2510,16 +2780,21 @@ function stepRanges(numbers: number[]): string {
 
 // Before the approved plan, so the worker reads where it stands first. The
 // approved plan below it is unchanged.
-function progressSection(resume: CodeGenerationResume): string {
+// `besideApprovedCopy`: the section heads a brief that carries the approved
+// plan, ticks reset, so it says why that copy shows none ticked; the start
+// context that points at the plan file carries no such copy.
+function progressSection(resume: CodeGenerationResume, besideApprovedCopy = true): string {
   const total = resume.steps.length;
   const lines = ["", "## Progress before the interruption", ""];
-  const unticked = "the approved plan below shows none ticked, because ticks are not part of the approval";
+  const unticked = besideApprovedCopy
+    ? " (the approved plan below shows none ticked, because ticks are not part of the approval)"
+    : "";
   // The build wrote code and marked nothing: no step is claimed done, so there
   // is no file to check for one and no step to continue at that the engine can
   // name. The worker reads the plan against the project and marks what it did.
   if (resume.from === "unmarked") {
     lines.push(
-      `This plan's build already wrote code, and the plan file ticks none of its ${total} steps (${unticked}). ` +
+      `This plan's build already wrote code, and the plan file ticks none of its ${total} steps${unticked}. ` +
         "Check each step against the files in the project, tick the box of each one that is done, " +
         "and carry on from the first that is not.",
       "",
@@ -2536,10 +2811,10 @@ function progressSection(resume: CodeGenerationResume): string {
       "Check each of those steps and tick the box of each one that is done.",
     );
   } else if (resume.next === null) {
-    lines.push(`This plan's build stopped part way. All ${total} steps are ticked in the plan file (${unticked}).`, "");
+    lines.push(`This plan's build stopped part way. All ${total} steps are ticked in the plan file${unticked}.`, "");
   } else {
     lines.push(
-      `This plan's build stopped part way. The plan file ticks ${resume.ticked.length} of its ${total} steps (${unticked}):`,
+      `This plan's build stopped part way. The plan file ticks ${resume.ticked.length} of its ${total} steps${unticked}:`,
       "",
       ...resume.ticked.map((step) => `${step}. ${resume.steps[step - 1].text}`),
       "",
@@ -2593,13 +2868,20 @@ export function codeGenerationResumeNarration(
   const grouped = stepHeadings(resume.steps) !== null;
   const item = grouped ? "task" : "step";
   if (resume.from === "unmarked") {
-    return `Picking up ${whose}: the plan marks none of its ${total} ${item}s done, checking what is built.`;
+    // A grouped plan always has more tasks than headings (`stepHeadings`), so
+    // a total of one is always a step.
+    return total === 1
+      ? `Picking up ${whose}: the plan does not mark its only step done, checking what is built.`
+      : `Picking up ${whose}: the plan marks none of its ${total} ${item}s done, checking what is built.`;
   }
   if (resume.next === null) {
-    return `Picking up ${whose}: all ${total} ${item}s ${written ? "wrote their files, checking them" : "are done, checking their files"}.`;
+    return total === 1
+      ? `Picking up ${whose}: the only step ${written ? "wrote its files, checking them" : "is done, checking its files"}.`
+      : `Picking up ${whose}: all ${total} ${item}s ${written ? "wrote their files, checking them" : "are done, checking their files"}.`;
   }
   const where = grouped ? `, in ${resume.steps[resume.next - 1].heading}` : "";
-  const done = `${grouped ? "tasks " : ""}${stepRanges(resume.ticked)} ${written ? "wrote their files" : "done"}`;
+  const one = resume.ticked.length === 1;
+  const done = `${grouped ? (one ? "task " : "tasks ") : ""}${stepRanges(resume.ticked)} ${written ? `wrote ${one ? "its" : "their"} files` : "done"}`;
   return `Picking up ${whose} at ${item} ${resume.next} of ${total}${where} (${done}).`;
 }
 
@@ -2613,7 +2895,7 @@ export function codeGenerationStartNarration(projectDir: string, unit: string | 
     if (steps.length === 0) return null;
     const headings = stepHeadings(steps);
     const count = headings !== null
-      ? `the ${steps.length} tasks in ${headings.length} plan steps`
+      ? `the ${steps.length} tasks in ${headings.length} plan ${headings.length === 1 ? "step" : "steps"}`
       : `${steps.length} plan ${steps.length === 1 ? "step" : "steps"}`;
     return `Generating ${unit === null ? "code" : `${unit}'s code`} for ${count}. ` +
       "This may take several minutes depending on project complexity. I'll show a summary when complete.";
@@ -2870,6 +3152,34 @@ export function promptTestingContractMarkers(text: string): string[] {
     if (marker) hashes.add(marker[1]);
   }
   return Array.from(hashes);
+}
+
+const UNIT_MARKER_RE = /^[ \t]*AIDLC-UNIT[ \t]*:[ \t]*(.*?)[ \t]*$/;
+const STAGE_MARKER_RE = /^[ \t]*AIDLC-STAGE[ \t]*:[ \t]*(.*?)[ \t]*$/;
+
+/**
+ * Return the distinct, non-empty target markers in encounter order. Repeated
+ * copies of the same marker are harmless (some harnesses carry both task and
+ * prompt-template text); different values are ambiguous and block.
+ */
+export function promptUnitMarkers(text: string): string[] {
+  const units = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const marker = line.match(UNIT_MARKER_RE);
+    const unit = marker?.[1].trim() ?? "";
+    if (unit.length > 0) units.add(unit);
+  }
+  return Array.from(units);
+}
+
+export function promptStageMarkers(text: string): string[] {
+  const stages = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const marker = line.match(STAGE_MARKER_RE);
+    const stage = marker?.[1].trim() ?? "";
+    if (stage.length > 0) stages.add(normalizeStageName(stage));
+  }
+  return Array.from(stages);
 }
 
 function normalizeCodeGenerationTarget(target: CodeGenerationTarget): CodeGenerationTarget {
@@ -3357,12 +3667,19 @@ export const REVIEW_TESTING_CONTRACT_FIELD = "Testing Contract";
 
 /**
  * The Testing Contract in force for a Code Generation review being recorded:
- * the boundary that says the build it reviews was finished under it. Null when
- * the posture cannot be read, so the row carries no boundary.
+ * the boundary that says the build it reviews was finished under it. The
+ * plan's own contract while it is in force, so a plan approved before the
+ * update names the contract reviewedUnderContract compares; null when the
+ * posture cannot be read, so the row carries no boundary.
  */
-export function reviewedTestingContract(projectDir: string): string | null {
+export function reviewedTestingContract(projectDir: string, unit: string | null = null): string | null {
   try {
-    return resolveTestingPosture(projectDir).contract_sha256;
+    const current = resolveTestingPosture(projectDir);
+    const planPath = join(codeGenerationRecordDir(projectDir, unit), "code-generation-plan.md");
+    const embedded = existsSync(planPath) ? parseTestingContract(readFileSync(planPath, "utf-8")) : null;
+    return embedded !== null && testingContractCurrent(projectDir, embedded, current)
+      ? embedded.contract_sha256
+      : current.contract_sha256;
   } catch {
     return null;
   }
@@ -3498,12 +3815,8 @@ function codeGenerationApprovalArtifacts(
   const approvedAnswer = recordedFingerprint !== null && !skipNoLongerStands(projectDir, authority, receipt) &&
     (receipt?.choice === "Approve Plan" || planApprovedOnRecord(projectDir, authority.targetId, recordedFingerprint));
   const embedded = planExists ? parseTestingContract(plan) : null;
-  const current = planExists ? resolveTestingPosture(contractProjectDir) : null;
   const contractHash = embedded?.contract_sha256 ?? null;
-  const contractValid =
-    embedded !== null &&
-    current !== null &&
-    embedded.contract_sha256 === current.contract_sha256;
+  const contractValid = planExists && testingContractCurrent(contractProjectDir, embedded);
   // A delegated approval (validateWorktreeDelegation) reads the parent's
   // contract while the review rows here are the worker checkout's, so the
   // exception is not read for it; handleReview records none in a swarm worker.
@@ -3741,6 +4054,14 @@ export function codeGenerationPlanApprovalFence(
   if (!existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) {
     return decideFence(projectDir, "plan-approval", options);
   }
+  return withUnitWork(projectDir, () => delegatedPlanApprovalFence(projectDir, target, options));
+}
+
+function delegatedPlanApprovalFence(
+  projectDir: string,
+  target: CodeGenerationTarget,
+  options: Parameters<typeof decideFence>[2],
+): ReturnType<typeof decideFence> {
   const authority = resolveCodeGenerationAuthority(projectDir, target);
   const path = join(authority.stageDir, "code-generation-questions.md");
   const fingerprint = existsSync(path)
@@ -3762,9 +4083,11 @@ export function codeGenerationExecutionAllowed(
   approval?: CodeGenerationApproval,
   issued?: CodeGenerationIssuance,
 ): boolean {
-  const current = approval ?? evaluateCodeGenerationApproval(projectDir, target, issued);
-  return !current.executionFailure &&
-    (current.ok || codeGenerationContinuation(projectDir, target, issued) !== null);
+  return withUnitWork(projectDir, () => {
+    const current = approval ?? evaluateCodeGenerationApproval(projectDir, target, issued);
+    return !current.executionFailure &&
+      (current.ok || codeGenerationContinuation(projectDir, target, issued) !== null);
+  });
 }
 
 // Whether the workflow is parked where it stands. A park the workflow has
@@ -3773,6 +4096,17 @@ export function parkedWhereItStands(stateContent: string): boolean {
   const parkedAt = (getField(stateContent, "Parked At Stage") ?? "").trim();
   return (getField(stateContent, "Parked") ?? "").trim().length > 0 && parkedAt.length > 0 &&
     parkedAt === (getField(stateContent, "Current Stage") ?? "").trim();
+}
+
+// Whether the park standing is one the person asked for: the state tool writes
+// Parked By only for theirs (parkWorkflow) and removes it from any other.
+export function parkedByThePerson(stateContent: string): boolean {
+  return parkedWhereItStands(stateContent) && (getField(stateContent, "Parked By") ?? "").trim() === "person";
+}
+
+// The park's fields taken away, as the unpark takes them away, and nothing else.
+export function parkLifted(stateContent: string): string {
+  return ["Parked", "Parked At Stage", "Parked By"].reduce((content, field) => removeField(content, field), stateContent);
 }
 
 /** Code Generation is the current stage and its gate is open, waiting for the person's answer. */
@@ -5254,6 +5588,12 @@ function worktreeApprovalGit(cwd: string, args: string[]): string {
   return result.stdout.trim();
 }
 
+function worktreeApprovalCommonDir(cwd: string): string {
+  const dirs = gitCommonDirOf(cwd);
+  if (!dirs.ok) throw new Error(`Worktree approval Git operation refused: ${dirs.stderr || "rev-parse --git-common-dir"}`);
+  return dirs.common;
+}
+
 function approvalPathKey(path: string): string {
   const canonical = realpathSync(path).replaceAll("\\", "/");
   return process.platform === "win32" ? canonical.toLowerCase() : canonical;
@@ -5291,8 +5631,8 @@ function approvalWorktreeProvenance(parentDir: string, childDir: string, unit: s
   ));
   const creation = creations.length === 1 ? creations[0] : null;
   if (unreadable.length || !creation) throw new Error("Worktree creation authority is unavailable or ambiguous.");
-  const common = approvalPathKey(resolve(repo.cwd, worktreeApprovalGit(repo.cwd, ["rev-parse", "--git-common-dir"])));
-  const childCommon = approvalPathKey(resolve(child, worktreeApprovalGit(child, ["rev-parse", "--git-common-dir"])));
+  const common = approvalPathKey(worktreeApprovalCommonDir(repo.cwd));
+  const childCommon = approvalPathKey(worktreeApprovalCommonDir(child));
   const commonHash = createHash("sha256").update(common).digest("hex");
   const recordedPath = auditBlockField(creation.block, "Worktree path");
   const floor = latestMainWorkflowStageRunFloorForProject(parent, CODE_GENERATION_STAGE);
@@ -5571,7 +5911,8 @@ function approvedWorktreeSource(
   // ignores written since (a test run's log), is no change to their source
   // (aidlc-swarm-source.ts) and no reason to approve the plan again; neither
   // are files the person asked to change (swarm allow-change) that this Unit's
-  // plan does not name.
+  // plan does not name. Where nothing on this machine can tell whether the
+  // person's files moved (`cannot-tell`), it goes on, as one checkout does.
   const named = unitPlanNamedPaths(parent, unit);
   const certified = approved.receipt.certifiedSourceSha256;
   const held = !approved.continuing &&
@@ -5583,7 +5924,7 @@ function approvedWorktreeSource(
   if (
     held &&
     changed?.length !== 0 &&
-    !swarmSourceUnchangedInStage(parent, CODE_GENERATION_STAGE, parentSource) &&
+    swarmSourceUnchangedInStage(parent, CODE_GENERATION_STAGE, parentSource).state === "changed" &&
     mainCheckoutChangeAllowed(parent, changed, {}, named) === null
   ) {
     throw new Error("Parent source has changed since Plan Approval or cannot be bound. Re-present and approve the plan against the current parent source.");
@@ -5679,8 +6020,23 @@ export function validateCodeGenerationForkApproval(
   }
   const parentHead = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const committed = gitCommitSourceListing(repo.cwd, parentHead, repo.repo === null);
-  if (!committed || theirs(committed) !== expectedBytes) {
-    throw new Error("Approved parent source is not committed. Commit the already-approved parent source before prepare, then retry. No child was created and no parent commit was made.");
+  // A commit that cannot be copied for a Unit says nothing of whether the
+  // approved source is committed; one after another needs no copy. Named only
+  // when the file's own name is the device Git on Windows refused (a folder so
+  // named is no file), from the reason the raw tree read recorded.
+  if (!committed) {
+    const failure = lastWorkspaceSourceFailure();
+    const name = failure?.path?.split("/").pop();
+    throw new UnitsNotBuiltAtOnceError(
+      process.platform === "win32" && failure?.code === "excluded-path" && name !== undefined && isWindowsDeviceName(name)
+        ? `I can't build these Units at the same time: Git on Windows doesn't allow a file named ${name}, so it can't put ${failure.path} on this computer. I can build them one after another instead. Want me to do that?`
+        : "I can't build these Units at the same time, because I couldn't make a separate copy of your code for each of them. I can build them one after another instead. Want me to do that?",
+    );
+  }
+  if (theirs(committed) !== expectedBytes) {
+    throw new UnitsNotBuiltAtOnceError(
+      "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit. Commit them, then tell me to go on.",
+    );
   }
   const base = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "--end-of-options", `${baseCommit}^{commit}`]);
   const baseSource = gitCommitSourceListing(repo.cwd, base, repo.repo === null);
@@ -5696,6 +6052,15 @@ export function validateCodeGenerationForkApproval(
   // The older requested base is never initialized when prepare forks at HEAD.
   validateWorktreeSourceSubmodules(repo.cwd, baseMatches ? base : parentHead, source);
   return baseMatches ? baseCommit : parentHead;
+}
+
+// Its message is the person's own sentence: swarm prepare prints it with
+// nothing before it.
+export class UnitsNotBuiltAtOnceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnitsNotBuiltAtOnceError";
+  }
 }
 
 // The worktree differs from the approved parent source by what it holds itself
@@ -5940,11 +6305,35 @@ export function readCodeGenerationWorktreeSourceBaseline(childDir: string, unit:
   return readBaselineSourceSnapshot(childDir, CODE_GENERATION_STAGE, receipt.delegation.baselineSha256);
 }
 
+// A swarm Unit's worktree checks its plan against its parent's record, and the
+// parent's cursor can be moved to other work, or removed, by another chat while
+// the Unit is built (#1274): those reads are of the work the worktree resolves.
+function withUnitWork<T>(projectDir: string, run: () => T): T {
+  if (pinnedWork() !== null || !existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) return run();
+  let own: { space: string; intent: string | null };
+  try {
+    own = resolveWorkflowSelection(projectDir, { bind: false });
+  } catch {
+    // The caller's own resolution meets the same failure and reports it.
+    return run();
+  }
+  return own.intent === null ? run() : withWorkPinned({ space: own.space, intent: own.intent }, run);
+}
+
 export function evaluateCodeGenerationApproval(
   projectDir: string,
   target: CodeGenerationTarget,
   issued?: CodeGenerationIssuance,
   use: CodeGenerationApprovalUse = "build",
+): CodeGenerationApproval {
+  return withUnitWork(projectDir, () => evaluateCodeGenerationApprovalOf(projectDir, target, issued, use));
+}
+
+function evaluateCodeGenerationApprovalOf(
+  projectDir: string,
+  target: CodeGenerationTarget,
+  issued: CodeGenerationIssuance | undefined,
+  use: CodeGenerationApprovalUse,
 ): CodeGenerationApproval {
   let normalizedUnit: string | null = null;
   const empty: CodeGenerationApproval = {
@@ -6483,11 +6872,7 @@ export function main(argv: string[]): void {
         // Regenerating changes nothing approved: the same plan in the same
         // attempt prints the fingerprint its approval already binds.
         const embedded = parseTestingContract(plan);
-        const current = resolveTestingPosture(projectDir);
-        if (
-          !embedded ||
-          embedded.contract_sha256 !== current.contract_sha256
-        ) {
+        if (embedded === null || !testingContractCurrent(projectDir, embedded)) {
           throw new Error(
             approval.reason ||
               "plan Testing Contract does not match the current effective posture",
@@ -6505,7 +6890,7 @@ export function main(argv: string[]): void {
         const fingerprint = approvalFingerprint(
           plan,
           instructions,
-          current.contract_sha256,
+          embedded.contract_sha256,
           authority,
         );
         console.log(`[Approval Fingerprint]: ${fingerprint}`);
