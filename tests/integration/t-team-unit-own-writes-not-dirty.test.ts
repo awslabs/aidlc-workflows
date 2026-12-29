@@ -1,15 +1,16 @@
 // covers: subcommand:aidlc-unit:publish, subcommand:aidlc-unit:land
 
 // A checkout config never ran in (every fresh team clone) gets AI-DLC's part
-// of .gitignore and AGENTS.md, and on opencode its entries in opencode.json,
-// from the session-start hook (addRootBlocks). Publish and land used to refuse
+// of .gitignore and AGENTS.md, a .gitattributes holding only its part (a file
+// git does not track until the team commits it), and on opencode its entries
+// in opencode.json, from the session-start hook (addRootBlocks). Publish and land used to refuse
 // that tree as dirty, and agents then committed or stashed the files to get
 // through. AI-DLC's own write no longer counts; a change of the person's still
 // stops both with the same line as before, and neither commits nor stashes
 // anything of theirs.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sha256Bytes } from "../../dist/claude/.claude/tools/aidlc-distribution.ts";
@@ -18,7 +19,9 @@ import { REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import {
   UNIT,
   approveMerge,
+  builtOnce,
   cleanupTempDirs,
+  cleanupWorlds,
   gateAndLand,
   git,
   makeSeed,
@@ -29,6 +32,7 @@ import {
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
 afterEach(cleanupTempDirs);
+afterAll(cleanupWorlds);
 
 const PUBLISH_REFUSAL = "Unit publication requires a clean tracked worktree; commit the candidate first.";
 const TEAM_AGENTS = "# Team notes\n\nRun the tests before every push.\n";
@@ -36,20 +40,46 @@ const TEAM_OPENCODE = '{\n  "$schema": "https://opencode.ai/config.json",\n  "mo
 
 type Runtime = "copilot" | "opencode";
 const ROOT_FILES: Record<Runtime, string[]> = {
-  copilot: [".gitignore", "AGENTS.md"],
-  opencode: [".gitignore", "AGENTS.md", "opencode.json"],
+  copilot: [".gitattributes", ".gitignore", "AGENTS.md"],
+  opencode: [".gitattributes", ".gitignore", "AGENTS.md", "opencode.json"],
 };
+// The root files the team committed: the seed holds no .gitattributes, so the
+// session start creates it and git has no copy of it to write again.
+const committedRootFiles = (runtime: Runtime): string[] =>
+  ROOT_FILES[runtime].filter((path) => path !== ".gitattributes");
+
+type Seed = { seed: string; remote: string };
+// The AGENTS.md the team committed, and whether the projection lists it as a
+// file an earlier release shipped whole (the session start then adopts it).
+type Agents = { text: string; recorded?: boolean };
+
+// Each seed below is built once per variant, and each case gets its own copy.
+const builtSeeds = new Map<string, () => Seed>();
+function once<W extends Seed>(key: string, build: () => W): W {
+  if (!builtSeeds.has(key)) builtSeeds.set(key, builtOnce(build));
+  return (builtSeeds.get(key) as () => W)();
+}
+
+function seedWithRuntime(runtime: Runtime = "copilot", teamFiles = true, agents: Agents = { text: TEAM_AGENTS }): Seed {
+  return once(`seed ${JSON.stringify([runtime, teamFiles, agents])}`, () => buildSeed(runtime, teamFiles, agents));
+}
+
+/** The seed with alpha claimed, worked and published by team-a, and the checkout it was worked in. */
+function alphaPublished(
+  runtime: Runtime = "copilot",
+  teamFiles = true,
+  agents: Agents = { text: TEAM_AGENTS },
+): Seed & { checkout: string } {
+  return once(`alpha ${JSON.stringify([runtime, teamFiles, agents])}`, () => {
+    const made = seedWithRuntime(runtime, teamFiles, agents);
+    return { ...made, checkout: prepareCandidate(made.remote, "alpha", "team-a").checkout };
+  });
+}
 
 // The team committed AI-DLC's copy runtime (its projection data and the parts
 // it ships for the root files) and its own AGENTS.md (and opencode.json), but
 // never AI-DLC's part of them: no config ran in any checkout.
-function seedWithRuntime(
-  runtime: Runtime = "copilot",
-  teamFiles = true,
-  // The AGENTS.md the team committed, and whether the projection lists it as a
-  // file an earlier release shipped whole (the session start then adopts it).
-  agents: { text: string; recorded?: boolean } = { text: TEAM_AGENTS },
-): { seed: string; remote: string } {
+function buildSeed(runtime: Runtime, teamFiles: boolean, agents: Agents): Seed {
   const { seed, remote } = makeSeed();
   const shipped = join(REPO_ROOT, "dist", runtime, ".aidlc", "tools", "data");
   const data = join(seed, ".aidlc", "tools", "data");
@@ -116,7 +146,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
       expect(stashes(checkout)).toBe("");
       // The candidate is the committed tree: the team's files without AI-DLC's part.
       for (const path of ROOT_FILES[runtime]) {
-        expect(git(checkout, ["rev-parse", `${candidateOid}:${path}`])).toBe(git(checkout, ["rev-parse", `HEAD:${path}`]));
+        expect(git(checkout, ["ls-tree", candidateOid, "--", path])).toBe(git(checkout, ["ls-tree", "HEAD", "--", path]));
       }
       expect(git(checkout, ["show", `${candidateOid}:.gitignore`])).not.toContain("BEGIN AI-DLC");
     });
@@ -129,12 +159,12 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
       beforePublish: (clone) => {
         // Git writes the files again in the line endings the checkout keeps.
         git(clone, ["config", "core.autocrlf", "true"]);
-        for (const path of ROOT_FILES.opencode) rmSync(join(clone, path));
-        git(clone, ["checkout", "--", ...ROOT_FILES.opencode]);
+        for (const path of committedRootFiles("opencode")) rmSync(join(clone, path));
+        git(clone, ["checkout", "--", ...committedRootFiles("opencode")]);
         expect(git(clone, ["status", "--porcelain"])).toBe("");
         sessionStarts(clone, "opencode");
         before = snapshot(clone, ROOT_FILES.opencode);
-        for (const path of ROOT_FILES.opencode) expect(before[path]).toContain("\r\n");
+        for (const path of committedRootFiles("opencode")) expect(before[path]).toContain("\r\n");
       },
     });
     expect(Object.keys(before)).toEqual(ROOT_FILES.opencode);
@@ -170,8 +200,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
     }],
   ] as const) {
     test(`beside AI-DLC's part, ${name} still stops publish with the same line`, () => {
-      const { remote } = seedWithRuntime(runtime);
-      const { checkout } = prepareCandidate(remote, "alpha", "team-a");
+      const { checkout } = alphaPublished(runtime);
       sessionStarts(checkout, runtime);
       change(checkout);
       const status = git(checkout, ["status", "--porcelain"]);
@@ -187,8 +216,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
 
   for (const [runtime, teamFiles] of [["copilot", true], ["copilot", false], ["opencode", true]] as const) {
     test(`landing from a checkout whose session wrote AI-DLC's part lands, and the part stays uncommitted (${runtime}, ${teamFiles ? "the team's" : "no"} AGENTS.md)`, () => {
-      const { seed, remote } = seedWithRuntime(runtime, teamFiles);
-      prepareCandidate(remote, "alpha", "team-a");
+      const { seed } = alphaPublished(runtime, teamFiles);
       sessionStarts(seed, runtime);
       const files = snapshot(seed, ROOT_FILES[runtime]);
       const head = git(seed, ["rev-parse", "HEAD"]);
@@ -241,8 +269,9 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
     expect(gitignore).toContain("coverage/");
     expect(gitignore.endsWith(part)).toBe(true);
     expect(git(seed, ["diff", "--name-only"])).toBe(".gitignore\nAGENTS.md");
-    // AI-DLC's local files stay ignored after the landing: the finalize step met none of them.
-    expect(git(seed, ["ls-files", "--others", "--exclude-standard"])).toBe("");
+    // AI-DLC's local files stay ignored after the landing: the finalize step met none of them. The one
+    // file git does not track is the .gitattributes the session start created, until the team commits it.
+    expect(git(seed, ["ls-files", "--others", "--exclude-standard"])).toBe(".gitattributes");
     expect(stashes(seed)).toBe("");
   });
 
@@ -276,8 +305,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
   });
 
   test("AI-DLC's part the person staged with git add still stops landing with the same line, and stays staged", () => {
-    const { seed, remote } = seedWithRuntime();
-    prepareCandidate(remote, "alpha", "team-a");
+    const { seed } = alphaPublished();
     sessionStarts(seed);
     git(seed, ["add", "--", "AGENTS.md"]);
     approveMerge(seed, "alpha");
@@ -292,8 +320,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
   });
 
   test("beside AI-DLC's part, a line of the person's own in .gitignore still stops landing with the same line", () => {
-    const { seed, remote } = seedWithRuntime();
-    prepareCandidate(remote, "alpha", "team-a");
+    const { seed } = alphaPublished();
     sessionStarts(seed);
     appendLine(seed, ".gitignore", "coverage/");
     approveMerge(seed, "alpha");
@@ -331,8 +358,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
     });
 
     test(`landing from a checkout whose session start adopted ${name} lands, and the file stays uncommitted`, () => {
-      const { seed, remote } = seedWithRuntime("copilot", true, agents);
-      prepareCandidate(remote, "alpha", "team-a");
+      const { seed } = alphaPublished("copilot", true, agents);
       sessionStarts(seed);
       const files = snapshot(seed, ROOT_FILES.copilot);
       const head = git(seed, ["rev-parse", "HEAD"]);
@@ -367,8 +393,8 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
     prepareCandidate(remote, "alpha", "team-a", {
       beforePublish: (clone) => {
         git(clone, ["config", "core.autocrlf", "true"]);
-        for (const path of ROOT_FILES.copilot) rmSync(join(clone, path));
-        git(clone, ["checkout", "--", ...ROOT_FILES.copilot]);
+        for (const path of committedRootFiles("copilot")) rmSync(join(clone, path));
+        git(clone, ["checkout", "--", ...committedRootFiles("copilot")]);
         sessionStarts(clone);
         before = snapshot(clone, ROOT_FILES.copilot);
         expect(before["AGENTS.md"]).toContain("<!-- BEGIN AI-DLC:agents -->\r\n");
@@ -378,8 +404,7 @@ describe("publish and land are not stopped by AI-DLC's own part of the root file
   });
 
   test("beside an adopted AGENTS.md, a line of the person's own still stops publish with the same line", () => {
-    const { remote } = seedWithRuntime("copilot", true, { text: EARLIER_AGENTS, recorded: true });
-    const { checkout } = prepareCandidate(remote, "alpha", "team-a");
+    const { checkout } = alphaPublished("copilot", true, { text: EARLIER_AGENTS, recorded: true });
     sessionStarts(checkout);
     appendLine(checkout, "AGENTS.md", "Our own rule.");
     const head = git(checkout, ["rev-parse", "HEAD"]);

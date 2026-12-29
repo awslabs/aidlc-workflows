@@ -273,7 +273,7 @@ Verifies the orchestrator's structural correctness without invoking the LLM. If 
 - Scope-stage mapping, graph consistency, stage I/O contract chains, protocol compliance (integration)
 - Stage output-to-step validation: all declared outputs referenced in instruction steps (integration, deterministic via the `aidlc-validate.ts` CLI tool)
 - Scope runs: every shipped scope driven from the person's first request to done (integration, `tests/integration/t-scope-run-*`; see below)
-- Scope-host runs: one classic journey on every harness tree (Claude, Codex, Copilot CLI, Kiro CLI, Kiro IDE, Cursor, opencode), through each tree's own hooks (integration, `tests/integration/t-scope-host-*`; see below)
+- Scope-host runs: one classic journey on every harness tree (Claude, Codex, Copilot CLI, Kiro CLI, Kiro IDE, Cursor, opencode), through each tree's own hooks, and the teams journey with a team on every tree (integration, `tests/integration/t-scope-host-*`; see below)
 - Guard matrix: what the person meets when files change under approved work, per Guard Policy, review cap and plan approval (integration, `tests/integration/t-guard-matrix-*`; see below)
 
 **Run:** `bun tests/run-tests.ts --no-llm`. The default profile includes the
@@ -339,8 +339,9 @@ blocked hand-off) and opencode's plugin (loaded into one opencode process, a
 worker thread the host waits on; a refusal is the hook's thrown error).
 `tests/unit/t-scope-hosts.test.ts` pins those payloads against the ones recorded
 from each tool (`tests/fixtures/<tool>-hook-payloads`). Each tool's answer is
-read in its own form: Codex and Kiro refuse with exit 2, Copilot with a deny
-decision, Copilot runs the command its hook rewrote, and Kiro's person-turn hook
+read in its own form: Kiro refuses with exit 2, Codex with exit 2 or, on
+Windows, a deny decision (read by `tests/harness/codex-hook-answer.ts`), Copilot
+with a deny decision, Copilot runs the command its hook rewrote, and Kiro's person-turn hook
 may run the turn's first `next` itself, so the agent acts on that reply. Every
 tool call fires the hooks, so a refusal stops the run, and a hook command that
 fails is a problem. A host can also run on a project an installed release set
@@ -359,10 +360,38 @@ check, plus two audit shards, two chats, each Unit's checkpoint asked once,
 no detour the person should not meet (such as being told to resume work they
 just picked up), and no state-transition guard standing aside for one of the
 stand-in's own steps (classic runs with its guards off, so a step a helper may
-not take shows only there). CI runs them as their
+not take shows only there).
+
+`t-scope-host-team-journey.test.ts` is one piece of work built by teams, with a
+team on every tree: the home is the lead's clone on Claude Code, and each team
+works in its own clone with its own tree laid in, through that tree's hooks. Each
+team is offered its Unit at `/aidlc`, takes it, builds it with the stand-in
+(Functional Design and Code Generation, each gate and the code plan approved by
+the person), and pushes it; its repos merge by squash, merge commit or rebase
+(`mergeOnHost`, `tests/harness/team-build.ts`), and one team keeps its repos
+outside the workspace in its own `repos.local.json`. The home sees every merge
+with no fetch by the lead, records each Unit done, opens the Unit that waited
+and runs Build and Test. `tests/integration/t-unit-teams-scenarios.test.ts` runs
+the RFC's scenarios at the engine level, each team on another tree (the
+repos side by side, the monorepo beside and inside the workspace, a team's own
+workspace repo, solo then a second person, and what goes wrong), in the ordinary integration tier. CI runs the scope-host files as their
 own integration job (`scope-hosts`): Linux on pull requests and in the merge
 queue, and Linux, macOS and Windows in the nightly Full Suite (its `scope_runs`
 job) and in a `full_verification` Full Suite.
+The team step helpers (`next` and `personsNext` in `tests/harness/team-build.ts`,
+and the stand-in's `next` in `tests/harness/scope-run.ts`) take a step whose look
+at the team's repositories did not come back (a line `tests/harness/look-again.ts`
+lists, giving no reason or the time limit as its reason) once more after the
+person's bare `/aidlc`, as a person on a slow machine would, and say so in one
+line of the test's output that starts `look-again:`. An unattended run is taken as
+it is, and so is a step that asks the person a question, which they answer, but for
+four kinds the engine asks again at the next step, which are taken once more: the
+take offer, the pick of a work to carry on that a fresh clone asks in its place,
+the sign-off and the amend question. Every other question, the push question and
+the plan change among them, is taken as it is. A case that keeps a repository
+unreachable, broken or slow on purpose, reads an offer or a question the engine
+puts once, or counts the looks opts out with `{ lookAgain: false }` as the options
+of `next` or `personsNext`, or `lookAgain: false` in the stand-in's options.
 
 ### Guard matrix
 
@@ -456,7 +485,7 @@ Linux subreaper containment and Windows Job Objects do not have this limitation.
 
 **Running the suite on Windows manually:**
 
-1. Install Bun **1.3.14 or newer**, Node.js for the suite's other tooling, and the Claude Code CLI.
+1. Install Bun **1.4.4 or newer**, Node.js for the suite's other tooling, and the Claude Code CLI.
 2. Install Git for Windows if you are running the full suite or the POSIX wrapper compatibility smoke; the native runner path itself does not require Bash.
 3. Install the repository's dev dependencies so Bun can resolve `@xterm/headless`. The default Windows TUI backend uses Bun's native PTY.
 4. Set `AIDLC_TUI_LIVE=1` for live Claude TUI coverage. Leave `AIDLC_TUI_BACKEND` unset or set it to `auto`/`bun`; use `AIDLC_BUN_BIN` to select a concrete `bun.exe` when needed.
@@ -542,7 +571,7 @@ The shared selector in `tests/harness/tui-runtime.ts` chooses its backend from
 | Selection | Platform and prerequisites |
 |-----------|----------------------------|
 | Unset or `auto` | Native `bun` on Linux, Windows and macOS. |
-| `bun` | Linux, Windows and macOS. Requires **Bun >=1.3.14**, `Bun.Terminal`, `bun:ffi`, and `@xterm/headless`. Native containment supports x64/arm64: Linux requires glibc, procfs, and kernel >=5.4 for pidfd signaling and waiting; Windows requires ConPTY; macOS uses libSystem process identities and inherited ownership tokens (see [Cross-Platform Coverage](#cross-platform-coverage) for its environment-scrubbing limitation). |
+| `bun` | Linux, Windows and macOS. Requires **Bun >=1.4.4**, `Bun.Terminal`, `bun:ffi`, and `@xterm/headless`. Native containment supports x64/arm64: Linux requires glibc, procfs, and kernel >=5.4 for pidfd signaling and waiting; Windows requires ConPTY; macOS uses libSystem process identities and inherited ownership tokens (see [Cross-Platform Coverage](#cross-platform-coverage) for its environment-scrubbing limitation). |
 | `tmux` | Explicit alternative on Linux/macOS. Requires Bun to run the driver and `tmux` on `PATH`. |
 
 `auto` chooses by platform; it does not fall back to another backend when
@@ -638,7 +667,7 @@ Menu detection always consumes physical rows. Bun derives these from snapshot ce
 
 `wait --pattern` and `startup --ready-pattern` default to `--view auto`: physical text is tried first, with logical text from the same frame as fallback. This preserves literal patterns spanning a genuine soft wrap while supporting row-anchored UI patterns. Use `--view physical` or `--view logical` to select one interpretation. Bun obtains both from one snapshot; tmux captures both in a single synchronous command list. Menu actions always inspect the physical view, regardless of pattern-view selection. Stability is measured on the matched view without restarting the overall deadline.
 
-Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
+Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, unless the agent's last message asked a question as a numbered list: it then types the number of the choice it would take on a menu (for several questions, each with its own list, one line that names each, such as `Q1: 2; Q2: 1`), once for each message and for at most five, though not with `--stop-at-approval-gate` or before `--reject-first-gate` has sent its gate back; and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
 
 `resize`, `paste`, and `capture --json` require the Bun backend. ANSI capture
 is also available with tmux. `--json` and `--ansi` are mutually exclusive.
@@ -712,13 +741,13 @@ the tool results so far satisfy it, for a stop that needs more than one result
 (an engine line that can arrive before or after the step that creates the
 work).
 
-A suite launched from inside a Claude Code session (`CLAUDECODE=1`) does not
-hand that session's `ANTHROPIC_DEFAULT_*_MODEL` defaults to its drives: the
-SDK's bundled Claude Code may be older than the session's model and refuse it.
-When a drive's final provider is Bedrock, it gets CI's pinned models
-(`CI_BEDROCK_MODELS` in `scripts/ci-credential-broker.ts`) for any model the
-project settings or the test did not set; otherwise the bundled defaults. A run
-from any other shell, CI's included, keeps its environment unchanged.
+Each drive runs the first `claude` on the run's `PATH`, the Claude Code a
+person and the TUI legs start, never the Agent SDK's bundled copy; with none
+there it stops before it starts and says so in one line. It names no model of
+its own: the installed Claude Code takes the model the run's environment names,
+else the model names in the env block of the box's own `~/.claude/settings.json`,
+and when neither names one it runs its own default. Each drive's trace records
+the Claude Code version and the model its session ran on.
 
 | Assertion | Surface | On fail |
 |-----------|---------|---------|
@@ -911,7 +940,7 @@ Linux/macOS/Windows. The nightly Full Suite runs no deterministic tier; its
 `scope_runs` job calls the shared workflow for the scope runs, `own-file-moves`,
 the scope-host runs and the guard matrix on all three. Integration and
 E2E run as independent jobs per OS, each with a fresh Bun runner process.
-Every call owns a fresh checkout, installs frozen dependencies under Bun 1.4.2,
+Every call owns a fresh checkout, installs frozen dependencies under Bun 1.4.4,
 regenerates projections once, and invokes the Bash wrapper with `--debug -P 8
 --no-llm`. E2E runs retain `--isolated-e2e`; smoke remains serial within each
 checkout, and so does unit except in a macOS shard
@@ -1128,11 +1157,12 @@ To add artifact assertions to an existing e2e workflow test under `tests/e2e/`:
 | `AIDLC_TUI_BACKEND` | `auto` | Terminal driver: native `bun` on Linux/Windows/macOS. Explicit values: `bun`, `tmux`; see [Terminal Driver](#terminal-driver). |
 | `AIDLC_TUI_BUN_ROOT` | `<os.tmpdir()>/aidlc-bun-tui` | Native records/snapshots; use the same root across commands. Must be user-owned and private (0700 on POSIX; current-user owner, no Everyone/Users/Authenticated Users allow ACEs on Windows), never a symlink/reparse point. A missing root is created privately; an unsafe existing root or identity-replaced session directory is refused. |
 | `AIDLC_TUI_ALLOW_UNTRUSTED_ANCESTORS` | unset | Set to `1` only on a controlled test host whose temporary-directory ancestors are owned by a sandbox uid (neither root nor the current user), such as an overlay filesystem where `/` belongs to `nobody`. Without it, every live native-root tier fails at setup, and the error names this variable. It skips only the POSIX explicit-root ancestor ownership check: ancestors writable by other users without the sticky bit and symlink/reparse points are still refused, and the private root's owner, mode and generation handshake stay enforced. |
-| `AIDLC_BUN_BIN` | current Bun executable, otherwise `bun` on `PATH` | Executable override for the Bun and tmux TUI backends. Native PTY use on Linux/Windows/macOS requires Bun >=1.3.14. |
+| `AIDLC_BUN_BIN` | current Bun executable, otherwise `bun` on `PATH` | Executable override for the Bun and tmux TUI backends. Native PTY use on Linux/Windows/macOS requires Bun >=1.4.4. |
 | `AIDLC_NODE_BIN` | unset | Node executable made available to isolated live tool environments and test fixtures; it does not select a TUI backend. |
 | `AIDLC_TEST_GUARD_PROFILE` | `fixture` (runner-set) | Runner-provided diagnostic for tests: `fixture` or `production`, selected by the runner CLI. An inherited value does not select the profile; the runner replaces it in every test child. |
 | `AIDLC_TEST_COMPILED_DIR` | `<runner log dir>/compiled` (runner-set) | Run-owned handoff from t238 to t249: the verified native `aidlc` / `aidlc.exe` plus adjacent `runtime/`. The runner replaces inherited values in every child, keeping the artifact outside per-file temp cleanup and isolated from other runs. |
 | `AIDLC_TEST_COMPILED_EXECUTABLE` | unset | Optional existing executable for direct, non-sharded t249 invocations without a runner handoff. Never a build destination; it cannot replace a missing sharded handoff. |
+| `GIT_ALLOW_PROTOCOL` | `file` (runner-set) | Git's own transport switch, set by the runner in every test child: a test's git reaches only local repositories and refuses https, http, ssh and `git://` before it looks a name up (`fatal: transport 'https' not allowed`); it also allows the local transport in submodule clones, which stock git does only when asked. A case that needs another transport (a stand-in ssh, the refusing port `127.0.0.1:9`, a loopback git server) names it in that call's own env, for example `GIT_ALLOW_PROTOCOL: "file:https"`. An inherited value does not reach the test. |
 | `AIDLC_TEST_UNIT_PARALLEL` | unset | A trial cap on how many files a `--unit --shard` run starts at once, on any platform, in place of the `parallel` entry in `tests/unit-shard-weights.json`; `-P` stays the ceiling. CI never sets it. See [Unit Sharding](#unit-sharding). |
 | `AIDLC_TUI_SETTING_SOURCES` | `project,local` | Setting sources injected into live `claude` TUI launches: the project's settings and its own `.claude/settings.local.json` (where AI-DLC's status line is the person's choice), never user settings. Use `default` or an empty value only for focused calibration that intentionally includes user Claude settings. |
 | `AIDLC_TUI_TRACE_POLL_MS` | `10000` | Minimum interval between `answer_gate_poll` snapshots in TUI NDJSON traces while a long journey is waiting for the next menu or disk terminator. |
@@ -1213,7 +1243,8 @@ Live SDK and TUI harness drivers default to the project's own Claude setting
 sources: the SDK driver loads the copied test `.claude/` project settings and
 hooks, and the TUI driver also loads that project's `.claude/settings.local.json`,
 where the person's choice of AI-DLC's status line lives. Both exclude developer
-user-level hooks/settings. This mirrors the installed
+user-level hooks/settings; the SDK driver takes only the model names from them,
+when the run names no model. This mirrors the installed
 framework surface and prevents local interactive preferences from changing test
 behavior; explicit driver options or `AIDLC_TUI_SETTING_SOURCES` remain the
 escape hatch for calibration.
@@ -1478,7 +1509,10 @@ The runner writes these additional artifacts under its timestamped log directory
   isolated-file runs): Windows Codex fixture retention
   after the coordinator verifies native process retirement. These fixtures move
   to `retained-fixtures/` even on success; the host owns final deletion of the
-  protected sandbox files. A cross-volume copy keeps the original too.
+  protected sandbox files. When the move is refused (another volume, or a file
+  under the folder still held), the fixtures are copied and the original is kept
+  too; if the copy fails as well, they stay where they are, the run log says so
+  in one line, and the file keeps the result its cases gave.
 - `failed-fixtures/<label>-<pid>-<n>/`: a bounded snapshot of a failed live SDK
   fixture (t183, t193), taken by `tests/harness/failed-fixture.ts` because the
   fixture itself lives under the OS temporary directory that a hosted runner
@@ -1878,14 +1912,18 @@ The declared coverage is:
   involved. Its release journey (`tests/e2e/t-exec-copilot-release-journey.serial.test.ts`)
   is what a person does on day one: set up through the copy channel, doctor, the
   documented first step, the plan question, and Reverse Engineering approved, with a
-  message record for every line typed; a second case leaves the folder untrusted
+  message record for every line typed, each line typed at the prompt of Copilot's own
+  interactive terminal (`tests/harness/copilot-tui.ts` on the native terminal driver;
+  a `copilot -p` session tells the model not to stop for questions, which no person in
+  the terminal meets); a second case leaves the folder untrusted, runs `copilot -p`,
   and requires doctor to name the trust fix. Codex's golden journey
   (`tests/e2e/t-exec-codex-journey-golden-bugfix.serial.test.ts`, Linux and
   Windows) fixes the same greeter from the first line to Code Generation approved,
   with the plan question left for the day and approved in a new session; Copilot's
   (`tests/e2e/t-exec-copilot-journey-golden-bugfix.serial.test.ts`, Linux only:
   on Windows it runs past the 25 minutes a retry allows) does the same on the
-  copy-channel install of its release journey.
+  copy-channel install of its release journey, in Copilot's own terminal, with the
+  new session a fresh `copilot` in the same home.
   opencode's (`tests/e2e/t-run-opencode-journey-golden-change.serial.test.ts`,
   Linux and Windows) takes the
   same request to Reverse Engineering, where the person asks for one change in
@@ -1924,15 +1962,31 @@ stops dispatch and marks remaining files incomplete.
 Stock permission settings: the two golden journeys drive Claude Code in its
 default permission mode with the project's shipped settings (setting sources
 user, project and local; user is the drive's scratch config folder) and answer
-every prompt yes. A prompt for AI-DLC's own command or record (one that names
-`aidlc/` or `.claude/`), or a write outside the project, fails the journey;
-every other prompt is listed in its log (`tests/harness/stock-permissions.ts`).
-The other Claude SDK drives keep `bypassPermissions`. The Codex `--json`
-journeys run the shipped `workspace-write` sandbox, and a command naming
-`.codex/` or `aidlc/` that the sandbox refused fails the turn. Copilot CLI runs
-with `--allow-all-tools` (AI-DLC ships no Copilot CLI allow rules, so the
-person's own `--allow-tool` rules decide), the Claude terminal journeys skip
-permission prompts, and opencode already runs without `--auto`.
+every prompt yes. A file tool's prompt on a path inside `aidlc/` or
+`.claude/`, a write outside the project, or a prompt for a shell command that
+runs one of AI-DLC's own tools (one that names the launcher and the tools folder
+the shipped allow list names, `bun .claude/tools/aidlc.ts engine next` for one,
+by any path, alone or in a chain) fails the journey. The check reads words, not
+the shell, so a command that names both and runs neither
+(`grep -rn bun .claude/tools/`) fails too. Any other shell
+command that names AI-DLC's folders is a command the agent wrote itself: the
+journey lists and counts it under
+`Shell commands that name AI-DLC folders, listed not failed (N)`, printed once
+with its count by a Claude or opencode journey, `(0)` included, and by a Codex
+exec only when it has such a line. Every other prompt is listed in its log
+(`tests/harness/stock-permissions.ts`). The other Claude SDK drives keep
+`bypassPermissions`. The Codex `--json` journeys run the shipped
+`workspace-write` sandbox: a refused command that runs one of AI-DLC's own
+tools fails the turn, and one that only names `.codex/` or `aidlc/` is listed
+under the same heading. The opencode journey takes the same split on the calls
+its shipped permission table refused, and any other refused call that names
+`aidlc/` or `.aidlc/` fails it. Copilot CLI's
+terminal journeys answer each of its permission dialogs with the preselected
+"Yes" and count them by what drew them (AI-DLC's skill allows only its own
+record writes and its `.aidlc/bin/aidlc-engine` launcher); its `-p` case runs
+with `--allow-all-tools`, so the person's own `--allow-tool` rules decide. The
+Claude terminal journeys skip permission prompts, and opencode already runs
+without `--auto`.
 
 `--file-retries 1` retries only a short failed file after confirmed cleanup, in
 fresh state, while retaining both attempts under `e2e-artifacts/<file>/attempt-N`.
@@ -2070,8 +2124,9 @@ hosted lane.
 Before selecting a preview for stable promotion, a maintainer reviews its
 recorded Kiro CLI release-journey results for the selected source SHA, one for
 each Kiro tree: `kiro`, which setup lists as "Kiro CLI (V2)", and `kiro-ide`,
-which setup lists as "Kiro" and whose `.kiro/settings/cli.json` pins Kiro CLI
-to its v3 engine. Both run in Kiro CLI; neither drives Kiro IDE. If no result
+which setup lists as "Kiro" and which is built for Kiro CLI's v3 engine (the
+tree ids, not the names `aidlc config --harness` takes: those are `kiro-v2` and
+`kiro`); the journey starts each on its engine (`--v2`, `--v3`). Both run in Kiro CLI; neither drives Kiro IDE. If no result
 exists for that SHA, run the journey
 (`tests/e2e/t-tui-kiro-release-journey.serial.test.ts`, the same journey as the
 Copilot lane's, in the interactive `kiro-cli chat` terminal, once per tree) on
@@ -2344,8 +2399,9 @@ Kiro's agent-v1 prompt hook has a default `max_output_size` of 10 KiB,
 independent of the shell tool's output budget. The adapter counts the complete
 UTF-8 pre-dispatch packet, including its explanatory text, before injecting a
 non-steering directive. Oversized packets and every `load-steering` directive
-use the existing exact-argument forwarding latch so the engine's full JSON is
-returned through the actual tool call. `--single` skips hook pre-dispatch
+go to the agent's own first call, the skill's `next --entry`, which reads the
+recorded line, so the engine's full JSON is returned through the actual tool
+call. `--single` skips hook pre-dispatch
 entirely, leaving its first issuance to that tool call. Only a line the engine
 reads exactly is pre-dispatched at all (`readNextLine`): anything it would hand
 to the agent goes to the agent untouched, so this seam never acts on the

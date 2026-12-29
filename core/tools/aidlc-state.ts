@@ -1,5 +1,9 @@
+import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
+import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import { CHECKPOINT_GLOSS } from "./aidlc-guard-fences.ts";
+import { git, inProject, isGitRepo, projectInRepo } from "./aidlc-git.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -24,12 +28,21 @@ import {
   sep,
 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import { appendAuditEntry, appendAuditEntryUnlocked, errorLoggedLine } from "./aidlc-audit.ts";
+import {
+  APPROVAL_GATE_CHOICES, ASK_WHAT_CHANGES, changeWaitsForTheirWords, stripRecommendedDecorator,
+} from "./aidlc-reply-reader.ts";
 import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
+import { buildStartListing, keepParkListing, remoteBranchCopies, unitSourceManifests, withPlacesLinkedLate } from "./aidlc-brought-files.ts";
 import {
   approvalDispositionField,
+  findingNeverShown,
+  LaterStageFindingRejection,
+  NamedFindingRefusal,
+  type NamedFindings,
   rejectedFindingDispositionField,
   REVIEW_FINDING_DISPOSITIONS_FIELD,
+  teamUnitGateStages,
 } from "./aidlc-review-brief.ts";
 import {
   activeIntent,
@@ -52,19 +65,26 @@ import {
   VERIFICATION_COMMAND_CHECKPOINT,
   verificationCommandRecovery,
   constructionPolicyReceipt,
-  CONSTRUCTION_POLICY_RECOVERY,
   swarmNeedsStageMajor,
   leftOutLine,
-  PERSON_ASKED_SKIP_REASON,
+  isPersonAskedSkipReason,
   auditShardName,
   appendSlug,
   appendUnderHeading,
   artifactFilename,
+  ensureHeading,
   BLOCKING_SENSOR_OVERRIDE_CHOICE,
+  blockingSensorPicks,
+  optionsList,
+  shellArg,
   BLOCKING_SENSOR_OVERRIDE_DECISION,
   BLOCKING_SENSOR_OVERRIDE_OPTIONS,
   blockingSensorOverrideReport,
   hasBlockingSensorOverrideAuthorization,
+  committedTextSha256,
+  writeRecordFileNoFollow,
+  recordFileTargetOrThrow,
+  readRegularFileNoFollowOrThrow,
   BoltIdentityError,
   type CheckboxState,
   checkSummaryConfirmationEvidence,
@@ -87,7 +107,6 @@ import {
   countCheckboxes,
   currentSwarmSourceMergeChain,
   currentSwarmAttemptObligations,
-  effectiveUnitGateRhythm,
   emitError,
   type EmitErrorMessage,
   errorMessage,
@@ -96,6 +115,7 @@ import {
   extractMarkdownSection,
   filterProducesByKind,
   findStageBySlug,
+  isPerUnitStage,
   findAllEvents,
   firstInScopeStageOfPhase,
   firstPlannedStageOfPhase,
@@ -103,6 +123,7 @@ import {
   freshReviewReceipts,
   unchangedChangeRequest,
   REVIEW_KEPT_FIELD,
+  GATE_SKIPPED_STAGES_FIELD,
   getField,
   guardRecoveryAnswerAdmits,
   readActiveDirectiveMarker,
@@ -118,6 +139,8 @@ import {
   messageRetryStep,
   personCommandedSinceGateShown,
   personRepliedSinceGateShown,
+  personRepliedSincePresentation,
+  ownShardRows,
   unshownGateReplyStands,
   personsGateReply,
   windowMessageIds,
@@ -134,6 +157,7 @@ import {
   hasUnsafeSingleLineCharacter,
   holdsAuditLock,
   COMMAND_TURN_SENTENCE,
+  commandAtPersonsTerminal,
   commandTurnHint,
   humanRepliedSinceGate,
   humanPresenceGuardDisabled,
@@ -149,7 +173,6 @@ import {
   recordGuardStoodAside,
   unattendedHumanPresenceHint,
   intentRepos,
-  teamsAcrossReposLine,
   isGitRepoDir,
   isValidRepoName,
   repoDir,
@@ -176,7 +199,6 @@ import {
   PHASE_NUMBERS,
   PHASES,
   parseCheckboxes,
-  parseMemoryEntries,
   parseRefsList,
   parseStateStageSuffixes,
   pipelineLinkEvidence,
@@ -194,6 +216,7 @@ import {
   ROUTE_CHECK_ENV,
   readUnitMergeTransaction,
   readUnitGateRhythm,
+  UNIT_GATE_RHYTHM_FIELD,
   readUnitScopeStamp,
   otherOpenWorkClaims,
   recordDir,
@@ -206,6 +229,7 @@ import {
   removeSlug,
   replaceSection,
   resolveBoltDag,
+  constructionCheckpointsApply,
   resolveBoltIdentity,
   requireLiveClaimForTeamUnit,
   reviewArtifactFingerprint,
@@ -237,7 +261,9 @@ import {
   renderChangedPaths,
   renderSourcePathKeys,
   unitCompletedReceipts,
+  unitDependencyPath,
   unitGateStatus,
+  unitLifecycleReceiptsInUse,
   unitMajorConstructionStageSlugs,
   unitParkedPath,
   unitPlainName,
@@ -253,11 +279,13 @@ import {
   worktreeStateFilePath,
   sameWorkspaceSource,
   recordedSourceListingUnderCurrentBoundary,
+  isLinkTargetListingKey,
+  sourceListingChangedKeys,
+  splitSourcePathKey,
   workspaceSourceState,
   withWorkspaceSourceStateCache,
   writeStateFile,
   writeUnitScopeStamp,
-  writeFileAtomic,
   answerModeStageStartedFields,
   keepActiveDirectiveOverSettingWrite,
   keepPlanApprovalAskOverStateWrite,
@@ -276,42 +304,73 @@ import {
   readRecordedSourceCheckouts,
   sourceBoundaryRepairStep,
   sourceWalkReach,
-  KEPT_OUTPUTS_FIELD,
-  keptSummaryOutputs,
-  SUMMARY_AUTHORIZATION_FIELD,
   UNIT_NAME_REGEX,
   attemptEventDefinitelyBefore,
   resolveAuditProjectPath,
   swarmWorkerWorktreeMeta,
   UNIT_NAME_PLACEHOLDER,
 } from "./aidlc-lib.js";
+import { chatTookStepHere, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
+import { personGitNameField } from "./aidlc-git-name.ts";
 import {
-  mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, standingPersonTurn,
+  mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
-import { swarmSourceChangedSince } from "./aidlc-swarm-source.ts";
-import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts } from "./aidlc-graph.ts";
-import { generateFireId, recordUnfinishedFire, unfinishedFire } from "./aidlc-sensor-record.ts";
-import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
-import { aidlcDispatcherInvocation, aidlcToolInvocation, compiledExecutable, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
 import {
+  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, swarmSourceChangedSince,
+  teamGuardPolicyLock,
+} from "./aidlc-swarm-source.ts";
+import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts, withStageProgressRow } from "./aidlc-graph.ts";
+import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire } from "./aidlc-sensor-record.ts";
+import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStartBrought, HOME_LOCATION_FIELD, homeLocation, workspaceHomeLocation } from "./aidlc-unit-teams.js";
+import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
+import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
+import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, syncFolderClause } from "./aidlc-runtime-paths.ts";
+import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
+import { newlineOf } from "./aidlc-distribution.ts";
+import { type EngineUnitDirective, engineRouteCheckFailure, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
+import {
+  stageLabel,
   stageValidationAuditFields,
+  unitInputGaps,
   VALIDATION_WARNING_FIELD,
 } from "./aidlc-validity.ts";
 import {
   stageUsageAuditFields,
   workflowUsageAuditFields,
 } from "./aidlc-usage.ts";
-import { codeGenerationCompletionPlanWaits, deriveTeamUnitProgressModel } from "./aidlc-orchestrate.ts";
+import { codeGenerationCompletionPlanWaits, deriveTeamUnitProgressModel, SWITCH_CHECKS_OFF_CHOICE } from "./aidlc-orchestrate.ts";
 import {
   askedQuestionFields,
   commandChat,
-  latestAskedQuestion,
+  gateQuestion,
   QUESTION_ID_FIELD,
   questionShows,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { codeGenerationPlanWaitsStep, promotableTestingPosture } from "./aidlc-testing-posture.ts";
-import { approvedOverUnfinishedReview, approvedUnitChanges } from "./aidlc-construction-checkpoints.ts";
+import { codeGenerationPlanWaitsStep, parkedByThePerson, parkLifted, promotableTestingPosture } from "./aidlc-testing-posture.ts";
+import {
+  askWhoLeads,
+  ledFromElsewhere,
+  leadsKeptPlan,
+  leadsSettingOnPlan,
+  leadWordFields,
+  planHomeAddress,
+  recordIntegrationBranch,
+  recordRepoIntegrationBranch,
+  recordLeadsOwnStart,
+  takePlanNotes,
+  unitSkippedFields,
+} from "./aidlc-unit.ts";
+import {
+  approvedOverUnfinishedReview,
+  approvedUnitChanges,
+  constructionCheckpointKind,
+  loadConstructionEvidence,
+  resolveConstructionCheckpoint,
+  unfinishedReviewsNotice,
+  unitReceiptsRequired,
+} from "./aidlc-construction-checkpoints.ts";
 
 // All valid checkbox states (lib.ts adds [?] awaiting-approval and [R] revising)
 const VALID_CHECKBOX_STATES: CheckboxState[] = [
@@ -644,13 +703,13 @@ function auditTailHasFields(
 // rather than silently under-record the revision (leaving Revision Count 0 and
 // no audit pair for a revision the user actually saw happen).
 //
-// Chronological interleave of six event types across every shard (Timestamp,
+// Chronological interleave of seven event types across every shard (Timestamp,
 // then buffer position as the tiebreak): the SAME sort idiom humanActedSinceGate
 // uses (aidlc-lib.ts). readAllAuditShards concatenates per-clone shards in
 // FILENAME order, which is NOT time order, so a raw-position scan could misrank
 // an older event living in a lexically-later shard. findAllEvents is NOT usable
 // here: it filters ONE event type per call, and this predicate needs one
-// interleaved ordering across all six to reason about "after the gate opened".
+// interleaved ordering across all seven to reason about "after the gate opened".
 //
 // The four conjuncts, all required:
 //   1. an anchor exists: the LAST ORGANIC (non-Recovered) STAGE_AWAITING_APPROVAL
@@ -665,7 +724,18 @@ function auditTailHasFields(
 //   3. at least one HUMAN_TURN after the anchor (the human responded at the
 //      gate), AND
 //   4. at least one ARTIFACT_CREATED/ARTIFACT_UPDATED to a declared produces file
-//      AFTER the FIRST post-anchor HUMAN_TURN and BEFORE the LAST one.
+//      AFTER the FIRST post-anchor HUMAN_TURN and BEFORE the LAST one, with no
+//      stage-level REVIEW_COMPLETED for this slug between that write and the
+//      LAST turn.
+//
+// A review recorded after the write and before the person's last turn read the
+// changed document before they answered: that edit is the one their approval
+// stands on, not a revision nobody recorded. A review recorded only after their
+// last turn covers nothing here, so an approval given before a finding it
+// raises still meets this backstop. A per-Unit review row clears no write: it
+// covers one Unit's document, and the write may be another's. Whether the
+// review still covers the current bytes is the approval's own reviewer check
+// (freshReviewReceipts), which runs next.
 //
 // A declared produces file here is never one of the stage's own questions files
 // (summaryOwnedReviewInput): a write there notes the person's answers, so a
@@ -728,6 +798,7 @@ function unrecordedRevisionSinceGateOpen(
     "HUMAN_TURN",
     "ARTIFACT_CREATED",
     "ARTIFACT_UPDATED",
+    "REVIEW_COMPLETED",
   ]);
   const blocks = audit.replace(/\r\n/g, "\n").split(/\n---\n/);
   const events: {
@@ -736,9 +807,12 @@ function unrecordedRevisionSinceGateOpen(
     event: string;
     stage: string | null;
     file: string | null;
+    unit: string | null;
     recovered: boolean;
   }[] = [];
+  const withdrawn = withdrawnTurnPositions(blocks);
   for (let i = 0; i < blocks.length; i++) {
+    if (withdrawn.has(i)) continue;
     const ev = auditField(blocks[i], "Event");
     if (!ev || !RELEVANT.has(ev)) continue;
     events.push({
@@ -747,6 +821,7 @@ function unrecordedRevisionSinceGateOpen(
       event: ev,
       stage: auditField(blocks[i], "Stage"),
       file: auditField(blocks[i], "File"),
+      unit: auditField(blocks[i], "Unit"),
       recovered: auditField(blocks[i], "Recovered") === "true",
     });
   }
@@ -804,18 +879,22 @@ function unrecordedRevisionSinceGateOpen(
   if (firstHuman === -1) return false;
   if (!anchorIsGateOpen && !wroteBeforeHuman) return false;
   // 4. A produces-file artifact write after the first post-anchor human turn
-  // and before the last one (the approving turn; see the function comment).
+  // and before the last one (the approving turn), that no stage-level review of
+  // this stage recorded before that turn read (see the function comment).
+  let unreviewedWrite = false;
   for (let i = firstHuman + 1; i < lastHuman; i++) {
     const e = events[i];
-    if (
+    if (e.event === "REVIEW_COMPLETED" && e.stage === stage.slug && !e.unit) {
+      unreviewedWrite = false;
+    } else if (
       (e.event === "ARTIFACT_CREATED" || e.event === "ARTIFACT_UPDATED") &&
       e.file !== null &&
       producesArtifactFile(shown, e.file, recordedRepos)
     ) {
-      return true;
+      unreviewedWrite = true;
     }
   }
-  return false;
+  return unreviewedWrite;
 }
 
 // --- Slug + small helpers (used by fork/merge handlers below; declared
@@ -877,6 +956,13 @@ let lockIntent: string | undefined;
 let lockSpace: string | undefined;
 let stateSessionOverride: string | undefined;
 
+// Where this command's lines go: the process's own streams when the state tool
+// runs as a command, or the buffers of a state command run inside a report's
+// process (runStateCommand), which hands them back as a child's output.
+// Every print of this file goes through printLine, printErrorLine, writeOut and
+// writeErr, so no line can pass a call's buffer and land on the report's stdout.
+let commandOutput: { stdout: string[]; stderr: string[] } | null = null;
+
 // A guard refused. Carries the typed refusal so main() can render it as the
 // guard-recovery ask, and so the router, calling the same admission function
 // in-process, gets the same refusal without a rendering step in between.
@@ -900,19 +986,30 @@ class StateCommandError extends Error {}
 // the original refusal without waiting again on the same unavailable audit.
 class StateAuditUnavailableError extends StateCommandError {}
 
-// A decision refused because the person has not made it, or made another one.
+// A decision refused because the person has not made it, made another one, or
+// made it with a flag beside it that the command cannot take (approvalFindingsField).
 // The message is the agent's next step, not news for the person, so the error
 // JSON marks it and the router hands it to the agent: with the question still
-// open, or, when the person's own choice is on record, to record that choice.
+// open, or, when the person's own choice is on record, to record that choice,
+// or, for a change request with no words yet, to ask for them and end the turn.
 class DecisionNotMadeError extends StateCommandError {
-  constructor(msg: string, readonly personDecided: boolean) {
+  constructor(msg: string, readonly guidance: "question-open" | "person-decided" | "ask-what-changes") {
     super(msg);
   }
 }
 
-function refuseForAgent(msg: string, options: { personDecided?: boolean } = {}): never {
-  throw new DecisionNotMadeError(msg, options.personDecided === true);
+function refuseForAgent(msg: string, options: { personDecided?: boolean; asksWhatChanges?: boolean } = {}): never {
+  throw new DecisionNotMadeError(
+    msg,
+    options.asksWhatChanges === true ? "ask-what-changes" : options.personDecided === true ? "person-decided" : "question-open",
+  );
 }
+
+// A team's blocking check refusing the stage gate the engine settles itself:
+// the step is the agent's (ask the person Fix or Override, as at a Unit's
+// checkpoint, whose refusal reaches the agent through the checkpoint's verify),
+// so the router hands it to the agent instead of showing it as an error.
+class BlockingCheckStepError extends StateCommandError {}
 
 function assertWorkflowNotArchived(content: string, operation: string): void {
   if (getField(content, "Status") !== "Archived") return;
@@ -927,6 +1024,8 @@ function assertWorkflowNotArchived(content: string, operation: string): void {
 class UnitWaveRouteRefusalError extends StateCommandError {}
 
 export function main(argv: string[]): void {
+  // A turn Claude Code started itself is settled before this command reads a turn.
+  settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(argv)));
   const args = [...argv];
 
   // Extract --project-dir flag
@@ -939,6 +1038,9 @@ export function main(argv: string[]): void {
     resolveWorkflowSelection(resolveProjectDir(projectDir)).sessionId ?? undefined;
 
   const subcommand = args[0];
+  // A state change the engine runs for its step keeps the notes on the files
+  // its walks read; the same command from anywhere else keeps none.
+  if (process.env.AIDLC_STATE_TRANSITION_OWNER === `orchestrate:${process.ppid}`) keepSourceNotes();
 
   // Lifecycle transitions and generic state writes are engine-owned, and this
   // is the one place that rule is enforced: whatever spelling ran the verb, it
@@ -971,7 +1073,7 @@ export function main(argv: string[]): void {
     }
     if (gate?.decision === "stand-aside") {
       if (guardStandAsideSpeaks(gate)) {
-        process.stderr.write(
+        writeErr(
           guardStoodAsideLine("state-transition", gate.source, `aidlc-state.ts ${subcommand}`) + "\n",
         );
       }
@@ -984,10 +1086,10 @@ export function main(argv: string[]): void {
     } else {
       exitWithError(
         `Stage status cannot be changed with aidlc-state.ts ${subcommand} because that bypasses ` +
-          "the workflow's completion and approval checks. Use aidlc-orchestrate.ts report " +
+          `the workflow's completion and approval checks. Use ${aidlcToolInvocation("orchestrate")} report ` +
           "--stage <slug> --result " +
           "<awaiting-approval|approved|rejected|revised|completed|skipped>; use " +
-          "aidlc-orchestrate.ts park to pause, and next/jump to move through the workflow. " +
+          `${aidlcToolInvocation("orchestrate")} park to pause, and next/jump to move through the workflow. ` +
           // The way out is named here, so the human is not told to go and find it.
           fenceSwitchSentence(pd, "state-transition"),
       );
@@ -995,183 +1097,300 @@ export function main(argv: string[]): void {
   }
 
   try {
-    const archivedProtectedCommands = new Set([
-      "set",
-      "set-skeleton-stance",
-      "set-construction-iteration",
-      "set-construction-checkpoints",
-      "set-construction-execution",
-      "set-construction-verification-command",
-      "set-unit-ownership",
-      "set-unit-gate-rhythm",
-      "refresh-unit-progress",
-      "sync-unit-scope-stage",
-      "fold-unit-merge",
-      "checkbox",
-      "advance",
-      "finalize",
-      "complete-workflow",
-      "gate-start",
-      "approve",
-      "reject",
-      "revise",
-      "skip",
-      "resume",
-      "acknowledge-compaction",
-      "reuse-artifact",
-      "unit",
-      "park",
-      "unpark",
-    ]);
-    // An isolated run's reuse with no work selected has no workflow that
-    // could be archived.
-    const isolatedWithoutWork = subcommand === "reuse-artifact" && args.includes("--single") &&
-      !existsSync(stateFilePath(resolveProjectDir(projectDir)));
-    if (subcommand && archivedProtectedCommands.has(subcommand) && !isolatedWithoutWork) {
-      assertWorkflowNotArchived(
-        readStateFile(resolveProjectDir(projectDir)),
-        `aidlc-state.ts ${subcommand}`,
-      );
-    }
-    switch (subcommand) {
-      case "get":
-        handleGet(args.slice(1));
-        break;
-      case "set":
-        handleSet(args.slice(1));
-        break;
-      case "set-skeleton-stance":
-        handleSetSkeletonStance(args.slice(1));
-        break;
-      case "set-construction-iteration":
-        handleSetConstructionIteration(args.slice(1));
-        break;
-      case "set-construction-checkpoints":
-        handleSetConstructionPolicy("Construction Checkpoints", args.slice(1));
-        break;
-      case "set-construction-execution":
-        handleSetConstructionPolicy("Construction Execution", args.slice(1));
-        break;
-      case "set-construction-verification-command":
-        handleSetConstructionVerificationCommand(args.slice(1));
-        break;
-      case "set-unit-ownership":
-        handleSetUnitOwnership(args.slice(1));
-        break;
-      case "set-unit-gate-rhythm":
-        handleSetUnitGateRhythm(args.slice(1));
-        break;
-      case "refresh-unit-progress":
-        handleRefreshUnitProgress(args.slice(1));
-        break;
-      case "sync-unit-scope-stage":
-        handleSyncUnitScopeStage(args.slice(1));
-        break;
-      case "fold-unit-merge":
-        handleFoldUnitMerge(args.slice(1));
-        break;
-      case "checkbox":
-        handleCheckbox(args.slice(1));
-        break;
-      case "count":
-        handleCount(args.slice(1));
-        break;
-      case "advance":
-        handleAdvance(args.slice(1));
-        break;
-      case "finalize":
-        handleFinalize(args.slice(1));
-        break;
-      case "complete-workflow":
-        handleCompleteWorkflow(args.slice(1));
-        break;
-      case "gate-start":
-        handleGateStart(args.slice(1));
-        break;
-      case "completion-checks":
-        handleCompletionChecks(args.slice(1));
-        break;
-      case "approve":
-        handleApprove(args.slice(1));
-        break;
-      case "reject":
-        handleReject(args.slice(1));
-        break;
-      case "revise":
-        handleRevise(args.slice(1));
-        break;
-      case "skip":
-        handleSkip(args.slice(1));
-        break;
-      case "resume":
-        handleResume(args.slice(1));
-        break;
-      case "acknowledge-compaction":
-        handleAcknowledgeCompaction(args.slice(1));
-        break;
-      case "reuse-artifact":
-        handleReuseArtifact(args.slice(1));
-        break;
-      case "lookup":
-        handleLookup(args.slice(1));
-        break;
-      case "practices-event":
-        handlePracticesEvent(args.slice(1));
-        break;
-      case "practices-promote":
-        handlePracticesPromote(args.slice(1));
-        break;
-      case "fork":
-        handleFork(args.slice(1));
-        break;
-      case "merge":
-        handleMerge(args.slice(1));
-        break;
-      case "unit":
-        handleUnit(args.slice(1));
-        break;
-      case "park":
-        handlePark(args.slice(1));
-        break;
-      case "unpark":
-        handleUnpark(args.slice(1));
-        break;
-      default:
-        error(
-          `Unknown subcommand: ${subcommand}. Valid: get, set, set-skeleton-stance, set-construction-iteration, set-construction-checkpoints, set-construction-execution, set-construction-verification-command, set-unit-ownership, set-unit-gate-rhythm, refresh-unit-progress, sync-unit-scope-stage, fold-unit-merge, checkbox, count, advance, finalize, complete-workflow, gate-start, completion-checks, approve, reject, revise, skip, resume, acknowledge-compaction, reuse-artifact, lookup, practices-event, practices-promote, fork, merge, unit, park, unpark`
-        );
-    }
+    runCommand(subcommand, args);
   } catch (e) {
-    if (e instanceof UnitWaveRouteRefusalError || e instanceof StateAuditUnavailableError) {
-      console.error(JSON.stringify({ error: e.message }));
+    const refusal = refusalOf(e);
+    if ("plain" in refusal) {
+      printErrorLine(refusal.plain);
       process.exit(1);
     }
-    if (e instanceof StateGuardRefusalError) {
-      const pd = resolveProjectDir(projectDir);
-      exitWithError(
-        guardRefusalOutput(
-          pd,
-          e.refusal,
-          e.attempt,
-          e.resourceFingerprints,
-        ),
-      );
-    }
-    if (e instanceof DecisionNotMadeError) {
-      exitWithError({
-        message: e.message,
-        auditMessage: e.message,
-        agentGuidance: e.personDecided ? "person-decided" : "question-open",
-      });
-    }
-    exitWithError(errorMessage(e));
+    exitWithError(refusal.logged);
   }
 }
 
+function printLine(value: string | number | undefined): void {
+  if (commandOutput === null) console.log(value);
+  else commandOutput.stdout.push(`${value}\n`);
+}
+
+function printErrorLine(value: string): void {
+  if (commandOutput === null) console.error(value);
+  else commandOutput.stderr.push(`${value}\n`);
+}
+
+function writeOut(text: string): void {
+  if (commandOutput === null) process.stdout.write(text);
+  else commandOutput.stdout.push(text);
+}
+
+function writeErr(text: string): void {
+  if (commandOutput === null) process.stderr.write(text);
+  else commandOutput.stderr.push(text);
+}
+
+// A state command run inside a report's process instead of as a child
+// (spawnState in aidlc-orchestrate.ts): gate-start and approve, the state
+// changes of the late gates of a build, in the reports their settle starts
+// (runGateStateChange). It runs the command main runs,
+// from the same words, and hands back what a child would have printed and the
+// code it would have exited with. The owner check is main's: this is reached
+// only from the engine's own code in the same process, never through a command
+// line, a flag or the dispatcher. No caller holds this file's command values
+// across the call (the router's in-process preflight sets and clears
+// changeControlPreflight itself), so each call starts them as main does and
+// leaves them as a new process has them.
+export function runStateCommand(argv: readonly string[]): { exitCode: number; stdout: string; stderr: string } {
+  const args = [...argv];
+  const subcommand = args[0];
+  if (subcommand !== "gate-start" && subcommand !== "approve") {
+    throw new Error(`runStateCommand runs gate-start and approve, not ${subcommand}`);
+  }
+  if (commandOutput !== null || changeControlPreflight) {
+    throw new Error("runStateCommand cannot run inside another state command");
+  }
+  // The child's own words (aidlcEngineCommand), which its ERROR_LOGGED row and
+  // the record of who wrote the state read from its process.argv.
+  const childArgv = isCompiledExecutable()
+    ? [process.argv[1] ?? "", "engine", "state", ...args]
+    : [fileURLToPath(import.meta.url), ...args];
+  const output = { stdout: [] as string[], stderr: [] as string[] };
+  let exitCode = 0;
+  commandOutput = output;
+  setRunningStateCommandArgv(childArgv);
+  try {
+    let started = false;
+    try {
+      settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(args)));
+      const pdIdx = args.indexOf("--project-dir");
+      if (pdIdx !== -1 && pdIdx + 1 < args.length) {
+        projectDir = args[pdIdx + 1];
+        args.splice(pdIdx, 2);
+      }
+      stateSessionOverride = resolveWorkflowSelection(resolveProjectDir(projectDir)).sessionId ?? undefined;
+      sourceWorkNote = null;
+      saidAtGate.clear();
+      started = true;
+      withWorkspaceSourceStateCache(() => runCommand(subcommand, args), true);
+    } catch (e) {
+      exitCode = 1;
+      // A fault before the command starts ends a child with no row.
+      if (!started) {
+        printErrorLine(JSON.stringify({ error: errorMessage(e) }));
+      } else {
+        const refusal = refusalOf(e);
+        printErrorLine("plain" in refusal
+          ? refusal.plain
+          : errorLoggedLine(
+            resolveProjectDir(projectDir), "aidlc-state", `aidlc-state ${childArgv.slice(1).join(" ")}`.trim(),
+            refusal.logged, lockIntent, lockSpace,
+          ));
+      }
+    }
+  } finally {
+    commandOutput = null;
+    setRunningStateCommandArgv(null);
+    projectDir = undefined;
+    stateSessionOverride = undefined;
+    sourceWorkNote = null;
+    lockIntent = undefined;
+    lockSpace = undefined;
+    saidAtGate.clear();
+  }
+  return { exitCode, stdout: output.stdout.join(""), stderr: output.stderr.join("") };
+}
+
+// Inside a state command run in a report's process, a look at the source after
+// the gate's checks or inside its lock is a new one, as in a child, which keeps
+// none. On the command line nothing is kept, so this is the call itself.
+function lookAgainInCall<T>(fn: () => T): T {
+  return commandOutput === null ? fn() : withWorkspaceSourceStateCache(fn, true);
+}
+
+// The command itself, once its words are read and its owner checked: the same
+// for the command line (main) and for the engine's own call (runStateCommand).
+function runCommand(subcommand: string | undefined, args: string[]): void {
+  const archivedProtectedCommands = new Set([
+    "set",
+    "set-skeleton-stance",
+    "set-construction-iteration",
+    "set-construction-checkpoints",
+    "set-construction-execution",
+    "set-construction-verification-command",
+    "set-unit-ownership",
+    "set-unit-gate-rhythm",
+    "refresh-unit-progress",
+    "sync-unit-scope-stage",
+    "fold-unit-merge",
+    "checkbox",
+    "advance",
+    "finalize",
+    "complete-workflow",
+    "gate-start",
+    "approve",
+    "reject",
+    "revise",
+    "skip",
+    "resume",
+    "acknowledge-compaction",
+    "reuse-artifact",
+    "unit",
+    "park",
+    "unpark",
+  ]);
+  // An isolated run's reuse with no work selected has no workflow that
+  // could be archived.
+  const isolatedWithoutWork = subcommand === "reuse-artifact" && args.includes("--single") &&
+    !existsSync(stateFilePath(resolveProjectDir(projectDir)));
+  if (subcommand && archivedProtectedCommands.has(subcommand) && !isolatedWithoutWork) {
+    assertWorkflowNotArchived(
+      readStateFile(resolveProjectDir(projectDir)),
+      `aidlc-state.ts ${subcommand}`,
+    );
+  }
+  // A Construction setting the chat changes is its step on the work.
+  if (subcommand?.startsWith("set-construction-")) chatTookStepHere(resolveProjectDir(projectDir));
+  switch (subcommand) {
+    case "get":
+      handleGet(args.slice(1));
+      break;
+    case "set":
+      handleSet(args.slice(1));
+      break;
+    case "set-skeleton-stance":
+      handleSetSkeletonStance(args.slice(1));
+      break;
+    case "set-construction-iteration":
+      handleSetConstructionIteration(args.slice(1));
+      break;
+    case "set-construction-checkpoints":
+      handleSetConstructionPolicy("Construction Checkpoints", args.slice(1));
+      break;
+    case "set-construction-execution":
+      handleSetConstructionPolicy("Construction Execution", args.slice(1));
+      break;
+    case "set-construction-verification-command":
+      handleSetConstructionVerificationCommand(args.slice(1));
+      break;
+    case "set-unit-ownership":
+      handleSetUnitOwnership(args.slice(1));
+      break;
+    case "set-unit-gate-rhythm":
+      handleSetUnitGateRhythm(args.slice(1));
+      break;
+    case "refresh-unit-progress":
+      handleRefreshUnitProgress(args.slice(1));
+      break;
+    case "sync-unit-scope-stage":
+      handleSyncUnitScopeStage(args.slice(1));
+      break;
+    case "fold-unit-merge":
+      handleFoldUnitMerge(args.slice(1));
+      break;
+    case "checkbox":
+      handleCheckbox(args.slice(1));
+      break;
+    case "count":
+      handleCount(args.slice(1));
+      break;
+    case "advance":
+      handleAdvance(args.slice(1));
+      break;
+    case "finalize":
+      handleFinalize(args.slice(1));
+      break;
+    case "complete-workflow":
+      handleCompleteWorkflow(args.slice(1));
+      break;
+    case "gate-start":
+      handleGateStart(args.slice(1));
+      break;
+    case "completion-checks":
+      handleCompletionChecks(args.slice(1));
+      break;
+    case "checkpoint-checks":
+      handleCheckpointChecks(args.slice(1));
+      break;
+    case "approve":
+      handleApprove(args.slice(1));
+      break;
+    case "reject":
+      handleReject(args.slice(1));
+      break;
+    case "revise":
+      handleRevise(args.slice(1));
+      break;
+    case "skip":
+      handleSkip(args.slice(1));
+      break;
+    case "resume":
+      handleResume(args.slice(1));
+      break;
+    case "acknowledge-compaction":
+      handleAcknowledgeCompaction(args.slice(1));
+      break;
+    case "reuse-artifact":
+      handleReuseArtifact(args.slice(1));
+      break;
+    case "lookup":
+      handleLookup(args.slice(1));
+      break;
+    case "practices-event":
+      handlePracticesEvent(args.slice(1));
+      break;
+    case "practices-promote":
+      handlePracticesPromote(args.slice(1));
+      break;
+    case "practices-branch":
+      handlePracticesBranch(args.slice(1));
+      break;
+    case "fork":
+      handleFork(args.slice(1));
+      break;
+    case "merge":
+      handleMerge(args.slice(1));
+      break;
+    case "unit":
+      handleUnit(args.slice(1));
+      break;
+    case "park":
+      handlePark(args.slice(1));
+      break;
+    case "unpark":
+      handleUnpark(args.slice(1));
+      break;
+    default:
+      error(
+        `Unknown subcommand: ${subcommand}. Valid: get, set, set-skeleton-stance, set-construction-iteration, set-construction-checkpoints, set-construction-execution, set-construction-verification-command, set-unit-ownership, set-unit-gate-rhythm, refresh-unit-progress, sync-unit-scope-stage, fold-unit-merge, checkbox, count, advance, finalize, complete-workflow, gate-start, completion-checks, checkpoint-checks, approve, reject, revise, skip, resume, acknowledge-compaction, reuse-artifact, lookup, practices-event, practices-promote, practices-branch, fork, merge, unit, park, unpark`
+      );
+  }
+}
+
+// What a refused command says: a line printed with no row (a wave refusal, an
+// audit that cannot be reached), or the message its ERROR_LOGGED row and line
+// carry. One mapping for both ways a command runs.
+function refusalOf(e: unknown): { plain: string } | { logged: EmitErrorMessage } {
+  if (e instanceof UnitWaveRouteRefusalError || e instanceof StateAuditUnavailableError) {
+    return { plain: JSON.stringify({ error: e.message }) };
+  }
+  if (e instanceof StateGuardRefusalError) {
+    return {
+      logged: guardRefusalOutput(resolveProjectDir(projectDir), e.refusal, e.attempt, e.resourceFingerprints),
+    };
+  }
+  if (e instanceof DecisionNotMadeError) {
+    return { logged: { message: e.message, auditMessage: e.message, agentGuidance: e.guidance } };
+  }
+  if (e instanceof BlockingCheckStepError) {
+    return { logged: { message: e.message, auditMessage: e.message, agentGuidance: "blocking-check" } };
+  }
+  return { logged: errorMessage(e) };
+}
+
 if (import.meta.main) {
-  // Kiro IDE's Command Prompt terminal: the tool runs itself as a child behind
-  // a pointer line (commandPromptReplyTee), or notes at exit a reply Kiro
-  // dropped, and rejoins the quote pair cmd.exe left on the words. Loaded only
+  // Kiro IDE's terminal in Command Prompt, or where Kiro's shell integration
+  // did not load: the tool runs itself as a child behind a pointer line
+  // (commandPromptReplyTee); in Command Prompt it also notes at exit a reply
+  // Kiro dropped and rejoins the quote pair cmd.exe left on the words. Loaded only
   // in Kiro's terminal, so the dispatcher's front gate and the lean projections
   // keep their import graph.
   if (process.env.TERM_PROGRAM === "kiro" && (process.platform === "win32" || process.env.AIDLC_TEST_KIRO_IDE_SETTINGS)) {
@@ -1215,10 +1434,10 @@ function handleGet(args: string[]): void {
     // A line this work does not set is an answer, not a failed command, so it
     // leaves no ERROR_LOGGED row (#2264). The exit stays non-zero so a
     // misspelt field name still fails visibly.
-    console.error(`"${field}" is not set in this work.`);
+    printErrorLine(`"${field}" is not set in this work.`);
     process.exit(1);
   }
-  console.log(value);
+  printLine(value);
 }
 
 function handleSet(args: string[]): void {
@@ -1243,7 +1462,7 @@ function handleSet(args: string[]): void {
         setter = 'set-construction-verification-command --command-file verification-command.txt';
         break;
     }
-    if (setter) error(`${field} cannot be changed with aidlc-state.ts set. Use aidlc-state.ts ${setter}.`);
+    if (setter) error(`${field} cannot be changed with aidlc-state.ts set. Use ${aidlcToolInvocation("state")} ${setter}.`);
   }
   const pd = resolveProjectDir(projectDir);
   // C2b lost-update safety: hold the audit lock across read→decide→write so
@@ -1275,7 +1494,7 @@ function handleSet(args: string[]): void {
   }
 
   writeStateFile(pd, content);
-  console.log(JSON.stringify({ updated: true, fields: args.length }));
+  printLine(JSON.stringify({ updated: true, fields: args.length }));
   });
 }
 
@@ -1290,13 +1509,10 @@ function handleSetConstructionVerificationCommand(args: string[]): void {
     : verificationCommandDetails(args[0]);
   withAuditLock(pd, () => {
     const content = readStateFile(pd);
-    // setOrInsertField uses a replacement string when the field exists. Quote
-    // dollar signs there so shell expansions remain exact command bytes.
-    const value = getField(content, VERIFICATION_COMMAND_CHECKPOINT) === null
-      ? command.command : command.command.replaceAll("$", "$$$$");
-    const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, value);
+    const updated = setOrInsertField(content, "## Runtime State", VERIFICATION_COMMAND_CHECKPOINT, command.command);
     if (!authorizedVerificationCommand(pd, updated)) {
-      error("No current VERIFICATION_COMMAND_RECORDED with matching Command SHA-256 and User Input: Approve authorizes this command. " + verificationCommandRecovery());
+      error("No current VERIFICATION_COMMAND_RECORDED with matching Command SHA-256 and User Input: Approve authorizes this command. " +
+        verificationCommandRecovery(undefined, undefined, undefined, authorizedVerificationCommand(pd, updated, undefined, "elsewhere")?.command));
     }
     writeStateFile(pd, updated);
     // The command sets how each Unit is checked, not which step it is: the plan
@@ -1311,7 +1527,7 @@ function handleSetConstructionVerificationCommand(args: string[]): void {
     const previous = getField(content, VERIFICATION_COMMAND_CHECKPOINT);
     const notice = previous !== null && previous.trim() !== "" && previous !== command.command
       ? `Using \`${command.label}\` from here on.` : null;
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       updated: true, command_sha256: command.sha256, command_label: command.label, ...(notice ? { notice } : {}),
     }));
   });
@@ -1348,7 +1564,7 @@ function handleSetConstructionPolicy(field: string, given: string[]): void {
     }
     writeStateFile(pd, updated);
     keepPlanQuestionOver(pd, content, updated);
-    console.log(JSON.stringify({ updated: true, field, value: args[0], ...constructionPolicyNotice(content, updated, field) }));
+    printLine(JSON.stringify({ updated: true, field, value: args[0], ...constructionPolicyNotice(content, updated, field) }));
   });
 }
 
@@ -1465,35 +1681,30 @@ function requireHumanConstructionPolicyChange(
 ): PolicyAsk | null {
   if (getField(content, "Lifecycle Phase")?.toLowerCase() !== "construction") return null;
   const receipt = constructionPolicyReceipt(pd, content, field, value);
-  // An unattended run never changes it on its own, whatever presence bypass is
-  // in force: only a choice the person recorded earlier counts there.
-  if (process.env.AIDLC_UNATTENDED === "1" && receipt === null) {
-    error(`An unattended run does not change ${field}: it changes when the person asks for it. ` + CONSTRUCTION_POLICY_RECOVERY);
+  // With no choice recorded earlier, the message they asked in (settingAskedIn,
+  // the one rule for a setting the person asks for); an unattended run never
+  // changes it on its own, whatever presence bypass is in force.
+  if (receipt === null) {
+    const asked = settingAskedIn(pd, field, message, {
+      lowers: field === "Construction Checkpoints" && value === "disabled", recovery: constructionPolicyRecovery,
+    });
+    if ("refusal" in asked) error(asked.refusal);
+    return asked.asked;
   }
   if (humanPresenceGuardDisabled()) return null;
-  if (receipt !== null) {
-    const id = auditBlockField(receipt.block, PERSONS_MESSAGE_FIELD);
-    return id === null ? null : { words: auditBlockField(receipt.block, PERSONS_WORDS_FIELD), message: id };
-  }
-  if (message === undefined) {
-    error(
-      requestMessageStep(pd, `No message of the person's that asks to change ${field} is named. Change it only ` +
-        "when they ask for it, never to clear a refusal or on your own.", "setting") + ` ${CONSTRUCTION_POLICY_RECOVERY}`,
-    );
-  }
-  const proof = proveMessage(pd, message, "setting", { request: true, lowers: field === "Construction Checkpoints" && value === "disabled" });
-  if ("refusal" in proof) error(proof.refusal);
-  return { words: personsWordsText(proof.message.words ?? proof.message.text), message: proof.message.id };
+  const id = auditBlockField(receipt.block, PERSONS_MESSAGE_FIELD);
+  return id === null ? null : { words: auditBlockField(receipt.block, PERSONS_WORDS_FIELD), message: id };
 }
 
-// set-skeleton-stance <on|off|scope-dependent> — record the conductor's
-// classified walking-skeleton stance (the classify round-trip). The
-// `Skeleton Stance` field is runtime metadata (like Revision Count): it is NOT
-// in the base state template, so we use setOrInsertField to update-if-present /
-// insert-under-`## Runtime State`-if-absent (mirrors aidlc-bolt.ts's Merge-Held
-// pattern for a runtime-only field). No audit row — the stance is metadata the
-// next `aidlc-orchestrate next` reads to resolve the deferred Construction
-// Bolt-1 gate, not a state-machine transition; it rides no event, exactly like
+// set-skeleton-stance <on|off|scope-dependent>: record the walking-skeleton
+// stance the conductor settled (the person's own word for this work, else the
+// classify round-trip). The `Skeleton Stance` field is runtime metadata (like
+// Revision Count): it is NOT in the base state template, so we use
+// setOrInsertField to update-if-present / insert-under-`## Runtime State`-if-absent
+// (mirrors aidlc-bolt.ts's Merge-Held pattern for a runtime-only field). No audit
+// row: the stance is metadata `aidlc-orchestrate next` and the team steps read
+// (the deferred Construction Bolt-1 gate, which Units wait on a walking
+// skeleton), not a state-machine transition; it rides no event, exactly like
 // `set` itself. The orchestration engine shells out to THIS subcommand rather
 // than writing state itself (the engine writes nothing).
 function handleSetSkeletonStance(args: string[]): void {
@@ -1524,7 +1735,7 @@ function handleSetSkeletonStance(args: string[]): void {
     stance,
   );
   writeStateFile(pd, updated);
-  console.log(JSON.stringify({ updated: true, skeleton_stance: stance }));
+  printLine(JSON.stringify({ updated: true, skeleton_stance: stance }));
   });
 }
 
@@ -1583,23 +1794,10 @@ function handleSetConstructionIteration(given: string[]): void {
   }
   writeStateFile(pd, updated);
   keepPlanQuestionOver(pd, content, updated);
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     updated: true, construction_iteration: value, ...constructionPolicyNotice(content, updated, "Construction Iteration"),
   }));
   });
-}
-
-function unitProgressSectionRange(
-  content: string,
-): { start: number; end: number } | null {
-  const match = /^## Unit Progress\r?$/m.exec(content);
-  if (!match) return null;
-  const afterHeading = match.index + match[0].length;
-  const next = /^## /m.exec(content.slice(afterHeading));
-  return {
-    start: match.index,
-    end: next ? afterHeading + next.index : content.length,
-  };
 }
 
 function removeUnitProgressSection(content: string): string {
@@ -1638,11 +1836,13 @@ function hasCurrentTeamUnitActivity(
     if (a.shardIndex !== b.shardIndex) return a.shardIndex - b.shardIndex;
     return a.pos - b.pos;
   });
+  // A jump that kept each Unit's work with its team (aidlc-jump.ts records
+  // `Unit Work: kept`) starts no new attempt: the teams' claims carry on.
   let floor = -1;
   for (let i = 0; i < rows.length; i++) {
     if (
       rows[i].event === "WORKFLOW_STARTED" ||
-      rows[i].event === "STAGE_JUMPED"
+      (rows[i].event === "STAGE_JUMPED" && auditBlockField(rows[i].block, "Unit Work") !== "kept")
     ) {
       floor = i;
       if (
@@ -1692,7 +1892,11 @@ function hasCurrentTeamUnitActivity(
 }
 
 function handleSetUnitOwnership(given: string[]): void {
-  const { values: args, message } = withMessageArg(given);
+  const { values: passed, message } = withMessageArg(given);
+  // `--teammate-took`: the switch a teammate's take of solo work brings
+  // (switchSoloToTeams), which records the home in either layout.
+  const teammateTook = passed.includes("--teammate-took");
+  const args = passed.filter((arg) => arg !== "--teammate-took");
   const values = ["team", "solo"];
   if (args.length < 1) {
     error(`Usage: aidlc-state.ts set-unit-ownership <${values.join("|")}>`);
@@ -1708,14 +1912,13 @@ function handleSetUnitOwnership(given: string[]): void {
     const current = getField(content, "Unit Ownership")?.trim() || "solo";
     if (value !== current && hasCurrentTeamUnitActivity(pd, content)) {
       error(
-        `Unit ownership is frozen after team Unit activity in the current workflow attempt (current: ${current}).`,
+        "Units of this work are already being built, so they stay with whoever is building them. " +
+          `Carry on with \`${entrySkillInvocation()}\`.`,
       );
     }
     if (value === "team") {
-      const repos = intentRepos(pd);
-      if (repos.length > 0) {
-        error(`${teamsAcrossReposLine(repos.length)} Carry on with \`${entrySkillInvocation()}\`.`);
-      }
+      const blocked = buildOutBlockedLine(pd);
+      if (blocked !== null) error(`${blocked} Carry on with \`${entrySkillInvocation()}\`.`);
       const resolution = resolveBoltDag(pd);
       if (resolution.state === "none") {
         error(
@@ -1765,29 +1968,46 @@ function handleSetUnitOwnership(given: string[]): void {
       "Unit Ownership",
       value,
     );
+    // The home of team-built work, recorded once as teams are chosen: every copy
+    // of the workspace then knows where its claims are.
+    const home = value === "team" && current !== "team" && homeLocation(content) === null
+      ? buildOutHomeLocation(pd, teammateTook, (dirName, space) => planHomeAddress(pd, dirName, space))
+      : null;
+    if (home !== null) content = recordHomeLocation(content, home);
     if (value === "solo") content = removeUnitProgressSection(content);
-    emitAudit(pd, "UNIT_OWNERSHIP_SET", { Mode: value });
+    // A teammate's take of solo work keeps the approvals its Units already had:
+    // built one at a time with checkpoints, once at each Unit's end
+    // (readUnitGateRhythm of the solo state), so the home and the teammate's
+    // build approve the same way. The lead chose that for the solo work, so it
+    // needs no word of theirs now.
+    const keepsOnceAtEnd = teammateTook && value === "team" && current !== "team" &&
+      readUnitGateRhythm(before) === "unit-end";
+    if (keepsOnceAtEnd) content = setOrInsertField(content, "## Runtime State", UNIT_GATE_RHYTHM_FIELD, "unit-end");
+    emitAudit(pd, "UNIT_OWNERSHIP_SET", { Mode: value, ...(home !== null ? { [HOME_LOCATION_FIELD]: home } : {}) });
+    if (keepsOnceAtEnd) emitAudit(pd, "UNIT_GATE_RHYTHM_SET", { Rhythm: "unit-end" });
     writeStateFile(pd, content);
     if (switches.length > 0) keepPlanQuestionOver(pd, before, content);
-    // Each switch's own line, as the two setters print it. The first team step
-    // the agent speaks from offers approving once at the end of each Unit; the
-    // command that takes the offer is here for the agent.
-    const notice = switches
-      .map((change) => constructionPolicyNotice(change.from, change.to, change.field).notice)
+    // Each switch's own line, as the two setters print it. No approval-rhythm
+    // change here when the lead picks teams: run before anyone was asked, it
+    // would record a choice nobody made; it goes out with the offer
+    // (switchBackOnFollowUps) and the staffing question.
+    // With no remote, the lead's own record of the work has no copy anywhere else.
+    const onlyHere = home !== null && workspaceHomeLocation(pd) === "local"
+      ? "This workspace has no remote, so AI-DLC's record of this work and your approvals are only on this computer."
+      : null;
+    const notice = [...switches.map((change) => constructionPolicyNotice(change.from, change.to, change.field).notice), onlyHere]
       .filter((line): line is string => typeof line === "string")
       .join(" ");
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       updated: true,
       unit_ownership: value,
       ...(notice !== "" ? { notice } : {}),
-      ...(value === "team" && current !== "team"
-        ? { unit_end_gates_command: `${aidlcToolInvocation("state")} set-unit-gate-rhythm unit-end` }
-        : {}),
     }));
   });
 }
 
-function handleSetUnitGateRhythm(args: string[]): void {
+function handleSetUnitGateRhythm(given: string[]): void {
+  const { values: args, message } = withMessageArg(given);
   const values = ["per-stage", "unit-end"];
   if (args.length < 1) {
     error(`Usage: aidlc-state.ts set-unit-gate-rhythm <${values.join("|")}>`);
@@ -1797,35 +2017,91 @@ function handleSetUnitGateRhythm(args: string[]): void {
     error(`Invalid unit gate rhythm "${value}". Valid: ${values.join(", ")}.`);
   }
   const pd = resolveProjectDir(projectDir);
+  // Every team's take reads the rhythm from the work's shared plan, so the
+  // lead's answer goes there, as their sign-off setting does. Where this
+  // checkout keeps no shared plan (before the share) nothing is looked at or
+  // asked; where it keeps one and does not lead the work, the lead's word is
+  // asked for and nothing is written.
+  const shared = leadsKeptPlan(pd) !== null;
+  const elsewhere = shared && ledFromElsewhere(pd);
+  const name = "the approval setting for the Units";
   withAuditLock(pd, () => {
     let content = readStateFile(pd);
     if (!isTeamUnitOwnership(content)) {
       error(
         "Unit gate rhythm requires Unit Ownership: team. " +
-          "Run aidlc-state.ts set-unit-ownership team first.",
+          `Run ${aidlcToolInvocation("state")} set-unit-ownership team first.`,
       );
     }
     const current = readUnitGateRhythm(content);
-    // Each team gate is recorded under the rhythm it was asked in (its Gate
-    // Scope), and a rhythm reads only its own; a Unit started or built so far
-    // routes the same under either. So the change holds until a Unit's first
-    // approval question opens.
-    if (
-      value !== current &&
-      hasCurrentTeamUnitActivity(pd, content, (row) => values.includes(auditBlockField(row.block, "Gate Scope") ?? ""))
-    ) {
+    if (!unitGateRhythmCanBe(pd, content, value as UnitGateScope)) {
       error(unitGateRhythmStaysLine(pd, content, current));
     }
+    // Once at the end of each Unit is fewer approvals than after every stage:
+    // it is set on the lead's own word (the message they asked in, or the
+    // command run at their own terminal), as a Construction setting's change
+    // is, before the who-leads question is put; in a terminal an AI tool runs,
+    // the line says to ask in its chat. Back to every stage needs nobody's word.
+    const asked = value === "unit-end" && current !== "unit-end"
+      ? settingAskedIn(pd, name, message, {
+        lowers: true, recovery: (hint) => unattendedHumanPresenceHint(pd, hint).trim(), theirs: () => commandAtPersonsTerminal(),
+        host: "have each Unit approved once at its end",
+      })
+      : { asked: null };
+    if ("refusal" in asked) error(asked.refusal);
+    if (elsewhere) return;
     content = setOrInsertField(
       content,
       "## Runtime State",
       "Unit Gate Rhythm",
       value,
     );
-    emitAudit(pd, "UNIT_GATE_RHYTHM_SET", { Rhythm: value });
+    emitAudit(pd, "UNIT_GATE_RHYTHM_SET", {
+      Rhythm: value,
+      ...(asked.asked?.words ? { [PERSONS_WORDS_FIELD]: asked.asked.words } : {}),
+      ...(asked.asked ? { [PERSONS_MESSAGE_FIELD]: asked.asked.message } : {}),
+    });
     writeStateFile(pd, content);
-    console.log(JSON.stringify({ updated: true, unit_gate_rhythm: value }));
   });
+  const again = `${aidlcToolInvocation("state")} set-unit-gate-rhythm ${value}` +
+    (message === undefined ? "" : ` --message ${shellArg(message)}`);
+  try {
+    if (elsewhere) {
+      askWhoLeads(pd, { name, start: "The approval setting for the Units", lead: "the lead's to change", doIt: `change ${name}`, notDone: "changed it" }, again);
+    }
+    const sent = shared
+      ? leadsSettingOnPlan(pd, {
+        field: UNIT_GATE_RHYTHM_FIELD,
+        name,
+        what: value === "unit-end" ? "approvals once at the end of each Unit" : "approvals after every stage",
+      }, again)
+      : { line: null, changed: false };
+    const how = value === "unit-end" ? "once at its end" : "after every stage";
+    const notice = [
+      sent.line ?? (sent.changed ? `Written on the plan: a Unit taken from now on is approved ${how}; one already taken keeps how it is approved.` : null),
+      ...takePlanNotes(),
+    ].filter((line): line is string => line !== null && line !== "").join(" ");
+    printLine(JSON.stringify({ updated: true, unit_gate_rhythm: value, ...(notice !== "" ? { notice } : {}) }));
+  } catch (e) {
+    // The lead's word not written, printed as the unit tool prints it.
+    printErrorLine(JSON.stringify({ error: errorMessage(e), ...leadWordFields(e) }));
+    process.exit(1);
+  }
+}
+
+// Whether the Units' approvals can take `value` as their rhythm: the setter's
+// rule, and the lead's offer is put only while it holds. Each team gate is
+// recorded under the rhythm it was asked in (its Gate Scope), and a rhythm
+// reads only its own; a Unit started or built so far routes the same under
+// either. So the change holds until a Unit's first approval question opens
+// under another rhythm than the one asked for: a Unit built before teams,
+// asked once at its end, is the end-of-Unit rhythm's already.
+export function unitGateRhythmCanBe(pd: string, content: string, value: UnitGateScope): boolean {
+  const other = (row: AuditShardEvent): boolean => {
+    const scope = auditBlockField(row.block, "Gate Scope") ?? "";
+    return (scope === "per-stage" || scope === "unit-end") && scope !== value;
+  };
+  return value === readUnitGateRhythm(content) || !hasCurrentTeamUnitActivity(pd, content, other);
 }
 
 // The rhythm the Units' approvals began under stays for the work. A Unit
@@ -1852,7 +2128,7 @@ interface UnitProgressRefreshPayload {
 }
 
 function refuseUnitProgress(msg: string): never {
-  console.error(JSON.stringify({ error: msg }));
+  printErrorLine(JSON.stringify({ error: msg }));
   process.exit(1);
 }
 
@@ -2043,7 +2319,7 @@ function handleRefreshUnitProgress(
       ) {
         refuseUnitProgress(`Invalid Unit Progress stage: ${slug}`);
       }
-      content = setCheckbox(content, slug, state);
+      content = setCheckbox(withStageProgressRow(content, slug), slug, state);
       if (
         state === "completed" &&
         (
@@ -2074,7 +2350,7 @@ function handleRefreshUnitProgress(
         const nextAfter = nextInScopeStage(next.slug, workflowScope, content);
         const timestamp = isoTimestamp();
         phaseBoundary = finalStage.phase !== next.phase;
-        content = setCheckbox(content, next.slug, "in-progress");
+        content = setCheckbox(withStageProgressRow(content, next.slug), next.slug, "in-progress");
         content = setField(content, "Current Stage", next.slug);
         content = setField(content, "Lifecycle Phase", next.phase.toUpperCase());
         content = setField(content, "Next Stage", nextAfter?.slug ?? "none");
@@ -2176,7 +2452,7 @@ function handleRefreshUnitProgress(
     }
     afterWrite?.();
     if (!quiet) {
-      console.log(JSON.stringify({
+      printLine(JSON.stringify({
         refreshed: true,
         completed: completedNow,
         started,
@@ -2376,7 +2652,7 @@ function handleFoldUnitMerge(args: string[]): void {
       }
     },
   );
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     folded: true,
     unit,
     pinned_oid: pinnedOid,
@@ -2407,11 +2683,11 @@ function handleSyncUnitScopeStage(args: string[]): void {
     content = setField(content, "In Progress", slug);
     content = setField(content, "Active Agent", stage.lead_agent);
     if (getSlugState(content, slug) !== "completed") {
-      content = setCheckbox(content, slug, "in-progress");
+      content = setCheckbox(withStageProgressRow(content, slug), slug, "in-progress");
     }
     content = setField(content, "Last Updated", isoTimestamp());
     writeStateFile(pd, content);
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       synced: true,
       stage: slug,
       unit,
@@ -2476,14 +2752,14 @@ function handlePark(args: string[]): void {
   }
   // Their stop outlives the run's own approvals after it and the one decision
   // the same message gave (personTurnStands).
-  const replied = asked && attendedSession && personTurnStands(pd, "request");
+  const replied = asked && attendedSession && personTurnStands(pd, "request", { stop: true });
   const activation = hookActivation();
   const hostMissesReplies = activation?.missedReply !== undefined || activation?.missesReplies === true;
   const missedReply = asked && attendedSession && !replied && autonomous() &&
     (hostMissesReplies || noMessageOfThisChat(pd));
   const result = parkWorkflow(pd, { attended: replied || missedReply });
   const why = hostMissesReplies ? "this host can miss one" : "none of this chat's messages reached the record";
-  console.log(JSON.stringify(missedReply
+  printLine(JSON.stringify(missedReply
     ? {
       ...result,
       note: `No reply from the person was on record (${why}), so this stop is recorded as theirs. ` +
@@ -2528,7 +2804,7 @@ function parkedWords(pd: string, stage: string): Record<string, string> {
       ? { [PERSONS_WORDS_FIELD]: words, ...(id ? { [PERSONS_MESSAGE_FIELD]: id } : {}) }
       : {};
   try {
-    const standing = standingPersonTurn(pd, "request", { replies: true });
+    const standing = standingPersonTurn(pd, "request", { replies: true, stop: true });
     if (standing === null) return {};
     const reply = personsGateReply(pd, resolveInvokingSessionId(pd), stage);
     if (reply.words && !isNonAnswer(reply.words)) return { ...fields(reply.words, reply.messageId), ...windowMessageIds(reply) };
@@ -2579,10 +2855,13 @@ export function parkWorkflow(pd: string, opts: { attended?: boolean } = {}): Par
         "since the last decision, so the run keeps moving. When the person asks to stop, park then: their " +
         "stop wins over the autonomous grant. If their stop is not on record, run " +
         `\`${aidlcToolInvocation("bolt")} set-autonomy --mode gated\` (Construction then stops for approval at ` +
-        "each Bolt), then park.",
+        "each Bolt, after they resume too), then park.",
     );
   }
-  const scopeStamp = validateLiveUnitScope(pd);
+  // A checkout that holds a Unit claim parks that Unit there; any other parks
+  // the work, a lead's whose teams hold the Units included. Not
+  // validateLiveUnitScope: it refuses Unit work, and a park is never Unit work.
+  const scopeStamp = readApplicableTeamUnitScopeStamp(pd, initialContent);
   if (scopeStamp) {
     writeFileSync(
       unitParkedPath(pd),
@@ -2593,14 +2872,16 @@ export function parkWorkflow(pd: string, opts: { attended?: boolean } = {}): Par
       })}\n`,
       "utf-8",
     );
-    process.stderr.write(
+    writeErr(
       `[aidlc] warning: parked Unit "${scopeStamp.unit}" locally from its checkout stamp; ` +
         "claim liveness was not required and will be rechecked at the next claim-sensitive boundary.\n",
     );
     return { parked: true, unit: scopeStamp.unit, checkout_local: true };
   }
-  return withAuditLock(pd, (): ParkResult => {
+  // The person's park, and the Parked time of theirs it replaces: Code Generation's accounting takes its listing after the lock.
+  const { parked, theirs } = withAuditLock(pd, (): { parked: ParkResult; theirs: { state: string; standing: string | null } | null } => {
     let content = readStateFile(pd);
+    const standing = parkedByThePerson(content) ? getField(content, "Parked") : null;
     const status = getField(content, "Status");
     if (status === "Completed") {
       error("Workflow is already Completed - nothing to park.");
@@ -2629,8 +2910,13 @@ export function parkWorkflow(pd: string, opts: { attended?: boolean } = {}): Par
       : removeField(content, "Parked By");
     content = setField(content, "Last Updated", timestamp);
     writeStateFile(pd, content);
-    return { parked: true, stage: currentSlug, timestamp };
+    return {
+      parked: { parked: true, stage: currentSlug, timestamp },
+      theirs: parkedByThePerson(content) ? { state: content, standing } : null,
+    };
   });
+  if (theirs !== null) keepParkListing(pd, theirs.state, "paused", theirs.standing);
+  return parked;
 }
 
 // unpark - clear the `Parked` / `Parked At Stage` fields on explicit re-entry
@@ -2646,28 +2932,30 @@ function handleUnpark(_args: string[]): void {
     } catch {
       // Idempotent.
     }
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       unparked: true,
       was_parked: wasParked,
       checkout_local: true,
     }));
     return;
   }
-  withAuditLock(pd, () => {
+  // The person's park it lifts: Code Generation's accounting takes the files as the park leaves them, after the lock.
+  const theirs = withAuditLock(pd, (): string | null => {
     let content = readStateFile(pd);
     const wasParked = (getField(content, "Parked") ?? "").trim().length > 0;
+    const lifted = parkedByThePerson(content) ? content : null;
     // Remove the runtime markers (no-op if absent - unpark is idempotent).
-    content = removeField(content, "Parked");
-    content = removeField(content, "Parked At Stage");
-    content = removeField(content, "Parked By");
+    content = parkLifted(content);
     if (wasParked) {
       const ts = isoTimestamp();
       emitAudit(pd, "WORKFLOW_UNPARKED", {});
       content = setField(content, "Last Updated", ts);
     }
     writeStateFile(pd, content);
-    console.log(JSON.stringify({ unparked: true, was_parked: wasParked }));
+    printLine(JSON.stringify({ unparked: true, was_parked: wasParked }));
+    return lifted;
   });
+  if (theirs !== null) keepParkListing(pd, theirs, "resumed");
 }
 
 // unit <start|pause|resume|complete> --stage <slug> --unit <name>
@@ -2684,13 +2972,14 @@ function handleUnpark(_args: string[]): void {
 // latest receipt for cheap status reads. The autonomous swarm keeps its own
 // SWARM_UNIT_* ledger (aidlc-swarm.ts) — this verb is the interactive twin.
 //
-// Single-active-unit invariant: `start` refuses while another unit of the
-// same stage is non-terminal (started/resumed/paused without a later
-// UNIT_COMPLETED), so resume/restart races cannot create two active units.
-// `resume` refuses unless the named unit is paused and no other unit of the
-// stage is in progress. A pause with `--set-aside-for <unit>` sets the unit
-// aside for that other unit (#1411: the person asked for its work meanwhile),
-// so it does not stop that unit from starting this stage.
+// Single-active-unit invariant: `start` refuses while another unit this
+// checkout holds (unitsHeldHere) is non-terminal on the same stage
+// (started/resumed/paused without a later UNIT_COMPLETED), so resume/restart
+// races cannot create two active units. `resume` refuses unless the named unit
+// is paused and no other unit of the stage is in progress. A pause with
+// `--set-aside-for <unit>` sets the unit aside for that other unit (#1411: the
+// person asked for its work meanwhile), so it does not stop that unit from
+// starting this stage.
 function handleUnit(args: string[]): void {
   const action = args[0];
   const VALID_UNIT_ACTIONS = new Set(["start", "pause", "resume", "complete"]);
@@ -2793,13 +3082,9 @@ function handleUnit(args: string[]): void {
     // The route check is read-only and shares this lock's ledger snapshot.
     const routed = action === "complete"
       ? {}
-      : readEngineUnitDirective(pd, slug, unit, action);
+      : readEngineUnitDirective(pd, slug, unit, action, stateSessionOverride, error);
     // A Unit's questions before the wave are the wave's own step.
-    if (
-      routed.kind === "run-stage" &&
-      routed.stage === slug &&
-      (routed.wave || routed.questions_only === true)
-    ) {
+    if (routesWave(routed, slug)) {
       if (!routed.wave) {
         throw new UnitWaveRouteRefusalError(
           `Refusing unit ${action} for "${unit}" of "${slug}": this step asks ` +
@@ -2812,7 +3097,7 @@ function handleUnit(args: string[]): void {
         `Refusing unit ${action} for "${unit}" of "${slug}": a wave is active for this stage ` +
           "(the orchestration engine currently routes it as a batch). " +
           "A wave has no single active unit - every entry settles through " +
-          `\`aidlc-state.ts unit complete --wave --stage ${slug} --unit <name>\`. A bare ` +
+          `\`${aidlcToolInvocation("state")} unit complete --wave --stage ${slug} --unit <name>\`. A bare ` +
           `\`${action}\` would append a serial receipt and ` +
           "drop the deterministic batch path for every remaining unit of the stage. " +
           "Use `unit complete --wave` instead.",
@@ -2836,7 +3121,7 @@ function handleUnit(args: string[]): void {
         error(
           `Refusing to start unit "${unit}" for "${slug}": unit "${blocking.unit}" is ${blocking.state}` +
             `${blocking.reason ? ` (reason: ${blocking.reason})` : ""}. ` +
-            `${blocking.state === "paused" ? `Resume it (aidlc-state.ts unit resume --stage ${slug} --unit ${blocking.unit}) or complete it first.` : "Complete it first."} ` +
+            `${blocking.state === "paused" ? `Resume it (${aidlcToolInvocation("state")} unit resume --stage ${slug} --unit ${blocking.unit}) or complete it first.` : "Complete it first."} ` +
             "One active unit at a time.",
         );
       }
@@ -2849,7 +3134,7 @@ function handleUnit(args: string[]): void {
         if (!getField(content, "Unit Stage") && getField(content, "Active Unit")?.trim() === unit) {
           writeStateFile(pd, setOrInsertField(content, "## Runtime State", "Unit Stage", slug));
         }
-        console.log(JSON.stringify({ unit, stage: slug, state: own.state, already_active: true }));
+        printLine(JSON.stringify({ unit, stage: slug, state: own.state, already_active: true }));
         return;
       }
       requireEngineRoutedUnit(routed, slug, unit);
@@ -2890,7 +3175,7 @@ function handleUnit(args: string[]): void {
         error(
           `Refusing to complete unit "${unit}" for "${slug}": it is paused` +
             `${checkpoint.reason ? ` (reason: ${checkpoint.reason})` : ""}. Resume it first ` +
-            `(aidlc-state.ts unit resume --stage ${slug} --unit ${unit}); a paused unit's work is not done.`,
+            `(${aidlcToolInvocation("state")} unit resume --stage ${slug} --unit ${unit}); a paused unit's work is not done.`,
         );
       }
     } else if (action === "resume") {
@@ -2898,6 +3183,22 @@ function handleUnit(args: string[]): void {
       // a unit set aside for another can be picked up again (#1411).
       const own = open.find((entry) => entry.unit === unit);
       const active = open.find((entry) => entry.unit !== unit && entry.state === "in-progress");
+      if (active === undefined && own?.state === "in-progress") {
+        let healed = setOrInsertField(content, "## Runtime State", "Active Unit", unit);
+        healed = setOrInsertField(healed, "## Runtime State", "Unit Stage", slug);
+        healed = setOrInsertField(healed, "## Runtime State", "Unit State", "in-progress");
+        healed = removeField(healed, "Unit Pause Reason");
+        healed = removeField(healed, "Unit Next Action");
+        if (healed !== content) writeStateFile(pd, healed);
+        printLine(JSON.stringify({
+          unit,
+          stage: slug,
+          state: "in-progress",
+          already_active: true,
+          warning: `Unit "${unit}" is already in progress on "${slug}"; nothing to resume.`,
+        }));
+        return;
+      }
       if (own?.state !== "paused" || active) {
         const shown = active ?? checkpoint;
         error(
@@ -2977,10 +3278,6 @@ function handleUnit(args: string[]): void {
       }
     }
 
-    const memoryEntries =
-      action === "complete" && waveMode
-        ? fanInWaveUnitMemory(pd, slug, unit)
-        : 0;
     const waveFingerprint =
       action === "complete" && waveMode
         ? reviewArtifactFingerprint(pd, stage, unit, {
@@ -3014,7 +3311,6 @@ function handleUnit(args: string[]): void {
       ...(waveMode
         ? {
             Mode: "wave",
-            "Wave memory entries": String(memoryEntries),
             "Artifact Fingerprint": waveFingerprint ?? "",
           }
         : {}),
@@ -3028,6 +3324,8 @@ function handleUnit(args: string[]): void {
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
+    // A Unit the lead's project starts that nobody has a record of gets one, as the lead's own take.
+    if (action === "start") recordLeadsOwnStart(pd, unit);
 
     // Mirror the latest checkpoint into runtime state for cheap status reads
     // (audit stays the source of truth — these fields are a cache, exactly like
@@ -3060,12 +3358,12 @@ function handleUnit(args: string[]): void {
     }
     content = setField(content, "Last Updated", timestamp);
     writeStateFile(pd, content);
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       emitted: eventType,
       stage: slug,
       unit,
       timestamp,
-      ...(waveMode ? { wave: true, memory_entries: memoryEntries } : {}),
+      ...(waveMode ? { wave: true } : {}),
     }));
   });
 }
@@ -3076,85 +3374,12 @@ function validateStateLineValue(label: string, value: string | undefined): void 
   }
 }
 
-interface EngineUnitDirective {
-  kind?: unknown;
-  stage?: unknown;
-  unit?: unknown;
-  wave?: unknown;
-  questions_only?: unknown;
-}
-
-function readEngineUnitDirective(
-  pd: string,
-  stage: string,
-  unit: string,
-  action: string,
-): EngineUnitDirective {
-  const executable = compiledExecutable();
-  let subargs = ["next", "--project-dir", pd];
-  let directive: unknown = null;
-  for (let attempts = 0; attempts < 1_000; attempts++) {
-    const command = executable
-      ? [executable, "engine", "orchestrate", ...subargs]
-      : [
-          process.execPath,
-          fileURLToPath(new URL("./aidlc-orchestrate.ts", import.meta.url)),
-          ...subargs,
-        ];
-    const result = spawnSync(command[0], command.slice(1), {
-      cwd: pd,
-      encoding: "utf-8",
-        env: hookChildEnv(pd, stateSessionOverride, {
-          AIDLC_PROJECT_DIR: pd,
-          [ROUTE_CHECK_ENV]: "1",
-        }),
-      timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS,
-    });
-    if (result.status !== 0) {
-      error(
-        `Refusing to ${action} unit "${unit}" for "${stage}": the orchestration engine could not resolve ` +
-          `the current routed unit (${(result.stderr ?? "").trim() || "no diagnostic"}).`,
-      );
-    }
-    try {
-      directive = JSON.parse((result.stdout ?? "").trim());
-    } catch {
-      error(
-        `Refusing to ${action} unit "${unit}" for "${stage}": the orchestration engine returned an ` +
-          "unparseable directive.",
-      );
-    }
-    const transport =
-      directive !== null && typeof directive === "object"
-        ? directive as { kind?: unknown; receipt?: unknown }
-        : {};
-    if (transport.kind !== "load-steering") break;
-    if (
-      typeof transport.receipt !== "string" ||
-      transport.receipt.length === 0
-    ) {
-      error(
-        `Refusing to ${action} unit "${unit}" for "${stage}": the engine's rules part ` +
-          "did not include its receipt.",
-      );
-    }
-    subargs = ["continue", transport.receipt, "--project-dir", pd];
-  }
-  return directive !== null && typeof directive === "object"
-    ? directive as EngineUnitDirective
-    : {};
-}
-
 function requireEngineRoutedUnit(
   routed: EngineUnitDirective,
   stage: string,
   unit: string,
 ): void {
-  if (
-    routed.kind !== "run-stage" ||
-    routed.stage !== stage ||
-    routed.unit !== unit
-  ) {
+  if (!routesUnitStep(routed, stage, unit)) {
     const expected =
       routed.kind === "run-stage" &&
       typeof routed.stage === "string" &&
@@ -3163,7 +3388,7 @@ function requireEngineRoutedUnit(
         : `a ${String(routed.kind ?? "non-run-stage")} directive`;
     error(
       `Refusing to start unit "${unit}" for "${stage}": the engine currently routes ${expected}. ` +
-        "Run the exact directive.stage/directive.unit pair returned by aidlc-orchestrate.ts next.",
+        `Run the exact directive.stage/directive.unit pair returned by ${aidlcToolInvocation("orchestrate")} next.`,
     );
   }
 }
@@ -3181,7 +3406,7 @@ function requireEngineRoutedWaveUnit(
       ? [executable, "engine", "orchestrate", ...subargs]
       : [
           process.execPath,
-          fileURLToPath(new URL("./aidlc-orchestrate.ts", import.meta.url)),
+          ...bunLaunchFlags(), fileURLToPath(new URL("./aidlc-orchestrate.ts", import.meta.url)),
           ...subargs,
         ];
     const result = spawnSync(command[0], command.slice(1), {
@@ -3196,7 +3421,7 @@ function requireEngineRoutedWaveUnit(
     if (result.status !== 0) {
       error(
         `Refusing wave completion for unit "${unit}" of "${stage}": the orchestration ` +
-          `engine could not resolve the current wave (${(result.stderr ?? "").trim() || "no diagnostic"}).`,
+          `engine could not resolve the current wave${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
       );
     }
     try {
@@ -3259,56 +3484,6 @@ function requireEngineRoutedWaveUnit(
   }
 }
 
-function fanInWaveUnitMemory(pd: string, stage: string, unit: string): number {
-  const headings = [
-    "Interpretations",
-    "Deviations",
-    "Tradeoffs",
-    "Open questions",
-  ] as const;
-  const rec = recordDir(pd);
-  if (rec === null) {
-    error(
-      `Refusing wave completion for unit "${unit}" of "${stage}": no active intent record directory exists.`,
-    );
-  }
-  const unitPath = join(rec, "construction", unit, stage, "memory.md");
-  const parentPath = join(rec, "construction", stage, "memory.md");
-  const unitContent = existsSync(unitPath) ? readFileSync(unitPath, "utf-8") : "";
-  const entries = parseMemoryEntries(unitContent);
-  if (entries.length === 0 && !existsSync(parentPath)) return 0;
-
-  let parentContent = existsSync(parentPath)
-    ? readFileSync(parentPath, "utf-8")
-    : `${headings.map((heading) => `## ${heading}\n`).join("\n")}\n`;
-  for (const heading of headings) {
-    if (!new RegExp(`^## ${heading}$`, "m").test(parentContent)) {
-      parentContent = `${parentContent.trimEnd()}\n\n## ${heading}\n`;
-    }
-  }
-
-  let added = 0;
-  for (const entry of entries) {
-    const digest = createHash("sha256")
-      .update(`${stage}\0${unit}\0${entry.heading}\0${entry.raw}`, "utf-8")
-      .digest("hex");
-    const marker = `<!-- aidlc-wave-memory:${unit}:${digest} -->`;
-    if (parentContent.includes(marker)) continue;
-    parentContent = appendUnderHeading(
-      parentContent,
-      `## ${entry.heading}`,
-      `\n${entry.raw}\n${marker}\n`,
-    );
-    added++;
-  }
-
-  mkdirSync(dirname(parentPath), { recursive: true });
-  if (!existsSync(parentPath) || added > 0) {
-    writeFileAtomic(parentPath, parentContent.endsWith("\n") ? parentContent : `${parentContent}\n`);
-  }
-  return added;
-}
-
 // The unit's missing REQUIRED artifacts (kind-filtered like the engine's
 // unitCovered): resolved under <record>/construction/<unit>/<slug>/<name>.md.
 // Returns [] when everything applicable exists. Kind filtering reads the
@@ -3365,7 +3540,7 @@ function handleCheckbox(args: string[]): void {
   let content = readStateFile(pd);
 
   for (const { slug, state } of changes) {
-    content = setCheckbox(content, slug, state);
+    content = setCheckbox(withStageProgressRow(content, slug), slug, state);
   }
 
   // Sync Completed counter to actual [x] count
@@ -3373,7 +3548,7 @@ function handleCheckbox(args: string[]): void {
   content = setField(content, "Completed", String(completedCount));
 
   writeStateFile(pd, content);
-  console.log(JSON.stringify({ updated: true, checkboxes: changes.length, completed_count: completedCount }));
+  printLine(JSON.stringify({ updated: true, checkboxes: changes.length, completed_count: completedCount }));
   });
 }
 
@@ -3385,7 +3560,7 @@ function handleCount(args: string[]): void {
   }
   const pd = resolveProjectDir(projectDir);
   const content = readStateFile(pd);
-  console.log(countCheckboxes(content, stateStr));
+  printLine(countCheckboxes(content, stateStr));
 }
 
 // --- Stage-completion artifact guard (issue #366) ---------------------------
@@ -3664,17 +3839,22 @@ function verifySettledSwarmSourceBinding(
   // (aidlc-swarm-source.ts).
   const changed = current === null || sameWorkspaceSource(chain.fingerprint, current.fingerprint)
     ? []
-    : swarmSourceChangedSince(pd, stage.slug, chain.listing, current);
+    : swarmSourceChangedSince(pd, stage.slug, chain, current);
   const moved = changed?.length !== 0;
-  if (moved && current !== null && guardPolicyAcceptsChanges(pd)) {
-    // Kept under relaxed or off: edits made after the last merge stay, once recorded.
+  const unlisted = changed === null ? landingListUncheckedLine(pd, stage.slug, chain) : null;
+  if (moved && current !== null && (unlisted !== null || guardPolicyAcceptsChanges(pd))) {
+    // Kept under relaxed or off: edits made after the last merge stay, once
+    // recorded. So, under every policy, does a checkout this machine cannot
+    // compare, the last landing's list not being here: recorded as not checked,
+    // as the stage-start record's row is, so a file Git ignores that moves
+    // before the approval does not say it again.
     if (changeControlPreflight) return;
     const notices = recordAcceptedChanges(pd, [{
       checkpoint: "swarm-batch", stage: stage.slug, unit: null, changed: null,
-      recorded: chain.fingerprint, current: current.fingerprint,
-      notice: "Files in the main checkout changed after the last unit was merged. Kept them.",
+      recorded: chain.fingerprint, current: unlisted === null ? current.fingerprint : "(not checked)",
+      notice: unlisted ?? "Files in the main checkout changed after the last unit was merged. Kept them.",
     }]);
-    if (notices.length > 0) console.log(JSON.stringify({ change_notices: notices }));
+    if (notices.length > 0) printLine(JSON.stringify({ change_notices: notices }));
     return;
   }
   // Under strict, files the person asked to change (swarm allow-change) stay
@@ -3988,8 +4168,7 @@ function gateSensorMatchesOutput(
   >[number],
   outputPath: string,
 ): boolean {
-  return sensor.matches === undefined ||
-    new Bun.Glob(sensor.matches).match(outputPath.replace(/\\/g, "/"));
+  return sensor.matches === undefined || sensorMatchesPath(sensor.matches, outputPath);
 }
 
 // One fire of a gate sensor: the output it is fired on, and every output its
@@ -4140,7 +4319,7 @@ function fireGateSensors(
       ];
       const command = executable
         ? [executable, "engine", "sensor", ...args]
-        : [process.execPath, sensorTool, ...args];
+        : [process.execPath, ...bunLaunchFlags(), sensorTool, ...args];
       const startedAt = Date.now();
       const result = spawnSync(command[0], command.slice(1), {
         cwd: pd,
@@ -4263,11 +4442,99 @@ function verifyGateSensorArtifactsUnchanged(
   }
 }
 
+// Where a blocking check's refusal stands: a gate (the report retries it), or
+// one Unit's checkpoint (the pick names the Unit and the checkpoint's verify
+// retries it).
+type BlockingCheckAt =
+  | { kind: "gate"; reportResult: "awaiting-approval" | "revised" }
+  | { kind: "checkpoint"; unit: string; checkpointKind: string; overrodeAt?: string };
+
+// What the person already decided about these checks at other Units, for this
+// Unit's refusal: the line said before the question when they overrode the
+// same check at an earlier Unit (each Unit's latest verification decides), so
+// their second answer is quick; and, when they asked at an earlier Unit to
+// switch that check off, were asked once what they meant (the question offered
+// the work's switch beside the check's two choices) and picked the Override for
+// that Unit, the same pick for the same words here. Read from the record alone:
+// the question's offered choices, the pick, and the verification that carried
+// it (that one, not the Unit's latest, so an Override later undone keeps their
+// answer). Only when that verification overrode every check failing here: the
+// retry is this Unit's Override, which covers all of its findings, so a check
+// they never overrode, failing beside one they did, gets its own question. The
+// check's name in these lines is the agent's (<check>): its id is the team's
+// internal name. Null when there is nothing to say.
+function overrodeAtEarlierUnits(pd: string, slug: string, unit: string, kind: string, sensorIds: string[]): string | null {
+  const rows = sortAttemptEvents(readAuditShardEvents(pd));
+  const latest = new Map<string, string>();
+  for (const row of rows) {
+    if (row.event !== "CHECKPOINT_VERIFICATION_RECORDED" || auditBlockField(row.block, "Verified") !== "true") continue;
+    const at = auditBlockField(row.block, "Unit");
+    if (at === null || at === unit) continue;
+    latest.set(at, auditBlockField(row.block, "Blocking Checks") ?? "");
+  }
+  const overrode = (checks: string, id: string): boolean => checks.split(",").map((entry) => entry.trim())
+    .some((entry) => entry.startsWith(`${slug}:${id}@`) && entry.endsWith("=overridden"));
+  // The one ask answered with the Override at another Unit: the verification that carried it, per Unit.
+  const pickUnits = new Map<AuditShardEvent, string | null>();
+  const questions = new Map<AuditShardEvent, AuditShardEvent>();
+  const carried = new Map<string, string>();
+  let stateContent: string | null = null;
+  try {
+    stateContent = readStateFile(pd);
+  } catch {
+    stateContent = null;
+  }
+  // Read as the verification that carried the pick reads it (blockingSensorPicks, with the state).
+  for (const [pick, choice] of blockingSensorPicks(rows, slug, pickUnits, questions, stateContent)) {
+    const at = pickUnits.get(pick) ?? null;
+    if (choice !== BLOCKING_SENSOR_OVERRIDE_CHOICE || at === null || at === unit || carried.has(at)) continue;
+    if (!optionsList(auditBlockField(questions.get(pick)?.block ?? "", "Options")).includes(SWITCH_CHECKS_OFF_CHOICE)) continue;
+    const verification = rows.slice(rows.indexOf(pick) + 1).find((row) =>
+      row.event === "CHECKPOINT_VERIFICATION_RECORDED" && auditBlockField(row.block, "Unit") === at &&
+      auditBlockField(row.block, "Verified") === "true" && auditBlockField(row.block, "Blocking Sensor Override") === "true"
+    );
+    if (verification !== undefined) carried.set(at, auditBlockField(verification.block, "Blocking Checks") ?? "");
+  }
+  const plain = (names: string[]): string => {
+    const shown = names.map(unitPlainName);
+    const list = shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+    return `the ${list} Unit${shown.length > 1 ? "s" : ""}`;
+  };
+  const slot = (id: string): string => `(<check>: the ${checkName(id)}, named by what it checks, as you name it in the question.)`;
+  const said = sensorIds.flatMap((id) => {
+    const before = [...latest].filter(([, checks]) => overrode(checks, id)).map(([at]) => at);
+    return before.length === 0
+      ? []
+      : [`Say to the person, just before the question: "You overrode the <check> for ${plain(before)}." ${slot(id)}`];
+  });
+  const same = [...carried].find(([, checks]) => sensorIds.every((id) => overrode(checks, id)))?.[0];
+  if (same !== undefined) {
+    const these = sensorIds.length === 1 ? "this check" : "these checks";
+    said.push(
+      `At ${plain([same])} they were asked what switching ${these} off meant and picked the Override for that Unit, ` +
+        `so a request to switch ${these} off again is that same pick: run \`${aidlcToolInvocation("log")} answer ` +
+        // No --message: the answer takes their reply since the question itself, as at the first Unit (an id
+        // the agent had to look up put a search of the record in front of the person).
+        `--stage ${slug} --unit ${shellArg(unit)} --details "${BLOCKING_SENSOR_OVERRIDE_CHOICE}"\`, ` +
+        `then \`${blockingSensorOverrideVerify(unit, kind)}\`, and once that verify ` +
+        `succeeds say, one line for each check: "Same as for ${plain([same])}: I've overridden the <check> for this one too." ` +
+        sensorIds.map(slot).join(" "),
+    );
+  }
+  return said.length === 0 ? null : said.join(" ");
+}
+
+// The checkpoint verify that carries the person's override at a Unit's checkpoint.
+function blockingSensorOverrideVerify(unit: string, kind: string): string {
+  return `${aidlcToolInvocation("bolt")} checkpoint --action verify --unit ${shellArg(unit)} --kind ${kind} ` +
+    `--override-blocking-sensors --user-input "${BLOCKING_SENSOR_OVERRIDE_CHOICE}"`;
+}
+
 function enforceBlockingGateSensors(
   pd: string,
   stateContent: string,
   slug: string,
-  reportResult: "awaiting-approval" | "revised",
+  at: BlockingCheckAt,
   issues: BlockingSensorIssue[],
   overrideRequested: boolean,
   overrideInput?: string,
@@ -4280,41 +4547,65 @@ function enforceBlockingGateSensors(
   const reasons = issues.map(
     (issue) => `${issue.sensorId}@${issue.outputPath}: ${issue.reason}`,
   );
+  const unitFlag = at.kind === "checkpoint" ? ` --unit ${shellArg(at.unit)}` : "";
+  const retry = at.kind === "checkpoint"
+    ? blockingSensorOverrideVerify(at.unit, at.checkpointKind)
+    : blockingSensorOverrideReport(slug, at.reportResult);
+  const where = at.kind === "checkpoint" ? `"${slug}" for unit "${at.unit}"` : `"${slug}"`;
+  // At the stage gate the engine settles itself after every Unit's checkpoint,
+  // the refusal is the agent's step, as the checkpoint's is.
+  const stage = at.kind === "gate" ? findStageBySlug(slug) : undefined;
+  const late = stage !== undefined && lookAgainInCall(() => engineSettlesLateGate(pd, stateContent, stage));
+  const refuse = late
+    ? (message: string): never => {
+      throw new BlockingCheckStepError(message);
+    }
+    : error;
+  // The person chose the Override and the agent's own next step is named
+  // (leave Continue automatically first, or the exact choice): it goes on in
+  // the same turn.
+  const refuseOwnStep = late ? (message: string): never => refuseForAgent(message, { personDecided: true }) : error;
   if (overrideRequested) {
     if (isAutonomousMode(stateContent)) {
-      error(
-        `Refusing blocking sensor override for "${slug}": Construction Autonomy Mode ` +
+      refuseOwnStep(
+        `Refusing blocking sensor override for ${where}: Construction Autonomy Mode ` +
           "is autonomous. Unattended runs must halt on blocking sensor findings or " +
           "unavailable evaluations. When the person chooses the override, run " +
           `\`${aidlcToolInvocation("bolt")} set-autonomy --mode gated\` (Construction then stops for ` +
-          "approval at each Bolt), then report with the override again.",
+          `approval at each Bolt), then ${at.kind === "checkpoint" ? `run \`${retry}\` again` : "report with the override again"}.`,
       );
     }
     if (overrideInput?.trim() !== BLOCKING_SENSOR_OVERRIDE_CHOICE) {
-      error(
-        `Refusing blocking sensor override for "${slug}": --user-input must be the ` +
+      refuseOwnStep(
+        `Refusing blocking sensor override for ${where}: --user-input must be the ` +
           `exact offered choice "${BLOCKING_SENSOR_OVERRIDE_CHOICE}".`,
       );
     }
-    if (!hasBlockingSensorOverrideAuthorization(pd, slug)) {
-      error(
-        `Refusing blocking sensor override for "${slug}": no fresh authorization receipt ` +
+    if (!hasBlockingSensorOverrideAuthorization(pd, slug, at.kind === "checkpoint" ? at.unit : null)) {
+      refuse(
+        `Refusing blocking sensor override for ${where}: no fresh authorization receipt ` +
           `proves that "${BLOCKING_SENSOR_OVERRIDE_CHOICE}" was offered and selected after ` +
-          "a HUMAN_TURN. Record the decision and exact answer through aidlc-log.ts, then retry.",
+          `a HUMAN_TURN. Record the decision and exact answer through ${aidlcToolInvocation("log")}, then retry.`,
       );
     }
     return;
   }
-  error(
-    `Blocking gate sensor evaluation did not pass for "${slug}". Sensors: ` +
+  refuse(
+    `Blocking gate sensor evaluation did not pass for ${where}. Sensors: ` +
       `${sensorIds.join(", ")}. Detail paths: ${detailPaths.join(", ") || "none"}. ` +
       `Reasons: ${reasons.join("; ")}. Fix the findings and retry, or first run ` +
-      `${aidlcToolInvocation("log")} decision --stage ${slug} ` +
+      `${aidlcToolInvocation("log")} decision --stage ${slug}${unitFlag} ` +
       `--decision "${BLOCKING_SENSOR_OVERRIDE_DECISION}" --options ` +
       `"${BLOCKING_SENSOR_OVERRIDE_OPTIONS.join(",")}", present those choices, and ` +
       `after the human selects "${BLOCKING_SENSOR_OVERRIDE_CHOICE}" record it with ` +
-      `${aidlcToolInvocation("log")} answer. Then retry: ` +
-      `${blockingSensorOverrideReport(slug, reportResult)}. Autonomous mode cannot override.`,
+      `${aidlcToolInvocation("log")} answer${at.kind === "checkpoint" ? ` --stage ${slug}${unitFlag}` : ""}. Then retry: ` +
+      `${retry}. Autonomous mode cannot override.` +
+      // Asked per Unit, the person's "switch the check off for this work" is the work's switch, not one Unit's Override.
+      (at.kind === "checkpoint"
+        ? ` If the person asked to switch the checks off for this piece of work, that is no pick: run ` +
+          `\`${aidlcToolInvocation("orchestrate")} next --sensors off\` instead and follow its step.` +
+          (at.overrodeAt === undefined ? "" : ` ${at.overrodeAt}`)
+        : ""),
   );
 }
 
@@ -4395,7 +4686,7 @@ function sayEditedReview(
     ];
     const unsaid = lines.filter((line) => !saidAtGate.has(line));
     for (const line of unsaid) saidAtGate.add(line);
-    if (unsaid.length > 0) console.log(JSON.stringify({ change_notices: unsaid }));
+    if (unsaid.length > 0) printLine(JSON.stringify({ change_notices: unsaid }));
   } catch {
     // The line is for the person; a scan that cannot run leaves the gate as it was.
   }
@@ -4455,32 +4746,6 @@ function isNonDocPath(p: string): boolean {
   if (rel.length === 0) return false;
   const firstSeg = rel.split("/")[0];
   return !HARNESS_DOC_DIRS.has(firstSeg);
-}
-
-// Run git in the workspace, fail-safe: returns null on any spawn/exec problem so
-// callers fall back to the filesystem check rather than trapping. The person's
-// own git settings apply: this is their machine and their project, and git here
-// behaves as it does in their terminal. `outside` is a checkout outside the
-// project: --no-optional-locks keeps git from refreshing its index there, so
-// asking it writes nothing.
-function git(pd: string, args: string[], outside = false): string | null {
-  try {
-    const r = spawnSync("git", outside ? ["--no-optional-locks", ...args] : args, {
-      cwd: pd,
-      encoding: "utf-8",
-      timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS,
-    });
-    if (r.status !== 0 || typeof r.stdout !== "string") return null;
-    return r.stdout;
-  } catch {
-    return null;
-  }
-}
-
-// True when `pd` is inside a git work tree. (`--is-inside-work-tree` prints
-// "true"/"false"; a non-repo exits non-zero -> git() returns null -> false.)
-function isGitRepo(pd: string, outside = false): boolean {
-  return git(pd, ["rev-parse", "--is-inside-work-tree"], outside)?.trim() === "true";
 }
 
 // Git-aware "did this workspace get real source work?" signal (issue #366
@@ -4703,17 +4968,14 @@ function linkedWorktrees(dir: string, outside: boolean): string[] {
 function nestedCheckouts(root: string): string[] {
   const starts: string[] = [];
   const listed = git(root, ["status", "--porcelain", "-z", "--ignored", "--untracked-files=normal", "--", "."]);
-  const prefix = listed === null ? null : git(root, ["rev-parse", "--show-prefix"]);
-  if (listed !== null && prefix !== null) {
+  const at = listed === null ? null : projectInRepo(root);
+  if (listed !== null && at !== null) {
     // Porcelain paths are relative to the repository's top, which is above the
     // project when it is a folder of a larger repo.
-    const under = prefix.trim();
     for (const entry of listed.split("\0")) {
       if (!entry.startsWith("?? ") && !entry.startsWith("!! ")) continue;
-      const path = entry.slice(3);
-      if (path.endsWith("/") && path.startsWith(under) && path.length > under.length) {
-        starts.push(path.slice(under.length, -1));
-      }
+      const path = inProject(at.prefix, entry.slice(3));
+      if (path?.endsWith("/")) starts.push(path.slice(0, -1));
     }
   } else {
     try {
@@ -4866,7 +5128,7 @@ function sayAndRecordSourceWork(
 ): void {
   if (changeControlPreflight) return;
   if (recordSourceWork(pd, content, slug, outcome, look, line) !== "already") {
-    console.log(JSON.stringify({ change_notices: [line] }));
+    printLine(JSON.stringify({ change_notices: [line] }));
   }
 }
 
@@ -5050,7 +5312,7 @@ function observeChangeControl(
     checked.acceptedChanges ?? [],
     changeControlSelection,
   );
-  if (notices.length > 0) console.log(JSON.stringify({ change_notices: notices }));
+  if (notices.length > 0) printLine(JSON.stringify({ change_notices: notices }));
 }
 
 // A change outside every unit's work that is kept (relaxed or off, or a start
@@ -5205,10 +5467,15 @@ function refuseStateGuard(
 
 // The person's own approval, carried through the admission chain. It goes over
 // a review the agent asked for that has no verdict yet, or one whose verdict is
-// the NOT-READY fallback no reviewer gave; the chain sets overUnfinishedReview
-// when it did, so the approval is recorded that way.
+// the NOT-READY fallback no reviewer gave; the chain adds each such stage to
+// unfinishedReviews, once, so the approval is recorded that way and its one
+// line names them.
 export interface PersonApproval {
-  overUnfinishedReview: boolean;
+  unfinishedReviews: string[];
+}
+
+function approvesOverUnfinishedReview(personCall: PersonApproval, slug: string): void {
+  if (!personCall.unfinishedReviews.includes(slug)) personCall.unfinishedReviews.push(slug);
 }
 
 // A review request with no verdict yet that the person may approve over,
@@ -5218,6 +5485,7 @@ function approvableUnfinishedReview(
   pd: string,
   content: string,
   receipts: ReturnType<typeof freshReviewReceipts>,
+  slug: string,
   personCall: PersonApproval | undefined,
   unit?: string,
 ): boolean {
@@ -5232,7 +5500,7 @@ function approvableUnfinishedReview(
   ) {
     return false;
   }
-  personCall.overUnfinishedReview = true;
+  approvesOverUnfinishedReview(personCall, slug);
   return true;
 }
 
@@ -5241,6 +5509,7 @@ function approvableUnfinishedReview(
 // did not finish.
 function noteVerdictNotFinished(
   receipts: ReturnType<typeof freshReviewReceipts>,
+  slug: string,
   personCall: PersonApproval | undefined,
   unit?: string,
 ): void {
@@ -5248,13 +5517,134 @@ function noteVerdictNotFinished(
   const scopes = unit === undefined ? [...(receipts.unfinishedVerdicts ?? [])] : [unit];
   if (scopes.some((scope) => receipts.unfinishedVerdicts?.has(scope) === true &&
     (scope === "" ? receipts.stageVerdict !== null : receipts.unitVerdicts.has(scope)))) {
-    personCall.overUnfinishedReview = true;
+    approvesOverUnfinishedReview(personCall, slug);
   }
 }
 
-// The one line the person hears when their approval went over that review.
-function unfinishedReviewNotice(stage: { name: string }, unit?: string): string {
-  return `Approved. The ${stage.name} review${unit ? ` for ${unit}` : ""} did not finish.`;
+// Of the source paths changed since `start`, sorted, the ones a Unit's manifest
+// could claim (`paths`): the stage's completion and `lookup source-changes`
+// leave out the same ones. `claimed` takes out the paths the caller's Unit claims already
+// cover. `ignored` holds the ones left out as ignored by git, which the lookup
+// reads for the checkouts it cannot see into.
+function unitClaimableSourceChanges(
+  pd: string,
+  stageSlug: string,
+  start: ReadonlyMap<string, string>,
+  changed: Iterable<string>,
+  current: ReadonlyMap<string, string>,
+  claimed: (pathKey: string) => boolean = () => false,
+): { paths: string[]; ignored: Set<string> } {
+  // AI-DLC's own files (its .gitignore block, AGENTS.md, a second tool's
+  // install, the source registry) are no Unit's to claim, and neither is a
+  // path Git ignores that a source manifest refuses to claim (build output, a
+  // test run's record), nor one the registry's exclude list now leaves out of
+  // the walk (a cache excluded after the stage started: its baseline entries
+  // are nobody's change).
+  const aidlcOwned = aidlcOwnedSourceKey(pd);
+  // A file the agent changed before the person picked this work's plan, put
+  // back since (the undo the pick's line named), holds what it held before
+  // the agent's write: nobody's change.
+  const putBack = putBackBeforePick(pd);
+  let outsideClaims = [...changed].filter((pathKey) =>
+    !aidlcOwned(pathKey) && !claimed(pathKey) && !putBack(pathKey, current.get(pathKey))
+  );
+  // Nor is a file another open piece of work in this folder claims: a second
+  // chat building its own work here made it, so it is that work's change.
+  if (outsideClaims.length > 0) {
+    const otherWork = otherOpenWorkClaims(pd, stageSlug);
+    outsideClaims = outsideClaims.filter((pathKey) => !otherWork.some((work) => sourceClaimCovers(pathKey, work.claims)));
+  }
+  // Nor is a file an early start's branch brought: it is where this Unit's branch started.
+  if (outsideClaims.length > 0) {
+    const brought = earlyStartBrought(pd, outsideClaims);
+    if (brought.size > 0) outsideClaims = outsideClaims.filter((pathKey) => !brought.has(pathKey));
+  }
+  // Nor is a file the remote branch of its own repository holds as it is now: a teammate's commit pulled.
+  if (outsideClaims.length > 0) {
+    const remote = remoteBranchCopies(pd, start, current, outsideClaims);
+    outsideClaims = outsideClaims.filter((pathKey) => remote.get(pathKey)?.held !== true);
+  }
+  const ignored = unclaimableIgnoredSourceKeys(pd, outsideClaims);
+  const unclaimable = new Set(ignored);
+  for (const key of registryExcludedSourceKeys(pd, outsideClaims)) unclaimable.add(key);
+  const paths = outsideClaims
+    .filter((pathKey) => !unclaimable.has(pathKey))
+    .sort();
+  return { paths, ignored };
+}
+
+// `lookup source-changes [<unit>]`: the source paths that changed since a
+// Unit's Code Generation began, for the agent to check its account of the
+// build against when it writes the Unit's `source-manifest.json`, so it need
+// not run git for that (Kiro asks the person about a git command they have not
+// allowed). Read-only. It sees AI-DLC's source walk, not who wrote a change:
+// `listed_by` names the other Units whose manifest lists a path, and
+// `not_listed` the places it leaves out because it cannot list them as a
+// manifest claims them: a checkout recorded with `intent add-checkout` (one
+// recorded after the build began reads as all created, save the files its own
+// remote branch holds as they are), a folder a link leads
+// to outside the project, and a checkout of its own the project's git ignores.
+function sourceChangesSinceBuildStart(pd: string, unit: string | null): Record<string, unknown> {
+  const named = unit === null ? {} : { unit };
+  const unavailable = {
+    ...named,
+    available: false,
+    note: "AI-DLC cannot compare the files here with where this build began: take the paths from the build's own account.",
+  };
+  try {
+    const start = buildStartListing(pd, unit);
+    const current = workspaceSourceState(pd);
+    if (start === null || current === null) return unavailable;
+    const recorded = recordedSourceListingUnderCurrentBoundary(start.listing, current.listing);
+    const { paths, ignored } = unitClaimableSourceChanges(
+      pd,
+      "code-generation",
+      recorded,
+      sourceListingChangedKeys(recorded, current.listing),
+      current.listing,
+    );
+    const listings = [recorded, current.listing];
+    const keysOf = (mode: string): string[] => listings.flatMap((listing) =>
+      [...listing].filter(([, entry]) => entry.startsWith(`${mode} `)).map(([key]) => key));
+    // isLinkTargetListingKey decides whether a key is a link's target; the
+    // link it goes through is the one its name starts with.
+    const links = keysOf("120000");
+    const linkOf = (key: string): string | null =>
+      !listings.some((listing) => isLinkTargetListingKey(listing, key)) ? null
+        : links.find((link) => key === `${link}@target` || key.startsWith(`${link}@target/`)) ?? null;
+    // Listing keys of the links and the git-ignored checkouts the list leaves out.
+    const leftOut = new Set<string>();
+    const keys = paths.filter((key) => {
+      const link = linkOf(key);
+      if (link === null) return true;
+      leftOut.add(link);
+      return false;
+    });
+    const nestedCheckouts = ignored.size === 0 ? [] : keysOf("160000");
+    for (const key of ignored) {
+      const place = linkOf(key) ?? nestedCheckouts.find((checkout) => key === checkout || key.startsWith(`${checkout}/`));
+      if (place !== undefined) leftOut.add(place);
+    }
+    const notListed = [...new Set([
+      ...readRecordedSourceCheckouts(pd).map((entry) => entry.path.replace(/[\\/]+$/, "")),
+      ...renderSourcePathKeys(leftOut),
+    ])].sort();
+    const others = unitSourceManifests(pd).filter((entry) => entry.unit !== unit);
+    const changed = keys.flatMap((key) => {
+      const parsed = splitSourcePathKey(key);
+      if (parsed === null) return [];
+      const listedBy = others.filter(({ manifest }) => sourceClaimCovers(key, manifest)).map((entry) => entry.unit);
+      return [{
+        ...(parsed.repo === "" ? {} : { repo: parsed.repo }),
+        path: parsed.path,
+        change: !current.listing.has(key) ? "deleted" : recorded.has(key) ? "modified" : "created",
+        ...(listedBy.length === 0 ? {} : { listed_by: listedBy }),
+      }];
+    });
+    return { ...named, since: start.since, changed, ...(notListed.length === 0 ? {} : { not_listed: notListed }) };
+  } catch {
+    return unavailable;
+  }
 }
 
 function verifyReviewerPrecondition(
@@ -5315,7 +5705,12 @@ function verifyReviewerPrecondition(
   // review it was made on; the revise that shows it records which.
   const unchanged = unchangedChangeRequest(pd, content, stage, reviewClass);
   if (unchanged !== null && keptReview !== undefined) keptReview.rejection = unchanged.rejection;
-  const receipts = unchanged?.receipts ?? freshReviewReceipts(pd, content, stage, { reviewClass });
+  // Code Generation built side by side, every batch approved: its owner, the
+  // batch checkpoint, already holds each Unit's review, so a review whose
+  // written record is not on this machine keeps its recorded verdict.
+  const batchesApproved = (): boolean =>
+    autonomousSwarm && stage.slug === "code-generation" && constructionCheckpointGaps(pd, content, stage)?.length === 0;
+  const receipts = unchanged?.receipts ?? freshReviewReceipts(pd, content, stage, { reviewClass, batchesApproved });
   observeChangeControl(pd, content, receipts);
   const perUnit =
     stage.for_each === "unit-of-work" &&
@@ -5346,7 +5741,7 @@ function verifyReviewerPrecondition(
     const message =
       `${reviewerPreconditionPrefix(stage.slug, action)} because the recorded review${scope} ` +
       "could not be verified and the review must be run again. Retry the pending " +
-      `request with \`aidlc-log.ts review --stage ${stage.slug}${unitFlag} --reviewer ` +
+      `request with \`${aidlcToolInvocation("log")} review --stage ${stage.slug}${unitFlag} --reviewer ` +
       `${reviewer} --iteration ${iteration} --retry-pending\`, then record the verdict ` +
       "with the same command plus `--verdict <READY|NOT-READY>`.";
     refuseStateGuard(pd, content, stage, {
@@ -5361,10 +5756,10 @@ function verifyReviewerPrecondition(
   // The person's own approval goes over a recovery review that never finished,
   // as over any other unfinished review, unless their team locks it.
   const heldRecoveryUnits = pendingRecoveryUnits.filter(
-    (unit) => !approvableUnfinishedReview(pd, content, receipts, personCall, unit),
+    (unit) => !approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall, unit),
   );
   const stageRecoveryHeld = recoveryReviewOwed(pd, content, receipts.stagePending) &&
-    !approvableUnfinishedReview(pd, content, receipts, personCall);
+    !approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall);
   if (stageRecoveryHeld || heldRecoveryUnits.length > 0) {
     const scope =
       heldRecoveryUnits.length > 0
@@ -5401,6 +5796,18 @@ function verifyReviewerPrecondition(
       content,
       action,
     );
+  const resolutionForReconciliation = perUnit ? resolveBoltDag(pd) : null;
+  const applicableReconciliationUnits =
+    resolutionForReconciliation?.state === "ok"
+      ? resolutionForReconciliation.units.filter(
+          (unit) =>
+            filterProducesByKind(
+              stage.produces_kinds,
+              stage.produces ?? [],
+              resolutionForReconciliation.unitKinds?.get(unit) ?? null,
+            ).length > 0,
+        )
+      : [];
   // A tightly bounded reconciliation handles the one intentional exception to
   // the global outer boundary: after an unclaimed addition is reverted, the
   // current baseline delta can be fully covered by fresh modern unit bindings
@@ -5416,7 +5823,7 @@ function verifyReviewerPrecondition(
   ) {
     baselineChanged = new Set<string>();
     const baseline = recordedSourceListingUnderCurrentBoundary(
-      receipts.sourceBaseline.listing,
+      withPlacesLinkedLate(pd, receipts.sourceBaseline.listing, receipts.currentSourceListing, applicableReconciliationUnits),
       receipts.currentSourceListing,
     );
     for (const [pathKey, oid] of baseline) {
@@ -5433,45 +5840,15 @@ function verifyReviewerPrecondition(
       if (!baseline.has(pathKey)) baselineChanged.add(pathKey);
     }
     const claimModels = [...receipts.freshUnitClaims.values()];
-    // AI-DLC's own files (its .gitignore block, AGENTS.md, a second tool's
-    // install, the source registry) are no Unit's to claim, and neither is a
-    // path Git ignores that a source manifest refuses to claim (build output, a
-    // test run's record), nor one the registry's exclude list now leaves out of
-    // the walk (a cache excluded after the stage started: its baseline entries
-    // are nobody's change).
-    const aidlcOwned = aidlcOwnedSourceKey(pd);
-    // A file the agent changed before the person picked this work's plan, put
-    // back since (the undo the pick's line named), holds what it held before
-    // the agent's write: nobody's change.
-    const putBack = putBackBeforePick(pd);
-    let outsideClaims = [...baselineChanged].filter((pathKey) =>
-      !aidlcOwned(pathKey) && !claimModels.some((claims) => sourceClaimCovers(pathKey, claims)) &&
-      !putBack(pathKey, receipts.currentSourceListing?.get(pathKey))
-    );
-    // Nor is a file another open piece of work in this folder claims: a second
-    // chat building its own work here made it, so it is that work's change.
-    if (outsideClaims.length > 0) {
-      const otherWork = otherOpenWorkClaims(pd, stage.slug);
-      outsideClaims = outsideClaims.filter((pathKey) => !otherWork.some((work) => sourceClaimCovers(pathKey, work.claims)));
-    }
-    const unclaimable = unclaimableIgnoredSourceKeys(pd, outsideClaims);
-    for (const key of registryExcludedSourceKeys(pd, outsideClaims)) unclaimable.add(key);
-    baselineUnclaimed = outsideClaims
-      .filter((pathKey) => !unclaimable.has(pathKey))
-      .sort();
+    baselineUnclaimed = unitClaimableSourceChanges(
+      pd,
+      stage.slug,
+      baseline,
+      baselineChanged,
+      receipts.currentSourceListing,
+      (pathKey) => claimModels.some((claims) => sourceClaimCovers(pathKey, claims)),
+    ).paths;
   }
-  const resolutionForReconciliation = perUnit ? resolveBoltDag(pd) : null;
-  const applicableReconciliationUnits =
-    resolutionForReconciliation?.state === "ok"
-      ? resolutionForReconciliation.units.filter(
-          (unit) =>
-            filterProducesByKind(
-              stage.produces_kinds,
-              stage.produces ?? [],
-              resolutionForReconciliation.unitKinds?.get(unit) ?? null,
-            ).length > 0,
-        )
-      : [];
   const baselineReversionReconciled =
     receipts.sourceStale &&
     perUnit &&
@@ -5495,7 +5872,7 @@ function verifyReviewerPrecondition(
   const staleRecovery = staleUnit === undefined ? receipts.stagePending : receipts.unitPending.get(staleUnit);
   if (
     staleSource &&
-    !(staleRecovery?.recovery === true && approvableUnfinishedReview(pd, content, receipts, personCall, staleUnit))
+    !(staleRecovery?.recovery === true && approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall, staleUnit))
   ) {
     // On a stage built Unit by Unit, a change no Unit's manifest claims is
     // named first: its way on (the Unit that made it lists the path and is
@@ -5538,13 +5915,13 @@ function verifyReviewerPrecondition(
   // modern global binding was still compared above, preserving crash recovery.
   if (!requireReceiptExistence) return;
 
-  noteVerdictNotFinished(receipts, personCall);
+  noteVerdictNotFinished(receipts, stage.slug, personCall);
   const sawStageReview = receipts.stageVerdict !== null;
   const reviewedUnits = new Set(receipts.unitVerdicts.keys());
 
   if (!perUnit) {
     if (!sawStageReview) {
-      if (approvableUnfinishedReview(pd, content, receipts, personCall)) return;
+      if (approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall)) return;
       if (receipts.stageStale) {
         staleReviewPreconditionError(
           pd,
@@ -5573,7 +5950,7 @@ function verifyReviewerPrecondition(
   const noDagObserved = resolution.state === "none";
   if (noDagObserved) {
     if (receipts.mergedBoltUnits.size === 0) {
-      if (!sawStageReview && !approvableUnfinishedReview(pd, content, receipts, personCall)) {
+      if (!sawStageReview && !approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall)) {
         reviewerPreconditionError(pd, content, stage, reviewer, receipts, action);
       }
       return;
@@ -5581,7 +5958,7 @@ function verifyReviewerPrecondition(
     if (sawStageReview) return;
     reviewUnits = [...receipts.mergedBoltUnits].sort();
   } else if (resolution.units.length === 0) {
-    if (!sawStageReview && !approvableUnfinishedReview(pd, content, receipts, personCall)) {
+    if (!sawStageReview && !approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall)) {
       reviewerPreconditionError(pd, content, stage, reviewer, receipts, action);
     }
     return;
@@ -5607,7 +5984,7 @@ function verifyReviewerPrecondition(
   // A Unit the person approved at its checkpoint as it was, over this
   // stage's review that did not finish, owes no verdict here either.
   const missing = reviewUnits.filter(
-    (u) => !reviewedUnits.has(u) && !approvableUnfinishedReview(pd, content, receipts, personCall, u) &&
+    (u) => !reviewedUnits.has(u) && !approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall, u) &&
       !approvedOverUnfinishedReview(pd, content, stage.slug, u),
   );
   if (missing.length > 0) {
@@ -5626,7 +6003,7 @@ function verifyReviewerPrecondition(
         const retry =
           pending?.state === "retry-required" ? " --retry-pending" : "";
         return [
-          `\`aidlc-log.ts review --stage ${stage.slug} --unit ${unit} ` +
+          `\`${aidlcToolInvocation("log")} review --stage ${stage.slug} --unit ${unit} ` +
             `--reviewer ${reviewer} --iteration ${iteration}${retry}\``,
         ];
       });
@@ -5668,7 +6045,7 @@ function verifyReviewerPrecondition(
     if (recoveryAvailable.length > 0) {
       guidance.push(
         `For invalidated units with recovery available (${recoveryAvailable.join(", ")}), ` +
-          `run \`aidlc-log.ts review --stage ${stage.slug} --unit <unit> --reviewer ` +
+          `run \`${aidlcToolInvocation("log")} review --stage ${stage.slug} --unit <unit> --reviewer ` +
           `${reviewer} --iteration <next ordinal>\`, then record the verdict with ` +
           `the same command plus \`--verdict <READY|NOT-READY>\` and stop editing ` +
           `this stage's output documents, that unit's source-manifest.json, and `
@@ -5695,7 +6072,7 @@ function verifyReviewerPrecondition(
     if (neverReviewed.length > 0) {
       guidance.push(
         `For never-reviewed units (${neverReviewed.join(", ")}), run the normal ` +
-          `\`aidlc-log.ts review --stage ${stage.slug} --unit <unit> --reviewer ` +
+          `\`${aidlcToolInvocation("log")} review --stage ${stage.slug} --unit <unit> --reviewer ` +
           `${reviewer} --iteration <next ordinal>\` request and record its verdict.`,
       );
     }
@@ -5714,32 +6091,28 @@ function verifyReviewerPrecondition(
   if (!attributionApplies) return;
 
   // Under relaxed or off, what changed outside the units is kept and said once;
-  // only strict holds completion on it. A start record that is not on this
-  // machine (a fresh clone) is AI-DLC's own lost bookkeeping, so strict says the
-  // same one line and carries on too; one that is here and does not match holds.
+  // only strict holds completion on it. A start record that cannot be read here
+  // carries on as stageStartUncheckedLine says.
   const acceptsChanges = guardPolicyAcceptsChanges(pd, content);
   if (
     receipts.sourceBaseline.state === "unbindable" ||
     receipts.sourceBaseline.state === "invalid" ||
     receipts.sourceBaseline.state === "missing"
   ) {
-    if (acceptsChanges || receipts.sourceBaseline.state === "missing") {
+    const notice = stageStartUncheckedLine(receipts.sourceBaseline.state, stage.name, acceptsChanges);
+    if (notice !== null) {
       acceptOutsideUnitChanges(pd, content, {
         checkpoint: "review-receipt",
         stage: stage.slug,
         unit: null,
         changed: null,
-        recorded: "(stage start unavailable)",
+        recorded: STAGE_START_UNAVAILABLE,
         current: "(not checked)",
-        notice: `I could not check ${stage.name} for files changed outside the units on this machine; carrying on.`,
+        notice,
       });
       return;
     }
-    error(
-      `Refusing to complete "${stage.slug}": the record of what this stage started from is missing or ` +
-        `does not match on this machine, so changes outside the units cannot be checked. Restart the ` +
-        `stage with \`${entrySkillInvocation()} --stage ${stage.slug}\` to check again from here.`,
-    );
+    error(stageStartHeldLine(receipts.sourceBaseline.state, stage, { lock: teamGuardPolicyLock(pd, content) }));
   }
   if (
     receipts.sourceBaseline.state === "ready" &&
@@ -5872,6 +6245,7 @@ function staleSourcePreconditionError(
     const message =
       `Refusing to complete "${slug}": the workspace source changed again after ` +
         `the one recovery review by ${reviewer} (source-fingerprint mismatch).${whatChanged} ` +
+        syncFolderClause(pd) +
         `${recoveryGuidance(pd, content, slug)} ` +
         (requestChangesResetIsExecutable(content, slug)
           ? "Only a human Request Changes decision resets the review attempt; do not " +
@@ -5887,8 +6261,8 @@ function staleSourcePreconditionError(
   }
   const message =
     `Cannot complete "${slug}" because the project source changed after ${reviewer} ` +
-      `reviewed it. Ask ${reviewer} to review the current source once more and record ` +
-      `the verdict, or revert the source change, then try again.${whatChanged}`;
+      `reviewed it.${whatChanged} ${syncFolderClause(pd)}Ask ${reviewer} to review the current ` +
+      `source once more and record the verdict, or revert the source change, then try again.`;
   // On a per-unit stage the review that covered the source is the newest
   // Unit's, so the one recovery review is that Unit's.
   const reviewUnit = receipts.newestSourceUnit ?? undefined;
@@ -5967,12 +6341,15 @@ function staleReviewPreconditionError(
   action: ReviewerPreconditionAction = "complete",
 ): never {
   const slug = stage.slug;
+  const written = receipts.stageWrittenPaths.length > 0
+    ? ` Files written after that review: ${renderChangedPaths(receipts.stageWrittenPaths)}.`
+    : "";
   const recoverySpent =
     receipts.stageStaleProgress?.recoverySpent === true;
   if (recoverySpent) {
     const message =
       `${reviewerPreconditionPrefix(slug, action)}: this stage's output document ` +
-        `changed again after the one recovery review by ${reviewer}. ` +
+        `changed again after the one recovery review by ${reviewer}.${written} ${syncFolderClause(pd)}` +
         recoveryGuidance(pd, content, slug) +
         (requestChangesResetIsExecutable(content, slug)
           ? " Only a human Request Changes decision resets the review attempt; do not " +
@@ -5988,8 +6365,8 @@ function staleReviewPreconditionError(
   }
   const message =
     `${reviewerPreconditionPrefix(slug, action)} because an output document changed after ` +
-      `${reviewer} reviewed it. Run ` +
-      `one recovery review pass with \`aidlc-log.ts review --stage ${slug} ` +
+      `${reviewer} reviewed it.${written} ${syncFolderClause(pd)}Run ` +
+      `one recovery review pass with \`${aidlcToolInvocation("log")} review --stage ${slug} ` +
       `--reviewer ${reviewer} --iteration <next ordinal>\`, then record the verdict ` +
       `with the same command plus \`--verdict <READY|NOT-READY>\`. After that ` +
       `review, stop editing this stage's output documents. If the recovery pass was already ` +
@@ -6031,7 +6408,7 @@ function reviewerPreconditionError(
     const message =
       `${reviewerPreconditionPrefix(slug, action)} because the review request is still ` +
       "waiting for a verifiable recorded result. Run " +
-      `\`aidlc-log.ts review --stage ${slug} --reviewer ${reviewer} --iteration ` +
+      `\`${aidlcToolInvocation("log")} review --stage ${slug} --reviewer ${reviewer} --iteration ` +
       `${pending.iteration} --retry-pending\`, then record the verdict with the same ` +
       "command plus `--verdict <READY|NOT-READY>`.";
     refuseStateGuard(pd, content, stage, {
@@ -6042,13 +6419,13 @@ function reviewerPreconditionError(
       receipts,
     });
   }
-  // A request that can never finish is requested again at its own pass.
+  // A request whose outputs or source changed is requested again at its own pass.
   const ordinal = pending?.state === "outstanding" ? String(pending.iteration) : "<next ordinal>";
   if (action === "present-approval-gate") {
     const message =
       `Cannot present "${slug}" for approval because ${reviewer} has not reviewed the ` +
         `current output. Apply any fixes first, then request the review with ` +
-        `\`aidlc-log.ts review --stage ${slug} --reviewer ${reviewer} --iteration ` +
+        `\`${aidlcToolInvocation("log")} review --stage ${slug} --reviewer ${reviewer} --iteration ` +
         `${ordinal}\` and record its verdict with the same command plus ` +
         `\`--verdict <READY|NOT-READY>\`. After recording the verdict, do not edit ` +
         `this stage's output documents; include suggestions from a READY review in the ` +
@@ -6063,7 +6440,7 @@ function reviewerPreconditionError(
   }
   const message =
     `Cannot complete "${slug}" because ${reviewer} has not reviewed the current output. ` +
-      `Apply any fixes first, then request the review with \`aidlc-log.ts review --stage ` +
+      `Apply any fixes first, then request the review with \`${aidlcToolInvocation("log")} review --stage ` +
       `${slug} --reviewer ${reviewer} --iteration ${ordinal}\` and record its verdict ` +
       `with the same command plus \`--verdict <READY|NOT-READY>\`. After recording the ` +
       `verdict, do not edit this stage's output documents; include suggestions from a ` +
@@ -6229,7 +6606,7 @@ function handleAdvance(
     nextAlreadyStarted &&
     currentStageField === nextSlug;
   if (isReplay) {
-    console.log(
+    printLine(
       JSON.stringify({
         completed: completedSlug,
         started: nextSlug,
@@ -6257,7 +6634,7 @@ function handleAdvance(
   content = setCheckbox(content, completedSlug, "completed");
 
   // 2. Mark next-slug → [-]
-  content = setCheckbox(content, nextSlug, "in-progress");
+  content = setCheckbox(withStageProgressRow(content, nextSlug), nextSlug, "in-progress");
 
   // 3. Update fields
   const nextAfterNext = nextInScopeStage(nextSlug, scope, content);
@@ -6334,7 +6711,7 @@ function handleAdvance(
 
   writeStateFile(pd, content);
 
-  console.log(
+  printLine(
     JSON.stringify({
       completed: completedSlug,
       started: nextSlug,
@@ -6431,7 +6808,7 @@ function handleFinalize(args: string[]): void {
   content = setField(content, "Next Action", nextStage ? `Resume from ${nextStage.name}` : "Workflow complete");
 
   writeStateFile(pd, content);
-  console.log(
+  printLine(
     JSON.stringify({
       completed: completedSlug,
       completed_count: completedCount,
@@ -6583,7 +6960,7 @@ function handleCompleteWorkflow(
       completedSelection.space,
     );
   }
-  console.log(
+  printLine(
     JSON.stringify({
       completed: completedSlug,
       completed_count: completedCount,
@@ -6624,6 +7001,7 @@ interface TeamGateContext {
   unit: string;
   scope: UnitGateScope;
   stages: NonNullable<ReturnType<typeof findStageBySlug>>[];
+  skipped?: string[];
 }
 
 function teamGateContext(
@@ -6660,21 +7038,10 @@ function teamGateContext(
   if (resolution.state !== "ok" || !resolution.units.includes(unit)) {
     error(`Unit "${unit}" is not in the authoritative unit DAG.`);
   }
-  const rhythm = effectiveUnitGateRhythm(pd, content);
-  if (rhythm === "per-stage") {
-    return { unit, scope: "per-stage", stages: [stage] };
+  const { scope, stages } = teamUnitGateStages(pd, content, stage, unit);
+  if (scope === "per-stage") {
+    return { unit, scope, stages };
   }
-  const workflowScope = getField(content, "Scope") ?? "";
-  const stages = unitMajorConstructionStageSlugs(
-    workflowScope,
-    content,
-    true,
-  )
-    .map((slug) => findStageBySlug(slug))
-    .filter(
-      (entry): entry is NonNullable<ReturnType<typeof findStageBySlug>> =>
-        !!entry,
-    );
   const final = stages[stages.length - 1];
   if (!final || final.slug !== stage.slug) {
     error(
@@ -6682,7 +7049,18 @@ function teamGateContext(
         `"${final?.slug ?? "unknown"}", not "${stage.slug}".`,
     );
   }
-  return { unit, scope: "unit-end", stages };
+  // The gate covers the stages this Unit ran: one skipped for it (UNIT_SKIPPED
+  // in the current attempt) owes no artifacts and no review, and Request
+  // Changes must not reopen it, as a construction checkpoint's gate leaves out
+  // a stage skipped for every Unit. The final stage, where the gate sits,
+  // stays in its stages and is named skipped (GATE_SKIPPED_STAGES_FIELD).
+  const skipped = stages.filter((entry) => unitSkippedUnits(pd, entry.slug, undefined, content).has(unit));
+  return {
+    unit,
+    scope: "unit-end",
+    stages: stages.filter((entry) => entry === final || !skipped.includes(entry)),
+    skipped: skipped.filter((entry) => entry === final).map((entry) => entry.slug),
+  };
 }
 
 function applicableUnitProduces(
@@ -6722,9 +7100,9 @@ function verifyReviewerPreconditionForUnit(
   // The same governed checkpoint as the stage-level verifier, for one Unit.
   const receipts = freshReviewReceipts(pd, content, stage, { reviewClass });
   observeChangeControl(pd, content, receipts);
-  noteVerdictNotFinished(receipts, personCall, unit);
+  noteVerdictNotFinished(receipts, stage.slug, personCall, unit);
   if (action === "present-approval-gate") sayEditedReview(pd, content, stage, unit);
-  if (!receipts.unitVerdicts.has(unit) && !approvableUnfinishedReview(pd, content, receipts, personCall, unit)) {
+  if (!receipts.unitVerdicts.has(unit) && !approvableUnfinishedReview(pd, content, receipts, stage.slug, personCall, unit)) {
     const message =
       `Refusing gate for unit "${unit}" of "${stage.slug}": no fresh ` +
       `REVIEW_COMPLETED receipt from ${stage.reviewer} is recorded for this unit.`;
@@ -6739,6 +7117,15 @@ function verifyReviewerPreconditionForUnit(
   }
 }
 
+// A step no Unit records receipts for at its stage is done from its documents,
+// as the walk reads it (unitReceiptsRequired), once it is approved: its
+// approval on record, or the one this gate asks for when the step is the
+// gate's own. A step with nothing approved still needs its receipt.
+function stepDoneByApproval(pd: string, content: string, slug: string, context: TeamGateContext): boolean {
+  if (unitReceiptsRequired(content, unitLifecycleReceiptsInUse(pd, slug))) return false;
+  return slug === context.stages.at(-1)?.slug || unitGateStatus(pd, slug, context.unit, "per-stage") === "approved";
+}
+
 function verifyTeamUnitGateEvidence(
   pd: string,
   content: string,
@@ -6747,7 +7134,13 @@ function verifyTeamUnitGateEvidence(
   personCall?: PersonApproval,
 ): void {
   for (const stage of context.stages) {
-    if (applicableUnitProduces(pd, stage, context.unit).length === 0) continue;
+    // Only Code Generation, where the unit-end gate sits, can be skipped here:
+    // it stays in the gate's stages for pin's Gate Stages match, and a stage
+    // the Unit skipped owes no files, completion or review.
+    if (
+      applicableUnitProduces(pd, stage, context.unit).length === 0 ||
+      unitSkippedUnits(pd, stage.slug, undefined, content).has(context.unit)
+    ) continue;
     const missing = missingUnitArtifacts(pd, stage, context.unit);
     if (missing.length > 0) {
       const message =
@@ -6761,7 +7154,7 @@ function verifyTeamUnitGateEvidence(
         unit: context.unit,
       });
     }
-    if (!unitCompletedReceipts(pd, stage.slug).has(context.unit)) {
+    if (!unitCompletedReceipts(pd, stage.slug).has(context.unit) && !stepDoneByApproval(pd, content, stage.slug, context)) {
       const message =
         `Refusing gate for unit "${context.unit}" of "${stage.slug}": no current ` +
         "UNIT_COMPLETED receipt is recorded.";
@@ -6868,7 +7261,7 @@ function verifyConstructionCheckpointPrecondition(
 
 // THE guard chain for a lifecycle action, listed once. The enforcing handlers
 // call it before they change state; the router calls it (through
-// guardPreflight) before it spawns the handler. Both see the same immutable
+// guardPreflight) before it runs the handler. Both see the same immutable
 // snapshot and the same refusal, so a guard added here is a guard at both
 // sites. Refusals throw StateGuardRefusalError; structural refusals throw
 // StateCommandError; either unwinds to the caller unchanged.
@@ -6879,10 +7272,11 @@ function admitStageAction(
   options: StageAdmissionOptions,
 ): void {
   // One admission shares a source observation across its review accounting.
-  // Never retain it across the whole command: gate-start/revise run sensors
-  // outside the audit lock, then admit again inside the transaction. That
+  // An admission that enforces takes its own: gate-start/revise run sensors
+  // outside the audit lock, then admit again inside the transaction, and that
   // second admission must see source changes made during dispatch or waiting
-  // for the lock, even when a routing caller has an outer read cache.
+  // for the lock. The router's preflight changes nothing, so it joins the
+  // routing command's observation rather than walking the tree again.
   withWorkspaceSourceStateCache(() => {
     assertWorkflowNotArchived(stateContent, options.entrypoint ?? options.action);
     if (options.unit !== undefined) {
@@ -6943,7 +7337,7 @@ function admitStageAction(
       verifyPipelineLinkPrecondition(pd, stage);
       verifyConstructionCheckpointPrecondition(pd, stateContent, stage, options.action);
     }
-  });
+  }, !changeControlPreflight);
 }
 
 // The router's view of admitStageAction: the same call, with the two throw
@@ -6972,7 +7366,7 @@ export function guardPreflight(
       action: options.action,
       ...(options.unit !== undefined ? { unit: options.unit } : {}),
       ...(options.entrypoint ? { entrypoint: options.entrypoint } : {}),
-      ...(options.personApproves ? { personCall: { overUnfinishedReview: false } } : {}),
+      ...(options.personApproves ? { personCall: { unfinishedReviews: [] } } : {}),
     });
     return { executable: true };
   } catch (error) {
@@ -7019,12 +7413,12 @@ function gateAskFields(
     fields["Brief Digest"] = "none";
   }
   try {
-    fields["Sensor State"] = sensorStateAtGate(pd, stage);
+    fields["Sensor State"] = sensorStateAtGate(pd, stage, unit ?? null);
   } catch {
     fields["Sensor State"] = "none";
   }
   try {
-    Object.assign(fields, openDecisionsFields(pd, stage));
+    Object.assign(fields, openDecisionsFields(pd, stage, unit ?? null));
   } catch {
     fields["Open Decisions"] = "0";
   }
@@ -7048,7 +7442,7 @@ function gateAskFields(
 // QUESTION_SHOWN row when this chat had not seen it. Record-only.
 function openGateQuestionId(pd: string, slug: string, unit: string | null): string | null {
   try {
-    const open = latestAskedQuestion(pd, { event: "STAGE_AWAITING_APPROVAL", type: "gate", stage: slug, unit });
+    const open = gateQuestion(pd, slug, unit);
     if (open === null) return null;
     const shown = shownAgainFields(pd, open.id, commandChat(pd));
     if (shown !== null) emitAudit(pd, "QUESTION_SHOWN", shown);
@@ -7117,7 +7511,8 @@ function latestCheckResults(pd: string, stage: GateStage, unit: string | null = 
 }
 
 // The declared outputs a gate speaks for: every unit's at a stage gate, and one
-// Unit's at that Unit's own gate, so a team's Unit is not told about a sibling's.
+// Unit's at that Unit's own gate, so a team's Unit is neither told about a
+// sibling's nor recorded, at its gate or its approval, as deciding on them.
 function declaredOutputsForGate(pd: string, stage: GateStage, unit: string | null): string[] {
   const paths = existingDeclaredArtifactPaths(pd, stage);
   if (unit === null || stage.for_each !== "unit-of-work") return paths;
@@ -7136,11 +7531,11 @@ function declaredOutputsForGate(pd: string, stage: GateStage, unit: string | nul
 
 // The gate-open row's field: `id@path=passed|failed(<n>) [detail: <path>]|could-not-run|not-run`
 // for the declared outputs, failures first, at most 20 entries spelled out.
-function sensorStateAtGate(pd: string, stage: GateStage): string {
+function sensorStateAtGate(pd: string, stage: GateStage, unit: string | null): string {
   // Spelled out here, not at module level: this file runs its command before
   // later module-level declarations are initialized.
   const SENSOR_STATE_MAX_ENTRIES = 20;
-  const { failed, rest } = latestCheckResults(pd, stage);
+  const { failed, rest } = latestCheckResults(pd, stage, unit);
   const entries = [
     ...failed.map((f) => `${f.id}@${f.rel}=failed(${f.findings})${f.detail ? ` [detail: ${f.detail}]` : ""}`),
     ...rest,
@@ -7170,16 +7565,22 @@ function failedCheckWhere(stage: GateStage, rel: string, failedOutputs: string |
 
 // What the person hears when a gate opens, or is shown again, while a check
 // still fails on a declared output (#2201): one line per failing check, in
-// plain words (the agent corrects from the detail file the sensors protocol
-// module names), at most three lines and then a count; then one line, however
+// plain words, at most three lines and then a count; then one line, however
 // many, for the checks that could not run (their script crashed or did not
 // start, so they checked nothing). The orchestrator carries them in the gate
 // reply's `narration`, beside what the stage produced, which every harness's
-// agent says to the person with the approval question. Nothing is re-fired; a
-// check that passed later, or never ran, says nothing, and an unreadable record
-// says nothing about the checks. A team's Unit gate speaks for that Unit's
-// outputs and writes only.
-export function failedCheckNotices(pd: string, stage: GateStage, unit: string | null = null): string[] {
+// agent says to the person with the approval question. `details` are the
+// detail files of every failing check, for the agent alone: the sensors protocol has
+// it correct from them when the person asks, and without their names it listed
+// the sensors folder for the newest, a shell line that can stop for the
+// person. Nothing is re-fired; a check that passed later, or never ran, says
+// nothing, and an unreadable record says nothing about the checks. A team's
+// Unit gate speaks for that Unit's outputs and writes only.
+export function failedCheckReport(
+  pd: string,
+  stage: GateStage,
+  unit: string | null = null,
+): { lines: string[]; details: string[] } {
   let failed: LatestCheckResults["failed"];
   let couldNotRun: LatestCheckResults["couldNotRun"];
   try {
@@ -7189,12 +7590,15 @@ export function failedCheckNotices(pd: string, stage: GateStage, unit: string | 
     // empty environment, as plan approval reads its own switch): it stops
     // checks from running in that process, not the record from being read.
     const stateContent = readStateFile(pd);
-    if (resolveCeremony("sensors", getField(stateContent, "Scope"), stateContent, {}, pd).value === "off") return [];
+    if (resolveCeremony("sensors", getField(stateContent, "Scope"), stateContent, {}, pd).value === "off") {
+      return { lines: [], details: [] };
+    }
     ({ failed, couldNotRun } = latestCheckResults(pd, stage, unit));
   } catch {
-    return [];
+    return { lines: [], details: [] };
   }
   const lines = failedCheckLines(stage, failed);
+  const details = [...new Set(failed.flatMap((f) => f.detail === null ? [] : [f.detail]))];
   if (couldNotRun.length > 0) {
     const checks = [...new Set(couldNotRun.map(({ id }) => checkName(id)))];
     const files = [...new Set(couldNotRun.map(({ rel }) => rel))];
@@ -7207,7 +7611,16 @@ export function failedCheckNotices(pd: string, stage: GateStage, unit: string | 
     const where = `${failedCheckWhere(stage, files[0], null)}${others > 0 ? ` and ${others} other file${others === 1 ? "" : "s"}` : ""}`;
     lines.push(`${who} could not run on ${where}.`);
   }
-  return lines;
+  return { lines, details };
+}
+
+export function failedCheckNotices(pd: string, stage: GateStage, unit: string | null = null): string[] {
+  return failedCheckReport(pd, stage, unit).lines;
+}
+
+/** Where the findings of the failing checks are, for the agent: the review hand-off's words and the gate's. */
+export function findingsInSentence(files: readonly string[]): string {
+  return `The findings are in ${files.join(", ")}.`;
 }
 
 function checkName(id: string): string {
@@ -7328,7 +7741,7 @@ export function completionChecksStep(
     ? "it records the review request without checking again, and the gate checks again and says what is left."
     : "it opens the gate, which checks again and says what is left.";
   return `Before the ${handOff}, this stage's checks ran on its documents. ${failedCheckLines(stage, failed).join(" ")} ` +
-    `The findings are in ${details.join(", ")}. Fix what is yours in those documents, then run \`${again}\` again: ${next}`;
+    `${findingsInSentence(details)} Fix what is yours in those documents, then run \`${again}\` again: ${next}`;
 }
 
 // Whether every required output of the scope (the stage's, or one Unit's) is
@@ -7359,16 +7772,49 @@ export function leftOutNotice(pd: string, stage: GateStage, unit: string | null 
   }
 }
 
+// Which Units a per-Unit stage that runs for every Unit (Code Generation) has
+// not finished, said by the stage that reads its work first (#3531): its
+// `requires_stage` names it, so a stage after it does not say it again.
+// Counted from the files the stage's Validation Basis records
+// (unitInputGaps). A design stage runs for a Unit only when its condition
+// holds, so a Unit without its documents is the plan, not a gap, and is not
+// said. Said with the gate, and with an approval that opened the gate in the
+// same step. A per-Unit gate, or nothing missing, says nothing. Said with
+// Sensors off too: it is the record, not a check.
+export function unitsWithoutInputsNotice(pd: string, stage: GateStage, unit: string | null = null): string | null {
+  if (unit !== null || isPerUnitStage(stage)) return null;
+  try {
+    const gaps = unitInputGaps(pd, stage, readStateFile(pd)).filter((gap) =>
+      gap.missing.length > 0 && (stage.requires_stage ?? []).includes(gap.producer) &&
+      findStageBySlug(gap.producer)?.execution === "ALWAYS");
+    if (gaps.length === 0) return null;
+    const and = (names: readonly string[]): string =>
+      names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+    const units = (names: readonly string[]): string => `unit${names.length === 1 ? "" : "s"} ${and(names)}`;
+    const stageName = stageLabel(stage, stage.slug) ?? stage.slug;
+    // What the record backs: the stage has not finished for them, so some of
+    // their work may not be there (a Unit can have its source but not its
+    // summary).
+    return gaps.map(({ producer, missing }) => {
+      const from = stageLabel(findStageBySlug(producer), producer) ?? producer;
+      return `${from} has not finished for ${units(missing)}, so ${missing.length === 1 ? "its" : "their"} code ` +
+        `may be missing from ${stageName}.`;
+    }).join(" ");
+  } catch {
+    return null;
+  }
+}
+
 // A stage artifact may list the decisions only the person can make in a fenced
 // `aidlc-decisions` block (yaml: `decisions:` then `- id: <id>` items, with
 // `decision:`, `owner:` and `blocking:` beside each). The gate records the ids;
 // Approve records them as accepted open. A block the engine cannot read is
 // recorded as such and stops nothing: the block is optional.
-function openDecisionsFields(pd: string, stage: GateStage): Record<string, string> {
+function openDecisionsFields(pd: string, stage: GateStage, unit: string | null): Record<string, string> {
   const DECISIONS_FENCE = /```aidlc-decisions[^\n]*\n([\s\S]*?)```/g;
   const ids: string[] = [];
   const unreadable: string[] = [];
-  for (const path of existingDeclaredArtifactPaths(pd, stage)) {
+  for (const path of declaredOutputsForGate(pd, stage, unit)) {
     const text = readFileSync(path, "utf-8");
     for (const match of text.matchAll(DECISIONS_FENCE)) {
       const parsed = parseDecisionsBlock(match[1]);
@@ -7433,7 +7879,272 @@ function teamGateFields(
     Unit: context.unit,
     "Gate Scope": context.scope,
     "Gate Stages": context.stages.map((entry) => entry.slug).join(","),
+    ...(context.skipped?.length ? { [GATE_SKIPPED_STAGES_FIELD]: context.skipped.join(",") } : {}),
     ...claimAttemptFields(resolveProjectDir(projectDir), context.unit),
+  };
+}
+
+// checkpoint-checks --unit <unit> --kind <unit|skeleton> --stages <csv>
+// [--notices | [--person-answers] [--override-blocking-sensors --user-input <choice>] [--override-keys <csv>]]:
+// a Unit's checkpoint fires its stages' blocking gate checks on that Unit's own
+// outputs before the person is asked to approve it (the checkpoint module runs
+// it, since it cannot load this file), as a stage gate fires them before it
+// opens: the same fireGateSensors and the same enforceBlockingGateSensors
+// refusal, retried at the checkpoint's verify. A checkpoint no person answers
+// (Construction autonomy) fires nothing: the late stage gate checks that Unit,
+// where an unattended run halts, as it always has. An advisory check fires
+// again only where its latest result on the Unit's files did not pass, so what
+// the question says beside it is true now. With the checks off for the work
+// fireGateSensors fires nothing and nothing is recorded. A pick of the
+// person's that still stands is their answer: it is used, not asked again,
+// for the findings they were shown when they made it; on a second pass (the
+// verification command changed the files) it covers only the findings the
+// first pass overrode. Prints the verification row's fields:
+// the blocking checks that ran, how each ended and the files they read, by
+// hash (the late stage gate leaves those out while they are unchanged), and an
+// override's own fields as the gate records them; and the findings overridden.
+function handleCheckpointChecks(args: string[]): void {
+  const unit = getFlagValue(args, "--unit");
+  const kind = getFlagValue(args, "--kind") ?? "unit";
+  const stages = getFlagValue(args, "--stages");
+  if (!unit || !stages) {
+    error("Usage: aidlc-state.ts checkpoint-checks --unit <unit> --kind <unit|skeleton> --stages <csv> " +
+      "[--notices | [--person-answers] [--override-blocking-sensors --user-input <choice>] [--override-keys <csv>]]");
+  }
+  const pd = resolveProjectDir(projectDir);
+  const slugs = stages.split(",").map((part) => part.trim()).filter((part) => part !== "");
+  const rel = (path: string): string => relative(pd, resolvePath(pd, path)).split(sep).join("/");
+  // --notices: what the advisory checks still find on the Unit's outputs, read
+  // from their latest results with nothing fired, in the words a gate says
+  // them (failedCheckNotices); a blocking check is the refusal's, not a line.
+  // Where the checkpoint runs no checks, it says nothing of them either.
+  if (args.includes("--notices")) {
+    const notices = !unitCheckpointChecksApply(readStateFile(pd)) ? [] : slugs.flatMap((slug) => {
+      const stage = findStageBySlug(slug);
+      if (stage?.for_each !== "unit-of-work") return [];
+      const advisory = {
+        ...stage,
+        sensors_applicable: (stage.sensors_applicable ?? []).filter((sensor) => sensor.default_severity !== "blocking"),
+      };
+      // A checkpoint over several stages says which stage a line is about: their files share names.
+      return failedCheckNotices(pd, advisory, unit).map((line) => slugs.length > 1 ? `${stage.name ?? slug}: ${line}` : line);
+    });
+    printLine(JSON.stringify({ notices }));
+    return;
+  }
+  const fields: Record<string, string> = {};
+  if (!args.includes("--person-answers")) {
+    printLine(JSON.stringify({ fields, overridden: [] }));
+    return;
+  }
+  const stateContent = readStateFile(pd);
+  // Stage-major work (a skeleton checkpoint included) keeps its checks at the stage gate, which asks once.
+  if (!unitCheckpointChecksApply(stateContent)) {
+    printLine(JSON.stringify({ fields, overridden: [] }));
+    return;
+  }
+  const keysFlag = getFlagValue(args, "--override-keys");
+  const allowedKeys = keysFlag === undefined ? null : new Set(keysFlag.split(",").filter((key) => key !== ""));
+  // What the person was last shown for each stage of this Unit (the refusal
+  // before their pick): a pick of theirs covers those findings and no other.
+  const shownFile = ".aidlc-engine/checkpoint-blocking-refusals.json";
+  const root = recordDir(pd);
+  let shown: Record<string, string[]> = {};
+  try {
+    shown = root === null ? {} : JSON.parse(readFileSync(join(root, shownFile), "utf-8")) as Record<string, string[]>;
+  } catch {
+    shown = {};
+  }
+  const recordShown = (slug: string, keys: string[]): void => {
+    if (root === null) return;
+    try {
+      writeRecordFileNoFollow(root, shownFile, `${JSON.stringify({ ...shown, [`${unit}|${slug}`]: keys }, null, 2)}\n`);
+    } catch {
+      // Unrecorded, the next pick covers nothing it was not shown: the person is asked again.
+    }
+  };
+  const overrideInput = args.includes("--override-blocking-sensors")
+    ? getFlagValue(args, "--user-input")
+    : BLOCKING_SENSOR_OVERRIDE_CHOICE;
+  const ran: string[] = [];
+  const checked: Record<string, string> = {};
+  const overridden: BlockingSensorIssue[] = [];
+  const overriddenKeys: string[] = [];
+  for (const slug of slugs) {
+    const stage = findStageBySlug(slug);
+    if (stage?.for_each !== "unit-of-work") continue;
+    const paths = declaredOutputsForGate(pd, stage, unit);
+    if (paths.length === 0) continue;
+    // A result row spells its output from the project folder as given; compared canonically.
+    const latest = new Map<string, { kind: string }>();
+    for (const result of latestSensorResults(readAuditShardEvents(pd), slug).values()) {
+      try {
+        latest.set(`${result.id}@${rel(realpathSync(resolveAuditProjectPath(pd, result.output)))}`, result);
+      } catch {
+        // A file no longer there has nothing to say.
+      }
+    }
+    const gateChecks = (stage.sensors_applicable ?? []).filter((sensor) => sensor.fire_on === "gate");
+    const blocking = gateChecks.filter((sensor) =>
+      sensor.default_severity === "blocking" && paths.some((path) => gateSensorMatchesOutput(sensor, path))
+    );
+    const recheck = gateChecks.filter((sensor) =>
+      sensor.default_severity !== "blocking" &&
+      paths.some((path) => {
+        const result = latest.get(`${sensor.id}@${rel(path)}`);
+        return result !== undefined && result.kind !== "passed";
+      })
+    );
+    if (blocking.length === 0 && recheck.length === 0) continue;
+    const { issues, fingerprints } = fireGateSensors(pd, stage, stateContent, undefined, true, {
+      sensorIds: new Set([...blocking, ...recheck].map((sensor) => sensor.id)),
+      paths,
+      unit,
+    });
+    if (blocking.length === 0) continue;
+    const keyOf = (issue: BlockingSensorIssue): string => `${issue.sensorId}@${rel(issue.outputPath)}`;
+    const seen = new Set(shown[`${unit}|${slug}`] ?? []);
+    const standing = issues.length > 0 &&
+      issues.every((issue) => seen.has(keyOf(issue))) &&
+      (allowedKeys === null || issues.every((issue) => allowedKeys.has(keyOf(issue)))) &&
+      hasBlockingSensorOverrideAuthorization(pd, slug, unit);
+    if (issues.length > 0 && !standing) recordShown(slug, issues.map(keyOf));
+    // A stage the person has not answered for is asked about, never refused for a pick they made elsewhere.
+    const overrodeAt = issues.length > 0 && !standing
+      ? overrodeAtEarlierUnits(pd, slug, unit, kind, [...new Set(issues.map((issue) => issue.sensorId))])
+      : null;
+    enforceBlockingGateSensors(
+      pd, stateContent, slug,
+      { kind: "checkpoint", unit, checkpointKind: kind, ...(overrodeAt === null ? {} : { overrodeAt }) },
+      issues, standing, overrideInput,
+    );
+    const failed = new Set(issues.map((issue) => issue.sensorId));
+    for (const sensor of blocking) {
+      // A check fired when its files were held to their bytes (the checks off for the work fire nothing).
+      if (!paths.some((path) => gateSensorMatchesOutput(sensor, path) && fingerprints.has(path))) continue;
+      ran.push(`${slug}:${sensor.id}@${sensorEntryDigest(sensor)}=${failed.has(sensor.id) ? "overridden" : "passed"}`);
+    }
+    // Read as a commit reads it, so a file whose line endings a checkout changed is the same file.
+    for (const path of fingerprints.keys()) checked[rel(path)] = committedTextSha256(readFileSync(path));
+    overridden.push(...issues);
+    overriddenKeys.push(...issues.map(keyOf));
+  }
+  if (ran.length > 0) {
+    fields["Blocking Checks"] = ran.join(", ");
+    fields["Checked Outputs"] = JSON.stringify(checked);
+  }
+  addBlockingSensorOverrideFields(fields, overridden, overridden.length > 0);
+  printLine(JSON.stringify({ fields, overridden: overriddenKeys }));
+}
+
+// The stage gate the engine settles itself once every Unit of this walk is
+// approved at its checkpoint (the late gate): no person approves it, so a
+// team's blocking check refusing it is the agent's step to put to the person.
+export function engineSettlesLateGate(
+  pd: string,
+  stateContent: string,
+  stage: NonNullable<ReturnType<typeof findStageBySlug>>,
+): boolean {
+  return stage.for_each === "unit-of-work" && unitCheckpointChecksApply(stateContent) &&
+    !personAnswersGate(pd, stateContent, stage, null);
+}
+
+// Where a Unit's checkpoint runs its stages' blocking checks, and the late
+// stage gate leaves out what those checkpoints checked: solo work built Unit by
+// Unit with checkpoints. Anywhere else (stage-major work, its skeleton
+// checkpoint included; team-owned Units) the stage gate checks every file.
+function unitCheckpointChecksApply(stateContent: string): boolean {
+  return !isTeamUnitOwnership(stateContent) && constructionCheckpointsApply(stateContent) &&
+    getField(stateContent, "Construction Iteration") === "unit-major";
+}
+
+// What a blocking check's verdict at a checkpoint stood on besides the files:
+// the check as the stage graph binds it (its severity, matches and when it
+// fires); its script is not in it.
+function sensorEntryDigest(sensor: { id: string; fire_on?: string; default_severity?: string; matches?: string }): string {
+  return createHash("sha256")
+    .update(JSON.stringify([sensor.id, sensor.fire_on ?? null, sensor.default_severity ?? null, sensor.matches ?? null]))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+// The files each blocking check of a stage reads at the late stage gate in
+// work built Unit by Unit with checkpoints: all of them, less each file a
+// Unit's current approval was verified on with that check, while the file is
+// as it was then (its hash on the verification row's Checked Outputs; under
+// Guard Policy off or relaxed an approval stands over a later edit, so the
+// file's own hash decides, not the approval). A Unit approved before its
+// checkpoint ran checks, a Unit that skipped its code, a check added since
+// or whose severity, match or timing changed, and a file edited since are
+// checked here, once (a change to a check's script alone is not seen: the
+// files it passed are not checked again); a check a Unit's checkpoint already
+// ran on a file is not run on it again. Null: not such a gate, every check
+// reads every file as it always has.
+function lateGateChecks(pd: string, stage: GateStage, stateContent: string, artifacts?: string): Map<string, string[]> | null {
+  if (stage.for_each !== "unit-of-work" || !unitCheckpointChecksApply(stateContent)) return null;
+  const blocking = (stage.sensors_applicable ?? []).filter((sensor) =>
+    sensor.fire_on === "gate" && sensor.default_severity === "blocking"
+  );
+  if (blocking.length === 0) return null;
+  let evidence: ReturnType<typeof loadConstructionEvidence>;
+  try {
+    evidence = loadConstructionEvidence(pd, stateContent);
+  } catch {
+    return null;
+  }
+  const dag = evidence.dag;
+  if (dag.state !== "ok" || dag.units.length === 0) return null;
+  const all = dag.batches.flat();
+  const paths = existingDeclaredArtifactPaths(pd, stage, artifacts);
+  const rows = readAuditShardEvents(pd).filter((row) => row.event === "CHECKPOINT_VERIFICATION_RECORDED");
+  const covered = new Set<string>();
+  for (const unit of dag.units) {
+    let checkpoint: ReturnType<typeof resolveConstructionCheckpoint>;
+    try {
+      checkpoint = resolveConstructionCheckpoint(pd, unit, constructionCheckpointKind(stateContent, unit, all), stateContent, evidence);
+    } catch {
+      continue;
+    }
+    const id = checkpoint.verification?.id;
+    if (!checkpoint.approved || !checkpoint.stages.includes(stage.slug) || id === undefined) continue;
+    const row = rows.find((candidate) =>
+      auditBlockField(candidate.block, "Unit") === unit && auditBlockField(candidate.block, "Verification Id") === id
+    );
+    if (row === undefined) continue;
+    const recorded = new Set((auditBlockField(row.block, "Blocking Checks") ?? "")
+      .split(",").map((entry) => entry.trim().replace(/=.*$/, "")).filter((entry) => entry !== ""));
+    let hashes: Record<string, string>;
+    try {
+      hashes = JSON.parse(auditBlockField(row.block, "Checked Outputs") ?? "{}") as Record<string, string>;
+    } catch {
+      continue;
+    }
+    for (const path of declaredOutputsForGate(pd, stage, unit)) {
+      const rel = relative(pd, path).split(sep).join("/");
+      let now: string;
+      try {
+        now = committedTextSha256(readFileSync(path));
+      } catch {
+        continue;
+      }
+      if (hashes[rel] === undefined || hashes[rel] !== now) continue;
+      for (const sensor of blocking) {
+        if (recorded.has(`${stage.slug}:${sensor.id}@${sensorEntryDigest(sensor)}`)) covered.add(`${sensor.id}\u0000${path}`);
+      }
+    }
+  }
+  return new Map(blocking.map((sensor) => [
+    sensor.id,
+    paths.filter((path) => !covered.has(`${sensor.id}\u0000${path}`)),
+  ]));
+}
+
+// One gate evaluation from the late gate's fires, one per check.
+function mergedGateEvaluation(parts: GateSensorEvaluation[]): GateSensorEvaluation {
+  return {
+    issues: parts.flatMap((part) => part.issues),
+    fingerprints: new Map(parts.flatMap((part) => [...part.fingerprints])),
+    failedFires: parts.flatMap((part) => part.failedFires),
   };
 }
 
@@ -7454,7 +8165,7 @@ function handleCompletionChecks(args: string[]): void {
   } catch {
     message = null;
   }
-  console.log(JSON.stringify(message === null ? { held: false } : { held: true, message }));
+  printLine(JSON.stringify(message === null ? { held: false } : { held: true, message }));
 }
 
 // gate-start <slug> — fire gate-bound sensors, then open either the global
@@ -7510,24 +8221,26 @@ function handleGateStart(args: string[]): void {
     (preflightTeamGate !== null || !isAutonomousConstructionGate(preflightContent, preflightStage, pd)) &&
     (humanPresenceGuardDisabled() || humanRepliedSinceGate(pd));
   const personCall = (): PersonApproval | undefined =>
-    personApproves ? { overUnfinishedReview: false } : undefined;
+    personApproves ? { unfinishedReviews: [] } : undefined;
   admitStageAction(pd, preflightContent, preflightStage, {
     action: "present-approval-gate",
     ...(preflightTeamGate ? { unit: preflightTeamGate.unit } : {}),
     personCall: personCall(),
   });
-  const gateSensorEvaluation = fireGateSensors(
-    pd,
-    preflightStage,
-    preflightContent,
-    artifacts,
-    personAnswersGate(pd, preflightContent, preflightStage, preflightTeamGate),
-  );
+  const personAnswers = personAnswersGate(pd, preflightContent, preflightStage, preflightTeamGate);
+  // The gate the engine approves itself after every Unit's checkpoint: what a
+  // checkpoint already checked is not checked, or asked about, again.
+  const lateGate = personAnswers ? null : lateGateChecks(pd, preflightStage, preflightContent, artifacts);
+  const gateSensorEvaluation = lateGate === null
+    ? fireGateSensors(pd, preflightStage, preflightContent, artifacts, personAnswers)
+    : mergedGateEvaluation([...lateGate].map(([id, paths]) =>
+      fireGateSensors(pd, preflightStage, preflightContent, artifacts, false, { sensorIds: new Set([id]), paths, unit: null })
+    ));
   enforceBlockingGateSensors(
     pd,
     preflightContent,
     slug,
-    "awaiting-approval",
+    { kind: "gate", reportResult: "awaiting-approval" },
     gateSensorEvaluation.issues,
     overrideBlockingSensors,
     overrideInput,
@@ -7535,7 +8248,7 @@ function handleGateStart(args: string[]): void {
 
   // C2b lost-update safety: validate→transition→emit-audit→write under one
   // lock (the state-precondition check and the write see one snapshot).
-  withAuditLock(pd, () => {
+  withAuditLock(pd, () => lookAgainInCall(() => {
   withdrawProtectedQuestions(pd, "*");
   let content = readStateFile(pd);
 
@@ -7562,7 +8275,7 @@ function handleGateStart(args: string[]): void {
     }
     if (status === "awaiting-approval") {
       const questionId = openGateQuestionId(pd, slug, teamGate.unit);
-      console.log(
+      printLine(
         JSON.stringify({
           slug,
           unit: teamGate.unit,
@@ -7589,7 +8302,7 @@ function handleGateStart(args: string[]): void {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
     writeStateFile(pd, content);
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       slug,
       unit: teamGate.unit,
       gate_scope: teamGate.scope,
@@ -7628,7 +8341,7 @@ function handleGateStart(args: string[]): void {
     } else {
       questionId = openGateQuestionId(pd, slug, null);
     }
-    console.log(
+    printLine(
       JSON.stringify({
         slug,
         new_state: "awaiting-approval",
@@ -7666,14 +8379,14 @@ function handleGateStart(args: string[]): void {
   }
 
   writeStateFile(pd, content);
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     slug,
     new_state: "awaiting-approval",
     timestamp,
     ...(together.length > 0 ? { approves_together: together } : {}),
     ...(questionId !== undefined ? { question_id: questionId } : {}),
   }));
-  });
+  }));
 }
 
 // The stages one late approval covers, as the engine named them in this gate's
@@ -7693,7 +8406,8 @@ function approvesTogetherFlag(args: string[], content: string, slug: string): st
 }
 
 // approve <slug> [--user-input <the choice as read>] [--message <id>]
-//   [--fix-finding <review-artifact>#R-NN]...
+//   [--fix-finding <review-artifact>#R-NN]... [--accept-finding <review-artifact>#R-NN]...
+//   [--reject-finding <review-artifact>#R-NN=<human reason>]... [--reopen-finding <review-artifact>#R-NN=<human reason>]...
 // Transition: [?] → [x] AND auto-advance to the next in-scope stage (or
 // complete the workflow if this was the final stage). Human judgment ends
 // at the gate response; everything after is deterministic bookkeeping, so
@@ -7716,10 +8430,13 @@ function verifyApprovalDecision(
   // it: "Approve", "Accept as-is", "Add User Stories" alike. The engine reads
   // nothing into it.
   const approvalInput = userInput?.trim();
-  // A later stage the person's one approval listed stands on that reply.
+  // A later stage the person's one approval listed stands on that reply, until its
+  // latest review since is not ready or leaves open a finding that reply never saw
+  // (its gate's brief listed every covered stage's open findings).
   const together = autonomousDecision || forceHuman || humanPresenceGuardDisabled()
     ? null
-    : approvedTogetherCover(pd, stage.slug);
+    : approvedTogetherCover(pd, stage.slug, (review, opened) =>
+      auditBlockField(review.block, "Verdict") !== "READY" || findingNeverShown(pd, stage, opened));
   if (!autonomousDecision && !humanPresenceGuardDisabled() && approvalInput && isNonAnswer(approvalInput)) {
     refuseForAgent(
       `Cannot approve "${stage.slug}" because the reply ${formatReceivedReply(approvalInput)} is ` +
@@ -7740,14 +8457,15 @@ function verifyApprovalDecision(
       const proof = proveMessage(pd, message, "approval");
       if ("refusal" in proof) refuseForAgent(proof.refusal);
       // Sent before the stage's output was last written, it did not see what
-      // the gate shows, so it approves nothing there (the summary's rule).
+      // the gate shows, so it approves nothing there (the summary's rule);
+      // gateShownToNamedReply says which writes count.
       const { step, named, before } = answeredBeforeShownStep(pd, stage.slug, {
         refused: `Cannot approve "${stage.slug}"`,
         question: `the "${stage.slug}" gate`,
         shown: "the gate",
         command: "report",
         why: "",
-        shownWriting: gateOutputWriting(pd, stage.slug),
+        shownWriting: gateShownToNamedReply(pd, stage.slug, proof.message.id, unit),
       }, proof.message);
       if (before) refuseForAgent(step, { personDecided: named });
     } else if (!humanRepliedSinceGate(pd)) {
@@ -7806,6 +8524,34 @@ function refuseGateShownAfterReply(
   refuseForAgent(`${step}${command}`, { personDecided: named });
 }
 
+// What the gate showed the reply an approval names: its outputs as written
+// before that reply, when it is the person's latest turn here and a reply of
+// theirs came after the gate's latest showing (so this one did). What the
+// agent writes after it, before their next message, does not move it, as their
+// approval's own edits after it stand (inspectStageValidity). A review that
+// finished after it and is not READY, or lists a finding as New or still open,
+// goes to them at the gate (reviewVerdictStep): every write counts then, as at
+// a team Unit's gate and when the record cannot be read.
+function gateShownToNamedReply(pd: string, slug: string, message: string, unit?: string): ShownWriting | undefined {
+  const shown = gateOutputWriting(pd, slug);
+  if (shown === undefined || unit !== undefined) return shown;
+  try {
+    const { mine } = ownShardRows(pd);
+    const at = mine.findLastIndex((row) => row.event === "HUMAN_TURN");
+    const turn = mine[at];
+    if (turn === undefined || auditBlockField(turn.block, "Message Id") !== message) return shown;
+    if (personRepliedSincePresentation(pd, { stage: slug }) !== true) return shown;
+    const review = mine.slice(at + 1)
+      .findLast((row) => row.event === "REVIEW_COMPLETED" && auditBlockField(row.block, "Stage") === slug);
+    if (review !== undefined && (auditBlockField(review.block, "Verdict") !== "READY" || reviewHasUnseenFinding(pd, slug))) {
+      return shown;
+    }
+    return { ...shown, until: (row) => row.shard === turn.shard && row.pos === turn.pos };
+  } catch {
+    return shown;
+  }
+}
+
 // An approval of a stage gate the record never shows, with no reply of theirs
 // in this chat to stand on (since what the gate shows was last written, when
 // the record says): the agent names the message that answered it, or shows the
@@ -7848,15 +8594,28 @@ function openQuestionRetry(pd: string, slug: string, why: string, shown?: ShownW
     ", sent while another question was on screen,");
 }
 
+// What the person's approval records for the open findings. A finding they
+// named that it cannot take leaves their approval standing: only the agent's
+// flag is wrong, so it goes back to the agent as their decision to record.
+function approvalFindingsField(...args: Parameters<typeof approvalDispositionField>): string | undefined {
+  try {
+    return approvalDispositionField(...args);
+  } catch (e) {
+    if (e instanceof NamedFindingRefusal) refuseForAgent(e.approvalStep, { personDecided: true });
+    throw e;
+  }
+}
+
 function handleApprove(args: string[]): void {
   if (args.length < 1) {
     error(
       "Usage: aidlc-state.ts approve <slug> [--user-input <text>] [--message <id>] " +
-        "[--fix-finding <review-artifact>#R-NN]...",
+        "[--fix-finding <review-artifact>#R-NN]... [--accept-finding <review-artifact>#R-NN]... " +
+        "[--reject-finding <review-artifact>#R-NN=<human reason>]... [--reopen-finding <review-artifact>#R-NN=<human reason>]...",
     );
   }
   const slug = args[0];
-  const { userInput, message, fixFindings } = parseApproveFlags(args.slice(1));
+  const { userInput, message, named } = parseApproveFlags(args.slice(1));
 
   const pd = resolveProjectDir(projectDir);
   const preflightContent = readStateFile(pd);
@@ -7884,7 +8643,7 @@ function handleApprove(args: string[]): void {
       action: "complete",
       entrypoint: "approve",
       unit: preflightTeamGate.unit,
-      personCall: { overUnfinishedReview: false },
+      personCall: { unfinishedReviews: [] },
     });
   } else {
     verifyStageArtifacts(
@@ -7925,7 +8684,7 @@ function handleApprove(args: string[]): void {
   // no concurrent writer can interleave between approve's write and the
   // advance's re-read. The original ordering is preserved: approve writes its
   // own state (slug → [x]) BEFORE delegating, so the nested re-read sees it.
-  withAuditLock(pd, () => {
+  withAuditLock(pd, () => lookAgainInCall(() => {
   let content = readStateFile(pd);
 
   const stage = findStageBySlug(slug);
@@ -7946,19 +8705,19 @@ function handleApprove(args: string[]): void {
 
   if (teamGate) {
     // A team Unit gate is always the person's to approve (checked above and below).
-    const teamPersonCall: PersonApproval = { overUnfinishedReview: false };
+    const teamPersonCall: PersonApproval = { unfinishedReviews: [] };
     admitStageAction(pd, content, stage, {
       action: "complete",
       entrypoint: "approve",
       unit: teamGate.unit,
       personCall: teamPersonCall,
     });
-    const reviewFindingDispositions = approvalDispositionField(
+    const reviewFindingDispositions = approvalFindingsField(
       pd,
       teamGate.stages,
       teamGate.unit,
       "person",
-      fixFindings,
+      named,
     );
     const status = unitGateStatus(
       pd,
@@ -7997,21 +8756,22 @@ function handleApprove(args: string[]): void {
                 reviewFindingDispositions,
             }
           : {}),
-        ...(teamPersonCall.overUnfinishedReview ? { Review: "not finished" } : {}),
+        ...(teamPersonCall.unfinishedReviews.length > 0 ? { Review: "not finished" } : {}),
+        ...personGitNameField(pd),
       });
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
     writeStateFile(pd, content);
     sayChangedBeforeCodeGeneration(pd, slug);
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       slug,
       unit: teamGate.unit,
       gate_scope: teamGate.scope,
       approved: true,
       timestamp,
-      ...(teamPersonCall.overUnfinishedReview
-        ? { change_notices: [unfinishedReviewNotice(stage, teamGate.unit)] }
+      ...(teamPersonCall.unfinishedReviews.length > 0
+        ? { change_notices: [unfinishedReviewsNotice(teamPersonCall.unfinishedReviews, teamGate.unit)] }
         : {}),
     }));
     return;
@@ -8097,7 +8857,7 @@ function handleApprove(args: string[]): void {
       pd,
       content,
       slug,
-      "revised",
+      { kind: "gate", reportResult: "revised" },
       backstopSensorEvaluation.issues,
       false,
     );
@@ -8122,18 +8882,18 @@ function handleApprove(args: string[]): void {
   // The person's own approval goes over a review that never finished.
   const personCall: PersonApproval | undefined = autonomousDecision
     ? undefined
-    : { overUnfinishedReview: false };
+    : { unfinishedReviews: [] };
   admitStageAction(pd, content, stage, {
     action: "complete",
     entrypoint: "approve",
     personCall,
   });
-  const reviewFindingDispositions = approvalDispositionField(
+  const reviewFindingDispositions = approvalFindingsField(
     pd,
     stage,
     undefined,
     autonomousDecision ? "nobody" : "person",
-    fixFindings,
+    named,
   );
 
   // Scope is required for next-stage derivation. Validate it before persisting
@@ -8158,6 +8918,7 @@ function handleApprove(args: string[]): void {
   const completedCount = countCheckboxes(content, "completed");
   content = setField(content, "Completed", String(completedCount));
   content = setField(content, "Last Completed Stage", slug);
+  if (slug === "units-generation") content = unitPlanApproved(content, approvedUnitPlan(pd));
 
   // Capture before the first audit append. The lifecycle-facing helper is
   // fail-open: failures produce a receipt-less completion plus a persistent
@@ -8178,13 +8939,15 @@ function handleApprove(args: string[]): void {
     } else if (!autonomousDecision) {
       Object.assign(gateFields, personsWordsFields(pd, slug, message), approvesTogetherFields(listedTogether));
     }
+    const theirs = together !== null || !autonomousDecision;
     if (reviewFindingDispositions) {
       gateFields[REVIEW_FINDING_DISPOSITIONS_FIELD] =
         reviewFindingDispositions;
     }
-    if (personCall?.overUnfinishedReview) gateFields.Review = "not finished";
+    if ((personCall?.unfinishedReviews.length ?? 0) > 0) gateFields.Review = "not finished";
     Object.assign(gateFields, briefDigestField(pd, stage, undefined), decisionsAcceptedOpenField(pd, slug, undefined));
     if (stage.workspace_requires) Object.assign(gateFields, sourceWorkFields());
+    if (theirs) Object.assign(gateFields, personGitNameField(pd));
     emitAudit(pd, "GATE_APPROVED", gateFields);
 
     emitAudit(pd, "STAGE_COMPLETED", {
@@ -8199,8 +8962,8 @@ function handleApprove(args: string[]): void {
 
   writeStateFile(pd, content);
   sayChangedBeforeCodeGeneration(pd, slug);
-  if (personCall?.overUnfinishedReview) {
-    console.log(JSON.stringify({ change_notices: [unfinishedReviewNotice(stage)] }));
+  if (personCall !== undefined && personCall.unfinishedReviews.length > 0) {
+    printLine(JSON.stringify({ change_notices: [unfinishedReviewsNotice(personCall.unfinishedReviews)] }));
   }
 
   // No explicit consume step (ledger-event design): the GATE_APPROVED
@@ -8214,13 +8977,25 @@ function handleApprove(args: string[]): void {
     // the alreadyMarkedCompleted path and skips re-emitting STAGE_COMPLETED.
     // Reentrant call — runs under the depth-2 lock without re-acquire.
     handleAdvance([slug], validationWarning, personCall);
+  } else if (buildWaitsForPush(content)) {
+    // A Unit's build: its push finishes the work (aidlc-unit.ts push).
+    printLine(JSON.stringify({ approved: slug, completed_count: completedCount, status: getField(content, "Status") ?? null }));
   } else {
     // Final stage — complete the workflow. handleCompleteWorkflow re-sets
     // the checkbox to [x] (idempotent) and emits PHASE_COMPLETED +
     // PHASE_VERIFIED + WORKFLOW_COMPLETED. Reentrant call — see above.
     handleCompleteWorkflow([slug], validationWarning, personCall);
   }
-  });
+  }));
+}
+
+// The Unit plan as the person approved it; none written yet reads as no plan.
+function approvedUnitPlan(pd: string): string {
+  try {
+    return readFileSync(unitDependencyPath(pd), "utf-8");
+  } catch {
+    return "";
+  }
 }
 
 // The person's files the agent changed while this work was before Code
@@ -8287,13 +9062,18 @@ function getFlagValues(args: string[], flag: string): string[] {
   return values;
 }
 
-// Flag parser for approve: --user-input and --message (values), and each
-// --fix-finding (an open finding the person asked to have fixed).
-function parseApproveFlags(args: string[]): { userInput?: string; message?: string; fixFindings: string[] } {
+// Flag parser for approve: --user-input and --message (values), and the
+// findings the person named as they approved, one flag per finding.
+function parseApproveFlags(args: string[]): { userInput?: string; message?: string; named: NamedFindings } {
   return {
     userInput: getFlagValue(args, "--user-input"),
     message: getFlagValue(args, "--message"),
-    fixFindings: getFlagValues(args, "--fix-finding"),
+    named: {
+      fix: getFlagValues(args, "--fix-finding"),
+      accept: getFlagValues(args, "--accept-finding"),
+      reject: getFlagValues(args, "--reject-finding"),
+      reopen: getFlagValues(args, "--reopen-finding"),
+    },
   };
 }
 
@@ -8415,11 +9195,20 @@ function handleReject(args: string[]): void {
   // compares the two.
   const conductorSummary = personsWords !== null && conductorFeedback ? conductorFeedback : undefined;
   if (personsWords !== null) feedback = personsWords;
+  // At the gate, a question box's pick of Request Changes alone says nothing
+  // about what to change: the rejection waits for their words
+  // (changeWaitsForTheirWords), and the refusal below asks for them.
+  const pickOnly = feedbackStatus === "not-applicable" && !autonomousDecision &&
+    boxPickOfRequestChanges(pd, slug, message);
+  // The agent's own flag, read again: from here on `feedback` holds the
+  // person's words, and the reason beside the pick is the agent's alone.
+  const agentReason = getTextFlagValue(args.slice(1), "--feedback") ?? getTextFlagValue(args.slice(1), "--reason");
+  if (changeWaitsForTheirWords(pickOnly, agentReason)) feedback = undefined;
   if (!feedback) {
     refuseForAgent(
       `Refusing to reject "${slug}": Request Changes requires nonblank revision feedback in ` +
-        "--feedback (or --reason through aidlc-orchestrate.ts report). Ask \"What should change?\", " +
-        "end the turn, and pass their answer.",
+        `--feedback (or --reason through aidlc-orchestrate.ts report). ${ASK_WHAT_CHANGES}`,
+      { asksWhatChanges: true },
     );
   }
   if (isNonAnswer(feedback)) {
@@ -8482,13 +9271,19 @@ function handleReject(args: string[]): void {
     );
   }
 
-  const reviewFindingDispositions = rejectedFindingDispositionField(
-    pd,
-    teamGate?.stages ?? stage,
-    rejectedFindings,
-    teamGate?.unit,
-    reopenedFindings,
-  );
+  let reviewFindingDispositions: string | undefined;
+  try {
+    reviewFindingDispositions = rejectedFindingDispositionField(
+      pd,
+      teamGate?.stages ?? stage,
+      rejectedFindings,
+      teamGate?.unit,
+      reopenedFindings,
+    );
+  } catch (e) {
+    if (e instanceof LaterStageFindingRejection) refuseForAgent(e.message);
+    throw e;
+  }
 
   if (teamGate) {
     const priorStatus = unitGateStatus(
@@ -8526,6 +9321,7 @@ function handleReject(args: string[]): void {
                 reviewFindingDispositions,
             }
           : {}),
+        ...personGitNameField(pd),
       });
       emitAudit(pd, "STAGE_REVISING", {
         ...fields,
@@ -8536,14 +9332,14 @@ function handleReject(args: string[]): void {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
     writeStateFile(pd, content);
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       slug,
       unit: teamGate.unit,
       gate_scope: teamGate.scope,
       new_state: "revising",
       revision_count: revCount,
       timestamp,
-      ...personsFeedbackOutput(personsWords),
+      ...personsFeedbackOutput(pickOnly ? null : personsWords),
     }));
     return;
   }
@@ -8572,6 +9368,7 @@ function handleReject(args: string[]): void {
       rejFields[REVIEW_FINDING_DISPOSITIONS_FIELD] =
         reviewFindingDispositions;
     }
+    if (!autonomousDecision) Object.assign(rejFields, personGitNameField(pd));
     emitAudit(pd, "GATE_REJECTED", rejFields);
     emitAudit(pd, "STAGE_REVISING", {
       Stage: slug,
@@ -8583,14 +9380,41 @@ function handleReject(args: string[]): void {
   }
 
   writeStateFile(pd, content);
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     slug,
     new_state: "revising",
     revision_count: revCount,
     timestamp,
-    ...personsFeedbackOutput(personsWords),
+    ...personsFeedbackOutput(pickOnly ? null : personsWords),
   }));
   });
+}
+
+// Whether the one reply of the person's since the gate on this stage (or the
+// message the agent names) is a question box's pick of the Request Changes
+// choice: the box's own reply row, its reply one of the choices that box
+// offered. Host structure, never a typed reply: a reply typed in the chat, or
+// words typed into the box that are not one of its choices, is their reply,
+// and the agent's to read.
+export function boxPickOfRequestChanges(projectDir: string, stage: string, message?: string): boolean {
+  try {
+    const ids = message !== undefined
+      ? [message]
+      : personsGateReply(projectDir, resolveInvokingSessionId(projectDir), stage).replies.map((reply) => reply.id);
+    if (ids.length !== 1) return false;
+    const { mine } = ownShardRows(projectDir);
+    const turn = mine.findLastIndex((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === ids[0]);
+    const picks: string[] = [];
+    for (let index = turn + 1; turn !== -1 && index < mine.length && mine[index].event !== "HUMAN_TURN"; index++) {
+      if (mine[index].event !== "QUESTION_REPLIED") continue;
+      const options = JSON.parse(auditBlockField(mine[index].block, "Options") ?? "[]") as string[];
+      const picked = options.indexOf(auditBlockField(mine[index].block, "Reply") ?? "");
+      picks.push(picked === -1 ? "" : stripRecommendedDecorator(options[picked]));
+    }
+    return picks.length === 1 && picks[0] === APPROVAL_GATE_CHOICES[1];
+  } catch {
+    return false;
+  }
 }
 
 // reject's JSON says when the feedback is the person's recorded words, so
@@ -8655,7 +9479,7 @@ function handleRevise(args: string[]): void {
     pd,
     preflightContent,
     slug,
-    "revised",
+    { kind: "gate", reportResult: "revised" },
     gateSensorEvaluation.issues,
     overrideBlockingSensors,
     overrideInput,
@@ -8697,7 +9521,7 @@ function handleRevise(args: string[]): void {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
     writeStateFile(pd, content);
-    console.log(JSON.stringify({
+    printLine(JSON.stringify({
       slug,
       unit: teamGate.unit,
       gate_scope: teamGate.scope,
@@ -8735,7 +9559,7 @@ function handleRevise(args: string[]): void {
   }
 
   writeStateFile(pd, content);
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     slug,
     new_state: "awaiting-approval",
     timestamp,
@@ -8762,7 +9586,8 @@ function handleRevise(args: string[]): void {
 // every other Unit still does. Only when no Unit owes the stage any more (each
 // is skipped or kind-vacuous) does the stage itself become [S]: a later block
 // stage is marked in place with one conditional STAGE_SKIPPED, and the Current
-// Stage takes the routed path above.
+// Stage takes the routed path above. A team-owned Unit's skip writes only its
+// receipt, which travels with the Unit's published work.
 function handleSkip(args: string[]): void {
   if (args.length < 1) {
     error("Usage: aidlc-state.ts skip <slug> [--reason <text>] [--route | --unit <name>]");
@@ -8800,16 +9625,16 @@ function handleSkip(args: string[]): void {
     if (!approvedBehind) validateSlugInState(content, slug, ["pending", "in-progress", "revising"]);
     const perUnitConstruction = (s: { phase: string; for_each?: string } | undefined) =>
       s?.phase === "construction" && s.for_each === "unit-of-work";
+    const teamOwned = isTeamUnitOwnership(content);
     if (
       getField(content, "Construction Iteration")?.trim() !== "unit-major" ||
-      isTeamUnitOwnership(content) ||
       !perUnitConstruction(stage) ||
       !perUnitConstruction(graph[currentIndex]) ||
       (!approvedBehind && currentIndex > graph.findIndex((s) => s.slug === slug))
     ) {
       error(
         `Cannot skip "${slug}" for unit "${unit}": a one-unit skip needs Construction Iteration: ` +
-          `unit-major with solo units, and a per-unit Construction stage at or after Current Stage "${currentStage}", ` +
+          `unit-major, and a per-unit Construction stage at or after Current Stage "${currentStage}", ` +
           "or one approved before it.",
       );
     }
@@ -8826,39 +9651,32 @@ function handleSkip(args: string[]): void {
     if (!owes(unit)) {
       error(`Cannot skip "${slug}" for unit "${unit}": that unit owes nothing for this stage.`);
     }
-    // Floored per Unit wherever its other lifecycle rows are (solo unit-major
-    // too); team-owned Units keep their own rule.
-    const checkpoints = getField(content, "Construction Checkpoints") === "enabled" ||
-      (!isTeamUnitOwnership(content) && getField(content, "Construction Iteration")?.trim() === "unit-major");
+    // Floored per Unit wherever its other lifecycle rows are, as the Unit's
+    // UNIT_STARTED and UNIT_COMPLETED rows are.
+    const checkpoints = unitScopedLifecycleFloors(content);
     try {
-      emitAudit(pd, "UNIT_SKIPPED", {
-        Stage: slug,
-        Unit: unit,
-        Reason: reason,
-        "Run floor": unitLifecycleRunFloorForProject(
-          pd,
-          slug,
-          true,
-          unit,
-          undefined,
-          checkpoints,
-        ),
-        ...claimAttemptFields(pd, unit),
-      });
+      const name = isPersonAskedSkipReason(reason) ? personGitNameField(pd) : {};
+      emitAudit(pd, "UNIT_SKIPPED", unitSkippedFields(pd, slug, unit, reason, checkpoints, claimAttemptFields(pd, unit), name));
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
     // A Unit's step the person asked to skip spends what they typed for it:
     // their words were the skip. The agent's own skip leaves them kept.
-    if (reason === PERSON_ASKED_SKIP_REASON) clearGateWords(pd);
+    if (isPersonAskedSkipReason(reason)) clearGateWords(pd);
+    // A team's Unit is skipped for itself only: the stage's own checkbox is
+    // derived from every team's Units, so it is never marked or routed here.
+    if (teamOwned) {
+      printLine(JSON.stringify({ slug, unit, new_state: "unit-skipped" }));
+      return;
+    }
     if (approvedBehind) {
-      console.log(JSON.stringify({ slug, unit, new_state: "unit-skipped", stage_state: "completed" }));
+      printLine(JSON.stringify({ slug, unit, new_state: "unit-skipped", stage_state: "completed" }));
       return;
     }
     const skipped = unitSkippedUnits(pd, slug, undefined, content);
     const stillOwed = dag.units.filter((name) => owes(name) && !skipped.has(name));
     if (stillOwed.length > 0) {
-      console.log(JSON.stringify({ slug, unit, new_state: "unit-skipped", owed_by: stillOwed }));
+      printLine(JSON.stringify({ slug, unit, new_state: "unit-skipped", owed_by: stillOwed }));
       return;
     }
     // No Unit owes the stage now: the stage itself is skipped.
@@ -8882,7 +9700,7 @@ function handleSkip(args: string[]): void {
         error(`Audit emission failed: ${errorMessage(e)}`);
       }
       writeStateFile(pd, content);
-      console.log(JSON.stringify({ slug, unit, new_state: "skipped", timestamp }));
+      printLine(JSON.stringify({ slug, unit, new_state: "skipped", timestamp }));
       return;
     }
   }
@@ -8896,13 +9714,14 @@ function handleSkip(args: string[]): void {
     try {
       const fields: Record<string, string> = { Stage: slug };
       if (reason) fields.Reason = reason;
+      if (isPersonAskedSkipReason(reason)) Object.assign(fields, personGitNameField(pd));
       emitAudit(pd, "STAGE_SKIPPED", fields);
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }
 
     writeStateFile(pd, content);
-    console.log(JSON.stringify({ slug, new_state: "skipped", timestamp }));
+    printLine(JSON.stringify({ slug, new_state: "skipped", timestamp }));
     return;
   }
 
@@ -8914,7 +9733,7 @@ function handleSkip(args: string[]): void {
   // work is a new project) or the person asked to skip it, so the gate
   // closes as skipped, not approved.
   const personDecided = parseStateStageSuffixes(content).get(slug) === "SKIP" ||
-    reason === PERSON_ASKED_SKIP_REASON;
+    isPersonAskedSkipReason(reason);
   validateSlugInState(content, slug, [
     "in-progress",
     "revising",
@@ -8983,7 +9802,7 @@ function handleSkip(args: string[]): void {
     : false;
 
   if (nextStage) {
-    content = setCheckbox(content, nextStage.slug, "in-progress");
+    content = setCheckbox(withStageProgressRow(content, nextStage.slug), nextStage.slug, "in-progress");
     const nextAfterNext = nextInScopeStage(nextStage.slug, scope, content);
     content = setField(content, "Current Stage", nextStage.slug);
     content = setField(content, "Lifecycle Phase", nextStage.phase.toUpperCase());
@@ -9020,6 +9839,7 @@ function handleSkip(args: string[]): void {
         Stage: slug,
         Reason: reason,
         "Skip Kind": "conditional-runtime",
+        ...(isPersonAskedSkipReason(reason) ? personGitNameField(pd) : {}),
       });
     }
     if (nextStage) {
@@ -9080,7 +9900,7 @@ function handleSkip(args: string[]): void {
   }
   // The stage the person asked to skip spends what they typed for it, as a
   // Unit's step does.
-  if (reason === PERSON_ASKED_SKIP_REASON) clearGateWords(pd);
+  if (isPersonAskedSkipReason(reason)) clearGateWords(pd);
 
   writeStateFile(pd, content);
   if (!nextStage) {
@@ -9095,7 +9915,7 @@ function handleSkip(args: string[]): void {
       );
     }
   }
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     slug,
     new_state: "skipped",
     started: nextStage?.slug ?? null,
@@ -9164,7 +9984,7 @@ function handleResume(_args: string[]): void {
   const activeUnit = getField(content, "Active Unit");
   const unitState = getField(content, "Unit State");
 
-  console.log(
+  printLine(
     JSON.stringify({
       resumed: true,
       current_stage: currentStage,
@@ -9247,7 +10067,7 @@ function handleAcknowledgeCompaction(args: string[]): void {
     "Current Stage": currentStage,
   });
 
-  console.log(
+  printLine(
     JSON.stringify({ acknowledged: true, choice, current_stage: currentStage })
   );
 }
@@ -9322,9 +10142,79 @@ function handlePracticesEvent(args: string[]): void {
       );
       return;
   }
-  console.log(
+  printLine(
     JSON.stringify({ emitted: emittedEvent, fields_count: Object.keys(fields).length })
   );
+}
+
+// The rules Approve at Practices Discovery adds to project.md: the list items
+// under the draft's `## Mandated` and `## Forbidden`, a wrapped line joined to
+// its item (prose, a "None.", a nested list, a quote, code and comments are no
+// rule), less the rules that heading of project.md already holds. The gate
+// names these and practices-promote writes them, so the person approves
+// exactly what is written. A terminal `(affirmed <date>)` stamp is provenance,
+// not rule identity: an existing rule keeps its original date.
+export function practicesRulesToAdd(
+  discoveredRules: string,
+  projectMd: string,
+): { mandated: string[]; forbidden: string[] } {
+  const ruleText = (text: string): string => text.replace(/(?: \(affirmed \d{4}-\d{2}-\d{2}\))+$/, "");
+  const draftRules = (section: string): string[] => {
+    const blocks = markdownBlocks(section);
+    const visible = projectVisibleMarkdownLines(section, blocks, { preserveIndentedCode: true });
+    const items = new Map<number, string[]>();
+    blocks.lines.forEach((line, index) => {
+      const item = line.containers[0];
+      if (line.kind !== "paragraph" || line.containers.length !== 1 || item?.kind !== "listItem") return;
+      const text = visible[index].slice(line.contentStart).trim();
+      if (text !== "") items.set(item.id, [...(items.get(item.id) ?? []), text]);
+    });
+    return [...items.values()].map((parts) => ruleText(parts.join(" "))).filter((rule) => rule !== "");
+  };
+  // project.md as its writers have left it: one rule a line, with or without a
+  // list marker.
+  const heldRules = (section: string): string[] =>
+    section
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("<!--") && !l.startsWith("#"))
+      .map((l) => ruleText(l.replace(/^(?:[-*+]|\d+[.)])\s+/, "")));
+  const toAdd = (heading: string): string[] => {
+    const held = new Set(heldRules(extractMarkdownSection(projectMd, heading)));
+    const rules: string[] = [];
+    for (const rule of draftRules(extractMarkdownSection(discoveredRules, heading))) {
+      if (held.has(rule)) continue;
+      held.add(rule);
+      rules.push(rule);
+    }
+    return rules;
+  };
+  return { mandated: toAdd("## Mandated"), forbidden: toAdd("## Forbidden") };
+}
+
+// practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none):
+// what the agent read in that layer's Way of Working words, the branch the work
+// merges into or that they name none, recorded where team work reads it
+// (recordIntegrationBranch, aidlc-unit.ts). With --repo <repo> --branch <name>:
+// the branch that repo's Units start from and are merged back into, as the lead
+// named it (recordRepoIntegrationBranch). Rides no event: a branch is the team's
+// own words as one exact line, and git keeps the file.
+function handlePracticesBranch(args: string[]): void {
+  const none = args.includes("--none");
+  const flags = parseFlags(args.filter((arg) => arg !== "--none"));
+  const usage = "Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none) " +
+    "| practices-branch --file <project.md|team.md|org.md> --repo <repo> --branch <name>";
+  if (!flags.file || none === (flags.branch !== undefined) || (flags.repo !== undefined && none)) error(usage);
+  let recorded: ReturnType<typeof recordIntegrationBranch> | ReturnType<typeof recordRepoIntegrationBranch>;
+  try {
+    const pd = resolveProjectDir(projectDir);
+    recorded = flags.repo !== undefined
+      ? recordRepoIntegrationBranch(pd, flags.file, flags.repo, flags.branch!)
+      : recordIntegrationBranch(pd, flags.file, none ? null : flags.branch);
+  } catch (e) {
+    error(errorMessage(e));
+  }
+  printLine(JSON.stringify(recorded));
 }
 
 // practices-promote --team-practices <path> --discovered-rules <path>
@@ -9341,6 +10231,9 @@ function handlePracticesEvent(args: string[]): void {
 //   memory/project.md ........ appendUnderHeading × 2 (Mandated,
 //                              Forbidden), each rule stamped
 //                              with `(affirmed YYYY-MM-DD)`
+//
+// A heading either file lacks is added at its end before the write
+// (ensureHeading): a space made by `space create` starts both as one line.
 //
 // Atomicity:
 //   1. Validate every declared support contribution (fail before any write).
@@ -9387,6 +10280,14 @@ function handlePracticesPromote(args: string[]): void {
   const targetRoot = flags["target-dir"] ?? memoryDirFor(pd);
   const teamMdPath = join(targetRoot, "team.md");
   const guardrailsPath = join(targetRoot, "project.md");
+  // Both files are read and written through no link: a linked memory folder,
+  // a linked folder above it, or a linked team.md / project.md would take the
+  // save outside the project. The project is the anchor; a --target-dir the
+  // caller named is its own anchor.
+  const targetAnchor = flags["target-dir"] ?? pd;
+  const targetRel = flags["target-dir"] === undefined ? relative(pd, targetRoot) : "";
+  const teamMdRel = join(targetRel, "team.md");
+  const guardrailsRel = join(targetRel, "project.md");
 
   const today = isoTimestamp().slice(0, 10);
   const sectionsWritten: string[] = [];
@@ -9403,6 +10304,21 @@ function handlePracticesPromote(args: string[]): void {
     error(`practices-promote failed: ${reason}`);
     throw new Error(reason); // unreachable; error() exits, but TS needs this
   };
+
+  // Step 0: A link on the way to either file stops the save before anything
+  // reads them; the rules Step 1 loads include both.
+  let teamMdTarget = "";
+  let guardrailsTarget = "";
+  try {
+    teamMdTarget = recordFileTargetOrThrow(targetAnchor, teamMdRel);
+    guardrailsTarget = recordFileTargetOrThrow(targetAnchor, guardrailsRel);
+  } catch (e) {
+    fail(
+      memoryLinkRefusal(targetAnchor, teamMdRel, "practices-promote") ??
+        memoryLinkRefusal(targetAnchor, guardrailsRel, "practices-promote") ??
+        `nothing was saved: team.md and project.md in ${targetRoot} could not be reached (${errorMessage(e)}).`
+    );
+  }
 
   // Step 1: Revalidate the hub-and-spoke evidence immediately before the
   // cross-row memory write. The gate-open report checks the same contract
@@ -9451,8 +10367,8 @@ function handlePracticesPromote(args: string[]): void {
   let teamPracticesDraft: string;
   let discoveredRulesDraft: string;
   try {
-    teamPracticesDraft = readFileSync(teamPracticesPath, "utf-8");
-    discoveredRulesDraft = readFileSync(discoveredRulesPath, "utf-8");
+    teamPracticesDraft = readFileSync(teamPracticesPath, "utf-8").replaceAll("\r\n", "\n");
+    discoveredRulesDraft = readFileSync(discoveredRulesPath, "utf-8").replaceAll("\r\n", "\n");
   } catch (e) {
     fail(`could not read drafts: ${errorMessage(e)}`);
     return;
@@ -9465,11 +10381,21 @@ function handlePracticesPromote(args: string[]): void {
 
   let teamMd: string;
   let guardrailsMd: string;
+  let teamNewline: string;
+  let guardrailsNewline: string;
   try {
-    teamMd = readFileSync(teamMdPath, "utf-8");
-    guardrailsMd = readFileSync(guardrailsPath, "utf-8");
+    teamMd = readRegularFileNoFollowOrThrow(teamMdTarget, "team.md").toString("utf-8");
+    guardrailsMd = readRegularFileNoFollowOrThrow(guardrailsTarget, "project.md").toString("utf-8");
+    teamNewline = newlineOf(teamMd);
+    guardrailsNewline = newlineOf(guardrailsMd);
+    teamMd = teamMd.replaceAll("\r\n", "\n");
+    guardrailsMd = guardrailsMd.replaceAll("\r\n", "\n");
   } catch (e) {
-    fail(`could not read targets: ${errorMessage(e)}`);
+    fail(
+      memoryLinkRefusal(targetAnchor, teamMdRel, "practices-promote") ??
+        memoryLinkRefusal(targetAnchor, guardrailsRel, "practices-promote") ??
+        `could not read targets: ${errorMessage(e)}`
+    );
     return;
   }
 
@@ -9504,7 +10430,7 @@ function handlePracticesPromote(args: string[]): void {
       draftSection = promotable.section;
     }
     try {
-      newTeamMd = replaceSection(newTeamMd, heading, draftSection);
+      newTeamMd = replaceSection(ensureHeading(newTeamMd, heading), heading, draftSection);
       sectionsWritten.push(heading.slice(3));
     } catch (e) {
       fail(
@@ -9513,70 +10439,26 @@ function handlePracticesPromote(args: string[]): void {
       return;
     }
   }
-
-  // Step 4b: Build new project-guardrails.md by appending each rule under the
-  // matching heading with a date stamp. Rules are one-per-line in the draft;
-  // empty/blank lines and comment lines are skipped. The generated terminal
-  // date stamps are provenance, not rule identity; leave an existing rule and
-  // its original date untouched when the same text is affirmed again.
-  const parseRules = (sectionContent: string): string[] => {
-    return sectionContent
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith("<!--") && !l.startsWith("#"));
-  };
-  const mandatedDraft = extractMarkdownSection(
-    discoveredRulesDraft,
-    "## Mandated"
-  );
-  const forbiddenDraft = extractMarkdownSection(
-    discoveredRulesDraft,
-    "## Forbidden"
-  );
-  const mandatedRules = parseRules(mandatedDraft);
-  const forbiddenRules = parseRules(forbiddenDraft);
-  const ruleText = (line: string): string =>
-    line.replace(/(?: \(affirmed \d{4}-\d{2}-\d{2}\))+$/, "");
-
-  let newGuardrailsMd = guardrailsMd;
-  const existingMandatedRules = new Set(
-    parseRules(extractMarkdownSection(guardrailsMd, "## Mandated")).map(ruleText),
-  );
-  const existingForbiddenRules = new Set(
-    parseRules(extractMarkdownSection(guardrailsMd, "## Forbidden")).map(ruleText),
-  );
-  for (const rule of mandatedRules) {
-    const text = ruleText(rule);
-    if (existingMandatedRules.has(text)) continue;
-    const stampedLine = `${text} (affirmed ${today})`;
-    try {
-      newGuardrailsMd = appendUnderHeading(
-        newGuardrailsMd,
-        "## Mandated",
-        `${stampedLine}\n`
-      );
-      existingMandatedRules.add(text);
-      rulesAppended.mandated++;
-    } catch (e) {
-      fail(`appendUnderHeading failed on Mandated: ${errorMessage(e)}`);
-      return;
-    }
+  // A section written here that ends the file ends it with one newline, so an
+  // added section leaves no blank line at the end of the file.
+  const lastHeading = [...newTeamMd.matchAll(/^## ([^\n]*)$/gm)].at(-1)?.[1];
+  if (lastHeading !== undefined && sectionsWritten.includes(lastHeading)) {
+    newTeamMd = newTeamMd.replace(/\n+$/, "\n");
   }
-  for (const rule of forbiddenRules) {
-    const text = ruleText(rule);
-    if (existingForbiddenRules.has(text)) continue;
-    const stampedLine = `${text} (affirmed ${today})`;
-    try {
-      newGuardrailsMd = appendUnderHeading(
-        newGuardrailsMd,
-        "## Forbidden",
-        `${stampedLine}\n`
-      );
-      existingForbiddenRules.add(text);
-      rulesAppended.forbidden++;
-    } catch (e) {
-      fail(`appendUnderHeading failed on Forbidden: ${errorMessage(e)}`);
-      return;
+
+  // Step 4b: Build new project-guardrails.md by appending, under the matching
+  // heading with a date stamp, exactly the rules the gate named.
+  const rulesToAdd = practicesRulesToAdd(discoveredRulesDraft, guardrailsMd);
+  let newGuardrailsMd = guardrailsMd;
+  for (const [heading, kind] of [["## Mandated", "mandated"], ["## Forbidden", "forbidden"]] as const) {
+    for (const rule of rulesToAdd[kind]) {
+      try {
+        newGuardrailsMd = appendUnderHeading(ensureHeading(newGuardrailsMd, heading), heading, `- ${rule} (affirmed ${today})\n`);
+        rulesAppended[kind]++;
+      } catch (e) {
+        fail(`appendUnderHeading failed on ${heading.slice(3)}: ${errorMessage(e)}`);
+        return;
+      }
     }
   }
 
@@ -9586,13 +10468,13 @@ function handlePracticesPromote(args: string[]): void {
   // the user re-enters the gate. Identical project rules are deduplicated
   // above, so a retry cannot accumulate copies after this partial-write path.
   try {
-    writeFileSync(guardrailsPath, newGuardrailsMd, "utf-8");
+    writeRecordFileNoFollow(targetAnchor, guardrailsRel, newGuardrailsMd.replaceAll("\n", guardrailsNewline), { keepMode: true });
   } catch (e) {
     fail(`writing project.md failed: ${errorMessage(e)}`);
     return;
   }
   try {
-    writeFileSync(teamMdPath, newTeamMd, "utf-8");
+    writeRecordFileNoFollow(targetAnchor, teamMdRel, newTeamMd.replaceAll("\n", teamNewline), { keepMode: true });
   } catch (e) {
     fail(
       `writing team.md failed AFTER project.md was written: ${errorMessage(e)}`
@@ -9634,7 +10516,7 @@ function handlePracticesPromote(args: string[]): void {
     return;
   }
 
-  console.log(
+  printLine(
     JSON.stringify({
       emitted: "PRACTICES_AFFIRMED",
       sections_written: sectionsWritten,
@@ -9736,38 +10618,14 @@ function handleReuseArtifact(args: string[]): void {
   }
 
   try {
-    const fields: Record<string, string> = {
-      Stage: slug,
-      Decision: decision,
-      Artifacts: artifacts,
-    };
-    if (repo) fields.Repo = repo;
-    if (singleRun) fields.Workflow = `single-stage:${slug}`;
-    // Keep records what it keeps under the current summary confirmation, so
-    // the kept documents need no save the host may not record. Anything it
-    // cannot read leaves the row as it was.
-    if (decision === "keep") {
-      if (unitFlag) fields.Unit = unitFlag;
-      try {
-        const kept = keptSummaryOutputs(pd, stage, {
-          stateContent: readStateFile(pd),
-          ...(unitFlag ? { unit: unitFlag } : {}),
-          ...(singleRun ? { single: true } : {}),
-        });
-        if (kept !== null && kept.outputs.length > 0) {
-          fields[SUMMARY_AUTHORIZATION_FIELD] = kept.authorization;
-          fields[KEPT_OUTPUTS_FIELD] = kept.outputs.join("; ");
-        }
-      } catch {
-        // The row records the pick as before.
-      }
-    }
-    emitAudit(pd, "ARTIFACT_REUSED", fields);
+    emitAudit(pd, "ARTIFACT_REUSED", artifactReusedFields(pd, stage, {
+      decision, artifacts, ...(unitFlag ? { unit: unitFlag } : {}), ...(repo ? { repo } : {}), single: singleRun,
+    }));
   } catch (e) {
     error(`Audit emission failed: ${errorMessage(e)}`);
   }
 
-  console.log(JSON.stringify({
+  printLine(JSON.stringify({
     slug,
     decision,
     artifacts,
@@ -9787,7 +10645,7 @@ function handleLookup(args: string[]): void {
       if (subArgs.length < 1) error("Usage: lookup phase-of <slug>");
       const stage = resolveStage(subArgs[0]);
       if (!stage) error(`Unknown stage: ${subArgs[0]}`);
-      console.log(stage.phase);
+      printLine(stage.phase);
       break;
     }
     case "next-stage": {
@@ -9804,43 +10662,43 @@ function handleLookup(args: string[]): void {
         stateForWalk = undefined;
       }
       const next = nextInScopeStage(subArgs[0], subArgs[1], stateForWalk);
-      console.log(next ? next.slug : "none");
+      printLine(next ? next.slug : "none");
       break;
     }
     case "agent-for": {
       if (subArgs.length < 1) error("Usage: lookup agent-for <slug>");
       const stage = resolveStage(subArgs[0]);
       if (!stage) error(`Unknown stage: ${subArgs[0]}`);
-      console.log(stage.lead_agent);
+      printLine(stage.lead_agent);
       break;
     }
     case "number-of": {
       if (subArgs.length < 1) error("Usage: lookup number-of <slug>");
       const stage = resolveStage(subArgs[0]);
       if (!stage) error(`Unknown stage: ${subArgs[0]}`);
-      console.log(stage.number);
+      printLine(stage.number);
       break;
     }
     case "stages-in-scope": {
       if (subArgs.length < 1) error("Usage: lookup stages-in-scope <scope>");
       const stages = stagesInScope(subArgs[0]);
       if (stages.length === 0) error(`Unknown scope: ${subArgs[0]}`);
-      console.log(JSON.stringify(stages));
+      printLine(JSON.stringify(stages));
       break;
     }
     case "first-in-phase": {
       if (subArgs.length < 2) error("Usage: lookup first-in-phase <phase> <scope>");
       const stage = firstInScopeStageOfPhase(subArgs[0], subArgs[1]);
-      console.log(stage ? stage.slug : "none");
+      printLine(stage ? stage.slug : "none");
       break;
     }
     case "validate-stage": {
       if (subArgs.length < 1) error("Usage: lookup validate-stage <slug-or-number>");
       const stage = resolveStage(subArgs[0]);
       if (!stage) {
-        console.log(JSON.stringify({ valid: false, input: subArgs[0] }));
+        printLine(JSON.stringify({ valid: false, input: subArgs[0] }));
       } else {
-        console.log(
+        printLine(
           JSON.stringify({
             valid: true,
             slug: stage.slug,
@@ -9860,10 +10718,10 @@ function handleLookup(args: string[]): void {
         PHASE_NUMBERS[input] ||
         ((PHASES as readonly string[]).includes(input) ? input : null);
       if (!phase) {
-        console.log(JSON.stringify({ valid: false, input: subArgs[0] }));
+        printLine(JSON.stringify({ valid: false, input: subArgs[0] }));
       } else {
         const phaseNumber = Object.entries(PHASE_NUMBERS).find(([_, v]) => v === phase)?.[0];
-        console.log(
+        printLine(
           JSON.stringify({
             valid: true,
             canonical: phase,
@@ -9874,9 +10732,25 @@ function handleLookup(args: string[]): void {
       }
       break;
     }
+    case "source-changes": {
+      if (subArgs.length > 1) error("Usage: lookup source-changes [<unit>]");
+      const unit = subArgs[0] ?? null;
+      const pd = resolveProjectDir(projectDir);
+      if (unit !== null) {
+        const unitNameError = validateUnitName(unit);
+        if (unitNameError) error(unitNameError);
+        // A name that is no Unit of this work would be answered from the stage's start.
+        const dag = resolveBoltDag(pd);
+        if (dag.state === "ok" && !dag.units.includes(unit)) {
+          error(`No Unit named ${unit} in this work. Its Units: ${dag.units.join(", ")}.`);
+        }
+      }
+      printLine(JSON.stringify(sourceChangesSinceBuildStart(pd, unit)));
+      break;
+    }
     default:
       error(
-        `Unknown lookup subcommand: ${sub}. Valid: phase-of, next-stage, agent-for, number-of, stages-in-scope, first-in-phase, validate-stage, validate-phase`
+        `Unknown lookup subcommand: ${sub}. Valid: phase-of, next-stage, agent-for, number-of, stages-in-scope, first-in-phase, validate-stage, validate-phase, source-changes`
       );
   }
 }
@@ -10006,13 +10880,12 @@ function handleFork(args: string[]): void {
     const sha = sha256(mainContent);
 
     // Dedup BEFORE emit: if the slug is already in Bolt Refs, fail without
-    // emitting a phantom audit row. Recovery from a stale ref entry is the
-    // caller's responsibility (see SKILL.md Step 0.6 recovery seam — discard
-    // + re-fork is supported because the next fork sees the slug already
-    // present and exits without poisoning audit).
+    // emitting a phantom audit row. Neither merge nor worktree discard clears
+    // a stale entry (merge needs the slug's worktree), so the line names the
+    // hand edit only.
     const currentRefs = getField(mainContent, "Bolt Refs") ?? "";
     if (parseRefsList(currentRefs).includes(slug)) {
-      errorWithSlug(slug, `slug already in Bolt Refs (current: ${currentRefs.trim()}). If a prior fork failed mid-operation, run 'aidlc-worktree discard --slug ${slug}' and 'aidlc-state.ts merge --slug ${slug}' (which will exit "already merged" cleanly) or remove the stale entry from main state, then retry.`);
+      errorWithSlug(slug, `slug already in Bolt Refs (current: ${currentRefs.trim()}). If a prior fork failed mid-operation, remove the stale entry from main state, then retry.`);
     }
 
     // Append slug to main's Bolt Refs first (the side effect that "registers"
@@ -10084,7 +10957,7 @@ function handleFork(args: string[]): void {
   lockIntent = undefined;
   lockSpace = undefined;
 
-  process.stdout.write(
+  writeOut(
     `${JSON.stringify({
       status: "forked",
       slug,
@@ -10259,7 +11132,7 @@ function handleMerge(args: string[]): void {
   lockIntent = undefined;
   lockSpace = undefined;
 
-  process.stdout.write(
+  writeOut(
     `${JSON.stringify({
       status: "merged",
       slug,
@@ -10275,8 +11148,9 @@ function handleMerge(args: string[]): void {
 
 // Refuse the current command. Throws rather than exits so the guard admission
 // functions below stay callable in-process by the router; main() catches the
-// throw and exits through exitWithError, which is the one place that writes the
-// ERROR_LOGGED row and ends the process.
+// throw and exits through exitWithError, which writes the ERROR_LOGGED row and
+// ends the process; a state command run inside a report's process
+// (runStateCommand) writes the same row and returns instead.
 function error(msg: string): never {
   throw new StateCommandError(msg);
 }

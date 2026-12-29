@@ -13,7 +13,8 @@
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterAll, beforeAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   AUDIT_TRAIL_REFUSAL,
@@ -45,6 +46,8 @@ const CWD = "/work/proj";
 const RECORD = "aidlc/spaces/default/intents/260925-login";
 const AUDIT = `${RECORD}/audit`;
 const SHARD = `${AUDIT}/host-fixturecloneid01.md`;
+// A claimed team Unit's checkout keeps its whole log here, out of commits.
+const LOCAL_RECORD = `${RECORD}/.aidlc-engine/audit/host-fixturecloneid01.md`;
 
 function kind(
   tool_name: string,
@@ -93,6 +96,9 @@ describe("t349 audit trail guard: file-write tools", () => {
       ["Write", { file_path: "aidlc/spaces/default/intents/audit/space.md" }, CWD],
       // A relative target resolved against a cwd inside the record.
       ["Write", { file_path: "audit/host.md" }, `${CWD}/${RECORD}`],
+      ["Write", { file_path: LOCAL_RECORD }, CWD],
+      ["Edit", { file_path: LOCAL_RECORD, old_string: "a", new_string: "b" }, CWD],
+      ["Write", { file_path: ".aidlc-engine/audit/host.md" }, `${CWD}/${RECORD}`],
     ];
     for (const [tool, input, cwd] of cases) {
       expect(kind(tool, input, cwd), JSON.stringify(input)).toBe("audit");
@@ -105,6 +111,8 @@ describe("t349 audit trail guard: file-write tools", () => {
       String.raw`c:\proj\AIDLC\Spaces\default\Intents\260925-login\AUDIT\host-abc.md`,
       "c:/proj/aidlc/spaces/default/intents/260925-login/audit/host-abc.md",
       String.raw`\\server\share\proj\aidlc\spaces\team\intents\audit\space.md`,
+      String.raw`C:\proj\aidlc\spaces\default\intents\260925-login\.aidlc-engine\audit\host-abc.md`,
+      String.raw`c:\proj\AIDLC\Spaces\default\Intents\260925-login\.AIDLC-ENGINE\Audit\host-abc.md`,
     ]) {
       expect(kind("Write", { file_path: path }), path).toBe("audit");
       expect(kind("Edit", { file_path: path, old_string: "a", new_string: "b" }), path).toBe("audit");
@@ -118,6 +126,8 @@ describe("t349 audit trail guard: file-write tools", () => {
       `${RECORD}/inception/requirements-analysis/requirements-analysis-questions.md`,
       `${RECORD}/audit-notes.md`,
       `${RECORD}/construction/audit/log.md`,
+      `${RECORD}/.aidlc-engine/reviews/functional-design/review.md`,
+      `${RECORD}/.aidlc-engine/audit-notes.md`,
       "aidlc/spaces/default/memory/project.md",
       "src/audit/service.ts",
       "docs/audit/README.md",
@@ -132,6 +142,35 @@ describe("t349 audit trail guard: file-write tools", () => {
     expect(kind("Read", { file_path: SHARD })).toBeNull();
     expect(kind("Grep", { pattern: "GATE_APPROVED", path: AUDIT })).toBeNull();
     expect(kind("Glob", { pattern: `${AUDIT}/*.md` })).toBeNull();
+  });
+
+  test("a script the model writes is judged on the trail it names, not on an audit folder beside a word it cannot place", () => {
+    const deploy = (line: string): string => [
+      "#!/usr/bin/env bash",
+      "set -euo pipefail",
+      'BUCKET="$ARTIFACT_BUCKET"',
+      line,
+      "",
+    ].join("\n");
+    const written = (line: string, cwd = CWD): string | null =>
+      kind("Write", { file_path: "infra/aws/deploy.sh", content: deploy(line) }, cwd);
+    for (const line of [
+      'cp ./reports/report.json "s3://$BUCKET/audit/"',
+      'echo done | tee "$OUT/audit/summary.txt"',
+      'cp ./reports/report.json "$OUT/" && echo ./audit/done',
+      'tar czf "$BACKUP" ./reports/audit/',
+    ]) {
+      expect(written(line), line).toBeNull();
+      expect(written(line, `${CWD}/${RECORD}`), line).toBeNull();
+    }
+    for (const line of [
+      `echo x >> ${AUDIT}/$(date +%s).md`,
+      `echo x >> "${AUDIT}/host-$(date +%s).md"`,
+      `echo x >> ${RECORD}/.aidlc-engine/audit/host-$(date +%s).md`,
+    ]) {
+      expect(written(line), line).toBe("audit");
+    }
+    expect(bash('echo x >> "$OUT/audit/host.md"')).toBe("audit");
   });
 
   test("a refusal names the path that matched, for a guarded write and for content that reaches hooks", () => {
@@ -153,8 +192,8 @@ describe("t349 audit trail guard: file-write tools", () => {
       }
       return out;
     };
-    expect(captured({ tool_name: "Write", tool_input: { file_path: "aidlc/.aidlc-sessions/foo.json" } }))
-      .toContain("Matched: aidlc/.aidlc-sessions/foo.json.");
+    expect(captured({ tool_name: "Write", tool_input: { file_path: "aidlc/.aidlc-engine/sessions/foo.json" } }))
+      .toContain("Matched: aidlc/.aidlc-engine/sessions/foo.json.");
     expect(captured({
       tool_name: "Write",
       tool_input: {
@@ -162,11 +201,30 @@ describe("t349 audit trail guard: file-write tools", () => {
         content: "printf x > .claude/hooks/aidlc-write-audit-log.ts\n",
       },
     })).toContain("Matched: .claude/hooks/aidlc-write-audit-log.ts.");
+    const reader = captured({
+      tool_name: "Write",
+      tool_input: {
+        file_path: "scripts/read.sh",
+        content: `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"\n`,
+      },
+    });
+    expect(reader).toContain("To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.");
+    expect(reader).toContain("(Scripts the agent writes or runs may not import these hooks either.) Matched: scripts/read.sh.");
+    const trail = captured({
+      tool_name: "Write",
+      tool_input: { file_path: "infra/aws/deploy.sh", content: `#!/bin/sh\necho x >> ${AUDIT}/$(date +%s).md\n` },
+    });
+    expect(trail).toContain(AUDIT_TRAIL_REFUSAL);
+    expect(trail).toContain("Matched: ");
+    expect(captured({ tool_name: "Bash", tool_input: { command: `echo x >> ${SHARD}` } }))
+      .toContain(`Matched: ${SHARD}.`);
+    expect(captured({ tool_name: "Bash", tool_input: { command: 'echo x >> "$R/audit/host.md"' } }))
+      .toContain("Matched: $R/audit/host.md.");
   });
 
   test("runtime records still classify as runtime, ahead of the audit class", () => {
-    expect(kind("Write", { file_path: "aidlc/.aidlc-sessions/foo.json" })).toBe("runtime");
-    expect(bash("echo x > aidlc/.aidlc-sessions/foo.json")).toBe("runtime");
+    expect(kind("Write", { file_path: "aidlc/.aidlc-engine/sessions/foo.json" })).toBe("runtime");
+    expect(bash("echo x > aidlc/.aidlc-engine/sessions/foo.json")).toBe("runtime");
     expect(violatesRuntimeIntegrity({
       hook_event_name: "PreToolUse",
       tool_name: "Write",
@@ -177,10 +235,39 @@ describe("t349 audit trail guard: file-write tools", () => {
 });
 
 describe("t349 audit trail guard: shell commands", () => {
+  // Codex's shell apply_patch writes the files its patch names, so a patch
+  // naming a shard is refused as a redirect to it is; one naming the record's
+  // own files, or a source file, is not this guard's.
+  test("a shell apply_patch whose patch names a shard is refused; the record's own files are not", () => {
+    const patch = (path: string) => `*** Begin Patch\n*** Update File: ${path}\n@@\n+x\n*** End Patch`;
+    for (const command of [
+      `apply_patch <<'PATCH'\n${patch(SHARD)}\nPATCH`,
+      `applypatch <<"PATCH"\n${patch(LOCAL_RECORD)}\nPATCH\n`,
+      `apply_patch <<-'PATCH'\n${patch(SHARD).replace(/^/gm, "\t")}\n\tPATCH`,
+      `apply_patch '${patch(SHARD)}'`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    for (const path of [`${RECORD}/construction/code-generation/code-generation-plan.md`, `${RECORD}/inception/requirements-analysis/requirements.md`, "src/app.ts"]) {
+      expect(bash(`apply_patch <<'PATCH'\n${patch(path)}\nPATCH`), path).toBeNull();
+    }
+  });
+
+  test("a shell apply_patch heredoc's body is data: a stage document's Markdown is not read as a redirect", () => {
+    const doc = `${RECORD}/inception/architecture-design/doc.md`;
+    const patch = (lines: string[]) => `apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: ${doc}\n${lines.map((l) => `+${l}`).join("\n")}\n*** End Patch\nPATCH`;
+    for (const line of ["Scale out when traffic > $5 a day.", "Alarm when retries > 3?", "> **Note** the region.", "> `x` is the key.", "A -->|$5| B"]) {
+      expect(bash(patch([line, "more"])), line).toBeNull();
+    }
+    expect(bash(patch(["<!-- Text fallback: a caller sends a body. -->"]))).toBeNull();
+  });
+
   test("shell appends, overwrites, copies, moves, removals, and directory creation aimed at a shard are refused", () => {
     for (const command of [
       `cat >> ${SHARD} <<'EOF'\n## Questions: Feasibility\n**Timestamp**: 2026-09-25T00:00:00Z\nEOF`,
       `echo x >> ${SHARD}`,
+      `echo x >> ${LOCAL_RECORD}`,
+      `rm ${LOCAL_RECORD}`,
       `printf '%s\\n' x > ${SHARD}`,
       `printf x | tee -a ${SHARD}`,
       `sed -i 's/a/b/' ${SHARD}`,
@@ -197,8 +284,8 @@ describe("t349 audit trail guard: shell commands", () => {
       `bash -c 'echo x >> ${SHARD}'`,
       `sh -c "printf x >> ${SHARD}"`,
       // The live incident: a shard named by a command substitution.
-      `echo x >> ${AUDIT}/$(cat aidlc/.aidlc-clone-id).md`,
-      `echo x >> "${AUDIT}/$(hostname)-$(cat aidlc/.aidlc-clone-id).md"`,
+      `echo x >> ${AUDIT}/$(cat aidlc/.aidlc-engine/clone-id).md`,
+      `echo x >> "${AUDIT}/$(hostname)-$(cat aidlc/.aidlc-engine/clone-id).md"`,
       // Quoted Windows spellings and the PowerShell cmdlets the parser knows.
       `Set-Content -Path 'C:\\proj\\aidlc\\spaces\\default\\intents\\260925-login\\audit\\host.md' -Value y`,
       `Add-Content -Path "C:\\proj\\aidlc\\spaces\\default\\intents\\260925-login\\audit\\host.md" -Value y`,
@@ -271,6 +358,61 @@ describe("t349 audit trail guard: shell commands", () => {
       // An unquoted backslash path is read with POSIX escape semantics by the
       // shared parser, but a PowerShell host would write the shard.
       `echo x >> C:\\proj\\aidlc\\spaces\\default\\intents\\260925-login\\audit\\host.md`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("BSD sed's separate suffix word is not read as a file the edit writes (#4625)", () => {
+    // macOS sed takes -i's suffix as its own word (`-i ''`, `-i .bak`), so the
+    // word after it is the expression. An expression the parser cannot place
+    // (`*`, `?`, `$`, a backquote) must not be refused as an unplaceable write.
+    const DOC = `${RECORD}/construction/code-generation/code-summary.md`;
+    for (const command of [
+      `sed -i '' 's/CI.*21/done/' ${DOC}`,
+      `sed -i '' 's/CI ?21/done/' ${DOC}`,
+      `sed -i '' 's/end$/done/' ${DOC}`,
+      "sed -i '' 's/`x`/y/' " + DOC,
+      `sed -i .bak 's/CI.*21/done/' ${DOC}`,
+      `sed -Ei '' 's/CI.*21/done/' ${DOC}`,
+      `sed -i "" 's/CI.*21/done/' ${DOC}`,
+      `sed -n -i '' 's/CI/done/p' ${DOC}`,
+      `sed -i '' -E 's/CI.*21/done/' ${DOC}`,
+      `sed -i .bak -e 's/CI.*21/done/' ${DOC}`,
+      `sed -i .orig 's/end$/done/' ${DOC} ${RECORD}/aidlc-state.md`,
+      // The controls from the report, which already ran.
+      `sed -i '' 's/CI/done/' ${DOC}`,
+      `sed -i '' -e 's/CI.*21/done/' ${DOC}`,
+      `sed -i.bak 's/CI.*21/done/' ${DOC}`,
+      `sed -i 's/CI.*21/done/' ${DOC}`,
+      `sed -i '' 's/CI.*21/done/' src/notes.md`,
+    ]) {
+      expect(bash(command), command).toBeNull();
+    }
+    // A real write of the shard stays refused in either reading. GNU sed reads
+    // `-i ''` as an empty program, so a lone word after it is a file it edits,
+    // and so is a placeable word in the expression's place.
+    for (const command of [
+      `sed -i '' 's/CI.*21/done/' ${SHARD}`,
+      `sed -i '' ${SHARD}`,
+      `sed -Ei '' ${SHARD}`,
+      `sed -i '' ${SHARD} ${DOC}`,
+      `sed -i .bak 's/CI.*21/done/' ${SHARD}`,
+      `sed -i .bak 's/CI.*21/done/' ${DOC} ${SHARD}`,
+      `P=${SHARD}; sed -i '' "$P"`,
+      `cd ${RECORD} && sed -i '' "$F"`,
+      // With -e or -f, GNU sed edits the word after -i that BSD takes as the suffix.
+      `sed -i ./${SHARD} -e 's/a/b/'`,
+      `sed -Ei ./${SHARD} --expression='s/a/b/' ${DOC}`,
+      `sed -i ./${SHARD} -f prog.sed`,
+      `cd ${RECORD}/construction && sed -i ../audit/host-fixturecloneid01.md -e 's/a/b/'`,
+      // With -n, GNU's empty program empties every file it edits.
+      `P=${SHARD}; sed -ni '' "$P" ${DOC}`,
+      `P=${SHARD}; sed -i '' --quiet "$P" ${DOC}`,
+      `sed -i '' 's/CI.*21/done/' ${AUDIT}/*.md`,
+      `sed --in-place '' ${SHARD}`,
+      `sed --in-place '' 's/CI.*21/done/' ${DOC}`,
+      `sed -i -- '' ${SHARD}`,
     ]) {
       expect(bash(command), command).toBe("audit");
     }
@@ -359,6 +501,158 @@ describe("t349 audit trail guard: shell commands", () => {
       aidlc_shell: "powershell",
     } as never)).toBeNull();
     expect(bash('cd C:\\proj\\aidlc\\spaces\\default\\intents\\260925-login && echo y > "$OUT"', "C:\\proj")).toBeNull();
+  });
+
+  test("a script whose comment holds an apostrophe runs when it writes nothing under an audit folder (#4388)", () => {
+    const say = `say() { printf '==> %s\\n' "$*"; }`;
+    const scripts = mkdtempSync(join(tmpdir(), "t349-"));
+    const script = (name: string, lines: string[]): string => {
+      const path = join(scripts, `${name}.sh`);
+      writeFileSync(path, ["#!/bin/sh", ...lines, ""].join("\n"));
+      return `sh ${path.replaceAll("\\", "/")}`;
+    };
+    try {
+      for (const command of [
+        script("a-quotes", ["# Shows the project's records.", say, `say "Listing records (the project's)"`, "ls aidlc/spaces/"]),
+        script("a-no-comment", ["# Shows the records.", say, `say "Listing records (the project's)"`, "ls aidlc/spaces/"]),
+        script("a-no-parens", ["# Shows the project's records.", say, `say "Listing records, the project's"`, "ls aidlc/spaces/"]),
+      ]) {
+        expect(bash(command), command).toBeNull();
+      }
+      const c = script("c-writes-audit", [`echo '- note' >> ${SHARD}`]);
+      expect(bash(c)).toBe("audit");
+    } finally {
+      rmSync(scripts, { recursive: true, force: true });
+    }
+    const listing = `${say}\nsay "Listing (the project's)"\nls aidlc/spaces/`;
+    for (const command of [
+      `( # the project's\n${listing}\n)`,
+      `n=$(\n  # the project's\n  ls aidlc/spaces/ | wc -l\n)\n${listing}`,
+      `cat <<'EOF' # the project's\nbody\nEOF\n${listing}`,
+      `cat <<'EOF'\nbody\nEOF\n# the project's\n${listing}`,
+      `cat <<EOF\n# the project's\nEOF\n${listing}`,
+      `echo it\\'s # the project's\n${listing}`,
+      "n=`\n# the project's\nls aidlc/spaces/`\n" + listing,
+    ]) {
+      expect(bash(command), command).toBeNull();
+    }
+  });
+
+  test("a # the shell reads as a word still counts, and a comment hides no write after it", () => {
+    for (const command of [
+      `echo "# it's" >> ${SHARD}`,
+      `echo a#b >> ${SHARD}`,
+      `x=ab; echo \${#x} >> ${SHARD}`,
+      `echo x >> ${AUDIT}/a\\ #b`,
+      `echo x >> $(echo ${AUDIT})#b`,
+      `echo x >> ${AUDIT}/a\\\n#b`,
+      `# it's\necho x >> ${SHARD}`,
+      `echo hi ># it's\necho x >> ${SHARD}`,
+      `( # it's\necho x >> ${SHARD}\n)`,
+      `cat <<'EOF' # it's\nbody\nEOF\necho x >> ${SHARD}`,
+      `cat <(echo)#x; echo x >> ${SHARD}`,
+      `echo >(cat)#x; echo x >> ${SHARD}`,
+      `arr=(a b)#c; echo x >> ${SHARD}`,
+      `(true)# it's\necho x >> ${SHARD}`,
+      `case a in a)# it's\necho x >> ${SHARD};; esac`,
+      `<# note #> echo x > ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("a # the shell keeps in a word hides no write after it on the same line", () => {
+    for (const command of [
+      `line='a # b'; v=\${line%% #*}; echo x >> ${SHARD}`,
+      `echo \${x:- #}; echo x >> ${SHARD}`,
+      `echo \${x:-a #b}; echo x >> ${SHARD}`,
+      `v=\${line#* #}; echo x >> ${SHARD}`,
+      `true\r# ; echo x >> ${SHARD}`,
+      `true\u00a0# ; echo x >> ${SHARD}`,
+      `[[ x =~ (a)#b ]]; echo x >> ${SHARD}`,
+      `[[ $line =~ ( |^)# ]]; echo x >> ${SHARD}`,
+      `! [[ x =~ (a)#b ]]; echo x >> ${SHARD}`,
+      `true && [[ x =~ (a)#b ]]; echo x >> ${SHARD}`,
+      `if [[ x =~ (a)#b ]]; then :; fi; echo x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("a ${ or [[ the shell reads as a plain word does not hide a comment", () => {
+    for (const command of [
+      `echo \\\${x # it's\necho x >> ${SHARD}`,
+      `echo $\${x # it's\necho x >> ${SHARD}`,
+      `echo [[ x\n(# it's\ntrue)\necho x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+  });
+
+  test("a comment ends at its own line: a trailing backslash or a continuation before it hides no write", () => {
+    for (const command of [
+      `# copy to C:\\out\\\necho x >> ${SHARD}`,
+      `echo hi # path C:\\tmp\\\necho x >> ${SHARD}`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    const scripts = mkdtempSync(join(tmpdir(), "t349-"));
+    try {
+      const path = join(scripts, "continued.sh");
+      writeFileSync(path, `#!/bin/sh\necho start \\\n# it's a note\necho x >> ${SHARD}\n`);
+      expect(bash(`sh ${path.replaceAll("\\", "/")}`)).toBe("audit");
+    } finally {
+      rmSync(scripts, { recursive: true, force: true });
+    }
+  });
+
+  test("a comment inside a substitution on a heredoc's line does not end that line", () => {
+    const loop = "for F in $(ls aidlc/spaces/*/intents/*/audit/*.md); do\ncat <<EOF `: #no args` >> \"$F\"\n- row\nEOF\ndone";
+    expect(bash(loop)).toBe("audit");
+    const piped = `cat <<EOF \`: #x\` | sh\necho y >> ${SHARD}\nEOF`;
+    expect(bash(piped)).toBe("audit");
+  });
+
+  test("a quoted > in a comment is not read as a write", () => {
+    for (const command of [
+      `# echo "==> $1"\nls aidlc/spaces/`,
+      `# echo "-> $name"\nls aidlc/spaces/`,
+      `# log "-> \${name}"\nls aidlc/spaces/`,
+      `# jq '.[] | select(.n > $min)'\nls aidlc/spaces/`,
+    ]) {
+      expect(bash(command), command).toBeNull();
+    }
+  });
+
+  test("a number sign inside a word is not read as a comment", () => {
+    for (const command of [
+      `cat <<EOF#x >> ${SHARD}\n- row\nEOF#x`,
+      `cat <<'EOF'#x >> ${SHARD}\n- row\nEOF#x`,
+      `x=$(cat <<EOF#x\nbody\nEOF#x\necho y >> ${SHARD}\n)`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    expect(bash("cat <<EOF#x > aidlc/.aidlc-engine/sessions/foo.json\n- row\nEOF#x")).toBe("runtime");
+  });
+
+  test("a write later on the line of a number sign is still refused", () => {
+    for (const command of [
+      `echo "\${x:-"a # b"}"; echo y >> ${SHARD}`,
+      `echo "\${x:-"a # b"}"; echo y >> "/work/proj/my dir/${SHARD}"`,
+      `ls @(#x|y); echo y >> ${SHARD}`,
+      `ls (#i)*.md; echo y >> ${SHARD}`,
+      `echo $(case x in a) echo;; esac)#b; echo y >> ${SHARD}`,
+      `echo $(echo a # )\n)#b; echo y >> ${SHARD}`,
+      `cat <(case x in a) echo;; esac)#b; echo y >> ${SHARD}`,
+      `time -p [[ x =~ (a)#b ]]; echo y >> ${SHARD}`,
+      `coproc [[ x =~ (a)#b ]]; echo y >> ${SHARD}`,
+      `(( 1 # 2 )); echo y >> ${SHARD}`,
+      `(( 1 # 2 )); echo y >> "/work/proj/my dir/${SHARD}"`,
+    ]) {
+      expect(bash(command), command).toBe("audit");
+    }
+    expect(bash("echo $(case x in a) echo;; esac)#b; echo y >> aidlc/.aidlc-engine/sessions/foo.json")).toBe("runtime");
+    expect(bash(`cat <<EOF "\${x:-"a # b"}" > aidlc/.aidlc-engine/sessions/foo.json\nbody\nEOF`)).toBe("runtime");
   });
 
   test("an unrelated directory named intents is not the AIDLC workspace", () => {

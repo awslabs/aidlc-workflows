@@ -98,6 +98,23 @@
       "text_result_for_llm": "POSTTOOL-CHECK\n<shellId: 0 completed with exit code 0>"
     }
   },
+  "postToolUse_bash_still_running": {
+    "hook_event_name": "PostToolUse",
+    "session_id": "5c1e2a7d-6b0f-4c8e-9a51-0e2f7d3b8c14",
+    "timestamp": "2026-12-17T07:17:50.059Z",
+    "cwd": "/workspace/copilot-fixture/proj",
+    "tool_use_id": "call_3b7e1d9c4a2f40e8b6d5c1a0f9e8d7c6",
+    "tool_name": "Bash",
+    "tool_input": {
+      "command": ".aidlc/bin/aidlc-engine orchestrate next --aidlc-attempt-id call_3b7e1d9c4a2f40e8b6d5c1a0f9e8d7c6",
+      "description": "Continue workflow",
+      "initial_wait": 120
+    },
+    "tool_result": {
+      "result_type": "success",
+      "text_result_for_llm": "<command with shellId: 4 is still running after 120 seconds. The command is still running but hasn't produced output yet. You will be automatically notified when it completes; if you need the command to complete end your response with no tool calls to wait for the notification, or use stop_bash to stop it.>"
+    }
+  },
   "preToolUse_task": {
     "hook_event_name": "PreToolUse",
     "session_id": "89b024ae-6986-420c-bc79-13bcf3b83bdc",
@@ -144,6 +161,13 @@
     "timestamp": "2026-10-14T06:54:13.105Z",
     "cwd": "/workspace/copilot-fixture/proj",
     "prompt": "Reply with the single word ok."
+  },
+  "userPromptSubmit_shellNotification": {
+    "hook_event_name": "UserPromptSubmit",
+    "session_id": "5c1e2a7d-6b0f-4c8e-9a51-0e2f7d3b8c14",
+    "timestamp": "2026-12-17T07:18:50.420Z",
+    "cwd": "/workspace/copilot-fixture/proj",
+    "prompt": "<system_notification>\nShell command \"Continue workflow\" (shellId: 4) has completed successfully.\n</system_notification>"
   },
   "preToolUse_askUserQuestion": {
     "hook_event_name": "PreToolUse",

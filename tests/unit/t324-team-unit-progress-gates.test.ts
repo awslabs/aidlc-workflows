@@ -7,7 +7,8 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
@@ -52,6 +53,7 @@ import {
   readReviewFindingDispositions,
 } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
 // (completionChecksStep, t-checks-before-review); this file's fixture documents
@@ -124,15 +126,31 @@ const BLOCK = [
 ];
 
 // What the lead reads with the first team step, and when the rhythm holds.
-const APPROVALS_LINE = "Each team will approve its Unit after every stage. Do you want them to approve once at the " +
+const APPROVALS_LINE = "Whoever builds a Unit will approve it after every stage. Do you want them to approve once at the " +
   "end of each Unit instead? I'd keep after every stage, so a wrong turn is caught at the stage where it happens.";
 const RHYTHM_STAYS_PER_STAGE = "The Units are already being approved after every stage, so that stays for this " +
   "work. Carry on with `/aidlc`.";
+const OWNERSHIP_STAYS = "Units of this work are already being built, so they stay with whoever is building them. Carry on " +
+  "with `/aidlc`.";
 
 const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length) cleanupTestProject(tempDirs.pop());
 });
+
+// The 2.5 s a file must be left alone before a walk notes it, and a margin.
+const SETTLE_MS = 2_600;
+
+function notesFolder(dir: string): string {
+  return join(dir, "aidlc", ".aidlc-engine", "source-files");
+}
+
+// Each notes file, by name, as it is on disk.
+function notesBytes(dir: string): Record<string, string> {
+  const folder = notesFolder(dir);
+  if (!existsSync(folder)) return {};
+  return Object.fromEntries(readdirSync(folder).map((name) => [name, readFileSync(join(folder, name), "utf-8")]));
+}
 
 interface Directive {
   kind?: string;
@@ -476,6 +494,60 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     expect(Object.values(model.stageStates)).not.toContain("completed");
   });
 
+  test("a Unit a solo walk built before teams reads done only at a home of the build-out, never in main's one-repo flow", () => {
+    const soloBuiltThenTeams = (home: boolean): string => {
+      const proj = seedProject({ ownership: "team" }, ["alpha", "beta"]);
+      if (home) writeFileSync(seededStateFile(proj), state(proj).replace("- **Unit Ownership**: team\n", "- **Unit Ownership**: team\n- **Home Location**: local\n"));
+      appendAuditEntry("UNIT_STARTED", { Unit: "alpha" }, proj);
+      appendAuditEntry("UNIT_COMPLETED", { Stage: "code-generation", Unit: "alpha" }, proj);
+      appendAuditEntry("GATE_APPROVED", { Stage: "code-generation", Unit: "alpha", "User Input": "Approve" }, proj);
+      appendAuditEntry("UNIT_OWNERSHIP_SET", { Mode: "team" }, proj);
+      return proj;
+    };
+    // Main's flow (no Home Location) derives what main derives: nothing merged, no merge column.
+    const mains = soloBuiltThenTeams(false);
+    const model = deriveTeamUnitProgressModel(mains, state(mains));
+    expect([...model.mergedUnits]).toEqual([]);
+    expect(model.section).not.toContain("| merged |");
+    const atHome = soloBuiltThenTeams(true);
+    expect([...deriveTeamUnitProgressModel(atHome, state(atHome)).mergedUnits]).toEqual(["alpha"]);
+  });
+
+  // A walk notes a file it reads once the file has been left alone for 2.5 s,
+  // so the next walk need not read it again. With a Unit merged (here, built
+  // before teams) and a Code Generation review on record, the board walks the
+  // source; it reads those notes and keeps none, also as the first walk since
+  // the code changed.
+  test("the board at a home with a Unit built before teams reads the notes on the files and writes none, also as the first walk since they changed", () => {
+    const proj = seedProject({ ownership: "team" }, ["alpha", "beta"]);
+    writeFileSync(seededStateFile(proj), state(proj).replace("- **Unit Ownership**: team\n", "- **Unit Ownership**: team\n- **Home Location**: local\n"));
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "alpha.ts"), "export const alpha = 1;\n");
+    appendAuditEntry("UNIT_STARTED", { Unit: "alpha" }, proj);
+    coverUnit(proj, "alpha", "code-generation");
+    appendAuditEntry("UNIT_COMPLETED", { Stage: "code-generation", Unit: "alpha" }, proj);
+    logReviewReady(proj, "code-generation", "alpha", findStageBySlug("code-generation")!.reviewer!);
+    appendAuditEntry("GATE_APPROVED", { Stage: "code-generation", Unit: "alpha", "User Input": "Approve" }, proj);
+    appendAuditEntry("UNIT_OWNERSHIP_SET", { Mode: "team" }, proj);
+    const now = new Date();
+    utimesSync(join(proj, "src", "alpha.ts"), now, now);
+    Bun.sleepSync(SETTLE_MS);
+    const before = notesBytes(proj);
+    const traceDir = mkdtempSync(join(tmpdir(), "t324-walk-trace-"));
+    tempDirs.push(traceDir);
+    const trace = join(traceDir, "walks.txt");
+    const board = spawnSync(BUN, [ORCH, "team-board", "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...ENV, AIDLC_TEST_SOURCE_WALK_TRACE: trace },
+    });
+    const out = `${board.stdout ?? ""}${board.stderr ?? ""}`;
+    expect(board.status, out).toBe(0);
+    const walks = existsSync(trace) ? readFileSync(trace, "utf-8").split("\n").filter(Boolean).length : 0;
+    expect(walks, out).toBe(1);
+    expect(notesBytes(proj)).toEqual(before);
+  });
+
   const dormantStates: Array<{
     name: string;
     cover: (proj: string) => void;
@@ -600,8 +672,11 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
   // A `next` before a done Unit's completion receipt (a resume, a second chat)
   // got the stage body back, so the Unit started over. The team route names
   // the step the Unit still owes, as the solo routes do.
+  // The tool and its arguments of each command a step names, the launch (with or without the copy launch's two Bun
+  // options) cut.
   const named = (step: Directive): string[] =>
-    [...String(step.message).matchAll(/`([^`]+)`/g)].map((match) => match[1].replace(/^bun \S*aidlc-(\w+)\.ts /, "$1 "));
+    [...String(step.message).matchAll(/`([^`]+)`/g)]
+      .map((match) => match[1].replace(/^bun (?:--config=\S+ --no-env-file )?\S*aidlc-(\w+)\.ts /, "$1 "));
 
   test("a Unit written and reviewed, with no completion receipt, is named its receipt, then its gate", () => {
     const proj = seedProject({ ownership: "team" });
@@ -1063,8 +1138,10 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     for (let round = 0; round < 2; round++) {
       expect(runReport(proj, requestChanges).kind).toBe("print");
       let step = runNext(proj);
+      const redone: string[] = [];
       while (step.kind === "run-stage" && !step.gate) {
         const { stage, unit } = step;
+        redone.push(stage!);
         expect(runState(proj, ["unit", "start", "--stage", stage!, "--unit", unit!]).rc).toBe(0);
         coverUnit(proj, unit!, stage!);
         expect(runState(proj, ["unit", "complete", "--stage", stage!, "--unit", unit!]).rc).toBe(0);
@@ -1072,6 +1149,8 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
         step = runNext(proj);
       }
       expect(step.kind, JSON.stringify(step)).toBe("print");
+      // A Unit that ran Code Generation has it reopened with the rest.
+      expect(redone).toContain("code-generation");
       expect(step.message).toContain("--stage code-generation --unit alpha --result revised");
       expect(runReport(proj, [...args, "--result", "revised"]).kind).toBe("print");
       expect(runNext(proj)).toMatchObject({ stage: "code-generation", unit: "alpha", gate: true, unit_gate: "unit-end" });
@@ -1157,6 +1236,104 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     expect(auditBlockField(row("GATE_REJECTED"), "Feedback")).toBe(typed);
     expect(auditBlockField(row("GATE_REJECTED"), "Conductor Summary")).toBe("Split the entities");
     expect(auditBlockField(row("STAGE_REVISING"), "Feedback")).toBe(typed);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A question box's pick of Request Changes alone at a team Unit's gate is
+  // not yet a change request: the step asks what should change and ends the
+  // turn, and their answer is then recorded with the pick. The presence guard
+  // is off here, so the report passes its own Request Changes on as the
+  // reason, which says nothing more.
+  test("a team Unit gate's question box pick of Request Changes alone is not recorded yet; the words they then type are", () => {
+    const proj = seedProject({ ownership: "team" }, ["alpha"]);
+    settleBody(proj, runNext(proj));
+    expect(runNext(proj)).toMatchObject({ stage: "functional-design", unit: "alpha", gate: true });
+    const args = ["--stage", "functional-design", "--unit", "alpha"];
+    expect(runReport(proj, [...args, "--result", "awaiting-approval"]).kind).toBe("print");
+    const session = "01995000-7a11-7000-8000-0000000324ab";
+    const env: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0" };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        cwd: proj,
+        input: JSON.stringify({ session_id: session, ...payload }),
+        env: { ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(turn.status, turn.stderr).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Functional Design for alpha is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const rejected = spawnSync(BUN, [
+        ORCH, "report", ...args, "--result", "rejected", "--user-input", "Request Changes", "--project-dir", proj,
+      ], { env, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+      return JSON.parse((rejected.stdout ?? "").trim()) as Directive & { ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((entry) => entry.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const typed = 'Split "alpha" & "beta" entities; keep the rules as they are.';
+    says(typed);
+    const recorded = reject();
+    expect(recorded.message, JSON.stringify(recorded)).toStartWith('Recorded rejected for unit "alpha" of "functional-design".');
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(auditBlockField(rejections().at(-1)!.block, "Unit")).toBe("alpha");
+    expect(auditBlockField(rejections().at(-1)!.block, "Feedback")).toBe(`Request Changes\\n${typed}`);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A teammate's Unit documents are in the checkout (the team's work arrives
+  // by git): the decisions they leave open, and their checks, are that team's
+  // to decide. One Unit's gate, opened and re-opened, records its own, and its
+  // approval accepts its own open decisions only.
+  test("a team Unit's gate records only its own open decisions and checks, and its approval accepts only those", () => {
+    const proj = seedProject({ ownership: "team" });
+    const decisions = (id: string): string =>
+      `\n\`\`\`aidlc-decisions\ndecisions:\n  - id: ${id}\n    decision: Left to the person\n    owner: person\n    blocking: false\n\`\`\`\n`;
+    const spec = (unit: string): string =>
+      join(seededRecordDir(proj), "construction", unit, "functional-design", artifactFilename("functional-spec"));
+    coverUnit(proj, "beta", "functional-design");
+    writeFileSync(spec("beta"), `# functional-spec for beta\n${decisions("BETA-D1")}`);
+    const build = (): void => {
+      const body = runNext(proj);
+      expect(body).toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "alpha", gate: false });
+      expect(runState(proj, ["unit", "start", "--stage", "functional-design", "--unit", "alpha"]).rc).toBe(0);
+      coverUnit(proj, "alpha", "functional-design");
+      writeFileSync(spec("alpha"), `# functional-spec for alpha\n${decisions("ALPHA-D1")}`);
+      expect(runState(proj, ["unit", "complete", "--stage", "functional-design", "--unit", "alpha"]).rc).toBe(0);
+      logReviewReady(proj, "functional-design", "alpha", String(body.reviewer));
+    };
+    build();
+    const args = ["--stage", "functional-design", "--unit", "alpha"];
+    expect(runReport(proj, [...args, "--result", "awaiting-approval"]).kind).toBe("print");
+    expect(runReport(proj, [...args, "--result", "rejected", "--user-input", "Request Changes", "--reason", "Rename it"]).kind)
+      .toBe("print");
+    build();
+    expect(runReport(proj, [...args, "--result", "revised"]).kind).toBe("print");
+    expect(runReport(proj, [...args, "--result", "approved", "--user-input", "Approve"])).toMatchObject({ kind: "done" });
+    const alphaRows = (event: string) => readAuditShardEvents(proj).filter((entry) =>
+      entry.event === event && auditBlockField(entry.block, "Unit") === "alpha");
+    const opened = alphaRows("STAGE_AWAITING_APPROVAL");
+    expect(opened).toHaveLength(2);
+    for (const open of opened) {
+      expect(auditBlockField(open.block, "Open Decisions")).toBe("1");
+      expect(auditBlockField(open.block, "Decisions")).toBe("ALPHA-D1");
+      const checks = auditBlockField(open.block, "Sensor State") ?? "";
+      expect(checks).toContain("/construction/alpha/functional-design/");
+      expect(checks).not.toContain("/construction/beta/");
+    }
+    expect(auditBlockField(alphaRows("GATE_APPROVED").at(-1)!.block, "Decisions Accepted Open")).toBe("ALPHA-D1");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // The count Accept as-is waits on (#1083), at a team Unit's gate: the reply
@@ -1295,7 +1472,7 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
         "functional-design",
         "alpha",
       ).values(),
-    ]).toMatchObject([{ status: "Accepted risk" }]);
+    ]).toMatchObject([{ status: "Left open" }]);
 
     const rejected = seedProject({ ownership: "team" }, ["alpha"]);
     const rejectedDirective = runNext(rejected);
@@ -1373,6 +1550,8 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
   test("a Unit's Fix findings pick at a blocking check floors only that Unit's review receipt", () => {
     const proj = seedProject({ ownership: "team" });
     for (const unit of ["alpha", "beta"]) {
+      // A team Unit's records hang off its start: each teammate's own.
+      appendAuditEntry("UNIT_STARTED", { Stage: "functional-design", Unit: unit, "Run floor": "unstarted#0" }, proj);
       coverUnit(proj, unit, "functional-design");
       logReviewReady(proj, "functional-design", unit, "aidlc-architecture-reviewer-agent");
     }
@@ -1544,9 +1723,7 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     );
     const frozenOwnership = runState(proj, ["set-unit-ownership", "solo"]);
     expect(frozenOwnership.rc).not.toBe(0);
-    expect(frozenOwnership.out).toContain(
-      "frozen after team Unit activity in the current workflow attempt",
-    );
+    expect(frozenOwnership.out).toContain(OWNERSHIP_STAYS);
     // A started Unit routes the same under either rhythm; its first gate
     // fixes the rhythm.
     expect(runState(proj, ["set-unit-gate-rhythm", "per-stage"]).rc).toBe(0);
@@ -1605,8 +1782,8 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
 
     const result = runState(proj, ["set-unit-ownership", "team"]);
     expect(result.rc).not.toBe(0);
-    expect(result.out).toContain("This work spans 2 repos, so this session builds its Units: teams each owning a " +
-      "Unit is not available yet for work across repos. Carry on with `/aidlc`.");
+    expect(result.out).toContain("This work spans 2 repos and this workspace is not a git repository, so this " +
+      "session builds its Units: to leave them open for a person or a team to take, put the workspace in git first. Carry on with `/aidlc`.");
     expect(state(proj)).toBe(stateBefore);
     expect(readAllAuditShards(proj)).toContain("**Event**: ERROR_LOGGED");
     expect(readAllAuditShards(proj)).not.toContain(
@@ -1654,6 +1831,40 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     );
     expect(runState(proj, ["set-unit-gate-rhythm", "per-stage"]).rc).toBe(0);
   });
+
+  // Going back to change the Unit plan leaves each Unit's work with its team,
+  // so the teams' work before the jump still holds both settings; a new
+  // workflow starts over.
+  test("a jump back that keeps the teams' Unit work holds ownership and the rhythm as before it", () => {
+    const proj = seedProject({ ownership: "team" });
+    settleBody(proj, runNext(proj));
+    appendAuditEntry(
+      "STAGE_AWAITING_APPROVAL",
+      { Stage: "functional-design", Unit: "alpha", "Gate Scope": "per-stage", "Gate Stages": "functional-design" },
+      proj,
+    );
+    const jump = spawnSync(BUN, [ORCH, "next", "--stage", "units-generation", "--project-dir", proj], {
+      env: ENV,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(jump.status, `${jump.stdout}${jump.stderr}`).toBe(0);
+    expect(readAllAuditShards(proj)).toContain("**Unit Work**: kept");
+    const before = state(proj);
+    expect(before).toContain("## Unit Progress");
+
+    const solo = runState(proj, ["set-unit-ownership", "solo"]);
+    expect(solo.rc, solo.out).not.toBe(0);
+    expect(solo.out).toContain(OWNERSHIP_STAYS);
+    const rhythm = runState(proj, ["set-unit-gate-rhythm", "unit-end"]);
+    expect(rhythm.rc, rhythm.out).not.toBe(0);
+    expect(rhythm.out).toContain(RHYTHM_STAYS_PER_STAGE);
+    expect(state(proj)).toBe(before);
+
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
+    expect(runState(proj, ["set-unit-gate-rhythm", "unit-end"]).rc).toBe(0);
+    expect(runState(proj, ["set-unit-ownership", "solo"]).rc).toBe(0);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("a switch after a Unit started and before its first gate takes effect at once, both ways", () => {
     const toEnd = seedProject({ ownership: "team" });
@@ -1773,6 +1984,163 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
   }
 });
 
+// Once at the end of each Unit is fewer approvals: it is set only on the lead's
+// message or their own command, never by an unattended run, while back to every
+// stage needs nobody's word. Each command here runs with a home folder the case made.
+describe("t324 once at the end of each Unit is the lead's to ask for", () => {
+  const session = "01995000-7a11-7000-8000-0000000324ac";
+  const withOwnHome = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+    const home = mkdtempSync(join(tmpdir(), "t324-home-"));
+    tempDirs.push(home);
+    return { ...env, HOME: home, USERPROFILE: home };
+  };
+  const leadsChat = (): NodeJS.ProcessEnv => {
+    const env = withOwnHome({ ...ENV, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0" });
+    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    return env;
+  };
+  const says = (proj: string, env: NodeJS.ProcessEnv, prompt: string): string => {
+    const hook = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
+      env: { ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(hook.status, hook.stderr).toBe(0);
+    const turn = readAuditShardEvents(proj).findLast((row) =>
+      row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === session);
+    return auditBlockField(turn!.block, "Message Id") ?? "";
+  };
+  const rhythmRows = (proj: string) => readAuditShardEvents(proj).filter((row) => row.event === "UNIT_GATE_RHYTHM_SET");
+
+  test("asked with no message of the lead's named, it is refused and the Units keep approvals after every stage", () => {
+    const proj = seedProject({ ownership: "team" });
+    const chat = leadsChat();
+    says(proj, chat, "how many Units are left?");
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], chat);
+    expect(once.rc, once.out).not.toBe(0);
+    expect(once.out).toContain("No message of the person's that asks to change the approval setting for the Units is named.");
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    expect(rhythmRows(proj)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The message the retry names may be the reply that asked for it, so nothing after the retry says they have not answered.
+  test("asked with a message of the lead's on record and none named, the refusal names that message to run it again with, and says nothing after it", () => {
+    const proj = seedProject({ ownership: "team" });
+    const chat = leadsChat();
+    const id = says(proj, chat, "approve each Unit once at its end instead");
+    const at = readMessage(proj, id)?.at;
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], chat);
+    expect(once.rc, once.out).not.toBe(0);
+    expect(once.out).toContain(`"error":${JSON.stringify(`If their message ${id} (sent ${at}) asked for it, run the same ` +
+      "command with --message <id>. Otherwise: No message of the person's that asks to change the approval setting for " +
+      "the Units is named. Change it only when they ask for it, never to clear a refusal or on your own.")}`);
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    expect(rhythmRows(proj)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("asked in a chat with no message of the lead's and none named, the refusal still ends with the step to wait for their reply", () => {
+    const proj = seedProject({ ownership: "team" });
+    says(proj, leadsChat(), "how many Units are left?");
+    // From a second chat where nothing was typed, no message of theirs can stand.
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"],
+      { ...leadsChat(), AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-0000000324ad" });
+    expect(once.rc, once.out).not.toBe(0);
+    expect(once.out).toContain(`"error":${JSON.stringify("No message of the person's that asks to change the approval " +
+      "setting for the Units is named. Change it only when they ask for it, never to clear a refusal or on your own. " +
+      "The person has not answered yet: end your turn; their next reply answers it.")}`);
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    expect(rhythmRows(proj)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("asked in the lead's own message, it is set, and the record names that message and their words", () => {
+    const proj = seedProject({ ownership: "team" });
+    const chat = leadsChat();
+    const id = says(proj, chat, "approve each Unit once at its end instead");
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end", "--message", id], chat);
+    expect(once.rc, once.out).toBe(0);
+    expect(readUnitGateRhythm(state(proj))).toBe("unit-end");
+    const rows = rhythmRows(proj);
+    expect(rows).toHaveLength(1);
+    expect(["Rhythm", "Message Id", "Person Reply"].map((name) => auditBlockField(rows[0].block, name)))
+      .toEqual(["unit-end", id, "approve each Unit once at its end instead"]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("an unattended run never sets it, whatever presence bypass is in force", () => {
+    const proj = seedProject({ ownership: "team" });
+    const unattended = withOwnHome({ ...ENV, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "1" });
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], unattended);
+    expect(once.rc, once.out).not.toBe(0);
+    expect(once.out).toContain(
+      "An unattended run does not change the approval setting for the Units: it changes when the person asks for it.",
+    );
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    expect(rhythmRows(proj)).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("run at the lead's own terminal, it is set with no message named", () => {
+    const proj = seedProject({ ownership: "team" });
+    const terminal = withOwnHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "" });
+    for (const key of Object.keys(terminal)) {
+      if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete terminal[key];
+    }
+    for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete terminal[key];
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], terminal);
+    expect(once.rc, once.out).toBe(0);
+    expect(readUnitGateRhythm(state(proj))).toBe("unit-end");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("back to approvals after every stage needs nobody's word", () => {
+    const proj = seedProject({ ownership: "team", rhythm: "unit-end" });
+    expect(readUnitGateRhythm(state(proj))).toBe("unit-end");
+    const back = runState(proj, ["set-unit-gate-rhythm", "per-stage"], leadsChat());
+    expect(back.rc, back.out).toBe(0);
+    expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A terminal an AI tool runs for its agent, or a shell that carries such a
+  // tool's variable, is no terminal of the person's own: there the line says
+  // where to ask, and a message the agent names still stands.
+  const hostTerminal = (mark: Record<string, string>): NodeJS.ProcessEnv => {
+    const env = withOwnHome({ ...ENV, AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: "" });
+    for (const key of Object.keys(env)) {
+      if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) delete env[key];
+    }
+    for (const key of ["AIDLC_SKIP_HUMAN_PRESENCE_GUARD", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE"]) delete env[key];
+    return { ...env, ...mark };
+  };
+  for (const [where, mark, host] of [
+    ["a terminal Cursor runs", { TERM_PROGRAM: "cursor" }, "Cursor"],
+    ["a shell that carries Codex's variable", { CODEX_SANDBOX_NETWORK_DISABLED: "1" }, "Codex"],
+  ] as const) {
+    test(`in ${where}, once at the end with no message named says to ask in the ${host} chat, and back to every stage is done`, () => {
+      const proj = seedProject({ ownership: "team" });
+      const terminal = hostTerminal(mark);
+      const once = runState(proj, ["set-unit-gate-rhythm", "unit-end"], terminal);
+      expect(once.rc, once.out).not.toBe(0);
+      expect(once.out).toContain(`"error":"To have each Unit approved once at its end, ask for it in your ${host} chat."`);
+      expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+      expect(rhythmRows(proj)).toEqual([]);
+      expect(runState(proj, ["set-unit-gate-rhythm", "unit-end"], withOwnHome(ENV)).rc).toBe(0);
+      const back = runState(proj, ["set-unit-gate-rhythm", "per-stage"], terminal);
+      expect(back.rc, back.out).toBe(0);
+      expect(readUnitGateRhythm(state(proj))).toBe("per-stage");
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
+
+  test("in a terminal Cursor runs, a message of the lead's the agent names still sets once at the end", () => {
+    const proj = seedProject({ ownership: "team" });
+    const id = says(proj, leadsChat(), "approve each Unit once at its end instead");
+    const once = runState(proj, ["set-unit-gate-rhythm", "unit-end", "--message", id],
+      { ...hostTerminal({ TERM_PROGRAM: "cursor" }), AIDLC_SESSION_OVERRIDE: session });
+    expect(once.rc, once.out).toBe(0);
+    expect(readUnitGateRhythm(state(proj))).toBe("unit-end");
+    expect(rhythmRows(proj).map((row) => auditBlockField(row.block, "Message Id"))).toEqual([id]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
 describe("t324 doctor stage drift against the engine (#1190)", () => {
   const driftFindings = (proj: string) => {
     const stateContent = readFileSync(seededStateFile(proj), "utf-8");
@@ -1786,8 +2154,6 @@ describe("t324 doctor stage drift against the engine (#1190)", () => {
       recordAbsDir: null,
       hooksHealth: { dirExists: true, heartbeats: [], degradedDrops: [] },
       runtimeGraphExists: true,
-      runtimeGraphMtimeMs: null,
-      authoredInputsNewestMtimeMs: null,
       markers: {
         planExists: false,
         planParseable: null,

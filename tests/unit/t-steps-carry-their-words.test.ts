@@ -53,7 +53,8 @@ function namesAField(text: string): string[] {
   const plain = prose(text);
   return knownDirectiveFieldNames()
     .filter((name) => name.includes("_"))
-    .filter((name) => new RegExp(`(^|[^\\w./-])${name}(?![\\w./-])`).test(plain));
+    // A dot after the name is still the name ("stage_validity.warning", or a sentence that ends on it).
+    .filter((name) => new RegExp(`(^|[^\\w./-])${name}(?![\\w/-])`).test(plain));
 }
 
 // --- Fixtures: the steps the engine builds, as plain objects -------------------
@@ -245,6 +246,14 @@ function routingAsk(records: boolean): Json {
 }
 
 const REPO_FACTS: Json = { repositories: 12, lines: 1200, minutes_per_repository: { low: 4, high: 7 } };
+const STAGE_VALIDITY: Json = {
+  state: "drifted",
+  directly_stale: ["requirements-analysis"],
+  needs_revalidation: [],
+  untracked: [],
+  earliest_affected_stage: "requirements-analysis",
+  warning: "Requirements changed after you approved it. Redo it?",
+};
 
 const ASK_TYPES = [
   "scope-confirm", "compose-offer", "intent-pick", "unit-paused", "project-type", "plan-approval", "guard-recovery",
@@ -284,7 +293,15 @@ describe("the engine renders every question it asks", () => {
       ["auth-fix", `${INVOCATION} next --pick 'auth-fix'`],
       ["notes-app", `${INVOCATION} next --pick 'notes-app'`],
     ]);
-    expect(by("unit-paused")).toEqual([["Resume", "bun .claude/tools/aidlc-state.ts unit resume --stage code-generation --unit auth"]]);
+    // A paused Unit: resume it, or stop here for now with it still paused; each pick runs its own command.
+    expect(by("unit-paused")).toEqual([
+      ["Resume", "bun .claude/tools/aidlc-state.ts unit resume --stage code-generation --unit auth"],
+      ["Stop here for now", `${INVOCATION} park --person-asked`],
+    ]);
+    expect(str(notes(ask("unit-paused")).numbered_prose_question)).toContain(
+      "1. **Resume** - Pick up from where it paused\n2. **Stop here for now** - We stop here with everything saved; " +
+        "it stays paused until you pick it up\n3. **Other** - describe what you want instead",
+    );
     expect(by("project-type")).toEqual([
       ["Yes, it is existing code to work on", `${INVOCATION} next --project-type brownfield`],
       ["No, it is a new project", `${INVOCATION} next --project-type greenfield`],
@@ -360,8 +377,8 @@ describe("the engine renders every question it asks", () => {
     expect(note).toContain(`run \`${INVOCATION} next\` when it returns none`);
     expect(note).toContain("read what they meant");
     expect(namesAField(note)).toEqual([]);
-    // A paused Unit has one choice, Resume: its note says to say the numbered question instead.
-    expect(str(notes(ask("unit-paused")).question_note)).toBe(questionNote(INVOCATION, true));
+    // A paused Unit has two choices, Resume and Stop here for now: its note shows them, as every such question's does.
+    expect(str(notes(ask("unit-paused")).question_note)).toBe(questionNote(INVOCATION));
     // The plan offer's "Use a different plan" needs the plan named: the note says to show the plans the step lists,
     // each with its length, and run the one named; the menu itself stays three choices plus Other.
     const offer = str(notes(ask("scope-confirm")).question_note);
@@ -430,6 +447,35 @@ describe("a stage step carries its instructions, not the fields to branch on", (
     );
     const dispatched = str(notes(runStage({ mode: "subagent", inline_context_paths: [], consumes: [] })).context_note);
     expect(dispatched).toBe("Read the stage file this step names; the agents you dispatch load their own persona and knowledge.");
+    // A stage that checks first whether it has anything to deploy or observe reads the methodology at the end of the
+    // list only when it goes on.
+    const team = ".claude/knowledge/aidlc-pipeline-deploy-agent/team-release.md";
+    const methodology = [".claude/knowledge/aidlc-shared/verification.md", ".claude/knowledge/aidlc-pipeline-deploy-agent/cicd-patterns.md"];
+    const deploy = (paths: string[], afterCheck: number): Json => runStage({
+      stage: "deployment-pipeline",
+      lead_persona: { path: ".claude/agents/aidlc-pipeline-deploy-agent.md", text: "persona" },
+      inline_context_paths: paths,
+      inline_context_after_check: afterCheck,
+    });
+    expect(validateDirective(deploy([team, ...methodology], 2)).valid).toBe(true);
+    expect(str(notes(deploy([team, ...methodology], 2)).context_note)).toBe(
+      "Work this stage as the lead whose persona this step carries. Before anything else, read the first file this " +
+        "step lists with your file tool and wait for the result. Then read " +
+        "the stage file it names and the inputs it names, and check whether the work has anything for this stage to " +
+        "deploy or observe at all. If it plainly has nothing, report the stage skipped with the reason, as its steps " +
+        "say, and read none of the files left on this step's list. Otherwise read the last 2 files this step lists, " +
+        "one at a time and in the order listed, with your file tool, and wait for each result before you go on with " +
+        "the stage, including any call on whether what is already there is enough.",
+    );
+    expect(str(notes(deploy(methodology, 2)).context_note)).toBe(
+      "Work this stage as the lead whose persona this step carries. Before anything else, read the stage file this " +
+        "step names and the inputs it names, and check whether the work has anything for this stage to deploy or " +
+        "observe at all. If it plainly has nothing, report the stage skipped with the reason, as its steps say, and " +
+        "read none of the files left on this step's list. Otherwise read the files this step lists, one at a time and " +
+        "in the order listed, with your file tool, and wait for each result before you go on with the stage, including " +
+        "any call on whether what is already there is enough.",
+    );
+    for (const count of [0, 3, 1.5]) expect(validateDirective(deploy(methodology, count)).valid).toBe(false);
     // The note never repeats the step's lists: a large step sits close to the transport cap.
     expect(note).not.toContain(".claude/");
     // A step whose body does not run here reads nothing for it, asks no mode question and says nothing about a plan.
@@ -526,7 +572,14 @@ describe("a stage step carries its instructions, not the fields to branch on", (
       // What reading many repositories takes, with the question and on the step.
       notes(ask("project-type", { ask_type: "repo-scope", repo_facts: REPO_FACTS })),
       notes(runStage({ stage: "reverse-engineering", repo_facts: REPO_FACTS })),
+      // The lines for the person and the finished-stage warning, alone and together.
+      notes(runStage({ change_notices: ["A line for the person."] })),
+      notes(runStage({ stage_validity: STAGE_VALIDITY })),
+      notes(ask("intent-pick", { change_notices: ["A line for the person."], stage_validity: STAGE_VALIDITY })),
     ];
+    const both = steps.at(-1) as Json;
+    expect(typeof both.change_notices_note).toBe("string");
+    expect(typeof both.stage_validity_note).toBe("string");
     const leaks: string[] = [];
     for (const step of steps) {
       for (const [field, value] of Object.entries(step)) {

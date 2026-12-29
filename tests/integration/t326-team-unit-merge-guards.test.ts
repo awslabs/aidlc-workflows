@@ -1,8 +1,9 @@
 // covers: subcommand:aidlc-unit:publish, subcommand:aidlc-unit:pin, subcommand:aidlc-unit:gate, subcommand:aidlc-unit:land, audit:UNIT_MERGED, function:UNIT_MERGE_DIR, function:unitMergeTransactionPath, function:readUnitMergeTransaction, function:writeUnitMergeTransaction, function:unitMergedReceipts
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +17,7 @@ import {
 import { seededAuditDir, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
   UNIT,
+  approveMerge,
   tempDirs,
   cleanupTempDirs,
   git,
@@ -36,6 +38,12 @@ import {
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
 afterEach(cleanupTempDirs);
+
+// Pin and land run in the main checkout: the step names the owner's checkout.
+function outsideTreeStep(owner: string): string {
+  return `In the checkout where ${owner} claimed alpha (not this one), take these out of its branch ` +
+    "(git rm a file main does not have, or git checkout origin/main -- <path> for one it does), commit, and publish again.";
+}
 
 describe("t326 pinned team Unit merge", () => {
   test("merge recovery journals are isolated by space, intent, and Unit", () => {
@@ -291,6 +299,7 @@ describe("t326 pinned team Unit merge", () => {
     );
     expect(refusedPin.out).toContain(trackedMixedCasePath!);
     expect(refusedPin.out).toContain("outside claimed Unit record tree");
+    expect(refusedPin.out).toContain(outsideTreeStep("foreign-path-team"));
 
     const landFixture = makeSeed(parallelDependencyBody());
     const landCandidate = prepareCandidate(
@@ -377,6 +386,7 @@ describe("t326 pinned team Unit merge", () => {
       "construction/beta/nfr-design/forged.md",
     );
     expect(refusedLand.out).toContain("violates claimed Unit ownership");
+    expect(refusedLand.out).toContain(outsideTreeStep("land-boundary-team"));
   });
 
   test("candidate-exact policy aborts a clean auto-merge overlap before commit", () => {
@@ -597,14 +607,46 @@ describe("t326 pinned team Unit merge", () => {
     const approvedRepin = runMergeTool(UNIT, ["pin", "alpha"], seed);
     expect(approvedRepin.status).not.toBe(0);
     expect(approvedRepin.out).toContain(
-      "recover it with aidlc unit land alpha",
+      `recover it with ${withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit land alpha")}`,
     );
     const landed = runMergeTool(UNIT, ["land", "alpha", "--step", "git"], seed);
     expect(landed.status, landed.out).toBe(0);
     const mergeOid = JSON.parse(landed.stdout).git_commit_oid;
     const repin = runMergeTool(UNIT, ["pin", "alpha"], seed);
     expect(repin.status).not.toBe(0);
-    expect(repin.out).toContain("recover it with aidlc unit land alpha");
+    expect(repin.out).toContain(`recover it with ${withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit land alpha")}`);
+    const lost = JSON.parse(readFileSync(journalPath, "utf-8"));
+    lost.status = "approved";
+    delete lost.git_commit_oid;
+    writeFileSync(journalPath, `${JSON.stringify(lost, null, 2)}\n`);
+    const recovered = runMergeTool(UNIT, ["land", "alpha", "--step", "git"], seed);
+    expect(recovered.status, recovered.out).toBe(0);
+    expect(JSON.parse(recovered.stdout).git_commit_oid).toBe(mergeOid);
+  });
+
+  // A resumed land reads the evidence on a main that already holds the merge,
+  // and so the Unit's own shard: a send-back the clone made counts once there,
+  // as the clone counted it.
+  test("a lost post-merge journal update recovers for a Unit sent back once in its clone", () => {
+    const { seed, remote } = makeSeed();
+    const sentBack = "2026-08-20T00:30:00Z";
+    const stages = "functional-design, nfr-requirements, nfr-design, infrastructure-design, code-generation";
+    prepareCandidate(remote, "alpha", "resume-team", {
+      afterClaim: (checkout) => {
+        appendFileSync(
+          join(seededAuditDir(checkout), auditShardName(checkout)),
+          `## Gate Rejected\n**Timestamp**: ${sentBack}\n**Event**: GATE_REJECTED\n**Stage**: functional-design\n` +
+            `**Gate Stages**: ${stages}\n**Gate Scope**: per-stage\n**Unit**: alpha\n**Attempt Generation**: 1\n` +
+            "**Reopen**: jump\n\n---\n",
+        );
+      },
+      runFloor: `GATE_REJECTED:${sentBack}#1`,
+    });
+    approveMerge(seed, "alpha");
+    const landed = runMergeTool(UNIT, ["land", "alpha", "--step", "git"], seed);
+    expect(landed.status, landed.out).toBe(0);
+    const mergeOid = JSON.parse(landed.stdout).git_commit_oid;
+    const journalPath = unitMergeTransactionPath(seed, "alpha");
     const lost = JSON.parse(readFileSync(journalPath, "utf-8"));
     lost.status = "approved";
     delete lost.git_commit_oid;

@@ -2,9 +2,10 @@
 //
 // t-tui-kiro-release-journey.serial.test.ts - a person's first day with AI-DLC
 // on Kiro CLI, live in the `kiro-cli chat` terminal the person runs, once on
-// each Kiro tree: `kiro`, which setup lists as "Kiro CLI (V2)", and `kiro-ide`,
-// which setup lists as "Kiro" and whose .kiro/settings/cli.json pins Kiro CLI
-// to its v3 engine. Neither drives Kiro IDE. This is the Kiro CLI
+// each Kiro tree: `kiro`, which setup lists as "Kiro CLI (V2)" and starts with
+// `kiro-cli --v2`, and `kiro-ide`, which setup lists as "Kiro" and starts with
+// `kiro-cli --v3` (Kiro CLI 2.33.0 reads the engine only from the command line
+// or the person's own settings). Neither drives Kiro IDE. This is the Kiro CLI
 // release pass (#1345): a maintainer runs it on the selected preview's source
 // commit, on a machine with a signed-in Kiro CLI, and records its two lines in
 // that preview's release notes (docs/reference/09-testing.md).
@@ -54,6 +55,7 @@ import {
 } from "../harness/release-journey.ts";
 import { assertTuiDriveKill } from "../harness/tui-fixtures.ts";
 import { resolveTuiRuntime, tuiUnavailableReason } from "../harness/tui-runtime.ts";
+import { installedKiroCliVersion, kiroCliAsksWorkspaceTrust, kiroCliV2Args, kiroSessionCredits } from "../harness/kiro-cli-launch.ts";
 
 const DRIVER = join(import.meta.dir, "..", "harness", "tui-drive.ts");
 const { bin: DRIVE_BIN, prefix: DRIVE_PREFIX } = resolveTuiRuntime(DRIVER);
@@ -92,8 +94,8 @@ function type(session: string, text: string): void {
   drive(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
 }
 
-// Kiro's input footer when it waits for the person, and the credits line it
-// prints at the end of every answer (this turn's and the session's credits).
+// Kiro's input footer when it waits for the person. The credits line Kiro
+// prints at the end of every answer is read by kiroSessionCredits.
 const IDLE = "ask a question or describe a task";
 // A permission prompt: the conductor's own card ("<tool> requires approval",
 // Allow preselected), or the card Kiro CLI 2.32.0 shows for a delegated agent's
@@ -101,15 +103,10 @@ const IDLE = "ask a question or describe a task";
 // preselected). The option line is matched, not the count line above it.
 // Enter takes the preselected answer on both.
 const PROMPT = /requires approval|Approve all pending/;
-function sessionCredits(text: string): number | undefined {
-  const all = [...text.matchAll(/Credits: turn [\d.]+ \S+ session ([\d.]+)/g)];
-  return all.length ? Number(all[all.length - 1][1]) : undefined;
-}
 
 function kiroVersion(): string | null {
-  const result = spawnSync("kiro-cli", ["--version"], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
-  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw result.error;
-  return result.status === 0 ? (result.stdout.match(/\d+\.\d+\.\d+/)?.[0] ?? result.stdout.trim()) : null;
+  const out = installedKiroCliVersion();
+  return out === null ? null : (out.match(/\d+\.\d+\.\d+/)?.[0] ?? out.trim());
 }
 
 // The runner gives this file the production guard profile on its own (it looks
@@ -153,22 +150,38 @@ describe("t-tui-kiro-release-journey: a person's first day on Kiro CLI, before e
         const session = `aidlc_tui_${tree.replace("-", "_")}_release_${process.pid}`;
         const kiroHome = join(project.root, "kiro-home");
         mkdirSync(kiroHome, { recursive: true });
+        // The engine flag each tree's guide names, on the `kiro-cli chat` this journey drives.
+        const version = kiroVersion();
+        const engine = tree === "kiro-ide" ? ["--v3"] : kiroCliV2Args(version);
         const launch = process.platform === "linux"
-          ? ["env", `HOME=${kiroHome}`, `XDG_DATA_HOME=${process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")}`, "kiro-cli", "chat"]
-          : ["kiro-cli", "chat"];
-        const report: ReleaseJourneyReport = { harness: tree, toolVersion: kiroVersion() ?? "?", turns: [], extra: {}, problems: [] };
+          ? ["env", `HOME=${kiroHome}`, `XDG_DATA_HOME=${process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")}`, "kiro-cli", "chat", ...engine]
+          : ["kiro-cli", "chat", ...engine];
+        const report: ReleaseJourneyReport = { harness: tree, toolVersion: version ?? "?", turns: [], extra: {}, problems: [] };
         let prompts = 0;
         let last: string | { unreadable: string } | undefined;
         try {
           runReleaseJourney(report, () => {
             expect(drive(["start", "--session", session, "--cwd", project.proj, "--width", "200", "--height", "50", "--", ...launch]).rc).toBe(0);
-            // Kiro's own banner says which engine the shipped settings started.
-            if (tree === "kiro-ide") expect(waitFor(session, "Welcome to Kiro CLI V3", remainingWorkMs(), 400)).toBe(true);
+            // Kiro's own banner says which engine the flag started.
+            if (tree === "kiro-ide") {
+              expect(waitFor(session, "Welcome to Kiro CLI V3", remainingWorkMs(), 400)).toBe(true);
+              // Kiro CLI 2.33.0 or later asks once whether to trust a new folder
+              // before it loads the folder's hooks and agents; the guide says to
+              // choose Trust, continue, the first choice, for a known folder.
+              // A folder Kiro already trusts goes straight to the chat, so either
+              // comes next.
+              if (kiroCliAsksWorkspaceTrust(version) !== false) {
+                expect(waitFor(session, `Trust this workspace|${IDLE}`, remainingWorkMs(), 400)).toBe(true);
+                if (/Trust this workspace/.test(screen(session))) {
+                  drive(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
+                }
+              }
+            }
             // The shipped settings make the aidlc agent the default; its name is in the status bar.
             expect(waitFor(session, "aidlc", remainingWorkMs(), 400)).toBe(true);
             expect(waitFor(session, IDLE, remainingWorkMs(), 600)).toBe(true);
             for (const [index, line] of RELEASE_JOURNEY_TURNS.entries()) {
-              const before = sessionCredits(screen(session)) ?? 0;
+              const before = kiroSessionCredits(screen(session)) ?? 0;
               const started = Date.now();
               type(session, line);
               // The turn ends when Kiro prints its credits line again and waits for the person.
@@ -181,7 +194,7 @@ describe("t-tui-kiro-release-journey: a person's first day on Kiro CLI, before e
                   drive(["send", "--session", session, "--keys", "Enter", "--no-enter"]);
                   return false;
                 }
-                return (sessionCredits(now) ?? 0) > before;
+                return (kiroSessionCredits(now) ?? 0) > before;
               }, remainingWorkMs);
               if (!ended) report.problems.push(`"${line}" had not ended when the journey's time ran out`);
               report.turns.push({ line, seconds: Math.round((Date.now() - started) / 1000) });
@@ -193,7 +206,7 @@ describe("t-tui-kiro-release-journey: a person's first day on Kiro CLI, before e
             }
             last = evidenceOf(() => lastScreen(session));
             // Credits are read off the last screen's credits line; without one they are left out.
-            report.extra = { credits: typeof last === "string" ? sessionCredits(last) : undefined, "permission prompts": prompts };
+            report.extra = { credits: typeof last === "string" ? kiroSessionCredits(last) : undefined, "permission prompts": prompts };
           }, () => {
             const final = last ?? evidenceOf(() => lastScreen(session));
             return { ...releaseJourneyEvidence(project.proj), screen: typeof final === "string" ? screenTail(final) : final };

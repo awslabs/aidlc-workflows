@@ -20,6 +20,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { REPO_ROOT } from "./fixtures.ts";
 import { auditRows, filesBeforePlanProblems, type GoldenRun, sourceListing } from "./golden-journey.ts";
@@ -117,7 +118,7 @@ export function setupReleaseJourneyProject(
   seedGreeter(proj);
   cpSync(join(runtime, harness), proj, { recursive: true });
   const project = { harness, root, runtime, proj };
-  const config = aidlcCommand(project, ["config", "--from", runtime, "--harness", harness, "--yes"], env);
+  const config = aidlcCommand(project, ["config", "--from", runtime, "--harness", typedHarnessName(harness), "--yes"], env);
   if (config.status !== 0) throw new Error(`config --from failed (${config.status}):\n${config.out.slice(-3000)}`);
   const doctor = aidlcCommand(project, ["doctor"], env);
   if (doctor.status !== 0) throw new Error(`doctor failed after setup (${doctor.status}):\n${doctor.out.slice(-3000)}`);
@@ -140,7 +141,7 @@ export function doctorChecks(project: ReleaseJourneyProject, env: NodeJS.Process
 
 /** The lines AI-DLC's human-turn hook recorded as the person's, oldest first. */
 export function recordedPersonLines(proj: string): string[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "messages");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "messages");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as { at?: string; text?: string })
@@ -151,7 +152,7 @@ export function recordedPersonLines(proj: string): string[] {
 interface RequestRecord { text?: string }
 
 function requestRecords(proj: string): RequestRecord[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as RequestRecord);

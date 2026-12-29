@@ -167,16 +167,16 @@ describe("t-ci-windows-lanes", () => {
   test("the WSL lane pins setup-wsl to a commit, uses WSL 1, and runs smoke, hook units and a compiled binary inside the distro", () => {
     const job = ci.jobs.test_wsl_smoke;
     const wsl = steps(job).find((item) => item.uses?.startsWith("Vampire/setup-wsl@"))!;
-    expect(wsl.uses).toBe("Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364");
-    expect(text).toContain("Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7.0.0");
+    expect(wsl.uses).toBe("Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4");
+    expect(text).toContain("Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0");
     expect(wsl.with).toMatchObject({ distribution: "Ubuntu-24.04", "wsl-version": 1 });
     expect(String(wsl.with?.["additional-packages"]).split(" ").sort()).toEqual(["ca-certificates", "curl", "git", "unzip"]);
     const bun = step(job, "Install the pinned Bun inside WSL");
     expect(bun.shell).toBe("wsl-bash {0}");
-    expect(bun.run).toContain("https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip");
-    expect(bun.run).toContain('echo "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $archive" | sha256sum -c -');
+    expect(bun.run).toContain("https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip");
+    expect(bun.run).toContain('echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $archive" | sha256sum -c -');
     expect(bun.run).not.toContain("bun.sh/install");
-    expect(bun.run).toContain('test "$("$HOME/.bun/bin/bun" --version)" = 1.4.2');
+    expect(bun.run).toContain('test "$("$HOME/.bun/bin/bun" --version)" = 1.4.4');
     const smoke = step(job, "Run the smoke tier, hook units and a compiled binary inside WSL");
     expect(smoke.shell).toBe("wsl-bash {0}");
     expect(smoke["timeout-minutes"]).toBe(270);

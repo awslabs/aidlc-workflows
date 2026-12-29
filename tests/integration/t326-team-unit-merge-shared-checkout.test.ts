@@ -3,11 +3,12 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import {
   auditShardHost,
   auditShardName,
+  readAllAuditShards,
   readApplicableTeamUnitScopeStamp,
   readUnitScopeStamp,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -62,7 +63,7 @@ function otherUnitWrite(checkout: string): ReturnType<typeof spawnSync> {
 }
 
 function cloneShard(checkout: string): string {
-  const [token, host] = readFileSync(join(checkout, "aidlc", ".aidlc-clone-id"), "utf-8").split(/\r?\n/);
+  const [token, host] = readFileSync(join(checkout, "aidlc", ".aidlc-engine", "clone-id"), "utf-8").split(/\r?\n/);
   return `${host}-${token}.md`;
 }
 
@@ -87,7 +88,11 @@ describe("t326 pinned team Unit merge: a claim in a checkout whose shard main ha
 
     expect(candidate.auditShard).not.toBe(leadShard);
     expect(auditShardHost(candidate.auditShard)).toBe(auditShardHost(leadShard));
-    expect(readFileSync(leadShardPath, "utf-8")).toBe(leadShardBeforeClaim);
+    // The claim turn's row joined the claim's local record, and the lead's
+    // shard is as main has it, so nothing of it is left to commit or lose.
+    expect(readFileSync(leadShardPath, "utf-8")).toBe(leadShardOnMainText);
+    const localRecord = join(seededRecordDir(lead), ".aidlc-engine", "audit", candidate.auditShard);
+    expect(readFileSync(localRecord, "utf-8")).toContain(leadShardBeforeClaim.slice(leadShardOnMainText.length).trim());
     const record = relative(lead, seededAuditDir(lead)).replaceAll("\\", "/");
     expect(git(pinner, ["show", `HEAD:${record}/${leadShard}`])).toBe(leadShardOnMainText.trim());
     expect(git(pinner, ["show", `HEAD:${record}/${candidate.auditShard}`]))
@@ -97,6 +102,8 @@ describe("t326 pinned team Unit merge: a claim in a checkout whose shard main ha
     // theirs again, writing their own shard, and the next Unit claims there.
     git(pinner, ["push", "origin", "main"]);
     git(lead, ["pull", "--ff-only", "origin", "main"]);
+    expect(git(lead, ["status", "--porcelain", "--untracked-files=no"])).toBe("");
+    expect(readAllAuditShards(lead)).toContain(leadShardBeforeClaim.slice(leadShardOnMainText.length).trim());
     expect(readApplicableTeamUnitScopeStamp(lead)).toBeNull();
     expect(auditShardName(lead)).toBe(leadShard);
     expect(otherUnitWrite(lead).status).toBe(0);
@@ -141,7 +148,6 @@ describe("t326 pinned team Unit merge: a claim in a checkout whose shard main ha
     expect(JSON.parse(republished.stdout)).toMatchObject({
       recovered: true,
       candidate_oid: candidate.candidateOid,
-      local_rows_withheld: 1,
     });
   });
 
@@ -149,7 +155,8 @@ describe("t326 pinned team Unit merge: a claim in a checkout whose shard main ha
     const { seed: lead, remote } = makeSeed();
     const leadShard = leadShardOnMain(lead);
     const copy = clone(remote, "copy");
-    copyFileSync(join(lead, "aidlc", ".aidlc-clone-id"), join(copy, "aidlc", ".aidlc-clone-id"));
+    mkdirSync(join(copy, "aidlc", ".aidlc-engine"), { recursive: true });
+    copyFileSync(join(lead, "aidlc", ".aidlc-engine", "clone-id"), join(copy, "aidlc", ".aidlc-engine", "clone-id"));
 
     const candidate = prepareCandidate(remote, "alpha", "copy", { checkout: copy });
     const pin = runMergeTool(UNIT, ["pin", "alpha"], lead);
@@ -159,7 +166,8 @@ describe("t326 pinned team Unit merge: a claim in a checkout whose shard main ha
     // A teammate whose own shard main also has takes the attempt over and
     // keeps writing the claim's shard.
     const mate = clone(remote, "mate");
-    copyFileSync(join(lead, "aidlc", ".aidlc-clone-id"), join(mate, "aidlc", ".aidlc-clone-id"));
+    mkdirSync(join(mate, "aidlc", ".aidlc-engine"), { recursive: true });
+    copyFileSync(join(lead, "aidlc", ".aidlc-engine", "clone-id"), join(mate, "aidlc", ".aidlc-engine", "clone-id"));
     const ref = readUnitScopeStamp(copy)!.claim_ref;
     git(mate, ["fetch", "origin", `${ref}:${ref}`]);
     git(mate, ["switch", ref.replace(/^refs\/heads\//, "")]);

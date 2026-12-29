@@ -6,12 +6,15 @@ import {
 import { afterEach, describe, expect, spyOn, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -19,6 +22,7 @@ import {
 import { homedir, platform, tmpdir } from "node:os";
 import { delimiter, join, posix, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { cleanupTestProject, createOrchestrationTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../core/tools/aidlc-audit.ts";
 import { sha256Bytes } from "../../core/tools/aidlc-distribution.ts";
@@ -27,6 +31,7 @@ import { EARLIER_KIRO_IDE_DROPS } from "../harness/earlier-kiro-plugin-drops.ts"
 import { doctorCommandLines, vscodeVisibleOutput } from "../harness/vscode-output-trim.ts";
 import {
   applyConfigDiagnosticRecords,
+  cliVersionShown,
   codexTrustIssues,
   copilotCliTrust,
   copilotConfigPath,
@@ -62,8 +67,10 @@ import {
   type ProvidersRecord,
 } from "../../core/tools/aidlc-config-diagnostics.ts";
 import { cmdScriptLaunch } from "../../core/tools/aidlc-executable-path.ts";
+import { addRootBlocks } from "../../core/tools/aidlc-includes.ts";
 import { collectDoctorReport, firingHooksLastFired, kiroDisabledHookChecks } from "../../core/tools/aidlc-utility.ts";
 import * as runtimePaths from "../../core/tools/aidlc-runtime-paths.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -137,7 +144,7 @@ function install(harness: string, source = join(DIST_RELEASE, harness)): string 
     "--from",
     source,
     "--harness",
-    harness,
+    typedHarnessName(harness),
     "--mcp",
     "defaults",
     "--yes",
@@ -386,6 +393,24 @@ describe("t294 runtime diagnostics", () => {
     expect(absent.binaries.find((item) => item.name === "bun")?.status).toBe(
       "missing",
     );
+  });
+
+  // A skill only names commands for the agent, so what the projection runs on
+  // is read from its hooks, agents and settings.
+  test("a skill that names the installed command does not make a copy project need it", () => {
+    const project = temp("aidlc-t294-runtime-skill-");
+    cpSync(join(DIST, "claude"), project, { recursive: true });
+    const skill = join(project, ".claude", "skills", "aidlc-own", "SKILL.md");
+    mkdirSync(join(skill, ".."), { recursive: true });
+    writeFileSync(skill, "Run `aidlc engine status` to see where the work stands.\n");
+    const required = (): Record<string, boolean> => Object.fromEntries(
+      probeRuntime(project, ".claude", "claude", { includeHarnessCli: false, baselinePath: "", which: () => null })
+        .binaries.map((binary) => [binary.name, binary.required]),
+    );
+    expect(required()).toEqual({ bun: true, aidlc: false });
+    // The same words in an agent file are read.
+    writeFileSync(join(project, ".claude", "agents", "aidlc-own-agent.md"), readFileSync(skill));
+    expect(required()).toEqual({ bun: true, aidlc: true });
   });
 
   // The doctor row reported bun "interactive-only" while the project's hooks
@@ -798,7 +823,8 @@ describe("t294 runtime diagnostics", () => {
       command: "kiro-cli",
       status: "found",
     }));
-    // The kiro row's own floor is the 2.6 its guide asks for.
+    // The kiro row's own floor is the 2.6 its guide asks for; `--v2` (2.21.4)
+    // is a start flag, not a floor.
     expect(probeHarnessCli("kiro", {
       which: () => "/opt/kiro/bin/kiro-cli",
       run: () => ({ status: 0, stdout: "kiro-cli 2.5.9\n" }),
@@ -807,6 +833,10 @@ describe("t294 runtime diagnostics", () => {
       status: "too-old",
       minimumVersion: "2.6.0",
     }));
+    expect(probeHarnessCli("kiro", {
+      which: () => "/opt/kiro/bin/kiro-cli",
+      run: () => ({ status: 0, stdout: "kiro-cli 2.6.0\n" }),
+    })).toEqual(expect.objectContaining({ command: "kiro-cli", status: "found" }));
   });
 
   // The adapter's object entry points ({ id, setup, server }) need opencode
@@ -1091,7 +1121,7 @@ describe("t294 runtime diagnostics", () => {
     // A file written before this release: workspace-sync adds the key.
     const older = check(workspace());
     expect(older).toEqual(expect.objectContaining({ pass: false, severity: "warn" }));
-    expect(older?.fix).toContain("run aidlc system workspace-sync");
+    expect(older?.fix).toContain("run bun .aidlc/tools/aidlc.ts system workspace-sync");
     // A settings object without the key is the team's choice.
     expect(check(workspace({ "editor.tabSize": 2 }))?.pass).toBe(true);
     // A settings member that is not an object is broken, never the team's choice.
@@ -1171,7 +1201,7 @@ describe("t294 runtime diagnostics", () => {
     })).toEqual(expect.objectContaining({
       pass: false,
       severity: "warn",
-      label: "Harness CLI: optional kiro-cli kiro-cli 2.24.0 is below 2.24.1",
+      label: "Harness CLI: optional kiro-cli 2.24.0 is below 2.24.1",
     }));
 
     // Required CLIs are unchanged: missing or too old is a warning.
@@ -1180,13 +1210,82 @@ describe("t294 runtime diagnostics", () => {
     expect(cliRow(codex, ".codex", printsVersion("codex-cli 0.144.0\n"))).toEqual(expect.objectContaining({
       pass: false,
       severity: "warn",
-      label: "Harness CLI: codex codex-cli 0.144.0 is below 0.145.0",
+      label: "Harness CLI: codex 0.144.0 is below 0.145.0",
     }));
     expect(cliRow(codex, ".codex", { which: () => null })).toEqual(expect.objectContaining({
       pass: false,
       severity: "warn",
       label: "Harness CLI: codex is missing",
     }));
+  });
+
+  // Most CLIs answer --version with more than the version: "codex-cli
+  // 0.167.1", "kiro-cli 3.2.0", "2.1.322 (Claude Code)", and Copilot adds an
+  // update hint on a second line. Every line that shows it shows the version
+  // alone, on every harness the release ships.
+  test("a Harness CLI row and setup's runtime issue show the CLI's version alone, on every harness", () => {
+    const harnesses = readdirSync(join(REPO_ROOT, "harness"), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && existsSync(join(REPO_ROOT, "harness", entry.name, "manifest.ts")))
+      .map((entry) => entry.name)
+      .sort();
+    expect(harnesses.length).toBeGreaterThanOrEqual(7);
+    for (const harness of harnesses) {
+      const spec = probeHarnessCli(harness as Parameters<typeof probeHarnessCli>[0], { which: () => null });
+      if (!spec.command) continue;
+      const command = spec.command;
+      const project = temp(`aidlc-t294-cli-version-${harness}-`);
+      cpSync(join(DIST, harness), project, { recursive: true });
+      const harnessDir = readdirSync(project).find((name) => existsSync(join(project, name, "tools", "data", "harness.json")));
+      if (!harnessDir) throw new Error(`no harness folder in dist/${harness}`);
+      const replying = (stdout: string) => ({
+        interactivePath: "/opt/tools",
+        which: (name: string) => `/opt/tools/${name}`,
+        run: (path: string) => path === `/opt/tools/${command}`
+          ? { status: 0, stdout }
+          : { status: 0, stdout: "/usr/bin:/bin\n" },
+      });
+      const cliRow = (stdout: string) => {
+        const row = runtimeDoctorChecks(project, harnessDir, { runtime: replying(stdout) })
+          .find((check) => check.label.startsWith("Harness CLI:"));
+        if (!row) throw new Error(`${harness}: no Harness CLI row`);
+        return row.label;
+      };
+      expect(cliRow(`${command}-cli 9.9.9\r\nRun '${command} update' to check for updates.\r\n`), harness)
+        .toBe(`Harness CLI: ${command} 9.9.9 at /opt/tools/${command}`);
+      if (!spec.minimumVersion) continue;
+      expect(cliRow(`${command}-cli 0.0.1\n`), harness)
+        .toBe(`Harness CLI: ${spec.required ? "" : "optional "}${command} 0.0.1 is below ${spec.minimumVersion}`);
+      if (!spec.required) continue;
+      const issue = runtimeIssues(probeRuntime(project, harnessDir, spec.harness, replying(`${command}-cli 0.0.1\n`)))
+        .find((entry) => entry.id === "runtime-harness-cli-old");
+      expect(issue?.message, harness).toBe(`${command} 0.0.1 is below ${spec.minimumVersion}`);
+    }
+  });
+
+  test("the replies the real CLIs give read as their version alone", () => {
+    const claude = temp("aidlc-t294-cli-version-claude-");
+    cpSync(join(DIST, "claude"), claude, { recursive: true });
+    const copilot = temp("aidlc-t294-cli-version-copilot-");
+    cpSync(join(DIST, "copilot"), copilot, { recursive: true });
+    const row = (project: string, harnessDir: string, command: string, stdout: string) =>
+      runtimeDoctorChecks(project, harnessDir, {
+        runtime: {
+          interactivePath: "/opt/tools",
+          which: (name: string) => `/opt/tools/${name}`,
+          run: (path: string) => path === `/opt/tools/${command}` ? { status: 0, stdout } : { status: 0, stdout: "/usr/bin:/bin\n" },
+        },
+      }).find((check) => check.label.startsWith("Harness CLI:"))?.label;
+    expect(row(claude, ".claude", "claude", "2.1.322 (Claude Code)\n"))
+      .toBe("Harness CLI: claude 2.1.322 at /opt/tools/claude");
+    expect(row(copilot, ".aidlc", "copilot", "GitHub Copilot CLI 1.0.109.\nRun 'copilot update' to check for updates.\n"))
+      .toBe("Harness CLI: copilot 1.0.109 at /opt/tools/copilot");
+    expect(row(copilot, ".aidlc", "copilot", "GitHub Copilot CLI 1.0.60.\n"))
+      .toBe("Harness CLI: optional copilot 1.0.60 is below 1.0.74");
+    // A prerelease at the end of Copilot's sentence keeps its tag, not the period.
+    expect(row(copilot, ".aidlc", "copilot", "GitHub Copilot CLI 1.0.110-0.\n"))
+      .toBe("Harness CLI: copilot 1.0.110-0 at /opt/tools/copilot");
+    expect(cliVersionShown("2026.11.11-043ef28")).toBe("2026.11.11-043ef28");
+    expect(cliVersionShown("aidlc 1.2.3-beta.1 (build)")).toBe("1.2.3-beta.1");
   });
 });
 
@@ -1792,10 +1891,10 @@ describe("t294 trust diagnostics", () => {
     }
   });
 
-  // Doctor's one native trust row for a Kiro project, as the installed aidlc
-  // command reads it. The environment is set for the read alone, so a config
-  // run between two reads gets the test's own.
-  async function kiroNativeTrust(project: string, harness: "kiro-ide" | "kiro") {
+  // Doctor's checks for a Kiro project, as the installed aidlc command reads
+  // them. The environment is set for the read alone, so a config run between
+  // two reads gets the test's own.
+  async function kiroDoctorChecks(project: string, harness: "kiro-ide" | "kiro") {
     const machine = temp(`aidlc-t294-trust-kiro-${harness}-machine-`);
     const overrides = {
       AIDLC_HARNESS_DIR: ".kiro",
@@ -1811,10 +1910,7 @@ describe("t294 trust diagnostics", () => {
     const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
     try {
       Object.assign(process.env, overrides);
-      const report = await collectDoctorReport(project);
-      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
-      expect(rows).toHaveLength(1);
-      return rows[0];
+      return (await collectDoctorReport(project)).checks;
     } finally {
       compiled.mockRestore();
       for (const [key, value] of previous) {
@@ -1822,6 +1918,12 @@ describe("t294 trust diagnostics", () => {
         else process.env[key] = value;
       }
     }
+  }
+  // Doctor's one native trust row for a Kiro project.
+  async function kiroNativeTrust(project: string, harness: "kiro-ide" | "kiro") {
+    const rows = (await kiroDoctorChecks(project, harness)).filter((check) => check.label.startsWith("Native command trust"));
+    expect(rows).toHaveLength(1);
+    return rows[0];
   }
   const KIRO_TRUST_INCOMPLETE =
     "Native command trust is incomplete: 1 Bun-shaped entry, native hooks present, native permission/trust present";
@@ -1831,6 +1933,145 @@ describe("t294 trust diagnostics", () => {
     '{"enabled":true,"name":"aidlc-left-over","when":{"type":"promptSubmit"},' +
     '"then":{"type":"runCommand","command":"bun .kiro/hooks/aidlc-human-turn.ts"}}';
 
+  // Claude Code's row, as the installed aidlc command reads it. A bare Bash allow
+  // an early release shipped and a refresh keeps as the person's takes nothing
+  // from AI-DLC's own entry: the row passes and says once what it lets through.
+  test("claude: native trust passes beside a bare Bash allow entry and says it lets every command through", async () => {
+    const project = temp("aidlc-t294-trust-claude-bare-bash-");
+    cpSync(join(DIST_RELEASE, "claude"), project, { recursive: true });
+    const machine = temp("aidlc-t294-trust-claude-machine-");
+    const overrides = {
+      AIDLC_HARNESS_DIR: ".claude",
+      AIDLC_HARNESS_NAME: "claude",
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, ".claude"),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    const trustRow = async () => {
+      const report = await collectDoctorReport(project);
+      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
+      expect(rows).toHaveLength(1);
+      return rows[0];
+    };
+    try {
+      Object.assign(process.env, overrides);
+      const clean = await trustRow();
+      expect(clean.pass, clean.label).toBe(true);
+      expect(clean.label).not.toContain("every Bash command");
+      const settingsPath = join(project, ".claude", "settings.json");
+      const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as { permissions: { allow: string[] } };
+      settings.permissions.allow.push("Bash");
+      writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+      const broad = await trustRow();
+      expect(broad.pass, broad.label).toBe(true);
+      expect(broad.label.match(/every Bash command/g)?.length).toBe(1);
+      expect((JSON.parse(readFileSync(settingsPath, "utf-8")) as typeof settings).permissions.allow).toContain("Bash");
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  // The person's own Bun hook beside AI-DLC's: a refresh keeps it, so the fix
+  // names the settings file it is in rather than a refresh alone.
+  test("claude: native trust names the file of a Bun entry a refresh keeps", async () => {
+    const project = install("claude");
+    const settingsPath = join(project, ".claude", "settings.json");
+    const own = "bun .claude/hooks/aidlc-my-own.ts";
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8")) as { hooks: Record<string, unknown[]> };
+    settings.hooks.Stop = [...(settings.hooks.Stop ?? []), { hooks: [{ type: "command", command: own }] }];
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    const refreshed = run([
+      "config", "--project-dir", project, "--from", join(DIST_RELEASE, "claude"), "--harness", "claude",
+      "--mcp", "defaults", "--yes",
+    ], project);
+    expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+    expect(readFileSync(settingsPath, "utf-8")).toContain(own);
+    const machine = temp("aidlc-t294-trust-claude-own-machine-");
+    const overrides = {
+      AIDLC_HARNESS_DIR: ".claude",
+      AIDLC_HARNESS_NAME: "claude",
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, ".claude"),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    try {
+      Object.assign(process.env, overrides);
+      const report = await collectDoctorReport(project);
+      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].label).toBe(
+        "Native command trust is incomplete: 1 Bun-shaped entry, native hooks present, native permission/trust present",
+      );
+      expect(rows[0].fix).toContain(" config --harness claude`; ");
+      expect(rows[0].fix).toContain("the Bun-shaped entry is in .claude/settings.json, and if it is still there after the refresh, ");
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  // Copilot and opencode share .aidlc: the refresh names the row config reads
+  // from the project's stamp, so a Copilot project missing harness.json is still
+  // refreshed as Copilot.
+  test("copilot: native trust names the file of a Bun entry, and the stamp's harness without harness.json", async () => {
+    const project = install("copilot");
+    const hooksPath = join(project, ".github", "hooks", "aidlc.json");
+    const hooks = JSON.parse(readFileSync(hooksPath, "utf-8")) as { hooks: Record<string, unknown[]> };
+    hooks.hooks.Stop = [...(hooks.hooks.Stop ?? []), { type: "command", bash: "bun .aidlc/hooks/aidlc-my-own.ts" }];
+    writeFileSync(hooksPath, `${JSON.stringify(hooks, null, 2)}\n`);
+    const machine = temp("aidlc-t294-trust-copilot-own-machine-");
+    const overrides = {
+      AIDLC_HARNESS_DIR: ".aidlc",
+      AIDLC_HARNESS_NAME: "copilot",
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, ".aidlc"),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    const trustFix = async () => {
+      const report = await collectDoctorReport(project);
+      const rows = report.checks.filter((check) => check.label.startsWith("Native command trust"));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].label).toStartWith("Native command trust is incomplete: 1 Bun-shaped entry,");
+      return rows[0].fix ?? "";
+    };
+    try {
+      Object.assign(process.env, overrides);
+      const named = await trustFix();
+      expect(named).toContain(" config --harness copilot`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
+      rmSync(join(project, ".aidlc", "tools", "data", "harness.json"));
+      const stamped = await trustFix();
+      expect(stamped).toContain(" config --harness copilot`; the Bun-shaped entry is in .github/hooks/aidlc.json, ");
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   for (const harness of ["kiro-ide", "kiro"] as const) {
     test(`${harness}: Kiro native trust passes with a dropped plugin's compose hook, and still counts a leftover Bun entry`, async () => {
       const project = temp(`aidlc-t294-trust-kiro-plugin-${harness}-`);
@@ -1839,13 +2080,167 @@ describe("t294 trust diagnostics", () => {
       // and its session-start registration, which a switch to Kiro CLI keeps.
       cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
       const registration = join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json");
-      expect(readFileSync(registration, "utf-8")).toContain("bun ./.kiro/aidlc-plugins/aidlc-test-pro/hooks/aidlc-plugin-compose.ts");
+      expect(readFileSync(registration, "utf-8")).toContain('(cd \\".kiro/aidlc-plugins/aidlc-test-pro\\" && bun ./hooks/aidlc-plugin-compose.ts');
       const dropped = await kiroNativeTrust(project, harness);
       expect(dropped.pass, dropped.label).toBe(true);
       writeFileSync(join(project, ".kiro", "hooks", "aidlc-left-over.kiro.hook"), LEFT_OVER_KIRO_HOOK);
       const leftover = await kiroNativeTrust(project, harness);
       expect(leftover.pass, leftover.label).toBe(false);
       expect(leftover.label).toBe(KIRO_TRUST_INCOMPLETE);
+    });
+
+    // A refresh keeps a hook file it did not write, so the fix names the file
+    // the Bun-shaped entry is in and what to do when the refresh leaves it.
+    test(`${harness}: Kiro native trust names the file of a Bun entry a refresh keeps`, async () => {
+      const project = install(harness);
+      const leftoverPath = join(project, ".kiro", "hooks", "aidlc-left-over.kiro.hook");
+      writeFileSync(leftoverPath, LEFT_OVER_KIRO_HOOK);
+      const refreshed = run([
+        "config", "--project-dir", project, "--from", join(DIST_RELEASE, harness), "--harness", typedHarnessName(harness),
+        "--mcp", "defaults", "--yes",
+      ], project);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(readFileSync(leftoverPath, "utf-8")).toBe(LEFT_OVER_KIRO_HOOK);
+      const kept = await kiroNativeTrust(project, harness);
+      expect(kept.label).toBe(KIRO_TRUST_INCOMPLETE);
+      expect(kept.fix).toContain(` config --harness ${typedHarnessName(harness)}\`; `);
+      expect(kept.fix).toContain(
+        "the Bun-shaped entry is in .kiro/hooks/aidlc-left-over.kiro.hook, and if it is still there after the refresh, " +
+          "keep it if you added it on purpose (this row then stays incomplete), or change or remove it there",
+      );
+      // The harness named is the one config reads the project as: its stamp
+      // without harness.json, and none when it can read neither.
+      const harnessJson = join(project, ".kiro", "tools", "data", "harness.json");
+      const stamp = join(project, ".kiro", "tools", "data", "aidlc-stamp.json");
+      const harnessText = readFileSync(harnessJson);
+      const stampText = readFileSync(stamp);
+      rmSync(harnessJson);
+      const stamped = await kiroNativeTrust(project, harness);
+      expect(stamped.fix).toContain(` config --harness ${typedHarnessName(harness)}\`; `);
+      rmSync(stamp);
+      const unread = await kiroNativeTrust(project, harness);
+      expect(unread.fix).toContain(" config`; the Bun-shaped entry is in .kiro/hooks/aidlc-left-over.kiro.hook, ");
+      writeFileSync(harnessJson, harnessText);
+      writeFileSync(stamp, stampText);
+      rmSync(leftoverPath);
+      const removed = await kiroNativeTrust(project, harness);
+      expect(removed.pass, removed.label).toBe(true);
+    });
+
+    test(`${harness}: Kiro native trust counts a compose hook beside a plugin folder no build names`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugin-folder-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      const registration = join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json");
+      const written = readFileSync(registration, "utf-8");
+      // The plugin's folder renamed, and its registration rewritten as a build
+      // would write it for that folder.
+      let folder = "aidlc-test-pro";
+      const moveTo = (name: string): void => {
+        renameSync(join(plugins, folder), join(plugins, name));
+        folder = name;
+        const text = written.replaceAll("aidlc-plugins/aidlc-test-pro", `aidlc-plugins/${name}`);
+        expect(text).not.toBe(written);
+        writeFileSync(registration, text);
+      };
+      // A build of a plugin someone else makes names the folder after the plugin alone.
+      moveTo("test-pro");
+      const ownName = await kiroNativeTrust(project, harness);
+      expect(ownName.pass, ownName.label).toBe(true);
+      moveTo("test-pro-copy");
+      const renamed = await kiroNativeTrust(project, harness);
+      expect(renamed.label).toBe(KIRO_TRUST_INCOMPLETE);
+    });
+
+    // Windows runners may lack the permissions this fixture needs.
+    test.skipIf(process.platform === "win32")(`${harness}: Kiro native trust recognises a dropped plugin's registration only when it is a plain file`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugin-entry-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const registration = join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json");
+      const written = readFileSync(registration, "utf-8");
+      const outside = join(temp(`aidlc-t294-trust-kiro-plugin-entry-target-${harness}-`), "aidlc-test-pro-compose.json");
+      writeFileSync(outside, written);
+      rmSync(registration);
+      symlinkSync(outside, registration);
+      const linked = await kiroNativeTrust(project, harness);
+      expect(linked.label).toBe(KIRO_TRUST_INCOMPLETE);
+      rmSync(registration);
+      writeFileSync(registration, written);
+      const regular = await kiroNativeTrust(project, harness);
+      expect(regular.pass, regular.label).toBe(true);
+    });
+
+    test(`${harness}: Kiro native trust reads a plugins folder that is a file as holding no plugin`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-file-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      rmSync(plugins, { recursive: true });
+      writeFileSync(plugins, "");
+      const row = await kiroNativeTrust(project, harness);
+      expect(row.label).toBe(KIRO_TRUST_INCOMPLETE);
+    });
+
+    // A folder whose mode keeps its owner out; root reads it anyway.
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(`${harness}: doctor says once that the plugins folder could not be read`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-unreadable-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      chmodSync(plugins, 0o000);
+      try {
+        const checks = await kiroDoctorChecks(project, harness);
+        expect(checks.filter((check) => check.label.startsWith("Dropped plugins:")).map(({ pass, severity, label }) => ({ pass, severity, label }))).toEqual([{
+          pass: false,
+          severity: "warn",
+          label: "Dropped plugins: AI-DLC could not read .kiro/aidlc-plugins (EACCES), so it cannot tell a dropped plugin's hook files from ones a person added",
+        }]);
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
+      const readable = await kiroDoctorChecks(project, harness);
+      expect(readable.filter((check) => check.label.startsWith("Dropped plugins:"))).toEqual([]);
+    });
+
+    // While the plugins folder cannot be read, the plugin's own registration in
+    // the hooks folder counts as a Bun-shaped entry: the fix says to read the
+    // folder first. A Bun-shaped entry outside the hooks folder is no plugin's,
+    // so its fix is the one it would get with the folder readable.
+    test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(`${harness}: Kiro native trust says to make an unreadable plugins folder readable before naming hook files`, async () => {
+      const project = temp(`aidlc-t294-trust-kiro-plugins-unreadable-fix-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      const plugins = join(project, ".kiro", "aidlc-plugins");
+      chmodSync(plugins, 0o000);
+      try {
+        const row = await kiroNativeTrust(project, harness);
+        expect(row.label).toBe(KIRO_TRUST_INCOMPLETE);
+        expect(row.fix).toStartWith(
+          "make .kiro/aidlc-plugins readable for your user first and run doctor again; if this row still fails, " +
+            `refresh the project with \``,
+        );
+        expect(row.fix).toContain("the Bun-shaped entry is in .kiro/hooks/aidlc-test-pro-compose.json, ");
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
+      const readable = await kiroNativeTrust(project, harness);
+      expect(readable.pass, readable.label).toBe(true);
+      rmSync(join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json"));
+      writeFileSync(
+        join(project, ".kiro", "agents", "my-own.json"),
+        '{"hooks":{"agentSpawn":[{"command":"bun .kiro/tools/aidlc-my-own.ts"}]}}\n',
+      );
+      chmodSync(plugins, 0o000);
+      try {
+        const outside = await kiroNativeTrust(project, harness);
+        expect(outside.label).toBe(KIRO_TRUST_INCOMPLETE);
+        expect(outside.fix).toStartWith("refresh the project with `");
+        expect(outside.fix).toContain("the Bun-shaped entry is in .kiro/agents/my-own.json, ");
+      } finally {
+        chmodSync(plugins, 0o755);
+      }
     });
 
     for (const earlier of EARLIER_KIRO_IDE_DROPS) {
@@ -1857,7 +2252,7 @@ describe("t294 trust diagnostics", () => {
         const dropped = await kiroNativeTrust(project, harness);
         expect(dropped.pass, dropped.label).toBe(true);
         const refreshed = run([
-          "config", "--project-dir", project, "--from", join(DIST_RELEASE, harness), "--harness", harness,
+          "config", "--project-dir", project, "--from", join(DIST_RELEASE, harness), "--harness", typedHarnessName(harness),
           "--mcp", "defaults", "--yes",
         ], project);
         expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
@@ -1875,6 +2270,143 @@ describe("t294 trust diagnostics", () => {
       });
     }
   }
+
+  // A read of a FIFO blocks the whole process, so the recogniser runs in a
+  // child that a hang gets killed in.
+  test.skipIf(process.platform === "win32")("the dropped-plugin reads skip a FIFO where a plugin's manifest or an earlier build's marker sits", () => {
+    const recognised = (project: string): unknown => {
+      const result = spawnSync(BUN, [
+        "-e",
+        `const { droppedPluginRegistrations } = await import(${
+          JSON.stringify(join(REPO_ROOT, "core", "tools", "aidlc-plugin-emit.ts"))
+        }); console.log(JSON.stringify(droppedPluginRegistrations(${JSON.stringify(project)}, ".kiro")));`,
+      ], { encoding: "utf-8", timeout: 60_000, killSignal: "SIGKILL" });
+      expect(result.signal, result.stderr).toBeNull();
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    const fifo = (path: string): void => {
+      rmSync(path);
+      const made = spawnSync("mkfifo", [path], { encoding: "utf-8" });
+      expect(made.status, made.stderr).toBe(0);
+    };
+    const registration = [".kiro/hooks/aidlc-test-pro-compose.json"];
+
+    const dropped = temp("aidlc-t294-plugin-manifest-fifo-");
+    cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), dropped, { recursive: true });
+    expect(recognised(dropped)).toEqual(registration);
+    fifo(join(dropped, ".kiro", "aidlc-plugins", "aidlc-test-pro", ".aidlc-plugin", "plugin.json"));
+    expect(recognised(dropped)).toEqual([]);
+
+    const earliest = EARLIER_KIRO_IDE_DROPS.find(({ build }) => build === "2.11.0");
+    if (earliest === undefined) throw new Error("no 2.11.0 drop");
+    const rooted = temp("aidlc-t294-plugin-marker-fifo-");
+    const [, marker] = earliest.drop(rooted);
+    expect(recognised(rooted)).toEqual(registration);
+    fifo(marker);
+    expect(recognised(rooted)).toEqual([]);
+  });
+
+  // Doctor's native command trust rows for a project of any harness, as the
+  // installed aidlc command reads them. A project the copy channel set up runs
+  // AI-DLC on Bun by design, so it gets no such row; a native one keeps it.
+  const TRUST_HARNESS_DIRS = {
+    claude: ".claude",
+    codex: ".codex",
+    copilot: ".aidlc",
+    cursor: ".cursor",
+    kiro: ".kiro",
+    "kiro-ide": ".kiro",
+    opencode: ".aidlc",
+  } as const;
+  type TrustHarness = keyof typeof TRUST_HARNESS_DIRS;
+  async function trustRows(project: string, harness: TrustHarness) {
+    return await doctorRows(project, harness, "Native command trust");
+  }
+  async function doctorRows(project: string, harness: TrustHarness, prefix: string) {
+    const harnessDir = TRUST_HARNESS_DIRS[harness];
+    const machine = temp(`aidlc-t294-trust-rows-${harness}-machine-`);
+    const overrides = {
+      AIDLC_HARNESS_DIR: harnessDir,
+      AIDLC_HARNESS_NAME: harness,
+      AIDLC_RUNTIME_HARNESS_ROOT: join(project, harnessDir),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_OFFLINE: "1",
+      CODEX_HOME: machine,
+      ...hookPathEnv(),
+    };
+    const previous = new Map(Object.keys(overrides).map((key) => [key, process.env[key]]));
+    const compiled = spyOn(runtimePaths, "isCompiledExecutable").mockReturnValue(true);
+    try {
+      Object.assign(process.env, overrides);
+      const report = await collectDoctorReport(project);
+      return report.checks
+        .filter((check) => check.label.startsWith(prefix))
+        .map(({ pass, label }) => ({ pass, label }));
+    } finally {
+      compiled.mockRestore();
+      for (const [key, value] of previous) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+  const NATIVE_TRUST_READY =
+    "Native command trust: host hooks and permission entries select the installed `aidlc` command";
+
+  // Only Kiro projects hold dropped plugins, so a folder of that name another
+  // harness's project keeps unreadable says nothing about one.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("claude: doctor says nothing of an unreadable aidlc-plugins folder", async () => {
+    const project = temp("aidlc-t294-plugins-unreadable-claude-");
+    cpSync(join(DIST_RELEASE, "claude"), project, { recursive: true });
+    const plugins = join(project, ".claude", "aidlc-plugins");
+    mkdirSync(plugins);
+    chmodSync(plugins, 0o000);
+    try {
+      expect(await doctorRows(project, "claude", "Dropped plugins:")).toEqual([]);
+    } finally {
+      chmodSync(plugins, 0o755);
+    }
+  });
+
+  for (const harness of Object.keys(TRUST_HARNESS_DIRS) as TrustHarness[]) {
+    test(`${harness}: the installed command's doctor shows no native command trust row for a project the copy channel set up`, async () => {
+      const project = temp(`aidlc-t294-trust-copy-${harness}-`);
+      cpSync(join(DIST, harness), project, { recursive: true });
+      expect(await trustRows(project, harness)).toEqual([]);
+    });
+
+    test(`${harness}: a native project keeps its native command trust row, passing word for word`, async () => {
+      const project = temp(`aidlc-t294-trust-native-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      expect(await trustRows(project, harness)).toEqual([{ pass: true, label: NATIVE_TRUST_READY }]);
+    });
+  }
+
+  // A dropped plugin's session-start registration runs through the installed
+  // command or Bun, whichever is there, so it says nothing of the project's.
+  for (const harness of ["kiro-ide", "kiro"] as const) {
+    test(`${harness}: the installed command's doctor shows no native command trust row for a project the copy channel set up with a plugin dropped in`, async () => {
+      const project = temp(`aidlc-t294-trust-copy-plugin-${harness}-`);
+      cpSync(join(DIST, harness), project, { recursive: true });
+      cpSync(join(DIST, "plugins", "test-pro", "kiro-ide"), project, { recursive: true });
+      expect(readFileSync(join(project, ".kiro", "hooks", "aidlc-test-pro-compose.json"), "utf-8"))
+        .toContain("aidlc engine plugin sync");
+      expect(await trustRows(project, harness)).toEqual([]);
+    });
+  }
+
+  test("a folder with no AI-DLC command keeps the failing native command trust row", async () => {
+    const project = temp("aidlc-t294-trust-no-command-");
+    mkdirSync(join(project, ".claude"), { recursive: true });
+    writeFileSync(join(project, ".claude", "settings.json"), "{}\n");
+    expect(await trustRows(project, "claude")).toEqual([{
+      pass: false,
+      label: "Native command trust is incomplete: 0 Bun-shaped entries, native hooks missing, native permission/trust missing",
+    }]);
+  });
 
   test("Codex detects complete and missing user trust without changing the seed", () => {
     const project = temp("aidlc-t294-trust-codex-");
@@ -2417,7 +2949,7 @@ describe("t294 trust diagnostics", () => {
       expect(repair).toContain("config --harness claude");
       expect(repair).not.toContain("--force");
       if (source === DIST) {
-        expect(repair).toContain("bun .claude/tools/aidlc.ts config --harness claude --from");
+        expect(repair).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness claude --from"));
       }
       expect(unwired.failed).toBeGreaterThan(pristine.failed);
       expect(unwired.status).toBe(1);
@@ -2540,7 +3072,7 @@ describe("t294 trust diagnostics", () => {
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("Kiro hooks switched off in Agent Hooks: guards and the reply recorder fail, the rest warn", () => {
+  test("Kiro hooks switched off in their files: guards and the reply recorder fail, the rest warn", () => {
     const ide = temp("aidlc-t294-kiro-ide-hooks-off-");
     cpSync(join(DIST, "kiro-ide"), ide, { recursive: true });
     const hooks = join(ide, ".kiro", "hooks");
@@ -2564,19 +3096,19 @@ describe("t294 trust diagnostics", () => {
     expect(kiroDisabledHookChecks(ide, ".kiro")).toEqual([
       {
         pass: false,
-        label: "AI-DLC hook aidlc-guard-tool-call is switched off in Kiro's Agent Hooks: the approved plan, reviewed work and AI-DLC's records are not protected",
-        fix: 'turn aidlc-guard-tool-call back on under Kiro\'s Agent Hooks, or set "enabled": true in .kiro/hooks/aidlc-guard-tool-call.json',
+        label: "AI-DLC hook aidlc-guard-tool-call is switched off: the approved plan, reviewed work and AI-DLC's records are not protected",
+        fix: 'in Kiro CLI, change "enabled": false to true in .kiro/hooks/aidlc-guard-tool-call.json, then quit Kiro and start `kiro-cli --v3` again in this folder; in Kiro IDE, turn aidlc-guard-tool-call back on under Agent Hooks',
       },
       {
         pass: false,
-        label: "AI-DLC hook aidlc-record-human-turn is switched off in Kiro's Agent Hooks: your replies are not recorded, so approval gates cannot tell your answer from the assistant's, and /aidlc commands typed in chat are not run directly",
-        fix: 'turn aidlc-record-human-turn back on under Kiro\'s Agent Hooks, or set "enabled": true in .kiro/hooks/aidlc-record-human-turn.json',
+        label: "AI-DLC hook aidlc-record-human-turn is switched off: your replies are not recorded, so approval gates cannot tell your answer from the assistant's, and /aidlc commands typed in chat are not run directly",
+        fix: 'in Kiro CLI, change "enabled": false to true in .kiro/hooks/aidlc-record-human-turn.json, then quit Kiro and start `kiro-cli --v3` again in this folder; in Kiro IDE, turn aidlc-record-human-turn back on under Agent Hooks',
       },
       {
         pass: true,
         severity: "warn",
-        label: "AI-DLC hooks switched off in Kiro's Agent Hooks: aidlc-log-subagent (a specialist agent's finished part is not recorded); aidlc-session-start (your first prompt starts the session instead)",
-        fix: 'turn them back on under Kiro\'s Agent Hooks, or set "enabled": true in their .kiro/hooks/ files',
+        label: "AI-DLC hooks switched off: aidlc-log-subagent (a specialist agent's finished part is not recorded); aidlc-session-start (your first prompt starts the session instead)",
+        fix: 'in Kiro CLI, change "enabled": false to true in their .kiro/hooks/ files, then quit Kiro and start `kiro-cli --v3` again in this folder; in Kiro IDE, turn them back on under Agent Hooks',
       },
     ]);
 
@@ -2601,7 +3133,7 @@ describe("t294 trust diagnostics", () => {
     expect(kiroDisabledHookChecks(cli, ".kiro")).toEqual([]);
   });
 
-  test("doctor fails a Kiro IDE guard hook switched off in Agent Hooks", () => {
+  test("doctor fails a Kiro guard hook switched off in its file", () => {
     const project = install("kiro-ide");
     const guard = join(project, ".kiro", "hooks", "aidlc-guard-tool-call.json");
     writeFileSync(guard, JSON.stringify({ ...JSON.parse(readFileSync(guard, "utf-8")), enabled: false }));
@@ -2619,7 +3151,7 @@ describe("t294 trust diagnostics", () => {
     if (result.error) throw result.error;
     expect(JSON.parse(result.stdout).data.checks).toContainEqual(expect.objectContaining({
       pass: false,
-      label: "AI-DLC hook aidlc-guard-tool-call is switched off in Kiro's Agent Hooks: the approved plan, reviewed work and AI-DLC's records are not protected",
+      label: "AI-DLC hook aidlc-guard-tool-call is switched off: the approved plan, reviewed work and AI-DLC's records are not protected",
     }));
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
@@ -2694,17 +3226,22 @@ describe("t294 post-apply outstanding actions", () => {
       "--yes",
     ], project, env);
     expect(applied.status, applied.stdout + applied.stderr).toBe(0);
-    // Codex's hook trust is given inside Codex. The line names that step, the
-    // same one the hooks-off stop and doctor name, never AI-DLC's own review.
+    // Codex's hook trust is given inside Codex, never by AI-DLC's own review.
+    // Config runs outside a chat, and Codex asks for the trust itself at every
+    // start until it is given, so the line names that start. Inside a chat
+    // that passed the question, doctor and the hooks-off stop name /hooks.
     const recovery = (JSON.parse(readFileSync(
       join(DIST_RELEASE, "codex", ".codex", "tools", "data", "harness.json"),
       "utf-8",
     )) as { hookActivation: { recovery: string } }).hookActivation.recovery;
-    const step = "in Codex, type /hooks, press t to trust all, then press Esc";
-    expect(recovery.startsWith(`I${step.slice(1)}.`), recovery).toBe(true);
+    const step = "start Codex in the project folder and choose Trust all and continue when it asks about hooks";
+    expect(recovery.startsWith("In Codex, type /hooks, press t to trust all, then press Esc."), recovery).toBe(true);
+    expect(applied.stdout).not.toContain("/hooks");
+    // The list names the config section, never the action's internal id.
     expect(applied.stdout).toContain(
-      `trust/codex-hook-trust-missing: Codex has not trusted this project's hooks yet - ${step}`,
+      `\n  trust: Codex has not trusted this project's hooks yet - ${step}`,
     );
+    expect(applied.stdout).not.toContain("codex-hook-trust-missing");
     expect(applied.stdout).not.toContain("config trust");
 
     const quiet = run([
@@ -2804,7 +3341,9 @@ describe("t294 post-apply outstanding actions", () => {
       "--yes",
     ], project, env);
     expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
-    expect(refreshed.stdout).toContain("bedrock-model-access");
+    // The action by its section and words; its id is shown by the check the step names.
+    expect(refreshed.stdout).toContain("\n  providers: Verify Amazon Bedrock model access in the recorded region");
+    expect(refreshed.stdout).not.toContain("bedrock-model-access");
     expect(refreshed.stdout).toContain(
       "bun .claude/tools/aidlc.ts config providers --check",
     );
@@ -2827,6 +3366,306 @@ describe("t294 post-apply outstanding actions", () => {
 });
 
 describe("t294 instruction-file doctor row", () => {
+  for (const setup of ["configured", "copy"] as const) {
+    function codexProject(): string {
+      if (setup === "configured") return install("codex");
+      const project = temp("aidlc-t294-copy-override-");
+      cpSync(join(DIST, "codex", ".codex"), join(project, ".codex"), { recursive: true });
+      cpSync(join(DIST, "codex", "aidlc"), join(project, "aidlc"), { recursive: true });
+      const part = readFileSync(join(project, ".codex", "tools", "data", "root-blocks", "agents"), "utf-8").trim();
+      writeFileSync(join(project, "AGENTS.md"), `# Shop\n\n<!-- BEGIN AI-DLC:agents -->\n${part}\n<!-- END AI-DLC:agents -->\n`);
+      return project;
+    }
+
+    test(`${setup}: Codex override without the block cannot pass on AGENTS.md's block`, () => {
+      const project = codexProject();
+      expect(instructionFileDoctorCheck(project, ".codex").pass).toBe(true);
+      const overridePath = join(project, "AGENTS.override.md");
+      writeFileSync(overridePath, "# Team instructions\n\nKeep these instructions.\n");
+      const paths = ["AGENTS.md", "AGENTS.override.md", ".codex/config.toml", ".codex/onboarding.md"];
+      if (setup === "configured") paths.push(".codex/tools/data/aidlc-manifest.json");
+      const before = paths.map((path) => readFileSync(join(project, path)));
+
+      const result = instructionFileDoctorCheck(project, ".codex");
+      expect(result.pass).toBe(false);
+      expect(result.severity).toBe("warn");
+      expect(result.label).toContain("AGENTS.override.md");
+      expect(result.fix).toContain("AGENTS.md");
+      expect(result.fix).toContain("AGENTS.override.md");
+      expect(result.fix).toContain("copy");
+      expect(result.fix).not.toContain("--force");
+      expect(paths.map((path) => readFileSync(join(project, path)))).toEqual(before);
+    });
+
+    test(`${setup}: Codex override holds the block even without AGENTS.md`, () => {
+      const project = codexProject();
+      const agentsPath = join(project, "AGENTS.md");
+      const block = readFileSync(agentsPath, "utf-8");
+      const overridePath = join(project, "AGENTS.override.md");
+      const content = `# Team instructions\n\n${block}\nKeep this team's closing note.\n`;
+      writeFileSync(overridePath, content);
+      rmSync(agentsPath);
+
+      const result = instructionFileDoctorCheck(project, ".codex");
+      expect(result.pass).toBe(true);
+      expect(result.label).toContain("AGENTS.override.md");
+      expect(existsSync(agentsPath)).toBe(false);
+      expect(readFileSync(overridePath, "utf-8")).toBe(content);
+    });
+
+    test(`${setup}: Codex override validates its block rather than the hidden block`, () => {
+      const project = codexProject();
+      const block = readFileSync(join(project, "AGENTS.md"), "utf-8");
+      const overridePath = join(project, "AGENTS.override.md");
+      for (const content of [
+        block.replace("<!-- END AI-DLC:agents -->", "changed guidance\n<!-- END AI-DLC:agents -->"),
+        block.replace("<!-- END AI-DLC:agents -->", ""),
+        `${block}\n${block}`,
+      ]) {
+        writeFileSync(overridePath, content);
+        const result = instructionFileDoctorCheck(project, ".codex");
+        expect(result.pass).toBe(false);
+        expect(result.label).toContain("AGENTS.override.md");
+        expect(result.fix).toContain("replace");
+        expect(result.fix).toContain("markers");
+        expect(result.fix).not.toContain("--force");
+        expect(readFileSync(overridePath, "utf-8")).toBe(content);
+      }
+      const repaired = `# Keep this team's instructions\n\n${block}\nKeep the closing note too.\n`;
+      writeFileSync(overridePath, repaired);
+      expect(instructionFileDoctorCheck(project, ".codex").pass).toBe(true);
+      expect(readFileSync(overridePath, "utf-8")).toBe(repaired);
+    });
+
+    // What a copy holds once an update changed AI-DLC's block, or after an
+    // edit inside it: doctor cannot tell the two apart, so it says neither.
+    test(`${setup}: an earlier or edited block in the Codex override is not called hand-modified`, () => {
+      const project = codexProject();
+      const block = readFileSync(join(project, "AGENTS.md"), "utf-8");
+      writeFileSync(
+        join(project, "AGENTS.override.md"),
+        block.replace("<!-- END AI-DLC:agents -->", "Earlier guidance.\n<!-- END AI-DLC:agents -->"),
+      );
+      const result = instructionFileDoctorCheck(project, ".codex");
+      expect(result.pass).toBe(false);
+      expect(result.label).toContain("Codex reads AGENTS.override.md, whose AI-DLC block is not the current one");
+      expect(result.label).not.toContain("hand-modified");
+      expect(result.fix).toContain("with the block from AGENTS.md");
+    });
+
+    // The override is the person's file: doctor says what Codex reads there and
+    // offers AI-DLC's block, never orders it or calls the file a conflict.
+    test(`${setup}: doctor states what Codex reads in AGENTS.override.md and offers the copy`, () => {
+      const project = codexProject();
+      const block = readFileSync(join(project, "AGENTS.md"), "utf-8");
+      const end = "<!-- END AI-DLC:agents -->";
+      const overridePath = join(project, "AGENTS.override.md");
+      const unchanged = instructionFileDoctorCheck(project, ".codex");
+      expect(unchanged.pass).toBe(true);
+      expect(unchanged.label).not.toContain("AGENTS.override.md");
+      const copy = "if you want Codex to read it too, copy the AI-DLC:agents block from AGENTS.md " +
+        "into AGENTS.override.md, keeping your own text";
+      const replace = "if you want Codex to read the current one, replace the AI-DLC block and any unmatched " +
+        "or duplicate AI-DLC:agents markers in AGENTS.override.md with the block from AGENTS.md, keeping your own text";
+      for (const [content, fact, fix] of [
+        ["# Team instructions\n", "which has no AI-DLC block", copy],
+        ["", "which has no AI-DLC block", copy],
+        [block.replace(end, `Earlier guidance.\n${end}`), "whose AI-DLC block is not the current one", replace],
+        [block.replace(end, ""), "whose AI-DLC:agents markers are unmatched or duplicated", replace],
+        [`${block}\n${block}`, "whose AI-DLC:agents markers are unmatched or duplicated", replace],
+      ]) {
+        writeFileSync(overridePath, content);
+        expect(instructionFileDoctorCheck(project, ".codex")).toEqual({
+          pass: false,
+          severity: "warn",
+          label: `Instruction file: Codex reads AGENTS.override.md, ${fact}; AI-DLC keeps its block in AGENTS.md`,
+          fix,
+        });
+        expect(readFileSync(overridePath, "utf-8")).toBe(content);
+      }
+      writeFileSync(overridePath, `# Team instructions\n\n${block}`);
+      expect(instructionFileDoctorCheck(project, ".codex")).toEqual({
+        pass: true,
+        label: `${unchanged.label}; Codex reads AGENTS.override.md instead of AGENTS.md`,
+      });
+    });
+
+    // A team that commits its override and keeps AGENTS.md personal: a clone
+    // has no AGENTS.md to copy from until config writes it.
+    test(`${setup}: with no AGENTS.md, the offer says config writes it first`, () => {
+      const project = codexProject();
+      const block = readFileSync(join(project, "AGENTS.md"), "utf-8");
+      rmSync(join(project, "AGENTS.md"));
+      const overridePath = join(project, "AGENTS.override.md");
+      for (const [content, fix] of [
+        ["# Team instructions\n", /^if you want Codex to read it too, run `[^`]* config` to write AI-DLC's block to AGENTS\.md, then copy it into AGENTS\.override\.md, keeping your own text$/],
+        [
+          block.replace("<!-- END AI-DLC:agents -->", "Earlier guidance.\n<!-- END AI-DLC:agents -->"),
+          /^if you want Codex to read the current one, run `[^`]* config` to write AI-DLC's block to AGENTS\.md, then replace /,
+        ],
+      ] as const) {
+        writeFileSync(overridePath, content);
+        const result = instructionFileDoctorCheck(project, ".codex");
+        expect(result.severity).toBe("warn");
+        expect(result.fix).toMatch(fix);
+        expect(readFileSync(overridePath, "utf-8")).toBe(content);
+      }
+    });
+
+    // Windows file symlinks require privileges a contributor may not have.
+    test.skipIf(process.platform === "win32")(`${setup}: doctor follows a symlinked override and only reads it`, () => {
+      const project = codexProject();
+      const target = join(project, "team-instructions.md");
+      writeFileSync(target, "# Team instructions\n");
+      const link = join(project, "AGENTS.override.md");
+      symlinkSync(target, link);
+      const result = instructionFileDoctorCheck(project, ".codex");
+      expect(result.label).toBe(
+        "Instruction file: Codex reads AGENTS.override.md, which has no AI-DLC block; AI-DLC keeps its block in AGENTS.md",
+      );
+      expect(result.fix).toStartWith("if you want Codex to read it too, copy");
+      expect(readlinkSync(link)).toBe(target);
+      expect(readFileSync(target, "utf-8")).toBe("# Team instructions\n");
+    });
+
+    test(`${setup}: empty Codex override still hides AGENTS.md`, () => {
+      const project = codexProject();
+      for (const content of ["", " \t\r\n"]) {
+        writeFileSync(join(project, "AGENTS.override.md"), content);
+        const result = instructionFileDoctorCheck(project, ".codex");
+        expect(result.pass).toBe(false);
+        expect(result.label).toContain("Codex reads AGENTS.override.md, which has no AI-DLC block");
+        expect(result.fix).toContain("copy");
+      }
+    });
+
+    test(`${setup}: a directory is not a Codex override file`, () => {
+      const project = codexProject();
+      const before = instructionFileDoctorCheck(project, ".codex");
+      mkdirSync(join(project, "AGENTS.override.md"));
+      expect(instructionFileDoctorCheck(project, ".codex")).toEqual(before);
+    });
+
+    // Windows file symlinks require privileges a contributor may not have.
+    test.skipIf(process.platform === "win32")(`${setup}: Codex override follows a file symlink`, () => {
+      const project = codexProject();
+      const before = instructionFileDoctorCheck(project, ".codex");
+      const target = join(project, "team-instructions.md");
+      cpSync(join(project, "AGENTS.md"), target);
+      symlinkSync(target, join(project, "AGENTS.override.md"));
+      expect(instructionFileDoctorCheck(project, ".codex").pass).toBe(true);
+      expect(instructionFileDoctorCheck(project, ".codex").label).toContain("AGENTS.override.md");
+      writeFileSync(target, "");
+      expect(instructionFileDoctorCheck(project, ".codex").pass).toBe(false);
+      rmSync(target);
+      expect(instructionFileDoctorCheck(project, ".codex")).toEqual(before);
+    });
+
+    test(`${setup}: Codex override does not hide an AGENTS.md refresh conflict`, () => {
+      const project = codexProject();
+      const agentsPath = join(project, "AGENTS.md");
+      const block = readFileSync(agentsPath, "utf-8");
+      const overridePath = join(project, "AGENTS.override.md");
+      writeFileSync(overridePath, block);
+      const broken = block.replace("<!-- END AI-DLC:agents -->", "");
+      writeFileSync(agentsPath, broken);
+      const conflict = instructionFileDoctorCheck(project, ".codex");
+      expect(conflict.pass).toBe(false);
+      expect(conflict.label).toContain("conflict (AGENTS.md)");
+      expect(conflict.label).toContain("Codex reads AGENTS.override.md");
+      expect(conflict.fix).toContain("move AGENTS.md");
+      expect(conflict.fix).not.toContain("--force");
+      expect(readFileSync(agentsPath, "utf-8")).toBe(broken);
+
+      writeFileSync(overridePath, "# Team instructions\n");
+      const both = instructionFileDoctorCheck(project, ".codex");
+      expect(both.pass).toBe(false);
+      expect(both.label).toContain("AGENTS.md");
+      expect(both.label).toContain("Codex reads AGENTS.override.md, which has no AI-DLC block");
+      expect(both.fix).toContain("copy");
+      expect(both.fix).toContain("AGENTS.override.md");
+      writeFileSync(agentsPath, "# Personal instructions\n");
+      writeFileSync(overridePath, block);
+      expect(instructionFileDoctorCheck(project, ".codex").pass).toBe(true);
+    });
+
+    if (setup === "copy") {
+      test("copy: Codex override cannot rely on automatic legacy adoption", () => {
+        const project = codexProject();
+        const descriptorPath = join(project, ".codex/tools/data/aidlc-projection.json");
+        const descriptor = JSON.parse(readFileSync(descriptorPath, "utf-8"));
+        const legacy = "# Earlier shipped AI-DLC guidance\n";
+        const integration = descriptor.rootIntegrations.find((item: { path: string }) => item.path === "AGENTS.md");
+        integration.legacySignatures.wholeFileHashes.push(sha256Bytes(legacy));
+        writeFileSync(descriptorPath, JSON.stringify(descriptor));
+        const overridePath = join(project, "AGENTS.override.md");
+        writeFileSync(overridePath, legacy);
+        const result = instructionFileDoctorCheck(project, ".codex");
+        expect(result.pass).toBe(false);
+        expect(result.label).toContain("AGENTS.override.md");
+        expect(readFileSync(overridePath, "utf-8")).toBe(legacy);
+        rmSync(overridePath);
+        writeFileSync(join(project, "AGENTS.md"), legacy);
+        expect(instructionFileDoctorCheck(project, ".codex").pass).toBe(true);
+      });
+    }
+  }
+
+  // AGENTS.override.md stays the person's: config and session start keep
+  // AI-DLC's block in AGENTS.md and never write the override.
+  test("config leaves Codex's AGENTS.override.md as it is", () => {
+    const project = install("codex");
+    const overridePath = join(project, "AGENTS.override.md");
+    const block = readFileSync(join(project, "AGENTS.md"), "utf-8");
+    for (const content of [
+      "# Team instructions\n",
+      block.replace("<!-- END AI-DLC:agents -->", "Earlier guidance.\n<!-- END AI-DLC:agents -->"),
+    ]) {
+      writeFileSync(overridePath, content);
+      const result = run([
+        "config",
+        "--project-dir",
+        project,
+        "--from",
+        join(DIST_RELEASE, "codex"),
+        "--harness",
+        "codex",
+        "--mcp",
+        "defaults",
+        "--yes",
+      ], project);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(readFileSync(overridePath, "utf-8")).toBe(content);
+      const record = JSON.parse(readFileSync(join(project, ".codex", "tools", "data", "aidlc-manifest.json"), "utf-8"));
+      expect(Object.keys(record.rootContributions)).not.toContain("AGENTS.override.md");
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("session start leaves Codex's AGENTS.override.md as it is", () => {
+    const project = temp("aidlc-t294-copy-override-start-");
+    cpSync(join(DIST, "codex", ".codex"), join(project, ".codex"), { recursive: true });
+    cpSync(join(DIST, "codex", "aidlc"), join(project, "aidlc"), { recursive: true });
+    writeFileSync(join(project, "AGENTS.md"), "# Shop\n");
+    const overridePath = join(project, "AGENTS.override.md");
+    writeFileSync(overridePath, "# Team instructions\n");
+    const written = addRootBlocks(project);
+    expect(written).toContain("AGENTS.md");
+    expect(written).not.toContain("AGENTS.override.md");
+    expect(readFileSync(join(project, "AGENTS.md"), "utf-8")).toContain("<!-- BEGIN AI-DLC:agents -->");
+    expect(readFileSync(overridePath, "utf-8")).toBe("# Team instructions\n");
+  });
+
+  test("non-Codex instruction checks ignore AGENTS.override.md", () => {
+    for (const harness of ["claude", "kiro", "kiro-ide", "cursor", "opencode", "copilot"]) {
+      const project = install(harness);
+      const harnessDir = runtimePaths.discoverProjectHarnesses(project)[0].harnessDir;
+      const before = instructionFileDoctorCheck(project, harnessDir);
+      expect(before.pass, harness).toBe(true);
+      writeFileSync(join(project, "AGENTS.override.md"), "# Unrelated Codex instructions\n");
+      expect(instructionFileDoctorCheck(project, harnessDir), harness).toEqual(before);
+    }
+  });
+
   test("copied Codex instructions require both root guidance and onboarding without config", () => {
     const project = temp("aidlc-t294-copy-instructions-");
     cpSync(join(DIST, "codex", "AGENTS.md"), join(project, "AGENTS.md"));
@@ -4699,6 +5538,56 @@ describe("t294 config diagnostics CLI", () => {
     );
   }, 60_000);
 
+  test("Claude refresh replaces native hook rows a record from before per-hook entries wrote, retired ones included", () => {
+    const project = install("claude");
+    const env = runtimeEnv();
+    const settingsPath = join(project, ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+    const members = ["state-transition-guard", "reviewer-scope", "review-freeze", "plan-approval-guard"];
+    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
+      (group: { hooks: Array<{ command: string }> }) =>
+        !group.hooks.some((hook) => hook.command === "aidlc engine hook guard-tool-call"),
+    );
+    settings.hooks.PreToolUse.push(
+      {
+        matcher: "Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash",
+        hooks: members.slice(0, 3).map((name) => ({ type: "command", command: `aidlc engine hook ${name}` })),
+      },
+      {
+        matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent",
+        hooks: [{ type: "command", command: "aidlc engine hook plan-approval-guard" }],
+      },
+    );
+    const manifestPath = join(project, ".claude", "tools", "data", "aidlc-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+    const entries = manifest.entries[".claude/settings.json"];
+    for (const key of Object.keys(entries)) {
+      if (key === "hooksAidlc" || key.startsWith("hooksAidlc:")) delete entries[key];
+    }
+    entries.hooks = sha256Bytes(canonical(settings.hooks));
+    const projectGroup = { matcher: "Bash", hooks: [{ type: "command", command: "echo team-hook" }] };
+    settings.hooks.PreToolUse.push(projectGroup);
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    for (let refresh = 0; refresh < 2; refresh++) {
+      const refreshed = run([
+        "config", "--project-dir", project,
+        "--from", join(DIST_RELEASE, "claude"), "--harness", "claude", "--yes",
+      ], project, env);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(refreshed.stdout).not.toContain(
+        "restored the AI-DLC hook registrations in .claude/settings.json",
+      );
+      const after = JSON.parse(readFileSync(settingsPath, "utf-8"));
+      const commands = (after.hooks.PreToolUse as Array<{ hooks: Array<{ command: string }> }>)
+        .flatMap((group) => group.hooks.map((hook) => hook.command));
+      expect(commands.filter((command) => command === "aidlc engine hook guard-tool-call")).toHaveLength(1);
+      for (const name of members) expect(commands).not.toContain(`aidlc engine hook ${name}`);
+      expect(after.hooks.PreToolUse).toContainEqual(projectGroup);
+    }
+  }, 60_000);
+
   test("Claude refresh retires attributable manifestless hooks and preserves project hooks", () => {
     const project = install("claude");
     const env = runtimeEnv();
@@ -4814,6 +5703,33 @@ process.exit(0);
     expect(JSON.parse(readFileSync(settingsPath, "utf-8")).permissions.allow)
       .toEqual([...release.permissions.allow, "Task", "Bash(team-tool:*)"]);
     expect(retired.stdout).not.toContain("Note: re-added");
+  }, 90_000);
+
+  // A project set up by a release before the team board was pre-approved has
+  // the list without it; the refresh adds the board after AI-DLC's other
+  // entries and keeps the person's own allow, deny and ask rules as they were.
+  test("Claude refresh adds the team board entries to a project set up before them and keeps the person's own rules", () => {
+    const project = install("claude");
+    const env = runtimeEnv();
+    const settingsPath = join(project, ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+    const board = ["Bash(aidlc team-board)", "Bash(aidlc team-board *)"];
+    const shippedAllow: string[] = [...settings.permissions.allow];
+    expect(shippedAllow).toEqual(expect.arrayContaining(board));
+    settings.permissions.allow = [...shippedAllow.filter((entry) => !board.includes(entry)), "Bash(team-tool:*)"];
+    settings.permissions.deny = ["Bash(aidlc team-board --space secret *)"];
+    settings.permissions.ask = ["Bash(aidlc team-board --snapshot)"];
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    const refreshed = run([
+      "config", "--project-dir", project,
+      "--from", join(DIST_RELEASE, "claude"), "--harness", typedHarnessName("claude"), "--yes",
+    ], project, env);
+    expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+    expect(refreshed.stdout).toContain("Note: added the AI-DLC command allow entries that were missing");
+    const after = JSON.parse(readFileSync(settingsPath, "utf-8")).permissions;
+    expect(after.allow).toEqual([...shippedAllow, "Bash(team-tool:*)"]);
+    expect(after.deny).toEqual(["Bash(aidlc team-board --space secret *)"]);
+    expect(after.ask).toEqual(["Bash(aidlc team-board --snapshot)"]);
   }, 90_000);
 
   test("Claude refresh keeps the team's own statusLine and puts none back when it is absent", () => {
@@ -4984,6 +5900,34 @@ process.exit(0);
     const release = JSON.parse(readFileSync(join(DIST_RELEASE, "claude", ".claude", "settings.json"), "utf-8"));
     expect(after.hooks).toEqual(release.hooks);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A hand edit or a merge left the person's settings.json unparseable. Config
+  // names the file and the step, and leaves the file as it is, whether or not
+  // a provider is recorded (each takes its own read of the file).
+  for (const providers of [false, true]) {
+    test(`a settings.json that is not valid JSON is named, with the step, and left as it is${providers ? " (provider recorded)" : ""}`, () => {
+      const project = install("claude");
+      if (providers) {
+        const dataPath = join(project, ".claude", "tools", "data", "harness.json");
+        const data = JSON.parse(readFileSync(dataPath, "utf-8")) as Record<string, unknown>;
+        data.providers = { schemaVersion: 1, provider: "current" };
+        writeFileSync(dataPath, `${JSON.stringify(data, null, 2)}\n`);
+      }
+      const settingsPath = join(project, ".claude", "settings.json");
+      const broken = '{ "hooks": { broken\n';
+      writeFileSync(settingsPath, broken);
+      const refresh = run([
+        "config", "--project-dir", project,
+        "--from", join(DIST_RELEASE, "claude"), "--harness", "claude", "--yes",
+      ], project, runtimeEnv());
+      const output = refresh.stdout + refresh.stderr;
+      expect(refresh.status, output).toBe(4);
+      expect(output).toContain("error: .claude/settings.json is not valid JSON (");
+      expect(output).toMatch(/fix: correct \.claude\/settings\.json, then run `[^`]*config [^`]*--harness claude[^`]*` again/);
+      expect(output).not.toContain("pass --from the release files");
+      expect(readFileSync(settingsPath, "utf-8")).toBe(broken);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
 
   test("a release change to AI-DLC's hook entries is not reported as a local edit", () => {
     const env = runtimeEnv();
@@ -5390,7 +6334,7 @@ process.exit(0);
           "--from",
           join(DIST_RELEASE, harness),
           "--harness",
-          harness,
+          typedHarnessName(harness),
           "--yes",
         ], project, env);
         // A Claude hook edit is a conflict; the team's opencode.json entries are theirs to keep.
@@ -5438,7 +6382,7 @@ process.exit(0);
           "--from",
           join(DIST_RELEASE, harness),
           "--harness",
-          harness,
+          typedHarnessName(harness),
           "--yes",
         ], project, env);
         expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
@@ -6212,7 +7156,7 @@ process.exit(0);
         "--from",
         join(DIST_RELEASE, harness),
         "--harness",
-        harness,
+        typedHarnessName(harness),
         "--yes",
       ];
       const preview = run([...args, "--dry-run", "--json"], project, env);
@@ -6510,7 +7454,7 @@ process.exit(0);
       "Unmet: provider-claude-project-override - Claude settings still carry the legacy AI-DLC Bedrock defaults",
     );
     expect(show.stdout).toContain(
-      "fix: Run aidlc config providers again to reapply the recorded answer",
+      "fix: Run bun .claude/tools/aidlc.ts config providers again to reapply the recorded answer",
     );
     expect(show.stdout).toContain("Region: not managed by AI-DLC");
     expect(show.stdout).toContain("Profile: not managed by AI-DLC");
@@ -6529,7 +7473,7 @@ process.exit(0);
       [
         "kiro",
         ["--provider", "amazon-bedrock", "--region", "us-west-2"],
-        "kiro provides its own model access; there is no provider answer to record. Use --reset to clear a legacy record.",
+        "kiro-v2 provides its own model access; there is no provider answer to record. Use --reset to clear a legacy record.",
       ],
     ] as const) {
       const project = install(harness);
@@ -6595,7 +7539,7 @@ process.exit(0);
     const check = run([...args, "--check"], project, env);
     expect(check.status, check.stdout + check.stderr).toBe(0);
     expect(check.stdout).toContain(
-      "providers needs no answer for kiro-ide; its model access is harness-managed",
+      "providers needs no answer for kiro; its model access is harness-managed",
     );
     expect(postApplyOutstandingActions(project, ".kiro", "kiro-ide", {
       skipSections: ["runtime", "trust"],
@@ -6663,7 +7607,7 @@ process.exit(0);
       "--from",
       join(DIST_RELEASE, "kiro"),
       "--harness",
-      "kiro",
+      "kiro-v2",
       "--yes",
     ], kiro, noCredentials);
     expect(refresh.status, refresh.stdout + refresh.stderr).toBe(0);
@@ -6694,7 +7638,7 @@ process.exit(0);
       "--from",
       join(DIST_RELEASE, "kiro"),
       "--harness",
-      "kiro",
+      "kiro-v2",
       "--yes",
     ], kiro, noCredentials);
     expect(kept.status, kept.stdout + kept.stderr).toBe(0);
@@ -6733,7 +7677,7 @@ process.exit(0);
     next.mcpServers["aws-pricing"].args = ["awslabs.aws-pricing-mcp-server@9.9.9"];
     delete next.mcpServers["aws-iac"];
     writeFileSync(releaseMcpPath, `${JSON.stringify(next, null, 2)}\n`);
-    const args = ["config", "--project-dir", kiro, "--from", release, "--harness", "kiro", "--yes"];
+    const args = ["config", "--project-dir", kiro, "--from", release, "--harness", "kiro-v2", "--yes"];
 
     const refresh = run(args, kiro);
     expect(refresh.status, refresh.stdout + refresh.stderr).toBe(0);
@@ -6767,6 +7711,79 @@ process.exit(0);
     expect(merged.mcpServers["second"]).toEqual({ command: "second-server" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The kiro harness ships no mcp.json, and Kiro IDE and Kiro CLI v3 read the
+  // project's: a switch takes out AI-DLC's servers and leaves the person's (#4647).
+  test("a switch from Kiro CLI to Kiro keeps the person's MCP servers, and the switch back merges the defaults in again", () => {
+    type Mcp = { mcpServers: Record<string, Record<string, unknown>>; note?: string };
+    const shipped = (JSON.parse(
+      readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "settings", "mcp.json"), "utf-8"),
+    ) as Mcp).mcpServers;
+    const team = { command: "uvx", args: ["team-octane-mcp@latest"] };
+    const project = temp("aidlc-t294-kiro-switch-mcp-");
+    mkdirSync(join(project, ".git"));
+    mkdirSync(join(project, ".kiro", "settings"), { recursive: true });
+    const mcpPath = join(project, ".kiro", "settings", "mcp.json");
+    const servers = () => (JSON.parse(readFileSync(mcpPath, "utf-8")) as Mcp).mcpServers;
+    const write = (value: Mcp) => writeFileSync(mcpPath, `${JSON.stringify(value, null, 2)}\n`);
+    const to = (harness: "kiro" | "kiro-v2", ...more: string[]) => {
+      const source = join(DIST_RELEASE, harness === "kiro" ? "kiro-ide" : "kiro");
+      const result = run(["config", "--project-dir", project, "--from", source, "--harness", harness, "--yes", ...more], project);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+
+    // A team file that was there first.
+    write({ mcpServers: { "team-octane": team } });
+    to("kiro-v2");
+    expect(servers()).toEqual({ "team-octane": team, ...shipped });
+    const before = readFileSync(mcpPath, "utf-8");
+    expect(to("kiro", "--dry-run")).not.toContain("settings/mcp.json");
+    expect(readFileSync(mcpPath, "utf-8")).toBe(before);
+    expect(to("kiro")).not.toContain("settings/mcp.json");
+    expect(servers()).toEqual({ "team-octane": team });
+    // From here on the file is the project's: a refresh leaves its bytes alone.
+    const kept = readFileSync(mcpPath, "utf-8");
+    to("kiro");
+    expect(readFileSync(mcpPath, "utf-8")).toBe(kept);
+    to("kiro-v2");
+    expect(servers()).toEqual({ "team-octane": team, ...shipped });
+
+    // A server added after setup, and a default the person turned on, stop
+    // nothing and stay; the other top-level keys stay with them.
+    const context7 = { ...shipped["context7"], disabled: false };
+    write({ note: "ours", mcpServers: { ...servers(), context7, later: { command: "later-server" } } });
+    to("kiro");
+    expect(JSON.parse(readFileSync(mcpPath, "utf-8"))).toEqual({
+      note: "ours",
+      mcpServers: { "team-octane": team, context7, later: { command: "later-server" } },
+    });
+
+    // --force takes AI-DLC's own changed servers too, never the person's.
+    to("kiro-v2");
+    const again = servers();
+    write({ mcpServers: { ...again, "aws-mcp": { ...again["aws-mcp"], disabled: false } } });
+    to("kiro", "--force");
+    expect(servers()).toEqual({ "team-octane": team, context7, later: { command: "later-server" } });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a switch from Kiro CLI to Kiro still removes an mcp.json that holds only AI-DLC's servers", () => {
+    const project = install("kiro");
+    const mcpPath = join(project, ".kiro", "settings", "mcp.json");
+    const args = ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro-ide"), "--harness", "kiro", "--yes"];
+    const shipped = readFileSync(mcpPath, "utf-8");
+    // A file that is not JSON is the person's to repair: the switch stops on it.
+    writeFileSync(mcpPath, "{ broken");
+    const refused = run(args, project);
+    expect(refused.status).toBe(4);
+    expect(refused.stdout + refused.stderr).toContain(".kiro/settings/mcp.json (removed upstream but locally modified)");
+    expect(readFileSync(mcpPath, "utf-8")).toBe("{ broken");
+    writeFileSync(mcpPath, shipped);
+    const switched = run(args, project);
+    expect(switched.status, switched.stdout + switched.stderr).toBe(0);
+    expect(switched.stdout).toContain(".kiro/settings/mcp.json");
+    expect(existsSync(mcpPath)).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("Kiro CLI setup keeps an mcp.json the project already had", () => {
     const project = temp("aidlc-t294-kiro-own-mcp-");
     mkdirSync(join(project, ".git"));
@@ -6774,7 +7791,7 @@ process.exit(0);
     const mcpPath = join(project, ".kiro", "settings", "mcp.json");
     writeFileSync(mcpPath, `${JSON.stringify({ mcpServers: { "team-docs": { command: "team-docs-server" } } }, null, 2)}\n`);
     const result = run(
-      ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro"), "--harness", "kiro", "--yes"],
+      ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro"), "--harness", "kiro-v2", "--yes"],
       project,
     );
     expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -6799,7 +7816,7 @@ process.exit(0);
     const env = { KIRO_HOME: kiroHome };
     const project = temp("aidlc-t294-kiro-grants-");
     mkdirSync(join(project, ".git"));
-    const args = ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro"), "--harness", "kiro", "--yes"];
+    const args = ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro"), "--harness", "kiro-v2", "--yes"];
     const shippedAgent = JSON.parse(readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "agents", "aidlc.json"), "utf-8")) as Agent;
     const shippedServers = Object.keys((JSON.parse(
       readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "settings", "mcp.json"), "utf-8"),
@@ -6938,7 +7955,7 @@ process.exit(0);
       "--check",
     ], kiro, env);
     expect(kiroCheck.status, kiroCheck.stdout + kiroCheck.stderr).toBe(0);
-    expect(kiroCheck.stdout).toContain("needs no answer for kiro");
+    expect(kiroCheck.stdout).toContain("needs no answer for kiro-v2;");
     expect(kiroCheck.stdout).toContain("harness-managed");
     expect(providerDoctorCheck(kiro, ".kiro")).toEqual(expect.objectContaining({
       pass: true,
@@ -6965,10 +7982,10 @@ process.exit(0);
       ], project, env);
       expect(check.status, check.stdout + check.stderr).toBe(0);
       expect(check.stdout).toContain(
-        `providers needs no answer for ${harness}; model access comes with your ${product} session; ` +
+        `providers needs no answer for ${typedHarnessName(harness)}; model access comes with your ${product} session; ` +
           `to use your own Amazon Bedrock access${where} instead, run '`,
       );
-      expect(check.stdout).toContain(` config providers --harness ${harness}'`);
+      expect(check.stdout).toContain(` config providers --harness ${typedHarnessName(harness)}'`);
       expect(check.stdout).not.toContain("shipped fallback");
       // Run from elsewhere, the command still names the project.
       const elsewhere = temp(`aidlc-t294-elsewhere-${harness}-`);
@@ -6980,7 +7997,7 @@ process.exit(0);
         "--check",
       ], elsewhere, env);
       expect(away.status, away.stdout + away.stderr).toBe(0);
-      expect(away.stdout).toContain(`config providers --harness ${harness} --project-dir `);
+      expect(away.stdout).toContain(`config providers --harness ${typedHarnessName(harness)} --project-dir `);
       expect(providerDoctorCheck(project, harnessDir)).toEqual(expect.objectContaining({
         pass: true,
         label: `Providers: model access comes with your ${product} session; no answer needed`,
@@ -7237,7 +8254,7 @@ process.exit(0);
     expect(runtimeHuman.stdout).not.toContain(runtimeFiles[5]);
     expect(runtimeHuman.stdout).toContain(
       `... and ${runtimeFiles.length - 5} more ` +
-        "(aidlc config runtime --show --json lists all)",
+        `(${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show --json")} lists all)`,
     );
 
     const dataPath = join(project, ".claude", "tools", "data", "harness.json");
@@ -7355,7 +8372,7 @@ process.exit(0);
     expect(human.stdout).not.toContain(files[5]);
     expect(human.stdout).toContain(
       `... and ${files.length - 5} more ` +
-        "(aidlc config trust --show --json lists all)",
+        `(${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config trust --show --json")} lists all)`,
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
