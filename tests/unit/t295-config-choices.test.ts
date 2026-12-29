@@ -1031,6 +1031,33 @@ describe("t295 flags section", () => {
     });
   });
 
+  // The collaborators switch takes no check away: the lead works alone. The note
+  // that calls a recorded switch a weakened guard is said of the others only.
+  test("the note about a weakened guard leaves the collaborators switch out and keeps every other", () => {
+    const project = install();
+    const name = "AIDLC_DISABLE_COLLABORATORS";
+    const sentence = (bypass: string): string =>
+      `${bypass} weakens a deterministic guard and is enabled only by explicit opt-in.`;
+    const flags = (...args: string[]): string => {
+      // At the person's own terminal: from a chat some of the others need the message they asked in.
+      const result = run(["config", "flags", "--project-dir", project, ...args], project, runtimeEnv(ownTerminal()));
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const notes = (stdout: string): string[] =>
+      (JSON.parse(stdout) as { data: { choices: { notes: string[] } } }).data.choices.notes;
+    expect(notes(flags("--bypass", name, "--project", "--yes", "--json"))).toEqual([]);
+    // Recorded now: a trial run of another flag, and the change itself.
+    expect(flags("--default-scope", "feature", "--project", "--dry-run")).not.toContain("weakens a deterministic guard");
+    expect(flags("--default-scope", "feature", "--project", "--yes")).not.toContain("weakens a deterministic guard");
+    const others = RECORDABLE_PROJECT_BYPASSES.filter((bypass) => bypass !== name);
+    expect(others.length).toBe(RECORDABLE_PROJECT_BYPASSES.length - 1);
+    const all = others.flatMap((bypass) => ["--bypass", bypass]);
+    expect(notes(flags(...all, "--project", "--dry-run", "--json")).sort()).toEqual(others.map(sentence).sort());
+    const printed = flags(...all, "--project", "--dry-run").split("\n").filter((line) => line.includes("weakens a deterministic guard"));
+    expect(printed.map((line) => line.trim()).sort()).toEqual(others.map((bypass) => `Note: ${sentence(bypass)}`).sort());
+  });
+
   test("a clear aimed at a file that does not record the switch writes nothing and names the file that does", () => {
     const project = install();
     const flags = (...args: string[]) => run(

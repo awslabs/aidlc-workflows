@@ -4253,7 +4253,8 @@ function choiceSummary(
             }`
           : "  Flags        reset to environment and shipped defaults",
       ],
-      notes: (record?.bypasses ?? []).map((name) =>
+      // The collaborators switch takes no check away: the lead works alone.
+      notes: (record?.bypasses ?? []).filter((name) => name !== CEREMONY_ENV.collaborators).map((name) =>
         `${name} weakens a deterministic guard and is enabled only by explicit opt-in.`
       ),
     };
