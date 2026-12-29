@@ -12,7 +12,10 @@
 //   - depth comes from the scope or the person, recorded in state, not from
 //     Requirements Analysis's own assessment;
 //   - Reverse Engineering's mint, coverage compare and publish are read on the
-//     developer-alone path too, not left to the full roster.
+//     developer-alone path too, not left to the full roster;
+//   - Reverse Engineering's links and receipts are the ones in
+//     directive.pipeline.links (the developer's alone with collaborators off),
+//     never a fixed two.
 // Every shipped tree is read, with its stage list from the shipped stage graph,
 // so a later stage file that does the same fails here.
 import { describe, expect, test } from "bun:test";
@@ -71,6 +74,18 @@ describe("t-stage-steps-agree-with-the-engine", () => {
       expect(reverse).not.toContain("The rest of this step is the full-roster path");
       expect(reverse).not.toContain("Run this step only when");
       expect(reverse).toContain("codekb-publish");
+    },
+  );
+
+  test.each(HARNESS_MATRIX.map((harness) => [harness.name, harness] as const))(
+    "%s: Reverse Engineering counts the directive's links, not a fixed two",
+    (_name, harness) => {
+      const reverse = read(
+        join(harness.engineRoot, "aidlc-common", "stages", "inception", "reverse-engineering.md"),
+      ).replace(/\s+/g, " ");
+      expect(reverse).toContain("scanned repos still require each link in `directive.pipeline.links`");
+      expect(reverse).toContain("any change to the handoff means every link in `directive.pipeline.links` runs again");
+      expect(reverse).not.toMatch(/\bboth receipts?\b/);
     },
   );
 });

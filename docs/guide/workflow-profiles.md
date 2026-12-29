@@ -56,18 +56,19 @@ Classic is the implicit engine default when neither you nor
 flow, a rich task description may still receive an adaptive compose offer before
 anything is created. Classic uses Standard artifacts and tests. Walking-skeleton
 ceremony and summary confirmation are off. Sensors run and the learnings ritual runs.
-Reviews are advisory (one pass per stage, findings at the approval gate);
-explicit autonomy keeps the single pre-merge review. Guard Policy defaults to off:
+Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once);
+reviews of Units a swarm builds keep the stage's own class. Guard Policy defaults to off:
 plan re-approval, review freeze, state transition, and reviewer read scope stand aside
 for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approval is
 still asked, by the engine. Human-turn authority and audit remain in force.
 
 Use `/aidlc --sensors on|off`, `/aidlc --learnings on|off`,
-`/aidlc --summary-confirmation on|off`, or `/aidlc --plan-approval on|off` to
-override the scope for an intent (only you turn plan approval off).
-`AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, and `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`
-force the respective ceremony off, even when the intent says on.
+`/aidlc --summary-confirmation on|off`, `/aidlc --plan-approval on|off`, or
+`/aidlc --collaborators on|off` to override the scope for an intent (only you turn
+plan approval off). `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
+`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`, and
+`AIDLC_DISABLE_COLLABORATORS=1` force the respective ceremony off, even when the
+intent says on.
 
 Do not choose Classic when the problem itself is still unclear and would benefit
 from market research, feasibility analysis, or explicit scope discovery; choose
@@ -223,7 +224,9 @@ and explicit iteration choices are not converted by the new defaults.
 
 With skeleton-on, the first Unit is planned as the smallest working integrated
 slice. Its applicable design work and Code Generation finish, a real integrated
-check passes, and you approve the skeleton before later Units start. A first
+check runs, and you approve the skeleton before later Units start (also over a
+check that ran to its end and did not pass, unless your team has locked Guard
+Policy to strict). A first
 design document is not a working skeleton. Skeleton-off offers **Continue
 automatically** / **Review each checkpoint** at Construction entry; skeleton-on
 offers it after the skeleton checkpoint. A recorded choice is not repeated,
@@ -232,11 +235,12 @@ and you can explicitly grant or revoke autonomy during Construction.
 Approval policy and execution are separate. To fan out eligible Code Generation
 batches, explicitly choose stage-major order and swarm execution; guided and
 automatic batch completion are both supported. Unit-major stays serial.
-Plan Approval for every Unit, verification command selection, and pre-generation
-summary confirmation still need your answer; eligible swarm plans can share one
-**Approve Plans** presentation with individual receipts. The recorded,
+Verification command selection and, when it is on, pre-generation summary
+confirmation still need your answer, and so does Plan Approval for every Unit
+while [plan approval](13-customization.md#plan-approval) is on; eligible swarm plans can share one question with
+**Approve all**, with individual receipts. The recorded,
 human-authorized verification command is reused at every Unit/batch checkpoint;
-changing it requires a new human receipt. Failures still halt. Existing workflows retain their
+changing it requires a new human receipt. The failures Construction stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still halt. Existing workflows retain their
 recorded iteration and legacy behavior when the new checkpoint/execution fields
 are absent. See [Construction commands](12-cli-commands.md#construction-order-and-execution).
 
@@ -249,7 +253,8 @@ The workflow profile chooses the route and defaults. You can independently tune:
 - **Review cap** with `--review adversarial|advisory|none`. The effective class
   is the stage's own declared class, lowered by this per-run cap when set,
   otherwise by the profile cap; neither ceiling can raise a stage past what it
-  declares, and a set per-run cap replaces the profile cap.
+  declares, and a set per-run cap replaces the profile cap. Reviews of Units a
+  swarm builds keep the stage's own class.
 
 These overrides do not turn one profile into another; they adjust the selected
 profile. See [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) for the

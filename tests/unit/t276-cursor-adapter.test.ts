@@ -33,6 +33,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -60,6 +61,7 @@ import {
   hooksHealthDir,
   readAllAuditShards,
   readAuditShardEvents,
+  resolveSessionIdFromAncestry,
   setActiveIntentCursor,
   writeActiveDirectiveMarker,
   writeSessionPidEntry,
@@ -136,7 +138,7 @@ function installedProject(): string {
 /** The adapter's project-local subagent ledger. Spawn records are `.json`;
  *  main-conversation markers are `.marker`. */
 function ledgerDirFor(projectDir: string): string {
-  return join(projectDir, "aidlc", ".aidlc-cursor-subagents");
+  return join(projectDir, "aidlc", ".aidlc-engine", "sessions", "cursor-subagents");
 }
 
 function ledgerFilesFor(projectDir: string, suffix = ".json"): string[] {
@@ -148,7 +150,7 @@ function ledgerFilesFor(projectDir: string, suffix = ".json"): string[] {
 }
 
 function witnessFilesFor(projectDir: string): string[] {
-  const dir = join(projectDir, "aidlc");
+  const dir = join(projectDir, "aidlc", ".aidlc-engine", "sessions");
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter(
@@ -290,7 +292,7 @@ function registerTaskParent(projectDir: string): void {
 
 /** A chat stamped by an earlier version: its stamp stays, its binding goes. */
 function unbind(projectDir: string): void {
-  const sessions = join(projectDir, "aidlc", ".aidlc-sessions");
+  const sessions = join(projectDir, "aidlc", ".aidlc-engine", "sessions");
   for (const name of readdirSync(sessions)) {
     if (name.endsWith(".binding.json")) rmSync(join(sessions, name));
   }
@@ -592,6 +594,64 @@ describe("t276 cursor adapter payload conversion", () => {
     seedStateFile(proj, "state-construction.md");
     const r = runAdapter(proj, "guards", payload("preToolUseShell", proj));
     expectAllowJson(r);
+  });
+
+  // The chats of one window share its processes, and an AI-DLC command finds
+  // its chat by the nearest of them on record (this test process stands for
+  // the window). A shell call of a chat names that chat there before the
+  // command runs; a helper's or a background agent's names nobody.
+  const FIRST_CHAT = "11111111-2222-4333-8444-555555555555";
+  const SECOND_CHAT = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+  const chatStarts = (proj: string, chat: string, extra: Record<string, unknown> = {}): void => {
+    expect(runAdapter(proj, "session-start", payload("sessionStart", proj, { conversation_id: chat, session_id: chat, ...extra })).code).toBe(0);
+  };
+  const shellCall = (proj: string, chat: string): void => {
+    expect(runAdapter(proj, "guards", payload("preToolUseShell", proj, { conversation_id: chat, session_id: chat })).code).toBe(0);
+  };
+  // Each record of whose window process is whose, with its last write and its bytes.
+  function windowRecords(proj: string): Record<string, string> {
+    const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "pids");
+    if (!existsSync(dir)) return {};
+    return Object.fromEntries(readdirSync(dir).sort().map((name) => {
+      const path = join(dir, name);
+      return [name, `${statSync(path).mtimeMs} ${readFileSync(path, "utf-8")}`];
+    }));
+  }
+
+  test("4d: in a window with two chats, a Shell call of the first names it to the command it runs", () => {
+    const proj = installedProject();
+    seedStateFile(proj, "state-construction.md");
+    chatStarts(proj, FIRST_CHAT);
+    chatStarts(proj, SECOND_CHAT);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+    shellCall(proj, FIRST_CHAT);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(FIRST_CHAT);
+  });
+
+  test("4e: a Task helper's or a background agent's Shell call leaves the window's chat as it was", () => {
+    const proj = installedProject();
+    seedStateFile(proj, "state-construction.md");
+    const background = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+    chatStarts(proj, background, { is_background_agent: true });
+    chatStarts(proj, SECOND_CHAT);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+    // A helper's call: a conversation that never started as a chat of its own.
+    shellCall(proj, String(PAYLOADS.preToolUseSubagentRead.conversation_id));
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+    shellCall(proj, background);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
+  });
+
+  test("4f: with one chat in the window, its Shell calls leave the window's records as they were", () => {
+    const proj = installedProject();
+    seedStateFile(proj, "state-construction.md");
+    chatStarts(proj, SECOND_CHAT);
+    const before = windowRecords(proj);
+    expect(Object.keys(before).length).toBeGreaterThan(0);
+    shellCall(proj, SECOND_CHAT);
+    shellCall(proj, SECOND_CHAT);
+    expect(windowRecords(proj)).toEqual(before);
+    expect(resolveSessionIdFromAncestry(proj)).toBe(SECOND_CHAT);
   });
 
   // A sibling-only swarm worktree whose delegated metadata does not validate
@@ -919,7 +979,7 @@ describe("t276 cursor adapter payload conversion", () => {
     const b = createIntent(proj, "intent-b", "default", "feature");
     setActiveIntentCursor(proj, a.dirName, "default");
     expect(runAdapter(proj, "session-start", payload("sessionStart", proj, { session_id: undefined })).code).toBe(0);
-    const sessions = join(proj, "aidlc", ".aidlc-sessions");
+    const sessions = join(proj, "aidlc", ".aidlc-engine", "sessions");
     for (const name of readdirSync(sessions)) {
       if (name.endsWith(".binding.json")) rmSync(join(sessions, name));
     }
@@ -1410,7 +1470,7 @@ describe("t276 cursor adapter payload conversion", () => {
     const note = JSON.parse(background.stdout).additional_context as string;
     expect(note).toContain("Cursor background agent");
     expect(note).toContain("foreground chat");
-    expect(note).toContain("`bun .cursor/tools/aidlc.ts engine status`");
+    expect(note).toContain(`\`${withCopyLaunchOptions("bun .cursor/tools/aidlc.ts engine status")}\``);
     // Only AIDLC's own files are off limits; the user's Cursor config is not.
     expect(note).toContain(".cursor/mcp.json is fine to change");
     expect(note).not.toContain("AIDLC WORKFLOW ACTIVE");
@@ -1947,7 +2007,7 @@ if (import.meta.main) {
       `rm -f ${JSON.stringify(dispatch.slice(0, -1))}*`,
       `rm -f ${JSON.stringify(dispatch.slice(0, -1))}[n]`,
       `rm -rf ${JSON.stringify(`${dirname(record)}${sep}`)}*`,
-      `rm -rf ${JSON.stringify(`${join(proj, "aidlc")}${sep}.aidlc-cursor-sub`)}*`,
+      `rm -rf ${JSON.stringify(`${join(proj, "aidlc", ".aidlc-engine", "sessions")}${sep}.aidlc-cursor-sub`)}*`,
       `rm -rf ${JSON.stringify(`${join(proj, "aidlc")}${sep}.aidlc-`)}*`,
     ]) {
       const removal = runAdapter(
@@ -3752,9 +3812,9 @@ if (import.meta.main) {
     if (process.platform !== "win32") {
       for (const currentTargetCommand of [
         `shred -u ~+/${relative.slice(0, -1)}*`,
-        "find ~+/aidlc/.aidlc-cursor-subagent* -depth -delete",
+        "find ~+/aidlc/.aidlc-engine/sessions/.aidlc-cursor-subagent* -depth -delete",
         `shred -u ~-/${relative.slice(0, -1)}*`,
-        "find ~-/aidlc/.aidlc-cursor-subagent* -depth -delete",
+        "find ~-/aidlc/.aidlc-engine/sessions/.aidlc-cursor-subagent* -depth -delete",
       ]) {
         const currentTarget = runAdapter(
           proj,
@@ -3899,7 +3959,7 @@ if (import.meta.main) {
       process.platform === "win32"
         ? [
             `cd /d aidlc && del /q ${relativeDispatch.slice(0, -1)}*`,
-            "pushd aidlc && del /q .aidlc-cursor-subagent*",
+            "pushd aidlc\\.aidlc-engine\\sessions && del /q .aidlc-cursor-subagent*",
             `Set-Location aidlc; Remove-Item ${relativeDispatch.slice(0, -1)}*`,
             `cd /d no-such-dir || del /q ${projectRelativeDispatch.slice(0, -1)}*`,
             `cd /d aidlc || echo unchanged\ndel /q ${relativeDispatch.slice(0, -1)}*`,
@@ -3910,7 +3970,7 @@ if (import.meta.main) {
           ]
         : [
             `cd aidlc; shred -u ${relativeDispatch.slice(0, -1)}*`,
-            "pushd aidlc; find .aidlc-cursor-subagent* -depth -delete",
+            "pushd aidlc/.aidlc-engine/sessions; find .aidlc-cursor-subagent* -depth -delete",
             `cd no-such-dir || shred -u ${projectRelativeDispatch.slice(0, -1)}*`,
             `cd aidlc || true; shred -u ${relativeDispatch.slice(0, -1)}*`,
             `cd aidlc || cd scratch; shred -u ${relativeDispatch.slice(0, -1)}*`,
@@ -3921,7 +3981,7 @@ if (import.meta.main) {
             `case x in x) cd aidlc;; esac; shred -u ${relativeDispatch.slice(0, -1)}*`,
             `f(){ cd aidlc; }; f; shred -u ${relativeDispatch.slice(0, -1)}*`,
             `builtin cd aidlc; shred -u ${relativeDispatch.slice(0, -1)}*`,
-            "builtin -- pushd aidlc; find .aidlc-cursor-subagent* -depth -delete",
+            "builtin -- pushd aidlc/.aidlc-engine/sessions; find .aidlc-cursor-subagent* -depth -delete",
           ];
     for (const command of commands) {
       const removal = runAdapter(
@@ -4560,9 +4620,9 @@ if (import.meta.main) {
       expect(continued.permission, continued.agent_message).toBe("allow");
       // A write over the helper's records beside AI-DLC's command is held.
       for (const command of [
-        `${mint} \\\n> aidlc/.aidlc-cursor-subagents/x.json`,
-        `${mint} > aidlc/.aidlc-cursor-subagents/x.json`,
-        `rm -rf aidlc/.aidlc-cursor-subagents && ${mint}`,
+        `${mint} \\\n> aidlc/.aidlc-engine/sessions/cursor-subagents/x.json`,
+        `${mint} > aidlc/.aidlc-engine/sessions/cursor-subagents/x.json`,
+        `rm -rf aidlc/.aidlc-engine/sessions/cursor-subagents && ${mint}`,
       ]) {
         const out = delegateShell(command);
         expect(out.permission, `${policy}: ${command}`).toBe("deny");
@@ -4705,7 +4765,7 @@ if (import.meta.main) {
       // A write over the helper's own records is still held.
       for (const command of [
         "rm -rf aidlc",
-        "> aidlc/.aidlc-cursor-subagents/spawn-x.json",
+        "> aidlc/.aidlc-engine/sessions/cursor-subagents/spawn-x.json",
         "find . -delete",
         "find aidlc -exec rm -rf {} +",
       ]) {

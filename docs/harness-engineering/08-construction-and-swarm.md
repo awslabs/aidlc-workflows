@@ -85,7 +85,7 @@ Checkpoint policy requires solo ownership, an actual non-empty Unit DAG, and
 an included source-producing per-unit stage. Design-only and no-Unit work keep
 their existing stage flow. Under skeleton-on, plan the first DAG Unit as the
 smallest working integrated slice. It completes all applicable per-unit design stages and Code
-Generation, passes a real end-to-end check, and receives human skeleton approval
+Generation, runs a real end-to-end check, and receives human skeleton approval
 before later Units start, even with stage-major selected. A first design-stage
 review alone is not a working skeleton. The planned marker in `bolt-plan.md`
 does not reorder the actual DAG.
@@ -141,7 +141,15 @@ and complete the human decision/answer/setter flow before any `verify`, then
 re-run `next`.
 Otherwise run `bolt checkpoint --action verify --unit <unit> --kind <unit|skeleton>`;
 it executes the recorded, human-authorized command, not text selected at verify
-time. Approve only current verified evidence and show "Verified with
+time. Approve only current verified evidence, unless the check ran to its end and
+the person says to approve the Unit (or skeleton) as it is: then run `verify`
+again with `--over-failed-check --message <id>`, `<id>` the message they said it
+in. When its result carries `check_not_passed` and `next_step`, the check still
+did not pass and their words are the approval: follow `next_step`, which names
+the `approve` to run at once without asking anything. Only a strict the team
+locks keeps the check required (see
+[`aidlc engine bolt checkpoint`](../guide/12-cli-commands.md#aidlc-engine-bolt-checkpoint-verify-and-approve-a-completed-unit)).
+For a passing check, show "Verified with
 `<full command>` (exit 0)" in the approval question, using the complete canonical
 `verification_command` from the tool output without abbreviation. A skeleton
 always needs the human; ordinary Units follow `human_required`.
@@ -179,7 +187,10 @@ The verifier records a tool-owned `CHECKPOINT_VERIFICATION_RECORDED` receipt
 alongside the proof file, and approval requires that receipt; a hand-written
 proof file cannot verify a Unit. On a checkout with no proof file at all (a
 fresh clone, another machine), that receipt stands in for the proof of a Unit
-already approved whose evidence is unchanged, so nothing runs again.
+already approved whose evidence is unchanged, so nothing runs again. In the same
+way, at the close of a Code Generation built side by side whose every batch is
+approved, a Unit's written review that is not on this machine keeps its recorded
+verdict under every Guard Policy, said once per Unit.
 
 A final stage directive carrying `construction_policy.completion_only: true`
 and `human_completion_required: false` only reconciles recorded approvals: skip
@@ -331,8 +342,8 @@ Two surfaces carry the signal:
   that encodes the acceptance criteria exists and is the file pointed at.
 
 Your harness contribution is making both real and meaningful. A check that always
-passes, or a spec that is empty, hands the swarm a rubber stamp. The
-`## Testing Posture` rule in `org.md` already combines the selected Test
+passes, or a spec that is empty, hands the swarm a rubber stamp. The Testing
+Contract AI-DLC gives Code Generation already combines the selected Test
 Strategy with additive per-scope floors (for example, `mvp`/`feature` add 80%
 coverage); authoring a stricter structured methodology/order at `team.md` is
 how you change execution cadence without discarding those floors.

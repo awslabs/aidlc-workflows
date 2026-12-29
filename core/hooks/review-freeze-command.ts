@@ -151,7 +151,22 @@ interface WrapperOptionSpec {
 
 interface ShellInvocationParseState {
   executableResolutionChanged: boolean;
+  // Collects the names of the variables the command is handed, when asked for.
+  variables?: string[];
 }
+
+// ripgrep's options that take a value, by long name and by short letter. A
+// word written apart after one of them is its value, never another option.
+export const RG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "--after-context", "--before-context", "--color", "--colors", "--context",
+  "--context-separator", "--dfa-size-limit", "--encoding", "--engine",
+  "--field-context-separator", "--field-match-separator", "--file", "--generate",
+  "--glob", "--hostname-bin", "--hyperlink-format", "--iglob", "--ignore-file",
+  "--max-columns", "--max-count", "--max-depth", "--max-filesize", "--path-separator",
+  "--pre", "--pre-glob", "--regex-size-limit", "--regexp", "--replace", "--sort",
+  "--sortr", "--threads", "--type", "--type-add", "--type-clear", "--type-not",
+]);
+export const RG_SHORT_VALUE_OPTIONS = "ABCEMdefgjmrtT";
 
 function changesExecutableResolution(name: string): boolean {
   return /^(?:PATH|PATHEXT)$/i.test(name);
@@ -240,6 +255,7 @@ function shellInvocation(
       if (changesExecutableResolution(match[1])) {
         state.executableResolutionChanged = true;
       }
+      state.variables?.push(match[1]);
       index++;
     }
   };
@@ -564,6 +580,26 @@ export function shellCommandAltersExecutableResolution(command: string): boolean
   return false;
 }
 
+// Each command of a shell line that is handed variables on its own command
+// line (`NAME=value cmd`, `env NAME=value cmd`), with their names. A variable a
+// separate `export` sets, or the shell already holds, is not on the line.
+export function shellCommandVariables(
+  command: string,
+): { invocation: ShellInvocationDetails; variables: string[] }[] {
+  const handed: { invocation: ShellInvocationDetails; variables: string[] }[] = [];
+  for (const segment of shellCommandSegments(command)) {
+    const state: ShellInvocationParseState = {
+      executableResolutionChanged: false,
+      variables: [],
+    };
+    const invocation = shellInvocation(shellWords(segment), 0, false, [], state);
+    if (invocation && state.variables?.length) {
+      handed.push({ invocation, variables: state.variables });
+    }
+  }
+  return handed;
+}
+
 export function shellCommandInvocations(command: string): ShellInvocation[] {
   return shellCommandInvocationDetails(command).map(
     ({
@@ -679,6 +715,35 @@ function parseShellArgs(
   }
 
   return { operands, options, optionValues };
+}
+
+// BSD sed (the one macOS ships) takes -i's backup suffix as its own word:
+// `sed -i '' <expression> <file>`, `sed -Ei .bak ...`. GNU sed takes only an
+// attached suffix. The index of that word when -i ends its cluster and the
+// next word is empty or starts with a dot. BSD sed stops reading options at
+// the first operand or `--`, so the scan does too.
+function bsdSedSuffixIndex(args: string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--" || arg === "-" || !arg.startsWith("-")) return undefined;
+    if (arg.startsWith("--")) {
+      if (["--expression", "--file", "--line-length"].includes(arg)) i++;
+      continue;
+    }
+    for (let j = 1; j < arg.length; j++) {
+      // -e, -f and -l take the rest of the cluster, or the next word.
+      if ("efl".includes(arg[j])) {
+        if (j === arg.length - 1) i++;
+        break;
+      }
+      if (arg[j] !== "i") continue;
+      // GNU reads the rest of the cluster as -i's suffix.
+      if (j < arg.length - 1) break;
+      const next = args[i + 1];
+      if (next !== undefined && (next === "" || next.startsWith("."))) return i + 1;
+    }
+  }
+  return undefined;
 }
 
 function findTraversalRoots(args: string[]): string[] {
@@ -1294,6 +1359,10 @@ interface PowerShellCommand {
   name: string | null;
   args: CmdletArg[];
   piped: boolean;
+  // Every word, the name's too, as read.
+  words: PowerShellWord[];
+  // Run through the & call operator.
+  call: boolean;
 }
 
 // This reader answers what a command line may write, so it reads every line
@@ -1344,6 +1413,8 @@ function readPowerShell(
         name: named ? shellExecutableName(first.arg.values[0]) : null,
         args: named ? rest.map((word) => word.arg) : [],
         piped,
+        words,
+        call,
       });
     }
     words = [];
@@ -1440,6 +1511,61 @@ function readPowerShell(
   }
   finish(false);
   return { commands, redirects };
+}
+
+/** One command a PowerShell line runs, read as readPowerShell reads it. */
+export interface PowerShellCommandWords {
+  /** The name PowerShell runs, lower case without folder or .exe (shellExecutableName); null for an expression. */
+  name: string | null;
+  /** The words after the name, or every word of an expression: a parameter as -Name, each array value its own word. */
+  words: string[];
+  /** Some word holds a variable or a group, so the command runs on what PowerShell computes. */
+  computed: boolean;
+  /** The line calls (& or .) a command whose name PowerShell computes. */
+  dynamic: boolean;
+  /** The command reads the output of the command before it through a pipe. */
+  piped: boolean;
+}
+
+/**
+ * The commands of a PowerShell command line, with the commands its groups and
+ * script blocks hold after them. Groups nested deeper than eight read as one
+ * dynamic command.
+ */
+export function powerShellCommandWords(command: string, depth = 0): PowerShellCommandWords[] {
+  if (depth > 8) return [{ name: null, words: [], computed: true, dynamic: true, piped: false }];
+  const nested: string[] = [];
+  const out: PowerShellCommandWords[] = [];
+  const texts = (words: PowerShellWord[]): string[] =>
+    words.flatMap(({ arg }) => arg.parameter === undefined ? arg.values : [`-${arg.parameter}`, ...arg.values]);
+  for (const { name, words, call, piped } of readPowerShell(command, nested).commands) {
+    const computed = words.some((word) => word.computed);
+    // `. <command>` dot-sources the command after the dot.
+    // A script block written out is not a computed name: its commands are
+    // read with the groups below.
+    const block = (word: PowerShellWord | undefined): boolean => /^\{/.test(word?.arg.values[0] ?? "");
+    const [dot, target] = words;
+    if (name === null && !call && dot?.bare && dot.arg.parameter === undefined && dot.arg.values.join() === "." && target) {
+      const named = target.arg.parameter === undefined && target.arg.values.length === 1 && !target.computed;
+      out.push({
+        name: named ? shellExecutableName(target.arg.values[0]) : null,
+        words: texts(words.slice(named ? 2 : 1)),
+        computed,
+        dynamic: !named && !block(target),
+        piped,
+      });
+      continue;
+    }
+    out.push({
+      name,
+      words: texts(name === null ? words : words.slice(1)),
+      computed,
+      dynamic: name === null && call && !block(words[0]),
+      piped,
+    });
+  }
+  for (const inner of nested) out.push(...powerShellCommandWords(inner, depth + 1));
+  return out;
 }
 
 // PowerShell aliases of the commands shellWriteTargets reads. Aliases that
@@ -2219,8 +2345,9 @@ function shellWriteTargetsFrom(
           : basic;
     for (const operand of parsed.operands) add(operand);
   } else if (commandName === "sed") {
+    const suffix = bsdSedSuffixIndex(args);
     const parsed = parseShellArgs(
-      args,
+      suffix === undefined ? args : args.filter((_, index) => index !== suffix),
       new Set(["-e", "-f", "-l"]),
       new Set(["--expression", "--file", "--line-length"]),
     );
@@ -2230,6 +2357,24 @@ function shellWriteTargetsFrom(
       parsed.optionValues.has("-f") ||
       parsed.optionValues.has("--expression") ||
       parsed.optionValues.has("--file");
+    // With -e or -f, GNU sed edits the word BSD sed takes as the suffix.
+    if (suffix !== undefined && programFromOption) add(args[suffix]);
+    const [program] = parsed.operands;
+    // GNU sed reads `-i ''` as an empty program, so the word BSD sed takes as
+    // the expression is then a file it edits. A lone word is always that file
+    // (BSD sed refuses -i with no file). Otherwise the empty program rewrites
+    // it unchanged unless -n empties it, so a word that names no place is
+    // read as BSD's expression.
+    if (suffix !== undefined && args[suffix] === "" && !programFromOption && program !== undefined) {
+      const quiet = parsed.options.has("-n") ||
+        [...parsed.options].some((name) => name.startsWith("--q") || name.startsWith("--si"));
+      if (
+        parsed.operands.length === 1 || quiet || resolveTarget(program) ||
+        homeReadings(program, powerShell).length > 0
+      ) {
+        add(program);
+      }
+    }
     for (const operand of parsed.operands.slice(programFromOption ? 0 : 1)) add(operand);
   } else if (commandName === "perl") {
     const parsed = parseShellArgs(

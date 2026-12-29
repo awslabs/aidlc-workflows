@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   acceptTuiFixturePermissionMode, claudeModelUpgradeNavigation, claudePermissionNavigation, claudeTrustNavigation, declineOwnedModelUpgrade,
-  kiroV3OfferNavigation, preseedClaudeOnboarding, remindKiroV3OfferLater, TUI_TEST_FIXTURE_MARKER,
+  kiroFullscreenQuestion, kiroV3OfferNavigation, preseedClaudeOnboarding, remindKiroV3OfferLater, skipKiroFullscreenQuestion,
+  TUI_TEST_FIXTURE_MARKER,
 } from "../harness/tui-drive.ts";
 
 const scratchDirs: string[] = [];
@@ -307,5 +308,94 @@ describe("Kiro CLI's V3 offer at launch", () => {
 
     const ordinary = { capture: () => "Approve this workflow?\n❯ 1. Yes\n  2. No", send: () => { throw new Error("no key expected"); } };
     expect(await remindKiroV3OfferLater(ordinary, "kiro", "Approve this workflow?\n❯ 1. Yes\n  2. No", timing)).toBe(false);
+  });
+});
+
+// Kiro CLI 3.14.0 paints this question at the first start in a home, over a small picture that never stops moving and
+// has a short input row of its own. Only the title, the choices, the hint and that row are Kiro's words.
+const KIRO_FULLSCREEN_TITLE = "Fullscreen is here. We suggest it:";
+const KIRO_FULLSCREEN_OPTIONS = ["Use fullscreen", "Skip for now", "Keep inline, don't ask again"];
+const KIRO_CHAT_FOOTER = "›  ask a question or describe a task ↵";
+function kiroFullscreen(
+  caret: number,
+  { options = KIRO_FULLSCREEN_OPTIONS, title = KIRO_FULLSCREEN_TITLE, hint = "esc to skip · ↑↓ to navigate · ↵ to select", picture = 0 } = {},
+): string {
+  return [
+    " ────────────────────", ` ${title}`, " • one made-up reason", " • another made-up reason", "",
+    ...options.map((option, index) => ` ${index === caret ? "❯" : " "} ${option}`),
+    " ────────────────────", ` ${hint}`, "",
+    ` │ ${"━".repeat(4 + picture % 12).padEnd(16)} │  │ ${"━".repeat(15 - picture % 12).padEnd(16)} │`,
+    " │ › ask a question │  │ › ask a question │",
+  ].join("\n");
+}
+
+describe("Kiro CLI's full screen question at the first start", () => {
+  test("the question is its title, its three choices and its Esc hint, and nothing else is", () => {
+    for (const caret of [0, 1, 2]) {
+      const question = kiroFullscreen(caret).split("\n").slice(1, 10).join("\n");
+      expect(kiroFullscreenQuestion(kiroFullscreen(caret))).toBe(question);
+      // The moving picture is no part of it.
+      expect(kiroFullscreenQuestion(kiroFullscreen(caret, { picture: 7 }))).toBe(question);
+      // The driver's cases run on Windows too, where the caret of Kiro's V3 offer is an ASCII ">".
+      expect(kiroFullscreenQuestion(kiroFullscreen(caret).replace("❯", ">"))).toBe(question.replace("❯", ">"));
+    }
+    const refused = {
+      "no caret": kiroFullscreen(-1),
+      "two carets": kiroFullscreen(0).replace("   Skip for now", " ❯ Skip for now"),
+      "a choice missing": kiroFullscreen(0, { options: KIRO_FULLSCREEN_OPTIONS.slice(0, 2) }),
+      "a reworded choice": kiroFullscreen(0, { options: ["Use fullscreen", "Not today", KIRO_FULLSCREEN_OPTIONS[2]] }),
+      "the choices in another order": kiroFullscreen(0, { options: [...KIRO_FULLSCREEN_OPTIONS].reverse() }),
+      "another title": kiroFullscreen(0, { title: "Side panels are here. We suggest them:" }),
+      "no hint": kiroFullscreen(0, { hint: "" }),
+      "a hint that Esc exits": kiroFullscreen(0, { hint: "esc to exit · ↑↓ to navigate · ↵ to select" }),
+      "quoted in the chat": `${kiroFullscreen(0)}\n${KIRO_CHAT_FOOTER}`,
+      "the chat": KIRO_CHAT_FOOTER,
+    };
+    for (const [name, screen] of Object.entries(refused)) expect(kiroFullscreenQuestion(screen), name).toBeNull();
+  });
+
+  test("it is skipped with one Esc while its picture moves, and never gets another key", async () => {
+    let now = 0;
+    const timing = { now: () => now, sleep: async (ms: number) => { now += ms; } };
+    // How long the answered question stays painted, and whether one read falls into a repaint and finds the screen empty.
+    for (const [leavesAfterMs, tornReadMs] of [[0, null], [3000, null], [3000, 1000], [Number.POSITIVE_INFINITY, null]] as const) {
+      const started = now;
+      let answeredAt: number | null = null;
+      let torn = false;
+      let picture = 0;
+      const keys: string[] = [];
+      const backend = {
+        capture: () => {
+          if (answeredAt !== null && now - answeredAt >= leavesAfterMs) return KIRO_CHAT_FOOTER;
+          if (!torn && answeredAt !== null && tornReadMs !== null && now - answeredAt >= tornReadMs) {
+            torn = true;
+            return "";
+          }
+          return kiroFullscreen(0, { picture: picture++ });
+        },
+        send: (_session: string, key: string, literal: boolean, noEnter: boolean) => {
+          expect([literal, noEnter]).toEqual([false, true]);
+          keys.push(key);
+          answeredAt ??= now;
+        },
+      };
+      const skipped = skipKiroFullscreenQuestion(backend, "kiro", kiroFullscreen(0), timing);
+      if (leavesAfterMs === Number.POSITIVE_INFINITY) await expect(skipped).rejects.toThrow(/refusing a second key[\s\S]*Fullscreen is here/);
+      else {
+        expect(await skipped).toBe(true);
+        expect(backend.capture()).toBe(KIRO_CHAT_FOOTER);
+      }
+      expect(keys).toEqual(["Escape"]);
+      expect(torn).toBe(tornReadMs !== null);
+      // The question's own lines hold still first, so Kiro is reading keys by then.
+      expect(answeredAt! - started).toBeGreaterThanOrEqual(600);
+    }
+
+    const noKey = { capture: () => KIRO_CHAT_FOOTER, send: () => { throw new Error("no key expected"); } };
+    for (const screen of [KIRO_CHAT_FOOTER, kiroV3Offer(0), kiroFullscreen(0, { title: "Side panels are here. We suggest them:" })]) {
+      expect(await skipKiroFullscreenQuestion(noKey, "kiro", screen, timing)).toBe(false);
+    }
+    // It went away by itself before Esc was due.
+    expect(await skipKiroFullscreenQuestion(noKey, "kiro", kiroFullscreen(0), timing)).toBe(false);
   });
 });

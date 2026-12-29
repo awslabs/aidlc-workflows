@@ -43,7 +43,9 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
+  auditBlockField,
   codekbRepoName,
   codekbStoreIsCurrent,
   codekbScopeFingerprint,
@@ -51,6 +53,7 @@ import {
   latestPipelineLinkArtifactMtime,
   pipelineLinkEvidence,
   readAllAuditShards,
+  readAuditShardEvents,
   singleStageAttemptIsOpen,
   supportAgentsAtOpenGate,
   toPosix,
@@ -68,6 +71,8 @@ const NATIVE_ORCH = join(
   "../../dist-release/claude/.claude/tools/aidlc-orchestrate.ts",
 );
 const RE_STAGE = "reverse-engineering";
+// The copy tree's link command, as it prints it.
+const COPY_LINK = withCopyLaunchOptions("bun .claude/tools/aidlc-log.ts link");
 const LEAD = "aidlc-developer-agent";
 const FINAL = "aidlc-architect-agent";
 const PRODUCES = [
@@ -164,7 +169,7 @@ function owed(
   links: string[],
   options: { repo?: string; single?: boolean; invocation?: string } = {},
 ): Array<{ link: string; repo?: string; command: string }> {
-  const invocation = options.invocation ?? "bun .claude/tools/aidlc-log.ts link";
+  const invocation = options.invocation ?? COPY_LINK;
   return links.map((link) => ({
     link,
     ...(options.repo ? { repo: options.repo } : {}),
@@ -590,10 +595,10 @@ describe("t315 pipeline link receipts", () => {
       const orchestrator = transport === "native" ? NATIVE_ORCH : ORCH;
       const nextCommand = transport === "native"
         ? "aidlc engine orchestrate next"
-        : "bun .claude/tools/aidlc-orchestrate.ts next";
+        : withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
       const linkCommand = transport === "native"
         ? "aidlc engine log link"
-        : "bun .claude/tools/aidlc-log.ts link";
+        : COPY_LINK;
       const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
       writeAllCodekbArtifacts(proj);
       expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
@@ -648,6 +653,65 @@ describe("t315 pipeline link receipts", () => {
       expect(readFileSync(seededStateFile(proj), "utf8")).toContain("- **Revision Count**: 1");
     },
   );
+
+  // A question box's pick of Request Changes alone at a pipeline stage's gate
+  // is not yet a change request: the step asks what should change and ends the
+  // turn, and the rejection is then recorded with the pick and their words.
+  test("a question box pick of Request Changes alone at a pipeline gate is not recorded yet; the words they then type are", () => {
+    const proj = pipelineProject();
+    writeAllCodekbArtifacts(proj);
+    expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    expect(report(proj, ["--stage", RE_STAGE, "--result", "awaiting-approval"]).directive?.kind).toBe("print");
+    const session = "t315-change-words";
+    const env: NodeJS.ProcessEnv = {
+      ...childEnv(), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0",
+    };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const run = (args: string[], input?: string) => {
+      const result = spawnSync(BUN, args, {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env,
+        ...(input === undefined ? {} : { input }),
+      });
+      return { rc: result.status ?? -1, stdout: result.stdout ?? "", out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+    };
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = run([join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"],
+        JSON.stringify({ session_id: session, ...payload }));
+      expect(turn.rc, turn.out).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Reverse Engineering is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const r = run([ORCH, "report", "--stage", RE_STAGE, "--result", "rejected", "--user-input", "Request Changes",
+        "--project-dir", proj]);
+      return JSON.parse(r.stdout.trim()) as { kind?: string; message?: string; ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((row) => row.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
+    says(feedback);
+    const recorded = reject();
+    expect(recorded.kind, JSON.stringify(recorded)).toBe("print");
+    expect(recorded.message).toContain("dispatch every missing link");
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(rejections()).toHaveLength(1);
+    expect(auditBlockField(rejections()[0].block, "Feedback")).toBe(`Request Changes\\n${feedback}`);
+  });
 
   test("developer handoffs reject symlinks when minting and verifying receipts", () => {
     const proj = pipelineProject();
@@ -998,7 +1062,7 @@ describe("t315 pipeline link receipts", () => {
       expect(refused.out).not.toContain("Re-run `");
       expect(refused.out).not.toContain("which shows the gate again");
       expect(refused.out).toContain(via === "report"
-        ? "then run `bun .claude/tools/aidlc-orchestrate.ts report --stage reverse-engineering --result approved"
+        ? `then run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts report --stage reverse-engineering --result approved")}`
         : "then run the same approve command again");
       expect(refused.out).toContain("the person's approval stands, so they are not asked again");
 
@@ -1786,8 +1850,8 @@ describe("t315 an approval given with the collaborators switch stands", () => {
     row(mirrored, "CEREMONY_SET", 20, { Key: "collaborators", Old: "on", New: "off", Source: "you" });
     expect(resolve(mirrored)).toEqual([FINAL]);
 
-    // The kill switch forces the lead alone whatever saved value a flip recorded
-    // as Old: the stage ran lead-only under it, so the gate owes nothing more.
+    // With no handoff row to say what the stage ran with, the kill switch answers
+    // the lead alone, whatever saved value a flip recorded as Old.
     const killed = switchedProject("off");
     row(killed, "STAGE_AWAITING_APPROVAL", 10, { Stage: RE_STAGE });
     row(killed, "CEREMONY_SET", 20, { Key: "collaborators", Old: "on", New: "off", Source: "you" });
@@ -1812,6 +1876,399 @@ describe("t315 an approval given with the collaborators switch stands", () => {
     expect(next.directive?.kind, next.out).toBe("run-stage");
     expect(next.directive?.stage).toBe("practices-discovery");
     expect(next.directive?.support_agents).toEqual(PRACTICES_SUPPORTS);
+  });
+
+  // The switch kept in a settings file, or set as the variable, moves with no
+  // audit row to say so (a clear, an edit, a pull, a restart), and the setter's
+  // row then carries the piece of work's own value. The stage's own handoff rows
+  // say what it ran with, so its approval stands whichever way the switch moved.
+  describe("and the switch of a settings file or the variable moves at the open gate", () => {
+    const SWITCH = "AIDLC_DISABLE_COLLABORATORS";
+    const LOCAL = "aidlc.settings.local.json";
+    const SHARED = "aidlc.settings.json";
+    const BACK = "Approve, and bring the specialists back for this project";
+    const AWAY = "From now on only the lead agent in this project, and I approve this stage";
+    const homes: string[] = [];
+    const saved = { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR, AIDLC_PROJECT_DIR: process.env.AIDLC_PROJECT_DIR };
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      while (homes.length > 0) rmSync(homes.pop() as string, { recursive: true, force: true });
+    });
+
+    function writeSettings(proj: string, bypasses: string[], file = LOCAL): void {
+      writeFileSync(
+        join(proj, file),
+        `${JSON.stringify({ schemaVersion: 1, flags: { schemaVersion: 1, bypasses } }, null, 2)}\n`,
+      );
+    }
+
+    function withVariable<T>(run: () => T): T {
+      const before = process.env[SWITCH];
+      process.env[SWITCH] = "1";
+      try {
+        return run();
+      } finally {
+        if (before === undefined) delete process.env[SWITCH];
+        else process.env[SWITCH] = before;
+      }
+    }
+
+    // `aidlc config flags`, from the project's own copy of the harness, with a
+    // machine folder of the test's own.
+    function configFlags(proj: string, args: string[]): void {
+      if (!existsSync(join(proj, ".claude"))) cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
+      const home = mkdtempSync(join(tmpdir(), "t315-home-"));
+      homes.push(home);
+      const result = spawnSync(
+        BUN,
+        [join(proj, ".claude", "tools", "aidlc.ts"), "config", "flags", ...args, "--yes"],
+        {
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+          encoding: "utf-8",
+          cwd: proj,
+          env: {
+            ...childEnv(), HOME: home, USERPROFILE: home,
+            AIDLC_INSTALL_ROOT: join(home, "machine"), AIDLC_BIN_DIR: join(home, "machine", "bin"),
+          },
+        },
+      );
+      expect(result.status, `${result.stdout ?? ""}${result.stderr ?? ""}`).toBe(0);
+    }
+
+    // A message of the person's, as the chat's own hook records it; its id. A
+    // project with a settings file of its own is one whose hooks are expected.
+    function says(proj: string, words: string): string {
+      const hook = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        cwd: proj,
+        env: childEnv(),
+        input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t315-switch", cwd: proj, prompt: words }),
+      });
+      expect(hook.status, `${hook.stdout ?? ""}${hook.stderr ?? ""}`).toBe(0);
+      const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+      const id = auditBlockField(turn?.block ?? "", "Message Id");
+      expect(id).not.toBeNull();
+      return id as string;
+    }
+
+    // The person asks for the specialists and the agent runs the setter for that
+    // message, which takes the switch out of their own settings file.
+    function bringBack(proj: string, words: string): string {
+      const id = says(proj, words);
+      const setter = spawnSync(
+        BUN,
+        [UTILITY, "config-change", "--collaborators", "on", "--message", id, "--project-dir", proj],
+        {
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: childEnv(),
+        },
+      );
+      expect(setter.status, `${setter.stdout ?? ""}${setter.stderr ?? ""}`).toBe(0);
+      expect(readFileSync(join(proj, LOCAL), "utf-8")).not.toContain(SWITCH);
+      return `${setter.stdout ?? ""}`;
+    }
+
+    // Reverse Engineering in the enterprise scope, its links recorded. The
+    // engine runs from this project, as in a chat: a settings file is read there.
+    function ran(links: string[], options: { repos?: string[]; line?: string } = {}): string {
+      const proj = switchedProject("on");
+      process.env.CLAUDE_PROJECT_DIR = proj;
+      process.env.AIDLC_PROJECT_DIR = proj;
+      const statePath = seededStateFile(proj);
+      writeFileSync(
+        statePath,
+        readFileSync(statePath, "utf-8").replace(
+          /^- \*\*Collaborators\*\*: .*$/m,
+          `- **Collaborators**: ${options.line ?? "on (from scope enterprise)"}`,
+        ),
+      );
+      if (options.repos) {
+        rewriteIntentRepos(proj, options.repos);
+        for (const repo of options.repos) writeAllCodekbArtifacts(proj, repo);
+      }
+      for (const repo of options.repos ?? [undefined]) {
+        for (const link of links) {
+          const recorded = runLog(proj, link, repo);
+          expect(recorded.rc, recorded.out).toBe(0);
+        }
+      }
+      return proj;
+    }
+
+    // The developer worked alone, the switch in the person's own file, and the
+    // gate is open.
+    function finishedAlone(options: { repos?: string[]; line?: string; file?: string } = {}): string {
+      return withVariable(() => {
+        const alone = ran([LEAD], options);
+        openGate(alone);
+        writeSettings(alone, [SWITCH], options.file);
+        return alone;
+      });
+    }
+
+    function finishedTogether(options: { repos?: string[] } = {}): string {
+      const proj = ran([LEAD, FINAL], options);
+      openGate(proj);
+      return proj;
+    }
+
+    function documents(proj: string): Record<string, string> {
+      const root = join(proj, "aidlc", "spaces", DEFAULT_SPACE, "codekb");
+      const found: Record<string, string> = {};
+      for (const repo of readdirSync(root)) {
+        for (const name of readdirSync(join(root, repo))) {
+          found[`${repo}/${name}`] = readFileSync(join(root, repo, name), "utf-8");
+        }
+      }
+      return found;
+    }
+
+    const positions = (proj: string): Array<string | null> =>
+      currentPipelineLinkReceipts(proj, RE_STAGE).map((receipt) => receipt.position);
+
+    // The approval lands at once, for the message the person already sent or one
+    // of its own: no handoff is asked for, nothing the person saw changes, and
+    // the switch counts from the next stage.
+    function approvalStands(proj: string, words: string, nextSupports: string[], alreadySaid = false): void {
+      if (!alreadySaid) says(proj, words);
+      const before = { documents: documents(proj), positions: positions(proj) };
+      const approve = report(proj, ["--stage", RE_STAGE, "--result", "approved", "--user-input", words]);
+      expect(approve.directive?.kind, approve.out).toBe("done");
+      expect(readFileSync(seededStateFile(proj), "utf-8")).toContain(`- [x] ${RE_STAGE}`);
+      expect(rows(proj, "GATE_APPROVED")).toBe(1);
+      expect({ documents: documents(proj), positions: positions(proj) }).toEqual(before);
+
+      const next = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+      expect(next.directive?.kind, next.out).toBe("run-stage");
+      expect(next.directive?.stage).toBe("practices-discovery");
+      expect(next.directive?.support_agents).toEqual(nextSupports);
+    }
+
+    // `next` shows the open gate again instead of asking for a handoff first. The
+    // step is built for the switch as it stands, so beside gate_only it still
+    // lists `listed` with its command, as it does for the piece of work's setting.
+    function gateShownAgain(proj: string, listed: string): void {
+      const shown = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+      expect(shown.directive?.kind, shown.out).toBe("run-stage");
+      expect(shown.directive?.stage).toBe(RE_STAGE);
+      expect(shown.directive?.gate_only).toBe(true);
+      expect((shown.directive?.pipeline as { record: unknown[] }).record).toEqual(owed(proj, [listed]));
+    }
+
+    test("finished alone, brought back and approved in one message: the setter, then the approval stands", () => {
+      const proj = finishedAlone();
+      expect(positions(proj)).toEqual(["1/1"]);
+      expect(bringBack(proj, BACK)).toContain("Collaborators are back on");
+      approvalStands(proj, BACK, PRACTICES_SUPPORTS, true);
+    });
+
+    test("finished alone, brought back in one message and approved in the next: the gate is shown again as it was", () => {
+      const proj = finishedAlone();
+      bringBack(proj, "Bring the specialists back for this project");
+      gateShownAgain(proj, FINAL);
+      approvalStands(proj, "Approve", PRACTICES_SUPPORTS);
+    });
+
+    test("finished alone, brought back where the work already said on: the setter writes no row and the approval stands", () => {
+      const proj = finishedAlone({ line: "on (set by you)" });
+      bringBack(proj, BACK);
+      expect(readAuditShardEvents(proj).filter((row) => row.event === "CEREMONY_SET")).toEqual([]);
+      approvalStands(proj, BACK, PRACTICES_SUPPORTS, true);
+    });
+
+    test("finished alone, the switch cleared by its own command: the approval stands", () => {
+      const proj = finishedAlone();
+      configFlags(proj, ["--clear-bypass", SWITCH]);
+      expect(readFileSync(join(proj, LOCAL), "utf-8")).not.toContain(SWITCH);
+      approvalStands(proj, "Approve", PRACTICES_SUPPORTS);
+    });
+
+    test("finished alone, the shared file comes without the name by an edit or a pull: the approval stands", () => {
+      const proj = finishedAlone({ file: SHARED });
+      writeSettings(proj, [], SHARED);
+      approvalStands(proj, "Approve", PRACTICES_SUPPORTS);
+    });
+
+    test("finished alone, the chat started again without the variable: the approval stands", () => {
+      const proj = withVariable(() => {
+        const alone = ran([LEAD]);
+        openGate(alone);
+        return alone;
+      });
+      approvalStands(proj, "Approve", PRACTICES_SUPPORTS);
+    });
+
+    test("finished alone in two repositories: the approval stands for both", () => {
+      const proj = finishedAlone({ repos: ["repo-a", "repo-b"] });
+      expect(positions(proj)).toEqual(["1/1", "1/1"]);
+      bringBack(proj, BACK);
+      approvalStands(proj, BACK, PRACTICES_SUPPORTS, true);
+    });
+
+    test("finished with the specialists, the switch recorded and the stage approved in one message: the approval stands", () => {
+      const proj = finishedTogether();
+      expect(positions(proj)).toEqual(["1/2", "2/2"]);
+      says(proj, AWAY);
+      configFlags(proj, ["--bypass", SWITCH]);
+      expect(readFileSync(join(proj, LOCAL), "utf-8")).toContain(SWITCH);
+      approvalStands(proj, AWAY, [], true);
+    });
+
+    test("finished with the specialists, the switch recorded in one message and approved in the next: the gate is shown again as it was", () => {
+      const proj = finishedTogether();
+      says(proj, "From now on only the lead agent in this project");
+      writeSettings(proj, [SWITCH]);
+      gateShownAgain(proj, LEAD);
+      approvalStands(proj, "Approve", []);
+    });
+
+    test("finished with the specialists, a pull brings the shared file with the name: the approval stands", () => {
+      const proj = finishedTogether();
+      writeSettings(proj, [SWITCH], SHARED);
+      approvalStands(proj, "Approve", []);
+    });
+
+    test("finished with the specialists, the chat started again with the variable: the approval stands", () => {
+      const proj = finishedTogether();
+      withVariable(() => approvalStands(proj, "Approve", []));
+    });
+
+    test("finished with the specialists in two repositories: the approval stands for both", () => {
+      const proj = finishedTogether({ repos: ["repo-a", "repo-b"] });
+      writeSettings(proj, [SWITCH]);
+      approvalStands(proj, "Approve", []);
+    });
+
+    // A scan changed at the open gate under Guard Policy strict (the enterprise
+    // scope's own): the developer's link runs again, numbered by the chain the
+    // stage ran with and not by the switch.
+    function rescan(proj: string): { rc: number; out: string } {
+      const handoff = developerHandoffPath(proj);
+      writeFileSync(handoff, `${readFileSync(handoff, "utf-8")}\nOne more file read.\n`);
+      const later = new Date(statSync(handoff).mtimeMs + 2_000);
+      utimesSync(handoff, later, later);
+      return runLog(proj, LEAD, undefined, false, false);
+    }
+
+    test("a link run again at the open gate of a stage finished alone is still the only link", () => {
+      const proj = finishedAlone();
+      writeSettings(proj, []);
+      const again = rescan(proj);
+      expect(again.rc, again.out).toBe(0);
+      expect(positions(proj)).toEqual(["1/1", "1/1"]);
+      approvalStands(proj, "Approve", PRACTICES_SUPPORTS);
+    });
+
+    test("the architect's link is refused at the open gate of a stage finished alone", () => {
+      const proj = finishedAlone();
+      writeSettings(proj, []);
+      const architect = runLog(proj, FINAL);
+      expect(architect.rc).not.toBe(0);
+      expect(architect.out).toContain(`is not in its declared lead/support chain (${LEAD}).`);
+      expect(positions(proj)).toEqual(["1/1"]);
+    });
+
+    test("links run again at the open gate of a stage finished with the specialists keep both places", () => {
+      const proj = finishedTogether();
+      writeSettings(proj, [SWITCH]);
+      const again = rescan(proj);
+      expect(again.rc, again.out).toBe(0);
+      const architect = runLog(proj, FINAL);
+      expect(architect.rc, architect.out).toBe(0);
+      expect(positions(proj)).toEqual(["1/2", "2/2", "1/2", "2/2"]);
+      approvalStands(proj, "Approve", []);
+    });
+
+    // Under Guard Policy strict a changed scan is owed again with every link the
+    // stage ran with, the switch recorded at the gate or not.
+    for (const [when, bypasses] of [["no switch touched", null], ["the switch recorded at the gate", [SWITCH]]] as const) {
+      test(`a scan changed at the open gate of a stage finished with the specialists owes both links (${when})`, () => {
+        const proj = finishedTogether();
+        says(proj, "Approve");
+        if (bypasses !== null) writeSettings(proj, [...bypasses]);
+        const handoff = developerHandoffPath(proj);
+        writeFileSync(handoff, `${readFileSync(handoff, "utf-8")}\nOne more file read.\n`);
+        const approve = report(proj, ["--stage", RE_STAGE, "--result", "approved", "--user-input", "Approve"]);
+        expect(approve.directive?.kind, approve.out).toBe("print");
+        expect(String(approve.directive?.message)).toContain(`for the current run: ${LEAD}, ${FINAL}.`);
+        expect(rows(proj, "GATE_APPROVED")).toBe(0);
+      });
+    }
+
+    test("before the gate is open the switch counts at once: the developer runs again as the only link", () => {
+      const proj = ran([LEAD, FINAL]);
+      says(proj, "From now on only the lead agent in this project");
+      writeSettings(proj, [SWITCH]);
+      const resumed = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+      expect(resumed.directive?.kind, resumed.out).toBe("run-stage");
+      expect(resumed.directive?.pipeline).toEqual({
+        links: [LEAD],
+        completed: [],
+        record: [expect.objectContaining({ link: LEAD })],
+      });
+      const gate = state(proj, ["gate-start", RE_STAGE]);
+      expect(gate.rc).not.toBe(0);
+      expect(gate.out).toContain(`for the current run: ${LEAD}.`);
+    });
+
+    test("Request Changes after the switch went closes the gate: the revision runs with the specialists", () => {
+      const proj = finishedAlone();
+      writeSettings(proj, []);
+      says(proj, "Request Changes");
+      const reject = state(proj, ["reject", RE_STAGE, "--feedback=Cover the test folder too", "--user-input", "Request Changes"]);
+      expect(reject.rc, reject.out).toBe(0);
+      const next = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+      expect(next.directive?.stage, next.out).toBe(RE_STAGE);
+      expect((next.directive?.pipeline as { links: string[]; completed: string[] }).links).toEqual([LEAD, FINAL]);
+      expect((next.directive?.pipeline as { links: string[]; completed: string[] }).completed).toEqual([]);
+    });
+
+    // The rule itself, over rows written by hand: `answers` is who the open gate
+    // owes with the switch on (off) and without it (on).
+    describe("the last handoff row of each repository before the gate", () => {
+      const stage = { slug: RE_STAGE, support_agents: [FINAL] };
+      const current = { off: [], on: [FINAL] };
+      const alone = { Link: LEAD, Repo: "repo-a", Position: "1/1" };
+      const both = [{ Link: LEAD, Repo: "repo-b", Position: "1/2" }, { Link: FINAL, Repo: "repo-b", Position: "2/2" }];
+      function answers(links: Array<Record<string, string>>, recovered = false): { off: string[]; on: string[] } {
+        const proj = switchedProject("on");
+        const add = (event: string, seconds: number, fields: Record<string, string>): void =>
+          appendFileSync(seededAuditShard(proj), auditBlock(
+            event, new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z"), { Stage: RE_STAGE, ...fields },
+          ));
+        links.forEach((fields, index) => {
+          add("PIPELINE_LINK_COMPLETED", 10 + index, fields);
+        });
+        add("STAGE_AWAITING_APPROVAL", 30, recovered ? { Recovered: "true" } : {});
+        const resolve = (): string[] =>
+          supportAgentsAtOpenGate(proj, stage, "enterprise", readFileSync(seededStateFile(proj), "utf-8"));
+        return { off: withVariable(resolve), on: resolve() };
+      }
+
+      test("says what the stage ran with, whatever the switch says", () => {
+        expect(answers([alone])).toEqual({ off: [], on: [] });
+        expect(answers(both)).toEqual({ off: [FINAL], on: [FINAL] });
+        // The switch moved before the gate and the scan ran again: the last row counts.
+        expect(answers([...both, { ...alone, Repo: "repo-b" }])).toEqual({ off: [], on: [] });
+        expect(answers([{ ...alone, Repo: "repo-b" }, both[1]])).toEqual({ off: [FINAL], on: [FINAL] });
+      });
+
+      // No row (every repository kept by a re-use answer), a record from before
+      // Position, repositories that disagree (one scanned under the other
+      // setting and then kept), and a gate row written after the check.
+      test("leaves the current setting where the rows do not say it", () => {
+        expect(answers([])).toEqual(current);
+        expect(answers([{ Link: LEAD }])).toEqual(current);
+        expect(answers([{ Link: LEAD }, { Link: FINAL }])).toEqual(current);
+        expect(answers([alone, ...both])).toEqual(current);
+        expect(answers([...both, alone])).toEqual(current);
+        expect(answers([alone], true)).toEqual(current);
+        expect(answers(both, true)).toEqual(current);
+      });
+    });
   });
 });
 
@@ -1914,7 +2371,7 @@ describe("t315 each link's exact command, and a held link lands again", () => {
 
   const handoffArg = (proj: string, repo?: string): string => toPosix(relative(proj, developerHandoffPath(proj, repo)));
   const linkCommand = (link: string, tail = ""): string =>
-    `bun .claude/tools/aidlc-log.ts link --stage ${RE_STAGE} --link ${link}${tail}`;
+    `${COPY_LINK} --stage ${RE_STAGE} --link ${link}${tail}`;
   type Recorded = { link: string; repo?: string; command: string };
   const recordOf = (directive: Record<string, unknown> | null | undefined): Recorded[] =>
     ((directive?.pipeline as { record?: Recorded[] } | undefined)?.record) ?? [];

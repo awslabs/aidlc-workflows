@@ -8,13 +8,16 @@
 // configures a project through that launcher, runs each hook command from the
 // project's settings.json through the shell Claude Code uses (Git Bash on
 // Windows, sh elsewhere), and asks doctor, also as Kiro CLI's `/aidlc --doctor`.
+// The hooks run from the install, not from the project: a check only the
+// project has must still run on a save, and the install's own hooks stay
+// closed to a tool call.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
-import { REPO_ROOT } from "../harness/fixtures.ts";
+import { cleanupTestProject, REPO_ROOT } from "../harness/fixtures.ts";
 import { gitBashPath, gitBashSkipReason } from "../harness/git-bash.ts";
 import { writeReleaseFixture } from "../harness/release-fixture.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
@@ -87,6 +90,75 @@ function payload(hook: HookCommand): object {
     default:
       return { ...base, stop_hook_active: false };
   }
+}
+
+// A second project on the same install, with work started in it, whose stage
+// list names a check the install does not have: the state a team's own check or
+// a plugin's leaves a project in. The check's script only prints a pass.
+function projectWithItsOwnCheck(): { dir: string; output: string; audit: () => string } {
+  const dir = join(root, "project-with-a-check");
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  const named = { NATIVE_HOOKS_PROJECT: dir };
+  const configured = sh('aidlc config --project-dir "$NATIVE_HOOKS_PROJECT" --harness claude --mcp none --quiet', "", named);
+  expect(configured.status, configured.stdout + configured.stderr).toBe(0);
+  const started = sh(
+    'aidlc engine intent create --scope bugfix --label "own check" --arguments "fix the flag parser" --project-dir "$NATIVE_HOOKS_PROJECT"',
+    "", named,
+  );
+  expect(started.status, started.stdout + started.stderr).toBe(0);
+
+  const intents = join(dir, "aidlc", "spaces", "default", "intents");
+  const record = readdirSync(intents).map((name) => join(intents, name))
+    .find((path) => existsSync(join(path, "aidlc-state.md"))) ?? "";
+  expect(record, `no work under ${intents}`).not.toBe("");
+  const stage = /^- \*\*Current Stage\*\*: (\S+)/m.exec(readFileSync(join(record, "aidlc-state.md"), "utf-8"))?.[1] ?? "";
+
+  const tree = join(dir, ".claude");
+  writeFileSync(join(tree, "sensors", "aidlc-team-note.md"), [
+    "---",
+    "id: team-note",
+    "kind: deterministic",
+    "command: bun .claude/tools/aidlc-sensor-team-note.ts",
+    "default_severity: advisory",
+    "description: The team's own check",
+    "category: document-shape",
+    'matches: "**/intents/**"',
+    "---",
+    "",
+    "# team-note",
+    "",
+  ].join("\n"));
+  writeFileSync(
+    join(tree, "tools", "aidlc-sensor-team-note.ts"),
+    "export function main(): void {\n  console.log(JSON.stringify({ pass: true, findings: [], findings_count: 0 }));\n}\n",
+  );
+  const graphPath = join(tree, "tools", "data", "stage-graph.json");
+  const graph = JSON.parse(readFileSync(graphPath, "utf-8")) as Array<{
+    slug: string;
+    phase: string;
+    sensors_applicable?: object[];
+  }>;
+  const node = graph.find((entry) => entry.slug === stage);
+  if (node === undefined) throw new Error(`the project's stage list has no "${stage}"`);
+  node.sensors_applicable = [...(node.sensors_applicable ?? []), {
+    id: "team-note",
+    path: ".claude/sensors/aidlc-team-note.md",
+    fire_on: "write",
+    default_severity: "advisory",
+    category: "document-shape",
+    matches: "**/intents/**",
+  }];
+  writeFileSync(graphPath, `${JSON.stringify(graph, null, 2)}\n`);
+
+  const output = join(record, node.phase, stage, "note.md");
+  mkdirSync(join(record, node.phase, stage), { recursive: true });
+  writeFileSync(output, "# Note\n\nThe flag parser drops the last flag.\n");
+  const auditDir = join(record, "audit");
+  return {
+    dir,
+    output,
+    audit: () => readdirSync(auditDir).map((name) => readFileSync(join(auditDir, name), "utf-8")).join("\n"),
+  };
 }
 
 // The opt-in hook phase trace: the engine logs `dispatcher-start` with the
@@ -189,7 +261,7 @@ beforeAll(() => {
 }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 afterAll(() => {
-  if (root) rmSync(root, { recursive: true, force: true });
+  cleanupTestProject(root);
 });
 
 describe.skipIf(SKIP_REASON !== null)("a native install runs every Claude Code hook through the shell Claude Code uses", () => {
@@ -248,5 +320,45 @@ describe.skipIf(SKIP_REASON !== null)("a native install runs every Claude Code h
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout + r.stderr).not.toMatch(/command not found|unknown command/);
     expect(r.stdout).toContain("AI-DLC doctor");
+  });
+
+  test("a check only the project has runs when the agent saves an output of its stage", () => {
+    const own = projectWithItsOwnCheck();
+    const saved = hooks.find((hook) => hook.command.endsWith(" run-sensors"));
+    expect(saved?.event).toBe("PostToolUse");
+    const r = sh(saved?.command ?? "", JSON.stringify({
+      session_id: "00000000-0000-4000-8000-00000000c1a1",
+      transcript_path: join(root, "own-check-transcript.jsonl"),
+      cwd: own.dir,
+      hook_event_name: "PostToolUse",
+      tool_name: "Write",
+      tool_input: { file_path: own.output, content: readFileSync(own.output, "utf-8") },
+      tool_response: {},
+    }), { CLAUDE_PROJECT_DIR: own.dir });
+    expect(r.status, r.stderr).toBe(0);
+    const events = own.audit().split(/^## /m)
+      .filter((block) => block.includes("**Sensor ID**: team-note"))
+      .map((block) => /^\*\*Event\*\*: (\S+)/m.exec(block)?.[1]);
+    expect(events).toEqual(["SENSOR_FIRED", "SENSOR_PASSED"]);
+  });
+
+  test("a tool call that would change the installed hooks is refused", () => {
+    const installedHook = join(
+      root, "machine", "versions", AIDLC_VERSION, "runtime", "claude", ".claude", "hooks", "aidlc-review-freeze.ts",
+    );
+    expect(existsSync(installedHook), `no installed hook at ${installedHook}`).toBe(true);
+    const guard = hooks.find((hook) => hook.command.endsWith(" guard-tool-call"));
+    expect(guard?.event).toBe("PreToolUse");
+    // The hook only judges the call it is told about: nothing is edited.
+    const r = sh(guard?.command ?? "", JSON.stringify({
+      session_id: "00000000-0000-4000-8000-00000000c1a2",
+      transcript_path: join(root, "installed-hook-transcript.jsonl"),
+      cwd: project,
+      hook_event_name: "PreToolUse",
+      tool_name: "Edit",
+      tool_input: { file_path: installedHook, old_string: "a", new_string: "b" },
+    }), { CLAUDE_PROJECT_DIR: project });
+    expect(r.status, r.stdout + r.stderr).toBe(2);
+    expect(r.stderr).toContain("replace installed enforcement files");
   });
 });

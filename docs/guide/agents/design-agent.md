@@ -15,6 +15,8 @@ The aidlc-design-agent leads two stages and supports two others. It ensures that
 
 ## Stages Supported
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Phase | Contribution |
 |-------|-------|-------------|
 | 2.4 User Stories | Inception | Enriches stories with interaction details and UX acceptance criteria when collaborators are on |

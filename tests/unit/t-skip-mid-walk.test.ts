@@ -22,6 +22,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { cleanupTestProject, runOrchestrateNext, setupIntegrationProject } from "../harness/fixtures.ts";
 import {
   artifactFilename, auditBlockField, MESSAGE_FILL, MESSAGE_SLOT, readAllAuditShards, readAuditShardEvents,
@@ -37,6 +38,9 @@ setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS * 3);
 
 const SESSION = "01995000-7a11-7000-8000-00000000e3e3";
 const PERSON = "the person asked to skip it";
+// The project's copy tree names its tools with the copy launch's two Bun options.
+const ORCHESTRATE = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+const DISPATCHER = withCopyLaunchOptions("bun .claude/tools/aidlc.ts");
 
 const env: Record<string, string | undefined> = { ...process.env, AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_UNATTENDED: "0" };
 for (const key of ["AIDLC_SCOPE_MAPPING", "AIDLC_SCOPE_GRID", "AIDLC_SCOPES_DIR", "AIDLC_COMPOSED_SCOPES_DIR", "AIDLC_STAGE_GRAPH", "AWS_AIDLC_DEFAULT_SCOPE"]) {
@@ -148,8 +152,20 @@ function walk(units: string[], designed: boolean | number = true): string {
     bolt_dag: { units: units.map((name) => ({ name, depends_on: [] })), batches: [units] },
   }, null, 2)}\n`);
   const unit = units[0];
+  design(proj, unit, steps.length);
+  const at = next(proj);
+  expect(at.kind, JSON.stringify(at)).toBe("run-stage");
+  expect(at.stage).toBe([...Object.keys(DESIGN), "code-generation"][steps.length]);
+  expect(at.unit).toBe(unit);
+  return proj;
+}
+
+// `unit`'s first `count` design steps written, reviewed READY and recorded
+// complete through the tools.
+function design(proj: string, unit: string, count: number): void {
+  const record = dirname(stateFile(proj));
   const reviewer = "aidlc-architecture-reviewer-agent";
-  for (const [stage, { produces, reviewed }] of steps) {
+  for (const [stage, { produces, reviewed }] of Object.entries(DESIGN).slice(0, count)) {
     const dir = join(record, "construction", unit, stage);
     mkdirSync(dir, { recursive: true });
     for (const name of produces) writeFileSync(join(dir, artifactFilename(name)), `# ${name} for ${unit}\n`);
@@ -165,11 +181,6 @@ function walk(units: string[], designed: boolean | number = true): string {
       expect(done.status, done.out).toBe(0);
     }
   }
-  const at = next(proj);
-  expect(at.kind, JSON.stringify(at)).toBe("run-stage");
-  expect(at.stage).toBe([...Object.keys(DESIGN), "code-generation"][steps.length]);
-  expect(at.unit).toBe(unit);
-  return proj;
 }
 
 function named(step: Step): string[] {
@@ -196,21 +207,23 @@ function runNamed(proj: string, command: string): { status: number; out: string 
   return run(proj, words[at].endsWith("aidlc.ts") ? "aidlc.ts" : "aidlc-orchestrate.ts", args);
 }
 
-const THIS_UNIT = `bun .claude/tools/aidlc-orchestrate.ts report --stage code-generation --unit alpha --result skipped --reason '${PERSON}'`;
-const EVERY_UNIT = `bun .claude/tools/aidlc.ts engine recompose --skip code-generation --reason '${PERSON}'`;
+const THIS_UNIT = `${ORCHESTRATE} report --stage code-generation --unit alpha --result skipped --reason '${PERSON}'`;
+const EVERY_UNIT = `${DISPATCHER} engine recompose --skip code-generation --reason '${PERSON}'`;
 // The walk's first stage is the record's Current Stage itself: skipped for one
 // Unit at its beat, and for every Unit from here by the stage's own skip.
-const FIRST_THIS_UNIT = `bun .claude/tools/aidlc-orchestrate.ts report --stage functional-design --unit alpha --result skipped --reason '${PERSON}'`;
-const FIRST_EVERY_UNIT = `bun .claude/tools/aidlc-orchestrate.ts report --stage functional-design --result skipped --reason '${PERSON}'`;
+const FIRST_THIS_UNIT = `${ORCHESTRATE} report --stage functional-design --unit alpha --result skipped --reason '${PERSON}'`;
+const FIRST_EVERY_UNIT = `${ORCHESTRATE} report --stage functional-design --result skipped --reason '${PERSON}'`;
 const EVERY_FROM = "If they name no Unit, they mean every Unit from here";
+const CODE_READERS = "Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead.";
 
 describe("a skip the person asks for while Construction walks Unit by Unit is carried out", () => {
   test("Code Generation for this Unit only: the Unit is skipped, owes no checkpoint, and the walk goes on to the next Unit", () => {
     const proj = walk(["alpha", "beta"]);
-    says(proj, "skip code generation for this unit, I'll write that code myself");
+    const id = says(proj, "skip code generation for this unit, I'll write that code myself");
     const step = next(proj, ["--skip", "code-generation"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
-    expect(named(step)).toContain(THIS_UNIT);
+    // Their line came just before, so the skip names the message it came in.
+    expect(named(step)).toContain(`${THIS_UNIT} --message ${id}`);
     expect(step.message).toContain(
       '"Skipped Code Generation for the alpha Unit; the other Units still get it. It can still be run for that Unit with `/aidlc --stage code-generation --unit alpha`."',
     );
@@ -281,10 +294,11 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
     const proj = walk(["alpha", "beta"]);
     const step = next(proj, ["--skip", "code-generation"]);
     expect(named(step)).toContain(EVERY_UNIT);
-    expect(step.message).toContain('"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts."');
+    // The every-Unit line names the later stages that normally use the step's documents (t-skip-undo-window).
+    expect(step.message).toContain(`"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts. ${CODE_READERS}"`);
     expect(step.message).toContain(
       "If they later ask to undo skipping it for every Unit, run " +
-        "`bun .claude/tools/aidlc.ts engine recompose --add code-generation`.",
+        `\`${DISPATCHER} engine recompose --add code-generation\`.`,
     );
     const replanned = runNamed(proj, EVERY_UNIT);
     expect(replanned.status, replanned.out).toBe(0);
@@ -353,15 +367,18 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
     expect(named(step)).toEqual([EVERY_UNIT]);
     expect(step.message).toContain("covers every Unit");
     expect(step.message).toContain('"Code Generation can be skipped for one Unit while that Unit is working on it; the alpha Unit is on Functional Design now."');
-    expect(step.message).toContain('"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts."');
+    // The way back names Build and Test; the next sentence names the stage whose documents are meant.
+    expect(step.message).toContain(`"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts. ${CODE_READERS}"`);
   });
 
   test("Build and Test said mid-walk is taken off the plan, and the Unit carries on", () => {
     const proj = walk(["alpha", "beta"]);
     const step = next(proj, ["--skip", "build-and-test"]);
-    expect(named(step)).toEqual([`bun .claude/tools/aidlc.ts engine recompose --skip build-and-test --reason '${PERSON}'`]);
-    // Build and Test is no step of the walk: its undo holds until the work moves past it (t-skip-undo-window).
-    expect(step.message).toContain('"Skipped Build and Test. You can undo that until the work moves past it."');
+    expect(named(step)).toEqual([`${DISPATCHER} engine recompose --skip build-and-test --reason '${PERSON}'`]);
+    // Build and Test is no step of the walk: its undo holds until the work moves past it, and the line names the
+    // later stages that normally use its documents (t-skip-undo-window).
+    expect(step.message).toContain('"Skipped Build and Test. You can undo that until the work moves past it. ' +
+      "CI Pipeline and Deployment Execution normally use the documents from Build and Test, so they'll work from what's there instead.\"");
     const replanned = runNamed(proj, named(step)[0]);
     expect(replanned.status, replanned.out).toBe(0);
     expect(readFileSync(stateFile(proj), "utf-8")).toContain("- [ ] build-and-test \u2014 SKIP");
@@ -400,7 +417,7 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
     ]);
     expect(own.out).toContain("only a CONDITIONAL stage can report skipped");
     expect(own.out).toContain(
-      "If the person asked to skip it, run `bun .claude/tools/aidlc-orchestrate.ts next --skip code-generation`: " +
+      `If the person asked to skip it, run \`${ORCHESTRATE} next --skip code-generation\`: ` +
         "its step skips it the way they asked, for one Unit only or for every Unit.",
     );
     expect(readFileSync(stateFile(proj), "utf-8")).toBe(before);
@@ -418,7 +435,7 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
     const step = next(proj, ["skip code generation for this unit"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(step.message).toContain(
-      "If it asks to skip this stage, run `bun .claude/tools/aidlc-orchestrate.ts next --skip code-generation` and follow what it returns.",
+      `If it asks to skip this stage, run \`${ORCHESTRATE} next --skip code-generation\` and follow what it returns.`,
     );
   });
 
@@ -435,7 +452,7 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
     const step = next(proj, ["skip code generation for this unit"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(step.message).toContain(
-      "If it asks to skip Code Generation, run `bun .claude/tools/aidlc-orchestrate.ts next --skip code-generation` and follow what it returns.",
+      `If it asks to skip Code Generation, run \`${ORCHESTRATE} next --skip code-generation\` and follow what it returns.`,
     );
   });
 
@@ -488,6 +505,23 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
     );
   });
 
+  // Two stages named, the walk step typed second: the every-Unit line names the
+  // walk step first, and the sentence after it names them in the same order.
+  test("NFR Requirements and Build and Test typed the other way round: the every-Unit line names their later stages in its own order", () => {
+    const proj = walk(["alpha", "beta"], 1);
+    const message = String(next(proj, ["--skip", "build-and-test,nfr-requirements"]).message);
+    const every = message.slice(message.indexOf(EVERY_FROM));
+    expect(every, message).toContain(
+      '"Skipped NFR Requirements for every Unit from here, and Build and Test. You can undo that until CI Pipeline starts. ' +
+        "NFR Design, CI Pipeline, Deployment Execution and Performance Validation normally use the documents from NFR Requirements " +
+        "and Build and Test, so they'll work from what's there instead.\"",
+    );
+    // The line for the alpha Unit only says nothing of them.
+    const only = message.slice(message.indexOf("If their words mean the alpha Unit only"), message.indexOf(EVERY_FROM));
+    expect(only, message).toContain('"Skipped NFR Requirements for the alpha Unit and Build and Test;');
+    expect(only).not.toContain("normally use");
+  });
+
   // A Unit stopped on its step (paused, at its summary or its checkpoint) is
   // still that Unit's: a step of the walk named then covers every Unit, and
   // the step says so, as for a step the Unit has not reached.
@@ -502,12 +536,44 @@ describe("a skip the person asks for while Construction walks Unit by Unit is ca
       expect(done.status, done.out).toBe(0);
     }
     const step = next(proj, ["--skip", "nfr-requirements"]);
-    expect(named(step)).toEqual([`bun .claude/tools/aidlc.ts engine recompose --skip nfr-requirements --reason '${PERSON}'`]);
+    expect(named(step)).toEqual([`${DISPATCHER} engine recompose --skip nfr-requirements --reason '${PERSON}'`]);
     expect(step.message).toContain("covers every Unit");
     expect(step.message).toContain(
       '"NFR Requirements can be skipped for one Unit while that Unit is working on it; the alpha Unit is paused on NFR Requirements now."',
     );
-    expect(step.message).toContain('"Skipped NFR Requirements for every Unit from here. You can undo that until Build and Test starts."');
+    expect(step.message).toContain('"Skipped NFR Requirements for every Unit from here. You can undo that until Build and Test starts. ' +
+      "NFR Design and Performance Validation normally use the documents from NFR Requirements, so they'll work from what's there instead.\"");
+  });
+
+  // A walk step behind the Unit, for every Unit from here: the later stages are
+  // named while a Unit after it still owes the step, and not when none does,
+  // since then nothing they read is missing.
+  test("a walk step the Unit has passed, for every Unit from here, while another Unit still owes it: its later stages are named", () => {
+    const step = next(walk(["alpha", "beta"], 3), ["--skip", "nfr-requirements"]);
+    expect(String(step.message), JSON.stringify(step)).toContain(
+      '"Skipped NFR Requirements for every Unit from here. You can undo that until Build and Test starts. ' +
+        "NFR Design and Performance Validation normally use the documents from NFR Requirements, so they'll work from what's there instead.\"",
+    );
+  });
+
+  test("a walk step the only Unit has passed, for every Unit from here: no Unit owes it, so nothing more is said", () => {
+    const step = next(walk(["alpha"], 3), ["--skip", "nfr-requirements"]);
+    expect(String(step.message), JSON.stringify(step)).toContain(
+      '"Skipped NFR Requirements for every Unit from here. You can undo that until Build and Test starts."',
+    );
+  });
+
+  test("a walk step the last of several Units has passed, for every Unit from here: no Unit owes it, so nothing more is said", () => {
+    const proj = walk(["alpha", "beta"]);
+    // alpha skips its own Code Generation, and the walk goes on to beta, which then takes its first three steps.
+    expect(runNamed(proj, THIS_UNIT).status).toBe(0);
+    design(proj, "beta", 3);
+    const at = next(proj);
+    expect(`${at.kind} ${at.stage}/${at.unit}`, JSON.stringify(at)).toBe("run-stage infrastructure-design/beta");
+    const step = next(proj, ["--skip", "nfr-requirements"]);
+    expect(String(step.message), JSON.stringify(step)).toContain(
+      '"Skipped NFR Requirements for every Unit from here. You can undo that until Build and Test starts."',
+    );
   });
 
   // With no other Unit left to take the step, the Unit's own step is skipped
@@ -546,11 +612,11 @@ describe("a skip the person asks for at the walk's first stage, while a Unit is 
 
   test("this Unit only: skipped for alpha, which goes on to its NFR Requirements", () => {
     const proj = walk(["alpha", "beta"], false);
-    says(proj, "skip functional design for this unit");
+    const id = says(proj, "skip functional design for this unit");
     const step = next(proj, ["--skip", "functional-design"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     const only = segment(String(step.message), "If their words mean the alpha Unit only", EVERY_FROM);
-    expect(named(only), String(step.message)).toEqual([FIRST_THIS_UNIT]);
+    expect(named(only), String(step.message)).toEqual([`${FIRST_THIS_UNIT} --message ${id}`]);
     expect(only.message).toContain(
       '"Skipped Functional Design for the alpha Unit; the other Units still get it. It can still be run for that Unit with `/aidlc --stage functional-design --unit alpha`."',
     );
@@ -597,13 +663,10 @@ describe("a skip the person asks for at the walk's first stage, while a Unit is 
     const added = run(proj, "aidlc.ts", ["engine", "recompose", "--add", "functional-design"]);
     expect(added.status, added.out).toBe(0);
     expect(readFileSync(stateFile(proj), "utf-8")).toContain("- [ ] functional-design \u2014 EXECUTE");
-    const route = next(proj);
-    const jump = /`[^`]*aidlc-jump\.ts (execute --target functional-design --direction backward[^`]*)`/.exec(String(route.message))?.[1];
-    expect(jump, JSON.stringify(route)).toBeDefined();
-    const jumped = run(proj, "aidlc-jump.ts", String(jump).split(" "));
-    expect(jumped.status, jumped.out).toBe(0);
+    // `next` goes back to it with the backward jump itself, and alpha's step comes from that same call.
     const at = next(proj);
     expect(`${at.kind} ${at.stage}/${at.unit}`, JSON.stringify(at)).toBe("run-stage functional-design/alpha");
+    expect(readFileSync(stateFile(proj), "utf-8")).toContain("- **Current Stage**: functional-design");
   });
 
   // A scope switch typed with the skip runs first; the walk's first stage is
@@ -613,11 +676,11 @@ describe("a skip the person asks for at the walk's first stage, while a Unit is 
     const step = next(proj, ["--scope", "refactor", "--skip", "functional-design"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     const message = String(step.message);
-    expect(message).toStartWith("Run `bun .claude/tools/aidlc.ts engine scope change --scope refactor`");
+    expect(message).toStartWith(`Run \`${DISPATCHER} engine scope change --scope refactor\``);
     expect(message).not.toContain("engine recompose --skip functional-design");
     expect(named(segment(message, "If their words mean the alpha Unit only", EVERY_FROM)), message).toEqual([FIRST_THIS_UNIT]);
     expect(named(segment(message, EVERY_FROM)), message).toEqual([FIRST_EVERY_UNIT]);
-    const switched = runNamed(proj, "bun .claude/tools/aidlc.ts engine scope change --scope refactor");
+    const switched = runNamed(proj, `${DISPATCHER} engine scope change --scope refactor`);
     expect(switched.status, switched.out).toBe(0);
     const skipped = runNamed(proj, FIRST_EVERY_UNIT);
     expect(skipped.status, skipped.out).toBe(0);
@@ -660,7 +723,7 @@ describe("a skip the person asks for at the walk's first stage, while a Unit is 
     const step = next(proj, ["--skip", "functional-design,nfr-requirements"]);
     const commands = named(segment(String(step.message), EVERY_FROM));
     expect(commands, String(step.message)).toEqual([
-      `bun .claude/tools/aidlc.ts engine recompose --skip nfr-requirements --reason '${PERSON}'`,
+      `${DISPATCHER} engine recompose --skip nfr-requirements --reason '${PERSON}'`,
       FIRST_EVERY_UNIT,
     ]);
     for (const command of commands) {
@@ -769,5 +832,39 @@ describe("a skip the person asks for at the walk's first stage, while a Unit is 
     expect(own.out).toContain('Cannot skip \\"functional-design\\" without naming its unit');
     expect(own.out).toContain("--unit alpha --result skipped");
     expect(readFileSync(stateFile(proj), "utf-8")).toBe(before);
+  });
+});
+
+// The person's own skip on the walk keeps their words with it: the step names
+// the message they said it in, for one Unit, and for every Unit from here at the
+// walk's first step, where the stage itself is then skipped with the same words.
+describe("the person's own skip on the walk keeps their words on the record", () => {
+  const reasonsOf = (proj: string, event: string): (string | null)[] =>
+    readAuditShardEvents(proj).filter((row) => row.event === event).map((row) => auditBlockField(row.block, "Reason"));
+
+  test("this Unit only: the step names their message, and the Unit's row keeps their words", () => {
+    const proj = walk(["alpha", "beta"]);
+    const id = says(proj, "skip code generation for this unit, the pilot group wrote that part");
+    const step = next(proj, ["--skip", "code-generation"]);
+    const mine = `${THIS_UNIT} --message ${id}`;
+    expect(named(step)).toContain(mine);
+    const skipped = runNamed(proj, mine);
+    expect(skipped.status, skipped.out).toBe(0);
+    expect(reasonsOf(proj, "UNIT_SKIPPED").at(-1)).toBe(`${PERSON}: skip code generation for this unit, the pilot group wrote that part`);
+  });
+
+  test("every Unit from here at the walk's first step: each Unit's row and the stage's own keep their words", () => {
+    const proj = walk(["alpha", "beta"], false);
+    const id = says(proj, "skip functional design, the pilot group has the design");
+    const step = next(proj, ["--skip", "functional-design"]);
+    const every = `${FIRST_EVERY_UNIT} --message ${id}`;
+    expect(named(step)).toContain(every);
+    const skipped = runNamed(proj, every);
+    expect(skipped.status, skipped.out).toBe(0);
+    const theirs = `${PERSON}: skip functional design, the pilot group has the design`;
+    expect(reasonsOf(proj, "UNIT_SKIPPED").slice(-2)).toEqual([theirs, theirs]);
+    const stage = String(reasonsOf(proj, "STAGE_SKIPPED").at(-1));
+    expect(stage).toStartWith("No unit needs this stage; the last, ");
+    expect(stage).toEndWith(`, was skipped: ${theirs}`);
   });
 });

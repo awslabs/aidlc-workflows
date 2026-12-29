@@ -118,7 +118,7 @@ function createFromConfirm(proj: string, ask: Directive, env: NodeJS.ProcessEnv 
 }
 
 function questionTexts(proj: string): Array<{ id: string; text: string; proposedScope: string; origin: string; settings?: unknown; answeredBy?: string }> {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(readFileSync(join(dir, name), "utf-8")));
@@ -496,7 +496,7 @@ describe("t-plan-proposed-by-the-agent: a request no plan was shown for is no pl
     proj = finishedProject();
     const id = unproposed(proj, [STATUS_WORDS]);
     // The copy as a release before the mark wrote it.
-    const file = join(proj, "aidlc", ".aidlc-sessions", "questions", `${id}.json`);
+    const file = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions", `${id}.json`);
     const { proposal: _mark, ...before } = JSON.parse(readFileSync(file, "utf-8"));
     writeFileSync(file, `${JSON.stringify(before)}\n`);
     const chain = follow(CLAUDE_TOOLS, proj, ["push it when you are done"], "feature");
@@ -533,9 +533,11 @@ describe("t-plan-proposed-by-the-agent: work here but none selected", () => {
       expect(chain.calls).toBeLessThanOrEqual(3);
       expect(chain.last.ask_type, note).toBe("new-work-routing");
       expect(chain.last.proposed_scope).toBe("bugfix");
-      const option = `as "bugfix" work (${creationSize(tools, proj, chain.last.new_intent_command)}) without changing it`;
-      expect(String(chain.last.question)).toContain(option);
-      expect(chain.last.choices?.[1]?.detail).toContain(option);
+      // The question names the plan; its size rides the second choice.
+      expect(String(chain.last.question)).toContain('I start it as new "bugfix" work and leave them as they are');
+      expect(chain.last.choices?.[1]?.detail).toContain(
+        `as new "bugfix" work (${creationSize(tools, proj, chain.last.new_intent_command)}) and leave the work in progress as it is`,
+      );
     });
 
     // With no plan proposed, the separate-work answer reaches the new work's
@@ -724,10 +726,10 @@ describe("t-plan-proposed-by-the-agent: a line that opens with a plan's name kee
       expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("print");
       expect(String(d.message)).toContain(`\`classic\` ${BOTH}`);
       expect(String(d.message)).toContain('which keeps every word of theirs ("classic car rental website")');
-      expect(String(d.message)).toContain("--scope classic --request-file aidlc/.aidlc-request-text/line-after-plan");
+      expect(String(d.message)).toContain("--scope classic --request-file aidlc/.aidlc-engine/request-text/line-after-plan");
       expect(String(d.message)).toContain('(the task: "car rental website")');
       expect(questionTexts(proj)).toEqual([]);
-      const theirs = next(CLAUDE_TOOLS, proj, commandAfter(d.message, /--request-file aidlc\/\.aidlc-request-text\/line(?!-after)/));
+      const theirs = next(CLAUDE_TOOLS, proj, commandAfter(d.message, /--request-file aidlc\/\.aidlc-engine\/request-text\/line(?!-after)/));
       expect(theirs.kind, JSON.stringify(theirs).slice(0, 300)).toBe("print");
       expect(String(theirs.message)).toContain(PROPOSAL);
       expect(String(theirs.message)).toContain('"classic car rental website"');
@@ -773,7 +775,7 @@ describe("t-plan-proposed-by-the-agent: a line that opens with a plan's name kee
     expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("print");
     expect(d.ask_type).toBeUndefined();
     expect(String(d.message)).toContain(`\`bugfix\` ${BOTH}`);
-    expect(String(d.message)).toContain("--scope bugfix --request-file aidlc/.aidlc-request-text/line-after-plan");
+    expect(String(d.message)).toContain("--scope bugfix --request-file aidlc/.aidlc-engine/request-text/line-after-plan");
     expect(String(d.message)).toContain(`(the task: ${JSON.stringify(LINE.join(" "))})`);
     expect(questionTexts(proj)).toEqual([]);
   });
@@ -842,10 +844,14 @@ describe("t-plan-proposed-by-the-agent: creation retires the request's whole cha
     // the work this chat starts next and says so; then the agent asks again and
     // the person gets the question of which work to pick up.
     const step = next(CLAUDE_TOOLS, proj, first as string[], chat);
-    const setter = /Run `bun \.claude\/tools\/aidlc\.ts ([^`]+)`/.exec(String(step.message))?.[1];
+    // The copy tree's two Bun options, its config taken from the shipped tree as the tool is.
+    const printed = /Run `bun (?:--config=\.claude\/tools\/(\S+) --no-env-file )?\.claude\/tools\/aidlc\.ts ([^`]+)`/
+      .exec(String(step.message));
+    const setter = printed?.[2];
     // A check turned off: the step asks the setter for its lines alone, as it prints them verbatim.
     expect(setter, JSON.stringify(step).slice(0, 300)).toBe("engine config set guard.review-freeze off --verbatim");
-    const kept = spawnSync(process.execPath, [join(CLAUDE_TOOLS, "aidlc.ts"), ...(setter as string).split(" ")], {
+    const options = printed?.[1] ? [`--config=${join(CLAUDE_TOOLS, printed[1])}`, "--no-env-file"] : [];
+    const kept = spawnSync(process.execPath, [...options, join(CLAUDE_TOOLS, "aidlc.ts"), ...(setter as string).split(" ")], {
       cwd: proj,
       encoding: "utf-8",
       env: { ...chat, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },

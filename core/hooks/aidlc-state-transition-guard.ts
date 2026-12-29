@@ -26,8 +26,10 @@ import {
   validSessionId,
   writeGuardStoodAside,
 } from "../tools/aidlc-lib.ts";
+import { withoutBunLaunchOptions } from "../tools/aidlc-runtime-paths.ts";
 import { LAUNCHER_GLOBAL_FLAGS } from "../tools/aidlc-command.ts";
 import { refuseRuntimeIntegrityViolation } from "./runtime-integrity.ts";
+import { powerShellCommandWords } from "./review-freeze-command.ts";
 
 export const DELEGATED_STATE_MUTATIONS = new Set([
   ...ENGINE_OWNED_STATE_TRANSITIONS,
@@ -57,8 +59,10 @@ export const DELEGATED_STATE_MUTATIONS = new Set([
 const DELEGATED_ORCHESTRATE_VERBS = ["next", "continue", "report", "park"];
 const DELEGATED_JUMP_VERBS = ["execute", "reopen"];
 // Team Unit coordination: claims, publication, the merge pin, the human merge
-// gate, and landing. merge-status and status are reads.
-const DELEGATED_UNIT_VERBS = ["adopt", "claim", "release", "participate", "publish", "pin", "gate", "land"];
+// gate, and landing; and the lead's sign-off setting, the lead's own word as
+// the approval rhythm's setter is (DELEGATED_STATE_MUTATIONS). merge-status and
+// status are reads.
+const DELEGATED_UNIT_VERBS = ["adopt", "claim", "release", "participate", "publish", "pin", "gate", "land", "lead-sign-off"];
 // Bolt and swarm lifecycle, the Construction autonomy grant, merge holds, and
 // checkpoint decisions; the referee's prepare and finalize, and the person's
 // requests recorded by allow-change and take-over, belong to the conductor. Its check records
@@ -391,7 +395,7 @@ export function isLifecycleBoundaryCommand(command: string): boolean {
   // unchanged.
   const invocation =
     /(?:^|&&|\|\||[;|(\n{])[ \t]*(?:(?:command|exec)\s+)?(?:env(?:\s+-[^\s]+)*\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s+)*(?:[^\s"';&|({]+\/)?bun(?:\.exe)?(?:\s+run)?\s+(?:"[^"\n]*aidlc-(orchestrate|state|jump)\.ts"|'[^'\n]*aidlc-(orchestrate|state|jump)\.ts'|[^\s;&|]*aidlc-(orchestrate|state|jump)\.ts)\s+([a-z][a-z0-9-]*)\b/g;
-  for (const match of executableShellText(command).matchAll(invocation)) {
+  for (const match of executableShellText(withoutBunLaunchOptions(command)).matchAll(invocation)) {
     const tool = match[1] ?? match[2] ?? match[3];
     const verb = match[4];
     if (tool === "orchestrate" && verb === "report") return true;
@@ -412,6 +416,105 @@ export function isLifecycleBoundaryCommand(command: string): boolean {
 
 export function delegatedLifecycleCommand(command: string): string | null {
   return delegatedLifecycleCommandAtDepth(command, 0);
+}
+
+// PowerShell's own commands that run a command line handed to them as text.
+const POWERSHELL_EVALUATORS = new Set(["invoke-expression", "iex"]);
+// Commands that start, or give a new name to, the command their words name.
+// Their words are not one command line, so a word that names the engine, or
+// that PowerShell computes, is beyond this reading.
+const POWERSHELL_INDIRECT_RUNNERS = new Set([
+  "start-process", "saps", "start", "start-job", "sajb", "start-threadjob", "invoke-command", "icm",
+  "invoke-item", "ii", "set-alias", "sal", "new-alias", "nal",
+]);
+// PowerShell's keywords: the commands they run are in their groups and script
+// blocks, which are read as commands of their own.
+const POWERSHELL_KEYWORDS = new Set([
+  "begin", "break", "catch", "class", "continue", "data", "do", "dynamicparam", "else", "elseif", "end",
+  "enum", "exit", "filter", "finally", "for", "foreach", "function", "if", "param", "process", "return",
+  "switch", "throw", "trap", "try", "until", "using", "while",
+]);
+const POWERSHELL_ENCODED_COMMAND = /^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc[a-z]*)$/i;
+const POWERSHELL_COMMAND_OPTION = /^-(?:c|co|com|comm|comma|comman|command)$/i;
+
+// One POSIX word that holds `word` exactly.
+const posixWord = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
+
+/**
+ * The lifecycle command a command line Claude Code's PowerShell tool runs
+ * reaches, read the way PowerShell reads it (powerShellCommandWords): each
+ * command it runs, groups and script blocks included, is judged as the same
+ * program with the same words by the POSIX reading above. A command PowerShell
+ * computes is refused, and the text PowerShell itself runs (Invoke-Expression,
+ * a nested pwsh or powershell, cmd /c) is read in turn. Windows names a file
+ * in any case, so a script's name is read in lower case.
+ */
+export function delegatedPowerShellCommand(command: string, depth = 0): string | null {
+  if (depth > 8) return "nested shell command beyond guard inspection limit";
+  for (const { name, words, computed, dynamic, piped } of powerShellCommandWords(command)) {
+    if (dynamic) return "dynamic executable beyond guard inspection";
+    // cmd reads ^ as an escape; PowerShell's backtick is already read.
+    const namesEngine = words.some((word) => /aidlc/i.test(word.replaceAll("^", "")));
+    if (name === null) {
+      // A .NET or engine call (::Start, .Invoke, .InvokeScript) runs what it
+      // is handed, so one that names the engine is beyond this reading.
+      if (namesEngine && words.some((word) => /::|\.invoke/i.test(word))) {
+        return "execution wrapper beyond guard inspection";
+      }
+      continue;
+    }
+    const program = name.replace(/\.ps1$/, "");
+    if (POWERSHELL_KEYWORDS.has(program)) continue;
+    // A name made for the engine through the alias: drive.
+    if (namesEngine && words.some((word) => /^alias:/i.test(word))) return "execution wrapper beyond guard inspection";
+    // An argument array splatted onto the engine is computed.
+    if ((namesEngine || /^(?:aidlc|bun)$/.test(program)) && words.some((word) => /^@[\w?:]+$/.test(word))) {
+      return "dynamic executable beyond guard inspection";
+    }
+    const shell = /^(?:pwsh|powershell|cmd)$/.test(program);
+    if (POWERSHELL_EVALUATORS.has(program) || shell) {
+      // The text a pipe hands a shell or Invoke-Expression is not read here.
+      if (piped) return "dynamic shell command beyond guard inspection";
+    }
+    if (POWERSHELL_EVALUATORS.has(program) || /^(?:pwsh|powershell)$/.test(program)) {
+      if (computed) return "dynamic shell command beyond guard inspection";
+      if (words.some((word) => POWERSHELL_ENCODED_COMMAND.test(word))) {
+        return "encoded shell command beyond guard inspection";
+      }
+      // Each word alone, the words after -Command, and every word that is not
+      // an option: a shell's options are not read here, so every way its
+      // words can form the command it runs is read.
+      const option = words.findIndex((word) => POWERSHELL_COMMAND_OPTION.test(word));
+      const texts = [
+        ...words,
+        ...(option >= 0 ? [words.slice(option + 1).join(" ")] : []),
+        words.filter((word) => !word.startsWith("-")).join(" "),
+      ];
+      for (const text of texts) {
+        const nested = delegatedPowerShellCommand(text, depth + 1);
+        if (nested !== null) return nested;
+      }
+      continue;
+    }
+    if (program === "cmd") {
+      // /c runs the rest of the line, written apart or glued on (/c"...").
+      const run = words.findIndex((word) => /^\/[ck]/i.test(word));
+      if (run < 0) continue;
+      if (computed) return "dynamic shell command beyond guard inspection";
+      const text = [words[run].slice(2), ...words.slice(run + 1)].join(" ").replaceAll("^", "");
+      const nested = delegatedLifecycleCommandAtDepth(text, depth + 1);
+      if (nested !== null) return nested;
+      continue;
+    }
+    if (POWERSHELL_INDIRECT_RUNNERS.has(program)) {
+      if (computed || namesEngine) return "execution wrapper beyond guard inspection";
+      continue;
+    }
+    const argv = [program, ...words.map((word) => /\.ts$/i.test(word) ? word.toLowerCase() : word)];
+    const nested = delegatedLifecycleCommandAtDepth(argv.map(posixWord).join(" "), depth + 1);
+    if (nested !== null) return nested;
+  }
+  return null;
 }
 
 function shellWords(input: string): string[] {
@@ -934,7 +1037,7 @@ function workspaceMutation(prefix: string, args: string[]): string | null {
     return `${prefix} ${workspace.noun} ${workspace.explicit ? "switch" : workspace.name}`;
   }
   if (workspace.kind === "create-intent") return `${prefix} intent create`;
-  if (workspace.kind === "archive" || workspace.kind === "unarchive") {
+  if (workspace.kind === "archive" || workspace.kind === "unarchive" || workspace.kind === "delete") {
     return `${prefix} intent ${workspace.kind}`;
   }
   if (workspace.kind === "create") {
@@ -1178,9 +1281,10 @@ export async function run(input: string): Promise<number> {
   };
   const agentType = delegatedAgentOf(parsed);
   if (agentType.length === 0) return 0;
-  const delegatedCommand = delegatedLifecycleCommand(
-    parsed.tool_input?.command ?? "",
-  );
+  // A command marked as run in PowerShell is read as PowerShell reads it.
+  const delegatedCommand = parsed.aidlc_shell === "powershell"
+    ? delegatedPowerShellCommand(parsed.tool_input?.command ?? "")
+    : delegatedLifecycleCommand(parsed.tool_input?.command ?? "");
   if (delegatedCommand === null) return 0;
 
   if (standAside(delegatedCommand)) return 0;

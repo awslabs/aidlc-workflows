@@ -212,7 +212,7 @@ function writeLocal(proj: string, bypasses: string[]): string {
   return path;
 }
 
-const recordFile = (proj: string) => join(proj, "aidlc", ".aidlc-sessions", "recorded-switches.json");
+const recordFile = (proj: string) => join(proj, "aidlc", ".aidlc-engine", "sessions", "recorded-switches.json");
 
 describe("a check switched off for the project is always said, never refused", () => {
   test("asked for in the chat: off at once, and the person hears their own words", () => {
@@ -416,7 +416,9 @@ describe("a check switched off for the project is always said, never refused", (
 
   test("switches that take no decision from the person, and ones the environment decides, stay quiet", () => {
     const proj = project();
-    writeLocal(proj, ["AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING"]);
+    writeLocal(proj, [
+      "AIDLC_DISABLE_COLLABORATORS", "AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING",
+    ]);
     expect(switchesOffLines(proj, NONE)).toEqual([]);
     writeLocal(proj, [NAME]);
     expect(switchesOffLines(proj, { [NAME]: "1" })).toEqual([]);
@@ -429,13 +431,15 @@ describe("a check switched off for the project is always said, never refused", (
       expect(settingPurpose(PERSON_CHECK_SWITCH_LABELS[name] ?? name), name).not.toBe("");
     }
     expect(RECORDABLE_PROJECT_BYPASSES.filter((name) => PERSON_CHECK_SWITCH_LABELS[name] === undefined).sort())
-      .toEqual(["AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING"]);
+      .toEqual([
+        "AIDLC_DISABLE_COLLABORATORS", "AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING",
+      ]);
   });
 
   test("a damaged record changes only the words, never whether the switch counts", () => {
     const proj = project();
     writeLocal(proj, [NAME]);
-    mkdirSync(join(proj, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     writeFileSync(recordFile(proj), "{ not json");
     expect(resolveProjectFlag(NAME, NONE, proj)).toBe("1");
     expect(switchesOffLines(proj, NONE)[0]).not.toContain(NOT_FROM_CHAT);

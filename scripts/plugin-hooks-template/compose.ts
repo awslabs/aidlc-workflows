@@ -35,6 +35,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Started with plain Bun in a project (the plugin guide's typed Kiro composer
+// command), Bun has loaded the project's .env files before this line. The
+// installed tree in that folder owns which of their names AI-DLC ignores and
+// drops them as its runtime-paths module loads (dropDotenvNames), so it loads
+// before any name below is read. A folder with no tree loads nothing.
+await import(join(process.cwd(), process.env.AIDLC_HARNESS_DIR || ".claude", "tools", "aidlc-runtime-paths.ts")).catch(() => {});
+
 const PLUGIN_ROOT =
   process.env.CLAUDE_PLUGIN_ROOT ||
   process.env.PLUGIN_ROOT ||
@@ -115,6 +122,7 @@ interface InstalledAidlcLib {
     retryMs?: number,
   ) => boolean;
   releaseAuditLock?: (projectDir: string) => void;
+  markdownBlocks?: (content: string) => { lines: Array<{ kind: string }> };
 }
 interface InstalledStageSchema {
   validateStageFrontmatter?: (
@@ -143,6 +151,22 @@ const projectPluginTokens: ProjectTokens = await import(join(HARNESS_DIR, "tools
 const quoteArgument: (value: string) => string = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
   .then((m) => typeof m.quoteCommandArgument === "function" ? (value: string) => m.quoteCommandArgument(value) as string : (value: string) => value)
   .catch(() => (value: string) => value);
+// The installed tree's launch up to a tool's path, for a command compose names
+// for the agent: with a copy launch's two Bun options when the tree holds their
+// config file (copyLaunchPrefix), in the spelling of the harness the tree is,
+// the one its allowlists pre-approve; plain bun in a tree from before that file.
+const toolLaunch: string = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
+  .then((m) => typeof m.copyLaunchPrefix === "function" && typeof m.BUN_LAUNCH_CONFIG === "string" &&
+      existsSync(join(HARNESS_DIR, "tools", m.BUN_LAUNCH_CONFIG))
+    ? m.copyLaunchPrefix(HARNESS_LEAF, HARNESS_NAME) as string
+    : "bun")
+  .catch(() => "bun");
+// The installed tree's Bun options for a tool it runs (bunLaunchFlags: its
+// config by full path, and --no-env-file), so compose's own children keep the
+// project's bunfig.toml and .env out; a tree from before them gives none.
+const bunLaunchFlags: () => string[] = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
+  .then((m) => typeof m.bunLaunchFlags === "function" ? () => m.bunLaunchFlags() as string[] : () => [])
+  .catch(() => () => []);
 // The person runs AI-DLC as `aidlc`: the installed tree was set up for it
 // (`aidlc plugin test` runs compose as Bun, in a copy of a native project). A
 // tree from before projectInvocationTokens has only the compiled engine's word.
@@ -416,21 +440,21 @@ function pluginEnabledBySelection(): boolean {
   return selected === null || selected.has(PLUGIN_NAME);
 }
 
-function selectCommandForPlugin(): string {
+export function selectCommandForPlugin(): string {
   const selected = selectedPlugins();
   const names = new Set<string>(selected ?? ["aidlc"]);
   names.add(PLUGIN_NAME);
   const selection = [...names].sort().join(",");
   return NATIVE_CHANNEL
     ? `aidlc engine plugin select ${selection}`
-    : `bun ${HARNESS_LEAF}/tools/aidlc-utility.ts select-plugins ${selection}`;
+    : `${toolLaunch} ${HARNESS_LEAF}/tools/aidlc-utility.ts select-plugins ${selection}`;
 }
 
 // The engine command that adds this plugin's rules to the rule files.
 // The engine's syncCommand rule (hostListsPlugins): only Claude Code and Codex
 // list their plugins, so every other host's sync names the plugin's folder.
 export function syncCommandForPlugin(): string {
-  const sync = NATIVE_CHANNEL ? "aidlc engine plugin sync" : `bun ${HARNESS_LEAF}/tools/aidlc-plugin.ts sync`;
+  const sync = NATIVE_CHANNEL ? "aidlc engine plugin sync" : `${toolLaunch} ${HARNESS_LEAF}/tools/aidlc-plugin.ts sync`;
   return HARNESS_NAME === "claude" || HARNESS_NAME === "codex" ? sync : `${sync} --plugin-root ${quoteArgument(PLUGIN_ROOT)}`;
 }
 
@@ -442,7 +466,7 @@ function installedToolCommand(tool: "utility" | "graph" | "runner", args: string
       graph: "aidlc-graph.ts",
       runner: "aidlc-runner-gen.ts",
     };
-    return [process.execPath, join(HARNESS_DIR, "tools", files[tool]), ...args];
+    return [process.execPath, ...bunLaunchFlags(), join(HARNESS_DIR, "tools", files[tool]), ...args];
   }
   if (tool === "utility") return [executable, "engine", "gen", ...args];
   if (tool === "graph") return [executable, "engine", "graph", ...args];
@@ -964,15 +988,15 @@ function toolsTestPayloadPrecheck(): CopyPrecheck {
 }
 
 // A plugin persona reads the method from the engine's copy of the active
-// space's memory (aidlc/active-memory/, the same fixed path on every install),
+// space's memory (aidlc/.aidlc-engine/active-memory/, the same fixed path on every install),
 // as the shipped personas do.
 function projectOpencodeAgentMemory(raw: string): string {
   return raw
-    .replaceAll(".aidlc/rules/aidlc-org.md", "aidlc/active-memory/org.md")
-    .replaceAll(".aidlc/rules/aidlc-team.md", "aidlc/active-memory/team.md")
-    .replaceAll(".aidlc/rules/aidlc-project.md", "aidlc/active-memory/project.md")
-    .replaceAll(".aidlc/rules/", "aidlc/active-memory/")
-    .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/active-memory/");
+    .replaceAll(".aidlc/rules/aidlc-org.md", "aidlc/.aidlc-engine/active-memory/org.md")
+    .replaceAll(".aidlc/rules/aidlc-team.md", "aidlc/.aidlc-engine/active-memory/team.md")
+    .replaceAll(".aidlc/rules/aidlc-project.md", "aidlc/.aidlc-engine/active-memory/project.md")
+    .replaceAll(".aidlc/rules/", "aidlc/.aidlc-engine/active-memory/")
+    .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/.aidlc-engine/active-memory/");
 }
 
 function projectCursorNativeAgent({ file, content }: CopyContext): string {
@@ -2127,6 +2151,32 @@ function mergeRequiredSections(content: string, items: string[], target: string,
   return content.slice(0, insertAt) + "required_sections:\n" + render(items) + "\n" + content.slice(insertAt);
 }
 
+// An anchor's section ends at a real heading, and starts at one if one has the name: a
+// `## ` line inside a fenced example is code. The installed engine's
+// markdownBlocks is the one Markdown block interpreter (AGENTS.md); an engine
+// from before it keeps the plain line match until it is upgraded.
+// The whole rule stands at anchorHeadings in aidlc-init.ts; the two stay alike.
+const installedMarkdownBlocks = (await installedAidlcLib())?.markdownBlocks;
+let headingLinesCache: { content: string; kinds: string[] | null } | null = null;
+function headingMatches(content: string, pattern: RegExp, from = 0): RegExpExecArray[] {
+  const found = [...content.matchAll(pattern)].filter((m) => m.index! >= from);
+  if (found.length === 0 || typeof installedMarkdownBlocks !== "function") return found;
+  if (headingLinesCache?.content !== content) {
+    let kinds: string[] | null = null;
+    try {
+      const own = installedMarkdownBlocks(content).lines;
+      const stage = content.replace(/<!-- plugin:([^\n]+) -->[\s\S]*?<!-- \/plugin:\1 -->/g, (block) => block.replace(/[^\r\n]/g, ""));
+      kinds = installedMarkdownBlocks(stage).lines.map((line, index) => (line.kind === "blank" ? own[index] : line).kind);
+    } catch { /* plain match */ }
+    headingLinesCache = { content, kinds };
+  }
+  const kinds = headingLinesCache.kinds;
+  if (!kinds) return found;
+  // markdownBlocks numbers lines after normalizing CR and CRLF to LF.
+  const real = found.filter((m) => kinds[content.slice(0, m.index).match(/\r\n?|\n/g)?.length ?? 0] === "heading");
+  return from > 0 ? real : [...real, ...found];
+}
+
 // Resolve a fragment anchor to a char offset. Anchors are validated + escaped
 // so a malformed anchor is skipped-with-log, never a thrown regex. A
 // valid anchor whose target heading is ABSENT also returns -1 but logs a distinct
@@ -2141,33 +2191,30 @@ function locateAnchor(content: string, anchor: string, target: string): number {
     // `want` — core ships combined headings (e.g. build-and-test's `### Step 4-8:`),
     // and `^### Step 8\b` would never match "Step 4-8". Scan all step headings.
     let hit: { index: number; length: number } | null = null;
-    for (const m of content.matchAll(/^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
+    for (const m of headingMatches(content, /^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
       const lo = Number(m[1]); const hi = m[2] ? Number(m[2]) : lo;
       if (want >= lo && want <= hi) { hit = { index: m.index!, length: m[0].length }; break; }
     }
     if (!hit) { recordDrop(`contribution to ${target}: ${kind}-step anchor "${anchor}" — no "### Step ${n}" heading found (a range like "### Step 4-8" counts); prose dropped`); return -1; }
     if (kind === "before") return hit.index;
-    const from = hit.index + hit.length;
-    const next = content.slice(from).search(/^#{2,3} /m);
-    return next === -1 ? content.length : from + next;
+    const next = headingMatches(content, /^#{2,3} /gm, hit.index + hit.length)[0];
+    return next ? next.index! : content.length;
   };
   if (anchor.startsWith("after-step:")) return stepAnchor("after");
   if (anchor.startsWith("before-step:")) return stepAnchor("before");
   if (anchor === "end-of-steps") {
-    const s = content.match(/^## Steps\b.*$/m);
+    const s = headingMatches(content, /^## Steps\b.*$/gm)[0];
     if (!s) { recordDrop(`contribution to ${target}: anchor "end-of-steps" — no "## Steps" section found; prose dropped`); return -1; }
-    const from = s.index! + s[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next === -1 ? content.length : from + next;
+    const next = headingMatches(content, /^## /gm, s.index! + s[0].length)[0];
+    return next ? next.index! : content.length;
   }
   if (anchor.startsWith("in:")) {
     const comp = anchor.slice(3);
     if (!/^[\w -]+$/.test(comp)) { recordDrop(`contribution to ${target}: bad in: anchor "${anchor}"`); return -1; }
-    const m = content.match(new RegExp(`^## ${escapeRegExp(comp)}\\b.*$`, "m"));
+    const m = headingMatches(content, new RegExp(`^## ${escapeRegExp(comp)}\\b.*$`, "gm"))[0];
     if (!m) { recordDrop(`contribution to ${target}: in: anchor "${anchor}" — no "## ${comp}" section found; prose dropped`); return -1; }
-    const from = m.index! + m[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next === -1 ? content.length : from + next;
+    const next = headingMatches(content, /^## /gm, m.index! + m[0].length)[0];
+    return next ? next.index! : content.length;
   }
   if (anchor === "after-preflight") {
     // Personas: right after the delegated-knowledge preflight the packager
@@ -2673,7 +2720,7 @@ try {
     // In its own process, so an engine tool that fails cannot stop compose.
     const tool = join(HARNESS_DIR, "tools", "aidlc-plugin.ts");
     const run = existsSync(tool)
-      ? spawnSync(process.execPath, [tool, "rules", "--plugin-root", PLUGIN_ROOT], {
+      ? spawnSync(process.execPath, [...bunLaunchFlags(), tool, "rules", "--plugin-root", PLUGIN_ROOT], {
         cwd: PROJECT_DIR,
         encoding: "utf-8",
         // A person at a terminal reads the line as compose prints it.

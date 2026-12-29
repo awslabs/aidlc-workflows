@@ -52,7 +52,7 @@
 
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { readPdfMain } from "./aidlc-pdf.ts";
-import { compiledExecutable } from "./aidlc-runtime-paths.ts";
+import { acceptsSyncUploadLinks, bunLaunchFlags, compiledExecutable, hardLinkRefusal } from "./aidlc-runtime-paths.ts";
 import { createHash } from "node:crypto";
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import {
@@ -79,7 +79,6 @@ import {
   errorMessage,
   type FileIdentity,
   fileIdentity,
-  HARDLINK_REMEDY,
   intentsDir,
   isPidAlive,
   knowledgeDir,
@@ -102,7 +101,7 @@ import {
   writeFileAtomic,
 } from "./aidlc-lib.ts";
 import { appendAuditEntryAtPathUnlocked } from "./aidlc-audit.ts";
-import { officeText, ooxmlKind, OoxmlError } from "./aidlc-ooxml.ts";
+import { ooxmlKind, readOfficeMain, spanOf, TABLE_SPAN_MAX, table } from "./aidlc-ooxml.ts";
 import {
   DOCUMENTKB_SCHEMA_VERSION,
   type DocumentIndex,
@@ -322,15 +321,21 @@ export const WORD_DOCX_MIME =
 /** The MIME `detectMimeType` reports for a modern (OOXML) Excel workbook. */
 export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
+/** The MIME `detectMimeType` reports for a page saved as HTML, and the names such a page has. */
+const HTML_MIME = "text/html";
+const HTML_NAME = /\.html?$/i;
+
 /**
- * Whether `buf` is a zip whose central directory names both
- * `[Content_Types].xml` and `word/document.xml`. A .docx is an ordinary zip,
- * indistinguishable from a .xlsx or a .jar by magic alone, so the part NAMES
- * are the signal, read from the archive's directory and never from its data
- * (a text file that merely mentions the names, or a part whose contents
- * forge a header, is not Word). The walk is aidlc-ooxml.ts `listZip`, the one
- * the reader uses, so detection and reading agree; anything malformed is
- * "not Word", never an error.
+ * Whether `buf` is a zip whose central directory names `[Content_Types].xml`
+ * and a Word main part: the part in word/ its `_rels/.rels` names as the
+ * officeDocument (Word on the web may save word/document2.xml), or
+ * `word/document.xml`. A .docx is an ordinary zip, indistinguishable from a
+ * .xlsx or a .jar by magic alone, so the part NAMES are the signal, read from
+ * the archive's directory (a text file that merely mentions the names, or a
+ * part whose contents forge a header, is not Word); the relationships only
+ * choose among parts the directory lists. The walk is aidlc-ooxml.ts
+ * `ooxmlKind`, the one the reader uses, so detection and reading agree;
+ * anything malformed is "not Word", never an error.
  */
 export function hasWordOoxmlSignature(buf: Buffer): boolean {
   return ooxmlKind(buf) === "word";
@@ -439,6 +444,8 @@ export const EXTRACT_OUTPUT_CHAR_CAP = 200_000;
  *  refusal of the BATCH, not a silent truncation. */
 export const EXTRACT_BATCH_DOC_CAP = 20;
 export const EXTRACT_BATCH_BYTE_CAP = 256 * 1024 * 1024;
+/** How long `sync` reads documents an older reader read before it stores what it has and goes on with the next part. */
+const READ_AGAIN_PART_MS = 5_000;
 
 // --- Summaries (S3b) ---------------------------------------------------------
 //
@@ -495,7 +502,9 @@ function pdfGoesPastPageCap(absPath: string, out: string): boolean {
   return r.error === undefined && r.status === 0 && (r.stdout ?? "").length > 0;
 }
 
-const BUILTIN_PDF = Object.freeze({ name: "builtin-pdf", version: "1" });
+// One step up whenever this reader reads a PDF it used to fail on: `shouldRetryExtraction` then tries each failed one
+// once more. A PDF that was read keeps its number, which owes it nothing, unlike BUILTIN_OOXML's and BUILTIN_HTML's.
+const BUILTIN_PDF = Object.freeze({ name: "builtin-pdf", version: "2" });
 
 /** AI-DLC's own PDF reader as a child of this engine: its `engine knowledge read-pdf` in a compiled binary, the
  *  reader's own file under Bun. The PDF goes on stdin, so the child opens no path. */
@@ -503,7 +512,7 @@ function builtinPdfCommand(): readonly string[] {
   const exe = compiledExecutable();
   return exe !== null
     ? [exe, "engine", "knowledge", "read-pdf", "--page-cap", String(EXTRACT_PAGE_CAP)]
-    : [process.execPath, fileURLToPath(new URL("./aidlc-pdf.ts", import.meta.url)), "--page-cap", String(EXTRACT_PAGE_CAP)];
+    : [process.execPath, ...bunLaunchFlags(), fileURLToPath(new URL("./aidlc-pdf.ts", import.meta.url)), "--page-cap", String(EXTRACT_PAGE_CAP)];
 }
 
 /** The page count the built-in reader reports as the last line of its stderr (0 when it says none). */
@@ -574,9 +583,10 @@ export interface ExtractionOutcome {
 
 /** The argv for a MIME type: a harness-configured one, else the default when the
  *  type is one this release knows. Null means no extractor program, which is
- *  `unsupported_type` rather than `extractor_unavailable` -- except for Word and
- *  Excel, which `extractDocument` reads itself (builtin-ooxml) unless the
- *  harness configured an extractor for that MIME, as text needs none. */
+ *  `unsupported_type` rather than `extractor_unavailable` -- except for Word,
+ *  Excel and HTML, which `extractDocument` reads itself (builtin-ooxml,
+ *  builtin-html) unless the harness configured an extractor for that MIME, as
+ *  text needs none. */
 export function extractorArgvFor(mime: string): readonly string[] | null {
   const configured = documentExtractors();
   const spec = configured?.get(mime);
@@ -593,46 +603,359 @@ function configuredTimeoutFor(mime: string): number {
   return documentExtractors()?.get(mime)?.timeoutMs ?? EXTRACT_TIMEOUT_MS;
 }
 
-const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "1" });
+const BUILTIN_TEXT = Object.freeze({ name: "builtin-text", version: "1" });
+// One step up whenever what one of these two reads from an unchanged file changes: `readByOlderReader` then has the
+// next sync read again every document the older one read.
+const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "3" });
+const BUILTIN_HTML = Object.freeze({ name: "builtin-html", version: "2" });
 const OFFICE_NAME = /\.(docx|xlsx)$/i;
 
-function builtinOfficeKind(mime: string): "word" | "excel" | null {
-  return mime === WORD_DOCX_MIME ? "word" : mime === XLSX_MIME ? "excel" : null;
+type BuiltinKind = "word" | "excel" | "html";
+
+/** The one owner of which types the engine reads itself. */
+function builtinKind(mime: string): BuiltinKind | null {
+  return mime === WORD_DOCX_MIME ? "word" : mime === XLSX_MIME ? "excel" : mime === HTML_MIME ? "html" : null;
 }
 
-/** Whether the built-in reader takes this row's document on a retry: its kind, or an Office name recorded as octet-stream before Excel was recognised. */
-function builtinReadsRow(row: DocumentRow): boolean {
+/**
+ * Whether the next sync reads this row's document again though it is
+ * unchanged, because it was recorded before AI-DLC read its kind: a Word or
+ * Excel file left `unsupported_type` (or an Office name recorded as
+ * octet-stream before Excel was recognised), or an HTML page stored as its
+ * markup, or as no type when it was not UTF-8. A page is judged by its bytes
+ * at `abs`, so an .html that holds plain text is never read again; a file that
+ * cannot be read here answers false, and a sync goes on.
+ */
+function builtinReadsRow(row: DocumentRow, abs: string): boolean {
+  const rec = row.extraction;
   const mime = detectMimeFromRow(row);
-  const office = builtinOfficeKind(mime) !== null || (mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path));
-  return office && documentExtractors()?.get(mime) === undefined;
+  if (rec.state === "unsupported_type" && documentExtractors()?.get(mime) === undefined &&
+      (builtinKind(mime) !== null || (mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)))) {
+    return true;
+  }
+  // An Office name refused as no Word or Excel file before AI-DLC found a Word file's main part by its
+  // relationships (word/document2.xml, #4640): read again once its bytes are one. A file that still is not stays refused.
+  if (rec.state === "extraction_failed" && rec.extractor?.name === BUILTIN_OOXML.name &&
+      mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)) {
+    try {
+      return builtinKind(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP))) !== null;
+    } catch {
+      return false;
+    }
+  }
+  const beforeHtml = rec.state === "extracted"
+    ? rec.extractor?.name === BUILTIN_TEXT.name
+    : rec.state === "unsupported_type" && mime === "application/octet-stream";
+  if (!beforeHtml || !HTML_NAME.test(row.source.path)) return false;
+  try {
+    return detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP)) === HTML_MIME;
+  } catch {
+    return false;
+  }
 }
 
-function extractOffice(absPath: string, kind: "word" | "excel", sourceRevision: string): ExtractionOutcome {
-  const buf = readRegularFileNoFollowOrThrow(absPath, "document");
-  let full: string;
+/**
+ * Whether an older one of AI-DLC's own Word, Excel and HTML readers read this
+ * row's document, or failed on it. Older, never just different: in a team on
+ * mixed versions an older install leaves a newer one's rows alone. A type the
+ * team reads with its own program is left as it is.
+ */
+function readByOlderReader(row: DocumentRow, abs: string): boolean {
+  const by = row.extraction.extractor;
+  const ours = [BUILTIN_OOXML, BUILTIN_HTML].find((reader) => reader.name === by?.name);
+  if (ours === undefined || !(Number(by?.version) < Number(ours.version))) return false;
+  const configured = documentExtractors();
+  if (configured === null) return true;
   try {
-    full = officeText(buf, kind);
-  } catch (e) {
+    return !configured.has(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP)));
+  } catch {
+    return false;
+  }
+}
+
+// --- An HTML page's text ---
+//
+// The tokenizer is Bun's HTMLRewriter (lol-html); this code only lays its text
+// out the way docxText lays out a Word file's: block elements as lines, tables
+// as Markdown tables, no heading or list marks.
+
+/** Text a reader never sees: script and style bodies, templates, the title
+ *  (Word writes a stale Title property there), and the fallbacks a browser with
+ *  scripts and frames never shows. lol-html hands their bodies to a text
+ *  handler as text, so they are skipped by count. */
+const HTML_HIDDEN = "script, style, template, title, noscript, iframe, noembed, noframes";
+/** Elements that end a line; SVG `text` is a diagram's label. */
+const HTML_LINES = "address, article, aside, blockquote, br, caption, center, dd, details, dialog, dir, div, dl, dt, " +
+  "fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5, h6, header, hgroup, hr, legend, li, main, menu, " +
+  "nav, ol, optgroup, option, p, section, summary, text, ul";
+/** A `<meta>` charset is looked for in the head, the text before `<body`, within this many bytes. */
+const HTML_HEAD_BYTES = 64 * 1024;
+const WINDOWS_1252 = new TextDecoder("windows-1252");
+
+/** A page's characters: UTF-8 when the bytes are UTF-8, which never reads worse
+ *  than the text reader did; else the charset its head declares, when Bun
+ *  knows the label; else Windows-1252, the web's default for an undeclared
+ *  8-bit page. */
+function htmlSource(buf: Buffer): string {
+  if (decodesAsUtf8(buf)) return new TextDecoder("utf-8").decode(buf);
+  const head = buf.subarray(0, HTML_HEAD_BYTES).toString("latin1");
+  const body = head.search(/<body[\s>]/i);
+  const declared = (body < 0 ? head : head.slice(0, body)).match(/<meta\b[^>]*?charset\s*=\s*["']?\s*([\w.:-]+)/i)?.[1];
+  if (declared !== undefined) {
+    try {
+      const decoder = new TextDecoder(declared);
+      // Eight-bit bytes with no NUL are not UTF-16, whatever the meta says.
+      if (!decoder.encoding.startsWith("utf-16")) return decoder.decode(buf);
+    } catch {
+      // A label Bun does not know: the default below.
+    }
+  }
+  return WINDOWS_1252.decode(buf);
+}
+
+const HTML_REFERENCE = /&(?:#[xX][0-9a-fA-F]+|#[0-9]+|[A-Za-z][A-Za-z0-9]*);/g;
+
+/** Character references decoded. Bun ships no HTML reference decoder, but its
+ *  Markdown renderer carries the HTML5 table, so each reference the pattern
+ *  matched, alone, goes through it; no Markdown is read, since nothing else of
+ *  the text reaches it. A code in 0x80..0x9F is Windows-1252, as in HTML. The
+ *  cache is one page's, so it holds at most that page's distinct references. */
+function htmlReferences(text: string, cache: Map<string, string>): string {
+  return text.replace(HTML_REFERENCE, (ref) => {
+    let decoded = cache.get(ref);
+    if (decoded === undefined) {
+      decoded = Bun.markdown.render(ref, { paragraph: (children) => children, text: (chars) => chars });
+      if (decoded.length === 1 && decoded.charCodeAt(0) >= 0x80 && decoded.charCodeAt(0) <= 0x9f) {
+        decoded = WINDOWS_1252.decode(Uint8Array.of(decoded.charCodeAt(0)));
+      }
+      cache.set(ref, decoded);
+    }
+    return decoded;
+  });
+}
+
+/** HTML's own cap on `rowspan`. */
+const HTML_ROWSPAN_MAX = 65_534;
+
+/** An HTML page's text: block elements as lines, `pre` as written, tables as
+ *  the Word reader writes them. */
+function htmlText(html: string): string {
+  const out: string[] = [];
+  const references = new Map<string, string>();
+  let line = "";
+  let hidden = 0;
+  let pre = 0;
+  let depth = 0;
+  let rows: string[][] = [];
+  let row: string[] | null = null;
+  let cell: string[] | null = null;
+  // The open cell's `colspan` and the rows below it its `rowspan` covers: the columns after its first are written
+  // blank, as Word writes a merged cell, up to TABLE_SPAN_MAX columns.
+  let across = 1;
+  let down = 0;
+  // The open row's columns up to its last cell. The blanks after it are left out: `colspan="100%"` is a common way to
+  // write "the whole width", and must not make every row of the table 100 columns wide.
+  let filled = 0;
+  // Rows still covered by a `rowspan`, by column: the markup leaves those cells out.
+  let spans: number[] = [];
+  const emit = (text: string): void => {
+    (cell ?? out).push(text);
+  };
+  const flush = (): void => {
+    if (line.length === 0) return;
+    const text = htmlReferences(line, references);
+    line = "";
+    if (pre === 0) {
+      const flat = text.replace(/\s+/g, " ").trim();
+      if (flat.length > 0) emit(flat);
+      return;
+    }
+    const kept = text.replace(/\r\n?/g, "\n").replace(/^\n/, "").trimEnd();
+    if (kept.length > 0) for (const each of kept.split("\n")) emit(each.trimEnd());
+  };
+  const closeCell = (): void => {
+    flush();
+    if (cell === null) return;
+    row ??= [];
+    const first = row.length;
+    filled = row.push(cell.join("\n"));
+    for (let i = 1; i < across && row.length < TABLE_SPAN_MAX; i++) {
+      // A slot an earlier rowspan also claims (two cells overlapping) is taken by this one, once.
+      if ((spans[row.length] ?? 0) > 0) spans[row.length]--;
+      row.push("");
+    }
+    if (down > 0) for (let col = first; col < row.length; col++) spans[col] = down;
+    cell = null;
+  };
+  // An empty cell under a spanning one, as Word writes a merged cell.
+  const spanned = (): void => {
+    while (row !== null && (spans[row.length] ?? 0) > 0) {
+      spans[row.length]--;
+      row.push("");
+    }
+  };
+  const closeRow = (): void => {
+    closeCell();
+    spanned();
+    if (row !== null) rows.push(row.slice(0, filled));
+    row = null;
+    filled = 0;
+  };
+  new HTMLRewriter()
+    // canHaveContent is false for a void or self-closing element (an SVG
+    // `<style/>`), which has no end tag to count back down on.
+    .on(HTML_HIDDEN, {
+      element(e) {
+        if (!e.canHaveContent) return;
+        hidden++;
+        e.onEndTag(() => {
+          hidden--;
+        });
+      },
+    })
+    .on(HTML_LINES, {
+      element(e) {
+        flush();
+        if (e.canHaveContent) e.onEndTag(flush);
+      },
+    })
+    .on("pre", {
+      element(e) {
+        flush();
+        if (!e.canHaveContent) return;
+        pre++;
+        e.onEndTag(() => {
+          flush();
+          pre--;
+        });
+      },
+    })
+    .on("table", {
+      element(e) {
+        flush();
+        if (!e.canHaveContent) return;
+        if (++depth === 1) {
+          rows = [];
+          spans = [];
+        }
+        e.onEndTag(() => {
+          if (depth === 1) {
+            closeRow();
+            out.push(...table(rows), "");
+          } else {
+            flush();
+          }
+          depth--;
+        });
+      },
+    })
+    // A nested table's text joins its outer cell, as in the Word reader.
+    .on("tr", {
+      element(e) {
+        if (depth !== 1) return flush();
+        closeRow();
+        row = [];
+        if (e.canHaveContent) e.onEndTag(closeRow);
+      },
+    })
+    .on("td, th", {
+      element(e) {
+        if (depth !== 1) return flush();
+        closeCell();
+        spanned();
+        across = spanOf(e.getAttribute("colspan"));
+        down = spanOf(e.getAttribute("rowspan"), HTML_ROWSPAN_MAX) - 1;
+        cell = [];
+        if (e.canHaveContent) e.onEndTag(closeCell);
+      },
+    })
+    .onDocument({
+      text(chunk) {
+        if (hidden === 0) line += chunk.text;
+      },
+    })
+    .transform(html);
+  if (depth > 0) {
+    closeRow();
+    out.push(...table(rows));
+  }
+  flush();
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+const BUILTIN_NAMES: Readonly<Record<BuiltinKind, string>> = { word: "a Word", excel: "an Excel", html: "an HTML" };
+const BUILTIN_MIMES: Readonly<Record<BuiltinKind, string>> = { word: WORD_DOCX_MIME, excel: XLSX_MIME, html: HTML_MIME };
+
+/** Whether an extractor's run ended at its timeout. */
+function extractionTimedOut(r: SpawnSyncReturns<string>): boolean {
+  return (r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" || r.signal === "SIGTERM";
+}
+
+/** AI-DLC's Word and Excel reader as a child of this engine, as the built-in PDF reader runs: its `engine knowledge
+ *  read-office` in a compiled binary, the reader's own file under Bun. The file goes on stdin. */
+function builtinOfficeCommand(kind: "word" | "excel"): readonly string[] {
+  const exe = compiledExecutable();
+  const args = ["--kind", kind, "--char-cap", String(EXTRACT_OUTPUT_CHAR_CAP)];
+  return exe !== null
+    ? [exe, "engine", "knowledge", "read-office", ...args]
+    : [process.execPath, ...bunLaunchFlags(), fileURLToPath(new URL("./aidlc-ooxml.ts", import.meta.url)), ...args];
+}
+
+/** The file's text, or why it has none. A Word or Excel file is read in a child process under the extraction
+ *  timeout, as a PDF is: the reader's time grows with what the file holds, and a file the reader is slow on must
+ *  not hold onboard or sync. */
+function builtinText(buf: Buffer, kind: BuiltinKind): { text: string } | { reason: string } {
+  const cannot = `AI-DLC could not read it as ${BUILTIN_NAMES[kind]} file`;
+  if (kind === "html") {
+    try {
+      return { text: htmlText(htmlSource(buf)) };
+    } catch {
+      return { reason: cannot };
+    }
+  }
+  const command = builtinOfficeCommand(kind);
+  const r = spawnSync(command[0], command.slice(1), {
+    input: buf,
+    encoding: "utf-8",
+    timeout: EXTRACT_TIMEOUT_MS,
+    maxBuffer: EXTRACT_OUTPUT_CHAR_CAP * 4,
+  });
+  if (r.error !== undefined || extractionTimedOut(r)) {
+    return {
+      reason: extractionTimedOut(r)
+        ? `extraction exceeded the ${EXTRACT_TIMEOUT_MS}ms timeout`
+        : `extractor failed to run: ${errorMessage(r.error)}`,
+    };
+  }
+  if (r.status === 0) return { text: r.stdout ?? "" };
+  const detail = (r.stderr ?? "").trim();
+  return { reason: r.status === 2 && detail.length > 0 ? `${cannot}: ${detail}` : cannot };
+}
+
+function extractBuiltin(absPath: string, kind: BuiltinKind, sourceRevision: string): ExtractionOutcome {
+  const buf = readRegularFileNoFollowOrThrow(absPath, "document");
+  const extractor = kind === "html" ? BUILTIN_HTML : BUILTIN_OOXML;
+  const read = builtinText(buf, kind);
+  if ("reason" in read) {
     return {
       record: {
         state: "extraction_failed",
-        extractor: { ...BUILTIN_OOXML },
-        reason: e instanceof OoxmlError
-          ? `AI-DLC could not read it as ${kind === "word" ? "a Word" : "an Excel"} file: ${e.message}`
-          : `AI-DLC could not read it as ${kind === "word" ? "a Word" : "an Excel"} file`,
-        detectedType: kind === "word" ? WORD_DOCX_MIME : XLSX_MIME,
+        extractor: { ...extractor },
+        reason: read.reason,
+        detectedType: BUILTIN_MIMES[kind],
         source_revision: sourceRevision,
       },
     };
   }
+  const full = read.text;
   if (full.trim().length === 0) {
-    return { record: { state: "no_extractable_text", extractor: { ...BUILTIN_OOXML }, source_revision: sourceRevision } };
+    return { record: { state: "no_extractable_text", extractor: { ...extractor }, source_revision: sourceRevision } };
   }
   const truncated = full.length > EXTRACT_OUTPUT_CHAR_CAP;
   return {
     record: {
       state: "extracted",
-      extractor: { ...BUILTIN_OOXML },
+      extractor: { ...extractor },
       chars: Math.min(full.length, EXTRACT_OUTPUT_CHAR_CAP),
       truncated,
       source_revision: sourceRevision,
@@ -667,7 +990,7 @@ export function extractDocument(
     return {
       record: {
         state: "extracted",
-        extractor: { name: "builtin-text", version: "1" },
+        extractor: { ...BUILTIN_TEXT },
         chars: Math.min(full.length, EXTRACT_OUTPUT_CHAR_CAP),
         truncated,
         source_revision: sourceRevision,
@@ -676,10 +999,12 @@ export function extractDocument(
     };
   }
 
-  // Word and Excel are read in-process unless the harness configured its own
+  // Word, Excel and HTML are read by AI-DLC itself (Word and Excel in a child
+  // process under the extraction timeout) unless the harness configured its own
   // extractor for the MIME (the team's choice wins).
-  if (builtinOfficeKind(mime) !== null && documentExtractors()?.get(mime) === undefined) {
-    return extractOffice(absPath, builtinOfficeKind(mime)!, sourceRevision);
+  const kind = builtinKind(mime);
+  if (kind !== null && documentExtractors()?.get(mime) === undefined) {
+    return extractBuiltin(absPath, kind, sourceRevision);
   }
   // A .docx or .xlsx name on bytes that are not an Office zip (a password-
   // protected workbook is an OLE file, or the name is wrong): recorded once as
@@ -742,8 +1067,7 @@ export function extractDocument(
   });
 
   if (r.error !== undefined) {
-    const timedOut = (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT" ||
-      r.signal === "SIGTERM";
+    const timedOut = extractionTimedOut(r);
     return {
       record: {
         state: "extraction_failed",
@@ -804,10 +1128,20 @@ export function extractDocument(
   };
 }
 
+/** Whether the bytes open with markup: after an optional UTF-8 BOM and whitespace, a `<`. */
+function opensWithMarkup(buf: Buffer): boolean {
+  let at = buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? 3 : 0;
+  while (at < buf.length && (buf[at] === 0x20 || (buf[at] >= 0x09 && buf[at] <= 0x0d))) at++;
+  return buf[at] === 0x3c;
+}
+
 /** Best-effort MIME for a document, from its magic bytes then its extension.
  *  Magic first: an extension is a claim, and the bytes are evidence. */
 export function detectMimeType(absPath: string, buf: Buffer): string {
   if (hasPdfMagicInWindow(buf)) return "application/pdf";
+  // Before the text branch: a page Word saves is often Windows-1252, which is
+  // not UTF-8. An .html that holds plain text, or a NUL (UTF-16), keeps its type.
+  if (HTML_NAME.test(absPath) && opensWithMarkup(buf) && !hasNulByte(buf)) return HTML_MIME;
   if (!looksBinary(buf)) {
     return absPath.toLowerCase().endsWith(".md") ? "text/markdown" : "text/plain";
   }
@@ -1455,7 +1789,8 @@ function statOnlyRefusal(real: string, rel: string): string | null {
   // every sync quietly passed over it — the exact list/sync disagreement the
   // present_but_refused state exists to prevent.
   if (st.nlink !== 1) {
-    return `${rel} is multiply linked (a hardlink) and is not trusted. ${HARDLINK_REMEDY}`;
+    const { accepted, result } = acceptsSyncUploadLinks(real, st);
+    if (!accepted) return hardLinkRefusal(rel, null, st.nlink, result);
   }
   try {
     // fs.constants.R_OK, as a literal: this file's restricted fs allowlist
@@ -2949,6 +3284,7 @@ export type UnreadReason =
   | "new"
   | "changed"
   | "no-reader"
+  | "not-utf8"
   | "office"
   | "pdf"
   | "no-extractor"
@@ -2961,15 +3297,23 @@ export interface UnreadDocument {
   reason: UnreadReason;
 }
 
-function unreadReason(row: DocumentRow): UnreadReason | null {
+/** The names the no-reader line asks for. A file that already has one and still
+ *  has no reader is text that is not UTF-8 (looksBinary): an Excel "CSV" or an
+ *  "ANSI" Notepad file is Windows-1252, a "Unicode" one UTF-16. */
+const TEXT_NAME = /\.(?:md|markdown|txt|csv|tsv)$/i;
+
+function unreadReason(row: DocumentRow, abs: string): UnreadReason | null {
   switch (effectiveExtractionState(row)) {
     case "extracted":
       return null;
     case "invalidated":
       return "changed";
     case "unsupported_type":
-      // A Word or Excel file added before AI-DLC read them is read on the next sync.
-      return builtinReadsRow(row) ? "office" : "no-reader";
+      // A Word, Excel or HTML file added before AI-DLC read them is read on the next sync.
+      if (builtinReadsRow(row, abs)) return "office";
+      // Saving it as .md, .txt or .csv is what the person already did: the
+      // encoding is what stands in the way, so that is what the line names.
+      return TEXT_NAME.test(abs) ? "not-utf8" : "no-reader";
     case "extractor_unavailable":
       // A PDF added when the computer had no PDF reader: AI-DLC reads it itself on the next sync (the rule
       // shouldRetryExtraction uses). A team's own extractor that is missing stays a program to install.
@@ -3010,7 +3354,7 @@ export function unreadDocuments(projectDir: string, space: string): UnreadDocume
   const found = walkDocuments(folder).map((abs) => {
     const path = portableSourcePath(projectDir, space, abs);
     const row = rows.get(path);
-    return { path, reason: row === undefined ? "new" as const : unreadReason(row) };
+    return { path, reason: row === undefined ? "new" as const : unreadReason(row, abs) };
   });
   const readable = found.filter((file) => file.reason === null).map((file) => file.path);
   return found.filter((file): file is UnreadDocument =>
@@ -3020,7 +3364,7 @@ export function unreadDocuments(projectDir: string, space: string): UnreadDocume
 }
 
 const UNREAD_ORDER: readonly UnreadReason[] = [
-  "new", "changed", "no-reader", "office", "pdf", "no-extractor", "failed", "no-text",
+  "new", "changed", "no-reader", "not-utf8", "office", "pdf", "no-extractor", "failed", "no-text",
 ];
 // One sentence per kind, the files its subject, so the line reads the same
 // when it is passed on. `them` is "it" for one file, "each" for several.
@@ -3029,7 +3373,9 @@ const UNREAD_SENTENCES: Readonly<Record<UnreadReason, (names: string, one: boole
   changed: (names, one) => `${names} changed since ${one ? "it was" : "they were"} added.`,
   "no-reader": (names, one) =>
     `The knowledge base has no reader for ${names}: save ${one ? "it" : "each"} as .md, .txt or .csv beside ${one ? "it" : "the original"}.`,
-  office: (names, one) => `${names} ${one ? "was" : "were"} added before AI-DLC could read Word and Excel files.`,
+  "not-utf8": (names, one) =>
+    `${names} ${one ? "is" : "are"} not UTF-8 text, which is the only text the knowledge base reads: save ${one ? "it" : "each"} again as UTF-8 (from Excel, "CSV UTF-8").`,
+  office: (names, one) => `${names} ${one ? "was" : "were"} added before AI-DLC could read Word, Excel and HTML files.`,
   pdf: (names, one) => `${names} ${one ? "was" : "were"} added before AI-DLC could read a PDF without pdftotext.`,
   "no-extractor": (names, one) =>
     `The program set up to read ${names} is not installed on this computer: install it, or save ${one ? "the file" : "each"} as .md beside ${one ? "it" : "the original"}.`,
@@ -3192,16 +3538,55 @@ function deleteDerivedText(projectDir: string, space: string, id: string): void 
 /**
  * Reconcile `documentkb/` with `documents/`.
  *
- * Runs the whole reconciliation under the space lock, because it is a
- * read-modify-write of index.json exactly like onboard -- but does the EXTRACTION
- * for changed and retried rows before taking it, for the same reason onboard
- * does: the lock's acquire budget is short and an external parse is not.
+ * New and edited files are stored before a document an older reader read is
+ * read again, and those are stored part by part: a run broken off in the middle
+ * (an agent's tool gives a command a minute or two) keeps every part it stored,
+ * and the next run goes on from there.
  */
 export function syncDocuments(
   projectDir: string,
   space: string,
   now: string,
+  readAgainPartMs = READ_AGAIN_PART_MS,
 ): SyncResult {
+  const { olderLeft, ...result } = syncPass(projectDir, space, now, null, 0);
+  const tried = new Set<string>();
+  for (let left = olderLeft; left;) {
+    const part = syncPass(projectDir, space, now, tried, readAgainPartMs);
+    left = part.olderLeft;
+    for (const change of part.changes) {
+      if (change.change === "unchanged") continue;
+      const at = result.changes.findIndex((c) => c.id === change.id && c.change === "unchanged");
+      if (at < 0) result.changes.push(change);
+      else result.changes[at] = change;
+    }
+    result.journalsCollected.push(...part.journalsCollected);
+  }
+  return result;
+}
+
+interface SyncPass extends SyncResult {
+  /** Documents an older reader read are left for another pass. */
+  olderLeft: boolean;
+}
+
+/**
+ * One pass of the reconciliation. `tried` is null in the first, which leaves
+ * the documents an older reader read as they are; each later pass reads a part
+ * of them again, and none twice in a run.
+ *
+ * Runs the whole reconciliation under the space lock, because it is a
+ * read-modify-write of index.json exactly like onboard -- but does the EXTRACTION
+ * for changed and retried rows before taking it, for the same reason onboard
+ * does: the lock's acquire budget is short and an external parse is not.
+ */
+function syncPass(
+  projectDir: string,
+  space: string,
+  now: string,
+  tried: Set<string> | null,
+  partMs: number,
+): SyncPass {
   assertKnowledgeRootTrusted(projectDir, space);
   const documentsAbs = documentsDir(projectDir, space);
   const documentsReal = existsSync(documentsAbs) ? realpathSync(documentsAbs) : documentsAbs;
@@ -3287,18 +3672,21 @@ export function syncDocuments(
   // --- Plan, and extract, OUTSIDE the lock ---
   interface Plan {
     row: DocumentRow;
-    change: SyncChange["change"];
+    /** "same-text": a newer reader read the same text again, so only its number is stored, and sync says "unchanged". */
+    change: SyncChange["change"] | "same-text";
     nextPath?: string;
     nextDigest?: string;
     nextBytes?: number;
     extraction?: ExtractionRecord;
     text?: string;
-    /** The absolute path planning read `nextDigest`/`text` FROM, for "changed"
-     *  and "retried" plans only. Re-hashed at commit time (see the source
+    /** The absolute path planning read `nextDigest`/`text` FROM, for "changed",
+     *  "retried" and "same-text" plans only. Re-hashed at commit time (see the source
      *  recheck below) -- without it, a plan built from a byte snapshot taken
      *  BEFORE the lock is published verbatim even if the source kept changing
      *  underneath it for the whole staging window. */
     abs?: string;
+    /** Read again only because AI-DLC's own reader is newer. */
+    olderReader?: boolean;
   }
   const plans: Plan[] = [];
   const claimed = new Set<string>();
@@ -3309,6 +3697,7 @@ export function syncDocuments(
   // has to look at.
   const needsChanged: { row: DocumentRow; here: OnDiskCandidate }[] = [];
   const needsRetry: { row: DocumentRow; here: OnDiskCandidate }[] = [];
+  const needsNewerReader: { row: DocumentRow; here: OnDiskCandidate }[] = [];
 
   for (const row of before.documents) {
     if (isTombstoned(row)) continue; // already accounted for; nothing to reconcile
@@ -3335,9 +3724,14 @@ export function syncDocuments(
         needsChanged.push({ row, here });
         continue;
       }
-      // Digest unchanged. Normally nothing to do -- EXCEPT when the environment
-      // is what changed.
-      if (shouldRetryExtraction(row) ||
+      // Digest unchanged. Normally nothing to do -- EXCEPT when the reader or
+      // the environment is what changed.
+      if (readByOlderReader(row, here.abs)) {
+        if (tried?.has(row.id)) plans.push({ row, change: "unchanged" });
+        else needsNewerReader.push({ row, here });
+        continue;
+      }
+      if (shouldRetryExtraction(row, here.abs) ||
           (row.extraction.state === "extracted" &&
             verifiedContentBytes(projectDir, space, row) === null)) {
         needsRetry.push({ row, here });
@@ -3410,6 +3804,24 @@ export function syncDocuments(
   // extracting) while 21 BRAND-NEW documents in one pathless sync still hit
   // the same cap onboard's pathless walk would refuse -- same batch-scope
   // hazard, now measured against the right quantity.
+  // A row read again though unchanged is the engine's own catch-up, which the
+  // person cannot make smaller (onboard answers `already`): retries take only
+  // the room both caps leave after new and edited files, and the rest stay as
+  // they are for a later sync. The ones an older reader read are outside both
+  // caps: left for later without a word, they would keep a wrong text while
+  // sync says "Up to date." The other retries are the first pass's, once a run.
+  let roomDocs = EXTRACT_BATCH_DOC_CAP - needsChanged.length - needsNew.length;
+  let roomBytes = EXTRACT_BATCH_BYTE_CAP -
+    [...needsChanged.map(({ here }) => here.bytes), ...needsNew.map((n) => n.bytes)].reduce((sum, b) => sum + b, 0);
+  for (const item of needsRetry.splice(0)) {
+    if (tried === null && roomDocs > 0 && item.here.bytes <= roomBytes) {
+      needsRetry.push(item);
+      roomDocs--;
+      roomBytes -= item.here.bytes;
+    } else {
+      plans.push({ row: item.row, change: "unchanged" });
+    }
+  }
   const workItems = [...needsChanged, ...needsRetry, ...needsNew.map((n) => ({ here: n }))];
   if (workItems.length > EXTRACT_BATCH_DOC_CAP) {
     throw new Error(
@@ -3479,6 +3891,35 @@ export function syncDocuments(
       row, change: "retried", extraction: outcome.record, text: outcome.text, abs: here.abs,
     });
   }
+  // Each part reads at least one, so every run gets on, and stores no more new texts than one later sync writes
+  // again, should the run be broken off between the index and the texts.
+  const partStarted = performance.now();
+  let newTexts = 0;
+  let partFull = false;
+  let olderLeft = false;
+  for (const { row, here } of needsNewerReader) {
+    if (tried === null || partFull) {
+      olderLeft = true;
+      plans.push({ row, change: "unchanged" });
+      continue;
+    }
+    tried.add(row.id);
+    const buf = rereadPlannedBytes(here);
+    if (buf === null) continue;
+    const { record, text } = extractDocument(here.abs, detectMimeType(here.abs, buf), buf.length, here.digest);
+    const stored = verifiedContentBytes(projectDir, space, row);
+    if (stored !== null && record.state === "extraction_failed") {
+      // The older text stands, under its older number, so the next sync tries again.
+      plans.push({ row, change: "unchanged" });
+    } else if (record.state === row.extraction.state && record.reason === row.extraction.reason &&
+        (text === undefined || stored?.equals(Buffer.from(text, "utf-8")) === true)) {
+      plans.push({ row, change: "same-text", extraction: record, abs: here.abs });
+    } else {
+      plans.push({ row, change: "retried", extraction: record, text, abs: here.abs, olderReader: true });
+      newTexts++;
+    }
+    partFull = newTexts === EXTRACT_BATCH_DOC_CAP || performance.now() - partStarted >= partMs;
+  }
   const fresh: { abs: string; row: DocumentRow; text?: string }[] = [];
   for (const next of needsNew) {
     const buf = rereadPlannedBytes(next);
@@ -3518,6 +3959,7 @@ export function syncDocuments(
     const contentWrites: { id: string; text: string | undefined }[] = [];
     const tombstoneDeletes: string[] = [];
     const audits: (() => void)[] = [];
+    let readerNumbersMoved = false;
 
     // THE COMPARE-AND-SWAP. `plan.row` is the snapshot planning read BEFORE the
     // lock. A concurrent writer (rebind, another sync, onboard's edit path) may
@@ -3594,7 +4036,8 @@ export function syncDocuments(
         // next sync replans against it.
         continue;
       }
-      if ((plan.change === "changed" || plan.change === "retried") && !sourceStillMatches(plan)) {
+      if ((plan.change === "changed" || plan.change === "retried" || plan.change === "same-text") &&
+          !sourceStillMatches(plan)) {
         // The source kept moving for the whole staging window (or vanished).
         // Publishing `plan.text`/`plan.extraction` now would commit a
         // derivative for bytes that no longer exist anywhere. Skip -- the
@@ -3650,14 +4093,27 @@ export function syncDocuments(
           });
           audits.push(() => emitDocumentUpdated(projectDir, space, row, "changed"));
           break;
-        case "retried":
+        case "retried": {
+          const textBefore = row.content_sha256;
           row.extraction = plan.extraction!;
           contentWrites.push({ id: row.id, text: plan.text });
           setRowContentFields(row, plan.text);
+          // A summary written from the older reader's text is bound to that text, no longer to the file: it reads
+          // `invalidated` and is withheld, as after an edit.
+          if (plan.olderReader === true && row.summary.state === "generated" && textBefore !== undefined &&
+              textBefore !== row.content_sha256) {
+            row.summary = { ...row.summary, source_revision: textBefore };
+          }
           changes.push({
             id: row.id, path: row.source.path, change: "retried", state: row.extraction.state,
           });
           audits.push(() => emitDocumentUpdated(projectDir, space, row, "re-extracted"));
+          break;
+        }
+        case "same-text":
+          row.extraction = plan.extraction!;
+          readerNumbersMoved = true;
+          changes.push({ id: row.id, path: row.source.path, change: "unchanged" });
           break;
         case "removed": {
           // A metadata-only tombstone: id, last path, last digest, removed_at. It
@@ -3729,7 +4185,8 @@ export function syncDocuments(
     // same gate `onboard` commits through (assertPublishable), so a sync batch
     // that would leave index.json unreadable publishes NOTHING: no content.md,
     // no metadata.json, no index.json, no audit row.
-    if (changes.some((c) => c.change !== "unchanged")) {
+    const indexMoved = readerNumbersMoved || changes.some((c) => c.change !== "unchanged");
+    if (indexMoved) {
       assertPublishable(index);
     }
 
@@ -3752,7 +4209,7 @@ export function syncDocuments(
     // content is stale-or-absent, so `derivativeIsCurrent` reads FALSE and
     // `show` WITHHOLDS the text rather than serving it under the wrong
     // revision -- fails closed instead of leaking.
-    if (changes.some((c) => c.change !== "unchanged")) {
+    if (indexMoved) {
       writeIndex(projectDir, space, index);
     }
     for (const row of index.documents) {
@@ -3775,7 +4232,7 @@ export function syncDocuments(
       ensureDocumentAssociationAudit(projectDir, space, row, auditState);
     }
 
-    return { space, changes, journalsCollected };
+    return { space, changes, journalsCollected, olderLeft };
   }, undefined, space);
 }
 
@@ -3800,11 +4257,20 @@ export function syncDocuments(
  * already equal to the current digest. There is no further condition to check
  * -- the row's own message says the next sync re-extracts, so this is that
  * promise kept, not a second gate re-litigating it.
+ *
+ * A row an older one of AI-DLC's own Word, Excel and HTML readers wrote is not
+ * decided here: `readByOlderReader` is, and `sync` asks it first. Of the older
+ * PDF reader's rows only the failed ones are owed a read, and that is decided
+ * here. Older, never just different, as there.
+ *
+ * A row recorded before AI-DLC read its kind is `builtinReadsRow`'s to answer,
+ * the same answer doctor's unread line gives; `abs` is the document on disk,
+ * which it reads for an HTML page.
  */
-export function shouldRetryExtraction(row: DocumentRow): boolean {
+export function shouldRetryExtraction(row: DocumentRow, abs: string): boolean {
   const rec = row.extraction;
   if (rec.state === "invalidated") return true;
-  if (rec.state === "unsupported_type" && builtinReadsRow(row)) return true;
+  if (builtinReadsRow(row, abs)) return true;
   if (rec.state === "extractor_unavailable" || rec.state === "unsupported_type") {
     const argv = extractorArgvFor(detectMimeFromRow(row));
     if (argv === null) return false; // still nothing configured for this type
@@ -3818,6 +4284,9 @@ export function shouldRetryExtraction(row: DocumentRow): boolean {
   if (rec.state === "extraction_failed" && rec.extractor !== undefined) {
     const argv = extractorArgvFor(detectMimeFromRow(row));
     if (argv === null) return false;
+    // A PDF an older version of AI-DLC's own reader failed on is tried once more: the retry stores this version's number.
+    if (argv === DEFAULT_PDF_ARGV && rec.extractor.name === BUILTIN_PDF.name &&
+        Number(rec.extractor.version) < Number(BUILTIN_PDF.version)) return true;
     const probe = probeExtractor(argv[0]);
     return probe.available && probe.version !== null && probe.version !== rec.extractor.version;
   }
@@ -5070,6 +5539,10 @@ export function main(argv: string[]): void {
       case "read-pdf":
         // The built-in PDF reader as the child extractDocument runs in a compiled binary; not a command for people.
         process.exitCode = readPdfMain(args.slice(1));
+        break;
+      case "read-office":
+        // The built-in Word and Excel reader, likewise.
+        process.exitCode = readOfficeMain(args.slice(1));
         break;
       case "help":
       case undefined:

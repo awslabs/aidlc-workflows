@@ -25,7 +25,7 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
 
 // Flags whose value is a name the engine gave: no words of anyone's.
 const ENGINE_NAMED = new Set([
-  "artifacts", "claimed", "fix-finding", "override-file", "project-dir", "questions-file", "receipt", "reviewer",
+  "accept-finding", "artifacts", "claimed", "fix-finding", "override-file", "project-dir", "questions-file", "receipt", "reviewer",
   "stage", "unit", "units",
 ]);
 

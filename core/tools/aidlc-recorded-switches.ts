@@ -15,6 +15,8 @@ import {
   assertNoSymlinkInChainOrThrow,
   CEREMONY_ENV,
   CEREMONY_FIELDS,
+  CEREMONY_KEYS,
+  changeControlSourceLabel,
   getField,
   GUARD_FENCE_ENV,
   parseCeremonyStateLine,
@@ -215,9 +217,7 @@ export function clearSwitchCommand(
  *   start, the engine's next step). The agent runs the command if they want it.
  * - `statement`: they just turned it off themselves, so the line states that the
  *   way back is there. Putting their own decision back to them as a question
- *   asks them to think again about what they decided a moment ago. The switch's
- *   own line may still offer a wider place (widerPlaceOffer), which is a new
- *   choice, not their decision put back to them.
+ *   asks them to think again about what they decided a moment ago.
  * - `command`: nobody is listening (`config flags --show`, a doctor fix line), so
  *   the one command that turns it back on is named instead of an offer.
  */
@@ -225,19 +225,19 @@ export type SwitchWayBack = "offer" | "statement" | "command";
 
 /**
  * The one question a check's switch line ends with when a wider place would
- * change something: the whole project after this piece of work, this whole
- * machine after this project. None for a check with no switch of that kind,
- * where the environment decides, where a settings file already keeps it off
- * there (any file, for the project; the machine's, for the machine), for a
- * command run at the person's own terminal, where no chat is there to answer,
- * or after a piece of work's switch while that work asks nothing more
+ * change something: the whole project after this piece of work. A switch for
+ * this project offers nothing wider: this machine reaches every project on it,
+ * so it is set only when the person asks for it. None for a check with no
+ * switch of that kind, where the environment decides, where a settings file
+ * already keeps it off, for a command run at the person's own terminal, where
+ * no chat is there to answer, or while that work asks nothing more
  * (workAsksNothing), its state given as `from.work`.
  * The agent relays it as written and, on a yes, sets it there.
  */
 export function widerPlaceOffer(
   projectDir: string,
   name: string | undefined,
-  from: { work: string } | "project",
+  from: { work: string },
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   if (name === undefined || !(PERSON_CHECK_SWITCHES as readonly string[]).includes(name)) return null;
@@ -249,12 +249,9 @@ export function widerPlaceOffer(
       return false;
     }
   };
-  if (from !== "project") {
-    return workAsksNothing(from.work) || (["local", "project", "global"] as const).some(recordedIn)
-      ? null
-      : "Do you want it off for the whole project instead?";
-  }
-  return recordedIn("global") ? null : "Do you want it off for this whole machine instead?";
+  return workAsksNothing(from.work) || (["local", "project", "global"] as const).some(recordedIn)
+    ? null
+    : "Do you want it off for the whole project instead?";
 }
 
 // True while the person keeps both of a piece of work's own questions off as
@@ -272,9 +269,9 @@ function workAsksNothing(stateContent: string): boolean {
 
 /**
  * What `config flags --bypass` says for a check the person asked to turn off
- * that a settings file already keeps off at that place: that it is, and the
- * one wider-place offer, or that the environment outranks the recording
- * (overriddenRecordingLine). Empty for anything else (the command's own line).
+ * that a settings file already keeps off at that place: that it is, or that
+ * the environment outranks the recording (overriddenRecordingLine). Empty for
+ * anything else (the command's own line).
  */
 export function alreadyOffLines(
   projectDir: string,
@@ -294,8 +291,7 @@ export function alreadyOffLines(
     if (!held) return [];
     const overridden = overriddenRecordingLine(projectDir, name, label, target, env, true);
     if (overridden !== null) return [overridden];
-    const offer = target === "global" ? null : widerPlaceOffer(projectDir, name, "project", env);
-    return [`The ${label}${settingPurpose(label)} is already off ${where(target)}.${offer ? ` ${offer}` : ""}`];
+    return [`The ${label}${settingPurpose(label)} is already off ${where(target)}.`];
   });
 }
 
@@ -383,12 +379,18 @@ export function stillRecordedLine(name: string, file: string): string {
  * the line names the file and that changing it changes it, as a team's lock is
  * said, or at their own terminal the command. The environment and a command's
  * on are stillOffLine's.
+ *
+ * `askWork`: nothing about the piece of work changes with this call, so a
+ * cleared entry is not called "back on" while the work itself keeps the setting
+ * off. The setter leaves it false: it asks before it saves its new value, and
+ * would read the old one.
  */
 export function backOnLine(
   projectDir: string,
   name: string | undefined,
   theirs: boolean,
   env: NodeJS.ProcessEnv = process.env,
+  askWork = false,
 ): string | null {
   const subject = name === undefined ? null : backOnSubject(name);
   const by = name === undefined || subject === null ? null : keptOffBy(projectDir, name, env);
@@ -402,6 +404,8 @@ export function backOnLine(
     return stillOffLine(projectDir, name, "keeps", env);
   }
   if (by.every((target) => target === "local")) {
+    const held = askWork ? heldOffByWork(projectDir, name as RecordableProjectBypass, env) : null;
+    if (held !== null) return clearedButHeldLine(subject, "local", held.source);
     return `${capitalized(subject.said)} ${subject.is} back on: ${local} had kept ${subject.it} off for this project, ` +
       `and that entry is cleared.`;
   }
@@ -418,10 +422,11 @@ export function backOnLine(
  * this machine's records one of the switches: each is turned back on the way
  * the setter turns it on (backOnLine), so the same words never change the
  * team's file from one path and leave it alone on another. Turning a check back
- * on never waits for the person's words, so each counts as theirs. Null when
- * only the person's own file records them, for a switch with no line of its own
- * (usage tracking), or at the person's own terminal: the command then clears
- * as typed.
+ * on never waits for the person's words, so each counts as theirs. Unlike the
+ * setter, this clear leaves the piece of work as it is, so a setting the work
+ * keeps off is said so. Null when only the person's own file records them, for
+ * a switch with no line of its own (usage tracking), or at the person's own
+ * terminal: the command then clears as typed.
  */
 export function backOnFromChatLines(
   projectDir: string,
@@ -432,7 +437,7 @@ export function backOnFromChatLines(
   if (commandAtPersonsTerminal(env) || unique.some((name) => backOnSubject(name) === null)) return null;
   if (unique.every((name) => chatTurnsBackOn(recordedIn(projectDir, name)))) return null;
   return unique.map((name) =>
-    backOnLine(projectDir, name, true, env) ?? unrecordedSwitchLine(projectDir, name as RecordableProjectBypass, env)
+    backOnLine(projectDir, name, true, env, true) ?? unrecordedSwitchLine(projectDir, name as RecordableProjectBypass, env)
   );
 }
 
@@ -458,14 +463,27 @@ function keptOffInFiles(projectDir: string, files: readonly SettingsTarget[], sa
 }
 
 // How a line names the setting a switch turns off: a check by its label and
-// what it is for; sensors and learnings, which take no decision from the
-// person and so stay out of the switch-off notices, by their own names.
+// what it is for; sensors, learnings and collaborators, which take no decision
+// from the person and so stay out of the switch-off notices, by their own names.
 function backOnSubject(name: string): { said: string; is: "is" | "are"; it: "it" | "them" } | null {
   const label = PERSON_CHECK_SWITCH_LABELS[name as RecordableProjectBypass];
   if (label !== undefined) return { said: `the ${label}${settingPurpose(label)}`, is: "is", it: "it" };
   if (name === "AIDLC_DISABLE_SENSORS") return { said: "sensors", is: "are", it: "them" };
   if (name === "AIDLC_DISABLE_LEARNINGS") return { said: "learnings", is: "are", it: "them" };
+  if (name === "AIDLC_DISABLE_COLLABORATORS") return { said: "collaborators", is: "are", it: "them" };
   return null;
+}
+
+// A switch that is cleared while the piece of work keeps its setting off, with
+// the offer to turn it on for that work too.
+function clearedButHeldLine(
+  subject: NonNullable<ReturnType<typeof backOnSubject>>,
+  target: SettingsTarget,
+  source: string,
+): string {
+  const named = subject.said.startsWith("the ") ? subject.said : `the ${subject.said}`;
+  return `${capitalized(named)} switch is cleared ${where(target)}, but ${subject.is === "is" ? "it stays" : "they stay"} ` +
+    `off for this piece of work: ${source}. Do you want ${subject.it} on for this piece of work too?`;
 }
 
 function capitalized(text: string): string {
@@ -653,7 +671,9 @@ export function markSwitchOffNoticesSaid(projectDir: string, env: NodeJS.Process
 /**
  * Record how `config flags` changed the switches in one settings file, after
  * the write succeeded, and return what the person should read now: a line for
- * each check it turned off, and one for each it turned back on. A check it
+ * each check it turned off, and one for each it turned back on. A cleared
+ * switch that is not one of the person's checks (sensors, learnings) gets a line
+ * only while the piece of work alone still keeps its setting off. A check it
  * recorded off that the environment keeps from turning off gets the line that
  * says so (overriddenRecordingLine). A caller that already names the other
  * files still recording a cleared switch passes `otherFiles: false`, so the
@@ -673,7 +693,14 @@ export function recordSwitchChange(
   const after = new Set<string>(next?.flags?.bypasses ?? []);
   const added = PERSON_CHECK_SWITCHES.filter((name) => after.has(name) && !before.has(name));
   const removed = PERSON_CHECK_SWITCHES.filter((name) => before.has(name) && !after.has(name));
-  if (added.length === 0 && removed.length === 0) return [];
+  const heldLines = [...before].flatMap((recorded) => {
+    const name = recorded as RecordableProjectBypass;
+    const subject = backOnSubject(name);
+    if (after.has(name) || subject === null || PERSON_CHECK_SWITCHES.includes(name)) return [];
+    const held = heldByWorkAlone(projectDir, name, env);
+    return held === null ? [] : [clearedButHeldLine(subject, target, held.source)];
+  });
+  if (added.length === 0 && removed.length === 0) return heldLines;
   // Their words are behind a switch the agent set from their chat only through
   // the message the command named, proved theirs; with none named the record
   // claims nothing of theirs. A command they ran themselves, at their own
@@ -707,13 +734,9 @@ export function recordSwitchChange(
   const off = switchesOff(projectDir, env);
   // They ran the command that turned these off a moment ago, so each line states
   // where that leaves them and that the way back is there, and puts nothing of
-  // theirs back to them; it ends with the one wider place, when there is one.
+  // theirs back to them.
   const lines = off.filter((item) => added.includes(item.name))
-    .map((item) => {
-      const line = switchOffLine(item, new Date(), "statement");
-      const offer = item.target === "global" ? null : widerPlaceOffer(projectDir, item.name, "project", env);
-      return offer ? `${line} ${offer}` : line;
-    });
+    .map((item) => switchOffLine(item, new Date(), "statement"));
   for (const name of added) {
     const label = PERSON_CHECK_SWITCH_LABELS[name];
     const overridden = label === undefined ? null : overriddenRecordingLine(projectDir, name, label, target, env, false);
@@ -727,14 +750,14 @@ export function recordSwitchChange(
     if (still !== null) {
       lines.push(still);
     } else {
-      const held = heldOffByWork(projectDir, name);
+      const held = heldOffByWork(projectDir, name, env);
       lines.push(held === null
         ? `The ${label} is on again ${where(target)}.`
-        : `The ${label}${settingPurpose(label)} switch is cleared ${where(target)}, but it stays off for this ` +
-          `piece of work: ${held.source}. Do you want it on for this piece of work too?`);
+        // Only the person's checks reach here, and each has a subject.
+        : clearedButHeldLine(backOnSubject(name)!, target, held.source));
     }
   }
-  return lines;
+  return [...lines, ...heldLines];
 }
 
 /**
@@ -755,30 +778,52 @@ export function unrecordedSwitchLine(
     return `${named}, but it is off: ${name}=1 is set in the environment this command ran in. ` +
       "Start the editor or CLI without it to turn the check back on.";
   }
-  const held = heldOffByWork(projectDir, name);
+  const held = heldOffByWork(projectDir, name, env);
   if (held !== null) return `${named}, but it is off for this piece of work: ${held.source}.`;
   return `The ${label}${settingPurpose(label)} is not off for this project, so there is nothing to turn back on.`;
 }
 
-// What still keeps a check off for the open piece of work once its switch is
-// cleared, in the words `config get` shows: its scope or its Guard Policy.
-// Null when nothing does, or nothing can be read: it only words a line.
-function heldOffByWork(projectDir: string, name: RecordableProjectBypass): { source: string; key: string } | null {
+// The piece of work's hold on a setting nothing else keeps off any more: null
+// while the environment or a settings file still does. A cleared switch's line
+// and the open work line both ask here.
+export function heldByWorkAlone(
+  projectDir: string,
+  name: RecordableProjectBypass,
+  env: NodeJS.ProcessEnv,
+): { source: string; key: string } | null {
+  return keptOffBy(projectDir, name, env) === null ? heldOffByWork(projectDir, name, env) : null;
+}
+
+// `changeControlSourceLabel` adds "from " to other sources (such as `scope bugfix`
+// and already-worded Guard Policy strings), so only the two bare ones are reworded.
+function workSourceLabel(source: string): string {
+  return source === "you" || source === "command" ? changeControlSourceLabel(source) : source;
+}
+
+// What still keeps a setting off for the open piece of work once its switch is
+// cleared, in the words `config get` shows: its scope, its saved value or its
+// Guard Policy. Null when nothing does, or nothing can be read: it only words a
+// line.
+function heldOffByWork(
+  projectDir: string,
+  name: RecordableProjectBypass,
+  env: NodeJS.ProcessEnv,
+): { source: string; key: string } | null {
   try {
     const state = readStateFile(projectDir);
     if (!state) return null;
     const fence = SWITCHABLE_GUARD_FENCES.find((item) => GUARD_FENCE_ENV[item] === name);
     if (fence !== undefined && fence !== "plan-approval") {
       const resolved = resolveFences(resolveGuardPolicy(projectDir, state), state)[fence];
-      return resolved.value === "off" ? { source: resolved.source, key: `guard.${fence}` } : null;
+      return resolved.value === "off" ? { source: workSourceLabel(resolved.source), key: `guard.${fence}` } : null;
     }
-    for (const key of ["plan_approval", "summary_confirmation"] as const) {
+    for (const key of CEREMONY_KEYS) {
       if (CEREMONY_ENV[key] !== name) continue;
-      const resolved = resolveCeremony(key, getField(state, "Scope"), state);
+      const resolved = resolveCeremony(key, getField(state, "Scope"), state, env, projectDir);
       if (resolved.value !== "off") return null;
       // Guard Policy strict in memory keeps plan approval on whatever the work says.
       if (key === "plan_approval" && memoryGuardPolicyDeclarations(projectDir).some((item) => item.value === "strict")) return null;
-      return { source: resolved.source, key: key.replace("_", "-") };
+      return { source: workSourceLabel(resolved.source), key: key.replace("_", "-") };
     }
   } catch {
     // Unreadable work state keeps the plain line.

@@ -34,12 +34,14 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import {
   reviewArtifactFingerprint,
   resolveStage,
+  supportAgentsAtOpenGate,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   AIDLC_SRC,
@@ -1066,7 +1068,7 @@ describe("t236 ensemble evidence gate — mob approval requires contribution fil
     );
     writeFileSync(
       join(draftDir, "discovered-rules.md"),
-      "# Discovered Rules\n\n## Mandated\n\n- Keep the greeter's output on one line\n\n## Forbidden\n\n- No new dependencies\n",
+      "# Discovered Rules\n\n## Mandated\n\n- ALWAYS keep the greeter's output on one line\n\n## Forbidden\n\n- NEVER add new dependencies\n",
       "utf-8",
     );
     const opened = runReport(proj, ["--stage", "practices-discovery", "--result", "awaiting-approval"]);
@@ -1309,7 +1311,7 @@ describe("t236 an approval given with the collaborators switch stands", () => {
     );
     writeFileSync(
       discoveredRules,
-      "# Discovered Rules\n\n## Mandated\n\n- Keep the greeter's output on one line\n\n## Forbidden\n\n- No new dependencies\n",
+      "# Discovered Rules\n\n## Mandated\n\n- ALWAYS keep the greeter's output on one line\n\n## Forbidden\n\n- NEVER add new dependencies\n",
       "utf-8",
     );
 
@@ -1330,5 +1332,198 @@ describe("t236 an approval given with the collaborators switch stands", () => {
     const before = mutationSnapshot(proj);
     const approved = runReport(proj, ["--stage", "practices-discovery", "--result", "approved", "--user-input", APPROVE_WORDS]);
     expectApprovalCommitted(proj, approved, before, "practices-discovery");
+  });
+
+  // The switch of a settings file, or the variable, moves at the open gate, with
+  // no row to say so. A stage with collaborator notes opened its gate with a note
+  // of every declared specialist or, its lead alone, with none: the notes folder
+  // says which, so the approval stands whichever way the switch moved.
+  const SWITCH = "AIDLC_DISABLE_COLLABORATORS";
+  const SWITCHED_OFF = { [SWITCH]: "1" };
+  const SWITCHED_ON = { [SWITCH]: undefined };
+  const NOTES_STAGES = [
+    { stage: "user-stories", mode: "mob", supports: MOB_SUPPORTS },
+    { stage: "practices-discovery", mode: "subagent", supports: PRACTICES_SUPPORTS },
+  ];
+
+  function draftPractices(proj: string): { team: string; rules: string } {
+    const dir = join(seededRecordDir(proj), "inception", "practices-discovery");
+    mkdirSync(dir, { recursive: true });
+    const team = join(dir, "team-practices.md");
+    const rules = join(dir, "discovered-rules.md");
+    writeFileSync(team, "# Team Practices\n\n## Testing Posture\n\n- **Methodology**: test-after\n- **Ordering**: one sentence.\n");
+    writeFileSync(rules, "# Discovered Rules\n\n## Mandated\n\n- ALWAYS keep the output on one line\n\n## Forbidden\n\n- NEVER add new dependencies\n");
+    return { team, rules };
+  }
+
+  function started(stage: string, supports: string[]): string {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    writeFileSync(seededStateFile(proj), stage === "user-stories" ? inceptionState("[-]") : practicesState("[-]"));
+    seedAidlcMemory(proj);
+    if (stage === "practices-discovery") {
+      appendAuditEvent(proj, "STAGE_STARTED", "2026-07-17T14:01:00Z", { Stage: stage, Agent: "aidlc-pipeline-deploy-agent" });
+      draftPractices(proj);
+    }
+    for (const agent of supports) writeContribution(proj, agent, undefined, "inception", stage);
+    if (stage === "user-stories") recordReview(proj);
+    return proj;
+  }
+
+  function waiting(stage: string, supports: string[], env: Record<string, string | undefined>): string {
+    const proj = started(stage, supports);
+    const opened = runReport(proj, ["--stage", stage, "--result", "awaiting-approval"], env);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toContain(`- [?] ${stage} — EXECUTE`);
+    return proj;
+  }
+
+  function promote(proj: string, env: Record<string, string | undefined>): { rc: number; out: string } {
+    const dir = join(seededRecordDir(proj), "inception", "practices-discovery");
+    const result = spawnSync(
+      BUN,
+      [STATE, "practices-promote", "--team-practices", join(dir, "team-practices.md"),
+        "--discovered-rules", join(dir, "discovered-rules.md"), "--project-dir", proj],
+      { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: { ...process.env, ...env } },
+    );
+    return { rc: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  }
+
+  const approve = (proj: string, stage: string, env: Record<string, string | undefined>, words = "Approve"): Directive =>
+    runReport(proj, ["--stage", stage, "--result", "approved", "--user-input", words], env);
+
+  // Practices Discovery saves its practices between the approval and its record.
+  function approvalStands(proj: string, stage: string, env: Record<string, string | undefined>, words: string): void {
+    if (stage === "practices-discovery") {
+      const saved = promote(proj, env);
+      expect(saved.rc, saved.out).toBe(0);
+    }
+    const before = mutationSnapshot(proj);
+    expectApprovalCommitted(proj, approve(proj, stage, env, words), before, stage);
+  }
+
+  function refusedForNotes(proj: string, stage: string, env: Record<string, string | undefined>, named: string[], unnamed: string[] = []): void {
+    const before = readFileSync(seededStateFile(proj), "utf-8");
+    const approved = approve(proj, stage, env);
+    expect(approved.kind).toBe("error");
+    expect(approved.message).toContain("collaborator notes are missing or incomplete");
+    for (const agent of named) expect(approved.message).toContain(agent);
+    for (const agent of unnamed) expect(approved.message).not.toContain(agent);
+    expect(eventCount(auditText(proj), "GATE_APPROVED")).toBe(0);
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
+  }
+
+  const noteOf = (proj: string, stage: string, agent: string): string => join(contribDir(proj, "inception", stage), `${agent}.md`);
+
+  for (const { stage, mode, supports } of NOTES_STAGES) {
+    test(`${stage}: finished alone, the switch gone at the approval: the approval stands and no note is owed`, () => {
+      const proj = waiting(stage, [], SWITCHED_OFF);
+      approvalStands(proj, stage, SWITCHED_ON, APPROVE_WORDS);
+      expect(existsSync(contribDir(proj, "inception", stage))).toBe(false);
+    });
+
+    test(`${stage}: finished with the specialists, the switch on at the approval: the approval stands`, () => {
+      approvalStands(waiting(stage, supports, SWITCHED_ON), stage, SWITCHED_OFF, "Approve");
+    });
+
+    test(`${stage}: one note removed while the gate waits is still named`, () => {
+      const proj = waiting(stage, supports, SWITCHED_ON);
+      rmSync(noteOf(proj, stage, supports[0]));
+      refusedForNotes(proj, stage, SWITCHED_ON, [supports[0]], supports.slice(1));
+    });
+
+    // Given up for the reading above: a stage whose notes are all gone looks like
+    // one its lead worked alone.
+    test(`${stage}: every note removed while the gate waits is not caught`, () => {
+      const proj = waiting(stage, supports, SWITCHED_ON);
+      for (const agent of supports) rmSync(noteOf(proj, stage, agent));
+      approvalStands(proj, stage, SWITCHED_ON, "Approve");
+    });
+
+    test(`${stage}: before the gate the notes are owed as the switch stands`, () => {
+      const proj = started(stage, []);
+      const opened = runReport(proj, ["--stage", stage, "--result", "awaiting-approval"], SWITCHED_ON);
+      expect(opened.kind).toBe("error");
+      expect(opened.message).toContain("collaborator notes are missing or incomplete");
+      expect(eventCount(auditText(proj), "STAGE_AWAITING_APPROVAL")).toBe(0);
+    });
+
+    test(`${stage}: Request Changes after the switch went: the revision owes every note`, () => {
+      const proj = waiting(stage, [], SWITCHED_OFF);
+      const rejected = runReport(proj, ["--stage", stage, "--result", "rejected", "--user-input", "Request Changes"], SWITCHED_ON);
+      expect(rejected.kind, rejected.message).not.toBe("error");
+      const revised = runReport(proj, ["--stage", stage, "--result", "revised"], SWITCHED_ON);
+      expect(revised.kind).toBe("error");
+      for (const agent of supports) expect(revised.message).toContain(`${agent} (no contribution file)`);
+    });
+
+    // `next` shows the gate as it was opened. The step is built for the switch as
+    // it stands, so beside gate_only it lists the specialists, as on any switch.
+    test(`${stage}: the switch gone while the gate waits: next shows the gate again, and a wait for the notes is over at once`, () => {
+      const proj = waiting(stage, [], SWITCHED_OFF);
+      const env = { ...process.env, ...SWITCHED_ON };
+      const waited = spawnSync(BUN, [ORCH, "wait", "--stage", stage, "--for", "collaborators", "--timeout", "1", "--project-dir", proj], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env,
+      });
+      expect(waited.stdout, waited.stderr).toContain('"status":"settled"');
+      const shown = runOrchestrateNext(ORCH, proj, [], { cwd: proj, env });
+      expect(shown.directive?.kind, shown.out).toBe("run-stage");
+      expect(shown.directive?.stage).toBe(stage);
+      expect(shown.directive?.gate_only).toBe(true);
+      expect(shown.directive?.support_agents).toEqual(supports);
+    });
+
+    // The rule itself: who the open gate owes with the switch on (off) and without it (on).
+    test(`${stage}: the rule reads the notes folder at an open gate only`, () => {
+      const node = { slug: stage, phase: "inception", mode, support_agents: supports };
+      const owed = (proj: string): { off: string[]; on: string[] } => {
+        const content = readFileSync(seededStateFile(proj), "utf-8");
+        const ask = (env: NodeJS.ProcessEnv): string[] => supportAgentsAtOpenGate(proj, node, "enterprise", content, env);
+        return { off: ask({ ...process.env, ...SWITCHED_OFF }), on: ask({ ...process.env, ...SWITCHED_ON }) };
+      };
+      const current = { off: [], on: supports };
+      const proj = started(stage, []);
+      expect(owed(proj)).toEqual(current);
+      const later = (seconds: number): string => new Date(Date.now() + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+      appendAuditEvent(proj, "STAGE_AWAITING_APPROVAL", later(10), { Stage: stage, Recovered: "true" });
+      expect(owed(proj)).toEqual(current);
+      appendAuditEvent(proj, "STAGE_AWAITING_APPROVAL", later(20), { Stage: stage });
+      expect(owed(proj)).toEqual({ off: [], on: [] });
+      // A stage handed in without its phase has no notes folder to read.
+      const { phase: _phase, ...bare } = node;
+      expect(supportAgentsAtOpenGate(proj, bare, "enterprise", readFileSync(seededStateFile(proj), "utf-8"), { ...process.env, ...SWITCHED_ON }))
+        .toEqual(supports);
+      writeContribution(proj, supports[0], "no marker line", "inception", stage);
+      expect(owed(proj)).toEqual(current);
+      for (const agent of supports) writeContribution(proj, agent, undefined, "inception", stage);
+      expect(owed(proj)).toEqual(current);
+    });
+  }
+
+  test("Practices Discovery: the switch kept in the project's file, taken out by the setter for the person's words: promotion and approval go through", () => {
+    const stage = "practices-discovery";
+    const proj = started(stage, []);
+    const env = { CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, ...SWITCHED_ON };
+    const file = join(proj, "aidlc.settings.local.json");
+    const hears = (words: string): string => {
+      const hook = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: { ...process.env, ...env },
+        input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t236-switch", cwd: proj, prompt: words }),
+      });
+      expect(hook.status, `${hook.stdout ?? ""}${hook.stderr ?? ""}`).toBe(0);
+      const ids = [...auditText(proj).matchAll(/\*\*Message Id\*\*: (\S+)/g)];
+      return ids[ids.length - 1][1];
+    };
+    writeFileSync(file, `${JSON.stringify({ schemaVersion: 1, flags: { schemaVersion: 1, bypasses: [SWITCH] } }, null, 2)}\n`);
+    hears("Only the lead agent in this project");
+    const opened = runReport(proj, ["--stage", stage, "--result", "awaiting-approval"], env);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+    const id = hears(APPROVE_WORDS);
+    const setter = spawnSync(BUN, [UTILITY, "config-change", "--collaborators", "on", "--message", id, "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: { ...process.env, ...env },
+    });
+    expect(setter.status, `${setter.stdout ?? ""}${setter.stderr ?? ""}`).toBe(0);
+    expect(readFileSync(file, "utf-8")).not.toContain(SWITCH);
+    approvalStands(proj, stage, env, APPROVE_WORDS);
   });
 });
