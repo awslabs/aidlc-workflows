@@ -1122,7 +1122,8 @@ both are shown, and the text the lead puts together from them is approved as
 written with `--file <that text>`. The lead can change a shared input themselves, with no team
 proposing it: they say the change or edit their copy, their own words approve it, and the agent
 runs `amend --input <file> [--file <their text>]`; it goes on the plan as an approved change does,
-and each team building with it hears it once. When the plan and every team already have that text,
+and each team building with it hears it once, or, with a change of its own in its copy, is asked
+whether to compare the two. When the plan and every team already have that text,
 nothing is sent. An approved change is written into the lead's project's
 record with `SHARED_INPUT_AMENDED` for each stage there that used it, and goes
 onto the claim of every Unit whose stages read it; a team it did not reach is

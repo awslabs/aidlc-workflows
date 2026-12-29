@@ -1240,10 +1240,11 @@ fact, and the others hear the offer to redo a stage that used it:
 Functional Design as it is and carrying on. Do you want me to redo it with the
 new requirements?"
 A team that edited its own copy and never sent that edit to the lead keeps its copy as
-it left it: the new version is put beside it (`<file>.from-lead.md`), said once,
-and when its result comes to the lead's project the lead hears once that the team's copy has its
-own edit, made on the version before the change. The same goes for a turned-down
-text the team put back in its copy.
+it left it: the new version is put beside it (`<file>.from-lead.md`), and the team is
+asked once whether to compare the two before the build goes on. When it keeps its own
+text without the change, the lead hears once, when its result comes to the lead's
+project, that the team's copy has its own edit, made on the version before the change.
+The same goes for a turned-down text the team put back in its copy.
 A team whose Unit was
 already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A

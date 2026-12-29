@@ -2774,7 +2774,7 @@ function handlePark(args: string[]): void {
 // on record. With the hooks running, every chat's message is, the grant's
 // included. A row naming no chat counts as this chat's, as personTurnStands
 // reads it, and a chat the engine cannot name proves nothing.
-function noMessageOfThisChat(pd: string): boolean {
+export function noMessageOfThisChat(pd: string): boolean {
   try {
     const chat = resolveInvokingSessionId(pd);
     if (chat === null) return false;

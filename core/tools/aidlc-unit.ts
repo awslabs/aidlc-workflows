@@ -30,6 +30,7 @@ import {
 import { QUESTION_TYPE_FIELD } from "./aidlc-questions.ts";
 import { completedUnits, scopeStampLanded, unitProgressTable, unitRowMerged } from "./aidlc-unit-landing.ts";
 import { gitUserName, personGitNameField } from "./aidlc-git-name.ts";
+import { markdownBlocks } from "./aidlc-markdown.ts";
 import {
   managedBlockMarkers,
   markedPart,
@@ -15396,6 +15397,13 @@ export function quotedWhole(text: unknown): string | null {
   return quoted === '""' ? null : quoted;
 }
 
+// A line of a file, quoted whole but for the mark that makes it a list item, a heading or a quote.
+export function quotedLine(line: string): string | null {
+  const { kind, contentStart } = markdownBlocks(line).lines[0];
+  const text = line.slice(contentStart);
+  return quotedWhole(kind === "heading" ? text.replace(/^#+[ \t]*/, "") : text);
+}
+
 // Puts `dir` on the Unit's `branch` as the person's own hands would, before
 // anything is committed there: an existing branch switched to with their
 // changes riding along (switchOntoUnitBranch); else a new one from
@@ -18105,7 +18113,7 @@ export function reopenTurnedDownBuild(
 }
 
 // Each shared input's version as this build last took it from the home (at
-// the take, then each amendment it took), and the inputs whose own edit it kept
+// the take, then each amendment it took), and the inputs whose copy it kept
 // over a newer version: what the team's copy is told apart by, and what its
 // result says to the lead. Kept in the build's engine folder, never committed.
 const INPUTS_TAKEN_FILE = "inputs-taken.json";
@@ -18127,7 +18135,7 @@ function inputsTaken(record: string): Map<string, string> {
   return taken;
 }
 
-// `fingerprint` null: the team's own edit of `input` is kept over the new version.
+// `fingerprint` null: the team's copy of `input` is kept over the new version.
 function noteInputTaken(record: string, input: string, fingerprint: string | null): void {
   const file = inputsTakenFile(record);
   if (fingerprint === null) file.kept = [...new Set([...file.kept, input])];
@@ -18143,7 +18151,7 @@ function noteInputTaken(record: string, input: string, fingerprint: string | nul
   }
 }
 
-// The inputs whose own edit this build kept over the home's newer version.
+// The inputs whose copy this build kept over the home's newer version.
 export function inputsKeptOverNewer(record: string): string[] {
   return inputsTakenFile(record).kept;
 }
@@ -18156,11 +18164,13 @@ const besideOf = (path: string): string => `${path.replace(/\.md$/, "")}.from-le
 // that used it read as current, on every Guard Policy; a copy the team edited
 // since it took it, other than the text it proposed (`proposedHere`, a
 // turned-down one only until that answer is settled here), stays as they left
-// it, with the new version beside it and their result saying so to the lead. A
+// it, with the new version beside it and their result saying so to the lead; so
+// does one kept that way before, also where it is the text taken last. A
 // version taken already is not newer: a copy that differs from it is the team's
 // own edit since, which the send question asks about. The one line to say, or
 // null when there is nothing new. `how.by` names who put the change on the plan
-// (amendedBy), asked only when a line is said.
+// (amendedBy), asked only when a line is said. The line of a copy that stays
+// names its input (`asks`): none is said where the change is in that copy (sayBuildNotes).
 function takeNewerInput(
   projectDir: string,
   record: string,
@@ -18170,24 +18180,34 @@ function takeNewerInput(
   how: { at: string; done: boolean; pushed: boolean; proposedHere: boolean; by: () => string | null },
   // A done Unit's changed inputs, with who changed each, gathered for one follow-up offer for all.
   doneNames?: Array<{ name: string; by: string | null }>,
-): string | null {
+): string | { line: string; asks: string } | null {
   const path = join(record, ...input.split("/"));
   // The copy already holds it (the team's own change, approved as it was):
   // taken, so the next newer version is read against it, not as their edit.
+  // Where the lead went back to a text the team had kept, it was taken before
+  // and only the list still says that it is kept over a newer one.
   if (existsSync(path) && textFingerprint(readFileSync(path, "utf-8")) === textFingerprint(text)) {
-    if (inputsTaken(record).get(input) !== textFingerprint(text)) noteInputTaken(record, input, textFingerprint(text));
+    if (inputsTaken(record).get(input) !== textFingerprint(text) || inputsKeptOverNewer(record).includes(input)) {
+      noteInputTaken(record, input, textFingerprint(text));
+    }
     return null;
   }
   const name = inputName(input);
   const taken = inputsTaken(record).get(input);
   if (taken === textFingerprint(text)) return null;
-  if (!how.proposedHere && existsSync(path) && taken !== undefined && textFingerprint(readFileSync(path, "utf-8")) !== taken) {
+  const held = existsSync(path) ? textFingerprint(readFileSync(path, "utf-8")) : null;
+  // Kept over a newer version, the text taken last is the team's choice, as an edit of theirs is.
+  const theirs = held === taken ? inputsKeptOverNewer(record).includes(input) : !how.proposedHere;
+  if (held !== null && taken !== undefined && theirs) {
+    // Once this version was asked about, the file beside the copy is the question's to write, then the person's.
+    if (engineAskMark(projectDir, leadChangeAskName(input, textFingerprint(text))) !== null) return null;
     const beside = besideOf(path);
     if (existsSync(beside) && textFingerprint(readFileSync(beside, "utf-8")) === textFingerprint(text)) return null;
     writeFileSync(beside, text, "utf-8");
     noteInputTaken(record, input, null);
-    return `${changedInThePlan(how.by(), `the ${name}`)}, and your copy has your own edits, so I kept yours as you left it and put ` +
+    const line = `${changedInThePlan(how.by(), `the ${name}`)}, and your copy has your own edits, so I kept yours as you left it and put ` +
       `the new version beside it, at ${relative(projectDir, beside).split(sep).join("/")}: compare the two and keep what you want.`;
+    return how.done ? line : { line, asks: input };
   }
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text, "utf-8");
@@ -18211,6 +18231,44 @@ function takeNewerInput(
       `I'm keeping ${stage} as it is and carrying on. Do you want me to redo it with the new ${name}?`;
   }
   return `${changedInThePlan(how.by(), `the ${name}`)}; ${unit} uses the new version from here.`;
+}
+
+// The marks of the question whether to compare one version of the lead's with the copy (unitLeadChangeAsk): that it was
+// put, and with "-said" that the build went on from the copy, after a reply or where none could be noted.
+export function leadChangeAskName(input: string, version: string, said: "" | "-said" = ""): string {
+  return `unit-lead-change-${input.replace(/[^A-Za-z0-9.-]+/g, "_")}-${version.slice("sha256:".length, 19)}${said}.json`;
+}
+
+// The lead's changes that this build's own text of a shared input stands over, each at its newest version, in the
+// claim's order. `change` is null where the text the copy was made on is not to be read here; `missing` are its new
+// lines the copy does not have. None for a change the build has gone on over (the "-said" mark), one that is in the copy
+// already, one whose input the team has a change of its own waiting on, or a Unit that is done.
+export function leadChangesOverKept(projectDir: string, stateContent: string) {
+  const [build, record] = [unitBuildOf(stateContent), recordDir(projectDir)];
+  const kept = record === null ? [] : inputsKeptOverNewer(record);
+  // Before any git read: most builds keep nothing, and this runs at every step.
+  if (build === null || record === null || kept.length === 0) return [];
+  const { space, intent } = resolveWorkflowSelection(projectDir);
+  const view = intent === null ? null : buildClaimHere(projectDir, { space, dirName: intent });
+  if (view === null || view.payload.done === true) return [];
+  // The build's own work is the active one here, so the plan is found by the lead's (as amendedBy does).
+  const tip = isGitAddress(build.homeLocation) ? planCommitOf(projectDir, copyOf(build.homeLocation, planRecordRef(idSuffix(build.homeWork)))) : "";
+  return (view.payload.amendments ?? []).filter(({ input }) => kept.includes(input)).flatMap((amendment) => {
+    const { input } = amendment;
+    const copy = join(record, ...input.split("/"));
+    const taken = inputsTaken(record).get(input);
+    const text = amendmentText(projectDir, amendment);
+    if (taken === undefined || text === null || !existsSync(copy) ||
+      (view.payload.proposals ?? []).some((entry) => entry.input === input && entry.answer === undefined)) return [];
+    const [version, mine] = [textFingerprint(text), readFileSync(copy, "utf-8")];
+    if (version === taken || version === textFingerprint(mine) || engineAskMark(projectDir, leadChangeAskName(input, version, "-said")) !== null) return [];
+    const atTake = recordText(projectDir, view.payload.base_oid, `inputs/${input}`);
+    const from = atTake !== null && textFingerprint(atTake) === taken ? atTake : inputAtVersion(projectDir, tip, input, taken);
+    const change = from === null ? null : linesChanged(from, text);
+    if (changeIsIn(change, mine)) return [];
+    const missing = change === null ? [] : change.added.filter((line) => !change.moved.includes(line) && !writtenLines(mine).includes(line));
+    return [{ input, version, text, change, missing, by: () => amendedBy(projectDir, build, amendment), copy, beside: besideOf(copy) }];
+  });
 }
 
 // Who changed an input on the plan, as a line opens with it: by name, or with nobody named where the plan's history
@@ -18295,7 +18353,7 @@ function settleTurnedDown(
   if (!local) return { tail: `I can't open your copy. Please check it: ${shown}` };
   const { path, bytes, taken } = local;
   const copy = textFingerprint(bytes.toString("utf-8"));
-  if (copy === taken) return {};
+  if (copy === taken && !inputsKeptOverNewer(record).includes(input)) return {};
   const edited = { tail: `You've changed your copy since you asked, so I left it alone and I'm carrying on with it: ${shown}` };
   if (rejected === null || textFingerprint(rejected) !== copy) return edited;
   const unchanged = {
@@ -18365,11 +18423,11 @@ const CARRYING_ON = "I'm carrying on with the approved one.";
 // under the call that looked, each time it misses, whatever the chat heard
 // before.
 export function buildClaimNotes(projectDir: string, stateContent: string, sessionId?: string):
-  Array<string | { line: string; once?: string; as?: string; reply?: true; look?: true }> {
+  Array<string | { line: string; once?: string; as?: string; reply?: true; look?: true; asks?: string }> {
   const build = unitBuildOf(stateContent);
   if (build === null) return [];
   const space = buildHomeSpace(projectDir, build);
-  const lines: Array<string | { line: string; once?: string; as?: string; reply?: true; look?: true }> = [];
+  const lines: Array<string | { line: string; once?: string; as?: string; reply?: true; look?: true; asks?: string }> = [];
   if (!isReadOnlyEngineProbe()) {
     let home: HomeWork | null = null;
     try {
@@ -19107,6 +19165,11 @@ interface LinesChanged {
   gone: string[];
   // Where lines went and none came: the line before and the line after, "" at the text's own ends.
   closed: Array<[before: string, after: string]>;
+  // Went in one place and came in another: one line changed each, and none taken out.
+  moved: string[];
+  // How many lines changed, and how many of them were taken out, each place where the two texts differ by itself.
+  changed: number;
+  takenOut: number;
 }
 
 // A text's lines as a person reads a change by them: whole lines, with blank ones, indents and line ends aside.
@@ -19129,7 +19192,8 @@ export function linesChanged(from: string, to: string): LinesChanged | null {
       kept[i * width + j] = old[i] === now[j] ? kept[(i + 1) * width + j + 1] + 1 : Math.max(kept[(i + 1) * width + j], kept[i * width + j + 1]);
     }
   }
-  const change: LinesChanged = { now, added: [], gone: [], closed: [] };
+  const change: LinesChanged = { now, added: [], gone: [], closed: [], moved: [], changed: 0, takenOut: 0 };
+  const places: Array<[went: string[], came: string[]]> = [];
   let [i, j] = [0, 0];
   while (i < old.length || j < now.length) {
     if (i < old.length && j < now.length && old[i] === now[j]) {
@@ -19137,12 +19201,20 @@ export function linesChanged(from: string, to: string): LinesChanged | null {
       j++;
       continue;
     }
-    const cameFrom = j;
+    const [wentFrom, cameFrom] = [i, j];
     while ((i < old.length || j < now.length) && !(i < old.length && j < now.length && old[i] === now[j])) {
       if (j === now.length || (i < old.length && kept[(i + 1) * width + j] >= kept[i * width + j + 1])) change.gone.push(old[i++]);
       else change.added.push(now[j++]);
     }
     if (j === cameFrom) change.closed.push([now[j - 1] ?? "", now[j] ?? ""]);
+    places.push([old.slice(wentFrom, i), now.slice(cameFrom, j)]);
+  }
+  change.moved = change.gone.filter((line) => change.added.includes(line));
+  change.changed = change.moved.length;
+  for (const sides of places) {
+    const [went, came] = sides.map((lines) => lines.filter((line) => !change.moved.includes(line)).length);
+    change.changed += Math.max(went, came);
+    change.takenOut += Math.max(0, went - came);
   }
   return change;
 }

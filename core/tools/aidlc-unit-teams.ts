@@ -1484,8 +1484,8 @@ export interface UnitResult {
   // Record-relative paths of the Unit outputs the home's later stages read,
   // carried as files under result/ in the Unit's record.
   outputs: string[];
-  // Shared inputs the team's own edit was kept for, made on the version before
-  // the home's change (record-relative).
+  // Shared inputs the team's copy was kept for, an edit made on the version before
+  // the home's change or that version itself (record-relative).
   kept_edits?: string[];
   // Of those, each input whose change the lead had turned down and whose copy
   // lacks a later change of the lead's that had arrived at the build: the

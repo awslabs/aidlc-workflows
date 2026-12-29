@@ -889,6 +889,17 @@ export interface AiDlcUpdateAskDirective extends AskDirectiveBase {
   choices: AskChoice[];
 }
 
+// The lead's newer version of a shared input against the copy the team keeps:
+// neither choice has a command, and the two files are the agent's to read.
+export interface UnitLeadChangeAskDirective extends AskDirectiveBase {
+  ask_type: "unit-lead-change";
+  response_route: "command";
+  choices: AskChoice[];
+  unit: string;
+  copy_file: string;
+  lead_file: string;
+}
+
 // A copy a team changed, offered once per its text: send it home for the
 // shared plan's owner to approve, or keep it here only.
 export interface UnitProposeAskDirective extends AskDirectiveBase {
@@ -1055,6 +1066,7 @@ export type AskDirective =
   | UnitTakeAskDirective
   | UnitPushAskDirective
   | UnitTurnedDownAskDirective
+  | UnitLeadChangeAskDirective
   | UnitProposeAskDirective
   | UnitMoveOntoAskDirective
   | UnitMainMovedAskDirective
@@ -1361,6 +1373,8 @@ const ASK_FIELDS = [
   "confirm_command",
   "amend_command",
   "signoff_command",
+  "copy_file",
+  "lead_file",
   "compose_command",
   "scope_commands",
   "select_commands",
@@ -1548,6 +1562,15 @@ export function unitAmendQuestionNote(invocation: string): string {
   return questionNote(invocation) + " Their words answer it: when they approve or turn it down, run amend_command " +
     "with --answer approve or --answer reject, after writing their words, as they typed them, to the file it names with " +
     "your file tool, never a shell; anything else leaves it waiting.";
+}
+
+// The plain note sends the agent on to the next step after a pick with no command, so what the first choice asks of it
+// is said here. Nothing but the agent holds the build while they compare.
+export function unitLeadChangeQuestionNote(invocation: string, unit: string, copyFile: string, leadFile: string): string {
+  const name = (path: string): string => path.split("/").at(-1) ?? path;
+  return `${questionNote(invocation)} When they pick Compare them first: read ${name(copyFile)} and ${name(leadFile)}, tell them in ` +
+    `plain words where the two differ and what each difference means for ${unit}, ask what their copy should have, and end your turn. ` +
+    `When they have said it, change their copy as they say, then run \`${invocation} next\`.`;
 }
 
 // The routing question asked while no piece of work is selected: continue and
@@ -1983,7 +2006,7 @@ export function ceremonyNote(state: "on" | "off", questionsOnly = false): string
 // the numbers: a reply of "2" is read against this order, and the agent
 // renders nothing of its own. One builder, so every question has one shape.
 // Engine questions answered by running the picked choice's command.
-const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
+const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-lead-change", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
 
 export interface AskChoice {
   label: string;
@@ -2163,6 +2186,8 @@ export function withAgentNotes<T extends object>(
       ? `${questionNote(invocation, choices?.length === 1)} ${TEAM_NAME_NOTE}`
       : d.ask_type === "unit-amend"
       ? unitAmendQuestionNote(invocation)
+      : d.ask_type === "unit-lead-change"
+      ? unitLeadChangeQuestionNote(invocation, String(d.unit), String(d.copy_file), String(d.lead_file))
       : d.ask_type === "unit-take"
       ? `${questionNote(invocation, choices?.length === 1)} ${TAKE_SPACE_NOTE}${carryOnNote(d.carry_on as CarryOnCommand[] | undefined)}`
       : typeof d.commit_message_file === "string"
@@ -2479,6 +2504,8 @@ export function validateDirective(obj: unknown): ValidationResult {
         "amend_command",
         "signoff_command",
         "commit_message_file",
+        "copy_file",
+        "lead_file",
       ] as const;
       const rejectUnexpected = (
         askType: string,
@@ -2582,9 +2609,12 @@ export function validateDirective(obj: unknown): ValidationResult {
         // The asks whose question ends in a commit AI-DLC makes for the person.
         const committing = o.ask_type === "unit-push" || o.ask_type === "repos-manifest" || o.ask_type === "unit-to-fork";
         if (committing && o.commit_message_file !== undefined) checkString(o, "commit_message_file", kind, errors);
+        const comparing = o.ask_type === "unit-lead-change";
+        if (comparing) for (const field of ["unit", "copy_file", "lead_file"]) checkString(o, field, kind, errors);
         rejectUnexpected(String(o.ask_type), {
           ...(commandField !== null ? { [commandField]: true } : {}),
           ...(committing ? { commit_message_file: true } : {}),
+          ...(comparing ? { unit: true, copy_file: true, lead_file: true } : {}),
         });
       } else if (o.ask_type === "new-work-routing") {
         if (o.response_route !== "next") {
