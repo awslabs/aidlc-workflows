@@ -6978,7 +6978,7 @@ function resolveConsumes(
 // (`required: false`) input that does not exist simply is not an input — it
 // is dropped from the directive entirely, never flagged as a gap. Each
 // required absent entry is annotated: `expected: true` when no producer of
-// the artifact is on the active scope's path, or every on-path producer has
+// the artifact is on this work's plan, or every on-path producer has
 // audit provenance for a conditional runtime skip. In both cases the producer
 // did not run, so the stage's documented fallback owns the absence.
 // `expected: false` means an on-path producer was not conditionally skipped
