@@ -824,7 +824,7 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
     expect(grid(proj)["test-pro-validation"].stages["build-and-test"]).toBe("SKIP");
     expect(grid(proj)["test-pro-validation"].stages["test-pro-full-suite"]).toBe("EXECUTE");
     const missingLine =
-      "test-pro-full-suite will run without test-pro-regression-suite, because nothing in this plan builds it.";
+      "Full Test Suite Execution will run without test-pro-regression-suite, because nothing in this plan builds it.";
     recordHumanTurn(proj);
 
     const validation = runOrchestrate(proj, ["--scope", "test-pro-validation", "probe the suite"]);

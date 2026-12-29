@@ -171,7 +171,7 @@ These are sensor side-inputs, not `produces:` deliverables (which resolve to
 its regression-suite input comes from `build-and-test`. The stage runs under its
 declared `scopes:` either way. When the chosen plan has no stage that builds the
 regression suite (`test-pro-validation` leaves `build-and-test` out), the plan the
-person sees says so when the workflow starts: "test-pro-full-suite will run without
+person sees says so when the workflow starts: "Full Test Suite Execution will run without
 test-pro-regression-suite, because nothing in this plan builds it."
 
 ### Testing this plugin
