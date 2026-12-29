@@ -1251,10 +1251,11 @@ with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
 words. If the team's copy still holds exactly the turned-down text, AI-DLC puts
 the approved version back, on the computer the change was sent from; a copy
-edited since stays as they left it. A stage made with that text meanwhile is
-named, with the way to have it redone: "Functional Design was made with your
-change to the requirements, and I've left it as it is. Ask me if you want it
-redone with the approved ones."
+edited since stays as they left it, and so does the text they last took from
+the lead and keep over a newer one, on the computer that took it. A stage made
+with the turned-down text meanwhile is named, with the way to have it redone:
+"Functional Design was made with your change to the requirements, and I've left
+it as it is. Ask me if you want it redone with the approved ones."
 
 The lead can also change a shared input themselves, with no team proposing it:
 at their project they say the change, or edit their copy and ask AI-DLC to send

@@ -733,6 +733,7 @@ import {
   proposalRevision,
   proposeAskName,
   waitingChangeOntoNewerNote,
+  takesBack,
   newsNotTakenIn,
   refreshHomeClaims,
   refreshListedHome,
@@ -21573,11 +21574,14 @@ function proposalsWaiting(claim: UnitClaimView | undefined): NonNullable<UnitCla
 
 // A team's proposed change asked of the plan's owner, the question's and the board's offer's one sentence: their words,
 // quoted whole on one line (quotedWhole: a record is written by anyone who can push to it), and where their version is
-// (`at`), where there is one.
-function amendQuestion(claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
+// (`at`), where there is one. An earlier text sent over a newer one is said to be that (takesBack): the lead else approves
+// what reads like any other change, and takes one of their own back for every Unit.
+function amendQuestion(projectDir: string, claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
   const words = quotedWhole(entry.words);
   return `${builderOf(claim)} proposes a change to the ${inputName(entry.input)} for ${claim.unit}` +
     `${words === null ? "" : ` (${words})`}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
+    (takesBack(projectDir, claim, entry) ? `${at !== null ? "It" : "Their version"} is an earlier text of the ${inputName(entry.input)}, chosen over a newer one: ` +
+      "it takes back what the newer one changed. " : "") +
     "Approve it for every Unit that uses it, or turn it down?";
 }
 
@@ -21587,7 +21591,7 @@ function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable
   const amend = `${aidlcToolInvocation("unit")} amend ${shellArg(claim.unit)} --input ${shellArg(entry.input)} --answer`;
   const reply = `--proposal ${proposalRevision(projectDir, claim, entry)} ${unitWordsArg("amend", claim.unit)}`;
   return {
-    question: amendQuestion(claim, entry, proposedTextHere(projectDir, claim, entry.input)),
+    question: amendQuestion(projectDir, claim, entry, proposedTextHere(projectDir, claim, entry.input)),
     choices: [
       { label: "Approve it", command: `${amend} approve ${reply}` },
       { label: "Turn it down", command: `${amend} reject ${reply}` },
@@ -21692,7 +21696,7 @@ function waitingChangeAsk(projectDir: string, overview: UnitClaimOverview | null
       kind: "ask",
       ask_type: "unit-amend",
       response_route: "command",
-      question: amendQuestion(proposal.claim, proposal.entry, at),
+      question: amendQuestion(projectDir, proposal.claim, proposal.entry, at),
       choices: [
         { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
         { label: "Not now", detail: "It waits for your answer." },

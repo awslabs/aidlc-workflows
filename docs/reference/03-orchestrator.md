@@ -1187,14 +1187,20 @@ makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
 answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
 it; an unattended run puts none), with `amend_command` for the person's words and the
 path of the proposed text (`writeProposedText`, under the record's
-`.aidlc-engine/`). In a Unit's build, a copy of an approved input that differs
-from `approved-inputs.md` and was neither sent nor answered (`changedInputs`)
-makes the step `ask_type: unit-propose` once per its text. That question's mark
+`.aidlc-engine/`). The question says one sentence more where that text is an
+earlier one of the lead's, sent over a newer one (`takesBack`).
+In a Unit's build, a copy of an approved input that differs from
+`approved-inputs.md` and was neither sent nor answered (`changedInputs`) makes
+the step `ask_type: unit-propose` once per its text. That question's mark
 (`proposeAskName`) is what a turn-down is settled from: `propose` notes it anew
 and gives the proposal its time, and the first look after the turn-down takes it
 away and, when the copy is exactly the turned-down text, writes the approved one
-back (`settleTurnedDown`). With no mark there, or one of another time (another
-computer of the builder's), the copy is never written; the same
+back (`settleTurnedDown`), but not over the text taken last while it is kept
+over a newer one. The proposal names the text its change was made on (`taken`):
+the one taken last, or, for that very text kept over a newer one of the lead's,
+the newer one. A text that is the same as that one, or as the lead's newest, is
+no change to send. With no mark there, or one of another time (another computer
+of the builder's), the copy is never written; the same
 text there after that look is the team's own edit, so an amendment is put beside it.
 An amendment put beside a copy on this computer (`inputsKeptOverNewer`; one that
 came there with a clone does not count) makes the step

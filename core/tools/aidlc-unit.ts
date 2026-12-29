@@ -18156,6 +18156,11 @@ export function inputsKeptOverNewer(record: string): string[] {
   return inputsTakenFile(record).kept;
 }
 
+// Whether what a copy holds is the team's choice: any text but the one taken last, and that one too while it is kept
+// over a newer version.
+const chosenHere = (record: string, input: string, held: string | null): boolean =>
+  held !== inputsTaken(record).get(input) || inputsKeptOverNewer(record).includes(input);
+
 // Where the lead's version of an input is put when the copy stays as the team left it.
 const besideOf = (path: string): string => `${path.replace(/\.md$/, "")}.from-lead.md`;
 
@@ -18196,8 +18201,7 @@ function takeNewerInput(
   const taken = inputsTaken(record).get(input);
   if (taken === textFingerprint(text)) return null;
   const held = existsSync(path) ? textFingerprint(readFileSync(path, "utf-8")) : null;
-  // Kept over a newer version, the text taken last is the team's choice, as an edit of theirs is.
-  const theirs = held === taken ? inputsKeptOverNewer(record).includes(input) : !how.proposedHere;
+  const theirs = chosenHere(record, input, held) && (held === taken || !how.proposedHere);
   if (held !== null && taken !== undefined && theirs) {
     // Once this version was asked about, the file beside the copy is the question's to write, then the person's.
     if (engineAskMark(projectDir, leadChangeAskName(input, textFingerprint(text))) !== null) return null;
@@ -18253,6 +18257,7 @@ export function leadChangesOverKept(projectDir: string, stateContent: string) {
   if (view === null || view.payload.done === true) return [];
   // The build's own work is the active one here, so the plan is found by the lead's (as amendedBy does).
   const tip = isGitAddress(build.homeLocation) ? planCommitOf(projectDir, copyOf(build.homeLocation, planRecordRef(idSuffix(build.homeWork)))) : "";
+  const lead = leadWorkHere(projectDir, build.homeWork);
   return (view.payload.amendments ?? []).filter(({ input }) => kept.includes(input)).flatMap((amendment) => {
     const { input } = amendment;
     const copy = join(record, ...input.split("/"));
@@ -18262,7 +18267,7 @@ export function leadChangesOverKept(projectDir: string, stateContent: string) {
       (view.payload.proposals ?? []).some((entry) => entry.input === input && entry.answer === undefined)) return [];
     const [version, mine] = [textFingerprint(text), readFileSync(copy, "utf-8")];
     if (version === taken || version === textFingerprint(mine) || engineAskMark(projectDir, leadChangeAskName(input, version, "-said")) !== null) return [];
-    const atTake = recordText(projectDir, view.payload.base_oid, `inputs/${input}`);
+    const atTake = inputAtTake(projectDir, view, input, lead === null ? null : `aidlc/spaces/${lead.space}/intents/${lead.dirName}`);
     const from = atTake !== null && textFingerprint(atTake) === taken ? atTake : inputAtVersion(projectDir, tip, input, taken);
     const change = from === null ? null : linesChanged(from, text);
     if (changeIsIn(change, mine)) return [];
@@ -18353,7 +18358,7 @@ function settleTurnedDown(
   if (!local) return { tail: `I can't open your copy. Please check it: ${shown}` };
   const { path, bytes, taken } = local;
   const copy = textFingerprint(bytes.toString("utf-8"));
-  if (copy === taken && !inputsKeptOverNewer(record).includes(input)) return {};
+  if (!chosenHere(record, input, copy)) return {};
   const edited = { tail: `You've changed your copy since you asked, so I left it alone and I'm carrying on with it: ${shown}` };
   if (rejected === null || textFingerprint(rejected) !== copy) return edited;
   const unchanged = {
@@ -18978,7 +18983,14 @@ function proposeChange(args: string[], projectDir?: string): void {
   }
   const name = inputName(match.path);
   const text = flags.file !== undefined ? readFileSync(resolve(pd, flags.file), "utf-8") : readFileSync(join(record, ...match.path.split("/")), "utf-8");
-  if (textFingerprint(text) === match.fingerprint) {
+  const [sending, taken] = [textFingerprint(text), inputsTaken(record).get(match.path)];
+  const { space, intent } = resolveWorkflowSelection(pd);
+  const last = (intent === null ? null : buildClaimHere(pd, { space, dirName: intent }))?.payload.amendments?.find((entry) => entry.input === match.path);
+  const newest = last === undefined ? null : amendmentText(pd, last);
+  // The text taken last, while it is kept over a newer one of the lead's, is a change to that newer one: it takes back
+  // what that one changed. Every other text is a change to the text taken last.
+  const madeOn = sending === taken && newest !== null && inputsKeptOverNewer(record).includes(match.path) ? textFingerprint(newest) : taken;
+  if (sending === madeOn || (newest !== null && sending === textFingerprint(newest))) {
     console.log(JSON.stringify({ proposed: false, notice: `The ${name} is as the lead approved it, so there is no change to send.` }));
     return;
   }
@@ -19007,7 +19019,7 @@ function proposeChange(args: string[], projectDir?: string): void {
     by: git(pd, ["config", "user.name"]).stdout.trim() || "a teammate",
     words,
     at: (anew ? engineAskMark(pd, mark)?.at : undefined) ?? isoTimestamp(),
-    ...proposalTaken(inputsTaken(record).get(match.path)),
+    ...proposalTaken(madeOn),
   };
   const payload: UnitClaimPayload = {
     ...live.payload,
@@ -19064,16 +19076,22 @@ function changeOntoCurrent(projectDir: string, path: string, taken: string | nul
   }
 }
 
-// The copy a team's change was made on: the version of the input its build had
-// taken when it proposed (the proposal's `taken`), found in the plan's history of
-// it, never the lead's last word to that Unit, which says what was sent, not what
-// the build took in. A proposal naming none (an older AI-DLC) or a version the
-// plan never held reads against the copy its take read.
+// The text of an input a Unit was taken with. A take reads the plan at its commit; a take of solo work, the lead's own
+// record there: `recordRel`, that record's folder.
+function inputAtTake(pd: string, view: UnitClaimView, input: string, recordRel: string | null): string | null {
+  return recordText(pd, view.payload.base_oid, `inputs/${input}`) ??
+    (recordRel === null ? null : recordText(pd, view.payload.base_oid, `${recordRel}/${input}`));
+}
+
+// The copy a team's change was made on: the version its proposal names (`taken`),
+// found in the plan's history of the input. That is the one its build had taken
+// when it proposed, not the lead's last word to that Unit, which says what was
+// sent, not what the build took in; but the text taken last, sent while it is kept
+// over a newer one, names that newer one, which the build did not take. A proposal
+// naming none (an older AI-DLC) or a version the plan never held reads against the
+// copy its take read.
 function copyChangedOn(pd: string, view: UnitClaimView, proposal: Proposal): string | null {
-  // A take reads the plan at its commit; a take of solo work, the lead's own record there.
-  const recordRel = relativeRecordDir(pd)?.split(sep).join("/") ?? null;
-  const atTake = recordText(pd, view.payload.base_oid, `inputs/${proposal.input}`) ??
-    (recordRel === null ? null : recordText(pd, view.payload.base_oid, `${recordRel}/${proposal.input}`));
+  const atTake = inputAtTake(pd, view, proposal.input, relativeRecordDir(pd)?.split(sep).join("/") ?? null);
   if (proposal.taken === undefined || (atTake !== null && textFingerprint(atTake) === proposal.taken)) return atTake;
   return inputAtVersion(pd, keptPlan(pd, activeIdentity(pd).intentId8)?.commit ?? "", proposal.input, proposal.taken) ?? atTake;
 }
@@ -19116,6 +19134,25 @@ function ownChangeSentBack(pd: string, view: UnitClaimView, input: string): stri
 // the Unit's own text last sent to it, else the copy its proposal names.
 function copyProposalMadeOn(pd: string, view: UnitClaimView, proposal: Proposal): string | null {
   return ownChangeSentBack(pd, view, proposal.input) ?? copyChangedOn(pd, view, proposal);
+}
+
+// Whether a team's change is an earlier text of the lead's, sent over a newer one it was made on: it takes back what that
+// newer one changed. By the sent change, its take and the plan's history alone: it says what the change is, not that it still
+// fits the lead's file of now or changes it, which the approval finds out. A text the plan held twice counts where it last stood.
+export function takesBack(pd: string, view: UnitClaimView, proposal: Proposal): boolean {
+  const proposed = recordText(pd, view.oid, `proposals/${proposal.input}`);
+  const madeOn = copyProposalMadeOn(pd, view, proposal);
+  if (proposed === null || madeOn === null) return false;
+  let newer = false;
+  for (const text of inputVersions(pd, keptPlan(pd, activeIdentity(pd).intentId8)?.commit ?? "", proposal.input)) {
+    const version = textFingerprint(text);
+    if (version === textFingerprint(proposed)) return newer;
+    newer ||= version === textFingerprint(madeOn);
+  }
+  // The text its take read is older than any sent to it since, also where the plan never held it: a take of solo work read
+  // the lead's own record.
+  const atTake = newer ? copyChangedOn(pd, view, { ...proposal, taken: undefined }) : null;
+  return atTake !== null && textFingerprint(atTake) === textFingerprint(proposed);
 }
 
 // The lead's text a build's own text of an input stands over after the lead's
@@ -19328,8 +19365,8 @@ export function changedInputs(projectDir: string, stateContent: string): Array<{
       return [];
     }
     const fingerprint = textFingerprint(text);
-    // The version a claim brought, as taken, is the lead's, never a change of
-    // the team's to send back.
+    // The version a claim brought, as taken, is the lead's, never offered as a
+    // change of the team's.
     if (fingerprint === entry.fingerprint || inputsTaken(record).get(entry.path) === fingerprint ||
       sentOrAnswered(entry.path, fingerprint)) return [];
     return [{ path: entry.path, name: inputName(entry.path), fingerprint }];

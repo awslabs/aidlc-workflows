@@ -1116,6 +1116,10 @@ pushed or merged before the answer stays as it was built. If the builder pushes
 with a copy of that input that is not the same as the lead's text, the lead
 hears it once.
 
+A team that keeps the text it last took from the lead over a newer one can send
+that text too, from the computer that took it: the lead is asked as about any
+change, and told when it takes back what a newer text changed; a turn-down
+leaves that copy as it is.
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
