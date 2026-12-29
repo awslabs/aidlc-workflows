@@ -768,6 +768,11 @@ scope classic)`, `Learnings: off (set by a command)`, `Summary Confirmation: off
 AIDLC_DISABLE_SUMMARY_CONFIRMATION)`. A missing saved setting falls back to
 the current scope, then `on (from default)`; see the ceremony controls below.
 
+When Construction went on by itself over points a Unit's last review left open
+(**Continue automatically**), **Points open:** lists them, a row for each stage of
+a Unit, with what each point says and where its review is. A row goes when its
+points are fixed, or when you approve that Unit's work yourself.
+
 Under `Unit Ownership: team`, it appends a clearly labeled **Team Construction
 Snapshot** with the same board unscoped main renders: Unit Progress, locally
 observed claim refs (owner, generation, and observed movement rather than a push

@@ -2790,6 +2790,18 @@ To get started:
     : null;
   const notInMainLines = ([["Not committed:", notInMain?.files], ["Not pushed:", notInMain?.commits]] as const)
     .map(([label, said]) => (said ? `${label.padEnd(15)} ${said}\n` : "")).join("");
+  // What a Unit's last review left open in a stage Construction finished by itself, a row a stage, while it is open.
+  // It reads the active work's record, as the rows above do.
+  let pointsOpen = "";
+  if (active.intent === selection.intent && active.space === selection.space) {
+    try {
+      const { leftOpenRows } = await import("./aidlc-review-brief.ts");
+      pointsOpen = leftOpenRows(projectDir, content)
+        .map((row, index) => `${(index === 0 ? "Points open:" : "").padEnd(15)} ${row}\n`).join("");
+    } catch {
+      // A record that cannot be read leaves the rows out; the rest of the status still shows.
+    }
+  }
   // Work an older AI-DLC recorded, brought up to this one in place: said here
   // on purpose, never in chat.
   const upgrade = stateUpgradeRecord(projectDir, selection.intent ?? undefined, selection.space);
@@ -2809,7 +2821,7 @@ Completion:     ${completed}/${total} stages (${pct}%)${skippedNote}
 
 Phase Progress:
 ${phaseProgress}
-${validityOutput ? `${validityOutput}\n` : ""}${lastLine}${nextLine}${alsoOpen}${arrivedLine}${yoursLine}${checkedInLine}${notInMainLines}${upgradedLine}`;
+${validityOutput ? `${validityOutput}\n` : ""}${lastLine}${nextLine}${pointsOpen}${alsoOpen}${arrivedLine}${yoursLine}${checkedInLine}${notInMainLines}${upgradedLine}`;
   process.stdout.write(board === null ? output : `${output}\n${board}\n`);
 }
 

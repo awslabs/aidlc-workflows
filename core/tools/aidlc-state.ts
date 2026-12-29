@@ -37,6 +37,7 @@ import { buildStartListing, keepParkListing, remoteBranchCopies, unitSourceManif
 import {
   approvalDispositionField,
   findingNeverShown,
+  keepLeftOpenLine,
   LaterStageFindingRejection,
   NamedFindingRefusal,
   type NamedFindings,
@@ -3362,12 +3363,15 @@ function handleUnit(args: string[]): void {
     }
     content = setField(content, "Last Updated", timestamp);
     writeStateFile(pd, content);
+    // Under Continue automatically nobody is asked about what its last review left open: the person reads it once.
+    const unsaid = action === "complete" ? keepLeftOpenLine(pd, content, stage, [unit], stateSessionOverride ?? null) : [];
     printLine(JSON.stringify({
       emitted: eventType,
       stage: slug,
       unit,
       timestamp,
       ...(waveMode ? { wave: true } : {}),
+      ...(unsaid.length > 0 ? { change_notices: unsaid } : {}),
     }));
   });
 }

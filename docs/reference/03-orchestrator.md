@@ -545,7 +545,9 @@ documentation, we're back at ...") and the line saying where the work picked up
 not come back. The next stage or question step clears them. A line from a checkpoint the agent approves itself under Continue
 automatically (a landing's files settled by hand, with the landing commit and
 its `git show` and `git revert`; the batch approval's and Code Generation
-gate's change lines) is kept for the reply instead: it rides every step the
+gate's change lines; a stage finished over points its last review left open,
+`keepLeftOpenLine` in `aidlc-review-brief.ts`, where one line stands for every such
+stage the person has not heard of yet) is kept for the reply instead: it rides every step the
 agent speaks from, and the question it logs before asking one in its own words
 (`log decision`), so the step it stops on carries it however long the turn ran;
 no time limit drops it, and it goes once the person writes after a step carried

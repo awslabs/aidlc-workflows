@@ -5,9 +5,10 @@
 // into rendered briefs and future reviewer dispatch context at read time.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import {
+  addPendingPersonLines,
   asksForHelp,
   type AuditShardEvent,
   attemptEventAfterFrontier,
@@ -17,6 +18,7 @@ import {
   backwardJumpBoundary,
   changesSinceLastReview,
   constructionCheckpointsApply,
+  currentUnitLifecycleRows,
   effectiveUnitGateRhythm,
   errorMessage,
   extractMarkdownSection,
@@ -24,9 +26,12 @@ import {
   ACCEPT_AS_IS_REVISION_CYCLES,
   findStageBySlug,
   getField,
+  isAutonomousConstructionDecision,
   isAutonomousConstructionGate,
   isTeamUnitOwnership,
   isUnreadableFindingsTableFinding,
+  latestMainWorkflowStageRunFloorForProject,
+  loadStageGraph,
   nextInScopeStage,
   pairedReviewCompletions,
   pairedReviewRecordForCompletion,
@@ -63,10 +68,12 @@ import {
   toPosix,
   type UnitGateScope,
   unitMajorConstructionStageSlugs,
+  unitMajorLifecycleMode,
   unreadableFindingsTableFinding,
   validateUnitName,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
+import { joinReplyLine } from "./aidlc-record-core.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import { buildWaitsForPush, soloUnitsProgress, unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import {
@@ -1444,6 +1451,12 @@ export function findingNeverShown(
   });
 }
 
+function approvalDecider(row: AuditShardEvent): ApprovalDecider {
+  return auditBlockField(row.block, "User Input") !== null && auditBlockField(row.block, "Autonomous") !== "true"
+    ? "person"
+    : "nobody";
+}
+
 // The Unit's own latest approval of a stage: its checkpoint or team gate, or
 // the swarm batch it was in.
 function latestUnitApproval(
@@ -1460,10 +1473,7 @@ function latestUnitApproval(
     recorded: auditBlockField(row.block, REVIEW_FINDING_DISPOSITIONS_FIELD) === null
       ? null
       : parsedDispositions(row.block),
-    decider: auditBlockField(row.block, "User Input") !== null &&
-        auditBlockField(row.block, "Autonomous") !== "true"
-      ? "person"
-      : "nobody",
+    decider: approvalDecider(row),
     row,
   };
 }
@@ -1897,16 +1907,20 @@ const listed = (items: readonly string[]): string =>
 
 // The count of points by severity, the engine's three in rank order, then any
 // other word a reviewer wrote, as it first appears.
-function severityCounts(decisions: readonly ApprovalDecision[]): string {
+function severityTally(findings: readonly ReviewFinding[]): Array<[word: string, count: number]> {
   const counts = new Map<string, number>();
-  for (const { finding } of decisions) {
+  for (const finding of findings) {
     const word = canonicalSeverity(finding.severity) || finding.severity;
     counts.set(word, (counts.get(word) ?? 0) + 1);
   }
-  if (counts.size === 1) return `all ${[...counts.keys()][0].toLowerCase()}`;
   const ranked = [...FINDING_SEVERITIES].reverse().filter((word) => counts.has(word));
   const others = [...counts.keys()].filter((word) => !FINDING_SEVERITIES.includes(word));
-  return [...ranked, ...others].map((word) => `${counts.get(word)} ${word.toLowerCase()}`).join(", ");
+  return [...ranked, ...others].map((word) => [word.toLowerCase(), counts.get(word) ?? 0]);
+}
+
+function severityCounts(decisions: readonly ApprovalDecision[]): string {
+  const tally = severityTally(decisions.map(({ finding }) => finding));
+  return tally.length === 1 ? `all ${tally[0][0]}` : tally.map(([word, count]) => `${count} ${word}`).join(", ");
 }
 
 // The open points line: the points a person's plain Approve at this stage's
@@ -2050,6 +2064,189 @@ export function gateOpenPointsLine(
     .some((context) => context.incompleteReview === true || context.findings.some(findingIsOpen));
   const openStages = new Set([...earlier.map(({ stage: of }) => of.slug), ...(ownOpen ? [stage.slug] : [])]);
   return openPointsLine(projectDir, stage, asIs, { stages: endOfUnit, unit: contextUnit, labelStages: openStages.size > 1 });
+}
+
+// What a Unit's last review of a stage left open when nobody was asked about it
+// (#4072).
+export interface LeftOpen {
+  // The points above Minor; none where the review gave no list that can be read.
+  points: ReviewFinding[];
+  // The review to read, by its path in the project.
+  review: string;
+}
+
+// The one reading behind the line the person gets as Construction finishes a
+// stage by itself and behind status: the last verdict is NOT-READY and a point
+// above Minor is open, or the review gives no list to tell. A severity word the
+// engine does not know counts as above Minor. Null for a team's Unit, whose own
+// gate shows the person its points; where the person reviews the walk, unless
+// AI-DLC approved the stage itself; and once they approved it after that review.
+// A review that did not finish gave no verdict: only what an earlier one left
+// open counts, and the Unit's checkpoint says the rest.
+export function openAfterLastReview(
+  projectDir: string,
+  stateContent: string | null,
+  stage: ReviewFingerprintStage,
+  unit: string,
+): LeftOpen | null {
+  if (stage.phase !== "construction" || isTeamUnitOwnership(stateContent)) return null;
+  const context = readReviewArtifactContexts(projectDir, stage, unit).find(({ verdict }) => verdict === "NOT-READY");
+  if (context === undefined) return null;
+  const approval = sortAttemptEvents(readAuditShardEvents(projectDir)).findLast((event) =>
+    event.event === "GATE_APPROVED" && gateAppliesToScope(event, stage.slug, unit) &&
+    reviewedBefore(projectDir, stage, context, event)
+  );
+  if (
+    approval === undefined
+      ? !isAutonomousConstructionDecision(stateContent, stage.phase)
+      : approvalDecider(approval) === "person"
+  ) return null;
+  const unread = context.findingsText !== undefined;
+  const open = context.findings.filter(findingIsOpen);
+  const points = unread ? [] : open.filter(({ severity }) => canonicalSeverity(severity) !== "Minor");
+  if (points.length === 0 && !unread && (open.length > 0 || context.incompleteReview === true)) return null;
+  return { points, review: reviewToRead(projectDir, context) };
+}
+
+// The copy of the last review written for people, beside the document it is
+// about; with none there, its record, or the document that holds it.
+function reviewToRead(projectDir: string, context: ReviewArtifactContext): string {
+  const dir = `${context.artifact.slice(0, context.artifact.lastIndexOf("/"))}/reviews`;
+  try {
+    const newest = readdirSync(join(projectDir, dir))
+      .filter((name) => /^review-\d+\.md$/.test(name))
+      .sort((a, b) => Number.parseInt(a.slice(7), 10) - Number.parseInt(b.slice(7), 10)).at(-1);
+    if (newest !== undefined) return `${dir}/${newest}`;
+  } catch {
+    // No copy was written.
+  }
+  const root = recordDir(projectDir);
+  return context.reviewRecord === undefined || root === null
+    ? context.artifact
+    : toPosix(relative(projectDir, join(root, context.reviewRecord.path)));
+}
+
+interface StageLeftOpen extends LeftOpen {
+  stage: StageEntry;
+  unit: string;
+  // When it finished: the time of its own audit row.
+  at: number;
+}
+
+// Every stage of this work that Construction finished so, in the order they
+// finished: a Unit's by its UNIT_COMPLETED row, one built side by side by the
+// approval AI-DLC gave its batch.
+function stagesLeftOpen(projectDir: string, stateContent: string): StageLeftOpen[] {
+  const audit = readAuditShardEvents(projectDir);
+  const unitMajor = unitMajorLifecycleMode(projectDir);
+  const finished = loadStageGraph()
+    .filter((stage) => stage.phase === "construction" && stage.for_each === "unit-of-work" && stage.reviewer)
+    .flatMap((stage) => {
+      const last = new Map<string, { event: string; at: string; shardIndex: number; pos: number }>();
+      for (const row of currentUnitLifecycleRows(projectDir, "", stage.slug, unitMajor, audit, stateContent)) {
+        last.set(row.unit, { ...row, at: row.ts });
+      }
+      const floor = latestMainWorkflowStageRunFloorForProject(projectDir, stage.slug);
+      for (const row of audit) {
+        if (
+          row.event !== "GATE_APPROVED" || auditBlockField(row.block, "Autonomous") !== "true" ||
+          auditBlockField(row.block, "Checkpoint") !== "swarm-batch" ||
+          auditBlockField(row.block, "Stage") !== stage.slug || auditBlockField(row.block, "Run floor") !== floor
+        ) continue;
+        for (const unit of gateUnits(row) ?? []) last.set(unit, { ...row, at: row.timestamp });
+      }
+      return [...last].flatMap(([unit, row]) =>
+        row.event === "UNIT_COMPLETED" || row.event === "GATE_APPROVED" ? [{ stage, unit, row }] : []
+      );
+    })
+    .sort(({ row: a }, { row: b }) =>
+      a.at !== b.at ? (a.at < b.at ? -1 : 1) : a.shardIndex - b.shardIndex || a.pos - b.pos
+    );
+  return finished.flatMap(({ stage, unit, row }) => {
+    const left = openAfterLastReview(projectDir, stateContent, stage, unit);
+    return left === null ? [] : [{ ...left, stage, unit, at: Date.parse(row.at) }];
+  });
+}
+
+const FIX_ANY = "If you want any of them fixed, just say so.";
+const FIX_ONE = "If you want it fixed, just say so.";
+const POINTS_TITLED_MAX = 3;
+const POINTS_NAMED_MAX = 5;
+const STAGES_NAMED_MAX = 6;
+
+const severityWord = (finding: ReviewFinding): string => canonicalSeverity(finding.severity).toLowerCase();
+const titled = (finding: ReviewFinding): string =>
+  `${finding.id} (${severityWord(finding)}: ${findingGist(finding.finding)})`;
+const counted = (points: readonly ReviewFinding[]): string[] =>
+  severityTally(points).map(([word, count]) => `${count} ${word}`);
+const upTo = (items: readonly string[], most: number): string[] =>
+  items.length <= most ? [...items] : [...items.slice(0, most), `${items.length - most} more`];
+const pointIds = (points: readonly ReviewFinding[]): string => listed(upTo(points.map(({ id }) => id), POINTS_NAMED_MAX));
+
+// The one line for these stages, each with points it can name: one stage with
+// its points, by their titles up to three; several by name with their counts,
+// and where to see the rest.
+function leftOpenLine(stages: readonly StageLeftOpen[]): string {
+  if (stages.length > 1) {
+    const named = listed(upTo(
+      stages.map(({ stage, unit, points }) => `${stage.name} for ${unit} (${counted(points).join(", ")}: ${pointIds(points)})`),
+      STAGES_NAMED_MAX,
+    ));
+    return `I finished these and went on, with points their reviews left open: ${named}. Ask for the status to see what each point is and where its review is. ${FIX_ANY}`;
+  }
+  const [{ stage, unit, points, review }] = stages;
+  const place = `${stage.name} for ${unit}`;
+  const count = `${listed(counted(points))} ${points.length === 1 ? "point" : "points"}`;
+  const named = points.length > POINTS_TITLED_MAX ? pointIds(points) : listed(points.map(titled));
+  const wayBack = points.length === 1 ? FIX_ONE : FIX_ANY;
+  return `I finished ${place} and went on, with ${count} its review left open: ${named}. The review is in ${review}. ${wayBack}`;
+}
+const isLeftOpenLine = (line: string): boolean => line.startsWith("I finished ") && line.includes(" and went on, with ");
+
+function noListLine({ stage, unit, review }: StageLeftOpen): string {
+  const place = `${stage.name} for ${unit}`;
+  return `I finished ${place} and went on, though its last review says it is not ready. It gave no list of points I can name; read it in ${review}. ${FIX_ONE}`;
+}
+
+// Keep the line for a stage Construction just finished by itself, for the reply
+// the person reads. One line stands for every such stage still waiting to be
+// said; a stage whose review gave no list keeps its own beside it. Gives back
+// what this chat could not keep, for the command to say itself. It never stands
+// in the way of the finished stage.
+export function keepLeftOpenLine(
+  projectDir: string,
+  stateContent: string,
+  stage: ReviewFingerprintStage,
+  units: readonly string[],
+  chat: string | null,
+): string[] {
+  try {
+    if (units.every((unit) => openAfterLastReview(projectDir, stateContent, stage, unit) === null)) return [];
+    const all = stagesLeftOpen(projectDir, stateContent);
+    const here = all.filter((left) => left.stage.slug === stage.slug && units.includes(left.unit));
+    const unsaid = here.filter(({ points }) => points.length === 0).map(noListLine)
+      .filter((line) => chat === null || !addPendingPersonLines(projectDir, chat, [line], { forReply: true }));
+    const withPoints = here.filter(({ points }) => points.length > 0);
+    if (withPoints.length === 0) return unsaid;
+    const since = (from: number): string =>
+      leftOpenLine(all.filter(({ points, at }) => points.length > 0 && at >= from));
+    return chat !== null && joinReplyLine(projectDir, chat, withPoints[0].at, isLeftOpenLine, since)
+      ? unsaid
+      : [...unsaid, leftOpenLine(withPoints)];
+  } catch {
+    return [];
+  }
+}
+
+// The same points for status, a row a stage, each point with its title.
+export function leftOpenRows(projectDir: string, stateContent: string): string[] {
+  return stagesLeftOpen(projectDir, stateContent).map(({ stage, unit, points, review }) => {
+    const place = `${stage.name} for ${unit}`;
+    if (points.length === 0) return `${place}; review in ${review}`;
+    const count = counted(points).join(", ");
+    const named = points.map(titled).join(", ");
+    return `${place}, ${count}: ${named}; review in ${review}`;
+  });
 }
 
 // The flags that name a gate's findings. A fix asked for and an acceptance

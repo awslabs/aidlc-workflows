@@ -3735,6 +3735,34 @@ export function addPendingPersonLines(
   }
 }
 
+// One line kept for the reply that stands for several happenings (the stages
+// Construction finished over open review points): a later one replaces the line
+// still waiting, which `joins` knows by its words, with one that says them all.
+// `at` is when this one happened; the line keeps the time of the first it stands
+// for, and `build` gets that time and says every one since. False when it could
+// not be kept, as above.
+export function joinReplyLine(
+  projectDir: string,
+  sessionId: string,
+  at: number,
+  joins: (line: string) => boolean,
+  build: (since: number) => string,
+): boolean {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path) return false;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const waits = (entry: PendingPersonLine): boolean => entry.reply === true && joins(entry.line);
+    const since = Math.min(at, ...saved.lines.filter(waits).map((entry) => entry.at));
+    const lines = [...saved.lines.filter((entry) => !waits(entry)), { line: build(since), at: since, turn, reply: true as const }];
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The lines waiting for the next step the agent speaks from; with `replyOnly`
 // (a question the agent logs before asking it) only those kept for the reply,
 // with `ordinaryOnly` (the question box at a gate) only the others.
