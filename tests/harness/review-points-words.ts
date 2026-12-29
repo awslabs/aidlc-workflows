@@ -13,16 +13,16 @@ const listed = (items: readonly string[]): string =>
 const stageName = (slug: string): string => findStageBySlug(slug)!.name;
 const reviewFile = (proj: string, at: Place, review: number): string =>
   relative(proj, join(seededRecordDir(proj), "construction", at.unit, at.stage, "reviews", `review-0${review}.md`)).replaceAll("\\", "/");
-const REOPEN = "Tell me if you want any fixed and I'll reopen that stage.";
+const FIXED = "If you want any of them fixed, just say so.";
+const ONE_FIXED = "If you want it fixed, just say so.";
 // One stage: `points` is the count by severity, `named` each point as the line shows it.
 export const oneLine = (proj: string, at: Place, points: string, named: readonly string[], review: number): string =>
   `I finished ${stageName(at.stage)} for ${at.unit} and went on, with ${points} its review left open: ${listed(named)}. ` +
-  `The review is in ${reviewFile(proj, at, review)}. ${REOPEN}`;
+  `The review is in ${reviewFile(proj, at, review)}. ${named.length === 1 ? ONE_FIXED : FIXED}`;
 // The review said not ready and gave no list that can be named.
 export const noListLine = (proj: string, at: Place, review: number): string =>
   `I finished ${stageName(at.stage)} for ${at.unit} and went on, though its last review says it is not ready. ` +
-  `It gave no list of points I can name; read it in ${reviewFile(proj, at, review)}. ` +
-  "Tell me if you want it fixed and I'll reopen that stage.";
+  `It gave no list of points I can name; read it in ${reviewFile(proj, at, review)}. ${ONE_FIXED}`;
 // Several stages: still one line. `more` is how many it counts without naming.
 export const severalLine = (places: ReadonlyArray<Place & { points: string }>, more = 0): string =>
   `I finished ${places.length + more} stages and went on, with points their reviews left open: ` +
@@ -30,7 +30,7 @@ export const severalLine = (places: ReadonlyArray<Place & { points: string }>, m
     ...places.map((at) => `${stageName(at.stage)} for ${at.unit} (${at.points})`),
     ...(more > 0 ? [`${more} more`] : []),
   ]) +
-  `. /aidlc --status says what each point is and where its review is. ${REOPEN}`;
+  `. /aidlc --status says what each point is and where its review is. ${FIXED}`;
 export const STATUS_LABEL = "Points open:";
 export const statusRow = (proj: string, at: Place, points: string, named: readonly string[], review: number): string =>
   `${stageName(at.stage)} for ${at.unit}, ${points}: ${named.join(", ")}; review in ${reviewFile(proj, at, review)}`;

@@ -331,9 +331,9 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
     completes();
     movesOn();
     const line = oneLine(proj, HERE, "3 major points", [
-      "R-01 (No limit is set on failed sign-ins)",
-      "R-02 (Card numbers are written to the log)",
-      "R-03 (No answer time is set for the payment call)",
+      "R-01 (major: No limit is set on failed sign-ins)",
+      "R-02 (major: Card numbers are written to the log)",
+      "R-03 (major: No answer time is set for the payment call)",
     ], 2);
     expect(kept(proj)).toEqual([line]);
     // Completed once an attempt, so the line is made once.
@@ -359,7 +359,7 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
     atStage();
     reviewPass(proj, 1, "NOT-READY", [CRITICAL]);
     completes();
-    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 critical point", ["R-01 (Refunds can exceed the payment)"], 1)]);
+    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 critical point", ["R-01 (critical: Refunds can exceed the payment)"], 1)]);
   });
 
   test("four points or more: their ids and the count, five ids at most", () => {
@@ -385,7 +385,7 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
     atStage();
     reviewPass(proj, 1, "NOT-READY", [["Blocker", "The rules contradict each other."]]);
     completes();
-    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 blocker point", ["R-01 (The rules contradict each other)"], 1)]);
+    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 blocker point", ["R-01 (blocker: The rules contradict each other)"], 1)]);
   });
 
   test("a NOT-READY whose findings are prose, or that lists none: the line says so and names the file", () => {
@@ -408,7 +408,7 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
     repair(proj);
     reviewUnfinished(2);
     completes();
-    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 major point", ["R-01 (No limit is set on failed sign-ins)"], 1)]);
+    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 major point", ["R-01 (major: No limit is set on failed sign-ins)"], 1)]);
   });
 });
 
@@ -469,7 +469,7 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     atStage();
     reviewPass(proj, 1, "NOT-READY", [MAJOR]);
     const done = completes(HERE, env);
-    return { line: oneLine(proj, HERE, "1 major point", ["R-01 (No limit is set on failed sign-ins)"], 1), done };
+    return { line: oneLine(proj, HERE, "1 major point", ["R-01 (major: No limit is set on failed sign-ins)"], 1), done };
   }
 
   test("where a step carries it: the next step and the logged question do, it goes once the person wrote, and a later stage starts a new line", () => {
@@ -488,7 +488,7 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     writeUnitArtifacts(proj, second);
     reviewPass(proj, 1, "NOT-READY", [CRITICAL], { at: second });
     completes(second);
-    expect(kept(proj)).toEqual([oneLine(proj, second, "1 critical point", ["R-01 (Refunds can exceed the payment)"], 1)]);
+    expect(kept(proj)).toEqual([oneLine(proj, second, "1 critical point", ["R-01 (critical: Refunds can exceed the payment)"], 1)]);
   });
 
   test("in Claude Code's terminal the agent is handed nothing of it: the hook after the question shows it once", () => {
@@ -522,13 +522,13 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     const done = unitVerb(proj, "complete", HERE, [], nobody);
     expect(done.rc, done.out).toBe(0);
     expect(notices(jsonOf(done.out))).toEqual([
-      oneLine(proj, HERE, "1 major point", ["R-01 (No limit is set on failed sign-ins)"], 1),
+      oneLine(proj, HERE, "1 major point", ["R-01 (major: No limit is set on failed sign-ins)"], 1),
     ]);
   });
 });
 
 describe("t-autonomous-review-points-line: status lists the points while they are open", () => {
-  const TITLE = "R-01 (No limit is set on failed sign-ins)";
+  const TITLE = "R-01 (major: No limit is set on failed sign-ins)";
 
   // Every file under the project, by size and time: status writes nothing.
   function snapshot(): string[] {

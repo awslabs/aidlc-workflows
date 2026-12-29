@@ -1367,7 +1367,7 @@ if (invalid.ok) throw new Error("invalid manifest unexpectedly accepted");
     expect(approved.code, approved.out).toBe(0);
     expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status: "Approved autonomously" }]]);
     expect(pendingPersonLines(pd, "t343-chat").lines).toEqual([
-      oneLine(pd, { stage: STAGE, unit: "alpha" }, "1 major point", ["R-01 (Retry is not covered)"], 1),
+      oneLine(pd, { stage: STAGE, unit: "alpha" }, "1 major point", ["R-01 (major: Retry is not covered)"], 1),
     ]);
   });
 
