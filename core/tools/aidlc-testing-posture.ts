@@ -127,6 +127,8 @@ import {
   stateFilePath,
   stateDigest,
   swarmConvergedUnits,
+  steeringPayloadAuthenticAt,
+  steeringTokenKeyPathFor,
   serializeSourceListing,
   splitSourcePathKey,
   sourceListingSha256,
@@ -192,7 +194,7 @@ import {
   planApprovalAskIsOpen,
   TESTING_POSTURE_SUBCOMMANDS,
   hooksNeverRanHere,
-  humanPresenceGuardDisabled,
+  commandAtPersonsTerminal,
   CEREMONY_ENV,
   resolveProjectFlag,
   readWorkspaceSourceSnapshot,
@@ -2669,10 +2671,10 @@ function startClearsPlanTicks(
 /**
  * The routed solo Code Generation Unit has an approval its build has not
  * started on yet. That start clears the plan's ticks, so a review must not
- * bind the plan's bytes beforehand. The local hook-off switch turns off
- * both start recording and this check. The supported no-hook terminal path
- * also has no start record; changing only the work's plan setting does not
- * disable the check.
+ * bind the plan's bytes beforehand. The check stands aside where no hook can
+ * record that start: the local hook-off switch, a work no hook ever ran for, a
+ * command the person types at their own terminal. Changing only the work's plan
+ * setting does not disable it, except at the stage gate (below).
  */
 export function approvedUnitBuildHasNotStarted(
   projectDir: string,
@@ -2682,8 +2684,8 @@ export function approvedUnitBuildHasNotStarted(
   // A team Unit is built in its teammate's own checkout; this record does not
   // see that start, so the check is for the target this chat builds itself.
   if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
-  // On the supported terminal path there is no hook to record the start.
-  if (humanPresenceGuardDisabled(projectDir) && hooksNeverRanHere(projectDir)) return false;
+  // No hook to record the start: waiting for it would refuse the review for good.
+  if (hooksNeverRanHere(projectDir) || commandAtPersonsTerminal()) return false;
   const marker = readActiveDirectiveMarker(projectDir, state);
   if (
     marker?.stage !== CODE_GENERATION_STAGE ||
@@ -2693,11 +2695,23 @@ export function approvedUnitBuildHasNotStarted(
 
   try {
     const earlier = earlierPlanApproval(projectDir, { unit });
-    return earlier !== null &&
-      startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false);
+    if (earlier === null ||
+      !startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false)) return false;
+    // The stage gate is issued once routing finds every Unit covered. Under the
+    // engine's plan-approval-off receipt no build is due there, so its review
+    // goes ahead; a plan the person approved still waits for its build.
+    return !(earlier.receipt.skipped !== undefined && signedGateStep(projectDir, marker));
   } catch {
     return false;
   }
+}
+
+/** The marker's route says it is the stage gate, read only when its receipt verifies. */
+function signedGateStep(projectDir: string, marker: ActiveDirectiveMarker): boolean {
+  const payload = marker.steering_payload;
+  const receipt = marker.steering_payload_receipt;
+  return payload !== undefined && payload.g === true && typeof receipt === "string" &&
+    steeringPayloadAuthenticAt(steeringTokenKeyPathFor(projectDir, stateFilePath(projectDir)), payload, receipt);
 }
 
 /**

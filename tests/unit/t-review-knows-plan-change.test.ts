@@ -27,7 +27,7 @@
 //     change), with the same JSON keys;
 //   - beside another open work's line, both lines are carried.
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -45,7 +45,7 @@ import {
   resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { hooksNeverRanHere } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { hooksHealthDir, hooksNeverRanHere } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { reviewRequestNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -426,6 +426,58 @@ test("a Unit review waits for the build an approval carried into a change reques
 
   build(proj);
   expect(requestReview(proj).reviewFile).toBeTruthy();
+});
+
+// Cleared for each case: the runner's own switches, since its presence switch
+// lets the check stand aside where no hook ever ran, and the marks of a host this
+// run was started from, since with one a terminal is not the person's own. The
+// stage's checks are off: the fixture documents are not written for them.
+describe("a Unit's review waits only while its approved build is due", () => {
+  // What a host puts on the processes it starts: with one of these a terminal does not read as the person's own.
+  const HOST_MARKS = /^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_|TERM_PROGRAM$)/i;
+  let switches: [string, string | undefined][] = [];
+
+  beforeEach(() => {
+    switches = Object.keys(process.env).filter((key) =>
+      /^AIDLC_(?:SKIP|DISABLE|ALLOW_DIRECT)_/i.test(key) || HOST_MARKS.test(key)).map((key) => [key, process.env[key]]);
+    for (const [key] of switches) delete process.env[key];
+    process.env.AIDLC_DISABLE_SENSORS = "1";
+  });
+  afterEach(() => {
+    delete process.env.AIDLC_DISABLE_SENSORS;
+    for (const [key, value] of switches) process.env[key] = value;
+  });
+
+  test("a solo Unit's review goes ahead at the person's own terminal after a chat, and waits in the chat", () => {
+    const env = { AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1", AIDLC_TEST_CONFIG_TTY: undefined } as Record<string, string | undefined>;
+    const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+    const set = (values: Record<string, string | undefined>): void => {
+      for (const [key, value] of Object.entries(values)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    };
+    set(env);
+    try {
+      const proj = project("relaxed", UNIT, "\n- **Plan Approval**: off (set by you)");
+      appendAuditEntry("STAGE_STARTED", { Stage: "code-generation" }, proj);
+      mkdirSync(recordDir(proj), { recursive: true });
+      writeFileSync(planPath(proj), planText(proj));
+      writeFileSync(instructionsPath(proj), INSTRUCTIONS);
+      expect(next(proj).plan_approval?.status).toBe("approved");
+      writeBuildArtifacts(proj);
+      // A chat opened once: one hook left its heartbeat in this work.
+      const health = hooksHealthDir(proj);
+      mkdirSync(health, { recursive: true });
+      writeFileSync(join(health, "session-start.last"), `${new Date().toISOString()}\n`);
+      expect(hooksNeverRanHere(proj)).toBe(false);
+      expect(() => requestReview(proj)).toThrow("Start the approved build");
+      set({ AIDLC_TEST_CONFIG_TTY: "1" });
+      expect(requestReview(proj).reviewFile).toBeTruthy();
+    } finally {
+      set(saved);
+    }
+  });
 });
 
 describe("every other review request carries the folder line and nothing more", () => {
