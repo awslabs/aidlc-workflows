@@ -35,7 +35,8 @@ conductor based on workflow context:
 | `stage-protocol-reviewer-repair.md` | The adversarial NOT-READY loop and the strict stale-receipt recovery | When `directive.protocol_modules` lists `reviewer-repair`: an adversarial review, Guard Policy `strict`, a checkpoint re-check, and every invoke-swarm |
 | `stage-protocol-ensemble.md` | Ensemble topology and subagent returns | For subagent, pipeline, mob, or support-agent stages |
 | `stage-protocol-collaborators.md` | Contribution files, mob rounds, and objection triage | When `directive.protocol_modules` lists `collaborators`: a stage that dispatches support agents |
-| `stage-protocol-construction.md` | Construction routing, policy changes, the autonomy choice, halt-and-ask, the shipped per-unit walk, receipts, team-owned Units, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-construction.md` | Construction routing, policy changes, continuing automatically, halt-and-ask, team Unit claims, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-units.md` | Unit and skeleton checkpoints, the autonomy offer, the per-Unit walk, receipts, team-owned Unit gates, and pinned merge-back | When `directive.protocol_modules` lists `units`: every Construction step of work with Units and every invoke-swarm |
 | `stage-protocol-checkpoint.md` | Unit and skeleton checkpoint verification and approval, and the verification command every checkpoint uses | When `directive.protocol_modules` lists `checkpoint`: a checkpoint step and every invoke-swarm |
 | `stage-protocol-loopback.md` | Build-and-Test failure loop-back | When `directive.protocol_modules` lists `loopback`: every Code Generation and Build and Test step and every invoke-swarm |
 | `stage-protocol-wave.md` | Per-unit batch waves | When `directive.protocol_modules` lists `wave`: a step that carries `directive.wave` |
@@ -53,9 +54,7 @@ The conductor's Routing section defines the loading rules:
   event is detected mid-stage. This keeps error recovery and change handling
   out of context for normal forward-progress stages.
 - **`stage-protocol-governance.md`**: load at phase boundaries
-  (1.7->2.1, 2.9->3.1, 3.7->4.1) to run the Phase Boundary Verification
-  traceability check. This limits governance overhead to the points where it
-  is needed.
+  (1.7->2.1, 2.9->3.1, 3.7->4.1).
 - **`stage-protocol-learnings.md`**: load only when `protocol_modules` includes `learnings`. With `ceremony.learnings: off`, keep no diary and skip the entire ritual.
 - **`stage-protocol-reviewer.md`**: load when `protocol_modules` includes
   `reviewer`, or when the directive carries a reviewer. **`stage-protocol-reviewer-unit.md`**
@@ -65,10 +64,10 @@ The conductor's Routing section defines the loading rules:
   `ensemble`; the fallback trigger is a dispatched topology or support agents.
 - **`stage-protocol-construction.md`**: load on the first Construction
   directive of the session and every invoke-swarm.
-- **`stage-protocol-checkpoint.md`**, **`stage-protocol-loopback.md`**,
-  **`stage-protocol-wave.md`**, and **`stage-protocol-collaborators.md`**: load
-  when `protocol_modules` names `checkpoint`, `loopback`, `wave`, or
-  `collaborators`. The engine names each only on the steps that take that
+- **`stage-protocol-units.md`**, **`stage-protocol-checkpoint.md`**,
+  **`stage-protocol-loopback.md`**, **`stage-protocol-wave.md`**, and
+  **`stage-protocol-collaborators.md`**: load when `protocol_modules` names
+  `units`, `checkpoint`, `loopback`, `wave`, or `collaborators`. The engine names each only on the steps that take that
   branch, so the other steps never read them.
 - **`stage-protocol-summary.md`** and **`stage-protocol-sensors.md`**: load when
   `protocol_modules` names `summary` or `sensors`, which the engine does while
@@ -113,7 +112,7 @@ with a fresh timestamp.
 | # | Check |
 |---|-------|
 | 1 | At the approval gate, call `aidlc engine orchestrate report --stage <slug> --result awaiting-approval`. When `ceremony.sensors` is `on` and no review was asked for in this attempt, the report first runs the advisory gate checks once and, when one reports findings, returns the agent's step with the same report instead of opening the gate. Then, gate-bound sensors run once per existing deliverable (`upstream-coverage` and `claim-sources` once per output folder; at Reverse Engineering, `required-sections` and `upstream-coverage` once for the stage over every repository's files) before the transaction when a person will answer the gate (a gate the engine approves itself under Construction autonomy runs only its blocking sensors). A blocking binding requires a verified pass. To override, log and present the separate `Fix findings` / `Override blocking sensors` decision, wait for the exact human-backed answer, then retry with `--override-blocking-sensors --user-input "Override blocking sensors"`; a bare flag and autonomous mode are refused. The engine then flips state from `[-]` to `[?]` AwaitingApproval and emits `STAGE_AWAITING_APPROVAL` atomically, so status shows the held gate while the prompt is open. (`STAGE_STARTED` / the `[-]` transition was emitted when the stage became active.) |
-| 2 | For non-gate questions, log options BEFORE calling `AskUserQuestion` via `aidlc engine log decision` (not by hand-writing to the `audit/` shards), then log the exact response via `aidlc engine log answer`. A question logged after the person already replied takes that reply (any reply of theirs in this chat that no decision has used yet); `--message <id>` names one sent while another engine question was open. The person is never asked again. |
+| 2 | A question the person answers by editing the stage's questions file is recorded by that file, unless its own step logs it. For any other structured non-gate question (the mode question, a learnings question, a blocking-sensor override, a re-use choice), log options BEFORE calling `AskUserQuestion` via `aidlc engine log decision` (not by hand-writing to the `audit/` shards), then log the exact response via `aidlc engine log answer`. A question logged after the person already replied takes that reply (any reply of theirs in this chat that no decision has used yet); `--message <id>` names one sent while another engine question was open. The person is never asked again. |
 | 3 | After an approval-gate response, call `aidlc engine orchestrate report --stage <slug> --result approved --user-input "Approve"` for approval or `aidlc engine orchestrate report --stage <slug> --result rejected --user-input "Request Changes"` for request-changes, passing the choice they made by its label (the engine keeps their own words as the feedback; add `--reason '<what they asked to change>'` only to say more). Never call the log tool's `decision` or `answer` verb for the gate. After revision work, report `--result revised` before re-presenting it. |
 | 4 | Record the choice the person made, read from their reply; the human-turn hook keeps their exact words with it. Never choose for them or paraphrase their words in an answer or note; for automated stages use `N/A -- [reason]` |
 | 5 | One audit entry per interaction -- the log/state tools enforce single-event emission; never merge multiple events into one call |
@@ -160,7 +159,10 @@ AskUserQuestion({
 name of the next in-scope stage) on the reply that opened the gate (`report
 --result awaiting-approval` or `revised`, computed when the gate opens, so a
 plan change made during the stage is in it), else the run-stage directive's
-(computed at emit time), or `Complete workflow` when `next_stage` is null. The
+(computed at emit time), or `Complete workflow` when `next_stage` is null. In
+the checkout that claimed a team Unit, a Unit step's `next_stage` is that
+Unit's next step, and after its last one `landing Unit <unit>`: Build and Test
+runs once every Unit lands. The
 conductor never guesses the next stage.
 
 The conductor reads the person's reply, in any words, against what it showed
@@ -177,7 +179,15 @@ the learnings question just before the gate; the refusal and the step for
 their reply at an open gate list the ids). A message sent by the time the
 outputs the gate shows were last written on this clone (every output of each
 stage it approves, optional ones included, the questions file aside) is no
-approval of them: it is neither listed nor taken. It records the person's words: every
+approval of them: it is neither listed nor taken.
+A named reply that is the person's latest turn on this clone, sent after the
+gate's latest showing, is read against the outputs as written before it: what
+the agent writes after it, before their next message, does not move it, as an
+approval's own edits after it stand (`STAGE_OUTPUT_AMENDED`). The rule above
+holds instead when a review of the stage recorded after that reply is not READY
+or has a finding the person has not seen (New or Unresolved), and at a team
+Unit's gate: the gate is shown again.
+The engine records the person's words: every
 reply of theirs in that chat since then, except one an answer on record already
 names unless it is the latest, as the message record keeps them, on
 `GATE_APPROVED` as `Person Reply` and on `GATE_REJECTED` as the feedback, with
@@ -407,13 +417,13 @@ follow-up instead of reopening the whole question.
 ### Tri-Mode System
 
 **Step 1: Create the questions file** in the appropriate `<record>/`
-directory using `[Answer]:` tag format with options A-E (A-D on Claude Code:
+directory using `[Answer]:` tag format with options A-E (A-D on Claude Code, A-C on Codex:
 the letters come from the harness manifest's `questionOptions`). Every ordinary
 question must end with `X. Other (please specify)`. The dedicated Consolidated
 Summary Confirmation is the sole exception: its **Looks correct / Request
 changes** options are unlettered. All `[Answer]:` tags start blank.
 Multi-select questions add "(select all that apply)" to the question text;
-answer format: `[Answer]: A, B, E`.
+answer format: `[Answer]: A, C`.
 
 The agent groups a fresh file's questions by who would answer them: each
 heading names the trade whose decision it is after its number
@@ -439,7 +449,7 @@ confirmation is from an earlier attempt and the summary has not been asked in
 this one (`clearEarlierAttemptSummaryAnswer`, before the step is emitted, never
 under the Stop hook's probe), so the conductor asks it once; every other answer
 is kept as written. A Keep at Artifact Re-use after that confirmation records the kept
-documents under it (`reuse-artifact`), so they need no save to descend from it.
+documents under it (`log answer` at the question, or `reuse-artifact`), so they need no save to descend from it.
 
 **Step 2: How the person answers.** The engine resolves the stage's answer
 mode (`resolveStageAnswerMode`: `mode`, `ask`, `reused_from`, `notice`), and the
@@ -449,7 +459,8 @@ from it: `answer_mode_note` (`answerModeNote` in `aidlc-directive.ts`).
 it read its fields aloud ("answer_mode.ask: true"). The first stage with questions in a piece of work asks;
 the engine then reuses the latest recorded answer to the mode question
 (`latestRecordedAnswerMode`, the same DECISION_RECORDED / QUESTION_ANSWERED
-pairing the Stop hook reads). The note makes the branch the protocol used to
+pairing the Stop hook reads), or the exact `Use your recommendations` label the agent
+recorded on instruction with `--later-stages` and no question open. The note makes the branch the protocol used to
 make on the mode: with `ask: true` it carries the question ("I've created [N]
 questions at [the questions file]. How would you like to answer them?"), the
 three choices with their descriptions (Guide me, I'll edit the file, Chat), the
@@ -497,7 +508,12 @@ short follow-up.
   stage started that no decision has used yet, in order, beside the stage's
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
-  ask them again
+  ask them again. When a long history does not fit the step, the oldest of it
+  is left out, never the newest reply. The note then names the files that hold
+  the person's left-out messages, the ten longest when there are more, and sends
+  the agent to the questions file for the answers already written; one line for
+  the person says how many of their messages were left out and that they can
+  paste them again
 - A stage resumed where the work was parked carries `parked_reply` on its
   `run-stage`: what the person said when they stopped the work there (the
   `WORKFLOW_PARKED` row keeps their words), with one note. Read it before
@@ -538,7 +554,9 @@ short follow-up.
 
 - Open-ended conversation; extract decisions as they emerge
 - End signal: "When ready to proceed, say **done** and I'll summarize."
-- Write extracted answers to file with value, timestamp, and `**Mode:** chat`
+- Write extracted answers to file with value, timestamp, and `**Mode:** chat`,
+  then record them in one `log answer`, once for the stage and with no
+  `log decision`, so the audit trail keeps the person's replies
 - Only when `ceremony.summary_confirmation` is `on`, present the decision summary, then persist and use the same **Looks correct / Request changes** structured confirmation before proceeding
 - Best for: exploratory stages, brainstorming, questions needing discussion
 
@@ -559,12 +577,12 @@ proceed with partial answers. The file is the authoritative record.
 ### Answer Analysis
 
 After collecting answers, analyze ALL responses (mandatory):
-- **Vague answers**: "mix of", "not sure", "depends", "probably"
+- **Vague answers**: "mix of", "not sure", "depends"
 - **Contradictions** between answers
 - **Missing details** needed for next step
 
 If ANY ambiguity found, create follow-up questions and resolve before
-proceeding. **When in doubt, ask.**
+proceeding.
 
 ### Ambiguity Detection
 
@@ -573,7 +591,7 @@ proceeding. **When in doubt, ask.**
 | Condition | Action |
 |-----------|--------|
 | Blank or underscore-only `[Answer]:` | List unanswered, ask user to complete |
-| Answer not matching options (A-E or A-D, X) and not clear free-text | Ask user to clarify |
+| Answer not matching options (A-E, A-D or A-C, X) and not clear free-text | Ask user to clarify |
 | Ambiguous ("maybe B", "either A or C") | Ask user to commit to single choice |
 
 **Contradiction detection** -- cross-check full answer set for:
@@ -589,8 +607,8 @@ When detected: present contradictory answers side by side, explain conflict,
 ask targeted follow-up. Do NOT proceed until resolved.
 
 **Overconfidence prevention:**
-- Default to asking, not assuming. Never proceed with ambiguity.
-- Red flags requiring follow-up: single-word answers to open-ended questions;
+- Never proceed with ambiguity.
+- Red flags requiring follow-up:
   contradictory signals; question-dodging; relaxing, lowering, or disabling a
   previously defined quality target (for example, a test coverage threshold)
   instead of meeting it
@@ -605,7 +623,11 @@ ask targeted follow-up. Do NOT proceed until resolved.
   after the flag are the agent's own (`Conductor Summary`) and claim nothing;
   no quote is compared. With no message named (by the flag, or by the question
   it answers when that question was logged naming one), the answer is recorded
-  as the agent's own, with no claim that the person left it. The agent then
+  only on a reply of theirs sent after that question was logged (the row names
+  it when it came in this chat), outside autonomous Construction and the human
+  presence off switch; with none, the engine refuses it, names the
+  messages of theirs it could stand on (ids and times), and otherwise says to
+  ask them. The agent then
   says one line: "You left <the question> to me, so I chose <the choice>. Say if you
   want something else."
   (for several questions, "You left <Stage>'s <N> questions to me, so I chose
@@ -622,6 +644,12 @@ ask targeted follow-up. Do NOT proceed until resolved.
   work's own switch lines ask nothing either (no "whole project instead?"
   offer). An isolated run reads only its own scope's summary setting, so it
   still asks when its scope asks.
+  When their words leave the questions to the agent for the later stages too, the
+  agent records that once as the way they answer (`Use your recommendations` with
+  `--later-stages`, never offered, on that message; the label alone records no
+  way); each later stage then records its answers with `log answer
+  --on-instruction` and no message, standing on that record however many decisions
+  came since, and a one-stage wording records nothing more.
 
 ### Plan and Question File Location
 
@@ -702,8 +730,8 @@ AIDLC's commands and hooks write it. Never create, edit, rename, or delete audit
 records yourself. The existing write guard is a guardrail, not a security
 boundary, and reads stay open by any means.
 
-- Non-gate questions and responses: `aidlc engine log decision` BEFORE showing
-  the options, `aidlc engine log answer` AFTER the response.
+- Non-gate questions and responses: as Critical Compliance Checklist row 2
+  says.
 - Approval gates: report-owned (`report --result awaiting-approval`, then
   `approved` or `rejected` with the exact user input).
 - Reviews and pipeline-link receipts: `aidlc engine log review` and
@@ -744,9 +772,9 @@ through the log and report tools (most commonly missed step).
 the exact user input. The report-owned lifecycle events are the gate's complete
 audit record; do not call `aidlc-log.ts decision` or `aidlc-log.ts answer`.
 
-**At each non-gate question interaction:** BEFORE presenting -- `aidlc-log.ts
-decision` with the options shown; AFTER receiving answers -- `aidlc-log.ts
-answer` with the exact selections.
+**At each logged non-gate question (Critical Compliance Checklist row 2):**
+BEFORE presenting -- `aidlc-log.ts decision` with the options shown; AFTER
+receiving answers -- `aidlc-log.ts answer` with the exact selections.
 
 ---
 
@@ -776,7 +804,11 @@ dynamic per workflow position.
    path-loaded; a step that carries no `lead_persona` lists the lead's persona
    file first instead. Show any
    `context_warnings` verbatim and continue with the readable roster. Agent
-   names alone are not loaded context.
+   names alone are not loaded context. On their first start, Deployment
+   Pipeline, Deployment Execution and Observability Setup check whether they
+   have anything to deploy or observe before the shipped methodology at the
+   end of the list is read: the step's reading instruction says so, and a
+   stage that then skips never reads it.
 3. Apply every loaded perspective during execution. Do not omit support-agent
    perspectives on `inline` or the lead's on `mob`.
 
@@ -795,10 +827,12 @@ dynamic per workflow position.
    instead of `rules_content`, the chat already holds the bundle and the
    directive does not repeat it: paste nothing for the rules and name
    `directive.stage_file` in the brief, because every harness that sends
-   `rules_held` gives them to its registered agents itself (on Claude Code,
-   Codex and opencode the rule-delivery hook appends the exact bundle of the
-   stage that path names; Kiro CLI preloads it through `resources`; on Kiro
-   IDE, and Kiro CLI v3 running the same tree, the always-included
+   `rules_held` gives them to its registered agents itself (on Codex the
+   rule-delivery hook appends the exact bundle of the stage that path names;
+   on Claude Code it gives the agent the current stage's bundle as the agent
+   starts; Kiro CLI preloads it through `resources` and opencode through its
+   `instructions` list; on Kiro IDE, and Kiro CLI v3 running the same tree,
+   the always-included
    active-memory steering carries its text). Every brief still carries
    `directive.ceremony`, `directive.protocol_modules`, and the diary discipline
    verbatim. An unloadable required rule blocks dispatch with repair guidance.
@@ -1024,7 +1058,7 @@ and problem complexity.
 | poc | Minimal | Minimal | ~8 | Initialization + Ideation + core Inception |
 | bugfix | Minimal | Minimal | 9 | Targeted |
 | refactor | Minimal | Minimal | 10 | Targeted |
-| infra | Standard | Standard | ~13 | Infra-focused |
+| infra | Standard | Standard | ~15 | Infra-focused |
 | security-patch | Minimal | Minimal | ~10 | Security-focused |
 | classic | Standard | Standard | 18 | The implicit default: no Ideation, Inception and Construction through Build and Test, no CI Pipeline or Operation |
 | workshop | Standard | Minimal | 26 | Facilitated lifecycle with teaching test floor |
@@ -1263,11 +1297,22 @@ change. See
    as a refused completion. It returns `reviewed_at` too, the UTC time this
    review is dated: the dispatch brief carries it as `Date for this review:`
    and the reviewer writes its `**Date:**` line from the brief, so no reviewer
-   runs a command of its own for the time. On a stage that builds in the
+   runs a command of its own for the time. Its `agent_note` gives first the
+   line the brief carries word for word that names the review file and says
+   its folder already exists (`Your review file is <reviewFile> (its folder
+   already exists).`): the request made that folder, so the review is one
+   plain file write. On a stage that builds in the
    workspace, when another open piece of work in this checkout claims files in
-   its Units' source manifests, its `agent_note` gives the line the brief
+   its Units' source manifests, its `agent_note` gives one more line the brief
    carries word for word: those files are that work's, not this work's to
-   review (the same set `other_work_note` names to the build). The directive's `review_artifact` field
+   review (the same set `other_work_note` names to the build). On Code
+   Generation, when the plan the person approved changed after that approval
+   and the plan re-approval check let it build without asking them again
+   (Guard Policy relaxed or off, unless that check is switched back on), the
+   `agent_note` gives one more line the brief carries word for word: what
+   changed, in the change line's words, and that their earlier approval stays
+   the record, naming the plan-approval record file while it is still that
+   approval's (`approvedPlanChangeReviewLine` in `aidlc-testing-posture.ts`). The directive's `review_artifact` field
    names the required Markdown output the review is about: the record is
    keyed to it, the gate names it, and finding selectors address it; output
    ordering and plugin additions cannot change it, and nothing writes to it
@@ -1279,9 +1324,9 @@ change. See
    `reviewFile` path as the one file the reviewer writes. The gate and
    completion remain blocked while the request is unmatched. The reviewer
    receives the stage definition path, Q&A file, produced artifact paths, and
-   validation tools from frontmatter - never the builder's `memory.md` or
-   plan, and never a verdict to write or to prefer, so it forms independent
-   judgment. A retry reuses the original
+   any applicable test and verification commands - never the builder's
+   `memory.md` or plan, and never a verdict to write or to prefer, so it forms
+   independent judgment. A retry reuses the original
    artifact/source binding and request id and never rebaselines current bytes.
    The reviewed-output freeze stays on throughout a stale-receipt recovery:
    the reviewer writes beside the artifact, never inside it, so no write
@@ -1292,9 +1337,11 @@ change. See
    it fails to reach, not the default). An `advisory` review keeps the
    evidence-grounding rule but is a single normal-flow decision-support pass: findings are
    ranked by severity for the human at the gate, with no repair loop behind
-   them. Either way the reviewer reads the definition, Q&A, and artifacts, runs
-   any listed validation tools, and writes exactly ONE file: its review, at the
-   `reviewFile` path. The review contains one matching Verdict and Reviewer
+   them. Under Guard Policy `relaxed` or `off` the agent first fixes the points
+   its own knowledge settles and has them re-checked once, as the one recovery
+   pass; that verdict is final. Either way the reviewer reads the definition,
+   Q&A, and artifacts, runs the commands named in the dispatch brief, and
+   writes exactly ONE file: its review, at the `reviewFile` path. The review contains one matching Verdict and Reviewer
    line and one Iteration line (the request's round is the one recorded), a
    Prior findings report for open rows it re-checked, a New findings report
    without IDs or statuses, and no second H2 section. The
@@ -1328,25 +1375,44 @@ change. See
    normal flow: the workflow proceeds to the learnings ritual only when its module is listed, then the gate.
    Before that gate, `aidlc-review-brief.ts review --stage <slug> --why
    <first|revision|stale>` renders the exact stage, ordinary-language outcome,
-   review artifact(s), the engine-owned findings list, decision effects, and
+   the engine-owned findings list, and
    concrete upstream/downstream invalidation paths (`reviewer_max_iterations`
-   is 1, engine-enforced). At a stage's gate, one line after the findings names
-   the open findings Approve records as `Accepted risk`, each with the start of
-   its text (and its Unit when they span Units), and says, in plain words, that
-   the person can instead approve and ask for one to be fixed (`--fix-finding`)
-   or reject one as not applying, with their reason (`--reject-finding` on a
-   Request Changes, whose gate comes back with the review as it stands when
-   nothing else changed); the Approve option then does not say it again. The ids come from the builder
-   `GATE_APPROVED` writes through. A Unit's Construction checkpoint, a
-   per-stage team Unit gate, and a gate whose one approval also covers later
-   stages with open findings of their own, show no such line. The final gate of a per-Unit stage renders every Unit
-   covered by that single approval. A Unit's own approval (its Construction
+   is 1, engine-enforced). At a stage's gate, one line names
+   the open findings a plain Approve leaves open (`Left open`), each with the
+   start of its text and a `major:` or `critical:` mark (and its Unit when they
+   span Units; from four on, the ids and a count by severity), says what comes
+   after that Approve (while Code Generation is still to run, that the agent may
+   answer one itself as it builds; at the end of the plan, that the work ends),
+   and says, in plain words, that the person can type with their approval which to fix,
+   which they accept, and which do not apply, with their reason
+   (`--fix-finding`, `--accept-finding`, `--reject-finding` on the approval);
+   the Approve option then does not say it again. Where no line is said, the
+   Approve option says the same. The ids come from the builder
+   `GATE_APPROVED` writes through. The step that shows the gate (the
+   `awaiting-approval` or `revised` report's reply, or `next` showing it again)
+   carries that line in its `change_notices`, said just before the approval
+   question, so the brief does not print it; the brief kept for the gate holds
+   it after the brief. A Unit's Construction checkpoint and a
+   per-stage team Unit gate show no such line. At the one question whose
+   approval also covers later stages (Unit by Unit with Unit checkpoints off),
+   the brief shows each later stage's review with an open finding or that did
+   not finish, after the stage's own, and the line names what that one Approve
+   leaves open; when it names a later stage's finding, each finding is labelled
+   by its stage, and each flag on the approval goes with the stage whose finding
+   it names (that question's change request cannot reject a later stage's
+   finding, so its refusal points to the approval's flags). The final gate of a per-Unit stage renders every Unit
+   covered by that single approval whose review lists findings, each under the file it is filed under, or one
+   No findings table when none does. A Unit's own approval (its Construction
    checkpoint or team Unit gate) passes `--unit "<unit>"` and shows only that
    Unit's review; at a team Unit's end-of-Unit gate that is every gated stage's
    review with an open finding or that did not finish, ahead of the last
-   stage's own, with the line naming what its one Approve accepts
+   stage's own, with the line naming what its one Approve leaves open
    (`teamUnitGateStages` gives both the brief and the approval the same
-   stages), and the line after Approve names each review that did not finish. Reviewer dispatch context is always Unit-filtered.
+   stages), and the line after Approve names each review that did not finish.
+   So does the Construction checkpoint of a Unit worked alone Unit by Unit, or of
+   the skeleton, whose one approval decides its whole walk
+   (`checkpointGateStages` gives both the brief and the approval the same
+   stages); there the brief's Approve option says what it leaves open. Reviewer dispatch context is always Unit-filtered.
    On `adversarial`: READY → run the learnings ritual only when its module is listed, then proceed to the gate.
    NOT-READY with iterations remaining below `reviewer_max_iterations` (default
    2) → the lead agent re-runs to address the findings and the reviewer
@@ -1385,13 +1451,15 @@ change. See
    Unit's applicable required outputs must exist. The recorded receipt is terminal
    whenever no further review pass follows it: do not write reviewed output
    documents before the gate. Fixes happen inside the iteration loop or after
-   the recorded lifecycle remedy reopens revision, with one exception: under
-   Guard Policy `relaxed` or `off`, a change the person asks for after the
+   the recorded lifecycle remedy reopens revision, with two exceptions under
+   Guard Policy `relaxed` or `off`: a change the person asks for after the
    verdict is made directly, with no Request Changes round and no new review,
-   and the gate shows it as changed. Summary-owned questions follow the
+   and the gate shows it as changed; and the agent's own points, fixed before
+   the gate and re-checked once. Summary-owned questions follow the
    separate boundary above.
    Suggestions riding on a verdict are quoted at the gate for the human, not
-   applied. If a final review already exists and the document genuinely needs
+   applied, except the agent's own points under `relaxed` or `off`, fixed before
+   the gate and re-checked once. If a final review already exists and the document genuinely needs
    changes, Request Changes can be recorded while the stage is active or
    awaiting approval; `[R]` restarts through `/aidlc --stage <slug>`, and `[x]`
    requires restoring the reviewed source state or jumping back to redo it.
@@ -1413,14 +1481,18 @@ decisions exact, shows same-or-lower reviewer comments as notes, turns a
 severity increase into a new finding, and keeps unmentioned open rows marked
 not re-checked. A fixed finding reported as still applying is open again, or
 back to the decision made before it was fixed. A Redo row resets the list of
-each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Accepted risk` for each
-current open finding the person approved, `Approved autonomously` for one
+each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Left open` for each
+current open finding the person approved without naming it, `Approved autonomously` for one
 Construction approved on its own, or `Changed after review` for one whose
 reviewed work changed after that review with no finished review since. One
-the approval names with `--fix-finding <review-artifact>#R-NN` (the person
-asked for it to be fixed) records `Fix requested` instead. All but
-`Accepted risk` are no decision, so the finding stays open and the next review
-re-checks it. A Unit's checkpoint and a swarm batch's approval record their
+the approval names records what the person said instead: `Fix requested`
+(`--fix-finding <review-artifact>#R-NN`), `Accepted risk` (`--accept-finding`),
+`Rejected: <reason>` (`--reject-finding`) or, for one the reviewer marked
+fixed, `Reopened: <reason>` (`--reopen-finding`); one id in two of the flags
+is refused. Only `Accepted risk` and `Rejected: <reason>` are decisions, so
+with any other value the finding stays open and the next review re-checks it;
+an `Accepted risk` row an older release wrote for a plain approval stays a
+decision. A Unit's checkpoint and a swarm batch's approval record their
 Units' findings, and a stage's approval nobody gave records none that a Unit's
 own approval recorded. A Request Changes report, or a checkpoint's
 `--action reject`, records `Rejected: <reason>` only for explicit
@@ -1474,7 +1546,15 @@ before a verdict, or returns an incomplete attempt (no review file, or no
 single canonical verdict), rerun the same
 request command with `--retry-pending` before dispatching again - at most once
 per request; a second incomplete attempt records the terminal `NOT-READY`
-receipt instead. The logger accepts this recovery only for the same unmatched
+receipt instead. A first retry the record shows went to no reviewer is not
+spent, so the request can be retried once more: a helper was recorded as sent
+(`SUBAGENT_DISPATCHED`) since the request, and no dispatch or completion since
+the retry names the reviewer (or its Kiro review copy), names no agent, or
+names a crew, and the log-subagent hook left no trace since the retry of a row
+it could not write. A record that shows nothing sent since the request, a
+worktree whose reviewers' rows land in another record, or a legacy upgrade
+retry (`Upgrade: legacy-request`) keeps the retry spent, and a second retry is
+always spent. The logger accepts this recovery only for the same unmatched
 request, records `Retry: pending-request`, and does not consume another
 iteration. A completed request cannot be retried; stale-receipt recovery is a
 distinct request at the next ordinal. When the person has written since the
@@ -1496,8 +1576,8 @@ Ritual handles this, not a separate guardrail-emission flow.
 When `directive.protocol_modules` lists `learnings`, the step sits between the completion message and the approval gate, and asks the person something only when they corrected the agent in that stage (asked for changes at its gate, or corrected it in their own words) in a way that would hold next time; with no correction it asks nothing and the gate follows the completion message. Bootstrap stages keep only a diary; isolated `single: true` runs keep no diary or step; per-unit `gate: false` iterations defer the step to the final stage gate, except team-owned unit-major gates run it at each emitted Unit gate. After a Request Changes, the change asked for is asked about before the revised gate. With the module absent, keep no diary, ask no learning question, and go directly to the approval gate. The enabled step is:
 
 1. **Diary**: the agent maintains a per-stage `memory.md` (Interpretations /
-   Deviations / Tradeoffs / Open questions) as it works. A Unit's turn tags its
-   entries `[unit <name>]` after the timestamp. The diary is the stage's
+   Deviations / Tradeoffs / Open questions) as it works; a stage that runs once
+   per Unit keeps one per Unit, at `<record>/construction/<unit>/<stage>/memory.md`. The diary is the stage's
    record; nothing in it is offered to the person.
 2. **Surface**: `aidlc-learnings.ts surface --slug <slug> --correction
    '<their change>'` (or `--correction-file`) prints, for each correction the agent read in the
@@ -1534,23 +1614,7 @@ outputs are sufficient and consistent for the next phase.
 *(`stage-protocol-governance.md` Section 13 — distinct from the Learnings
 Ritual, which is `stage-protocol-learnings.md` Section 13)*
 
-### Triggers
-
-- After last stage of each phase is approved
-- Before first stage of next phase begins
-- On demand, when the person asks for it (`/aidlc --status` only reports and
-  runs no check)
-
-### Process
-
-1. Read methodology from `.claude/knowledge/aidlc-shared/verification.md`
-2. Run phase-specific traceability checks
-3. Write results to `<record>/verification/phase-check-<phase>.md`, the name the
-   phase-ending stages and `verification.md` use (the governance protocol module
-   still calls it `[phase-boundary]-verification.md`)
-4. If failed: present issues (missing links, orphaned artifacts,
-   inconsistencies) before proceeding
-5. `PHASE_VERIFIED` is emitted by the engine at the phase boundary; do not append it
+`PHASE_VERIFIED` is emitted by the engine at the phase boundary; do not append it
 
 ### Per-Phase Checks
 

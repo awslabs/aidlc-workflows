@@ -43,8 +43,8 @@ script (top-level dispatch, `process.exit`) crashes the session
   [On OpenCode 2](#on-opencode-2)). Project-local skill and agent discovery
   works on both. Check with `opencode --version`.
 - **bun** only when generating or running the source/development `dist/`
-  projection. Native installs and versioned release runtimes dispatch through
-  the installed `aidlc` executable.
+  projection or the versioned manual-copy runtime. Native installs dispatch
+  through the installed `aidlc` executable.
 - **A model provider** — the shipped project `opencode.json` and agent
   definitions pin no model. Your global opencode config supplies the provider
   and session model; balanced reviewers retain only their medium reasoning
@@ -69,15 +69,17 @@ opencode
 
 The installer verifies the release metadata, executable, and all-harness runtime archive against the published SHA-256 checksums. The installed runtime does not require Bun, Node.js, or Git. Harness selection happens in `aidlc config`.
 
-On Windows, download `install.ps1` and run
+On Windows, download `install.ps1`, allow scripts in that PowerShell window
+with `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force`, and run
 `& $installer`. See [Windows installation](../18-install-and-lifecycle.md#windows-powershell)
 for account scope, automatic User PATH registration, and `-NoModifyPath`.
 For an air-gapped package, use
 `install.sh --from <release-directory> --offline` on Unix or
-`& $installer -From <release-directory> -Offline` on Windows.
+`& $installer -From <release-directory> -Offline` on Windows, after the same
+`Set-ExecutionPolicy` line.
 
 `aidlc config` projects `.aidlc/`, `.opencode/`, the workspace shell,
-`AGENTS.md`, the managed `.gitignore` block, and AI-DLC's entries in
+`AGENTS.md`, the managed `.gitignore` and `.gitattributes` blocks, and AI-DLC's entries in
 `opencode.json`. Those entries discover the skill and method files, let
 AI-DLC's own direct `aidlc engine *` commands run without a prompt, and ask
 once before `rm -r...` and `git push`; every other shell command follows your
@@ -98,28 +100,39 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+A project whose step 2 ran on AI-DLC 2.11.1 or later skips step 1: to move it to
+a newer release, set `RUNTIME_ROOT` to that release's extracted `runtime/` and
+run step 2. Running step 1 again replaces the plugin choices and setup answers
+the project recorded, and the setup asks its questions again. Any other copied
+project follows [Copy Channel](../18-install-and-lifecycle.md#copy-channel).
+
 1. Copy the distribution into your project:
 
+   The copy can replace the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+   The aidlc/ folder is the workspace shell: a sibling of .aidlc/, not inside it.
+
    ```bash
-   cp -r "$RUNTIME_ROOT/opencode/.aidlc/"    your-project/.aidlc/
-   cp -r "$RUNTIME_ROOT/opencode/.opencode/" your-project/.opencode/
-   cp -r "$RUNTIME_ROOT/opencode/aidlc/"     your-project/aidlc/      # the workspace shell — a sibling of .aidlc/, not inside it
+   cp -R "$RUNTIME_ROOT/opencode/.aidlc/."    your-project/.aidlc/
+   cp -R "$RUNTIME_ROOT/opencode/.opencode/." your-project/.opencode/
+   cp -r "$RUNTIME_ROOT/opencode/aidlc/"     your-project/aidlc/
    ```
 
    The copy runtime has no `opencode.json`, so copying never replaces yours.
    Step 2 adds AI-DLC's three load-bearing parts to it, or writes the file
    when there is none: `skills.paths` (skill discovery from `.aidlc/skills`),
    `instructions` (both native onboarding at `.aidlc/onboarding.md` and the
-   method glob `aidlc/active-memory/**/*.md`, the engine's git-ignored
+   method glob `aidlc/.aidlc-engine/active-memory/**/*.md`, the engine's git-ignored
    copy of the active space's method that `/aidlc space <name>` rewrites), and
    permission rules for AIDLC bash entrypoints plus edits under
    `.aidlc/tools/` and `.aidlc/hooks/`. If you keep an `opencode.jsonc`
    instead, step 2 adds those parts to it, comments kept, and creates no
    `opencode.json` beside it.
    The adapter enforces the permission boundary: the target must be an entrypoint
-   embedded from the packaged tree, invoked as one direct command with no
-   chaining, redirection, expansion, or command substitution. Engine-code edits
-   prompt for approval.
+   embedded from the packaged tree, or a plugin tool that plugin sync installed
+   in `.aidlc/tools/` and that has not changed since, invoked as one direct
+   command with no chaining, redirection, expansion, or command substitution.
+   Engine-code edits prompt for approval.
 
 2. Run the copy's own setup once, from the project:
 
@@ -128,8 +141,9 @@ then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
    ```
 
    It adds AI-DLC's lines to your `AGENTS.md` and `.gitignore`, after
-   everything already there, and AI-DLC's entries to your `opencode.json`
-   (or creates them), before your first workflow
+   everything already there, to the top of your `.gitattributes`, and
+   AI-DLC's entries to your `opencode.json` (or creates them), before your
+   first workflow
    (per-clone audit shards are committed deliberately; cursors and
    machine-local runtime stay ignored).
 
@@ -142,7 +156,7 @@ existing workflow carries on where it stopped, as with `/aidlc --resume` (ask
 to redo, jump to a stage, or start fresh to do something else);
 `/aidlc --resume` skips the probe and continues directly.
 
-The versioned runtime uses the native `aidlc` command. Framework developers who
+Framework developers who
 need the Bun-shaped projection can clone the repository, run
 `bun install --frozen-lockfile` and `bun scripts/package.ts`, then use the
 ignored local `dist/opencode/` output.
@@ -197,8 +211,7 @@ the project.
   editor extension), the agent still sees it, and AI-DLC keeps only what you
   typed as your words.
 - **Personas are native subagents** (`mode: subagent`); the conductor adopts
-  them inline for most stages and delegates via the `task` tool for the two
-  subagent stages (2.1 reverse-engineering, 3.5 code-generation). Their native
+  them inline for most stages and delegates via the `task` tool. Their native
   permission map denies `task`, so delegated agents cannot delegate again.
   Plugin composition emits the same `.opencode/agents/` twin for plugin personas.
 - **Space switches preserve JSONC.** `/aidlc space <name>` updates the method

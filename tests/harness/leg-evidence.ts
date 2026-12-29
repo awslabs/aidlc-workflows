@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import type { CapturedToolResult } from "./sdk-drive.ts";
 
 export interface LegEvidenceLimits {
   /** One text the agent wrote; a longer one keeps its start and end. */
@@ -36,6 +37,10 @@ export interface AgentWords {
   text: string;
   turn?: number;
   ts?: string;
+  /** The tool results that came between the agent's text before this one and this one (SDK drive only, never written). */
+  results?: readonly CapturedToolResult[];
+  /** The Stop hook sent the agent back to work between those two texts (SDK drive only, never written). */
+  reminded?: boolean;
 }
 
 function evidenceDir(): string | undefined {

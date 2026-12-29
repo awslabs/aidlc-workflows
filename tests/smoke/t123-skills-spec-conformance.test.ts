@@ -66,17 +66,20 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AIDLC_SRC } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 import { defaultScopeBatch } from "../../dist/claude/.claude/tools/aidlc-runner-gen.ts";
 
 const STAGE_GRAPH = join(AIDLC_SRC, "tools", "data", "stage-graph.json");
 
 // --- The base skills: the orchestrator plus the standalone skills that sit
-// OUTSIDE the lifecycle graph (the three read-only session skills, and
-// aidlc-knowledge, which manages the document catalog). None is a generated
+// OUTSIDE the lifecycle graph (the three read-only session skills,
+// aidlc-knowledge, which manages the document catalog, and aidlc-issue-report,
+// which turns a run's records into a shareable issue report). None is a generated
 // runner, so each is named here rather than derived.
 const BASE_SKILLS = [
   "aidlc",
+  "aidlc-issue-report",
   "aidlc-knowledge",
   "aidlc-outcomes-pack",
   "aidlc-replay",
@@ -171,7 +174,7 @@ describe("t123 (smoke) skills-spec conformance — every shipped skill set", () 
         "utf-8",
       );
       expect(runner).toContain(
-        `bun ${harness.manifest.harnessDir}/tools/aidlc-orchestrate.ts next`,
+        withCopyLaunchOptions(`bun ${harness.manifest.harnessDir}/tools/aidlc-orchestrate.ts next`, harness.name),
       );
       expect(runner).not.toContain("\naidlc engine orchestrate next");
       expect(runner).not.toContain("{{HARNESS_DIR}}");

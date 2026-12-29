@@ -2,18 +2,24 @@
 // per-intent and workspace audit locks with their owner stamps and reaper, the
 // directive lock, and the doctor probe for leaked locks. With them ride the
 // helpers they use: the workspace record roots (activeSpace, intentsDir and the
-// space and engine folders), the read-only engine probes and the observer-write
+// space and engine folders), the main checkout of a git worktree with git's
+// metadata readers behind it, the read-only engine probes and the observer-write
 // refusal, errorMessage and isPlainObject. aidlc-lib.ts re-exports the names it
 // exported before, so its callers are unchanged, and it loads this module at
 // start: nothing here may import aidlc-lib.ts.
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { lockFolderHeldGiveUpMs } from "./aidlc-lock-line.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from "node:path";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
-import { knownActiveSpace } from "./aidlc-runtime-paths.ts";
+import {
+  acceptsSyncUploadLinks,
+  hardLinkRefusal,
+  knownActiveSpace,
+  linksSteadyWhileReading,
+} from "./aidlc-runtime-paths.ts";
 
 export const ENGINE_DIR = ".aidlc-engine";
 // Debris the pre-lock (#749-era) marker writer could leave at the record root.
@@ -51,19 +57,180 @@ export function workspaceRoot(projectDir: string): string {
   return join(projectDir, "aidlc");
 }
 
+// One piece of work a step acts on by name while the chat is on another (the
+// plan's end write for a lead's work on disk): while `work` runs, every reading
+// of the work here in this process (activeSpace, activeIntent and
+// resolveWorkflowSelection, each through pinnedWork) is that one, so its state,
+// record, marks and plan copy are its own; null reads as no scope. A scope
+// inside another restores the outer one when it ends. No cursor, binding or
+// file changes, and an explicit --space or --intent, or a delegated worktree's
+// own record, still wins.
+let workPinned: { space: string; intent: string } | null = null;
+
+export function pinnedWork(): { space: string; intent: string } | null {
+  return workPinned;
+}
+
+export function withWorkPinned<T>(work: { space: string; intent: string } | null, run: () => T): T {
+  const was = workPinned;
+  workPinned = work;
+  try {
+    return run();
+  } finally {
+    workPinned = was;
+  }
+}
+
 // The active space for this project. Reads the `aidlc/active-space` cursor; a
 // missing cursor, or one that does not name a space this project has, is
 // "default". NEVER throws: the default space is always valid even when
 // nothing is on disk yet (the resolver tolerates an absent space dir).
 export function activeSpace(projectDir: string): string {
+  const pinned = pinnedWork();
+  if (pinned !== null) return pinned.space;
   const ptr = join(workspaceRoot(projectDir), ACTIVE_SPACE_POINTER);
   try {
     return knownActiveSpace(workspaceRoot(projectDir), readFileSync(ptr, "utf-8"));
   } catch {
-    // no cursor → default
+    // no cursor → the main checkout's, for a git worktree; else default
+  }
+  const main = mainCheckoutOfWorktree(projectDir);
+  if (main !== null) {
+    try {
+      return knownActiveSpace(
+        workspaceRoot(projectDir),
+        readFileSync(join(workspaceRoot(main), ACTIVE_SPACE_POINTER), "utf-8"),
+      );
+    } catch {
+      // the main checkout has no cursor either
+    }
   }
   return DEFAULT_SPACE;
 }
+
+// The main checkout of a linked git worktree (`git worktree add`, a host's
+// per-session worktree), or null for a main checkout, a separate clone, a
+// worktree of a bare repository, or no git. A worktree starts without the
+// git-ignored per-user cursors, and until its own first switch it reads the
+// ones its main checkout holds on this machine, so it finds the project's space
+// and intent as the main checkout does. Git's own metadata files only: no git
+// process on this hot path.
+export function mainCheckoutOfWorktree(projectDir: string): string | null {
+  const gitDir = gitMetadataDirectory(projectDir);
+  if (gitDir === null) return null;
+  const common = gitCommonDirectory(gitDir);
+  if (common === null || common === gitDir || basename(common) !== ".git") return null;
+  return dirname(common);
+}
+
+export function boundedGitMetadataText(path: string, maxBytes: number): string | null {
+  let fd: number | undefined;
+  try {
+    const pathStat = lstatSync(path);
+    if (!pathStat.isFile() || pathStat.size > maxBytes) return null;
+    fd = openSync(path, "r");
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.size > maxBytes) return null;
+    const bytes = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = readSync(
+        fd,
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (count === 0) return null;
+      offset += count;
+    }
+    const after = fstatSync(fd);
+    if (
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs
+    ) {
+      return null;
+    }
+    return bytes.toString("utf-8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // The metadata read already fails closed on any earlier error.
+      }
+    }
+  }
+}
+
+export function singleGitMetadataLine(raw: string): string | null {
+  const line = raw.replace(/\r?\n$/, "");
+  if (line.length === 0 || line.includes("\n") || line.includes("\r")) {
+    return null;
+  }
+  return line;
+}
+
+export function gitMetadataDirectory(worktreeDir: string): string | null {
+  const marker = join(worktreeDir, ".git");
+  try {
+    const markerStat = lstatSync(marker);
+    if (markerStat.isDirectory()) return realpathSync(marker);
+    if (!markerStat.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const pointerRaw = boundedGitMetadataText(marker, 8192);
+  const pointerLine =
+    pointerRaw === null ? null : singleGitMetadataLine(pointerRaw);
+  if (pointerLine === null || !pointerLine.startsWith("gitdir: ")) {
+    return null;
+  }
+  const pointer = pointerLine.slice("gitdir: ".length);
+  if (pointer.length === 0 || pointer.includes("\0")) return null;
+  const target = isAbsolute(pointer)
+    ? pointer
+    : resolvePath(worktreeDir, pointer);
+  try {
+    if (!lstatSync(target).isDirectory()) return null;
+    return realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+export function gitCommonDirectory(gitDir: string): string | null {
+  const marker = join(gitDir, "commondir");
+  try {
+    if (!lstatSync(marker).isFile()) return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return gitDir;
+    return null;
+  }
+  const pointerRaw = boundedGitMetadataText(marker, 8192);
+  const pointerLine =
+    pointerRaw === null ? null : singleGitMetadataLine(pointerRaw);
+  if (
+    pointerLine === null ||
+    pointerLine.length === 0 ||
+    pointerLine.includes("\0")
+  ) {
+    return null;
+  }
+  const target = isAbsolute(pointerLine)
+    ? pointerLine
+    : resolvePath(gitDir, pointerLine);
+  try {
+    if (!lstatSync(target).isDirectory()) return null;
+    return realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
 
 // `aidlc/spaces/<space>/intents` — the intent registry + record root.
 export function intentsDir(projectDir: string, space?: string): string {
@@ -112,8 +279,12 @@ export const ACTIVE_DIRECTIVE_LOCK = "active-directive.lock";
 // enumeration a future author has to remember. It THROWS rather than no-ops
 // because a silent no-op hides exactly the bug the barrier exists to expose, and
 // both producers already fail safe on a non-zero engine exit: the Stop hook
-// allows the stop and records a drop, and the route check surfaces the error
-// from `unit start` instead of corrupting authority.
+// allows the stop and records a drop, and the route check (readEngineUnitDirective)
+// surfaces the error from `unit start`, or lets the start-receipt guard stand
+// aside, instead of corrupting authority. One move is not a write and does not
+// come here: ensureWorkspaceEngineFolder (aidlc-runtime-paths.ts) relocates an
+// earlier release's engine files byte for byte in an observer too, so the
+// observer reads the same approval and open question as the next step.
 export class EngineModeViolationError extends Error {
   constructor(readonly primitive: string) {
     super(
@@ -137,14 +308,26 @@ export function engineDirFor(recordRoot: string): string {
 
 // The env marker that identifies the Stop hook's OWN read-only `next` probe.
 // Set by aidlc-continue-workflow.ts on its spawn; read by aidlc-orchestrate.ts
-// to suppress the engine touch. Without this the carve-out can never fire (see
-// above).
+// to suppress the engine touch, so a probe moves no mark a later turn end reads.
 export const STOP_HOOK_PROBE_ENV = "AIDLC_STOP_HOOK_PROBE";
 
-// The env marker that identifies the route check `aidlc-state.ts unit start`
-// runs to learn which Unit the engine would route. Like the Stop-hook probe it
-// consults the engine and reads only the directive off stdout.
+// The env marker that identifies the route check (readEngineUnitDirective in
+// aidlc-log.ts) that `unit start` and the start-receipt guard run to learn which
+// Unit the engine would route. Like the Stop-hook probe it consults the engine
+// and reads only the directive off stdout.
 export const ROUTE_CHECK_ENV = "AIDLC_ROUTE_CHECK";
+
+// The env marker on the `next` a prompt hook runs ahead of the agent (Kiro
+// CLI's verb-intercept). Not an observer: its step is real, but the hook hands
+// it to the chat only when it fits the hook's reply, so a line on it is not
+// yet heard.
+export const HOOK_PRE_DISPATCH_ENV = "AIDLC_HOOK_PRE_DISPATCH";
+
+// The env marker on a jump `next` runs and whose landing step it hands itself
+// (the move back to a stage the work owes): the jump prints its line for that
+// step instead of keeping it for the chat, so a step the agent leaves (a skip
+// asked for with the yes) takes the line with it.
+export const JUMP_LINE_TO_CALLER_ENV = "AIDLC_JUMP_LINE_TO_CALLER";
 
 // --- Engine observer mode -----------------------------------------------------
 //
@@ -171,6 +354,10 @@ export function isRouteCheckProbe(): boolean {
 
 export function isReadOnlyEngineProbe(): boolean {
   return isStopHookProbe() || isRouteCheckProbe();
+}
+
+export function isHookPreDispatch(): boolean {
+  return process.env[HOOK_PRE_DISPATCH_ENV] === "1";
 }
 
 // --- Error helpers (catch-block discipline) ---
@@ -243,6 +430,14 @@ export function isPlainObject(x: unknown): x is Record<string, unknown> {
 
 // The reserved bucket for workspace-level mutations (intents.json, intent creation).
 export const WORKSPACE_LOCK_SENTINEL = "__workspace__";
+
+// The lock for work that rewrites a project's harness files from what it read
+// of them: a plugin's sync holds it from its copy to its commit, and a chat's
+// start around its refresh after an update. Both run at the same start, and
+// one that wrote in the middle of the other would make it stop. The name sets
+// it apart from the workspace and intent locks. It is passed as both intent
+// and space so the lock never reads the active space.
+export const PLUGIN_SYNC_LOCK = "plugin-sync";
 
 // Default stale-lock age threshold (ms). Doctor uses this to surface a
 // live-but-old owner for manual diagnosis; automatic acquisition never reaps a
@@ -1430,6 +1625,16 @@ function acquireOwnerStampedLock(
   return acquireOwnerStampedLockFor(lockDir, maxRetries, retryMs, reapLiveOwnerAfterStale).receipt;
 }
 
+// What a command a person or agent waits on says while one of its lock waits
+// goes on. It sets this once for its whole process, so every wait it meets
+// says so, however deep in the command; hooks never set it.
+let lockWaitNotice: (() => void) | null = null;
+const LOCK_WAIT_NOTICE_MS = 2000;
+
+export function sayWhileWaitingForLocks(notice: (() => void) | null): void {
+  lockWaitNotice = notice;
+}
+
 interface OwnerStampedLockAcquisition {
   receipt: OwnerStampedLockReceipt | null;
   // The rounds that ran out the budget were stopped by a dead owner's folder
@@ -1461,7 +1666,11 @@ function acquireOwnerStampedLockFor(
   // hundredfold. Never less than half a second, as the release, so a small
   // explicit count still gets its rounds. `heldSince` is when the rounds
   // started meeting a held folder.
-  const deadline = process.hrtime.bigint() + BigInt(Math.ceil(Math.max(500, maxRetries * retryMs))) * 1_000_000n;
+  const started = process.hrtime.bigint();
+  const deadline = started + BigInt(Math.ceil(Math.max(500, maxRetries * retryMs))) * 1_000_000n;
+  const notice = lockWaitNotice;
+  const noticeAt = started + BigInt(LOCK_WAIT_NOTICE_MS) * 1_000_000n;
+  let noticed = false;
   let heldSince: bigint | null = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const failures = HELD_FOLDER_RENAME_FAILURES;
@@ -1475,6 +1684,12 @@ function acquireOwnerStampedLockFor(
     const now = process.hrtime.bigint();
     heldSince = HELD_FOLDER_RENAME_FAILURES > failures ? heldSince ?? now : null;
     if (attempt >= maxRetries || now >= deadline || heldTooLong(heldSince, now)) break;
+    // Not for a round stopped by a folder a program holds: waiting does not
+    // free that folder.
+    if (notice && !noticed && heldSince === null && now >= noticeAt) {
+      noticed = true;
+      notice();
+    }
     Bun.sleepSync(retryMs);
   }
   return { receipt: null, folderHeld: heldSince !== null };
@@ -1594,6 +1809,15 @@ function auditLockBoundIdentity(
   };
 }
 
+// How long a wait for a lock lasts: `defaultMs`, unless the timeout override
+// says otherwise. It lets a CLI caller deliberately calibrate contention
+// without retuning a production default or changing any owner/reaper predicate.
+export function auditLockWaitMs(defaultMs = DEFAULT_SUBPROCESS_TIMEOUT_MS): number {
+  const raw = process.env.AIDLC_AUDIT_LOCK_TIMEOUT_MS;
+  const configured = raw?.trim() ? Number(raw) : NaN;
+  return Number.isSafeInteger(configured) && configured >= 0 ? configured : defaultMs;
+}
+
 export function acquireAuditLock(
   projectDir: string,
   maxRetries?: number,
@@ -1612,17 +1836,10 @@ export function acquireAuditLock(
     if (!existing.releasePending || !releaseAuditReceipt(identityKey)) return false;
   }
   const lockDir = auditLockDir(projectDir, intent, space);
-  // Explicit retry counts win. The timeout override also lets a CLI caller
-  // deliberately calibrate contention without retuning the production default
-  // or changing any owner/reaper predicate.
-  const raw = process.env.AIDLC_AUDIT_LOCK_TIMEOUT_MS;
-  const configured = raw?.trim() ? Number(raw) : NaN;
-  const timeoutMs = Number.isSafeInteger(configured) && configured >= 0
-    ? configured
-    : DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  // Explicit retry counts win.
   const receipt = acquireOwnerStampedLock(
     lockDir,
-    maxRetries ?? Math.floor(timeoutMs / Math.max(1, retryMs)),
+    maxRetries ?? Math.floor(auditLockWaitMs() / Math.max(1, retryMs)),
     retryMs,
     reapLiveOwnerAfterStale,
   );
@@ -1746,19 +1963,45 @@ export function writeFileAtomic(path: string, data: string): void {
   }
 }
 
+// The nine permission bits of the regular file a write is about to replace,
+// for a caller that keeps them; undefined when nothing regular is there, so a
+// new file gets the mode any new file gets. Never read on Windows: the one
+// part of a mode it keeps is a file's read-only mark, and it will not replace
+// a file that carries it, so no save there has a mode to keep
+// (takeReadOnlyMarksOff in aidlc-lifecycle.ts owns taking that mark off).
+function modeToKeep(path: string): number | undefined {
+  if (process.platform === "win32") return undefined;
+  try {
+    const old = lstatSync(path);
+    return old.isFile() ? old.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // writeBufferAtomic — the byte-exact twin of writeFileAtomic for binary
 // payloads: a captured PDF, an image, any non-text source. Same exclusive-create
 // sibling-temp-then-rename discipline, deliberately sharing writeFileAtomic's
-// shape so the two cannot drift; the only difference is no utf-8 coercion, so
-// the bytes round-trip identical to the source and stay sha256-verifiable.
-export function writeBufferAtomic(path: string, data: Buffer | Uint8Array): void {
+// shape so the two cannot drift; the differences are no utf-8 coercion, so
+// the bytes round-trip identical to the source and stay sha256-verifiable, and
+// `keepMode`, for a file whose mode is the person's (team.md and project.md):
+// the new file takes the permission bits of the one it replaces.
+export function writeBufferAtomic(path: string, data: Buffer | Uint8Array, options: { keepMode?: boolean } = {}): void {
   refuseEngineObserverWrite("writeBufferAtomic");
+  const mode = options.keepMode ? modeToKeep(path) : undefined;
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   let fd: number | undefined;
   let ownsTmp = false;
   try {
-    fd = openSync(tmp, "wx");
+    // Made with the old file's bits, so the new text never stands in a wider
+    // file, not even for the moment before fchmod.
+    fd = mode === undefined ? openSync(tmp, "wx") : openSync(tmp, "wx", mode);
     ownsTmp = true;
+    if (mode !== undefined) {
+      // The umask may have narrowed what the open asked for. A filesystem
+      // that keeps no modes refuses this, and the save lands all the same.
+      try { fchmodSync(fd, mode); } catch { /* the save matters more than the mode */ }
+    }
     writeFileSync(fd, data);
     closeSync(fd);
     fd = undefined;
@@ -1790,6 +2033,14 @@ export function installWithoutReplacing(from: string, to: string): void {
     try { if (lstatSync(to).size === 0) unlinkSync(to); } catch { /* claim already gone */ }
     throw error;
   }
+}
+
+// Puts a fully written file over the one at a name, with the same Windows
+// retry as the atomic writers (a reader holding the target open refuses the
+// rename there for a moment). For a caller that has already decided the file
+// at `to` may be replaced: the copy of a changed original nobody edited.
+export function replaceWithStaged(from: string, to: string): void {
+  replaceAtomically(from, to);
 }
 
 // ensureDirSync / renameIntoPlace / removeTreeSync — the three raw
@@ -1911,6 +2162,9 @@ export function sameFileIdentity(
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+// Defined beside hardLinkRefusal, which ends every hardlink refusal with it.
+export { HARDLINK_REMEDY } from "./aidlc-runtime-paths.ts";
+
 // THE read boundary for any path that came from OUTSIDE the workspace — a CLI
 // flag, a value-transport file, a committed ledger row. Returns the contents of a
 // REGULAR file or throws; it never blocks indefinitely and never follows a link.
@@ -2015,13 +2269,13 @@ export function readRegularFileNoFollowOrThrow(
     if (st.nlink === 0) {
       throw changedDuringReadError(`${what} was replaced while it was being read: ${path}`);
     }
+    // A second link is refused unless every other link is a sync client's
+    // upload link (Google Drive Folder backup holds one while it uploads).
+    let syncUploadAccepted = false;
     if (st.nlink !== 1) {
-      throw new Error(
-        `${what} is multiply linked (a hardlink) and is not trusted: ${path}. ` +
-          `A hardlink can alias content from elsewhere on the filesystem into this ` +
-          `directory. Replace it with an independent copy - ` +
-          `cp <file> <file>.copy && mv <file>.copy <file> - and re-run.`,
-      );
+      const { accepted, result } = acceptsSyncUploadLinks(path, st);
+      if (!accepted) throw new Error(hardLinkRefusal(what, path, st.nlink, result));
+      syncUploadAccepted = true;
     }
     if (maxBytes !== undefined && st.size > maxBytes) {
       throw new Error(
@@ -2088,8 +2342,8 @@ export function readRegularFileNoFollowOrThrow(
     }
     const afterFd = fstatSync(fd);
     if (!sameFileIdentity(fileIdentity(afterRealPath), identity) ||
-        afterFd.nlink !== 1 || afterFd.size !== st.size ||
-        afterFd.mtimeMs !== st.mtimeMs || afterFd.ctimeMs !== st.ctimeMs ||
+        !linksSteadyWhileReading(st, afterFd, syncUploadAccepted) ||
+        afterFd.size !== st.size || afterFd.mtimeMs !== st.mtimeMs ||
         bytes.length !== st.size) {
       throw changedDuringReadError(`${what} changed while reading: ${path}`);
     }

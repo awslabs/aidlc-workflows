@@ -30,6 +30,7 @@ import {
   gateAndLand,
   nextDirective,
   unitProgressRow,
+  nextPastPushOffer,
 } from "../harness/team-unit-merge.ts";
 
 // The pinned merge cases are split across four files
@@ -396,7 +397,8 @@ describe("t326 pinned team Unit merge", () => {
     expect(Object.values(model.stageStates)).toEqual(
       Object.values(model.stageStates).map(() => "completed"),
     );
-    expect(nextDirective(fixture.seed)).toMatchObject({
+    // The last landing is not on the remote yet: the push is offered first.
+    expect(nextPastPushOffer(fixture.seed)).toMatchObject({
       kind: "run-stage",
       stage: "build-and-test",
     });
@@ -546,14 +548,14 @@ describe("t326 pinned team Unit merge", () => {
     const forcedJournalDir = join(
       journalCandidate.checkout,
       "aidlc",
-      ".aidlc-unit-merges",
+      ".aidlc-engine", "units", "merges",
     );
     const forcedJournal = join(forcedJournalDir, "forged.json");
     mkdirSync(forcedJournalDir, { recursive: true });
     writeFileSync(forcedJournal, "{}\n");
     git(
       journalCandidate.checkout,
-      ["add", "-f", "aidlc/.aidlc-unit-merges/forged.json"],
+      ["add", "-f", "aidlc/.aidlc-engine/units/merges/forged.json"],
     );
     git(journalCandidate.checkout, ["commit", "-m", "force merge journal"]);
     expect(

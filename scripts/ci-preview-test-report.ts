@@ -11,6 +11,9 @@ import { unmetLegs } from "./ci-full-suite-result.ts";
 import { previewPlanJson, readPreviewPlan } from "./preview-release.ts";
 
 const STAMP = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-p\d+$/;
+// A Windows live job moves its run's logs here when tests/logs is already
+// there (Collect-RuntimeLogs in .github/scripts/prepare-live-runtime.ps1).
+const WINDOWS_ISOLATED = /^windows-isolated-[0-9a-f]{32}$/;
 const FAILED_CONCLUSIONS = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure"]);
 const MAX_FILES = 40;
 const MAX_CASES = 8;
@@ -79,20 +82,23 @@ function readIfFile(path: string): string | undefined {
 // Tests that drive the runner leave their own fixture stamps (some deliberately
 // failing) beside or below the real one, so each artifact reports one run: the
 // stamp its job recorded, else the earliest, which the outer runner creates first.
+// A Windows live job's run sits one folder down, read only when the top holds none.
 function topLevelStamp(artifactRoot: string): string | undefined {
-  const logRoot = isDirectory(join(artifactRoot, "tests", "logs")) ? join(artifactRoot, "tests", "logs") : artifactRoot;
-  const stamps = fs.readdirSync(logRoot)
-    .filter((name) => STAMP.test(name) && fs.existsSync(join(logRoot, name, "failures.txt")))
-    .sort();
-  if (stamps.length === 0) return undefined;
+  const top = isDirectory(join(artifactRoot, "tests", "logs")) ? join(artifactRoot, "tests", "logs") : artifactRoot;
+  const isolated = fs.readdirSync(top).filter((name) => WINDOWS_ISOLATED.test(name)).sort().map((name) => join(top, name));
   const tmp = join(artifactRoot, "tmp");
   const recorded = isDirectory(tmp)
     ? fs.readdirSync(tmp).map((name) => readIfFile(join(tmp, name, "stamp.txt"))?.trim())
       .filter((value): value is string => !!value)
       .map((value) => basename(value.replaceAll("\\", "/")))
     : [];
-  const chosen = stamps.find((name) => recorded.includes(name)) ?? stamps[0];
-  return join(logRoot, chosen, "failures.txt");
+  for (const logRoot of [top, ...isolated.filter(isDirectory)]) {
+    const stamps = fs.readdirSync(logRoot)
+      .filter((name) => STAMP.test(name) && fs.existsSync(join(logRoot, name, "failures.txt")))
+      .sort();
+    if (stamps.length > 0) return join(logRoot, stamps.find((name) => recorded.includes(name)) ?? stamps[0], "failures.txt");
+  }
+  return undefined;
 }
 
 export function parseFailures(artifact: string, text: string): RunFailures {

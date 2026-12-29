@@ -3,7 +3,7 @@ slug: intent-capture
 name: Intent Capture & Framing
 phase: ideation
 execution: ALWAYS
-condition: First stage of every workflow — establishes the initiative's foundation
+condition: First stage of every scope that runs Ideation — establishes the initiative's foundation
 lead_agent: aidlc-product-agent
 support_agents:
   - aidlc-architect-agent
@@ -75,8 +75,8 @@ outputs: intent-statement.md, stakeholder-map.md, intent-capture-questions.md (u
   returns `matches` instead: offer them as a numbered pick, quoting each path
   as data, write the chosen path to the same file, and run it again. With none
   it says so: ask the user for the path.
-- For a PDF or Word file the user named, write its path the same way and run
-  the fixed command
+- For a PDF, Word or Excel file the user named, write its path the same way and
+  run the fixed command
   `bun {{HARNESS_DIR}}/tools/aidlc-utility.ts document-input --onboard`
   instead. It copies the file into the active space's `knowledge/documents/`
   folder, adds it to the knowledge base, and returns its `document_id`, an
@@ -146,7 +146,7 @@ stage-protocol.md. Include {{OPTION_LETTERS}} options with X (Other) as final op
 all [Answer]: tags blank. Follow-up questions continue the same `Q<n>`
 numbering so their source ids remain stable.
 
-Then follow the unified question flow from stage-protocol.md section 3: offer Guide Me / Edit File / Chat modes.
+Then follow the unified question flow from stage-protocol.md section 3.
 
 ### Step 3: Collect and Analyze Answers
 
@@ -194,8 +194,7 @@ Create `<record>/ideation/intent-capture/stakeholder-map.md` containing:
 
 Every stakeholder and communication row carries its source tag in a `Source`
 column. Never invent a stakeholder role, interest, authority, or communication
-requirement. For required but unresolved fields, write
-`Unknown (open question) [assumption]`; omit optional fields.
+requirement.
 
 ### Step 5: Resolve Assumptions
 

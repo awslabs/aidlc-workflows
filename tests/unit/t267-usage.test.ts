@@ -20,7 +20,7 @@
 // network. Most tests import the shipped modules in-process; the hook-routing and
 // cross-process lock regressions spawn local bun processes. Fixtures are
 // hand-authored minimal JSONL (no real transcript content) written into a temp
-// project tree whose ledger lands at <tmp>/aidlc/.aidlc-sessions/usage-ledger.json.
+// project tree whose ledger lands at <tmp>/aidlc/.aidlc-engine/sessions/usage-ledger.json.
 //
 // MECHANISM. In-process imports from the shipped dist tree (the `none` floor for
 // pure lib fns). The lib re-exports this file exercises transitively -
@@ -204,9 +204,9 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(normalizeModel("converse/us.anthropic.claude-sonnet-5")).toBe("sonnet-5");
     expect(normalizeModel("claude-fable-5")).toBe("fable-5");
     expect(normalizeModel("fable")).toBe("fable-5");
-    // sonnet-4-5 must NOT collide with the sonnet-5 needle (it is unpriced =>
-    // null, an honest unknown generation, not a mis-price onto sonnet-5).
-    expect(normalizeModel("converse/us.anthropic.claude-sonnet-4-5")).toBeNull();
+    // sonnet-4-5 must NOT collide with the sonnet-5 needle: it resolves to its
+    // own row, never a mis-price onto sonnet-5.
+    expect(normalizeModel("converse/us.anthropic.claude-sonnet-4-5")).toBe("sonnet-4-5");
   });
 
   test("normalizeModel returns null for an UNKNOWN generation", () => {
@@ -242,8 +242,13 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(normalizeModel("claude-sonnet-5-5")).toBe("sonnet-5-5");
     expect(normalizeModel("us.anthropic.claude-sonnet-5-5")).toBe("sonnet-5-5");
     expect(normalizeModel("global.anthropic.claude-sonnet-5-5")).toBe("sonnet-5-5");
+    expect(normalizeModel("claude-haiku-5-5")).toBe("haiku-5-5");
+    expect(normalizeModel("us.anthropic.claude-haiku-5-5")).toBe("haiku-5-5");
     expect(normalizeModel("claude-fable-5-1")).toBe("fable-5-1");
     expect(normalizeModel("global.anthropic.claude-fable-5-1")).toBe("fable-5-1");
+    expect(normalizeModel("claude-fable-5-2")).toBe("fable-5-2");
+    expect(normalizeModel("us.anthropic.claude-opus-4-5-20251101-v1:0")).toBe("opus-4-5");
+    expect(normalizeModel("claude-sonnet-4-5")).toBe("sonnet-4-5");
     // The major versions keep their own rows.
     expect(normalizeModel("claude-opus-5")).toBe("opus-5");
     expect(normalizeModel("global.anthropic.claude-sonnet-5")).toBe("sonnet-5");
@@ -256,7 +261,7 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(normalizeModel("claude-opus-5-7")).toBeNull();
     expect(normalizeModel("global.anthropic.claude-opus-5-7[1m]")).toBeNull();
     expect(normalizeModel("claude-sonnet-5-9")).toBeNull();
-    expect(normalizeModel("us.anthropic.claude-fable-5-2")).toBeNull();
+    expect(normalizeModel("us.anthropic.claude-fable-5-3")).toBeNull();
     expect(normalizeModel("claude-opus-4-8-1")).toBeNull();
     // Only a trailing 8-digit date is a snapshot suffix.
     expect(normalizeModel("claude-opus-5-2026")).toBeNull();
@@ -284,8 +289,14 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     const price = (id: string) => buckets.map((k) => computeCost(one(k), id).usd);
     // USD per 1M tokens: input, output, cache write 5m, cache write 1h, cache read.
     expect(price("global.anthropic.claude-opus-5-5[1m]")).toEqual([4, 20, 5, 8, 0.2]);
-    expect(price("us.anthropic.claude-sonnet-5-5")).toEqual([2, 10, 2.5, 4, 0.2]);
+    // Cache reads on Opus 5.5 and Sonnet 5.5 are 0.05x input, not the usual 0.1x (#3458).
+    expect(price("us.anthropic.claude-sonnet-5-5")).toEqual([2, 10, 2.5, 4, 0.1]);
+    expect(price("claude-haiku-5-5")).toEqual([0.1, 0.5, 0.125, 0.2, 0.01]);
     expect(price("global.anthropic.claude-fable-5-1")).toEqual([10, 50, 12.5, 20, 0.25]);
+    // Fable 5.2, Opus 4.5 and Sonnet 4.5 have their own rows (#3964).
+    expect(price("claude-fable-5-2")).toEqual([8, 40, 10, 16, 0.2]);
+    expect(price("claude-opus-4-5")).toEqual([5, 25, 6.25, 10, 0.5]);
+    expect(price("claude-sonnet-4-5")).toEqual([3, 15, 3.75, 6, 0.3]);
     expect(price("claude-sonnet-5")).toEqual([2, 10, 2.5, 4, 0.2]);
     expect(price("claude-opus-5")).toEqual([5, 25, 6.25, 10, 0.5]);
     expect(price("claude-fable-5")).toEqual([10, 50, 12.5, 20, 1]);
@@ -781,7 +792,7 @@ describe("Task 3 - updateLedger per-file cursors", () => {
 
   test("corrupt ledger on disk => loadLedger empty, updateLedger still succeeds", () => {
     const dir = mkProject();
-    mkdirSync(join(dir, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     writeFileSync(ledgerPath(dir), "{ not json ]");
     const led = loadLedger(dir);
     expect(led.totals.tokens.output).toBe(0);
@@ -989,7 +1000,7 @@ describe("Task 5 - stageUsageAuditFields", () => {
     // ledger (schemaVersion:3 + a byteOffset cursor) so the migration reset does
     // NOT discard it - the coercion path is what's under test here.
     const dir = mkProject();
-    mkdirSync(join(dir, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     writeFileSync(
       ledgerPath(dir),
       JSON.stringify({
@@ -1300,7 +1311,7 @@ describe("Task 6 - transcript path round-trip + foldTranscriptIntoLedger", () =>
     const transcript = join(dir, "session.jsonl");
     writeFileSync(transcript, `${assistantLine({ uuid: "outside", timestamp: "t", model: "opus", input: 100 })}\n`);
     // A ledger from before the current schema: the next fold that owns the bytes rebuilds it.
-    mkdirSync(join(dir, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     const stale = JSON.stringify({ schemaVersion: 2, cursors: {}, workflows: {} });
     writeFileSync(ledgerPath(dir), stale);
     writeSessionBinding(dir, session, "default", null, "archive");
@@ -1884,7 +1895,7 @@ describe("offset-aware fold, holdback, byteOffset", () => {
 
   test("migration: an OLD-shape ledger is discarded; fold rebuilds == a single clean fold", () => {
     const dir = mkProject();
-    mkdirSync(join(dir, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     const transcript = join(dir, "session.jsonl");
     writeFileSync(
       transcript,
@@ -1924,7 +1935,7 @@ describe("offset-aware fold, holdback, byteOffset", () => {
 
   test("migration: a v3 ledger with byteOffset cursors is PRESERVED (not reset)", () => {
     const dir = mkProject();
-    mkdirSync(join(dir, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     writeFileSync(
       ledgerPath(dir),
       JSON.stringify({

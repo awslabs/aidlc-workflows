@@ -34,7 +34,14 @@ import {
   guardOperationMatchesRemedy,
   isGuardRecoveryOperation,
 } from "./aidlc-guard-operation.ts";
-import { readsAlikeInDoubleQuotes } from "./aidlc-runtime-paths.ts";
+import {
+  aidlcToolInvocation,
+  quoteCommandArgument,
+  readsAlikeInDoubleQuotes,
+  runtimeProjectDir,
+} from "./aidlc-runtime-paths.ts";
+import { briefHandedByTool } from "./aidlc-testing-posture.ts";
+import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE } from "./aidlc-answer-mode.ts";
 
 // --- Public types ---
 
@@ -45,8 +52,10 @@ import { readsAlikeInDoubleQuotes } from "./aidlc-runtime-paths.ts";
 // STANCE, which an LLM resolves by reading a team's free-form `## Walking
 // Skeleton` practices prose (no parser turns free English into a stance). The
 // engine cannot decide it without smuggling an LLM into routing, so it DEFERS:
-// it emits `gate: "unresolved"` for that one stage, the conductor classifies
-// the prose and feeds the stance back via `aidlc-orchestrate report
+// it emits `gate: "unresolved"` for that one stage (and for team work whose own
+// answer is still to be read, on the stage the work is on), the conductor settles
+// it (the person's own word for this work, else the prose) and feeds the stance
+// back via `aidlc-orchestrate report
 // --skeleton-stance`, and the NEXT `next` emits the now-determined boolean gate.
 // The engine still owns the transition — only a typed stance ever crosses back
 // in. Every OTHER run-stage carries a boolean gate; the sentinel is exclusively
@@ -80,6 +89,9 @@ export const VALID_PROTOCOL_MODULES = [
   "reviewer",
   "ensemble",
   "construction",
+  // The per-Unit walk, the autonomy choice and Grouped Plan Approval, named on
+  // the Construction steps of work with Units.
+  "units",
   "swarm",
   "learnings",
   // The Construction and ensemble branches a step can take, each named only
@@ -183,6 +195,7 @@ export interface RunStageWaveEntry {
 }
 
 export interface RunStageWave {
+  // Design uses one logical wave across implementation batches, so every prefix has index 0.
   batch_index: number;
   entries: RunStageWaveEntry[];
 }
@@ -301,6 +314,10 @@ export interface RunStageDirective {
   // Absent on a dispatched stage, on a step whose body does not run, and when
   // it would not fit beside the step (the file is then listed first instead).
   lead_persona?: { path: string; text: string };
+  // How many of the last inline_context_paths entries (the shipped methodology)
+  // wait until the stage has checked that it applies; the files before them
+  // come first. Absent when the whole list comes first.
+  inline_context_after_check?: number;
   // Non-fatal problems discovered while building the path-loaded persona /
   // knowledge roster. The conductor shows these actionable warnings and
   // continues with the readable context; rule-delivery failures are blocking
@@ -310,15 +327,17 @@ export interface RunStageDirective {
   // yet (a chat may have ended before the agent wrote or logged it), in order,
   // the stage's questions and answers on record, each in order and unpaired,
   // and what the agent does with it. Present only while the stage's questions
-  // file still has a blank answer.
+  // file still has a blank answer. A history too long for the step comes
+  // without its oldest entries, and the note says so (fitKeptReplies).
   kept_replies?: { questions: string[]; answers: string[]; replies: string[]; note: string };
   // What the person said when they stopped the work at this stage (the park
   // row keeps their words), and what the agent does with it. Present on the
   // step that resumes there, until a row of the stage says the agent acted.
   parked_reply?: { words: string; note: string };
   // gate is a boolean for every deterministic case; the string sentinel
-  // GATE_UNRESOLVED ("unresolved") appears ONLY for the first Construction Bolt's
-  // walking-skeleton gate, which the conductor resolves via report (the
+  // GATE_UNRESOLVED ("unresolved") appears ONLY for the walking-skeleton stance
+  // (the first Construction Bolt's gate, or team work's unread answer), which the
+  // conductor resolves via report (the
   // classify round-trip — see GATE_UNRESOLVED above).
   gate: GateValue;
   // Beside an unresolved gate, a verification command awaiting approval, or a
@@ -539,9 +558,8 @@ export interface RunStageDirective {
   // wave: optional stage-major parallelization surface for the four inline
   // per-unit design stages. Entries come from one healed Bolt-DAG snapshot and
   // are complete per-unit execution records. build_required/review_state make
-  // crash recovery deterministic: covered-but-unreviewed units stay in their
-  // current batch as review-only work instead of allowing a dependent batch or
-  // the stage gate to advance. Absent on unit-major iteration, code-generation,
+  // crash recovery deterministic: Units with complete artifacts can finish
+  // review while sibling builds wait. The gate waits for all applicable Units. Absent on unit-major iteration, code-generation,
   // and the no-DAG degrade path.
   wave?: RunStageWave;
   // consumes_absent: REQUIRED declared inputs whose resolved file does NOT
@@ -626,6 +644,12 @@ export interface InvokeSwarmDirective {
   legacy_plan_approval_choices?: LegacyPlanApprovalChoices;
   // Code Generation only: plan the listed Units, or build the batch.
   plan_approval?: CodeGenerationPlanApprovalState;
+  // Whether the intent's Construction Verification Command is authorized now
+  // (authorizedVerificationCommand). Kiro's swarm binding reads it to ask for
+  // the command before the workers start rather than between the workers and
+  // their reviewers. A scheduling fact only: check and finalize still verify
+  // the authorization.
+  verification_command_authorized?: boolean;
 }
 
 // present-gate — run the stage-protocol §13 learnings ritual, then render the
@@ -717,7 +741,7 @@ export interface ProjectTypeAskDirective extends AskDirectiveBase {
 }
 
 // As Inception ends, a plan of two or more Units: who builds them, this
-// session or several teams each owning one. Each choice is one complete
+// session, or each left open for a person or a team to take. Each choice is one complete
 // command that records the answer.
 export interface ConstructionStaffingAskDirective extends AskDirectiveBase {
   ask_type: "construction-staffing";
@@ -754,6 +778,168 @@ export interface UnitsReposAskDirective extends AskDirectiveBase {
   choices: AskChoice[];
 }
 
+// The one offer to write repos.json from the repos found here. Each choice is
+// one complete command.
+export interface ReposManifestAskDirective extends AskDirectiveBase {
+  ask_type: "repos-manifest";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// A compose the agent read as adding, splitting or dropping a Unit, once the
+// work is past Units Generation: go back to Units Generation, or run it as
+// separate work. Each choice is one complete command.
+export interface UnitPlanChangeAskDirective extends AskDirectiveBase {
+  ask_type: "unit-plan-change";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// A change on the shared plan that the lead's checkout did not write: keep it,
+// or take it out at the lead's next write, each one complete command; put as a
+// step of its own, also Not now, which runs nothing.
+export interface LeadPlanChangeAskDirective extends AskDirectiveBase {
+  ask_type: "lead-plan-change";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// Deleting archived work would lose something for good, or leave the team's
+// plan open: Delete it, whose command comes back to the engine bound to what was
+// shown, or Not now, which runs nothing.
+export interface IntentDeleteAskDirective extends AskDirectiveBase {
+  ask_type: "intent-delete";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// In team-owned Construction on the workspace's own repository, a hand-over
+// between people put as one question at the moment it is due: share the plan
+// with the teams, take a Unit in another clone, publish a finished Unit, review
+// and merge a published one, push main after a land. Taking a Unit and
+// reviewing one can share one question. Each choice is one complete command;
+// the one that does not take it runs `next`.
+export const TEAM_HANDOVERS = ["share", "join", "publish", "review", "push", "catch-up"] as const;
+export type TeamHandover = (typeof TEAM_HANDOVERS)[number];
+export interface TeamHandoverAskDirective extends AskDirectiveBase {
+  ask_type: "team-handover";
+  response_route: "command";
+  handovers: TeamHandover[];
+  choices: AskChoice[];
+  /** The Unit a publish offer is for: the claimed checkout's done step. */
+  unit?: string;
+}
+
+// A Unit a team can take, or carry on, as a piece of work of its own here. Each
+// choice is one complete command.
+export interface UnitTakeAskDirective extends AskDirectiveBase {
+  ask_type: "unit-take";
+  response_route: "command";
+  choices: AskChoice[];
+  /** Someone else's builds the question lists as being built, each with the take command that carries it on (carryOnNote). */
+  carry_on?: CarryOnCommand[];
+}
+
+/** A build the take look lists as being built by someone else, and the take command that carries it on. */
+export interface CarryOnCommand {
+  unit: string;
+  command: string;
+}
+
+// Someone else's build is never a choice; the person's own words ask to carry
+// it on, and this names the command for each one listed as being built.
+export function carryOnNote(carryOn: readonly CarryOnCommand[] | undefined): string {
+  if (carryOn === undefined || carryOn.length === 0) return "";
+  return " When their words ask to carry on a build the question lists as being built, run its command: " +
+    `${carryOn.map((entry) => `${entry.unit}: \`${entry.command}\``).join("; ")}.`;
+}
+
+// A team's proposed change to a shared input, at the home: the person's own
+// words answer it; the agent fills amend_command with the answer and them.
+export interface UnitAmendAskDirective extends AskDirectiveBase {
+  ask_type: "unit-amend";
+  response_route: "command";
+  choices: AskChoice[];
+  amend_command: string;
+}
+
+// The lead's sign-off of a team's result, in their own words.
+export interface UnitSignoffAskDirective extends AskDirectiveBase {
+  ask_type: "unit-signoff";
+  response_route: "command";
+  choices: AskChoice[];
+  signoff_command: string;
+}
+
+// A team's Unit the home turned down, at the end of its build: back to Code
+// Generation, or not now.
+export interface UnitTurnedDownAskDirective extends AskDirectiveBase {
+  ask_type: "unit-turned-down";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// The work selected was set up with a newer AI-DLC than this build reads, or the
+// project's AI-DLC files were set up by a newer release, on an
+// install that updates itself: update and carry on, or not now. Each choice is
+// one complete command; neither has an id on the record.
+export interface AiDlcUpdateAskDirective extends AskDirectiveBase {
+  ask_type: "ai-dlc-update";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// A copy a team changed, offered once per its text: send it home for the
+// shared plan's owner to approve, or keep it here only.
+export interface UnitProposeAskDirective extends AskDirectiveBase {
+  ask_type: "unit-propose";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// A Unit this build started early on, merged at the home: move the build onto
+// the integration branch, or not now.
+export interface UnitMoveOntoAskDirective extends AskDirectiveBase {
+  ask_type: "unit-move-onto";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// A pushed Unit whose main changed its own files: bring main in by a merge, or
+// not now.
+export interface UnitMainMovedAskDirective extends AskDirectiveBase {
+  ask_type: "unit-main-moved";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// A take its record's repository refused for want of access, with a fork in
+// the person's clone of it: push the Unit's branch there early, or not now.
+export interface UnitToForkAskDirective extends AskDirectiveBase {
+  ask_type: "unit-to-fork";
+  response_route: "command";
+  choices: AskChoice[];
+  /** The empty commit's message file: the message the question shows, which the push choice's command carries. */
+  commit_message_file?: string;
+}
+
+// A Unit's likely repos not checked out here: clone them where repos.json puts
+// them, or not now.
+export interface UnitCloneAskDirective extends AskDirectiveBase {
+  ask_type: "unit-clone";
+  response_route: "command";
+  choices: AskChoice[];
+}
+
+// The end of a Unit's build: push it home, or not now.
+export interface UnitPushAskDirective extends AskDirectiveBase {
+  ask_type: "unit-push";
+  response_route: "command";
+  choices: AskChoice[];
+  /** The build's message file: the commit message the question shows, which every push choice's command carries. */
+  commit_message_file?: string;
+}
+
 export interface NewWorkRoutingAskDirective extends AskDirectiveBase {
   ask_type: "new-work-routing";
   response_route: "next";
@@ -761,10 +947,10 @@ export interface NewWorkRoutingAskDirective extends AskDirectiveBase {
   proposed_scope: string;
   /** Existing unselected intent record-dir selectors, when the clone-local cursor is missing. */
   available_intents?: string[];
-  /** One complete `next intent` command per available_intents selector. */
-  select_commands?: Array<{ selector: string; command: string }>;
+  /** One complete `next intent` command per available_intents selector, with the name the question shows for it. */
+  select_commands?: Array<{ selector: string; command: string; name?: string }>;
   /** Option 3 for a listed record: one complete command per selector that selects it, then reshapes it. */
-  reshape_commands?: Array<{ selector: string; command: string }>;
+  reshape_commands?: Array<{ selector: string; command: string; name?: string }>;
   /** Engine-authored numbered rendering for prose-only harnesses such as Kiro. */
   numbered_prose_question: string;
   /** Option 2 with the proposed scope. */
@@ -861,6 +1047,22 @@ export type AskDirective =
   | ConstructionStaffingAskDirective
   | RepoScopeAskDirective
   | UnitsReposAskDirective
+  | UnitPlanChangeAskDirective
+  | LeadPlanChangeAskDirective
+  | IntentDeleteAskDirective
+  | TeamHandoverAskDirective
+  | ReposManifestAskDirective
+  | UnitTakeAskDirective
+  | UnitPushAskDirective
+  | UnitTurnedDownAskDirective
+  | UnitProposeAskDirective
+  | UnitMoveOntoAskDirective
+  | UnitMainMovedAskDirective
+  | UnitToForkAskDirective
+  | UnitCloneAskDirective
+  | UnitAmendAskDirective
+  | UnitSignoffAskDirective
+  | AiDlcUpdateAskDirective
   | NewWorkRoutingAskDirective
   | UnitClaimAskDirective
   | LegacyPlanApprovalRecoveryAskDirective
@@ -875,6 +1077,8 @@ export interface PrintDirective {
   message: string;
   /** As on an ask: the request named a document in the project. */
   document_note?: string;
+  /** The step waits on the person: the agent ends its turn after it (a blocking check's Fix or Override). */
+  ends_turn?: true;
   // next_stage: on the reply that opens (or re-opens) a stage's approval gate,
   // the stage the Approve option continues to, computed when the gate opens so
   // a plan change made during the stage is in it. null = the final in-scope
@@ -889,6 +1093,16 @@ export interface PrintDirective {
   accept_as_is?: "offered" | "next-revision";
   /** On the reply that opens or shows the gate: its question's id on the record. */
   question_id?: string;
+  /** The agent's step to draft a Unit's commit message: the file it drafts it in. */
+  commit_message_file?: string;
+  // On a step that says where things stand and ends the turn, for the agent:
+  // the commands for what the person may say back to the board, and each offer
+  // the step makes the person, in their words as a question, with the choices,
+  // what each means where the offer says it, and what each runs.
+  board_note?: string;
+  offers?: Array<{ question: string; choices: Array<{ label: string; detail?: string; command?: string; recommended?: true }> }>;
+  /** As on the take question: someone else's builds listed as being built, with the command that carries each on. */
+  carry_on?: CarryOnCommand[];
 }
 
 // error — stop with an error (unknown scope, mutually-exclusive flags, init
@@ -910,6 +1124,8 @@ export interface DoneDirective {
   narration?: NarrationField;
   reason: string;
   workflow_continues?: true;
+  // For the agent: a Unit's build not pushed yet, and the command for the person's "push".
+  done_note?: string;
 }
 
 // parked - the workflow was intentionally parked mid-flow (a human resumes it
@@ -1017,6 +1233,7 @@ const RUN_STAGE_FIELDS = [
   "test_strategy",
   "inline_context_paths",
   "lead_persona",
+  "inline_context_after_check",
   "context_warnings",
   "kept_replies",
   "parked_reply",
@@ -1127,6 +1344,7 @@ const INVOKE_SWARM_FIELDS = [
   "repo",
   "legacy_plan_approval_choices",
   "plan_approval",
+  "verification_command_authorized",
 ] as const;
 const PRESENT_GATE_FIELDS = ["kind", "stage", "phase", "memory_path"] as const;
 const ASK_FIELDS = [
@@ -1141,6 +1359,8 @@ const ASK_FIELDS = [
   "ask_type",
   "response_route",
   "confirm_command",
+  "amend_command",
+  "signoff_command",
   "compose_command",
   "scope_commands",
   "select_commands",
@@ -1169,12 +1389,19 @@ const ASK_FIELDS = [
   "choices",
   "repo_facts",
   "estimate_note",
+  "handovers",
+  // The take question: someone else's builds listed as being built, each with
+  // the command that carries it on (carryOnNote).
+  "carry_on",
+  // The push question: the file the commit message it shows is in.
+  "commit_message_file",
 ] as const;
 const PRINT_FIELDS = [
-  "kind", "message", "next_stage", "document_note", "revision_cycle", "accept_as_is", "question_id",
+  "kind", "message", "ends_turn", "next_stage", "document_note", "revision_cycle", "accept_as_is", "question_id", "offers",
+  "carry_on", "commit_message_file",
 ] as const;
 const ERROR_FIELDS = ["kind", "message"] as const;
-const DONE_FIELDS = ["kind", "reason", "workflow_continues"] as const;
+const DONE_FIELDS = ["kind", "reason", "workflow_continues", "done_note"] as const;
 const PARKED_FIELDS = ["kind", "reason", "stage"] as const;
 const NOTICE_FIELDS = ["kind", "message", "unit"] as const;
 
@@ -1188,13 +1415,16 @@ const STAGE_VALIDITY_FIELD = "stage_validity" as const;
 const CHANGE_NOTICES_FIELD = "change_notices" as const;
 const STAGE_VALIDITY_NOTE_FIELD = "stage_validity_note" as const;
 const CHANGE_NOTICES_NOTE_FIELD = "change_notices_note" as const;
+// The commands for the person's words about the Units: at a team home, every
+// step's for the teams' Units; while who builds them can still be said, its setter.
+const BOARD_NOTE_FIELD = "board_note" as const;
 
 // Every kind's set gains `narration`, so the per-kind literals above stay the
 // record of what is kind-SPECIFIC and this one helper adds what is universal.
 function withNarration(fields: readonly string[]): readonly string[] {
   return [
     ...fields, NARRATION_FIELD, STAGE_VALIDITY_FIELD, CHANGE_NOTICES_FIELD,
-    STAGE_VALIDITY_NOTE_FIELD, CHANGE_NOTICES_NOTE_FIELD,
+    STAGE_VALIDITY_NOTE_FIELD, CHANGE_NOTICES_NOTE_FIELD, BOARD_NOTE_FIELD,
   ];
 }
 
@@ -1232,9 +1462,9 @@ const KNOWN_FIELDS_BY_KIND: Readonly<Record<DirectiveKind, readonly string[]>> =
 
 // The person's yes to the warning's redo question reopens the stage it names.
 export function stageValidityNote(invocation: string, stage: string | null): string {
-  return "Say stage_validity.warning to the person word for word, as your own sentence with nothing in front of " +
-    "it, if you have not said it in this chat yet, then carry on with this step; it is about their own change, so " +
-    "never say who made it or call it stray or a mistake." +
+  return "Say the warning beside this note about their finished stages to the person word for word, as your own " +
+    "sentence with nothing in front of it, if you have not said it in this chat yet, then carry on with this step; " +
+    "it is about their own change, so never say who made it or call it stray or a mistake." +
     (stage ? ` If their next reply says yes to it, run \`${invocation} next --stage ${stage}\` and follow the step ` +
       "it returns." : "");
 }
@@ -1247,8 +1477,10 @@ export const SAY_ONCE_BEFORE_THEY_REPLY =
   "once, as written (only a verb's tense may change to fit when you say it), as your own sentence with nothing in " +
   "front of it, in the last message you write before they reply (when you end your turn with a question, the text " +
   "you write just before it)";
+// The rest of that order for the lines a step carries for the person.
+export const ADD_NOTHING_ABOUT_WHY = "and add nothing about why";
 export const CHANGE_NOTICES_NOTE =
-  `Say each change_notices line to the person ${SAY_ONCE_BEFORE_THEY_REPLY}, and add nothing about why.`;
+  `Say each notice listed beside this note to the person ${SAY_ONCE_BEFORE_THEY_REPLY}, ${ADD_NOTHING_ABOUT_WHY}.`;
 
 // Every question the engine asks: whose it is, and what a pick does. A choice's
 // command answers the question; a routing command returns the next step, a
@@ -1263,6 +1495,24 @@ export function questionNote(invocation: string, oneChoice = false, next = `${in
     "choice's command; act on the step it returns, or run `" + next + "` when it returns none. " +
     "Anything else is their own words: read what they meant.";
 }
+
+// The Take question names the label a claim carries and offers another: the
+// person's name for their team is theirs to read, the flag is the tool's.
+const TEAM_NAME_NOTE = "When they take a Unit and give their team another name than the one the question offers, " +
+  "add `--team '<that name>'` to that Take choice's command.";
+
+// A take builds in the space the person works in; the space is theirs to name
+// where to build, and a team they mention never picks one (team names change).
+// A question that ends in a commit AI-DLC makes for the person shows the
+// commit message its file holds: the person's own words replace it there,
+// whole, and the choice they pick carries it. The push's note says "push choice".
+const commitMessageNote = (choice: string): string => "The commit message the question shows is the one in the file " +
+  "commit_message_file names: when they give their own, write it there with your file tool, never a shell, exactly as " +
+  `they gave it, in place of the one shown, then run the command of the ${choice} they pick.`;
+
+export const TAKE_SPACE_NOTE = "When they say which space to build it in, in their own words (such as \"take it in the " +
+  "web space\" or \"build this in payments\"), add `--space '<that space>'` to the Start choice's command; naming " +
+  "themselves or their team is not that.";
 
 // Which repos Reverse Engineering reads: the names are the person's, the
 // command takes them exactly; the engine checks each one. "Only some" has no
@@ -1293,6 +1543,13 @@ export function repoEstimateNote(facts: RepoFacts, withQuestion: boolean): strin
       : "Tell the person once, in your own words, before the analysis starts.");
 }
 
+// A proposed change to a shared input: the person's own words answer it.
+export function unitAmendQuestionNote(invocation: string): string {
+  return questionNote(invocation) + " Their words answer it: when they approve or turn it down, run amend_command " +
+    "with --answer approve or --answer reject, after writing their words, as they typed them, to the file it names with " +
+    "your file tool, never a shell; anything else leaves it waiting.";
+}
+
 // The routing question asked while no piece of work is selected: continue and
 // reshape act on one of the pieces it lists, so those answers need the piece.
 export function routingRecordsQuestionNote(invocation: string): string {
@@ -1309,10 +1566,15 @@ export function planOfferQuestionNote(invocation: string): string {
     "they pick or name.";
 }
 
+// The person's own word for this work comes before the team's memory text: the
+// reading step here and the share's own step (shareMain) both say it with this.
+export const PERSONS_STANCE_FIRST = "when the person has said whether this work builds a thin end-to-end slice " +
+  "first, that is the stance: on if they want one, off if they do not. Otherwise";
+
 export function unresolvedGateNote(invocation: string): string {
-  return 'Do no work on this stage yet: read the "## Walking Skeleton" section of the memory text (project.md over ' +
-    "team.md over org.md) and settle what the team says it does: on if the team always runs a walking skeleton, off " +
-    "if it says it does not run one, scope-dependent if it says neither. Run " +
+  return `Do no work on this stage yet: ${PERSONS_STANCE_FIRST} read the "## Walking Skeleton" section of the memory ` +
+    "text (project.md over team.md over org.md) and settle what the team says it does: on if the team always runs a " +
+    "walking skeleton, off if it says it does not run one, scope-dependent if it says neither. Run " +
     `\`${invocation} report --skeleton-stance <on|off|scope-dependent>\` with that stance, then run \`${invocation} next\` ` +
     "and follow the step it returns.";
 }
@@ -1376,17 +1638,22 @@ export function unitStepNote(invocation: string): string {
     `work for this stage is done, run \`${invocation} next\` and follow the step it returns.`;
 }
 
+/** The Construction autonomy choice's question and its choices, as the protocol words them. */
+export const AUTONOMY_CHOICE_QUESTION = "How should I continue building the remaining work?";
+export const AUTONOMY_CHOICES = ["Continue automatically", "Review each checkpoint"] as const;
+
 /**
  * The Construction autonomy choice, as a step. A live Kiro IDE run with no skill
  * loaded never put it to the person, so they were never asked how to carry on.
  * The question and the two choices are the protocol's own
- * (stage-protocol-construction.md, "Autonomy choice"), and only the setter
+ * (stage-protocol-units.md, "Autonomy choice"), and only the setter
  * records the answer: `log decision` would record words with no grant.
  */
 export function autonomyChoiceNote(boltInvocation: string): string {
-  return 'Before this step\'s work, put one question to the person: "How should I continue building the remaining ' +
-    'work?", with the choices "Continue automatically" (through the ordinary completion checkpoints; plans, enabled ' +
-    'summaries, the verification command and failures still come to them) and "Review each checkpoint" (they approve ' +
+  const [automatically, eachCheckpoint] = AUTONOMY_CHOICES;
+  return `Before this step's work, put one question to the person: "${AUTONOMY_CHOICE_QUESTION}", with the choices ` +
+    `"${automatically}" (through the ordinary completion checkpoints; plans, enabled ` +
+    `summaries, the verification command and failures still come to them) and "${eachCheckpoint}" (they approve ` +
     `each one). It is theirs to answer: never answer it yourself and never infer it from silence. Record what they ` +
     `say with \`${boltInvocation} set-autonomy --mode autonomous --message <id>\` (Continue automatically, with ` +
     "<id> the message they chose it in) or `--mode gated` (Review each checkpoint), then run `next` again for the policy " +
@@ -1403,7 +1670,7 @@ export function reviewRequestNote(
   reviewFile: string,
   recordVerdict: string,
   dispatchAgent: string | null = null,
-  otherWork?: string,
+  carried: readonly string[] = [],
 ): string {
   // A reviewer copy (Kiro) is dispatched by its own name; the brief and
   // the verdict keep the reviewer's.
@@ -1414,7 +1681,9 @@ export function reviewRequestNote(
       `read-scope check) as a subagent, name ${reviewer} as the reviewer in the brief,`;
   return `${dispatch} and have it write ${reviewFile}: that file is the reviewer's, so never ` +
     `write it yourself and never stand in for it. When its verdict is back, record it with \`${recordVerdict}\`.` +
-    (otherWork === undefined ? "" : ` Its brief carries this line word for word: ${otherWork}`);
+    (carried.length === 0 ? "" : carried.length === 1
+      ? ` Its brief carries this line word for word: ${carried[0]}`
+      : ` Its brief carries these lines word for word: ${carried.join(" ")}`);
 }
 
 // The step after a stage's verdict is recorded (#2400), as the logger decides
@@ -1426,11 +1695,13 @@ export function reviewRequestNote(
 // protocol (after a compaction) otherwise guesses at the tool. A Unit's step
 // after its last pass is its route's (the next Unit, its checkpoint, a team's
 // Unit gate), so it is `next`, after the Unit's completion when it is still open.
+// The re-check of the agent's own fixes, when the logger names it, comes first:
+// the one exception before the rest of the step.
 export type ReviewVerdictStep =
   | { kind: "person-wrote"; next: string }
   | { kind: "next-pass"; request: string }
   | { kind: "unit"; next: string; complete?: string }
-  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string }
+  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string; recheck?: string }
   | {
     kind: "reply-stands";
     stage: string;
@@ -1441,6 +1712,11 @@ export type ReviewVerdictStep =
     brief: string;
   };
 const NO_FURTHER_PASS = "No further review pass follows: run stage-completion verification, then ";
+const noFurtherPassBut = (recheck: string | undefined): string => recheck === undefined ? NO_FURTHER_PASS :
+  "No further review pass follows, with one exception to take first: if an open point is yours to fix " +
+    '(stage-protocol-reviewer.md, "Your own points before the gate"), fix only those and request one re-check of ' +
+    `your fixes with \`${recheck}\`, then follow its verdict's step instead. Otherwise run stage-completion ` +
+    "verification, then ";
 export function reviewVerdictNote(step: ReviewVerdictStep): string {
   switch (step.kind) {
     case "person-wrote":
@@ -1454,12 +1730,12 @@ export function reviewVerdictNote(step: ReviewVerdictStep): string {
       return `No further review pass follows: ${step.complete === undefined ? "" : `record this Unit's completion with \`${step.complete}\`, then `}` +
         `run \`${step.next}\` and follow the step it returns, in this turn.`;
     case "learnings":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
         "(stage-protocol-learnings.md): when it has a question for the person, ask it and end the turn there. After " +
         `their answer, or now when it has none, run \`${step.report}\`, then \`${step.brief}\`, printing its output ` +
         "as the review brief, and ask the approval question.";
     case "gate":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}run ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}run ` +
         `\`${step.report}\`, then \`${step.brief}\`, printing its output as the review brief, and ask the approval ` +
         "question in this turn.";
     case "reply-stands":
@@ -1496,7 +1772,18 @@ export function answerModeNote(mode: StageAnswerMode, stage: string, logInvocati
       `--decision "How would you like to answer the questions?" --options "Guide me,I'll edit the file,Chat" ` +
       "--question-kind answer-mode` " +
       `before showing it, and their choice with \`${logInvocation} answer --stage ${stage} --details '<the option ` +
-      "label>'` after (the one they picked, or the one you understood from their words). Then say: " + mode.notice;
+      "label>'` after (the one they picked, or the one you understood from their words; when their own words leave " +
+      `the questions to you for the later stages too, "${ANSWER_MODE_LABELS.recommended}" with --later-stages, and ` +
+      "for only this stage one of the three, each with --on-instruction --message <id>). Then say: " + mode.notice;
+  }
+  if (mode.mode === "recommended") {
+    return `${ONLY_WITH_QUESTIONS}, take them the way they asked earlier, choosing for them: pick the answer you ` +
+      "recommend for each from what they have said so far, write it into the questions file, and record them in one " +
+      `\`${logInvocation} answer --stage ${stage} --details '<Q1: choice; Q2: choice>' --on-instruction\`, with no ` +
+      "--message: the way they asked for stands behind it. Ask them the usual way only a question you cannot answer " +
+      "from what they have said. Then, unless this stage asks for the summary confirmation (its summary shows them " +
+      `your answers), say in one line: "${CHOOSE_FOR_ME_STAGE_LINE}" (when you asked some of them the usual way: ` +
+      `"${CHOOSE_FOR_ME_SOME_LINE}").`;
   }
   return `${ONLY_WITH_QUESTIONS}, say: ${mode.notice} Then take them the way they chose earlier, ` +
     `${ANSWER_MODE_WAYS[mode.mode]}, with no mode question and nothing recorded for the mode.`;
@@ -1509,8 +1796,14 @@ export function answerModeNote(mode: StageAnswerMode, stage: string, logInvocati
 // itself, so there is nothing to read before it. The note points at the step's
 // own lists by meaning, not by field name and not by repeating them: a large
 // step sits close to the transport cap, and a repeated list is what would push
-// it over.
-export function contextNote(paths: readonly string[], consumes: readonly string[], leadCarried = false): string {
+// it over. `afterCheck` is how many files at the end of the list wait until
+// the stage has checked that it applies: a stage that then skips never reads them.
+export function contextNote(
+  paths: readonly string[],
+  consumes: readonly string[],
+  leadCarried = false,
+  afterCheck = 0,
+): string {
   const inputs = consumes.length > 0 ? " and the inputs it names" : "";
   const lead = leadCarried ? "Work this stage as the lead whose persona this step carries. " : "";
   if (paths.length === 0) {
@@ -1519,6 +1812,24 @@ export function contextNote(paths: readonly string[], consumes: readonly string[
       : `Read the stage file this step names${inputs}; the agents you dispatch load their own persona and knowledge.`;
   }
   const files = leadCarried ? "files" : "persona and knowledge files";
+  if (afterCheck > 0 && afterCheck <= paths.length) {
+    const first = paths.length - afterCheck;
+    const head = first === 0
+      ? `Before anything else, read the stage file this step names${inputs}`
+      : first === 1
+      ? "Before anything else, read the first file this step lists with your file tool and wait for the result. " +
+        `Then read the stage file it names${inputs}`
+      : `Before anything else, read the first ${first} ${files} this step lists, one at a time and in the order ` +
+        `listed, with your file tool, and wait for each result. Then read the stage file it names${inputs}`;
+    const rest = first === 0
+      ? "the files this step lists"
+      : afterCheck === 1 ? "the last file this step lists" : `the last ${afterCheck} files this step lists`;
+    return `${lead}${head}, and check whether the work has anything for this stage to deploy or observe at all. If ` +
+      "it plainly has nothing, report the stage skipped with the reason, as its steps say, and read none of the " +
+      "files left on this step's list. " +
+      `Otherwise read ${rest}, one at a time and in the order listed, with your file tool, and wait for each ` +
+      "result before you go on with the stage, including any call on whether what is already there is enough.";
+  }
   return `${lead}Before anything else, read the ${files} this step lists, one at a time and in the order ` +
     `listed, with your file tool, and wait for each result. Then read the stage file it names${inputs}.`;
 }
@@ -1555,13 +1866,33 @@ export function inputsNote(paths: readonly string[]): string {
 // Code Generation: the engine asks for Plan Approval itself (a plan-approval
 // ask), so a stage step only ever says whether to plan or to build. The `next`
 // it names is an isolated run's own when the plan state carries one.
+// How the developer of a one-target build gets its brief on this install: a
+// tool hands it over as it starts, or the conductor's message starts with it.
+export function developerBriefSentence(unit: string | null, projectDir = runtimeProjectDir()): string {
+  if (briefHandedByTool(projectDir)) {
+    return "The developer gets the plan and its test instructions from AI-DLC as it starts: leave them out of its " +
+      "message and do not retell them.";
+  }
+  const target = unit === null ? "--stage-level" : `--unit ${quoteCommandArgument(unit)}`;
+  return `Start the developer's message with the output of \`${aidlcToolInvocation("testing-posture")} brief ${target}\`, ` +
+    "word for word: it carries the plan and its test instructions.";
+}
+
 export function planNote(
-  plan: { status: string; skipped?: true; notice?: string; next?: string },
+  plan: { status: string; skipped?: true; notice?: string; next?: string; feedback?: string },
   invocation: string,
+  brief?: string,
 ): string {
   const next = plan.next ?? `${invocation} next`;
+  const handOver = brief === undefined ? "" : ` ${brief}`;
   switch (plan.status) {
     case "plan":
+      // A Unit's build back at Code Generation after its home turned it down:
+      // what the home said is what the plan is written for.
+      if (plan.feedback) {
+        return `${plan.feedback} Revise this plan and its test instructions for it (Code Generation Steps 1 and 2), then run \`` +
+          next + "`: AI-DLC asks the person to approve the plan itself, never you.";
+      }
       return "Write this plan and its test instructions (Code Generation Steps 1 and 2), then run `" + next +
         "`: AI-DLC asks the person to approve the plan itself, never you.";
     case "revise":
@@ -1572,9 +1903,9 @@ export function planNote(
     default:
       return plan.skipped === true
         ? `Say to the person first: ${plan.notice ?? "Plan approval is off for this piece of work."} Then build from ` +
-          "the plan as it is (Code Generation Step 4) without asking for approval, and report."
+          `the plan as it is (Code Generation Step 4) without asking for approval, and report.${handOver}`
         : "The plan is approved: build it as it is (Code Generation Step 4), then report; never rewrite an approved " +
-          "plan unless the person asks.";
+          `plan unless the person asks.${handOver}`;
   }
 }
 
@@ -1610,14 +1941,19 @@ export function otherWorkNote(
 
 // A dispatched topology: the lines every agent brief carries, ready to paste,
 // so the agent copies a block instead of reading two fields into prose.
-// `carried` are the step's notes about files to leave as they are.
-export function briefNote(ceremony: Record<string, unknown>, modules: readonly string[], carried: readonly string[] = []): string {
+// `carried` are the step's notes about files to leave as they are; `reposHere`,
+// where a team's build has each repository, comes right after the modules
+// sentence, before the builder's own sentences, which a reviewer's brief may
+// leave out.
+export function briefNote(
+  ceremony: Record<string, unknown>, modules: readonly string[], carried: readonly string[] = [], reposHere: string | null = null,
+): string {
   const switches = CEREMONY_KEYS
     .filter((key) => typeof ceremony[key] === "string")
     .map((key) => `${CEREMONY_FIELDS[key]}: ${String(ceremony[key])}.`);
   return "Every agent brief for this stage carries these lines word for word: " +
     `${switches.join(" ")} Protocol modules: ${modules.length > 0 ? modules.join(", ") : "none"}.` +
-    carried.map((note) => ` ${note}`).join("");
+    [reposHere, ...carried].filter((note) => note !== null).map((note) => ` ${note}`).join("");
 }
 
 // Both states are said: off left as an absence read as the ask on Kiro CLI,
@@ -1646,6 +1982,9 @@ export function ceremonyNote(state: "on" | "off", questionsOnly = false): string
 // numbers the options and ends with Other and a reply hint. The engine owns
 // the numbers: a reply of "2" is read against this order, and the agent
 // renders nothing of its own. One builder, so every question has one shape.
+// Engine questions answered by running the picked choice's command.
+const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
+
 export interface AskChoice {
   label: string;
   /** One line after the label, as the person sees it. */
@@ -1696,8 +2035,17 @@ function askChoices(d: Record<string, unknown>, invocation: string, logInvocatio
         label: selector,
         command: rows("select_commands").find((row) => row.selector === selector)?.command as string | undefined,
       }));
+    // Not picking the Unit up is a choice of its own: the person's park leaves it
+    // paused with the work saved, and the question comes back when they return.
     case "unit-paused":
-      return [{ label: "Resume", detail: "Pick up from where it paused", command: command("resume_command") }];
+      return [
+        { label: "Resume", detail: "Pick up from where it paused", command: command("resume_command") },
+        {
+          label: "Stop here for now",
+          detail: "We stop here with everything saved; it stays paused until you pick it up",
+          command: `${invocation} park --person-asked`,
+        },
+      ];
     case "project-type":
       return [
         { label: "Yes, it is existing code to work on", command: command("existing_code_command") },
@@ -1754,7 +2102,7 @@ export function knownDirectiveFieldNames(): string[] {
   const names = new Set<string>();
   for (const fields of Object.values(KNOWN_FIELDS_BY_KIND)) for (const field of fields) names.add(field);
   for (const field of ["mode", "ask", "reused_from", "notice", "status", "skipped", "feedback", "targets", "plan_path",
-    "instructions_path", "questions_path", "summary", "editing", "selector", "scope", "stages", "label", "detail",
+    "instructions_path", "questions_path", "summary", "editing", "selector", "name", "scope", "stages", "label", "detail",
     "command", "op", "description", "action", "interaction", "operation", "executableNow", "requiresHuman",
     "expected", "path", "text", "warning", "earliest_affected_stage", "answered", "replies", "offer_autonomy",
     "iteration", "execution", "autonomy", "human_completion_required", "completion_only"]) names.add(field);
@@ -1782,6 +2130,7 @@ export function withAgentNotes<T extends object>(
   logInvocation = invocation.replace(/aidlc-orchestrate\.ts$/, "aidlc-log.ts").replace(/ orchestrate$/, " log"),
   boltInvocation = invocation.replace(/aidlc-orchestrate\.ts$/, "aidlc-bolt.ts").replace(/ orchestrate$/, " bolt"),
   changeNoticesFollowUps: readonly string[] = [],
+  reposHere: string | null = null,
 ): T {
   const d = directive as Record<string, unknown>;
   if (d.kind === "load-steering") return directive;
@@ -1810,6 +2159,19 @@ export function withAgentNotes<T extends object>(
       ? routingRecordsQuestionNote(invocation)
       : d.ask_type === "repo-scope"
       ? repoScopeQuestionNote(invocation)
+      : d.ask_type === "team-handover" && Array.isArray(d.handovers) && d.handovers.includes("join")
+      ? `${questionNote(invocation, choices?.length === 1)} ${TEAM_NAME_NOTE}`
+      : d.ask_type === "unit-amend"
+      ? unitAmendQuestionNote(invocation)
+      : d.ask_type === "unit-take"
+      ? `${questionNote(invocation, choices?.length === 1)} ${TAKE_SPACE_NOTE}${carryOnNote(d.carry_on as CarryOnCommand[] | undefined)}`
+      : typeof d.commit_message_file === "string"
+      ? `${questionNote(invocation, choices?.length === 1)} ${commitMessageNote(d.ask_type === "unit-push" ? "push choice" : "choice")}`
+      : d.ask_type === "intent-delete"
+      ? "When their reply picks Delete it (its number, its words, or their own words for it), run its command and act on the step it returns. " +
+        "When it picks Not now, say that nothing was deleted, and stop: run nothing, and do not run `next`."
+      : d.ask_type === "unit-signoff"
+      ? questionNote(invocation, choices?.length === 1) + " Their words sign it off: when they do, write them, as they typed them, to the file signoff_command names with your file tool, never a shell, and run it; anything else leaves it waiting."
       : questionNote(invocation, choices?.length === 1);
     if (typeof d.numbered_prose_question !== "string") {
       // A question with no options (a guard that has no way on) is said as it is.
@@ -1829,7 +2191,8 @@ export function withAgentNotes<T extends object>(
     if (bodyRuns(d)) {
       const paths = Array.isArray(d.inline_context_paths) ? d.inline_context_paths.filter((p): p is string => typeof p === "string") : [];
       const consumes = Array.isArray(d.consumes) ? d.consumes.filter((p): p is string => typeof p === "string") : [];
-      notes.context_note = contextNote(paths, consumes, isPlainObject(d.lead_persona));
+      const afterCheck = typeof d.inline_context_after_check === "number" ? d.inline_context_after_check : 0;
+      notes.context_note = contextNote(paths, consumes, isPlainObject(d.lead_persona), afterCheck);
       if (isPlainObject(d.ceremony) && (d.ceremony.summary_confirmation === "on" || d.ceremony.summary_confirmation === "off")) {
         notes.ceremony_note = ceremonyNote(d.ceremony.summary_confirmation, d.questions_only === true);
       }
@@ -1842,13 +2205,17 @@ export function withAgentNotes<T extends object>(
         : [];
       if (gaps.length > 0) notes.inputs_note = inputsNote(gaps);
       if (isPlainObject(d.plan_approval) && typeof d.plan_approval.status === "string") {
-        notes.plan_note = planNote(d.plan_approval as { status: string; skipped?: true; notice?: string; next?: string }, invocation);
+        notes.plan_note = planNote(
+          d.plan_approval as { status: string; skipped?: true; notice?: string; next?: string; feedback?: string },
+          invocation,
+          d.stage === "code-generation" ? developerBriefSentence(typeof d.unit === "string" ? d.unit : null) : undefined,
+        );
       }
     }
     const dispatched = d.mode === "subagent" || d.mode === "pipeline" || d.mode === "mob" || "wave" in d;
     if (dispatched && isPlainObject(d.ceremony)) {
       const carried = [d.other_work_note, d.brought_files_note].filter((note): note is string => typeof note === "string");
-      notes.brief_note = briefNote(d.ceremony, modules, carried);
+      notes.brief_note = briefNote(d.ceremony, modules, carried, reposHere);
     }
   }
   if (
@@ -1858,9 +2225,12 @@ export function withAgentNotes<T extends object>(
     notes.construction_policy_note = autonomyChoiceNote(boltInvocation);
   }
   if (d.kind === "run-stage") {
-    if ((d.construction_checkpoint as { command_authorized?: unknown } | undefined)?.command_authorized === false) {
+    const checkpoint = d.construction_checkpoint as { command_authorized?: unknown; verification_command?: unknown } | undefined;
+    if (checkpoint?.command_authorized === false) {
       const stateInvocation = invocation.replace(/aidlc-orchestrate\.ts$/, "aidlc-state.ts").replace(/ orchestrate$/, " state");
-      notes.gate_note = verificationCommandRecovery(typeof d.stage === "string" ? d.stage : undefined, logInvocation, stateInvocation);
+      // Unauthorized, a command the step names is approved on the record but not in this copy.
+      const elsewhere = typeof checkpoint.verification_command === "string" ? checkpoint.verification_command : undefined;
+      notes.gate_note = verificationCommandRecovery(typeof d.stage === "string" ? d.stage : undefined, logInvocation, stateInvocation, elsewhere);
     } else if (d.gate === GATE_UNRESOLVED) {
       notes.gate_note = unresolvedGateNote(invocation);
     } else if (typeof d.unit_record_step === "string") {
@@ -2028,6 +2398,7 @@ export function validateDirective(obj: unknown): ValidationResult {
       checkOptionalString(o, "repo", kind, errors);
       checkOptionalLegacyPlanApprovalChoices(o, kind, errors);
       checkOptionalCodeGenerationPlanState(o, kind, errors);
+      checkOptionalBoolean(o, "verification_command_authorized", kind, errors);
       break;
     case "present-gate":
       checkString(o, "stage", kind, errors);
@@ -2050,13 +2421,7 @@ export function validateDirective(obj: unknown): ValidationResult {
       checkOptionalString(o, "proposed_scope", kind, errors);
       checkOptionalStringArray(o, "available_intents", kind, errors);
       checkOptionalString(o, "numbered_prose_question", kind, errors);
-      checkChoices(
-        o,
-        kind,
-        errors,
-        o.ask_type === "scope-confirm" || o.ask_type === "construction-staffing" || o.ask_type === "repo-scope" ||
-          o.ask_type === "units-repos",
-      );
+      checkChoices(o, kind, errors, o.ask_type === "scope-confirm" || o.ask_type === "team-handover" || o.ask_type === "ai-dlc-update" || COMMAND_CHOICE_ASKS.has(String(o.ask_type)));
       checkOptionalString(o, "recovery_choice", kind, errors);
       checkOptionalString(o, "existing_code_command", kind, errors);
       checkOptionalString(o, "new_project_command", kind, errors);
@@ -2073,13 +2438,13 @@ export function validateDirective(obj: unknown): ValidationResult {
           "guard-recovery",
           "plan-approval",
           "project-type",
-          "construction-staffing",
-          "repo-scope",
-          "units-repos",
+          ...COMMAND_CHOICE_ASKS,
+          "team-handover",
+          "ai-dlc-update",
         ].includes(o.ask_type)
       ) {
         errors.push(
-          `${kind}: ask_type must be one of scope-confirm | compose-offer | intent-pick | unit-paused | new-work-routing | unit-claim | legacy-plan-approval-recovery | guard-recovery | plan-approval | project-type | construction-staffing | repo-scope | units-repos, got ${String(o.ask_type)}`,
+          `${kind}: ask_type must be one of scope-confirm | compose-offer | intent-pick | unit-paused | new-work-routing | unit-claim | legacy-plan-approval-recovery | guard-recovery | plan-approval | project-type | ${[...COMMAND_CHOICE_ASKS, "team-handover", "ai-dlc-update"].join(" | ")}, got ${String(o.ask_type)}`,
         );
       }
       if ("plan_approval" in o && o.ask_type !== "plan-approval") {
@@ -2110,6 +2475,10 @@ export function validateDirective(obj: unknown): ValidationResult {
         "detail",
         "existing_code_command",
         "new_project_command",
+        "handovers",
+        "amend_command",
+        "signoff_command",
+        "commit_message_file",
       ] as const;
       const rejectUnexpected = (
         askType: string,
@@ -2183,21 +2552,40 @@ export function validateDirective(obj: unknown): ValidationResult {
           "project-type",
           { existing_code_command: true, new_project_command: true },
         );
-      } else if (o.ask_type === "construction-staffing") {
+      } else if (o.ask_type === "team-handover") {
         if (o.response_route !== "command") {
-          errors.push(`${kind}: construction-staffing response_route must be "command"`);
+          errors.push(`${kind}: team-handover response_route must be "command"`);
         }
-        rejectUnexpected("construction-staffing", {});
-      } else if (o.ask_type === "repo-scope") {
+        const handovers = o.handovers;
+        if (
+          !Array.isArray(handovers) || handovers.length === 0 ||
+          !handovers.every((entry) => (TEAM_HANDOVERS as readonly string[]).includes(entry as string))
+        ) {
+          errors.push(`${kind}: team-handover handovers must list ${TEAM_HANDOVERS.slice(0, -1).join(", ")} or ${TEAM_HANDOVERS.at(-1)}`);
+        }
+        checkOptionalString(o, "unit", kind, errors);
+        checkOptionalString(o, "commit_message_file", kind, errors);
+        rejectUnexpected("team-handover", { handovers: true, unit: true, commit_message_file: true });
+      } else if (o.ask_type === "ai-dlc-update") {
         if (o.response_route !== "command") {
-          errors.push(`${kind}: repo-scope response_route must be "command"`);
+          errors.push(`${kind}: ai-dlc-update response_route must be "command"`);
         }
-        rejectUnexpected("repo-scope", {});
-      } else if (o.ask_type === "units-repos") {
+        rejectUnexpected("ai-dlc-update", {});
+      } else if (COMMAND_CHOICE_ASKS.has(String(o.ask_type))) {
         if (o.response_route !== "command") {
-          errors.push(`${kind}: units-repos response_route must be "command"`);
+          errors.push(`${kind}: ${o.ask_type} response_route must be "command"`);
         }
-        rejectUnexpected("units-repos", {});
+        const commandField = o.ask_type === "unit-amend" ? "amend_command"
+          : o.ask_type === "unit-signoff" ? "signoff_command"
+          : null;
+        if (commandField !== null) checkString(o, commandField, kind, errors);
+        // The asks whose question ends in a commit AI-DLC makes for the person.
+        const committing = o.ask_type === "unit-push" || o.ask_type === "repos-manifest" || o.ask_type === "unit-to-fork";
+        if (committing && o.commit_message_file !== undefined) checkString(o, "commit_message_file", kind, errors);
+        rejectUnexpected(String(o.ask_type), {
+          ...(commandField !== null ? { [commandField]: true } : {}),
+          ...(committing ? { commit_message_file: true } : {}),
+        });
       } else if (o.ask_type === "new-work-routing") {
         if (o.response_route !== "next") {
           errors.push(`${kind}: new-work-routing response_route must be "next"`);
@@ -2210,8 +2598,8 @@ export function validateDirective(obj: unknown): ValidationResult {
         checkString(o, "compose_command", kind, errors);
         if ("available_intents" in o || "select_commands" in o || "reshape_commands" in o) {
           checkStringArray(o, "available_intents", kind, errors);
-          checkSelectCommands(o, kind, errors);
-          checkCommandRows(o, "reshape_commands", "selector", kind, errors);
+          checkSelectCommands(o, kind, errors, ["name"]);
+          checkCommandRows(o, "reshape_commands", "selector", kind, errors, ["name"]);
         }
         rejectUnexpected(
           "new-work-routing",
@@ -2295,9 +2683,13 @@ export function validateDirective(obj: unknown): ValidationResult {
     }
     case "print":
       checkString(o, "message", kind, errors);
+      checkOptionalTrue(o, "ends_turn", kind, errors);
       checkOptionalNullableString(o, "next_stage", kind, errors);
       checkOptionalRevisionCycle(o, kind, errors);
       checkOptionalQuestionId(o, kind, errors);
+      if (o.board_note !== undefined) checkString(o, "board_note", kind, errors);
+      if (o.offers !== undefined && !Array.isArray(o.offers)) errors.push(`${kind}: offers must be an array`);
+      if (o.commit_message_file !== undefined) checkString(o, "commit_message_file", kind, errors);
       break;
     case "error":
       checkString(o, "message", kind, errors);
@@ -2305,6 +2697,7 @@ export function validateDirective(obj: unknown): ValidationResult {
     case "done":
       checkString(o, "reason", kind, errors);
       checkOptionalTrue(o, "workflow_continues", kind, errors);
+      if (o.done_note !== undefined) checkString(o, "done_note", kind, errors);
       break;
     case "parked":
       checkString(o, "reason", kind, errors);
@@ -2352,6 +2745,13 @@ function checkRunStageShared(
     const persona = o.lead_persona;
     if (!isPlainObject(persona) || typeof persona.path !== "string" || typeof persona.text !== "string") {
       errors.push(`${kind}: lead_persona must be an object with string path and text`);
+    }
+  }
+  if (o.inline_context_after_check !== undefined) {
+    const after = o.inline_context_after_check;
+    const listed = Array.isArray(o.inline_context_paths) ? o.inline_context_paths.length : 0;
+    if (typeof after !== "number" || !Number.isInteger(after) || after < 1 || after > listed) {
+      errors.push(`${kind}: inline_context_after_check must be a whole number from 1 to the inline_context_paths count`);
     }
   }
   checkOptionalStringArray(o, "context_warnings", kind, errors);
@@ -3259,8 +3659,8 @@ function checkOptionalAnswerMode(
       errors.push(`${kind}: answer_mode unknown key: ${key}`);
     }
   }
-  if (value.mode !== null && !(["guide", "file", "chat"] as const as readonly unknown[]).includes(value.mode)) {
-    errors.push(`${kind}: answer_mode.mode must be guide | file | chat | null, got ${describe(value.mode)}`);
+  if (value.mode !== null && !(["guide", "file", "chat", "recommended"] as const as readonly unknown[]).includes(value.mode)) {
+    errors.push(`${kind}: answer_mode.mode must be guide | file | chat | recommended | null, got ${describe(value.mode)}`);
   }
   if (typeof value.ask !== "boolean") {
     errors.push(`${kind}: answer_mode.ask must be boolean, got ${describe(value.ask)}`);
@@ -3594,8 +3994,9 @@ function checkSelectCommands(
   o: Record<string, unknown>,
   kind: DirectiveKind,
   errors: string[],
+  optional: readonly string[] = [],
 ): void {
-  checkCommandRows(o, "select_commands", "selector", kind, errors);
+  checkCommandRows(o, "select_commands", "selector", kind, errors, optional);
 }
 
 // A required array of `{ <key>: string, command: string }` rows.

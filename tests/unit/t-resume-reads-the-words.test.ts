@@ -37,12 +37,11 @@ afterEach(() => {
 
 const WORDS = "redo reverse engineering, the scan missed the src/legacy folder";
 const PIECE = "fixture-8000000000000001";
-// The reading a plain `next <words>` gets over selected work, and in team mode.
+// The reading a plain `next <words>` gets over selected work, in team mode too.
 const READING = "the person's words may ask to redo";
-const TEAM_READING = "the person's words may only ask for it to go on, or be new work or a change to this work";
 const PICK_UP = "Picking up where we left off";
 const UNPARK = /This workflow is parked\. Run `[^`]* unpark` to clear the park marker, then re-run `next --resume( [^`]+)?` to continue\./;
-const REQUEST_FILE = /--request-file (aidlc\/\.aidlc-request-text\/[^/\s`]+)/;
+const REQUEST_FILE = /--request-file (aidlc\/\.aidlc-engine\/request-text\/[^/\s`]+)/;
 
 async function at(state: "work-open" | "parked", clone = false): Promise<string> {
   const proj = createOrchestrationTestProject();
@@ -124,7 +123,7 @@ describe("words after --resume over selected work get the reading plain words ge
     const resumed = await next(proj, ["--resume", ...line]);
     const plain = await next(proj, line);
     expect(sameStep(resumed.directive), resumed.out).toBe(sameStep(plain.directive));
-    expect(String(resumed.directive?.message), resumed.out).toContain("next --scope bugfix --request-file aidlc/.aidlc-request-text/line-after-plan");
+    expect(String(resumed.directive?.message), resumed.out).toContain("next --scope bugfix --request-file aidlc/.aidlc-engine/request-text/line-after-plan");
     expect(String(resumed.directive?.message), resumed.out).toContain('(the task: "add rate limiting")');
     expect(resumed.out).not.toContain("--resume");
   });
@@ -217,7 +216,7 @@ describe("over parked work the unpark step's re-run carries the words", () => {
     expect(String(read.directive?.message), read.out).toContain('Work is in progress on "Todo app bug fix"');
   });
 
-  test("team mode, parked: the unpark carries the words, then the team reading", async () => {
+  test("team mode, parked: the unpark carries the words, then the same reading", async () => {
     const proj = await at("parked");
     const state = seededStateFile(proj);
     writeFileSync(state, readFileSync(state, "utf-8").replace(
@@ -228,7 +227,7 @@ describe("over parked work the unpark step's re-run carries the words", () => {
     const kept = carried(proj, rerun(parked.directive));
     await unpark(proj);
     const read = await next(proj, ["--resume", "--request-file", kept.file]);
-    expect(String(read.directive?.message), read.out).toContain(TEAM_READING);
+    expect(String(read.directive?.message), read.out).toContain(READING);
   });
 });
 
