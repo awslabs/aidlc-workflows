@@ -34,3 +34,6 @@ export const severalLine = (places: ReadonlyArray<Place & { points: string }>, m
 export const STATUS_LABEL = "Points open:";
 export const statusRow = (proj: string, at: Place, points: string, named: readonly string[], review: number): string =>
   `${stageName(at.stage)} for ${at.unit}, ${points}: ${named.join(", ")}; review in ${reviewFile(proj, at, review)}`;
+// The same row where the review gave no list that can be named.
+export const noListRow = (proj: string, at: Place, review: number): string =>
+  `${stageName(at.stage)} for ${at.unit}; review in ${reviewFile(proj, at, review)}`;

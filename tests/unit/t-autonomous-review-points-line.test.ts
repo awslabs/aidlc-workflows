@@ -30,7 +30,7 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
-import { noListLine, oneLine, type Place, severalLine, STATUS_LABEL, statusRow } from "../harness/review-points-words.ts";
+import { noListLine, noListRow, oneLine, type Place, severalLine, STATUS_LABEL, statusRow } from "../harness/review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   artifactFilename,
@@ -38,7 +38,7 @@ import {
   findStageBySlug,
   readAuditShardEvents,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { addPendingPersonLines, sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { approvalDispositionField, readReviewArtifactContexts } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 
 // The stage's checks are not this file's subject (t-checks-before-review).
@@ -424,6 +424,7 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
       completes();
       movesOn();
       expect(kept(proj)).toEqual([noListLine(proj, HERE, 1)]);
+      expect(pointRows(status())).toEqual([noListRow(proj, HERE, 1)]);
       cleanupTestProject(proj);
       proj = "";
     }
@@ -460,6 +461,26 @@ describe("t-autonomous-review-points-line: several stages before the person is b
     expect(keptSince(proj)).toBe(completedAt(proj, HERE));
     expect(kept(proj)).toEqual([severalLine([
       points(HERE, "2 major: R-01 and R-02"), points(second, "1 critical: R-01"),
+    ])]);
+  });
+
+  test("a stage whose review gave no list keeps its own line beside the others", () => {
+    project();
+    atStage();
+    reviewPass(proj, 1, "NOT-READY", [], { body: "The rules document misses the main rule; this blocks.\n" });
+    completes();
+    const second: Place = { stage: SECOND, unit: FIRST };
+    atStage(second);
+    reviewPass(proj, 1, "NOT-READY", [CRITICAL], { at: second });
+    completes(second);
+    const own = oneLine(proj, second, "1 critical point", ["R-01 (critical: Refunds can exceed the payment)"], 1);
+    expect(kept(proj)).toEqual([noListLine(proj, HERE, 1), own]);
+    const third: Place = { stage: "nfr-design", unit: FIRST };
+    atStage(third);
+    reviewPass(proj, 1, "NOT-READY", [MAJOR], { at: third });
+    completes(third);
+    expect(kept(proj)).toEqual([noListLine(proj, HERE, 1), severalLine([
+      points(second, "1 critical: R-01"), points(third, "1 major: R-01"),
     ])]);
   });
 
@@ -522,6 +543,17 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     reviewPass(proj, 1, "NOT-READY", [CRITICAL], { at: second });
     completes(second);
     expect(kept(proj)).toEqual([oneLine(proj, second, "1 critical point", ["R-01 (critical: Refunds can exceed the payment)"], 1)]);
+  });
+
+  test("a step with no room left for it: the line waits, whole, and comes with the next one", () => {
+    const { line } = finished();
+    expect(addPendingPersonLines(proj, SESSION, ["x".repeat(28 * 1024)])).toBe(true);
+    expect(notices(movesOn())).toEqual([]);
+    expect(kept(proj)).toEqual([line]);
+    const path = `${sessionRecordPath(proj, SESSION)}.person-lines`;
+    const saved = JSON.parse(readFileSync(path, "utf-8")) as { lines: Array<{ reply?: true }> };
+    writeFileSync(path, JSON.stringify({ ...saved, lines: saved.lines.filter((entry) => entry.reply === true) }), "utf-8");
+    expect(notices(movesOn()).filter((said) => said === line)).toHaveLength(1);
   });
 
   test("in Claude Code's terminal the agent is handed nothing of it: the hook after the question shows it once", () => {
@@ -683,6 +715,19 @@ describe("t-autonomous-review-points-line: what says nothing", () => {
     expect(kept(proj)).toEqual([]);
     expect(pointRows(status())).toEqual([]);
   }
+
+  test("a team's Unit: its own gate asks the person and shows them the points", async () => {
+    project();
+    atStage();
+    reviewPass(proj, 1, "NOT-READY", [MAJOR]);
+    const { openAfterLastReview } = await import("../../dist/claude/.claude/tools/aidlc-review-brief.ts");
+    const stage = findStageBySlug(SLUG)!;
+    const solo = readFileSync(seededStateFile(proj), "utf-8");
+    expect(openAfterLastReview(proj, solo, stage, FIRST)?.points.map(({ id }) => id)).toEqual(["R-01"]);
+    const team = solo.replace("- **Unit Ownership**: solo", "- **Unit Ownership**: team");
+    expect(team).not.toBe(solo);
+    expect(openAfterLastReview(proj, team, stage, FIRST)).toBeNull();
+  });
 
   test("only a Minor point open", () => {
     project();
