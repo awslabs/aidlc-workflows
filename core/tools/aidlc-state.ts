@@ -295,6 +295,8 @@ import {
   discoverSiblingRepos,
   latestMainWorkflowStageRunFloorForProject,
   latestSensorResults,
+  noReviewerFinishedSinceReview,
+  stageJumpReaches,
   resolveGuardPolicy,
   sourceChangedOutsideAidlc,
   SOURCE_FINGERPRINT_HARD_EXCLUDED_DIRS,
@@ -475,6 +477,8 @@ const PERSONS_WORDS_FIELD = "Person Reply";
 const PERSONS_MESSAGE_FIELD = "Message Id";
 // Every message the window's words come from, oldest first, when there are several (windowMessageIds).
 const PERSONS_MESSAGES_FIELD = "Message Ids";
+// `no` on a `mode: subagent` stage's gate rows when the record holds no row of its lead agent (leadAgentFields).
+const LEAD_AGENT_ON_RECORD_FIELD = "Lead Agent On Record";
 function personsWordsFields(pd: string, slug: string, message?: string): Record<string, string> {
   try {
     if (message !== undefined) {
@@ -4692,6 +4696,55 @@ function sayEditedReview(
   }
 }
 
+// A `mode: subagent` stage whose lead agent the record shows was neither sent
+// nor finished since its work began may have been done in the main chat (#4692).
+// Its gate rows record that, with no line for the person; nothing refuses, as for a
+// review no reviewer finished (#943), whose reading this shares: a row naming
+// the lead (any case, alone or in a crew) since that work began is the lead
+// taking part, and every doubt noReviewerFinishedSinceReview names (another
+// host whose dispatch record does not show it, a worktree, a background agent
+// sent since, a finish that names no agent) leaves the field off. A swarm's Units
+// run in their own checkouts, so a swarm leaves it off too.
+function leadAgentFields(
+  pd: string,
+  content: string,
+  stage: NonNullable<ReturnType<typeof findStageBySlug>>,
+): Record<string, string> {
+  try {
+    const lead = stage.lead_agent?.trim().toLowerCase() ?? "";
+    if (stage.mode !== "subagent" || lead === "" || stage.phase === "initialization") return {};
+    if ((isPerUnitStage(stage) && isConstructionSwarmEnabled(content)) || swarmWorkerWorktreeMeta(pd) !== null) return {};
+    const selection = resolveWorkflowSelection(pd);
+    if (selection.intent === null) return {};
+    const events = readAuditShardEvents(pd, selection.intent, selection.space);
+    // Where the stage's work began: the newest workflow start, jump that
+    // reaches it, or (stage-major) start of it. A rejection is no boundary
+    // here: a revision made in this chat after the lead did the work is not
+    // the stage done without its lead. Of rows tied in one second, the first,
+    // so a row in that second counts as since.
+    const unitMajor = unitMajorStageFloors(content);
+    const starts = sortAttemptEvents(events).filter((row) =>
+      !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:") &&
+      (row.event === "WORKFLOW_STARTED" ||
+        (row.event === "STAGE_JUMPED" && stageJumpReaches(row.block, stage.slug)) ||
+        (!unitMajor && row.event === "STAGE_STARTED" && auditBlockField(row.block, "Stage") === stage.slug)));
+    const newest = starts.at(-1);
+    const boundary = newest === undefined ? undefined : starts.find((row) => row.timestamp === newest.timestamp);
+    if (boundary === undefined) return {};
+    const namesLead = (row: AuditShardEvent): boolean =>
+      (row.event === "SUBAGENT_DISPATCHED" || row.event === "SUBAGENT_COMPLETED") &&
+      !attemptEventDefinitelyBefore(row, boundary) &&
+      (auditBlockField(row.block, "Agent Type") ?? "").split(",").some((agent) => agent.trim().toLowerCase() === lead);
+    if (events.some(namesLead)) return {};
+    // No row of the lead since the boundary: whether that absence is evidence
+    // is the reviewer's reading, with the lead in the reviewer's place.
+    const request = { reviewer: stage.lead_agent, reviewFile: "", row: boundary };
+    return noReviewerFinishedSinceReview(pd, events, request, selection) ? { [LEAD_AGENT_ON_RECORD_FIELD]: "no" } : {};
+  } catch {
+    return {};
+  }
+}
+
 // True when any non-doc file exists in the workspace - a file outside the
 // aidlc/ workspace tree and the harness dirs. Bounded shallow walk (one level
 // into each top-level dir is enough to detect src/<file>); avoids a full
@@ -8364,6 +8417,7 @@ function handleGateStart(args: string[]): void {
       Stage: slug,
       ...approvesTogetherFields(together),
       ...gateAskFields(pd, stage, content, undefined, together),
+      ...leadAgentFields(pd, content, stage),
     };
     if (artifacts) fields.Artifacts = artifacts;
     if (recovered) fields.Recovered = "true";
@@ -8948,6 +9002,7 @@ function handleApprove(args: string[]): void {
     Object.assign(gateFields, briefDigestField(pd, stage, undefined), decisionsAcceptedOpenField(pd, slug, undefined));
     if (stage.workspace_requires) Object.assign(gateFields, sourceWorkFields());
     if (theirs) Object.assign(gateFields, personGitNameField(pd));
+    Object.assign(gateFields, leadAgentFields(pd, content, stage));
     emitAudit(pd, "GATE_APPROVED", gateFields);
 
     emitAudit(pd, "STAGE_COMPLETED", {
@@ -9547,6 +9602,7 @@ function handleRevise(args: string[]): void {
       ...(keptReview.rejection ? { [REVIEW_KEPT_FIELD]: keptReview.rejection.timestamp } : {}),
       ...approvesTogetherFields(together),
       ...gateAskFields(pd, stage, content, undefined, together),
+      ...leadAgentFields(pd, content, stage),
     };
     addBlockingSensorOverrideFields(
       fields,
