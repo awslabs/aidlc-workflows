@@ -1,5 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import {
   committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
@@ -15531,6 +15531,9 @@ export interface FreshReviewReceipts {
    *  attempt recorded for paths it claims: another Unit's own reviewed build,
    *  not an edit after the review. Their review's source binding still holds. */
   unitSourceAttributed: Set<string>;
+  /** Units whose reviewed source only lost files a rule of the walk leaves out
+   *  since: what they claim now is what was reviewed, and the binding holds. */
+  unitRuleMoved: Set<string>;
   /** Units whose reviewed source moved to bytes no review in this attempt
    *  recorded (an edit outside any review), under every Guard Policy and
    *  whether or not a newer claim shields the path, with their next review. */
@@ -19139,7 +19142,9 @@ export function pendingRequestCurrency(
             );
       if (
         binding.unitSourceFingerprint !== null &&
-        currentUnitSource !== currentFingerprintForm(binding.unitSourceFingerprint)
+        currentUnitSource !== currentFingerprintForm(binding.unitSourceFingerprint) &&
+        !(require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts"))
+          .requestedUnitSourceStands(projectDir, stage.slug, unit, binding, sourceState, manifest)
       ) {
         requestCurrent = false;
       }
@@ -19603,6 +19608,7 @@ export function freshReviewReceipts(
     unitStale: new Set(),
     freshUnitClaims: new Map(),
     unitSourceAttributed: new Set(),
+    unitRuleMoved: new Set(),
     unitSourceMoved: new Map(),
     unitSourceKept: new Set(),
     unitRecheckReopened: new Set(),
@@ -20373,6 +20379,7 @@ export function freshReviewReceipts(
 
   const freshUnitClaims = new Map<string, SourceClaimModel>();
   const unitSourceAttributed = new Set<string>();
+  const unitRuleMoved = new Set<string>();
   const unitSourceMoved = new Map<string, StaleReviewProgress>();
   const unitSourceKept = new Set<string>();
   if (sourceFreshnessApplies && currentSourceListing !== null) {
@@ -20438,6 +20445,8 @@ export function freshReviewReceipts(
           receipt.fingerprint,
         );
         const manifest = readUnitSourceManifest(projectDir, stage.slug, unit, { claimLook });
+        const then = () => (require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts"))
+          .reviewedWholeListing(projectDir, stage.slug, verdictBlocks.get(unit) ?? "");
         if (snapshot === null || !manifest.ok || currentFingerprintForm(snapshot.manifestSha256) !== manifest.rawBytesSha256) {
           if (!isRelaxed()) {
             stale = true;
@@ -20455,7 +20464,7 @@ export function freshReviewReceipts(
             // The paths that differ between the listing the reviewer saw and
             // what the Unit claims now.
             const paths = sourceListingChangedPaths(
-              recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing),
+              recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing, then),
               restrictSourceListing(currentSourceListing, claimModel),
             );
             acceptedChanges.push({
@@ -20470,7 +20479,7 @@ export function freshReviewReceipts(
           }
         } else {
           claimModel = { claims: manifest.claims, prefixes: manifest.prefixes };
-          reviewedListing = recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing);
+          reviewedListing = recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing, then);
           // Every claimed path whose bytes moved since the review, and every
           // claimed path that appeared after it. Both exact and directory
           // claims bind future additions: an exact claim that was absent at
@@ -20507,6 +20516,7 @@ export function freshReviewReceipts(
             movedPathKeys.push(pathKey);
           }
           if (movedAtAll && allReviewedByNewer) unitSourceAttributed.add(unit);
+          if (!movedAtAll && reviewedListing.size < snapshot.listing.size) unitRuleMoved.add(unit);
           if (movedAtAll && !allReviewedByNewer) {
             unitSourceMoved.set(unit, { nextIteration: receipt.iteration + 1, recoverySpent: receipt.recovery });
           }
@@ -20703,6 +20713,7 @@ export function freshReviewReceipts(
     unitStale,
     freshUnitClaims,
     unitSourceAttributed,
+    unitRuleMoved,
     unitSourceMoved,
     unitSourceKept,
     unitRecheckReopened,
@@ -21222,14 +21233,18 @@ const legacyWorkspaceSourceAliases = new Map<string, string>();
 // Evidence from before .NET output folders left the boundary bound their
 // files. A failing comparison redoes that walk, once per value, if an output
 // folder holds a file, symlink or special file, with and without the name
-// exclusions above.
+// exclusions above. Each walk is remembered by its value, with its listing, so
+// the listing kept with a recorded value is read first (standsByKeptListing).
 const earlierBoundarySources = new Map<
   string,
-  { projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[]; values?: string[] }
+  {
+    projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[];
+    listing: WorkspaceSourceListing; dotnetOutputSeen: boolean; values?: string[]; stands: Map<string, boolean>;
+  }
 >();
 function earlierBoundaryWorkspaceSources(current: string): readonly string[] {
   const entry = earlierBoundarySources.get(current);
-  if (entry === undefined) return [];
+  if (!entry?.dotnetOutputSeen) return [];
   if (entry.values === undefined) {
     const failure = lastSourceFailure;
     try {
@@ -21251,7 +21266,9 @@ export function sameWorkspaceSource(
   if (recorded == null || current == null) return false;
   return legacyWorkspaceSourceAliases.get(current) === recorded ||
     currentFingerprintForm(recorded) === current ||
-    earlierBoundaryWorkspaceSources(current).includes(recorded);
+    ((require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts"))
+      .standsByKeptListing(earlierBoundarySources.get(current), recorded) ??
+      earlierBoundaryWorkspaceSources(current).includes(recorded));
 }
 
 /** The earlier walk's value kept beside `current`, if any. Tests only. */
@@ -21259,50 +21276,13 @@ export function _legacyWorkspaceSourceFingerprintForTests(current: string): stri
   return legacyWorkspaceSourceAliases.get(current) ?? null;
 }
 
-/**
- * A recorded listing as today's walk would draw it: drop regular files that are
- * now excluded by name, or under `__pycache__`, and anything under a .NET output
- * directory beside a project file, when the current listing has no entry for
- * them (a registered path is still walked, so it still compares).
- */
+/** A recorded listing as today's walk would draw it (listingUnderBoundary). A Unit's own holds only its files, so `then` gives the whole one of its moment. */
 export function recordedSourceListingUnderCurrentBoundary(
   recorded: ReadonlyMap<string, string>,
   current: ReadonlyMap<string, string>,
+  then: () => ReadonlyMap<string, string> | null = () => recorded,
 ): WorkspaceSourceListing {
-  // Each key is `<repo>\0<path>`; a directory is named by the key prefix up to
-  // and including its trailing slash.
-  const projectDirs = new Set<string>();
-  for (const key of current.keys()) {
-    const name = Math.max(key.lastIndexOf("/"), key.indexOf("\0")) + 1;
-    if (DOTNET_PROJECT_FILE_RE.test(key.slice(name))) projectDirs.add(key.slice(0, name));
-  }
-  const underDotnetOutput = (key: string): boolean => {
-    let at = key.indexOf("\0") + 1;
-    for (let end = key.indexOf("/", at); end !== -1; at = end + 1, end = key.indexOf("/", at)) {
-      if (SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES.has(key.slice(at, end)) && projectDirs.has(key.slice(0, at))) return true;
-    }
-    return false;
-  };
-  const kept: WorkspaceSourceListing = new Map();
-  for (const [key, entry] of recorded) {
-    if (!current.has(key) && (sourcePathExcludedSinceRecorded(key, entry) || underDotnetOutput(key))) continue;
-    kept.set(key, entry);
-  }
-  return kept;
-}
-
-function sourcePathExcludedSinceRecorded(key: string, entry: string): boolean {
-  if (!/^100(?:644|755) /.test(entry)) return false;
-  const separator = key.indexOf("\0");
-  const path = separator === -1 ? key : key.slice(separator + 1);
-  const parts = path.split("/");
-  return (
-    sourceFingerprintHardExcludedFile(parts[parts.length - 1]) ||
-    parts.slice(0, -1).includes(SOURCE_FINGERPRINT_PYCACHE_DIR) ||
-    // The current walk lists it wherever the shell rule does not apply, so a
-    // recorded root settings file missing from it was left out by that rule.
-    (separator <= 0 && aidlcRootSettingsExcluded(path, true))
-  );
+  return listingUnderBoundary(recorded, current, then);
 }
 const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
   SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES.map(
@@ -21370,6 +21350,21 @@ function manifestDependencyDirs(names: readonly string[]): ReadonlySet<string> {
   return owned;
 }
 const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
+handOverSourceBoundary({
+  names: SOURCE_FINGERPRINT_HARD_EXCLUDED_DIRS,
+  rows: SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS,
+  dotnetOutputs: SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES,
+  dotnetProject: DOTNET_PROJECT_FILE_RE,
+  registry: SOURCE_FINGERPRINT_REGISTRY,
+  leavesOutFile: (key) => {
+    const separator = key.indexOf("\0");
+    const path = key.slice(separator + 1);
+    // The current walk lists a settings file wherever the shell rule does not
+    // apply, so one missing from it at the root was left out by that rule.
+    return sourceFingerprintHardExcludedFile(basename(path)) || (separator <= 0 && aidlcRootSettingsExcluded(path, true));
+  },
+  sameEntry: sourceListingEntriesEqual,
+});
 
 // The size of the code a repository folder holds, by git's own count: the lines
 // of its tracked and not-ignored text files (binary files skipped), leaving out
@@ -24293,6 +24288,7 @@ function filesystemSourceIdentity(
     return null;
   }
   record.keep();
+  rememberRegisteredPaths(listing.get(SOURCE_FINGERPRINT_REGISTRY), registry.paths);
   const filesystemFingerprint = createHash("sha256")
     .update(["aidlc-filesystem-source-v2", ...lines].join("\n"))
     .digest("hex");
@@ -24477,8 +24473,9 @@ function workspaceSourceStateUncached(
   const { fingerprint } = walked.state;
   if (walked.legacy === null) legacyWorkspaceSourceAliases.delete(fingerprint);
   else legacyWorkspaceSourceAliases.set(fingerprint, walked.legacy);
-  if (walked.dotnetOutputSeen) earlierBoundarySources.set(fingerprint, { projectDir, repos: [...repos], checkouts: [...checkouts] });
-  else earlierBoundarySources.delete(fingerprint);
+  earlierBoundarySources.set(fingerprint, {
+    projectDir, repos: [...repos], checkouts: [...checkouts], listing: walked.state.listing, dotnetOutputSeen: walked.dotnetOutputSeen, stands: new Map(),
+  });
   return walked.state;
 }
 
@@ -26402,7 +26399,7 @@ function validSourceSnapshotFingerprint(fingerprint: string): string | null {
   return matched?.[1] ?? null;
 }
 
-function sourceSnapshotDir(
+export function sourceSnapshotDir(
   projectDir: string,
   stageSlug: string,
   intent?: string,
@@ -26655,8 +26652,9 @@ export function baselineSourceSnapshotMissing(
 // Source]` tag, then the receipt's certified source). The fingerprint alone can
 // say that source moved, never which files. These snapshots keep the per-path
 // listing that produced a fingerprint so a later drift can be told to the human
-// as paths, under either Change Control value. Plan Approval decides by
-// fingerprints, never these bytes; a review verdict reads the request's one.
+// as paths, under either Change Control value. Fingerprints decide; where they
+// differ, the listing kept with a recorded one says whether only what a rule
+// leaves out moved (standsByKeptListing), and a review verdict reads the request's.
 
 const WORKSPACE_SNAPSHOT_HEADER = "workspace";
 
@@ -26700,6 +26698,7 @@ export function readWorkspaceSourceSnapshot(
   projectDir: string,
   stageSlug: string,
   fingerprint: string,
+  read: (text: string) => WorkspaceSourceListing | null = parseSourceListing,
 ): WorkspaceSourceListing | null {
   const name = workspaceSourceSnapshotName(fingerprint);
   const path = name === null ? null : sourceSnapshotReadPath(projectDir, stageSlug, name);
@@ -26715,7 +26714,7 @@ export function readWorkspaceSourceSnapshot(
   if (serialized.slice(0, newline) !== `${WORKSPACE_SNAPSHOT_HEADER}\t${fingerprint}\t-`) {
     return null;
   }
-  return parseSourceListing(serialized.slice(newline + 1));
+  return read(serialized.slice(newline + 1));
 }
 
 /** `repo/path` (or `path` for the lone repo) for each canonical listing key, sorted. */

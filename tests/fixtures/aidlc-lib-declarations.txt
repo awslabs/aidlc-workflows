@@ -1569,7 +1569,6 @@ sourceListingEntry
 sourceListingFieldDecode
 sourceListingFieldEncode
 sourceListingSha256
-sourcePathExcludedSinceRecorded
 sourcePathIsExcluded
 sourcePathIsRegistered
 sourcePathKey
