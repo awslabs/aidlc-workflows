@@ -475,7 +475,7 @@ const PERSONS_WORDS_FIELD = "Person Reply";
 const PERSONS_MESSAGE_FIELD = "Message Id";
 // Every message the window's words come from, oldest first, when there are several (windowMessageIds).
 const PERSONS_MESSAGES_FIELD = "Message Ids";
-// `no` on a `mode: subagent` stage's gate rows when its lead agent was never sent (leadAgentFields).
+// `no` on a `mode: subagent` stage's gate rows when the record holds no row of its lead agent (leadAgentFields).
 const LEAD_AGENT_ON_RECORD_FIELD = "Lead Agent On Record";
 function personsWordsFields(pd: string, slug: string, message?: string): Record<string, string> {
   try {
@@ -4695,14 +4695,14 @@ function sayEditedReview(
 }
 
 // A `mode: subagent` stage whose lead agent the record shows was neither sent
-// nor finished since its work began was done in the main chat (#4692). Its
-// gate rows record that and the gate says it once; nothing refuses, as for a
+// nor finished since its work began may have been done in the main chat (#4692).
+// Its gate rows record that, with no line for the person; nothing refuses, as for a
 // review no reviewer finished (#943), whose reading this shares: a row naming
 // the lead (any case, alone or in a crew) since that work began is the lead
 // taking part, and every doubt noReviewerFinishedSinceReview names (another
 // host whose dispatch record does not show it, a worktree, a background agent
-// sent since, a finish that names no agent) says nothing. A swarm's Units run
-// in their own checkouts, so a swarm says nothing either.
+// sent since, a finish that names no agent) leaves the field off. A swarm's Units
+// run in their own checkouts, so a swarm leaves it off too.
 function leadAgentFields(
   pd: string,
   content: string,
@@ -4741,17 +4741,6 @@ function leadAgentFields(
   } catch {
     return {};
   }
-}
-
-function sayLeadAgentNotOnRecord(
-  stage: NonNullable<ReturnType<typeof findStageBySlug>>,
-  fields: Record<string, string>,
-): void {
-  if (fields[LEAD_AGENT_ON_RECORD_FIELD] !== "no") return;
-  const line = `${stage.name} was done here in this chat: the helper that leads it was never sent to do it.`;
-  if (saidAtGate.has(line)) return;
-  saidAtGate.add(line);
-  printLine(JSON.stringify({ change_notices: [line] }));
 }
 
 // True when any non-doc file exists in the workspace - a file outside the
@@ -8437,7 +8426,6 @@ function handleGateStart(args: string[]): void {
     );
     emitAudit(pd, "STAGE_AWAITING_APPROVAL", fields);
     questionId = fields[QUESTION_ID_FIELD];
-    sayLeadAgentNotOnRecord(stage, fields);
   } catch (e) {
     error(`Audit emission failed: ${errorMessage(e)}`);
   }
@@ -9620,7 +9608,6 @@ function handleRevise(args: string[]): void {
       overrideBlockingSensors,
     );
     emitAudit(pd, "STAGE_AWAITING_APPROVAL", fields);
-    sayLeadAgentNotOnRecord(stage, fields);
   } catch (e) {
     error(`Audit emission failed: ${errorMessage(e)}`);
   }

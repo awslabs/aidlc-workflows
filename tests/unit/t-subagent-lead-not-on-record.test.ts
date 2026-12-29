@@ -1,16 +1,16 @@
-// covers: function:leadAgentFields, function:sayLeadAgentNotOnRecord, function:noReviewerFinishedSinceReview,
+// covers: function:leadAgentFields, function:noReviewerFinishedSinceReview,
 // subcommand:aidlc-state:gate-start, subcommand:aidlc-state:approve, cli:aidlc-orchestrate(report),
 // hook:aidlc-log-subagent, hook:aidlc-deliver-stage-rules, audit:STAGE_AWAITING_APPROVAL, audit:GATE_APPROVED
 //
 // A `mode: subagent` stage with no support agents (Code Generation) owes no
 // contribution files, so it could be done in the main chat and approved with
-// nothing recorded or said (#4692). Where the record can show it (#943's rule:
+// nothing recorded (#4692). Where the record can show it (#943's rule:
 // on a host that records every agent's finish, Claude Code, or elsewhere when
 // every helper sent since the attempt began came back and none was the lead),
 // a gate whose lead agent was never sent records `Lead Agent On Record: no` on
-// STAGE_AWAITING_APPROVAL and GATE_APPROVED and says one line once. Nothing is
-// refused: the approval goes through as before. A lead that was sent, another
-// topology, and every doubt say nothing.
+// STAGE_AWAITING_APPROVAL and GATE_APPROVED. The gate says nothing of it to the
+// person and refuses nothing: the approval goes through as before. A lead that
+// was sent, another topology, and every doubt leave the field off.
 //
 // Mechanism: the shipped hooks and the real state and orchestrate tools
 // spawned over a real ledger (DIST tree).
@@ -48,10 +48,9 @@ const LEAD = "aidlc-developer-agent";
 const REVIEWER = "aidlc-architecture-reviewer-agent";
 const LEAD_PRACTICES = "aidlc-pipeline-deploy-agent";
 const LEAD_AGENT_ON_RECORD_FIELD = "Lead Agent On Record";
-const leadAgentNotOnRecordNotice = (stageName: string): string =>
-  `${stageName} was done here in this chat: the helper that leads it was never sent to do it.`;
-const LINE = leadAgentNotOnRecordNotice("Code Generation");
 const FIELD_NO = `**${LEAD_AGENT_ON_RECORD_FIELD}**: no`;
+// The key a gate prints its lines for the person under.
+const NOTICES = "change_notices";
 // What Claude Code sets in its agent's shell; the test runner removes it, so a
 // case is in Claude Code's shell only when it says so.
 const CLAUDE_SHELL = { CLAUDE_CODE_SESSION_ID: "5b0c7f1e-9d2a-4c1b-8f3e-2a6d4e8b9c02" };
@@ -144,11 +143,10 @@ function nextSecond(): void {
   Bun.sleepSync(1100);
 }
 
-describe("a subagent stage whose lead was never sent is recorded and said, never refused", () => {
-  test("Claude Code: the gate says it once and records it; Approve still goes through and records it", () => {
+describe("a subagent stage whose lead was never sent is recorded, never said and never refused", () => {
+  test("Claude Code: the gate records it and says nothing; Approve still goes through and records it", () => {
     const p = project();
-    const gate = state(p, ["gate-start", "code-generation"]);
-    expect(gate.split(LINE)).toHaveLength(2);
+    expect(state(p, ["gate-start", "code-generation"])).not.toContain(NOTICES);
     const asked = blocks(p, "STAGE_AWAITING_APPROVAL");
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain(FIELD_NO);
@@ -160,7 +158,7 @@ describe("a subagent stage whose lead was never sent is recorded and said, never
     expect(readFileSync(seededStateFile(p), "utf-8")).toContain("- [x] code-generation");
   });
 
-  test("the issue's path: the engine's report opens the gate with the line for the person", () => {
+  test("the issue's path: the engine's report opens the gate and records it, with no line for the person", () => {
     const p = project();
     const r = spawn(
       [ORCHESTRATE, "report", "--stage", "code-generation", "--result", "awaiting-approval", "--project-dir", p],
@@ -168,7 +166,7 @@ describe("a subagent stage whose lead was never sent is recorded and said, never
     );
     expect(r.status, r.out).toBe(0);
     const directive = JSON.parse(r.out.slice(r.out.indexOf("{"))) as { change_notices?: string[] };
-    expect(directive.change_notices ?? [], r.out).toContain(LINE);
+    expect(directive.change_notices ?? [], r.out).toEqual([]);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).toContain(FIELD_NO);
   });
 
@@ -176,92 +174,93 @@ describe("a subagent stage whose lead was never sent is recorded and said, never
     const p = project();
     sends(p, REVIEWER);
     finishes(p, REVIEWER);
-    const gate = state(p, ["gate-start", "code-generation"], {});
-    expect(gate.split(LINE)).toHaveLength(2);
+    expect(state(p, ["gate-start", "code-generation"], {})).not.toContain(NOTICES);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).toContain(FIELD_NO);
   });
 
-  test("a subagent stage with support agents whose lead was never sent: the line too", () => {
+  test("a subagent stage with support agents whose lead was never sent: recorded too, and nothing said", () => {
     const p = project("practices-discovery");
     sends(p, "aidlc-quality-agent");
     finishes(p, "aidlc-quality-agent");
-    const line = leadAgentNotOnRecordNotice("Practices Discovery");
-    expect(state(p, ["gate-start", "practices-discovery"]).split(line)).toHaveLength(2);
+    expect(state(p, ["gate-start", "practices-discovery"])).not.toContain(NOTICES);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).toContain(FIELD_NO);
   });
 
   test("a lead that finished before this attempt began does not count", () => {
     const p = project("code-generation", (at) => finishes(at, LEAD));
-    expect(state(p, ["gate-start", "code-generation"]).split(LINE)).toHaveLength(2);
+    expect(state(p, ["gate-start", "code-generation"])).not.toContain(NOTICES);
+    expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).toContain(FIELD_NO);
   });
 });
 
-describe("a lead that was sent, another topology, and every doubt say nothing", () => {
-  test("the lead sent and back: no line, no field", () => {
+describe("a lead that was sent, another topology, and every doubt leave the field off", () => {
+  test("the lead sent and back: no field", () => {
     const p = project();
     sends(p, LEAD);
     finishes(p, LEAD);
-    expect(state(p, ["gate-start", "code-generation"])).not.toContain(LINE);
+    state(p, ["gate-start", "code-generation"]);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
     nextSecond();
     state(p, ["approve", "code-generation", "--user-input", "Approve"]);
     expect(blocks(p, "GATE_APPROVED")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
   });
 
-  test("the lead did the work, then a Request Changes revised in this chat: no line, no field", () => {
+  test("the lead did the work, then a Request Changes revised in this chat: no field", () => {
     const p = project();
     sends(p, LEAD);
     finishes(p, LEAD);
-    expect(state(p, ["gate-start", "code-generation"])).not.toContain(LINE);
+    state(p, ["gate-start", "code-generation"]);
     nextSecond();
     state(p, ["reject", "code-generation", "--user-input", "Request Changes", "--feedback=Rename the module"]);
     nextSecond();
-    expect(state(p, ["revise", "code-generation"])).not.toContain(LINE);
+    state(p, ["revise", "code-generation"]);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL").join("\n")).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
     nextSecond();
     state(p, ["approve", "code-generation", "--user-input", "Approve"]);
     expect(blocks(p, "GATE_APPROVED")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
   });
 
-  test("the lead sent, its finish not recorded: no line", () => {
+  test("the lead sent, its finish not recorded: no field", () => {
     const p = project();
     sends(p, LEAD);
-    expect(state(p, ["gate-start", "code-generation"])).not.toContain(LINE);
-  });
-
-  test("the lead finished, named in another case: no line", () => {
-    const p = project();
-    finishes(p, LEAD.toUpperCase());
-    expect(state(p, ["gate-start", "code-generation"])).not.toContain(LINE);
-  });
-
-  test("another host with nothing sent: no line, no field", () => {
-    const p = project();
-    expect(state(p, ["gate-start", "code-generation"], {})).not.toContain(LINE);
+    state(p, ["gate-start", "code-generation"]);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
   });
 
-  test("a finish that names no agent: no line", () => {
+  test("the lead finished, named in another case: no field", () => {
     const p = project();
-    finishes(p, "");
-    expect(state(p, ["gate-start", "code-generation"])).not.toContain(LINE);
+    finishes(p, LEAD.toUpperCase());
+    state(p, ["gate-start", "code-generation"]);
+    expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
   });
 
-  test("a subagent stage with support agents, run with its lead: no line, no field", () => {
+  test("another host with nothing sent: no field", () => {
+    const p = project();
+    state(p, ["gate-start", "code-generation"], {});
+    expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
+  });
+
+  test("a finish that names no agent: no field", () => {
+    const p = project();
+    finishes(p, "");
+    state(p, ["gate-start", "code-generation"]);
+    expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
+  });
+
+  test("a subagent stage with support agents, run with its lead: no field", () => {
     const p = project("practices-discovery");
     for (const agent of [LEAD_PRACTICES, "aidlc-quality-agent", LEAD_PRACTICES]) {
       sends(p, agent);
       finishes(p, agent);
     }
-    expect(state(p, ["gate-start", "practices-discovery"])).not.toContain("was done here in this chat");
+    state(p, ["gate-start", "practices-discovery"]);
     expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
   });
 
-  test("an inline stage and a mob stage: no line, no field", () => {
+  test("an inline stage and a mob stage: no field", () => {
     for (const stage of ["requirements-analysis", "user-stories"]) {
       const p = project(stage);
-      const gate = state(p, ["gate-start", stage]);
-      expect(gate).not.toContain("was done here in this chat");
+      state(p, ["gate-start", stage]);
       expect(blocks(p, "STAGE_AWAITING_APPROVAL")[0]).not.toContain(LEAD_AGENT_ON_RECORD_FIELD);
     }
   });
