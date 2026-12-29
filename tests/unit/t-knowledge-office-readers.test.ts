@@ -171,7 +171,7 @@ describe("t-knowledge-office-readers: the knowledge index reads Word and Excel f
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
     const r = row(proj, "mapping.xlsx");
     expect(r.extraction.state).toBe("extracted");
-    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "3" });
+    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "4" });
     const t = text(proj, "mapping.xlsx");
     expect(t.indexOf("## Rules")).toBeGreaterThanOrEqual(0);
     expect(t.indexOf("## Rules")).toBeLessThan(t.indexOf("## Codes"));
@@ -480,7 +480,7 @@ describe("t-knowledge-office-readers: a file the reader is slow on cannot hold o
     put(proj, "rels.xlsx", excelFile({ rels: `${RELS}${"<Relationship".repeat(K)}`, shared: "<si><t>BILBY-4298</t></si>" }));
     put(proj, "rules.md", "# Rules\n");
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
-    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "3" });
+    expect(row(proj, "tags.docx").extraction.extractor).toEqual({ name: "builtin-ooxml", version: "4" });
     expect(text(proj, "tags.docx")).toContain("WALLABY-4298");
     expect(text(proj, "rels.xlsx")).toContain("BILBY-4298");
     expect(row(proj, "rules.md").extraction.state).toBe("extracted");
@@ -592,6 +592,13 @@ describe("t-knowledge-office-readers: a Word file's footnotes and endnotes are r
     const body = `<w:p>${run("Kept")}<w:del w:id="9"><w:r><w:delText>gone</w:delText></w:r>${ref("footnote", 1)}</w:del>${ref("footnote", 2)}</w:p>`;
     const notes = note("footnote", 1, "Deleted.") + note("footnote", 2, "Stays.") + note("footnote", 3, "Orphan.");
     expect(officeText(file(body, notes), "word")).toBe("Kept[^1]\n\n[^1]: Stays.");
+  });
+
+  test("a note in text moved with Track Changes is read once and numbered at its new place", () => {
+    const body = `<w:p><w:moveFrom w:id="1">${run("Fees")}${ref("footnote", 1)}</w:moveFrom>${run("Refunds")}${ref("footnote", 2)}</w:p>` +
+      `<w:p><w:moveTo w:id="2">${run("Fees")}${ref("footnote", 1)}</w:moveTo></w:p>`;
+    expect(officeText(file(body, note("footnote", 1, "Per order.") + note("footnote", 2, "Business days.")), "word"))
+      .toBe("Refunds[^1]\nFees[^2]\n\n[^1]: Business days.\n[^2]: Per order.");
   });
 
   test("the notes part is the one the relationships name; a reference to a note that is not there leaves no mark", () => {
