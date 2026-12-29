@@ -633,7 +633,7 @@ const ACTIVE_SPACE_VALUE = "default\n";
 // rules-subdir and any host-native generated-runner frontmatter from this
 // open-set descriptor. Pretty-printed + trailing newline keeps output
 // diff-friendly and stable under --check.
-function writeHarnessData(treeRoot: string, m: HarnessManifest, invoke: string): void {
+function writeHarnessData(treeRoot: string, m: HarnessManifest, invoke: string, personaTwins: readonly string[]): void {
   // A FRESH object, deliberately: the runtime READER tolerates unknown keys, but
   // this writer alone decides what ships. Anything hand-added to a local
   // harness.json is erased on the next build, so a new configuration field has
@@ -673,6 +673,10 @@ function writeHarnessData(treeRoot: string, m: HarnessManifest, invoke: string):
   if (m.agentFinishRecorded) data.agentFinishRecorded = m.agentFinishRecorded;
   // And only a host whose own mark on its agent's commands is known.
   if (m.hostShell) data.hostShell = m.hostShell;
+  // And only a tree that ships a persona copy for the inline lead (Kiro IDE):
+  // the agents it ships one for, so doctor and plugin sync expect no copy of
+  // an agent no stage reads inline (#4488).
+  if (personaTwins.length > 0) data.personaTwins = [...personaTwins].sort();
   const dst = join(treeRoot, HARNESS_DATA);
   mkdirSync(dirname(dst), { recursive: true });
   writeFileSync(dst, `${JSON.stringify(data, null, 2)}\n`);
@@ -944,6 +948,9 @@ function buildTree(
     (m.frontmatterAdditions ?? []).map(({ file, lines }) => [file, lines]),
   );
   const fmApplied = new Set<string>();
+  // The agents whose persona ships that copy, recorded in harness.json for
+  // doctor and plugin sync (personaTwins).
+  const personaTwins: string[] = [];
   for (const { src, dst } of m.coreDirs) {
     const srcDir = join(CORE_ROOT, src);
     if (!existsSync(srcDir)) continue;
@@ -982,6 +989,7 @@ function buildTree(
           const copy = join(treeRoot, "aidlc-common", "personas", basename(outPath));
           mkdirSync(dirname(copy), { recursive: true });
           writeFileSync(copy, out);
+          personaTwins.push(basename(outPath, ".md"));
         }
         out = Buffer.from(
           applyFrontmatterAdditions(out.toString("utf-8"), fmLines, harnessRel),
@@ -1121,7 +1129,7 @@ function buildTree(
   //     purely from the manifest, so unseeded; written into the same tools/data/
   //     the compile step just created, hence walked + byte-diffed by --check
   //     like any other generated file.
-  writeHarnessData(treeRoot, m, invoke);
+  writeHarnessData(treeRoot, m, invoke, personaTwins);
   writePluginAgentData(treeRoot, m);
   writeAgentTiersData(treeRoot);
   writeSettingsSchemaData(treeRoot);
