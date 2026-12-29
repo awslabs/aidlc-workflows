@@ -385,6 +385,8 @@ import {
   cliVersionShown,
   probeHarnessCli,
   probeRuntime,
+  PROVIDER_PENDING_ACTIONS,
+  type ProviderPendingActionId,
   providerFiles,
   providerIssues,
   providerMenuCopy,
@@ -441,6 +443,7 @@ import {
 import {
   alreadyOffLines,
   backOnFromChatLines,
+  heldByWorkAlone,
   recordSwitchChange,
   stillRecordedLine,
   switchesOffLines,
@@ -1356,7 +1359,7 @@ function showModels(
     const item = items[0];
     const label = item.layer === "agent-exception" && items.length === 1
       ? item.agent
-      : `${MODEL_GROUPS[item.group].label} (${items.length} agents)`;
+      : `${MODEL_GROUPS[item.group].label} (${items.length} ${items.length === 1 ? "agent" : "agents"})`;
     output += `  ${label}: ${item.model ?? "inherit"} / ${item.effort ?? "inherit"}\n`;
     // The sentence speaks of the medium baseline: under any other effort it is not so.
     if (item.group === "reviewing" && item.effort === "medium") {
@@ -2405,7 +2408,7 @@ function diagnosticWizard(
             : "cursor-provider-configuration";
           skipMarkDone.add(action);
           writeMenuText(
-            `  ${action} remains pending. Complete it with --acknowledge or --mark-done ${action}.\n`,
+            `  The manual provider setup stays open. Complete it with --acknowledge or --mark-done ${action}.\n`,
           );
         }
       }
@@ -2416,10 +2419,8 @@ function diagnosticWizard(
     for (const action of next.pendingActions ?? []) {
       if (action.status === "done") continue;
       if (skipMarkDone.has(action.id)) continue;
-      const answer = promptYesDefault(
-        `  Mark ${action.id} done now?`,
-        false,
-      );
+      writeMenuRow("  ", PROVIDER_PENDING_ACTIONS[action.id as ProviderPendingActionId].label);
+      const answer = promptYesDefault("  Is this done?", false);
       if (answer) {
         next = providerRecordFromArgs(
           next,
@@ -2779,6 +2780,7 @@ function diagnosticSummary(
   section: DiagnosticSection,
   next: RuntimeRecord | ProvidersRecord | TrustRecord | null,
   harness: ModelHarness,
+  mode: "human" | "quiet" | "json",
 ): { lines: string[]; notes: string[] } {
   if (section === "runtime") {
     return {
@@ -2810,8 +2812,12 @@ function diagnosticSummary(
               : ""
           }`,
       ],
+      // The id is what --mark-done takes: a script reading --json gets it, a
+      // person reads the step's own words.
       notes: record
-        ? pendingProviderIssues(record, harness).map((issue) => `${issue.id}: ${issue.message}`)
+        ? pendingProviderIssues(record, harness).map((issue) =>
+          mode === "json" ? `${issue.id}: ${issue.message}` : issue.message
+        )
         : [],
     };
   }
@@ -3619,7 +3625,7 @@ function prepareDiagnosticSection(
       cancelled: `${section} configuration change cancelled`,
     };
   }
-  const summary = diagnosticSummary(section, next, selected.harness);
+  const summary = diagnosticSummary(section, next, selected.harness, options.mode);
   return {
     argv: diagnosticPipelineArgv(argv),
     context: {
@@ -3915,7 +3921,7 @@ function parsePluginAnswer(
   const unknown = names.filter((name) => !knownSet.has(name));
   if (unknown.length > 0) {
     throw new Error(
-      `unknown plugin name(s): ${unknown.join(", ")}; installed plugins: ${known.join(", ")}`,
+      `unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}; installed plugins: ${known.join(", ")}`,
     );
   }
   return names;
@@ -6791,6 +6797,29 @@ function mergeKiroMcpServers(
   const merged = { ...current, mcpServers: servers };
   writeFileSync(stagedPath, canonical(merged) === canonical(current) ? currentText : jsonFileText(merged, currentText));
   return owned;
+}
+
+// What is left of a Kiro project's settings/mcp.json when the release does not
+// ship the file (a switch from Kiro CLI to Kiro): AI-DLC's servers nobody
+// changed go, and every server the person added or changed stays, as a refresh
+// keeps them. `entries` is AI-DLC's record of its servers there. Null when
+// nothing of the person's is left or the file cannot be read per server; the
+// whole file then goes, or stops on the ownership check, as any other.
+function kiroMcpWithoutOwnServers(path: string, entries: Record<string, string> | undefined, force: boolean): string | null {
+  if (entries === undefined || !regularFile(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  let current: unknown;
+  try {
+    current = JSON.parse(withoutBom(text));
+  } catch {
+    return null;
+  }
+  if (!isRecord(current) || !isRecord(current.mcpServers)) return null;
+  const servers = { ...current.mcpServers };
+  mergeJsonMapEntries(servers, {}, entries, {}, force);
+  if (Object.keys(servers).length === 0 && Object.keys(current).length === 1) return null;
+  const kept = { ...current, mcpServers: servers };
+  return canonical(kept) === canonical(current) ? text : jsonFileText(kept, text);
 }
 
 // The person's own Kiro MCP settings, read and never written. Under the test
@@ -10589,6 +10618,20 @@ function planManagedFiles(
     const target = join(projectDir, rel);
     if (!pathPresent(target)) continue;
     if (readProjectFiles && !copyEraOwnFile(descriptor, rel, target)) continue;
+    // Not recorded again: from here on the file is the project's, and a switch
+    // back merges AI-DLC's servers into it as into any other.
+    const keptMcp = rel === `${descriptor.harnessDir}/settings/mcp.json`
+      ? kiroMcpWithoutOwnServers(target, prior?.entries?.[rel], force)
+      : null;
+    if (keptMcp !== null) {
+      if (keptMcp === readFileSync(target, "utf-8")) {
+        actions.push({ path: rel, action: "preserve", detail: "project-owned" });
+        continue;
+      }
+      operations.push(writeOperation(rel, keptMcp, expected(target), statSync(target).mode & 0o777));
+      actions.push({ path: rel, action: "update", detail: "AI-DLC's MCP servers taken out, the project's kept" });
+      continue;
+    }
     // An agent file Kiro upgraded from the one AI-DLC wrote, untouched since,
     // goes with the rest; its backups stay (kiroBackupsKeptNote).
     const regular = regularFile(target);
@@ -12788,7 +12831,12 @@ function openWorkflowLine(
   // CLI it runs in, which this command cannot see, so the line says nothing
   // about open work when such a switch changed.
   if (switchedNames.some((name) => Object.hasOwn(process.env, name))) return null;
-  const switched = switchedNames.length > 0;
+  // A cleared switch whose setting the piece of work keeps off itself changes
+  // nothing there: recordSwitchChange's line says so in place of this one.
+  const held = switchedNames.filter((name) =>
+    wasOff.has(name) && heldByWorkAlone(projectDir, name as RecordableProjectBypass, process.env) !== null
+  );
+  const switched = switchedNames.length > held.length;
   const rightAway = [
     ...(switched ? ["the switch"] : []),
     ...changed.flatMap((id) => RIGHT_AWAY_FLAGS.get(id) ?? []),
@@ -12808,6 +12856,7 @@ function openWorkflowLine(
   if (rightAway.length > 0) return `${who} ${verb("pick")} this up right away, with no restart${scopeNote}.`;
   if (nextStep) return `${who} ${verb("pick")} this up ${from}; ${later}${scopeNote}.`;
   if (scopeNote) return `The default scope applies to new work; ${who} ${verb("keep")} the scope it started with.`;
+  if (held.length > 0) return null;
   // The file changed, but what open work reads did not: another file sets the
   // same thing, or outranks it. A saved profile reaches nothing either.
   const reached = (file: AidlcSettingsFile | null, part: "flags" | "models"): string => {

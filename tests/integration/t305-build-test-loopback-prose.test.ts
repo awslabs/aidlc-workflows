@@ -459,6 +459,18 @@ describe("t305 Finding 4 (should-fix): no-fix halt-and-ask variant", () => {
     );
   });
 
+  // "please continue" here was recorded as "Accept failure" and reported as the person's choice (#4315). The rule
+  // stands before both forms, so it holds with and without a fix.
+  test("a reply that chooses nothing is asked about once, before either form of the question", () => {
+    const rule = LOOPBACK_PROTOCOL.indexOf("For either question below, the person chooses what happens next.");
+    expect(rule).toBeGreaterThan(-1);
+    expect(rule).toBeLessThan(LOOPBACK_PROTOCOL.indexOf("**Halt-and-ask, impact-estimated variant"));
+    const words = LOOPBACK_PROTOCOL.slice(rule, LOOPBACK_PROTOCOL.indexOf("\n\n", rule)).replace(/\s+/g, " ");
+    expect(words).toContain('When their reply neither says which one nor leaves it to you ("please continue", "ok", a question back), nothing is chosen yet');
+    expect(words).toContain("ask once in plain words which one they want, saying what each means for them and which you recommend, and wait");
+    expect(words).toContain("Their next reply answers that question: record what it means.");
+  });
+
   test("build-and-test.md's rung 4 names both variants", () => {
     expect(STAGE).toContain(
       "When rung 2 found no identifiable fix at all, present that\n   section's no-fix variant instead",

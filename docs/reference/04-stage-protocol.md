@@ -35,8 +35,8 @@ conductor based on workflow context:
 | `stage-protocol-reviewer-repair.md` | The adversarial NOT-READY loop and the strict stale-receipt recovery | When `directive.protocol_modules` lists `reviewer-repair`: an adversarial review, Guard Policy `strict`, a checkpoint re-check, and every invoke-swarm |
 | `stage-protocol-ensemble.md` | Ensemble topology and subagent returns | For subagent, pipeline, mob, or support-agent stages |
 | `stage-protocol-collaborators.md` | Contribution files, mob rounds, and objection triage | When `directive.protocol_modules` lists `collaborators`: a stage that dispatches support agents |
-| `stage-protocol-construction.md` | Construction routing, policy changes, halt-and-ask, team Unit claims, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
-| `stage-protocol-units.md` | Unit and skeleton checkpoints, the autonomy choice, the per-Unit walk, receipts, team-owned Unit gates, and pinned merge-back | When `directive.protocol_modules` lists `units`: every Construction step of work with Units and every invoke-swarm |
+| `stage-protocol-construction.md` | Construction routing, policy changes, continuing automatically, halt-and-ask, team Unit claims, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-units.md` | Unit and skeleton checkpoints, the autonomy offer, the per-Unit walk, receipts, team-owned Unit gates, and pinned merge-back | When `directive.protocol_modules` lists `units`: every Construction step of work with Units and every invoke-swarm |
 | `stage-protocol-checkpoint.md` | Unit and skeleton checkpoint verification and approval, and the verification command every checkpoint uses | When `directive.protocol_modules` lists `checkpoint`: a checkpoint step and every invoke-swarm |
 | `stage-protocol-loopback.md` | Build-and-Test failure loop-back | When `directive.protocol_modules` lists `loopback`: every Code Generation and Build and Test step and every invoke-swarm |
 | `stage-protocol-wave.md` | Per-unit batch waves | When `directive.protocol_modules` lists `wave`: a step that carries `directive.wave` |
@@ -509,8 +509,11 @@ short follow-up.
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again. When a long history does not fit the step, the oldest of it
-  is left out, never the newest reply, and the note sends the agent to the
-  questions file for the answers already written
+  is left out, never the newest reply. The note then names the files that hold
+  the person's left-out messages, the ten longest when there are more, and sends
+  the agent to the questions file for the answers already written; one line for
+  the person says how many of their messages were left out and that they can
+  paste them again
 - A stage resumed where the work was parked carries `parked_reply` on its
   `run-stage`: what the person said when they stopped the work there (the
   `WORKFLOW_PARKED` row keeps their words), with one note. Read it before
@@ -1321,9 +1324,9 @@ change. See
    `reviewFile` path as the one file the reviewer writes. The gate and
    completion remain blocked while the request is unmatched. The reviewer
    receives the stage definition path, Q&A file, produced artifact paths, and
-   validation tools from frontmatter - never the builder's `memory.md` or
-   plan, and never a verdict to write or to prefer, so it forms independent
-   judgment. A retry reuses the original
+   any applicable test and verification commands - never the builder's
+   `memory.md` or plan, and never a verdict to write or to prefer, so it forms
+   independent judgment. A retry reuses the original
    artifact/source binding and request id and never rebaselines current bytes.
    The reviewed-output freeze stays on throughout a stale-receipt recovery:
    the reviewer writes beside the artifact, never inside it, so no write
@@ -1336,9 +1339,9 @@ change. See
    ranked by severity for the human at the gate, with no repair loop behind
    them. Under Guard Policy `relaxed` or `off` the agent first fixes the points
    its own knowledge settles and has them re-checked once, as the one recovery
-   pass; that verdict is final. Either way the reviewer reads the definition, Q&A, and artifacts, runs
-   any listed validation tools, and writes exactly ONE file: its review, at the
-   `reviewFile` path. The review contains one matching Verdict and Reviewer
+   pass; that verdict is final. Either way the reviewer reads the definition,
+   Q&A, and artifacts, runs the commands named in the dispatch brief, and
+   writes exactly ONE file: its review, at the `reviewFile` path. The review contains one matching Verdict and Reviewer
    line and one Iteration line (the request's round is the one recorded), a
    Prior findings report for open rows it re-checked, a New findings report
    without IDs or statuses, and no second H2 section. The
@@ -1377,8 +1380,10 @@ change. See
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings a plain Approve leaves open (`Left open`), each with the
    start of its text and a `major:` or `critical:` mark (and its Unit when they
-   span Units; from four on, the ids and a count by severity), and says, in
-   plain words, that the person can type with their approval which to fix,
+   span Units; from four on, the ids and a count by severity), says what comes
+   after that Approve (while Code Generation is still to run, that the agent may
+   answer one itself as it builds; at the end of the plan, that the work ends),
+   and says, in plain words, that the person can type with their approval which to fix,
    which they accept, and which do not apply, with their reason
    (`--fix-finding`, `--accept-finding`, `--reject-finding` on the approval);
    the Approve option then does not say it again. Where no line is said, the
@@ -1541,7 +1546,15 @@ before a verdict, or returns an incomplete attempt (no review file, or no
 single canonical verdict), rerun the same
 request command with `--retry-pending` before dispatching again - at most once
 per request; a second incomplete attempt records the terminal `NOT-READY`
-receipt instead. The logger accepts this recovery only for the same unmatched
+receipt instead. A first retry the record shows went to no reviewer is not
+spent, so the request can be retried once more: a helper was recorded as sent
+(`SUBAGENT_DISPATCHED`) since the request, and no dispatch or completion since
+the retry names the reviewer (or its Kiro review copy), names no agent, or
+names a crew, and the log-subagent hook left no trace since the retry of a row
+it could not write. A record that shows nothing sent since the request, a
+worktree whose reviewers' rows land in another record, or a legacy upgrade
+retry (`Upgrade: legacy-request`) keeps the retry spent, and a second retry is
+always spent. The logger accepts this recovery only for the same unmatched
 request, records `Retry: pending-request`, and does not consume another
 iteration. A completed request cannot be retried; stale-receipt recovery is a
 distinct request at the next ordinal. When the person has written since the

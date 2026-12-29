@@ -160,8 +160,8 @@ describe("the push", () => {
     codeGenerated(alice, record);
     const bin = tempDir("unlisting-git");
     const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf-8" }).stdout.trim();
-    writeFileSync(join(bin, "git"), "#!/bin/sh\nif [ \"$1\" = ls-tree ] && [ \"$2\" = -r ] && [ \"$3\" = --full-tree ]; then " +
-      `echo "fatal: not a tree object" >&2; exit 128; fi\nexec "${real}" "$@"\n`);
+    writeFileSync(join(bin, "git"), "#!/bin/sh\ncase \" $* \" in *\" ls-tree -r --full-tree \"*) " +
+      `echo "fatal: not a tree object" >&2; exit 128;; esac\nexec "${real}" "$@"\n`);
     chmodSync(join(bin, "git"), 0o755);
     const pushed = run(UNIT, ["push"], alice, { ...ENV, PATH: `${bin}:${process.env.PATH ?? ""}` });
     expect(pushed.status, pushed.out).toBe(0);

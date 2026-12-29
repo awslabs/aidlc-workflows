@@ -383,6 +383,9 @@ save also works in a space made by `space create`, whose `team.md` and
    It writes `project.md` first and `team.md` second and emits
    `PRACTICES_AFFIRMED`. If promotion fails, it emits `PRACTICES_OVERRIDE`,
    leaves the stage `[?]` with the gate open, and does not report approval.
+   A link on the way to either file (the `memory` folder or a folder above
+   it, or the file itself, dangling or not), or a hardlinked file, fails the
+   promotion before either file is written.
 8. **Verify Receipt, Then Report** -- Successful promotion atomically records
    `Practices Affirmed Timestamp` and the matching `PRACTICES_AFFIRMED` audit
    receipt. Then call
@@ -1052,7 +1055,9 @@ actual unit artifacts.
 ### Inputs
 
 - The component catalogue from Stage 2.6
-  (`<record>/inception/domain-design/components.md`)
+  (`<record>/inception/domain-design/components.md`), if produced
+- Brownfield code knowledge (`architecture.md` and `component-inventory.md`)
+  when present
 - `<record>/inception/requirements-analysis/requirements.md`
 - `<record>/inception/user-stories/stories.md` (if produced)
 - `<record>/inception/refined-mockups/mockups.md` and `interaction-spec.md`
@@ -1065,8 +1070,10 @@ actual unit artifacts.
 
 1. **Load Prior Context** -- Read all artifacts from
    `<record>/inception/domain-design/` (the consolidated `components.md`
-   component catalogue and the `decisions.md` ADR log). Read
-   requirements. Read user stories (if produced). Scope context comes from
+   component catalogue and the `decisions.md` ADR log), if produced. Read
+   requirements. When Domain Design was skipped by design, use the requirements
+   and existing code knowledge as the domain design; never invent the missing
+   catalogue. Read user stories (if produced). Scope context comes from
    `<record>/aidlc-state.md`.
 
 2. **Create Decomposition Plan with Questions** -- Create
@@ -1270,8 +1277,10 @@ All Inception phase artifacts:
 
 - Requirements from Stage 2.3 (`<record>/inception/requirements-analysis/`)
 - User stories from Stage 2.4 (`<record>/inception/user-stories/`)
-- Domain design from Stage 2.6
+- Domain design from Stage 2.6, if produced
   (`<record>/inception/domain-design/`)
+- Brownfield code knowledge (`architecture.md` and `component-inventory.md`)
+  when present
 - Units from Stage 2.7 (`<record>/inception/units-generation/`)
 - Contract summary from Stage 2.8, if produced
   (`<record>/inception/contract-design/contract-summary.md`)
@@ -1281,8 +1290,10 @@ All Inception phase artifacts:
 ### Steps
 
 1. **Load Prior Context** -- Read all Inception phase artifacts: requirements,
-   user stories, domain design, units, the contract summary (if produced), and
-   team formation (if exists).
+   user stories, domain design (if produced), units, the contract summary (if
+   produced), and team formation (if exists). When Domain Design was skipped by
+   design, use the requirements and existing code knowledge as the domain
+   design; never invent the missing catalogue.
 
 2. **Generate Clarifying Questions** -- Create
    `<record>/inception/delivery-planning/delivery-planning-questions.md`

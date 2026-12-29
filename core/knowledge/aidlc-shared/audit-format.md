@@ -273,7 +273,7 @@ record. A question in a questions file is digested entry by entry with its
 and Windows line endings change nothing. The ids are recorded only: nothing
 reads them to decide anything yet.
 
-### Unit Configuration and Lifecycle Events (15 events, unit-major Construction)
+### Unit Configuration and Lifecycle Events (16 events, unit-major Construction)
 
 The interactive twin of the swarm's `SWARM_UNIT_*` ledger. `UNIT_COMPLETED` is
 the completion receipt the engine's coverage walk prefers over bare artifact
@@ -359,7 +359,7 @@ the active space's shared `codekb/<repo>/` tree.
 | `ASKED_CHANGE_ALLOWED` | Where nothing is built at Code Generation, the plan-approval guard let a call through because the person's turn stood behind it (their own request, or their go-ahead after the refusal), or, in a Unit's build, the message the agent named as asking for a change still stands (`UNIT_CHANGE_REQUESTED`): in a Unit's build whose Code Generation is approved, or at the lead's project while it waits on its Units (the wait `next` recorded with the board). The row says that turn stood, never that they approved; the agent's own change there is refused (`PLAN_APPROVAL_BLOCKED`) | Timestamp, Stage (`code-generation`), Tool, Target (the project-relative path or paths, the command on one line cut at 160 characters, or the developer dispatch), Unit (the build's) or Waiting (`<unit>=<team>` pairs, `open` for a Unit left open), Message Id (the turn's message), Person Reply (their words, when the record kept them); Session when the host names the chat | `hooks/aidlc-plan-approval-guard.ts` (PreToolUse) |
 | `UNIT_CHANGE_REQUESTED` | The agent named the person's message that asked for a change to a Unit built and approved here, in the reply its approval had already used ("Approve, and move the page files"); the engine proved the message as a request's (on this work, their words, not spent) and read none of its words. A change to that Unit runs on it while that message still stands, never on an unattended run | Timestamp, Unit, Message Id, Person Reply (their words, when the record kept them) | `tools/aidlc-log.ts change` |
 
-### System Install Events (2 events - hook-emitted)
+### System Install Events (3 events - hook-emitted)
 
 | Event | When | Required Fields | Emitter |
 |-------|------|-----------------|---------|

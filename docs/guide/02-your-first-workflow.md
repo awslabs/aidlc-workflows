@@ -42,7 +42,7 @@ example `/aidlc Read ./vision.md and build what it describes`. Relative paths
 resolve from the project root. When nothing is at that path, the workflow looks
 for project files with that name: with one match it reads it and tells you which
 file (at the latest when it asks you to approve the stage), with several it offers a numbered pick, and with none it asks for the
-path. It finds only document files (Markdown, text, PDF, Word, and similar),
+path. It finds only document files (Markdown, text, PDF, Word, Excel, and similar),
 outside hidden folders such as `.docker` or `.aws` and outside any nested
 repository. It never lists git-ignored files, symlinks, or files that look like
 secrets (`.env`, `*.pem`, `*.key`, `id_*`, or a name with
@@ -84,7 +84,7 @@ You can also add a document yourself at any time with
 anywhere in your project; one outside the knowledge folder is copied in and the
 line says where.
 
-A PDF or Word file works the same way: name it, for example
+A PDF, Word or Excel (`.xlsx`) file works the same way: name it, for example
 `/aidlc Build what ./brief.pdf describes`. The workflow copies it into
 `aidlc/spaces/<space>/knowledge/documents/`, adds it to the
 [knowledge base](08-knowledge.md), tells you in one line where it copied it and
@@ -220,9 +220,9 @@ Review outcome: Concerns remain for your decision.
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
 The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
-binary success metric ("at least one real...). If you just approve, I'll move on and leave them
-as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
-I should fix, which you're fine living with, and which don't apply (and why).
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open; if one comes up while I build, I may choose an answer myself. Or type your approval and add
+which ones I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -246,7 +246,7 @@ it is looked at again only if this stage is reviewed again, so choose **Request
 Changes** when you want to see the change before you move on), "approve, I'm fine
 with R-01" (it is settled as something you chose to live with), or "approve, R-02
 doesn't apply, we dropped that client" (it is settled as not applying, with your
-reason). A point you don't mention stays open: nothing is decided for you. If
+reason). A point you don't mention stays open. If
 a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a

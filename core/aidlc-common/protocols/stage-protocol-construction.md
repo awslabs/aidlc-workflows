@@ -128,6 +128,19 @@ together, run the Construction setters before `set-autonomy`. Several changes
 in one message each get their own setter and their own line. A request at an
 open gate with no approval in it leaves the gate open for their answer.
 
+### Continuing automatically
+
+**Continue automatically** is `autonomous`, **Review each checkpoint** is `gated`.
+Explicit on-demand requests remain valid at any point during Construction. Record
+the choice only with
+`{{INVOKE}} engine bolt set-autonomy --mode autonomous --message <id>` (the
+message they chose it in) or `--mode gated`, never with `log decision` or
+`log answer` first, then re-run `next`. Never infer a grant from silence.
+Escalation requires a fresh human turn; revocation to `gated` does not.
+An autonomous grant waives ordinary completion questions; Plan Approval, enabled
+summary confirmation, verification command selection, skeleton approval, and
+failures still require the human.
+
 ### Halt-and-ask on failure
 
 When Code Generation returns failure, **always halt and present the halt-and-ask prompt regardless of autonomy mode**. The Build-and-Test failure loop-back's rung 4 also halts when its bound is exhausted or no identifiable fix exists. Required Plan Approvals, summary confirmations, and verification command selection remain separate human stops.

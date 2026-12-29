@@ -165,12 +165,12 @@ function seedRequirements(proj: string): void {
   );
 }
 
-function seedProject(rhythm: "per-stage" | "unit-end", guardPolicy?: string): string {
+function seedProject(rhythm: "per-stage" | "unit-end", guardPolicy?: string, units = ["alpha"]): string {
   const proj = createTestProject();
   tempDirs.push(proj);
   seedAidlcMemory(proj);
   writeFileSync(seededStateFile(proj), constructionState(rhythm, guardPolicy));
-  seedBoltDag(proj, ["alpha"]);
+  seedBoltDag(proj, units);
   seedRequirements(proj);
   return proj;
 }
@@ -398,7 +398,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(openPointsLinesAtGate(proj)).toEqual([
       "The review left 2 points open: R-01 (critical: operability-design.md and testability-design.md do not exist) " +
         "and R-02 (major: The traceability file uses ids the requirements do not define). " +
-        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Design, Code Generation");
@@ -434,6 +434,19 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(shown).not.toContain("| - | - | - | No findings |");
   });
 
+  // The points are on alpha, whose code is built, so the line does not say that the agent may answer one as it builds.
+  test("with another Unit still to be built, the first Unit's line says only that the work moves on", () => {
+    const proj = seedProject("unit-end", undefined, ["alpha", "beta"]);
+    walkToGate(proj, {
+      "code-generation": [{ id: "R-01", severity: "Minor", finding: "Say what an empty name gives", action: "Say it" }],
+    });
+    expect(openPointsLinesAtGate(proj)).toEqual([
+      "The review left one point open: R-01 (Say what an empty name gives). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+    ]);
+    expect(gateReport(proj, "approved", ["--user-input", "Approve"]).kind).toBe("done");
+    expect(runNext(proj)).toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "beta" });
+  });
+
   test("findings open on two stages are named with their stage, and a fix asked for one leaves the other open", () => {
     const proj = seedProject("unit-end");
     walkToGate(proj, {
@@ -443,7 +456,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     expect(openPointsLinesAtGate(proj)).toEqual([
       "The review left 2 points open: NFR Requirements R-01 (Name the latency budget's owner) and " +
         "NFR Design R-01 (critical: operability-design.md and testability-design.md do not exist). " +
-        "If you just approve, I'll move on and leave them as they are: not fixed, and nothing decided about them. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
+        "If you just approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine living with, and which don't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Requirements, NFR Design, Code Generation");
@@ -579,7 +592,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
     });
     expect(openPointsLinesAtGate(proj)).toEqual([
       "The review left one point open: NFR Requirements R-01 (Name the latency budget's owner). " +
-        "If you just approve, I'll move on and leave it as it is: not fixed, and nothing decided about it. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+        "If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
     ]);
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Requirements, NFR Design, Code Generation");
@@ -626,7 +639,7 @@ describe("t-team-unit-end-gate-findings: the end-of-Unit gate shows what its App
       .toBe("print");
     const shown = brief(proj, "functional-design");
     expect(shown).toStartWith("**Stage:** Functional Design\n**Review outcome:** Concerns remain for your decision.\n");
-    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     expect(shown).not.toContain("The review left");
   });
 });
@@ -676,9 +689,9 @@ function seedSoloProject(): string {
   return proj;
 }
 
-function soloCheckpoint(proj: string, action: string, extra: string[] = []): { rc: number; json: Directive; out: string } {
+function soloCheckpoint(proj: string, action: string, extra: string[] = [], kind = "unit"): { rc: number; json: Directive; out: string } {
   const result = spawnSync(BUN, [
-    BOLT, "checkpoint", "--unit", "alpha", "--kind", "unit", "--action", action, "--session", SOLO_SESSION, ...extra,
+    BOLT, "checkpoint", "--unit", "alpha", "--kind", kind, "--action", action, "--session", SOLO_SESSION, ...extra,
     "--project-dir", proj,
   ], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
@@ -699,7 +712,7 @@ function soloCheckpoint(proj: string, action: string, extra: string[] = []): { r
 // (as walkToGate's reviews, a NOT-READY one twice), to its checkpoint; verifies
 // it, and returns the brief the checkpoint prints before its question, then
 // asks that question and records the person's reply.
-function soloCheckpointBrief(proj: string, reviews: Record<string, Finding[] | "stopped">): string {
+function soloCheckpointBrief(proj: string, reviews: Record<string, Finding[] | "stopped">, kind = "unit"): string {
   for (const stage of BLOCK) {
     const directive = runNext(proj);
     expect(directive, JSON.stringify(directive)).toMatchObject({ stage, unit: "alpha" });
@@ -718,11 +731,11 @@ function soloCheckpointBrief(proj: string, reviews: Record<string, Finding[] | "
   const atCheckpoint = runNext(proj);
   expect(atCheckpoint, JSON.stringify(atCheckpoint).slice(0, 800)).toMatchObject({ stage: "code-generation", unit: "alpha" });
   expect(atCheckpoint.construction_checkpoint, JSON.stringify(atCheckpoint).slice(0, 800)).toBeDefined();
-  const verified = soloCheckpoint(proj, "verify");
+  const verified = soloCheckpoint(proj, "verify", [], kind);
   expect(verified.rc, verified.out).toBe(0);
   expect(verified.json.verified, verified.out).toBe(true);
   const shown = brief(proj, "code-generation");
-  const asked = soloCheckpoint(proj, "ask");
+  const asked = soloCheckpoint(proj, "ask", [], kind);
   expect(asked.rc, asked.out).toBe(0);
   personSays(proj, "Approve");
   return shown;
@@ -737,7 +750,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     expect(shown).toContain("construction/alpha/nfr-design/");
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
     expect(shown).toContain("> R-02 Finding: The traceability file uses ids the requirements do not define");
-    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
     expect(shown).not.toContain("No blocking concerns were found.");
     expect(shown).not.toContain("no findings are open");
     // An earlier stage's own brief, while the checkpoint is open, reads as before.
@@ -796,7 +809,7 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
   const ownReviewOnly = (shown: string) => {
     expect(shown).toStartWith("**Stage:** Code Generation\n**Review outcome:** Ready, with 1 minor point to weigh.\n");
     expect(shown).not.toContain("nfr-design");
-    expect(shown).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    expect(shown).toContain("- **Approve** - move on with the open points still open. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
   };
   const walkedAs = (proj: string, fields: Record<string, string>) => {
     let state = readFileSync(seededStateFile(proj), "utf-8");
@@ -830,6 +843,23 @@ describe("t-team-unit-end-gate-findings: a Unit worked alone shows at its checkp
     const shown = brief(proj, "code-generation");
     expect(shown).toContain("**Stages:** NFR Design, Code Generation");
     expect(shown).toContain("> R-01 Finding: operability-design.md and testability-design.md do not exist");
+  });
+
+  // The skeleton takes the plan's one Unit through Code Generation before the design stages' own approvals come.
+  test("a plan with one Unit worked stage by stage: once it is built, a design stage's line says only that the work moves on", () => {
+    const proj = seedSoloProject();
+    writeFileSync(seededStateFile(proj), readFileSync(seededStateFile(proj), "utf-8")
+      .replace("- **Construction Iteration**: unit-major", "- **Construction Iteration**: stage-major")
+      .replace("- **Skeleton Stance**: off", "- **Skeleton Stance**: on"));
+    soloCheckpointBrief(proj, { "functional-design": MINOR }, "skeleton");
+    const approved = soloCheckpoint(proj, "approve", ["--user-input", "Approve"], "skeleton");
+    expect(approved.json.approved, approved.out).toBe(true);
+    const gate = runNext(proj);
+    expect(gate, JSON.stringify(gate).slice(0, 1500)).toMatchObject({ kind: "run-stage", stage: "functional-design", gate: true });
+    const opened = runReport(proj, ["--stage", "functional-design", "--result", "awaiting-approval"]);
+    expect(((opened.change_notices ?? []) as string[]).filter((line) => line.startsWith("The review left")), JSON.stringify(opened).slice(0, 1500)).toEqual([
+      "The review left one point open: R-01 (Name the handler's owner). If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with it, or that it doesn't apply (and why).",
+    ]);
   });
 
   test("a Unit of a swarm batch keeps the brief of its own review only", () => {
