@@ -3869,6 +3869,13 @@ movement under a strict Guard Policy returns `CODEKB_SOURCE_CHANGED` (or
 (`change_notices` in `--json`) that asks whether you want the code scanned
 again.
 
+Where the store's fingerprint is that of the code as it stands at publication (a
+git work tree whose code did not move during the scan), publication also keeps
+the list of the files that fingerprint covers, for this copy of the project
+only, in `aidlc/spaces/<space>/intents/.aidlc-codekb-scope-manifests/<repo>`, as
+`git ls-files -s -z` prints it. AI-DLC's `.gitignore` lines keep it out of
+commits, and `codekb-scope-diff --json` reads it to name the changed files.
+
 After a successful publication the utility renames the staged directory aside
 in one step, then checks each of the nine files against the bytes it just
 published and removes it at once, and finally removes the emptied directory
@@ -3902,7 +3909,14 @@ new knowledge into it cumulatively, so the stage checks first:
   not a git work tree), `UNKNOWN_SCOPE` (store predates scope tracking),
   `SCANNED` (this run of the stage already scanned the repo and published the
   store: its whole link chain is on record since the stage last started, was
-  jumped to or was asked to change; nothing to reuse or rescan).
+  jumped to or was asked to change; nothing to reuse or rescan). With `--json`,
+  a `STALE` answer also carries `changed_files`: the files under the analyzed
+  paths that were added, removed or changed since the store was published, or
+  that have since left or entered what the scan covers (a new ignore rule, a
+  file AI-DLC now counts as its own), named from the scanned folder as the
+  analyzed paths are (a rename gives both names), or `null` when that cannot be
+  told here, as in a clone that did not publish the store, or with a store that
+  an earlier version published.
 - **Compare mode** (`--compare <incoming timestamp.md>`) answers whether the
   incoming run's scope covers the store's: `COVERS`, or `NARROWER` plus the
   exact paths and components no longer claimed as deep coverage. `COVERS` is

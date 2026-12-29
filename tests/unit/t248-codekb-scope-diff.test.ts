@@ -1,4 +1,4 @@
-// covers: function:parseReScope, function:codekbScopeFingerprint, function:codekbScopeChangedFiles, function:codekbScopeSnapshot, function:codekbScopeManifestTree, function:codekbScopeManifestPath, function:readCodekbScopeManifest, function:writeCodekbScopeManifest, function:codekbStoreIsCurrent, function:gitIgnoredPaths, function:indexTree, function:stageTrackedIgnored, function:gitAlternateEntry, function:scopePathCovered, function:codekbFingerprintExcludes, function:aidlcRootIntegrations, subcommand:aidlc-utility:codekb-scope-diff, subcommand:aidlc-utility:codekb-publish
+// covers: function:parseReScope, function:codekbScopeFingerprint, function:codekbStoreIsCurrent, function:gitIgnoredPaths, function:indexTree, function:withIndexListing, function:stageTrackedIgnored, function:gitAlternateEntry, function:scopePathCovered, function:codekbFingerprintExcludes, function:aidlcRootIntegrations, subcommand:aidlc-utility:codekb-scope-diff, subcommand:aidlc-utility:codekb-publish
 //
 // t248 — codekb scope guard (deterministic, no-LLM). Pins the reverse-
 // engineering rerun guard at two layers:
@@ -19,7 +19,7 @@
 //      compare verdicts COVERS / NARROWER (+ the exact discard list), and the
 //      --mint fingerprint printer the stage's Step 3 pastes from — each with
 //      --json shape — and codekb-publish recording the manifest the next STALE
-//      verdict's changed_files is computed from.
+//      verdict's changed_files (--json only) is computed from.
 //
 // MECHANISM = cli (the subcommand claim needs a SPAWNED tool to prove routing;
 // the function claims clear `none` via the in-process imports).
@@ -50,17 +50,19 @@ import {
 import {
   aidlcRootIntegrations,
   codekbFingerprintExcludes,
-  type CodekbScopeSnapshot,
-  codekbScopeChangedFiles,
   codekbScopeFingerprint,
-  codekbScopeManifestTree,
-  codekbScopeSnapshot,
   codekbStoreIsCurrent,
   gitAlternateEntry,
   parseReScope,
   scopePathCovered,
-  writeCodekbScopeManifest,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  type CodekbScopeSnapshot,
+  codekbScopeChangedFiles,
+  codekbScopeManifestTree,
+  codekbScopeSnapshot,
+  writeCodekbScopeManifest,
+} from "../../dist/claude/.claude/tools/aidlc-utility.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -184,6 +186,11 @@ function seedStore(proj: string, body: string): string {
   writeFileSync(p, body);
   return p;
 }
+
+// The plain STALE answer for timestampBody()'s defaults: the stage reads it into
+// its chat, so it never carries the file list, known or not.
+const PLAIN_STALE =
+  "STALE: the analyzed paths have changed since the store was built (intent: fix-payment-timeout):\n  - src/payments/\n";
 
 // Record the manifest publish would have written beside the store.
 function seedManifest(proj: string, snapshot: CodekbScopeSnapshot | null): void {
@@ -863,7 +870,8 @@ describe("t248 codekbScopeChangedFiles — manifest delta", () => {
     ]);
   });
 
-  test("a changed filename with invalid UTF-8 bytes → null (never a corrupted path)", () => {
+  // Windows keeps names as UTF-16 text, so no such name exists there.
+  test.skipIf(process.platform === "win32")("a changed filename with invalid UTF-8 bytes → null (never a corrupted path)", () => {
     // git paths are bytes; a non-UTF-8 filename (legal on Unix) must fail to
     // null (rescan full), not be rewritten with U+FFFD and mislead a rescan.
     const proj = freshProject();
@@ -958,6 +966,17 @@ describe("t248 codekbScopeChangedFiles — manifest delta", () => {
     const stored = snap(proj, ["src/"]);
     writeFileSync(join(proj, "src", "pay ments", "gw.ts"), "a changed\n");
     expect(delta(proj, stored, snap(proj, ["src/"]))).toEqual(["src/pay ments/gw.ts"]);
+  });
+
+  test("a current file list git could not print is no list: null, never every file as removed", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "a.ts"), "a\n");
+    const stored = snap(proj, ["src/"]);
+    writeFileSync(join(proj, "src", "a.ts"), "a changed\n");
+    const current = { fingerprint: snap(proj, ["src/"]).fingerprint, manifest: Buffer.alloc(0) };
+    expect(delta(proj, stored, current)).toBeNull();
   });
 });
 
@@ -1054,31 +1073,66 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
     const parsed = JSON.parse(res.stdout);
     expect(parsed.verdict).toBe("STALE");
     expect(parsed.changed_files).toEqual(["src/payments/gw.ts"]);
-    const human = runVerb(proj);
-    expect(human.stdout).toContain("changed files (1):");
-    expect(human.stdout).toContain('- "src/payments/gw.ts"');
+    expect(runVerb(proj).stdout).toBe(PLAIN_STALE);
   });
 
-  test("human output escapes changed filenames (no raw terminal control bytes)", () => {
+  test("only --json has git print the file list", () => {
     const proj = freshProject();
     gitInit(proj);
     mkdirSync(join(proj, "src", "payments"), { recursive: true });
-    // a filename carrying an ESC byte: raw interpolation would inject a
-    // terminal control sequence; the human output must render it escaped.
+    writeFileSync(join(proj, "src", "payments", "gw.ts"), "a\n");
+    seedStore(proj, timestampBody({ fingerprint: codekbScopeFingerprint(proj, ["src/payments/"]) as string }));
+    writeFileSync(join(proj, "src", "payments", "gw.ts"), "a changed\n");
+    // git's own log of the commands it ran.
+    const lists = (...args: string[]): number => {
+      const log = join(proj, `git-commands${args.join("")}.log`);
+      process.env.GIT_TRACE = log;
+      try {
+        expect(runVerb(proj, ...args).stdout).toContain("STALE");
+      } finally {
+        delete process.env.GIT_TRACE;
+      }
+      const ran = readFileSync(log, "utf-8");
+      expect(ran).toContain("git write-tree");
+      return ran.split("git ls-files -s -z").length - 1;
+    };
+    expect(lists()).toBe(0);
+    expect(lists("--json")).toBe(1);
+  });
+
+  test("3000 changed files: --json lists each, and the plain answer names none", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src", "payments"), { recursive: true });
+    const files = Array.from({ length: 3000 }, (_, i) => `src/payments/file-${String(i).padStart(4, "0")}.ts`);
+    for (const file of files) writeFileSync(join(proj, file), "a\n");
+    const snapshot = codekbScopeSnapshot(proj, ["src/payments/"]);
+    seedStore(proj, timestampBody({ fingerprint: snapshot?.fingerprint as string }));
+    seedManifest(proj, snapshot);
+    for (const file of files) writeFileSync(join(proj, file), "b\n");
+    expect(runVerb(proj).stdout).toBe(PLAIN_STALE);
+    expect(JSON.parse(runVerb(proj, "--json").stdout).changed_files).toEqual(files);
+  });
+
+  // Windows allows no control byte in a file name.
+  test.skipIf(process.platform === "win32")("a changed filename with a terminal control byte: exact in --json, never in the plain answer", () => {
+    const proj = freshProject();
+    gitInit(proj);
+    mkdirSync(join(proj, "src", "payments"), { recursive: true });
+    // a filename carrying an ESC byte: printed raw it would inject a terminal
+    // control sequence.
     const evil = "src/payments/g\u001b[31mw.ts";
     writeFileSync(join(proj, evil), "a\n");
     const snapshot = codekbScopeSnapshot(proj, ["src/payments/"]);
     seedStore(proj, timestampBody({ fingerprint: snapshot?.fingerprint as string }));
     seedManifest(proj, snapshot);
     writeFileSync(join(proj, evil), "a changed\n");
-    const parsed = JSON.parse(runVerb(proj, "--json").stdout);
+    const json = runVerb(proj, "--json").stdout;
+    expect(json).not.toContain("\u001b");
+    const parsed = JSON.parse(json);
     expect(parsed.verdict).toBe("STALE");
     expect(parsed.changed_files).toEqual([evil]); // JSON carries the exact path
-    const human = runVerb(proj);
-    // the raw ESC byte must not appear verbatim in the human line
-    expect(human.stdout).not.toContain("\u001b[31m");
-    // it appears escaped instead (JSON.stringify renders \u001b)
-    expect(human.stdout).toContain("\\u001b[31m");
+    expect(runVerb(proj).stdout).toBe(PLAIN_STALE);
   });
 
   test("STALE with an absent stored tree surfaces changed_files: null (rescan-full signal)", () => {
@@ -1094,8 +1148,7 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
     const parsed = JSON.parse(res.stdout);
     expect(parsed.verdict).toBe("STALE");
     expect(parsed.changed_files).toBeNull();
-    const human = runVerb(proj);
-    expect(human.stdout).toContain("changed-file delta unavailable");
+    expect(runVerb(proj).stdout).toBe(PLAIN_STALE);
   });
 
   test("a store published before manifests were recorded → STALE with changed_files: null", () => {
@@ -1110,7 +1163,7 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
     const parsed = JSON.parse(runVerb(proj, "--json").stdout);
     expect(parsed.verdict).toBe("STALE");
     expect(parsed.changed_files).toBeNull();
-    expect(runVerb(proj).stdout).toContain("changed-file delta unavailable");
+    expect(runVerb(proj).stdout).toBe(PLAIN_STALE);
   });
 
   test("a manifest left from an earlier store → STALE with changed_files: null, never its delta", () => {
@@ -1129,9 +1182,10 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
     expect(parsed.changed_files).toBeNull();
   });
 
-  test("a publish records the manifest, and the next STALE lists exactly what moved", () => {
-    const proj = freshProject();
-    gitInit(proj);
+  test.each(["", "apps/caf\u00e9 site"])("a publish records the manifest, and the next STALE lists exactly what moved (project folder in its repository: %p)", (folder) => {
+    const repo = freshProject();
+    gitInit(repo);
+    const proj = join(repo, folder);
     mkdirSync(join(proj, "src", "payments"), { recursive: true });
     writeFileSync(join(proj, "src", "payments", "gw.ts"), "a\n");
     writeFileSync(join(proj, "src", "payments", "util.ts"), "u\n");
@@ -1163,6 +1217,12 @@ describe("t248 codekb-scope-diff verb — status mode", () => {
     );
     expect(published.status, published.stderr).toBe(0);
     expect(published.stderr).not.toContain("scope manifest");
+    // Where the list is kept and what it holds, letter for letter.
+    const kept = join(proj, "aidlc", "spaces", DEFAULT_SPACE, "intents", ".aidlc-codekb-scope-manifests", JSON.parse(published.stdout).repo);
+    expect(readFileSync(kept, "utf-8")).toBe([
+      "100644 78981922613b2afb6025042ff6bd878ac1994e85 0\tsrc/payments/gw.ts\0",
+      "100644 4ae8ef021bf6fcfff43a13be5abfa52bb6fb5dbc 0\tsrc/payments/util.ts\0",
+    ].join(""));
     expect(JSON.parse(runVerb(proj, "--json").stdout).verdict).toBe("CURRENT");
     writeFileSync(join(proj, "src", "payments", "util.ts"), "u changed\n");
     const parsed = JSON.parse(runVerb(proj, "--json").stdout);
