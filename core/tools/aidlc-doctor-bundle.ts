@@ -21,9 +21,9 @@
 //                      never artifact/contribution/question/memory bodies)
 //
 // Packaging is best-effort and dependency-free: the canonical directory is the
-// contract; a `.tar.gz` is produced when a system `tar` is available, else the
-// directory is retained with manual-share instructions. No bespoke tar writer,
-// no archive parser, no new package dependency.
+// contract; a `.tar.gz` of it is written with AI-DLC's own tar writer
+// (aidlc-archive.ts), else the directory is retained with manual-share
+// instructions. No new package dependency.
 //
 // SAFETY: redaction runs before any file is written. Home → ~, project root →
 // <project>, intent/unit ids → stable short hashes, and every emitted string is
@@ -74,8 +74,9 @@ import {
   stopHookDir,
 } from "./aidlc-lib.ts";
 import { SECRET_SHAPES } from "./aidlc-audit.ts";
-import { aidlcToolInvocation, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcToolInvocation, entrySkillInvocation, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
+import { type ArchiveEntry, createTarGz } from "./aidlc-archive.ts";
 
 // The bundle format version — bumped when the report/manifest/evidence SHAPE
 // changes so a maintainer reading an old bundle knows what to expect.
@@ -121,6 +122,7 @@ export interface LegacyDoctorResult {
   fix?: string;
   id?: string;
   severity?: Severity | "warn";
+  exportLabel?: string;
 }
 
 // Derive a stable, slug-shaped finding id from a legacy label. The label's
@@ -136,8 +138,9 @@ export function findingIdFromLabel(label: string): string {
 }
 
 // Lift a live row into the shared model. Explicit id/severity win; legacy rows
-// derive them from pass/label. A recovery-bypass remedy (names an AIDLC_DISABLE_*
-// env or "archive your workspace") is never safe to automate.
+// derive them from pass/label; a row's exportLabel replaces its label as the
+// summary. A recovery-bypass remedy (names an AIDLC_DISABLE_* env or "archive
+// your workspace") is never safe to automate.
 export function adaptLegacyResult(r: LegacyDoctorResult): DoctorFinding {
   const advisory = /\(advisory\)/i.test(r.label);
   const explicit: Severity | undefined =
@@ -148,7 +151,7 @@ export function adaptLegacyResult(r: LegacyDoctorResult): DoctorFinding {
   return {
     id: r.id ?? findingIdFromLabel(r.label),
     severity,
-    summary: r.label,
+    summary: r.exportLabel ?? r.label,
     evidence: {},
     remedy,
     safeToAutomate: !isRecoveryBypass(remedy),
@@ -854,12 +857,15 @@ export function runDiagnosis(input: DiagnosisInput): DoctorFinding[] {
   if (
     !runtimeGraphExists &&
     (stateContent !== "" ||
-      timeline.stages.length > 0 ||
+      timeline.stages.some((s) => s.startedRaw !== UNKNOWN || s.completedRaw !== UNKNOWN) ||
       timeline.workflowStartedRaw !== UNKNOWN)
   ) {
-    // Only warn about a missing runtime graph when a workflow actually exists.
-    // A fresh install (no intent, no state, empty timeline) has no graph to
-    // compile yet, so the warning would be a false alarm (Arden round-3 #7).
+    // Only warn about a missing runtime graph when a workflow actually exists:
+    // a state file, a recorded start, or a stage the trail shows starting or
+    // ending. A row that only names a stage is no workflow: with no work in
+    // hand doctor reads the space's own audit, where handleIntentDelete
+    // (aidlc-utility.ts) records the stage the deleted work stood at. A fresh
+    // install (no intent, no state, empty timeline) has no graph to compile yet.
     findings.push({
       id: "runtime-graph-missing",
       severity: "warning",
@@ -1060,8 +1066,12 @@ const AUDIT_EVENT_ALLOWLIST = new Set([
   "UNIT_COMPLETED",
   "UNIT_SKIPPED",
   "UNIT_MERGED",
+  "UNIT_SENT_BACK",
+  "UNIT_MERGE_TAKEN_BACK",
   "UNIT_OWNERSHIP_SET",
   "UNIT_GATE_RHYTHM_SET",
+  "LEAD_SIGN_OFF_SET",
+  "LEAD_HERE_SET",
   "AUTONOMY_MODE_SET",
   "CONSTRUCTION_POLICY_SET",
 ]);
@@ -1354,7 +1364,7 @@ export function buildBundle(
   writeBundleDir(bundleDir, staged);
 
   // Best-effort archive.
-  const { archivePath, manualShareNote } = tryArchive(bundleDir, outParentDir, tsToken, intentHash);
+  const { archivePath, manualShareNote } = tryArchive(bundleDir, outParentDir, tsToken, intentHash, staged);
 
   return { bundleDir, archivePath, findings, manualShareNote };
 }
@@ -1477,37 +1487,42 @@ function writeBundleDir(bundleDir: string, staged: StagedFile[]): void {
   }
 }
 
-// --- archive (best-effort, dependency-free) --------------------------------
+// --- archive ---------------------------------------------------------------
 
-// Package the canonical dir as a .tar.gz using the system tar (present on
-// macOS/Linux, and Windows 10+ ships bsdtar). No bespoke tar writer, no
-// package dependency. On any failure the directory is retained and a manual-
-// share note is returned instead.
+// Package the canonical dir as a .tar.gz with AI-DLC's own tar writer, so no
+// system tar is needed and no entry carries the OS account's user or group
+// name (a system tar writes both into every header). Entries are owner-only
+// (folders 0700, files 0600). On any failure the directory is retained and a
+// manual-share note is returned instead.
 function tryArchive(
   bundleDir: string,
   outParentDir: string,
   tsToken: string,
   intentHash: string,
+  staged: readonly StagedFile[],
 ): { archivePath: string | null; manualShareNote: string | null } {
   const archiveName = `aidlc-diagnostic-report-${tsToken}-${intentHash}.tar.gz`;
   const archivePath = join(outParentDir, archiveName);
   try {
     const dirName = basename(bundleDir);
-    const res = Bun.spawnSync(["tar", "-czf", archivePath, "-C", outParentDir, dirName], {
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    if (res.exitCode === 0 && existsSync(archivePath)) {
-      tryChmod(archivePath, 0o600);
-      return { archivePath, manualShareNote: null };
+    const dirs = new Set<string>([dirName]);
+    const entries: ArchiveEntry[] = [];
+    for (const f of staged) {
+      const parts = [dirName, ...f.relPath.split(/[\\/]/)];
+      for (let i = 2; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+      entries.push({ path: parts.join("/"), type: "file", mode: 0o600, data: Buffer.from(f.content, "utf-8") });
     }
+    for (const dir of dirs) entries.push({ path: dir, type: "directory", mode: 0o700, data: Buffer.alloc(0) });
+    writeFileSync(archivePath, createTarGz(entries), { mode: 0o600 });
+    tryChmod(archivePath, 0o600);
+    return { archivePath, manualShareNote: null };
   } catch {
     // fall through to the directory-retained path
   }
   return {
     archivePath: null,
     manualShareNote:
-      `Archiving is unavailable on this system. The diagnostic report directory was kept at:\n  ${bundleDir}\n` +
+      `The archive could not be written. The diagnostic report directory was kept at:\n  ${bundleDir}\n` +
       `Compress it yourself (zip or tar) before sharing.`,
   };
 }
@@ -1672,8 +1687,8 @@ function readMarkers(projectDir: string): NormalizedEvidence["markers"] {
     }
   }
   const stopDir = stopHookDir(projectDir);
-  const turnCounterPath = join(projectDir, "aidlc", ".aidlc-turn-counter");
-  const latchPath = join(projectDir, "aidlc", ".aidlc-readonly-latch");
+  const turnCounterPath = workspaceEngineFile(projectDir, "sessions/kiro-turn-counter");
+  const latchPath = workspaceEngineFile(projectDir, "sessions/kiro-readonly-latch");
   return {
     planExists,
     planParseable,

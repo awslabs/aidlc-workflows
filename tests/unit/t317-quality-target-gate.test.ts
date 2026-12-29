@@ -113,9 +113,11 @@ function assertQualityTargetGate(root: string, orgPath: string): void {
     "Relaxing, lowering, or disabling a previously defined quality target (e.g.\n" +
       "    a test coverage threshold) instead of meeting it",
   );
+  // Build and Test owns the rule that a target is never weakened (pinned
+  // above); org.md tells the person the minimums hold whatever it says.
   expect(readFileSync(orgPath, "utf-8")).toContain(
-    "Build and Test verifies defined coverage floors and affirmed quality targets;\n" +
-      "they may not be weakened to make a step pass.",
+    "AI-DLC still asks a minimum for some kinds of work, such as 80% line\n" +
+      "coverage for a feature, whatever is written here.",
   );
 }
 

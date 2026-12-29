@@ -24,7 +24,9 @@
 //      content, unless greenfield RE is skipped (greenfieldReSkip).
 //   3. the person asks for a SECOND piece of work in their own words with A
 //      active (`/aidlc --scope poc "<desc>"`); the engine asks where it goes
-//      and they pick separate new work. Asserted: two isolated registry rows +
+//      and they pick separate new work, in the question box or in their own
+//      words when the agent put the question in chat. Asserted: they were asked
+//      before the second piece of work was created, two isolated registry rows +
 //      record dirs, distinct UUIDs, A's state byte-untouched by B's creation, and no second
 //      WORKFLOW_STARTED in A's audit shard.
 //   4. `/aidlc space-create teamB` -> `/aidlc space teamB` -> ask for work
@@ -75,11 +77,13 @@ import {
   cleanupWorkspaceJourney,
   setupWorkspaceJourney,
 } from "../harness/fixtures.ts";
+import { askedBeforeCreation, newWorkAskedInChat } from "../harness/golden-journey.ts";
 import { stageEvents } from "../harness/outcomes.ts";
 import {
   type AnswerScript,
   type CapturedToolResult,
   type DriveResult,
+  type DriveTurnEnd,
   driveAidlc,
   separateWorkOptionIndex,
 } from "../harness/sdk-drive.ts";
@@ -126,6 +130,18 @@ const SEPARATE_WORK: AnswerScript = {
     return at < 0 ? undefined : { optionIndex: at };
   },
 };
+
+/**
+ * The same answer when the agent put the engine's question in chat instead of
+ * the question box, in the person's words: the engine has more than one order
+ * for its choices, so no number is typed. No box and no such question is no
+ * answer, and the drive ends without the second piece of work, which the
+ * journey fails on.
+ */
+function separateWorkInChat(turn: DriveTurnEnd): string | undefined {
+  if (turn.turn !== 1 || turn.askedQuestions > 0) return undefined;
+  return newWorkAskedInChat(turn.agentWords ?? []).length > 0 ? "a separate new piece of work" : undefined;
+}
 
 /** Read every codekb artifact filename for a repo, tolerant of WHERE the store
  *  anchors. The engine resolves the per-repo codekb to the SPACE-LEVEL
@@ -330,7 +346,9 @@ describe("t-journey-workspace (live SDK multi-repo·intent·space journey)", () 
           /(?:aidlc-orchestrate\.ts["']?|engine orchestrate)\s+next\b/.test(command)
         );
         expect(r2Next.length).toBeGreaterThan(0);
-        for (const command of r2Next) {
+        // AI-DLC's first command (`next --entry`) carries none of the person's words: the engine reads their typed
+        // line from its own record, and the record checks below show what it ran.
+        for (const command of r2Next.filter((next) => !/\snext --entry$/.test(next))) {
           expect(command).toMatch(/--single\b/);
           expect(command).toMatch(/--stage(?:=|\s+)(?:["'])?reverse-engineering\b/);
         }
@@ -383,17 +401,24 @@ describe("t-journey-workspace (live SDK multi-repo·intent·space journey)", () 
 
         // --- Step 3: create a SECOND intent alongside active A -----------------
         // In the person's words: with A active the engine asks where the new
-        // work goes, and they pick separate new work (SEPARATE_WORK).
+        // work goes, and they pick separate new work (SEPARATE_WORK), or say so
+        // in their next message when the agent put the question in chat
+        // (separateWorkInChat).
         const r3 = await driveAidlc(
           `/aidlc --scope poc "build a standalone metrics dashboard"`,
           {
             projectDir: root,
             answerScript: SEPARATE_WORK,
+            nextMessage: separateWorkInChat,
             timeoutMs: operationBudget(VERB_DRIVE_MS),
             stopAfterToolResult: STOP_AFTER_CREATION,
           },
         );
         expect(r3.timedOut).toBe(false);
+        expect(
+          askedBeforeCreation(r3, INIT_STATE_SUMMARY),
+          `before any second piece of work was created, no question box and no list with the engine's choices in chat; the agent's last words: ${JSON.stringify(r3.agentWords?.at(-1)?.text)}`,
+        ).toBe(true);
         assertToolResultContains(r3, "Bash", INIT_STATE_SUMMARY);
 
         const reg3 = readIntentRegistry(root);

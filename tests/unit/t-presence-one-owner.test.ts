@@ -1,5 +1,6 @@
 // covers: function:personTurnStands, function:handlePark, function:parkedWords, function:recordSwitchChange, function:handleScopeChange, function:projectTypeTurnOnRecord, function:personAskedSinceGate, function:personCheckSwitchAllowed
 // covers: cli:aidlc-state(park), subcommand:aidlc-utility:scope-change, subcommand:aidlc-utility:reclassify, audit:WORKFLOW_PARKED
+// covers: function:messageReach, function:standingPersonTurn, subcommand:aidlc-orchestrate:park, subcommand:aidlc-bolt:set-autonomy
 //
 // What a message of the person's asks for (a stop, a scope change, what the
 // folder is, a check switched off) stands by one spend rule: the message
@@ -38,6 +39,8 @@ const BUN = process.execPath;
 const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
 const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
 const UTILITY = join(AIDLC_SRC, "tools", "aidlc-utility.ts");
+const BOLT = join(AIDLC_SRC, "tools", "aidlc-bolt.ts");
+const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
 const STAGE = "feasibility";
 const NEXT = "scope-definition";
 const CHAT = "01995000-7a11-7000-8000-0000000065b1";
@@ -96,7 +99,7 @@ function said(proj: string, prompt: string, chat = CHAT): string {
   const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
   const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
   expect(id).not.toBeNull();
-  const path = join(proj, "aidlc", ".aidlc-sessions", "messages", `${id}.json`);
+  const path = join(proj, "aidlc", ".aidlc-engine", "sessions", "messages", `${id}.json`);
   const record = JSON.parse(readFileSync(path, "utf-8")) as { at: string };
   record.at = new Date(Date.parse(record.at) - 5000).toISOString().replace(/\.\d{3}Z$/, "Z");
   writeFileSync(path, `${JSON.stringify(record)}\n`);
@@ -188,10 +191,132 @@ describe.each(POLICIES)("Guard Policy %s: a stop the person asked for", (policy)
     const proj = project(policy);
     autonomous(proj);
     said(proj, "stop for today");
-    rmSync(join(proj, "aidlc", ".aidlc-sessions", "messages"), { recursive: true, force: true });
+    rmSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages"), { recursive: true, force: true });
     const r = park(proj);
     expect(r.status, r.out).toBe(0);
     expect(getField(stateText(proj), "Parked By")).toBe("person");
+  });
+});
+
+// #4493: the grant of "Continue automatically" (set-autonomy --message <id>)
+// uses its message up, but not for a stop asked in that same message. The
+// first five cases are the reporter's repro (the engine's `orchestrate park`,
+// then the person resumes); the rest keep the grant using the message up.
+describe.each(POLICIES)("Guard Policy %s: a stop asked beside the autonomy grant", (policy) => {
+  const BOTH = "Continue automatically from here, but stop after this unit for today.";
+  const grant = (proj: string, id: string) => {
+    const r = run(proj, [BOLT, "set-autonomy", "--mode", "autonomous", "--message", id, "--project-dir", proj]);
+    expect(r.status, r.out).toBe(0);
+    expect(getField(stateText(proj), "Construction Autonomy Mode")).toBe("autonomous");
+  };
+  const enginePark = (proj: string, asked = true) =>
+    run(proj, [ORCHESTRATE, "park", ...(asked ? ["--person-asked"] : []), "--project-dir", proj]);
+  const resumed = (proj: string) => {
+    const r = run(proj, [STATE, "unpark", "--project-dir", proj]);
+    expect(r.status, r.out).toBe(0);
+    expect(getField(stateText(proj), "Parked")).toBeNull();
+    return getField(stateText(proj), "Construction Autonomy Mode");
+  };
+  const parkedAsTheirs = (proj: string, words: string) => {
+    expect(getField(stateText(proj), "Parked By")).toBe("person");
+    expect(auditBlockField(rows(proj, "WORKFLOW_PARKED")[0]?.block ?? "", "Person Reply")).toContain(words);
+    expect(resumed(proj)).toBe("autonomous");
+  };
+  const notParked = (proj: string) => {
+    expect(rows(proj, "WORKFLOW_PARKED")).toHaveLength(0);
+    expect(getField(stateText(proj), "Parked")).toBeNull();
+    expect(getField(stateText(proj), "Construction Autonomy Mode")).toBe("autonomous");
+  };
+
+  test("same message: the grant, then the stop, parks as theirs and resumes on Continue automatically", () => {
+    const proj = project(policy);
+    grant(proj, said(proj, BOTH));
+    const r = enginePark(proj);
+    expect(r.out).not.toContain("Refusing to park");
+    parkedAsTheirs(proj, BOTH);
+  });
+
+  test("own reply: the stop in a message after the grant parks as theirs, as before", () => {
+    const proj = project(policy);
+    grant(proj, said(proj, "Continue automatically from here."));
+    said(proj, "Stop here for today.");
+    enginePark(proj);
+    parkedAsTheirs(proj, "Stop here for today.");
+  });
+
+  test("agent's own: a park with no --person-asked on the grant's message is still refused", () => {
+    const proj = project(policy);
+    grant(proj, said(proj, BOTH));
+    expect(enginePark(proj, false).out).toContain("Not parked");
+    notParked(proj);
+  });
+
+  test("park then grant: the same message, the stop first, parks as theirs, as before", () => {
+    const proj = project(policy);
+    const id = said(proj, BOTH);
+    enginePark(proj);
+    grant(proj, id);
+    parkedAsTheirs(proj, BOTH);
+  });
+
+  test("way out: the park needs no step around a refusal, so Continue automatically is kept", () => {
+    const proj = project(policy);
+    grant(proj, said(proj, BOTH));
+    // The repro's agent: park, and only on a refusal the step it names.
+    if (enginePark(proj).out.includes("Refusing to park")) {
+      run(proj, [BOLT, "set-autonomy", "--mode", "gated", "--project-dir", proj]);
+      enginePark(proj);
+    }
+    parkedAsTheirs(proj, BOTH);
+  });
+
+  test("after this unit: the run's own approvals after the grant leave the stop standing", () => {
+    const proj = project(policy);
+    grant(proj, said(proj, BOTH));
+    appendAuditEntry("GATE_APPROVED", { Stage: STAGE, Unit: "core", Checkpoint: "Construction Unit Approval", Autonomous: "true" }, proj);
+    appendAuditEntry("GATE_APPROVED", { Stage: NEXT, Autonomous: "true" }, proj);
+    const r = park(proj);
+    expect(r.status, r.out).toBe(0);
+    parkedAsTheirs(proj, BOTH);
+  });
+
+  test("an approval, the grant and the stop in one message: the approval is its one decision, and it parks as theirs", () => {
+    const proj = project(policy);
+    const words = "Approve, continue automatically from here, and stop after this unit for today.";
+    const id = said(proj, words);
+    appendAuditEntry("GATE_APPROVED", { Stage: STAGE, "User Input": "Approve", "Message Id": id }, proj);
+    grant(proj, id);
+    const r = park(proj);
+    expect(r.status, r.out).toBe(0);
+    expect(getField(stateText(proj), "Parked By")).toBe("person");
+  });
+
+  test("a grant on an earlier message still uses up the message after it", () => {
+    const proj = project(policy);
+    const first = said(proj, "Continue automatically from here.");
+    said(proj, "How far along is it?");
+    grant(proj, first);
+    expect(park(proj).out).toContain("Refusing to park");
+    notParked(proj);
+  });
+
+  test("a grant that names no message still uses the message up", () => {
+    const proj = project(policy);
+    autonomous(proj);
+    said(proj, BOTH);
+    appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, proj);
+    expect(park(proj).out).toContain("Refusing to park");
+    notParked(proj);
+  });
+
+  test("two decisions of theirs after the grant still use it up", () => {
+    const proj = project(policy);
+    const id = said(proj, BOTH);
+    grant(proj, id);
+    appendAuditEntry("GATE_APPROVED", { Stage: STAGE, "User Input": "Approve", "Message Id": id }, proj);
+    appendAuditEntry("GATE_APPROVED", { Stage: NEXT, "User Input": "Approve" }, proj);
+    expect(park(proj).out).toContain("Refusing to park");
+    notParked(proj);
   });
 });
 

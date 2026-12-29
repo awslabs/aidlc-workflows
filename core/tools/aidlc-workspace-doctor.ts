@@ -15,23 +15,32 @@
 // collectDoctorReport is already large) so the workspace-manifest checks read as
 // one unit; collectDoctorReport calls workspaceManifestChecks() and adds its rows.
 
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import {
-  auditBlockField,
   discoverSiblingRepos,
-  DOCTOR_RUN_AUDIT_EVENTS,
   errorMessage,
-  REQUEST_TEXT_DIR,
+  isGitRepoDir,
+  repoDir,
+  REQUEST_TEXT_DIRS,
 } from "./aidlc-lib.ts";
-import { committedRecordIgnoreConflicts } from "./aidlc-gitignore.ts";
-import { aidlcToolInvocation } from "./aidlc-runtime-paths.ts";
+import { projectInRepo } from "./aidlc-git.ts";
+import type { ProjectionDescriptor } from "./aidlc-distribution.ts";
+import { committedRecordIgnoreConflicts, untrackedSetupLine } from "./aidlc-gitignore.ts";
+import { onlyOwnLookRows } from "./aidlc-record-core.ts";
+import { discoverProjectHarnesses, workspaceSyncInvocation } from "./aidlc-runtime-paths.ts";
+import { generatedList } from "./aidlc-workspace-sync.ts";
 import {
+  notRegularFile,
   parseWorkspaceManifest,
+  readReposListFile,
+  readWorkspaceRepos,
+  reposManifestPath,
+  type WorkspaceManifest,
   WORKSPACE_GITIGNORE_GATE_BEGIN as GATE_BEGIN,
   WORKSPACE_GITIGNORE_GATE_END as GATE_END,
-  WORKSPACE_RECOVERY_GITIGNORE,
   WORKSPACE_STAGING_GITIGNORE,
+  workspaceGitignoreEntries,
 } from "./aidlc-workspace-manifest.ts";
 
 /** One --doctor report row. Structurally matches collectDoctorReport's results[]. */
@@ -43,24 +52,23 @@ export interface DoctorCheck {
 }
 
 // The name earlier releases of the Kiro CLI (V2) hook adapter
-// (harness/kiro/hooks/aidlc-kiro-adapter.ts, forwardingLatchPath) wrote its
-// forwarding latch under; it now writes inside the git-ignored sessions
-// folder, so a file here is one left behind, which a project may have
-// committed.
+// (harness/kiro/hooks/aidlc-kiro-adapter.ts) wrote its forwarding latch
+// under; it writes none here any more, so a file here is one left behind,
+// which a project may have committed.
 const FORWARDING_LATCH = "aidlc/.aidlc-forwarding-latch";
 
 /**
  * Workspace-manifest health rows for `/aidlc --doctor` (all advisory).
  *
- * W1, the request folder and forwarding latch (W1c) and record visibility run
- * in any git workspace; W2/W3 run only when a repos.json manifest is present at
- * the workspace root (the declared multi-repo signal). A single-repo
- * install or a bare test fixture has no repos.json, so W2/W3 skip silently and
- * no manifest-specific rows are added.
+ * W1, the setup git does not track (W1s), the request folder and forwarding
+ * latch (W1c) and record visibility run in any git workspace; W2/W3 run only
+ * when a repos.json manifest is present at the workspace root (the declared
+ * multi-repo signal). A single-repo install or a bare test fixture has no
+ * repos.json, so W2/W3 skip silently and no manifest-specific rows are added.
  */
 export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
   const results: DoctorCheck[] = [];
-  const syncCmd = aidlcToolInvocation("workspace-sync");
+  const syncCmd = workspaceSyncInvocation();
 
   // W1c first - Files that hold the person's words and that git can see (the
   // request folder, the forwarding latch an earlier Kiro CLI (V2) release
@@ -86,29 +94,34 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
   // took in before the .gitignore part listed it.
   const heldWordsRow = (held: {
     name: string;
-    path: string;
+    // Every place it may be (the request folder: this release's and the one
+    // an earlier release named); a row names the one holding the first file.
+    paths: readonly string[];
     folder: boolean;
-    label: (counts: string) => string;
+    label: (shown: string, counts: string) => string;
     // A file only one harness writes adds no row when its check cannot run
     // (git not found): the records row and the request-folder row each say
     // the check was skipped then.
     quietWhenSkipped?: boolean;
   }): { row: DoctorCheck | null; blocksCommit: boolean } => {
-    const shown = held.folder ? `${held.path}/` : held.path;
     try {
-      const trackedProc = git(["ls-files", "-z", "--", held.path]);
-      const untrackedProc = git(["ls-files", "-z", "--others", "--exclude-standard", "--", held.path]);
+      const trackedProc = git(["ls-files", "-z", "--", ...held.paths]);
+      const untrackedProc = git(["ls-files", "-z", "--others", "--exclude-standard", "--", ...held.paths]);
       // Taken out of git but not committed yet: teammates still get the file.
-      const removedProc = git(["diff", "--cached", "--relative", "--no-renames", "--name-only", "-z", "--diff-filter=D", "--", held.path]);
+      const removedProc = git(["diff", "--cached", "--relative", "--no-renames", "--name-only", "-z", "--diff-filter=D", "--", ...held.paths]);
       // A conflicted file is listed once per stage.
       const tracked = trackedProc.exitCode === 0 ? entries(trackedProc.stdout) : [];
       const removedList = removedProc.exitCode === 0 ? entries(removedProc.stdout) : [];
       // A removed file still on disk and not ignored is counted once, as removed.
-      const untracked = untrackedProc.exitCode === 0
-        ? entries(untrackedProc.stdout).filter((path) => !removedList.includes(path)).length
-        : 0;
+      const untrackedList = untrackedProc.exitCode === 0
+        ? entries(untrackedProc.stdout).filter((path) => !removedList.includes(path))
+        : [];
+      const untracked = untrackedList.length;
       const removed = removedList.length;
       if (tracked.length + untracked + removed === 0) return { row: null, blocksCommit: false };
+      const first = [...tracked, ...untrackedList, ...removedList][0] ?? "";
+      const at = held.paths.find((path) => first === path || first.startsWith(`${path}/`)) ?? held.paths[0];
+      const shown = held.folder ? `${at}/` : at;
       // A file git shows as untracked is not ignored; every tracked or removed
       // one is tried against the ignore rules as if untracked.
       const tried = [...tracked, ...removedList];
@@ -148,7 +161,7 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
       // them, or holds a removed file the ignore rules do not cover; a staged
       // removal of an ignored file leaves the records row its command.
       return {
-        row: { pass: false, severity: "warn", label: held.label(counts.join(", ")), fix: steps.join(", then ") },
+        row: { pass: false, severity: "warn", label: held.label(shown, counts.join(", ")), fix: steps.join(", then ") },
         blocksCommit: tracked.length + untracked > 0 || (removed > 0 && !ignored),
       };
     } catch (e) {
@@ -160,15 +173,15 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
   };
   const request = heldWordsRow({
     name: "Request folder",
-    path: REQUEST_TEXT_DIR,
+    paths: REQUEST_TEXT_DIRS,
     folder: true,
-    label: (counts) => `Request folder: files in ${REQUEST_TEXT_DIR}/ hold your own requests (${counts})`,
+    label: (shown, counts) => `Request folder: files in ${shown} hold your own requests (${counts})`,
   });
   const latch = heldWordsRow({
     name: "Forwarding latch",
-    path: FORWARDING_LATCH,
+    paths: [FORWARDING_LATCH],
     folder: false,
-    label: (counts) => `Forwarding latch: ${FORWARDING_LATCH} holds the words of a request of yours (${counts})`,
+    label: (shown, counts) => `Forwarding latch: ${shown} holds the words of a request of yours (${counts})`,
     quietWhenSkipped: true,
   });
   const blockers = [
@@ -176,14 +189,37 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
     ...(latch.blocksCommit ? ["forwarding latch"] : []),
   ].join(" and ");
 
+  // W1s - The note config says once, on the run that first writes a harness's
+  // setup into a git clone, stands here for as long as it holds: the helper's
+  // own line, read from each installed harness's description of its folders.
+  // None while a held-words row blocks a commit: the line can name aidlc/
+  // whole, which would take those words in.
+  const setupLines: string[] = [];
+  try {
+    for (const harness of blockers === "" ? discoverProjectHarnesses(projectDir) : []) {
+      try {
+        const descriptor = JSON.parse(
+          readFileSync(join(harness.root, "tools", "data", "aidlc-projection.json"), "utf-8"),
+        ) as ProjectionDescriptor | null;
+        if (descriptor?.harnessDir !== harness.harnessDir || typeof descriptor.productName !== "string") continue;
+        const line = untrackedSetupLine(projectDir, descriptor);
+        if (line) setupLines.push(line);
+      } catch {
+        // An unreadable description names nothing for that harness.
+      }
+    }
+  } catch {
+    // A project folder that cannot be listed gets no setup row.
+  }
+
   // W1 - Uncommitted records. Any git workspace: surface uncommitted changes
   // under aidlc/ so the shared records get committed and pushed to teammates.
   // Reports a passing row outside a git repo (smoke / fresh fixtures).
   // git status --porcelain omits gitignored per-user
   // cursors, so ignored runtime state (active-intent, runtime-graph.json, ...)
-  // never false-positives. Every doctor run writes its own rows into this
-  // clone's audit log, so a log changed only by those is not counted; else
-  // the run before would make this row ask for a commit of doctor's receipt.
+  // never false-positives. Each look and each doctor run writes its own rows
+  // into this clone's audit log, so a log changed only by those is not counted
+  // (onlyOwnLookRows); else every look would make this row ask for a commit.
   try {
     const proc = Bun.spawnSync({
       cmd: [
@@ -201,7 +237,7 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
         // A request left for the engine is the person's words, never a shared
         // record; the request-folder row names it instead, and the latch row
         // the forwarding latch.
-        `:(exclude)${REQUEST_TEXT_DIR}`,
+        ...REQUEST_TEXT_DIRS.map((dir) => `:(exclude)${dir}`),
         `:(exclude)${FORWARDING_LATCH}`,
       ],
       // The exclude is pathspec magic, which a literal-pathspec setting turns off.
@@ -218,15 +254,15 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
         if (!AUDIT_LOG_PATH.test(change.path)) return true;
         // Porcelain paths start at the repository root, which may sit above
         // the project folder.
-        prefix ??= new TextDecoder().decode(git(["rev-parse", "--show-prefix"]).stdout).replace(/\r?\n$/, "");
-        return !onlyDoctorRunRows(projectDir, prefix, change, git);
+        prefix ??= projectInRepo(projectDir)?.prefix ?? "";
+        return !onlyOwnLookRows(projectDir, prefix, change);
       });
       if (dirty.length === 0) {
         results.push({
           pass: true,
           label: changes.length === 0
             ? "Workspace records: no uncommitted changes under aidlc/"
-            : "Workspace records: no uncommitted changes under aidlc/ other than doctor's own entries in the audit log",
+            : "Workspace records: no uncommitted changes under aidlc/ other than the entries each look adds to this clone's audit log",
         });
       } else {
         results.push({
@@ -236,6 +272,9 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
             `Workspace records: ${dirty.length} uncommitted change(s) under aidlc/ (advisory - the shared records travel by git; ` +
             (blockers !== ""
               ? `commit & push them so teammates get them once the ${blockers} steps below are done)`
+              // `git add aidlc/` alone would leave out the setup a W1s row names.
+              : setupLines.length > 0
+              ? "commit & push so teammates get them)"
               : "commit & push so teammates get them: `git add aidlc/`, `git commit`, `git push`)"),
           ...(blockers !== "" ? { fix: `do the ${blockers} steps below first; then this row names the commit` } : {}),
         });
@@ -244,6 +283,7 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
   } catch (e) {
     results.push({ pass: true, label: `Workspace records: check skipped (advisory) - ${errorMessage(e)}` });
   }
+  for (const label of setupLines) results.push({ pass: false, severity: "warn", label });
   for (const row of [request.row, latch.row]) if (row) results.push(row);
 
   // W1b - A later user ignore rule can hide records even after config succeeded.
@@ -256,15 +296,19 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
   }
 
   // W2/W3 - only when a repos.json manifest is present (the declared multi-repo signal).
-  const reposManifestPath = join(projectDir, "repos.json");
-  if (existsSync(reposManifestPath)) {
+  const manifestPath = reposManifestPath(projectDir);
+  if (notRegularFile(manifestPath)) {
+    // A FIFO would hold doctor on the read; a device could exhaust its memory.
+    results.push({
+      pass: true,
+      label: `Workspace repos: ${relative(projectDir, manifestPath).replaceAll("\\", "/")} is not a regular file, so it is not read (advisory)`,
+    });
+  } else if (existsSync(manifestPath)) {
     // Parse through the exact schema used by sync so doctor never reports a
     // manifest as synchronized when sync would reject it.
-    let manifestNames: string[] | null = null;
+    let manifest: WorkspaceManifest | null = null;
     try {
-      manifestNames = parseWorkspaceManifest(
-        readFileSync(reposManifestPath, "utf-8"),
-      ).repos.map((repo) => repo.name);
+      manifest = parseWorkspaceManifest(readReposListFile(manifestPath));
     } catch (e) {
       results.push({
         pass: true,
@@ -272,15 +316,18 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
       });
     }
 
-    if (manifestNames) {
-      // W2 - Manifest vs disk drift. discoverSiblingRepos scans the disk for
-      // .git siblings - the SAME set the runtime uses at intent creation - so a
-      // mismatch is exactly what the agent would (in)visibly see. Disk wins at
+    if (manifest) {
+      const manifestNames = manifest.repos.map((repo) => repo.name);
+      // W2 - Manifest vs disk drift: each declared repo at the path repoDir
+      // gives it (this person's repos.local.json included), and every immediate
+      // child repo the runtime would also find at intent creation. Disk wins at
       // runtime; the manifest only drives sync, so this row nudges, never fails.
       const declared = new Set(manifestNames);
-      const onDisk = new Set(discoverSiblingRepos(projectDir));
-      const notCloned = [...declared].filter((n) => !onDisk.has(n)).sort();
-      const notDeclared = [...onDisk].filter((n) => !declared.has(n)).sort();
+      const declaredDirs = new Set(manifestNames.map((name) => repoDir(projectDir, name)));
+      const notCloned = [...declared].filter((n) => !isGitRepoDir(repoDir(projectDir, n))).sort();
+      const notDeclared = discoverSiblingRepos(projectDir)
+        .filter((n) => !declared.has(n) && !declaredDirs.has(join(projectDir, n)))
+        .sort();
       if (notCloned.length === 0 && notDeclared.length === 0) {
         results.push({
           pass: true,
@@ -304,17 +351,15 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
       }
 
       // W3 - Stale .gitignore managed block. The block between the frozen
-      // markers is regenerated from repos.json by aidlc-workspace-sync; if it
-      // doesn't match the manifest, it needs regeneration.
+      // markers is read against generatedList, the list workspace-sync and
+      // add-repo write it from, so a repo they leave out is not one the block
+      // lacks, and a block that differs is one the next sync rewrites.
       const gitignorePath = join(projectDir, ".gitignore");
       const gi = existsSync(gitignorePath) ? readFileSync(gitignorePath, "utf-8") : "";
       const b = gi.indexOf(GATE_BEGIN);
       const e = gi.indexOf(GATE_END);
-      const expected = [
-        WORKSPACE_RECOVERY_GITIGNORE,
-        WORKSPACE_STAGING_GITIGNORE,
-        ...[...manifestNames].sort().map((n) => `/${n}/`),
-      ].sort();
+      const listed = generatedList(projectDir, manifest);
+      const expected = workspaceGitignoreEntries(listed).sort();
       if (b === -1 || e === -1 || e < b) {
         results.push({
           pass: true,
@@ -340,8 +385,25 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
         results.push({
           pass: true,
           label: inSync
-            ? `Workspace .gitignore: managed block matches repos.json (${manifestNames.length} repo dir(s))`
+            ? `Workspace .gitignore: managed block matches repos.json (${listed.repos.length} repo dir(s))`
             : `Workspace .gitignore: managed block stale vs repos.json (advisory - run \`${syncCmd}\` to regenerate it)`,
+        });
+      }
+
+      // W4 - This person's repos.local.json: what in it is not read. A file
+      // that cannot be read leaves every path of theirs unused: a warning.
+      const local = readWorkspaceRepos(projectDir);
+      if (local.localError !== undefined) {
+        results.push({
+          pass: false,
+          severity: "warn",
+          label: `Your repos.local.json: ${local.localError.replace(/([^.!?])$/, "$1.")} Your own paths in it are not used until it reads. (advisory)`,
+        });
+      }
+      if (local.ignored.length > 0) {
+        results.push({
+          pass: true,
+          label: `Your repos.local.json: ${local.ignored.join(" ")} (advisory)`,
         });
       }
     }
@@ -350,13 +412,11 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
   return results;
 }
 
-type GitRun = (args: string[]) => { exitCode: number | null; stdout: Uint8Array };
-
 const AUDIT_LOG_PATH = /\/audit\/[^/]+\.md$/;
 
 // One entry per changed path; a rename or copy carries its old path in the
 // next field, which is not a change of its own.
-function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: string }> {
+export function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: string }> {
   const fields = new TextDecoder().decode(bytes).split("\0");
   const changes: Array<{ status: string; path: string }> = [];
   for (let i = 0; i < fields.length; i++) {
@@ -368,32 +428,3 @@ function porcelainChanges(bytes: Uint8Array): Array<{ status: string; path: stri
   return changes;
 }
 
-// Whether an audit log differs from its committed copy only by rows doctor
-// wrote about its own runs. Only an unstaged change to a committed log or a
-// log git does not track yet can be: anything staged or removed is the
-// person's own git work. Line endings are compared as LF because a Windows
-// checkout holds the committed part with CRLF while every append writes LF.
-function onlyDoctorRunRows(
-  projectDir: string,
-  prefix: string,
-  change: { status: string; path: string },
-  git: GitRun,
-): boolean {
-  if ((change.status !== " M" && change.status !== "??") || !change.path.startsWith(prefix)) return false;
-  try {
-    const file = join(projectDir, ...change.path.slice(prefix.length).split("/"));
-    if (!lstatSync(file).isFile()) return false;
-    let committed = "";
-    if (change.status === " M") {
-      const blob = git(["cat-file", "blob", `HEAD:${change.path}`]);
-      if (blob.exitCode !== 0) return false;
-      committed = new TextDecoder().decode(blob.stdout).replaceAll("\r\n", "\n");
-    }
-    const now = readFileSync(file, "utf-8").replaceAll("\r\n", "\n");
-    if (!now.startsWith(committed)) return false;
-    const added = now.slice(committed.length).split("\n---\n").filter((block) => block.trim().length > 0);
-    return added.length > 0 && added.every((block) => DOCTOR_RUN_AUDIT_EVENTS.has(auditBlockField(block, "Event") ?? ""));
-  } catch {
-    return false;
-  }
-}

@@ -33,12 +33,18 @@ export function recordPersonTool(safe: SafeTools, tool: ToolKey, version: string
 
 // The harness tree this skill runs from: the folder its scripts sit in (`<project>/.kiro/skills/…`). Codex reads its
 // skills from `.agents/skills/` and Copilot from `.github/skills/` (harness/<name>/manifest.ts), with their trees in
-// `.codex` and `.aidlc`. A skill run from elsewhere takes the first tree.
+// `.codex` and `.aidlc`. Scripts outside the project (the copy AI-DLC's program runs, beside it) take the harness
+// the engine runs on (`harnessDir`, AIDLC_HARNESS_DIR), then the first tree.
 const SKILL_HOMES: Record<string, string> = { ".agents": ".codex", ".github": ".aidlc" };
-export function ownTree<T extends { dir: string }>(trees: T[], project: string, scriptDir: string): T | undefined {
+export function ownTree<T extends { dir: string }>(
+  trees: T[],
+  project: string,
+  scriptDir: string,
+  harnessDir = process.env.AIDLC_HARNESS_DIR,
+): T | undefined {
   const rel = relative(resolve(project), resolve(scriptDir));
   const top = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(/[\\/]/)[0] : "";
-  const dir = SKILL_HOMES[top] ?? top;
+  const dir = top ? SKILL_HOMES[top] ?? top : harnessDir;
   return trees.find((t) => t.dir === dir) ?? trees[0];
 }
 
@@ -143,8 +149,8 @@ export function versionOf(cmd: string, args: string[]): string | null {
   if (WIN && /[&|^%!<>()"]/.test(cmd)) return null;
   try {
     const file = WIN ? `"${cmd}"` : cmd;
-    // `BUN_BE_BUN=1 aidlc <script>` (SKILL.md) sets it for this process; a tool compiled with Bun that honours it
-    // would then print Bun's version instead of its own.
+    // An earlier release's skill text runs the scripts as `BUN_BE_BUN=1 aidlc <script>`, which sets it for this
+    // process; a tool compiled with Bun that honours it would then print Bun's version instead of its own.
     const { BUN_BE_BUN: _set, ...env } = process.env;
     const out = execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 8000, shell: WIN, env });
     return out.trim().split("\n")[0].slice(0, 80) || null;
@@ -253,8 +259,8 @@ export function listIntents(project: string): Intent[] {
   return out;
 }
 
-// The environment for the doctor run collect.ts starts. The scripts may run as
-// `BUN_BE_BUN=1 aidlc <script>` (a native install has no other Bun), and a
+// The environment for the doctor run collect.ts starts. An earlier release's
+// skill text runs the scripts as `BUN_BE_BUN=1 aidlc <script>`, and a
 // nested `aidlc` that inherits the switch starts Bun instead of AI-DLC. So the
 // switch is dropped, and set again only to run a copied tree's `aidlc.ts` with
 // the aidlc executable itself.
@@ -356,6 +362,23 @@ export async function importKiroPolicyReader(project: string, scriptDir: string)
     }
   }
   return undefined;
+}
+
+// The Bun options a tree's own launches give a child (its aidlc-runtime-paths.ts bunLaunchFlags: the tree's config by
+// full path, and --no-env-file), from the tree the doctor run starts, so that run keeps the project's bunfig.toml and
+// .env out as the tree's hooks do. None from a tree without them (an older one, or none).
+export async function importBunLaunchFlags(project: string, dir: string | undefined): Promise<() => string[]> {
+  if (!dir) return () => [];
+  const flags = (await importFrom(join(project, dir, "tools", "aidlc-runtime-paths.ts"))).bunLaunchFlags;
+  if (typeof flags !== "function") return () => [];
+  return () => {
+    try {
+      const words: unknown = flags();
+      return Array.isArray(words) && words.every((word) => typeof word === "string") ? words : [];
+    } catch {
+      return [];
+    }
+  };
 }
 
 export async function importSecretRules(file: string | null | undefined): Promise<((text: string) => string) | null> {

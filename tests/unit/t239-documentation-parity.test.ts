@@ -251,7 +251,7 @@ describe("documentation parity derives current behavior from authored implementa
   });
 
   test("event count and user-guide taxonomy match VALID_EVENT_TYPES", () => {
-    expect(eventTypes.length).toBe(134);
+    expect(eventTypes.length).toBe(145);
 
     const guide = read("docs", "guide", "10-state-and-audit.md");
     const guideTaxonomy = sliceBetween(
@@ -423,9 +423,10 @@ describe("documentation parity derives current behavior from authored implementa
     expect(includesSource).toContain("export function refreshActiveMemory");
   });
 
-  // Running a block again refreshes the install, so it must not save the shipped cli.json over the project's saved
-  // one; config stops on a project cli.json it did not write, but merges Kiro CLI (V2)'s mcp.json per server, so
-  // that file is left in place for config instead of being copied over. These read the block's text; they do not run it.
+  // A block can run again over an install (a project copied before 2.11.0, or whose setup command never ran), so
+  // it must not save the shipped cli.json over the project's saved one; config stops on a project cli.json it did
+  // not write, but merges Kiro CLI (V2)'s mcp.json per server, so that file is left in place for config instead of
+  // being copied over. These read the block's text; they do not run it.
   for (const [tree, row, heading] of [
     ["kiro-ide", "Kiro", "### Versioned manual-copy alternative"],
     ["kiro", "Kiro CLI (V2)", "#### Kiro CLI (V2) versioned manual-copy alternative"],
@@ -483,6 +484,28 @@ describe("documentation parity derives current behavior from authored implementa
           throw new Error(`${row}: the runtime ships .kiro/settings/${name}; add the block's step for it and check it here`);
         }
       }
+    });
+
+    // The block's copy replaces .kiro/tools/data/harness.json, where the plugin choices and setup answers live, so a
+    // project already set up moves to a newer release with the setup command alone. It names no --harness: the
+    // project's own tool reads that name first, and before 2.11.4 `kiro` named Kiro CLI (V2) and `kiro-v2` was unknown.
+    test(`the ${row} manual-copy section moves a set-up project to a newer release with the setup command alone`, () => {
+      // The copy runtime ships the file the plugin choices and setup answers are kept in.
+      const omitted = copyChannelOmits(projectionFiles(at("dist", tree)).descriptor);
+      expect(existsSync(at("dist", tree, ".kiro", "tools", "data", "harness.json"))).toBe(true);
+      expect(omitted.has(".kiro/tools/data/harness.json"), `${tree}: the copy runtime ships harness.json`).toBe(false);
+      const page = read("docs", "guide", "harnesses", "kiro.md");
+      expect(page.indexOf(heading), `kiro.md has the heading ${heading}`).toBeGreaterThan(-1);
+      const rest = page.slice(page.indexOf(heading) + heading.length);
+      // The next heading, of level 2 to 6, ends the section; no block in it holds a comment.
+      const end = rest.search(/\n#{2,6} /);
+      const section = end === -1 ? rest : rest.slice(0, end);
+      const blocks = [...section.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1].trim());
+      expect(blocks.length, `${row}: the copy block, then the refresh command`).toBeGreaterThanOrEqual(2);
+      expect(blocks[1]).toBe('bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT"');
+      const prose = section.replace(/\s+/g, " ");
+      expect(prose).toContain("do not run the block again");
+      expect(prose).toContain("whose setup command ran on AI-DLC 2.11.0 or later");
     });
   }
 
@@ -1399,6 +1422,13 @@ describe("documentation parity derives current behavior from authored implementa
     expect(/infra (?:runs no Code Generation|has neither)/.test(construction), "construction.md says infra skips them").toBe(false);
   });
 
+  test("the stage reference's Refined Mockups condition is the stage's own", () => {
+    const condition = String(parseStageFrontmatter(read("core", "aidlc-common", "stages", "inception", "refined-mockups.md")).condition);
+    const metadata = sliceBetween(read("docs", "reference", "04-stages", "inception.md"), "## Stage 2.5: Refined Mockups", "### Purpose");
+    const row = metadata.match(/^\| Condition\s*\| (.*?) \|\r?$/m)?.[1];
+    expect(row).toBe(`CONDITIONAL -- ${condition[0].toLowerCase()}${condition.slice(1)}`);
+  });
+
   test("the plugin chapter does not call a plugin's house rules deferred", () => {
     // The reference plugin ships house rules, and its own tests validate and compose it.
     const manifest = JSON.parse(read("plugins", "test-pro", ".aidlc-plugin", "plugin.json")) as {
@@ -1435,6 +1465,38 @@ describe("documentation parity derives current behavior from authored implementa
       .split(/\r?\n/)
       .find((line) => line.startsWith("- aidlc-compliance-agent operates"));
     expect(compliance?.includes("collaborators"), "05-agent-system.md: the compliance agent needs collaborators").toBe(true);
+  });
+
+  test("every agent page that lists support stages says they need collaborators", () => {
+    const shipsOn = scopeNames.filter(
+      (scope) => frontmatterScalar(read("core", "scopes", `aidlc-${scope}.md`), "collaborators") === "on",
+    );
+    const supporters = new Set<string>();
+    for (const file of filesBelow(at("core", "aidlc-common", "stages"), ".md")) {
+      const { support_agents } = parseStageFrontmatter(readFileSync(file, "utf8")) as { support_agents?: unknown };
+      for (const agent of Array.isArray(support_agents) ? support_agents : []) {
+        if (typeof agent === "string" && agent.startsWith("aidlc-")) supporters.add(agent);
+      }
+    }
+    expect(supporters.size, "stages that declare support agents").toBeGreaterThan(0);
+    const pages = [
+      { folder: ["docs", "guide", "agents"], heading: "## Stages Supported" },
+      { folder: ["docs", "reference", "agents"], heading: "### Support Stages" },
+    ];
+    for (const agent of supporters) {
+      for (const { folder, heading } of pages) {
+        const page = [...folder, `${agent.replace(/^aidlc-/, "")}.md`];
+        const text = read(...page);
+        const start = text.indexOf(`\n${heading}\n`);
+        expect(start, `${page.join("/")} has a ${heading} section`).toBeGreaterThan(-1);
+        const intro = normalized(text.slice(start + heading.length + 2, text.indexOf("\n|", start)));
+        expect(intro.includes("only when collaborators are on"), `${page.join("/")}: support stages need collaborators`).toBe(
+          true,
+        );
+        const clause = intro.match(/shipped on only for ([^;)]+)/)?.[1];
+        expect(nameList(clause ?? ""), `${page.join("/")}: shipped on only for`).toEqual(shipsOn);
+      }
+    }
   });
 
   test("the pages that name the scopes running no Operation stage name every one", () => {
