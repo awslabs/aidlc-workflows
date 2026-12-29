@@ -18281,8 +18281,9 @@ function settleTurnedDown(
   const edited = { tail: `You've changed your copy since you asked, so I left it alone and I'm carrying on with it: ${shown}` };
   if (rejected === null || textFingerprint(rejected) !== copy) return edited;
   const unchanged = {
-    tail: "Your copy still has the text that was turned down, and I'm carrying on with it. " +
-      `To use the approved ${name}, ask the lead for ${name.endsWith("s") ? "them and save them" : "it and save it"} over ${shown}`,
+    // Kept over a newer text of the lead's: that one lies beside the copy, so there is none to ask for.
+    tail: "Your copy still has the text that was turned down, and I'm carrying on with it." + (inputsKeptOverNewer(record).includes(input) ? ""
+      : ` To use the approved ${name}, ask the lead for ${name.endsWith("s") ? "them and save them" : "it and save it"} over ${shown}`),
   };
   if (!first) return unchanged;
   try {
