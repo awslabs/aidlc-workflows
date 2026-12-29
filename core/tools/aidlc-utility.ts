@@ -4462,6 +4462,15 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
   return files;
 }
 
+// A registration file's value. Claude Code runs the hooks of a settings file that
+// starts with a byte order mark, so its two are read past it. Kiro CLI refuses
+// such an agent JSON file and Codex such a hooks.json, so every other file that
+// starts with one still counts as registering nothing.
+function hostRegistrationValue(projectDir: string, path: string): unknown {
+  const claudeSettings = ["settings.json", "settings.local.json"].some((name) => path === join(projectDir, ".claude", name));
+  return claudeSettings ? readJsonFile(path) : JSON.parse(readFileSync(path, "utf-8"));
+}
+
 // The native trust row's fix. A refresh names the harness: in a project already
 // set up, `config` alone at a terminal can walk the setup choices instead of
 // refreshing. The harness named is the one config reads the project as (its
@@ -4522,7 +4531,7 @@ function copyLaunchPreloadRow(projectDir: string): DoctorCheck | null {
     const files = [...hostRegistrationFiles(projectDir, harness, name), join(projectDir, harness, "settings.local.json")];
     const older = files.some((file) => {
       try {
-        return registrationCommands(JSON.parse(readFileSync(file, "utf-8"))).some((command) =>
+        return registrationCommands(hostRegistrationValue(projectDir, file)).some((command) =>
           launch.test(command) && !/aidlc-plugin-compose\.ts|[\\/]hooks[\\/]compose\.ts/.test(command) &&
           withoutBunLaunchOptions(command) === command
         );
@@ -4734,7 +4743,7 @@ export async function collectDoctorReport(
       for (const path of trustFiles) {
         if (!existsSync(path)) continue;
         try {
-          const parsed = JSON.parse(readFileSync(path, "utf-8"));
+          const parsed = hostRegistrationValue(projectDir, path);
           const before = commands.length;
           collectCommands(parsed);
           const allowed = (parsed as {
