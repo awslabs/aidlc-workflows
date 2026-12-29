@@ -1,5 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
 export { committedTextBytes } from "./aidlc-review-manifest.ts";
@@ -23496,11 +23496,8 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
-  let earlierOutputFiles = 0;
-  let earlierOutputBytes = 0;
   const embeddedGitPaths = new Set<string>();
   const excludedOutputPathspecs = new Set<string>();
   const excludedSymlinkPathspecs = new Set<string>();
@@ -23574,6 +23571,8 @@ function filesystemSourceIdentity(
     JSON.stringify([carriesWorkspaceShell, [...excludedPaths].sort(), symlinkTargetMode, dotnetOutputs]),
     (rel) => (carriesWorkspaceShell && rel.startsWith("aidlc/")) || exactPathExcluded(rel),
   );
+  // The earlier walk's .NET outputs count against the same bounds.
+  const earlierOutputPast = earlierOutputLimit(legacyMaxFiles, legacyMaxBytes, record.keep);
   const registry = sourceFingerprintRegistry(
     rootReal,
     carriesWorkspaceShell,
@@ -23740,12 +23739,8 @@ function filesystemSourceIdentity(
       return noteSourceFailure(false, "budget-bytes", `more than ${maxBytes} bytes of source`, rel);
     }
     if (earlierOutputDepth > 0) {
-      earlierOutputFiles += 1;
-      earlierOutputBytes += size;
-      if (earlierOutputFiles > legacyMaxFiles || earlierOutputBytes > legacyMaxBytes) {
-        const code = earlierOutputFiles > legacyMaxFiles ? "budget-files" : "budget-bytes";
-        return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
-      }
+      const code = earlierOutputPast(size);
+      if (code !== null) return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
     }
     if (sourceOnly) {
       sourceOnlyFiles += 1;
