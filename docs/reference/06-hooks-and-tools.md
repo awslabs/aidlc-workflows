@@ -69,7 +69,12 @@ died mid-stage. Both now carry ONE PreToolUse registration for those checks:
 the matcher-free `adapter codex guard-tool-call` group on Codex. The members are
 the same hooks in the same order, each running for the tools its own matcher
 selected, so a read reaches exactly the checks it reached before and only a
-write, a shell command or a dispatch reaches the plan-approval guard. Every
+write, a shell command or a dispatch reaches the plan-approval guard. On
+Windows Claude Code also runs shell commands through its `PowerShell` tool: the
+Claude row and every member that reads `Bash` match it too, and the group hands
+each member such a call as `Bash` marked `aidlc_shell: "powershell"`, as the
+Kiro and Copilot adapters mark theirs, so each guard reads the command as
+PowerShell runs it (#4698). Every
 member runs even after one refuses, as the host ran every hook; the call is
 refused when any member refuses, carrying each refusal once; and a member that
 fails on its own refuses nothing, exactly as its own failed process did. The
@@ -669,6 +674,13 @@ names one and that directory is not an AI-DLC project itself (no
 inside one, as a code repo cloned into the workspace does, the engine acts on
 that enclosing project, so its records never land in the code repo. A
 dispatcher whose own path names its project (the copy channel) keeps it.
+Doctor keeps the working directory. When that directory is not set up and sits
+in a git repo of its own below an AI-DLC project that has an intent and does
+not name the repo (in `repos.json` or an intent's repos), doctor's report opens
+with a line saying the project above does not list this repo, and offers both
+ways: work from that project, or run `config` in the repo
+(`separateParentProject` in `aidlc-separate-project.ts`). It does not call the
+project separate: the repo may be one of its repos not named yet.
 Kiro IDE sets no project variable. Its adapter uses the directory Kiro IDE ran
 the hook in (it does not read the payload's `cwd` field, see
 [kiro-ide-hook-payload.md](kiro-ide-hook-payload.md)) and hands that to the
@@ -3120,7 +3132,7 @@ The tool-as-actor half of the stage-protocol §13 learning ritual. `surface` pri
 | Subcommand | Purpose | Emits |
 |------------|---------|-------|
 | `surface --slug <stage-slug>` | Read-only (a `--correction-file` is read and removed). Print one candidate and one question for each correction the conductor passes (`--correction` or `--correction-file`), `You asked me to <it>. Keep that for next time?` with its exact options (`questions`), and none with no correction; the stage's `memory.md` diary is never offered, only counted (`memory_entries_total`) with its open questions listed (`parked_open_questions`). It also prints the surface-time `space` and `intent` and the `selections_file` path persist reads. The slug is the stage that just ran: the Current Stage, or a stage of the Construction checkpoint now at its approval (ready, not yet approved), which covers every stage its Unit walked while Current Stage waits on the first one, or a stage the one late approval names (`approve_together`: unit-major with Unit checkpoints off), or the stage the latest approval names, which takes a note the person gave with that approval until another approval is recorded | - |
-| `persist --slug <stage-slug> --selections-json <selections_file>` | Write each confirmed learning as a dated practice (default scope project) to the `project.md` / `team.md` memory file in the space bound when `surface` ran, with audit and locking pinned to that same surface-time space/intent; for a Sensor-binding learning, scaffold a project-tier manifest and append its id to the originating stage's `sensors:` frontmatter — both writes inside one `withAuditLock`. Refuses a selections file anywhere but the `selections_file` surface named for the picks' own space, intent, and stage, or one reached through a link | `RULE_LEARNED`, `SENSOR_PROPOSED` |
+| `persist --slug <stage-slug> --selections-json <selections_file>` | Write each confirmed learning as a dated practice (default scope project) to the `project.md` / `team.md` memory file in the space bound when `surface` ran, with audit and locking pinned to that same surface-time space/intent; for a Sensor-binding learning, scaffold a project-tier manifest and append its id to the originating stage's `sensors:` frontmatter — both writes inside one `withAuditLock`. Refuses a selections file anywhere but the `selections_file` surface named for the picks' own space, intent, and stage, or one reached through a link. A `project.md` / `team.md` reached through a link (its `memory` folder, a folder above it, or the file itself, dangling or not), or a hardlinked one, refuses the persist before any audit row or write | `RULE_LEARNED`, `SENSOR_PROPOSED` |
 
 A per-Unit stage keeps each Unit's notes in that Unit's own diary (`<record>/construction/<unit>/<stage>/memory.md`). For such a stage, `surface` takes the claimed checkout's Unit, else the one `--unit` names, else the only Unit whose Construction checkpoint is open, else under team ownership the Active Unit. It counts that Unit's diary and, in a stage diary kept from before the notes moved, the entries tagged with that Unit (`[unit <name>]` right after the timestamp) and those that name no Unit, leaving out the marked copies of a wave Unit's notes, so a later Unit's checkpoint does not count an earlier Unit's notes again. With no Unit it counts every diary of the stage. A stage that runs once counts, at one Unit's open checkpoint, that Unit's tagged entries and the untagged ones of its diary, and otherwise the whole diary. None of it becomes a question.
 

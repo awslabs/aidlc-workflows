@@ -63,6 +63,7 @@ import {
   pinNamedHarness,
   quoteCommandArgument,
   refuseLinkOnTheWay,
+  releasedHarnessData,
   resolveHarnessPath,
   resolveSkillsPath,
   runtimeHarnessDir,
@@ -1515,6 +1516,30 @@ export function personaTwinRels(harness: string, harnessDir: string, slug: strin
   return [];
 }
 
+// The agents whose Kiro IDE persona copy the release ships: only the ones a
+// stage reads inline, as the packager records them in harness.json
+// (personaTwins). A native engine reads its own release's record first, since
+// the project's file stays as an older release wrote it until the next config.
+// Null when neither records any (every other harness, or a tree from before
+// the record), and every twin is then expected.
+function shippedPersonaTwins(harnessRoot: string): ReadonlySet<string> | null {
+  const file = join(harnessRoot, "tools", "data", "harness.json");
+  const project = (): unknown => {
+    try {
+      return JSON.parse(readFileSync(file, "utf-8"));
+    } catch {
+      return null;
+    }
+  };
+  for (const data of [releasedHarnessData(file), project()]) {
+    const twins = isPlainObject(data) ? data.personaTwins : undefined;
+    if (Array.isArray(twins) && twins.length > 0 && twins.every((slug) => typeof slug === "string")) {
+      return new Set(twins);
+    }
+  }
+  return null;
+}
+
 // A Codex twin holds the persona in one TOML multi-line basic string
 // (developer_instructions). Fragment work runs on that string's text, so every
 // anchor resolves inside it; null when the file has no such string.
@@ -1653,19 +1678,22 @@ export function contributionSources(
   harnessDir: string,
 ): Map<string, ContributionSource> {
   const sources = new Map<string, ContributionSource>();
+  const shipped = shippedPersonaTwins(join(projectDir, harnessDir));
   if (existsSync(personasRoot)) {
     for (const file of readdirSync(personasRoot).filter((name) => name.endsWith(".md")).sort()) {
       const slug = file.replace(/\.md$/, "");
       try {
-        const twins = personaTwinRels(harness, harnessDir, slug).map((rel) => {
+        const twins = personaTwinRels(harness, harnessDir, slug).flatMap((rel) => {
           const path = join(projectDir, rel);
           let content: string | null = null;
           try {
             content = readFileSync(path, "utf-8").replace(/\r\n/g, "\n");
           } catch {
-            // Gone or unreadable: the twin is named when a fragment is recorded for it.
+            // Gone or unreadable: the twin is named when a fragment is recorded for it,
+            // unless the release ships none for this agent (a review-only agent on Kiro IDE).
+            if (shipped !== null && !shipped.has(slug)) return [];
           }
-          return { path, rel, content, toml: rel.endsWith(".toml") };
+          return [{ path, rel, content, toml: rel.endsWith(".toml") }];
         });
         const path = join(personasRoot, file);
         sources.set(slug, {
