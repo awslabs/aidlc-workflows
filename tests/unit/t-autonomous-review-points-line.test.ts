@@ -15,328 +15,22 @@
 // fixture, in a chat of its own, and the person's words and the lines a hook
 // shows go through the shipped hooks.
 
-import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
+import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import {
-  AIDLC_SRC,
-  cleanupTestProject,
-  createOrchestrationTestProject,
-  runOrchestrateNext,
-  seedAnsweredUnitQuestions,
-  seedBoltDag,
-  seededRecordDir,
-  seededStateFile,
-} from "../harness/fixtures.ts";
-import { noListLine, noListRow, oneLine, type Place, severalLine, STATUS_LABEL, statusRow } from "../harness/review-points-words.ts";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { seedAnsweredUnitQuestions, seededStateFile } from "../harness/fixtures.ts";
+import { ANSWER, atStage, chatEnv, completedAt, completes, CRITICAL, drop, FIRST, HERE, humanTurn, jsonOf, JUMP, kept, keptSince, logged, LOGGED, MAJOR, MINOR, movesOn, next, notices, OTHER, pointRows, proj, project, repair, reviewPass, reviewUnfinished, run, SECOND, SESSION, setting, shellHook, shows, SLUG, spendReviews, STAGES, status, stopHook, TERMINAL, tick, unitVerb, writeUnitArtifacts } from "../harness/review-points-run.ts";
+import { noListLine, noListRow, oneLine, severalLine, severalNoListLine, statusRow, type Place } from "../harness/review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import {
-  artifactFilename,
-  auditBlockField,
-  findStageBySlug,
-  readAuditShardEvents,
-} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { findStageBySlug } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { addPendingPersonLines, sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { approvalDispositionField, readReviewArtifactContexts } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 
-// The stage's checks are not this file's subject (t-checks-before-review).
-process.env.AIDLC_DISABLE_SENSORS = "1";
-
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+afterEach(drop);
 
-const BUN = process.execPath;
-const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
-const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
-const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
-const UTILITY = join(AIDLC_SRC, "tools", "aidlc-utility.ts");
-const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
-const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
-const SLUG = "functional-design";
-const SECOND = "nfr-requirements";
-const FIRST = "platform-foundation";
-const OTHER = "orders-api";
-const SEPARATOR = "\u2014";
-const STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"];
-const SESSION = "01995000-7a11-7000-8000-000000004072";
-
-const HERE: Place = { stage: SLUG, unit: FIRST };
 const LINE_MAX_BYTES = 1200;
-
-// --- The set-up -------------------------------------------------------------
-
-type Autonomy = "autonomous" | "gated";
-type Walk = "unit-major" | "stage-major without skeleton";
-
-// The issue's workflow: classic, solo, checkpoints on, serial, in its first
-// per-Unit stage; one Unit at a time, or stage by stage as a wave.
-function state(autonomy: Autonomy, walk: Walk): string {
-  const stageMajor = walk !== "unit-major";
-  return `# AI-DLC State Tracking
-
-## Project Information
-- **Project**: review points under Continue automatically
-- **Project Type**: Greenfield
-- **Scope**: classic
-- **State Version**: 8
-
-## Runtime State
-- **Revision Count**: 0
-- **Skeleton Stance**: off
-- **Construction Iteration**: ${stageMajor ? "stage-major" : "unit-major"}
-- **Unit Ownership**: solo
-- **Construction Checkpoints**: enabled
-- **Construction Execution**: ${stageMajor ? "swarm" : "serial"}
-- **Construction Autonomy Mode**: ${autonomy}
-
-## Scope Configuration
-- **Stages to Execute**: all
-- **Stages to Skip**: none
-- **Depth**: Standard
-- **Test Strategy**: Standard
-
-## Stage Progress
-
-### CONSTRUCTION PHASE
-${STAGES.map((stage) => `- [${stage === SLUG ? "-" : " "}] ${stage} ${SEPARATOR} EXECUTE`).join("\n")}
-- [ ] build-and-test ${SEPARATOR} EXECUTE
-
-## Current Status
-- **Lifecycle Phase**: CONSTRUCTION
-- **Current Stage**: ${SLUG}
-- **Status**: Running
-`;
-}
-
-// A chat of its own, so nothing of the machine the test runs on names one.
-function chatEnv(more: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_SESSION_OVERRIDE_SOURCE: "payload", ...more };
-  delete env.AWS_AIDLC_DEFAULT_SCOPE;
-  if (more.CLAUDE_CODE_ENTRYPOINT === undefined) delete env.CLAUDE_CODE_ENTRYPOINT;
-  return env;
-}
-const TERMINAL = { CLAUDE_CODE_ENTRYPOINT: "cli" };
-
-function run(tool: string, args: string[], proj: string, env = chatEnv()): { rc: number; out: string } {
-  const r = spawnSync(BUN, [tool, ...args, "--project-dir", proj], {
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env,
-  });
-  return { rc: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
-}
-
-function jsonOf(out: string): Record<string, unknown> {
-  const line = out.trim().split("\n").reverse().find((l) => l.trim().startsWith("{"));
-  return line ? JSON.parse(line) as Record<string, unknown> : {};
-}
-
-function next(proj: string, env = chatEnv()): Record<string, unknown> {
-  const result = runOrchestrateNext(ORCHESTRATE, proj, [], { env });
-  expect(result.directive, result.out).not.toBeNull();
-  return result.directive ?? {};
-}
-
-const notices = (step: Record<string, unknown>): string[] =>
-  Array.isArray(step.change_notices) ? step.change_notices.map(String) : [];
-
-// unit complete's artifact check is a subject here, so the suite-wide
-// artifact-guard skip is cleared per spawn, as in t260.
-function unitVerb(proj: string, action: string, at: Place = HERE, extra: string[] = [], env = chatEnv()): { rc: number; out: string } {
-  const own = { ...env };
-  delete own.AIDLC_SKIP_ARTIFACT_GUARD;
-  return run(STATE, ["unit", action, "--stage", at.stage, "--unit", at.unit, ...extra], proj, own);
-}
-
-function writeUnitArtifacts(proj: string, at: Place = HERE): void {
-  const dir = join(seededRecordDir(proj), "construction", at.unit, at.stage);
-  mkdirSync(dir, { recursive: true });
-  for (const name of findStageBySlug(at.stage)!.produces ?? []) {
-    writeFileSync(join(dir, artifactFilename(name)), `# ${name}\n${at.unit} design\n`, "utf-8");
-  }
-}
-
-type Row = readonly [severity: string, finding: string];
-// How the Prior findings table of a later pass reports the earlier points.
-type Prior = ReadonlyArray<readonly [id: string, now: "Fixed" | "Still applies"]>;
-
-const findingsBody = (rows: readonly Row[], prior: Prior, artifact: string): string =>
-  "**Prior findings**\n\n| ID | Now | Severity | Note |\n|---|---|---|---|\n" +
-  prior.map(([id, now]) => `| ${id} | ${now} |  |  |\n`).join("") +
-  "\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
-  rows.map(([severity, finding]) => `| ${severity} | ${artifact} | ${finding} | Settle it. |\n`).join("");
-
-// One review pass through the logger: the request, the reviewer's file, the
-// verdict. `body` replaces the two findings tables; `asked` names the message
-// the person asked for a pass past the budget in.
-function reviewPass(
-  proj: string, iteration: number, verdict: "READY" | "NOT-READY", rows: readonly Row[],
-  options: { at?: Place; prior?: Prior; body?: string; asked?: string } = {},
-): void {
-  const at = options.at ?? HERE;
-  const stage = findStageBySlug(at.stage)!;
-  const reviewer = stage.reviewer!;
-  const args = ["review", "--stage", at.stage, "--reviewer", reviewer, "--unit", at.unit, "--iteration", String(iteration)];
-  const requested = run(LOG, [...args, ...(options.asked ? ["--person-asked", "--message", options.asked] : [])], proj);
-  expect(requested.rc, requested.out).toBe(0);
-  const { reviewFile: file } = jsonOf(requested.out) as { reviewFile: string };
-  mkdirSync(dirname(join(proj, file)), { recursive: true });
-  writeFileSync(join(proj, file), `**Verdict:** ${verdict}\n**Reviewer:** ${reviewer}\n**Iteration:** ${iteration}\n\n` +
-    `### Findings\n\n${options.body ?? findingsBody(rows, options.prior ?? [], artifactFilename(stage.produces![0]))}`);
-  const recorded = run(LOG, [...args, "--verdict", verdict], proj);
-  expect(recorded.rc, recorded.out).toBe(0);
-}
-
-// The agent works on a document between two passes, as the issue's run did.
-function repair(proj: string, at: Place = HERE): void {
-  const name = artifactFilename(findStageBySlug(at.stage)!.produces![0]);
-  writeFileSync(join(seededRecordDir(proj), "construction", at.unit, at.stage, name), `# ${name}\n${at.unit} design, repaired\n`, "utf-8");
-}
-
-function hook(proj: string, name: string, payload: Record<string, unknown>, env = chatEnv()): string {
-  const own: NodeJS.ProcessEnv = { ...env, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj };
-  delete own.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
-  const result = spawnSync(BUN, [DISPATCHER, "engine", "hook", name], {
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: own,
-    input: JSON.stringify({ session_id: SESSION, cwd: proj, ...payload }),
-  });
-  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
-  return result.stdout.trim();
-}
-
-// The person types `prompt`; the shipped human-turn hook keeps it. Returns the
-// id of the message it kept.
-function humanTurn(proj: string, prompt: string): string {
-  hook(proj, "record-human-turn", { hook_event_name: "UserPromptSubmit", prompt });
-  const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
-  const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
-  expect(id).not.toBeNull();
-  return id as string;
-}
-
-// What Claude Code's terminal shows after a shell call, and when the turn ends.
-const shellHook = (proj: string, more: NodeJS.ProcessEnv = TERMINAL): string => hook(proj, "rebuild-stage-graph", {
-  hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "git status --short" },
-  tool_response: { stdout: "", stderr: "", interrupted: false },
-}, chatEnv(more));
-const stopHook = (proj: string, more: NodeJS.ProcessEnv = TERMINAL): string =>
-  hook(proj, "continue-workflow", { hook_event_name: "Stop", stop_hook_active: true }, chatEnv(more));
-const shows = (line: string): string => JSON.stringify({ systemMessage: line });
-
-// The lines the chat keeps for the person's reply.
-function kept(proj: string): string[] {
-  const path = `${sessionRecordPath(proj, SESSION)}.person-lines`;
-  if (!existsSync(path)) return [];
-  return (JSON.parse(readFileSync(path, "utf-8")) as { lines: Array<{ line: string; reply?: true }> }).lines
-    .filter((entry) => entry.reply === true).map((entry) => entry.line);
-}
-
-// When the chat's waiting line says the first of its stages was completed.
-function keptSince(proj: string): number {
-  return (JSON.parse(readFileSync(`${sessionRecordPath(proj, SESSION)}.person-lines`, "utf-8")) as { lines: Array<{ at: number; reply?: true }> })
-    .lines.find((entry) => entry.reply === true)!.at;
-}
-const completedAt = (proj: string, at: Place): number => Date.parse(readAuditShardEvents(proj).filter((row) =>
-  row.event === "UNIT_COMPLETED" && auditBlockField(row.block, "Stage") === at.stage && auditBlockField(row.block, "Unit") === at.unit).at(-1)!.timestamp);
-
-// The question the agent logs before it asks it in its own words.
-function logged(proj: string, env = chatEnv()): Record<string, unknown> {
-  const asked = run(LOG, ["decision", "--stage", SECOND, "--decision", "Which limit do you want?", "--options", "Ten,Twenty"], proj, env);
-  expect(asked.rc, asked.out).toBe(0);
-  return jsonOf(asked.out);
-}
-
-// The engine's times are to the second: what comes after counts from the next.
-const tick = () => Bun.sleepSync(1100);
-
-let proj = "";
-afterEach(() => {
-  if (proj) cleanupTestProject(proj);
-  proj = "";
-});
-
-function project(autonomy: Autonomy = "autonomous", walk: Walk = "unit-major", units: string[] = [FIRST, OTHER]): string {
-  proj = createOrchestrationTestProject();
-  writeFileSync(seededStateFile(proj), state(autonomy, walk), "utf-8");
-  seedBoltDag(proj, units);
-  appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, proj);
-  return proj;
-}
-
-// A setting of this piece of work, as the config setter writes it.
-function setting(name: string, value: string): void {
-  const path = seededStateFile(proj);
-  writeFileSync(path, readFileSync(path, "utf-8").replace("- **Revision Count**: 0", `- **Revision Count**: 0\n- **${name}**: ${value}`), "utf-8");
-}
-
-// The Unit's turn on a stage: routed there, its files written.
-function atStage(at: Place = HERE): void {
-  const step = next(proj);
-  expect(step).toMatchObject({ kind: "run-stage", stage: at.stage, unit: at.unit });
-  writeUnitArtifacts(proj, at);
-}
-
-// Two passes, both NOT-READY: the points of the first still apply at the second.
-function spendReviews(first: readonly Row[], second: readonly Row[], at: Place = HERE): void {
-  reviewPass(proj, 1, "NOT-READY", first, { at });
-  repair(proj, at);
-  reviewPass(proj, 2, "NOT-READY", second, {
-    at, prior: first.map((_, index) => [`R-0${index + 1}`, "Still applies"] as const),
-  });
-}
-
-// A review asked for twice whose reviewer gave no result: the fallback the
-// reviewer protocol records, no reviewer's verdict.
-function reviewUnfinished(iteration: number): void {
-  const args = ["review", "--stage", SLUG, "--reviewer", findStageBySlug(SLUG)!.reviewer!, "--unit", FIRST, "--iteration", String(iteration)];
-  for (const more of [[], ["--retry-pending"], ["--verdict", "NOT-READY"]]) {
-    const step = run(LOG, [...args, ...more], proj);
-    expect(step.rc, step.out).toBe(0);
-  }
-}
-
-// The Unit's stage completes as `next` names it, and nothing stops the walk.
-function completes(at: Place = HERE, env = chatEnv()): Record<string, unknown> {
-  const step = next(proj, env);
-  expect(step.kind, JSON.stringify(step)).toBe("print");
-  expect(String(step.message)).toContain("its completion is not recorded");
-  expect(step.offers).toBeUndefined();
-  expect(unitVerb(proj, "start", at, [], env).rc).toBe(0);
-  const done = unitVerb(proj, "complete", at, [], env);
-  expect(done.rc, done.out).toBe(0);
-  return jsonOf(done.out);
-}
-
-function movesOn(stage = SECOND, env = chatEnv()): Record<string, unknown> {
-  const after = next(proj, env);
-  expect(after, JSON.stringify(after).slice(0, 400)).toMatchObject({ kind: "run-stage", stage, unit: FIRST });
-  return after;
-}
-
-function status(env = chatEnv()): string {
-  const shown = run(UTILITY, ["status"], proj, env);
-  expect(shown.rc, shown.out).toBe(0);
-  return shown.out;
-}
-
-// The rows under the label, as the person reads them.
-function pointRows(out: string): string[] {
-  const rows = out.split("\n");
-  const at = rows.findIndex((row) => row.startsWith(STATUS_LABEL));
-  if (at === -1) return [];
-  const first = rows[at].slice(STATUS_LABEL.length).trim();
-  const rest: string[] = [];
-  for (const row of rows.slice(at + 1)) {
-    if (!/^ {16}\S/.test(row)) break;
-    rest.push(row.trim());
-  }
-  return [first, ...rest];
-}
-
-const MAJOR: Row = ["Major", "No limit is set on failed sign-ins."];
-const LOGGED: Row = ["Major", "Card numbers are written to the log."];
-const ANSWER: Row = ["Major", "No answer time is set for the payment call."];
-const CRITICAL: Row = ["Critical", "Refunds can exceed the payment."];
-const MINOR: Row = ["Minor", "A heading is misspelled."];
 
 describe("t-autonomous-review-points-line: the run goes on and the line is kept once", () => {
   test("three Major points at the last pass: the stage completes, the walk moves on, and one line names them", () => {
@@ -385,7 +79,7 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
     expect(kept(proj)).toEqual([
       oneLine(proj, HERE, "1 critical and 3 major points", ["R-01", "R-02", "R-03", "R-04"], 1),
     ]);
-    cleanupTestProject(proj);
+    drop();
     project();
     atStage();
     reviewPass(proj, 1, "NOT-READY", [MAJOR, LOGGED, ANSWER, MAJOR, LOGGED, ANSWER, MAJOR]);
@@ -425,8 +119,7 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
       movesOn();
       expect(kept(proj)).toEqual([noListLine(proj, HERE, 1)]);
       expect(pointRows(status())).toEqual([noListRow(proj, HERE, 1)]);
-      cleanupTestProject(proj);
-      proj = "";
+      drop();
     }
   });
 
@@ -464,7 +157,7 @@ describe("t-autonomous-review-points-line: several stages before the person is b
     ])]);
   });
 
-  test("a stage whose review gave no list keeps its own line beside the others", () => {
+  test("a stage whose review gave no list stands in the one line as that", () => {
     project();
     atStage();
     reviewPass(proj, 1, "NOT-READY", [], { body: "The rules document misses the main rule; this blocks.\n" });
@@ -473,15 +166,18 @@ describe("t-autonomous-review-points-line: several stages before the person is b
     atStage(second);
     reviewPass(proj, 1, "NOT-READY", [CRITICAL], { at: second });
     completes(second);
-    const own = oneLine(proj, second, "1 critical point", ["R-01 (critical: Refunds can exceed the payment)"], 1);
-    expect(kept(proj)).toEqual([noListLine(proj, HERE, 1), own]);
-    const third: Place = { stage: "nfr-design", unit: FIRST };
-    atStage(third);
-    reviewPass(proj, 1, "NOT-READY", [MAJOR], { at: third });
-    completes(third);
-    expect(kept(proj)).toEqual([noListLine(proj, HERE, 1), severalLine([
-      points(second, "1 critical: R-01"), points(third, "1 major: R-01"),
-    ])]);
+    expect(kept(proj)).toEqual([severalLine([{ ...HERE, points: null }, points(second, "1 critical: R-01")])]);
+  });
+
+  test("several stages, and no review of theirs gave a list: one line that says so", () => {
+    project();
+    const second: Place = { stage: SECOND, unit: FIRST };
+    for (const at of [HERE, second]) {
+      atStage(at);
+      reviewPass(proj, 1, "NOT-READY", [], { at, body: "This blocks.\n" });
+      completes(at);
+    }
+    expect(kept(proj)).toEqual([severalNoListLine([HERE, second])]);
   });
 
   test("a wave: two Units of one stage are one line", () => {
@@ -674,8 +370,7 @@ describe("t-autonomous-review-points-line: status lists the points while they ar
         Stage: SLUG, "Gate Stages": SLUG, Unit: FIRST, "User Input": "Approve", "Review Finding Dispositions": recorded!,
       }, proj);
       expect(pointRows(status())).toEqual([]);
-      cleanupTestProject(proj);
-      proj = "";
+      drop();
     }
   });
 

@@ -23,17 +23,24 @@ export const oneLine = (proj: string, at: Place, points: string, named: readonly
 export const noListLine = (proj: string, at: Place, review: number): string =>
   `I finished ${stageName(at.stage)} for ${at.unit} and went on, though its last review says it is not ready. ` +
   `It gave no list of points I can name; read it in ${reviewFile(proj, at, review)}. ${ONE_FIXED}`;
-// Several stages: still one line. `more` is how many it counts without naming.
-export const severalLine = (places: ReadonlyArray<Place & { points: string }>, more = 0): string =>
+// Several stages: still one line. `more` is how many it counts without naming;
+// a place with no points is one whose review gave no list.
+export const severalLine = (places: ReadonlyArray<Place & { points: string | null }>, more = 0): string =>
   "I finished these and went on, with points their reviews left open: " +
   listed([
-    ...places.map((at) => `${stageName(at.stage)} for ${at.unit} (${at.points})`),
+    ...places.map((at) => `${stageName(at.stage)} for ${at.unit} (${at.points ?? "not ready, no list of points"})`),
     ...(more > 0 ? [`${more} more`] : []),
   ]) +
   `. Ask for the status to see what each point is and where its review is. ${FIXED}`;
+// Several stages, and no review of theirs gave a list.
+export const severalNoListLine = (places: readonly Place[]): string =>
+  "I finished these and went on, though their last reviews say they are not ready: " +
+  `${listed(places.map((at) => `${stageName(at.stage)} for ${at.unit}`))}. They gave no list of points I can name. ` +
+  `Ask for the status to see where each review is. ${FIXED}`;
 export const STATUS_LABEL = "Points open:";
 export const statusRow = (proj: string, at: Place, points: string, named: readonly string[], review: number): string =>
   `${stageName(at.stage)} for ${at.unit}, ${points}: ${named.join(", ")}; review in ${reviewFile(proj, at, review)}`;
 // The same row where the review gave no list that can be named.
 export const noListRow = (proj: string, at: Place, review: number): string =>
-  `${stageName(at.stage)} for ${at.unit}; review in ${reviewFile(proj, at, review)}`;
+  `${stageName(at.stage)} for ${at.unit}, its last review says it is not ready and gave no list of points; ` +
+  `review in ${reviewFile(proj, at, review)}`;
