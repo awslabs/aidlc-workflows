@@ -1577,21 +1577,27 @@ function activeWorkflowDependencyViolations(
 
 // The same check, with the plugin each dependency needs, for a command that
 // says what a selection change stops instead of refusing it.
+// `owners` names who owns each scope and stage when the caller has read them
+// from the project's own folders (plugin sync, which works on the project it
+// is given); without it they come from the install this tool runs from.
 export function activeWorkflowPluginDependencies(
   projectDir: string,
   enabled: ReadonlySet<string>,
+  owners?: { scopes: ReadonlyMap<string, string>; stages: ReadonlyMap<string, string> },
 ): Array<{ plugin: string; workflow: string; text: string }> {
   const violations: Array<{ plugin: string; workflow: string; text: string }> = [];
-  const scopeOwner = new Map<string, string>();
-  for (const [name, meta] of Object.entries(loadScopeMetadataAll())) {
-    scopeOwner.set(name, meta.plugin ?? "aidlc");
-  }
+  const scopeOwner = new Map<string, string>(owners?.scopes);
   // Mirror stageEnabledBySelection: initialization stages are always enabled,
   // so they can never strand a plan regardless of the selection.
-  const stageOwner = new Map<string, string>();
-  for (const stage of loadStageGraphAll()) {
-    if (stage.phase === "initialization") continue;
-    stageOwner.set(stage.slug, stage.plugin ?? "aidlc");
+  const stageOwner = new Map<string, string>(owners?.stages);
+  if (owners === undefined) {
+    for (const [name, meta] of Object.entries(loadScopeMetadataAll())) {
+      scopeOwner.set(name, meta.plugin ?? "aidlc");
+    }
+    for (const stage of loadStageGraphAll()) {
+      if (stage.phase === "initialization") continue;
+      stageOwner.set(stage.slug, stage.plugin ?? "aidlc");
+    }
   }
   for (const space of listSpaces(projectDir)) {
     for (const intent of listIntents(projectDir, space.name)) {

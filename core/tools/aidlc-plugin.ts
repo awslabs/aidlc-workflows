@@ -26,6 +26,7 @@ import {
   committedTextBytes,
   errorMessage,
   escapeRegex,
+  frontmatterBlock,
   isPlainObject,
   loadStageGraphAll,
   parseArgs,
@@ -35,6 +36,7 @@ import {
   pluginsEnabled,
   releaseAuditLock,
   resolveProjectDir,
+  scalarField,
   validScopes,
 } from "./aidlc-lib.ts";
 import { removeOrphanProducesKinds } from "./aidlc-plugin-produces-kinds.ts";
@@ -799,6 +801,40 @@ export function discoverPluginInventory(
 
 function harnessDataDir(projectDir: string, harnessDir: string): string {
   return join(projectDir, harnessDir, "tools", "data");
+}
+
+// Which plugin owns each stage and scope composed into this project, read from
+// the project's own graph and scope files: sync works on the project it is
+// given, which need not be the install this code runs from. Core's own are
+// left out; an unreadable file names no owner.
+function projectPluginOwners(
+  projectDir: string,
+  harnessDir: string,
+): { scopes: Map<string, string>; stages: Map<string, string> } {
+  const stages = new Map<string, string>();
+  const scopes = new Map<string, string>();
+  try {
+    const graph = readJson(join(harnessDataDir(projectDir, harnessDir), "stage-graph.json"));
+    for (const node of Array.isArray(graph) ? graph : []) {
+      if (!isPlainObject(node) || node.phase === "initialization") continue;
+      if (typeof node.slug === "string" && typeof node.plugin === "string") stages.set(node.slug, node.plugin);
+    }
+  } catch {
+    // No graph: no composed stage to strand.
+  }
+  const scopesDir = join(projectDir, harnessDir, "scopes");
+  for (const file of existsSync(scopesDir) ? readdirSync(scopesDir).sort() : []) {
+    if (!file.endsWith(".md")) continue;
+    try {
+      const fm = frontmatterBlock(readFileSync(join(scopesDir, file), "utf-8")) ?? "";
+      const name = scalarField(fm, "name");
+      const plugin = scalarField(fm, "plugin");
+      if (name && plugin) scopes.set(name, plugin);
+    } catch {
+      // An unreadable scope file names no owner.
+    }
+  }
+  return { scopes, stages };
 }
 
 function parseStamp(path: string): CompositionStamp | null {
@@ -3698,6 +3734,31 @@ async function syncPluginsLocked(
     );
   }
   const pruned = prune ? missing : [];
+  // A pruned plugin's stages and scopes leave the graph, so open work that
+  // still needs one can no longer carry on, skip that stage or jump past it,
+  // and doctor finds nothing wrong. The check plugin select refuses on, read
+  // here before anything is removed. A live run pruned a plugin whose stage a
+  // piece of work was waiting at: every later step answered "resolved by
+  // routing but not found in the compiled graph".
+  if (pruned.length > 0) {
+    const { activeWorkflowPluginDependencies } = await import("./aidlc-utility.ts");
+    const going = new Set(pruned);
+    const stranded = activeWorkflowPluginDependencies(
+      projectDir,
+      new Set(["aidlc"]),
+      projectPluginOwners(projectDir, harnessDir),
+    ).filter((dependency) => going.has(dependency.plugin));
+    if (stranded.length > 0) {
+      throw new Error(
+        `plugin sync --prune-missing refused: removing ${[...new Set(stranded.map((dependency) => dependency.plugin))].join(", ")} ` +
+          `would strand ${stranded.length} active workflow dependency(ies):\n` +
+          stranded.map((dependency) => `  - ${dependency.text}`).join("\n") +
+          `\nComplete or archive the workflow(s) first (\`${entrySkillInvocation()} intent archive <name>\`; a parked workflow ` +
+          `still needs its plugin when it resumes), then re-run \`${aidlcInvocation()} engine plugin sync --prune-missing\`. ` +
+          "To keep the plugin instead, leave it as it is, or install it in your host again.",
+      );
+    }
+  }
   announcePrune(argv, pruned);
   if (
     pruned.length === 0 &&
