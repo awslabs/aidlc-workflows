@@ -1103,11 +1103,13 @@ export function planQuestionBoxAsAsked(projectDir: string, payload: string): str
 // The agent retold a gate's lines for the person beside the box, and opened the
 // box before it said what the stage produced. On every Claude Code entry the
 // box that asks a stage's approval shows the gate's line of what the stage
-// produced under the agent's question (openGateProducedLine in
-// aidlc-orchestrate.ts); the step still carries that line. The gate's other
-// lines go in the box only on the interactive CLI, unattended aside: there the
+// produced under the agent's question and, at the approval that takes the work
+// into Operation, the line that says so (openGateBoxLines in
+// aidlc-orchestrate.ts). The step still carries the first; the second it carries
+// only where this function says no. The gate's notices go in the box only on
+// the interactive CLI, unattended aside: there the
 // gate step keeps them for the chat (prepareEmission), the box shows them after
-// that line, its answer takes them off the list, and the shell and Stop hooks
+// those lines, its answer takes them off the list, and the shell and Stop hooks
 // show a kept line beside the box. Elsewhere the step carries them as before.
 export function gateNoticesInBox(projectDir: string): boolean {
   return runtimeHarnessName(projectDir) === "claude" && process.env.CLAUDE_CODE_ENTRYPOINT === "cli" &&
@@ -1215,15 +1217,15 @@ function engineQuestionBox(projectDir: string, session: string, question: string
 // The box and what goes under it, when it is one single-choice question while a
 // stage awaits approval, and none of the engine's own questions whose text a
 // reader matches (engineQuestionBox):
-// the line of what the stage produced (`produced`, read for a box that asks the
-// gate, gateBoxAsked) unless the agent's question holds it, then, on the
+// the lines of openGateBoxLines (`produced`, read for a box that asks the gate,
+// gateBoxAsked), each unless the agent's question holds it, then, on the
 // interactive CLI, the chat's kept lines and the lines kept for the reply
 // (markedLinesMessage), which the answer takes.
 function gateNoticeLines(
   projectDir: string,
   toolInput: unknown,
   session: unknown,
-  produced?: (state: string) => string | null,
+  produced?: (state: string) => string[],
 ): { box: BoxQuestion; produced: string[]; lines: string[]; said: () => void; reply: string[]; take: () => void } | null {
   if (typeof session !== "string" || session === "") return null;
   const box = singleBoxQuestion(toolInput);
@@ -1232,13 +1234,14 @@ function gateNoticeLines(
     const state = runStateContent(projectDir);
     if (state === null || !parseCheckboxes(state).some((line) => line.state === "awaiting-approval")) return null;
     if (engineQuestionBox(projectDir, session, box.question)) return null;
-    let line: string | null = null;
+    let own: string[] = [];
     try {
-      line = produced !== undefined && asksOpenGate(projectDir, box, state) ? produced(state) : null;
+      if (produced !== undefined && asksOpenGate(projectDir, box, state)) {
+        own = produced(state).filter((line) => !box.question.includes(line));
+      }
     } catch {
-      // The box as it would be without it.
+      // The box as it would be without them.
     }
-    const own = line !== null && !box.question.includes(line) ? [line] : [];
     const none = { lines: [], said: () => {}, take: () => [] };
     const inBox = gateNoticesInBox(projectDir);
     const kept = inBox ? pendingPersonLines(projectDir, session, { ordinaryOnly: true }) : none;
@@ -1249,16 +1252,16 @@ function gateNoticeLines(
   });
 }
 
-// The question as the box shows it: the line of what the stage produced, the
-// gate's lines and the lines kept for the reply after them, when they fit. The
-// line of what the stage produced gives way first: past the room the box is
-// the one shown without it (the gate's lines and the reply lines), then that
-// line with the gate's lines alone, then the gate's lines alone, the reply
-// lines waiting for the Stop hook. Null when the gate's own do not fit, or when
+// The question as the box shows it: the lines of openGateBoxLines, the gate's
+// lines and the lines kept for the reply after them, when they fit. The first
+// give way before the others, in their order: what the stage produced, which the
+// step still carries, then the line on Operation. Past the room without them too,
+// the same is tried with the gate's lines alone, the reply lines waiting for the
+// Stop hook. Null when the gate's own do not fit, or when
 // there is nothing else and the reply lines do not fit, so the box goes out as
 // written and the lines wait.
 function boxQuestionWithLines(found: NonNullable<ReturnType<typeof gateNoticeLines>>): string | null {
-  const variants = found.produced.length > 0 ? [found.produced, []] : [[]];
+  const variants = [...found.produced.map((_, at) => found.produced.slice(at)), []];
   for (const produced of found.reply.length > 0 ? variants : []) {
     const all = [found.box.question, ...produced, ...found.lines, ...found.reply].join("\n\n");
     if (all.length <= BOX_QUESTION_MAX_CHARS) return all;
@@ -1276,7 +1279,7 @@ export function gateNoticeBoxInput(
   projectDir: string,
   toolInput: unknown,
   session: unknown,
-  produced?: (state: string) => string | null,
+  produced?: (state: string) => string[],
 ): Record<string, unknown> | null {
   try {
     const found = gateNoticeLines(projectDir, toolInput, session, produced);

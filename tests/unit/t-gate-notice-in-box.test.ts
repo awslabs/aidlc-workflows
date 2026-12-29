@@ -1,4 +1,4 @@
-// covers: function:gateNoticesInBox, function:gateNoticeBoxInput, function:gateNoticeBoxShown, function:gateBoxAsked, function:openGateProducedLine, subcommand:aidlc-orchestrate:report
+// covers: function:gateNoticesInBox, function:gateNoticeBoxInput, function:gateNoticeBoxShown, function:gateBoxAsked, function:openGateBoxLines, subcommand:aidlc-orchestrate:report
 //
 // t-gate-notice-in-box: on Claude Code's interactive CLI a stage gate's own lines for the person (the no-git line, a
 // review that did not finish) were handed to the agent to say as written, and the agent retold them in its own words
@@ -22,6 +22,7 @@ import { basename, dirname, join } from "node:path";
 import { STAGE } from "../harness/aidlc-answers-corpus.ts";
 import { DISPATCHER, env, exec, next, ORCHESTRATE, reviewedStage, say, SESSION, unaskedStage } from "../harness/aidlc-input-corpus.ts";
 import { cleanupTestProject, createOrchestrationTestProject, FIXTURES_DIR, seededRecordDir } from "../harness/fixtures.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { addPendingPersonLines, auditBlockField, composeGateOpen, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { composerProposalPath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { openPlanQuestion } from "../../dist/claude/.claude/tools/aidlc-question-store.ts";
@@ -759,6 +760,86 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
     expect(beforeBox(proj, gateBox())?.question).toContain(LANDED);
     expect(stopped(proj)).toBe(shownAtStop());
     expect(waits(proj)).toBe(false);
+  });
+});
+
+// The agent left the line that approving takes the work into Operation unsaid before the box, so the tool draws it there.
+describe("t-gate-notice-in-box: the approval that takes the work into Operation", () => {
+  const INTO_OPERATION = "Approving moves the work from Construction into Operation: " +
+    "Deployment Pipeline, Environment Provisioning, Deployment Execution, then 4 more stages.";
+
+  // The work of state-construction.md with `stage`'s approval open (`mark` "-": its work done and its approval
+  // still to open) and its document written.
+  async function atConstructionGate(stage: "build-and-test" | "ci-pipeline", granted = false, mark = "?"): Promise<string> {
+    const proj = createOrchestrationTestProject();
+    projects.push(proj);
+    const state = readFileSync(join(FIXTURES_DIR, "state-construction.md"), "utf-8")
+      .replace("- **Revision Count**: 0", `- **Revision Count**: 0\n- **Construction Autonomy Mode**: ${granted ? "autonomous" : "gated"}`)
+      .replace("- [-] functional-design", "- [x] functional-design")
+      .replace(`- [ ] ${stage}`, `- [${mark}] ${stage}`)
+      .replace("- **Current Stage**: functional-design", `- **Current Stage**: ${stage}`);
+    expect(state).toContain(`- [${mark}] ${stage}`);
+    await unaskedStage(proj, {
+      state, stage, phase: "construction",
+      files: stage === "ci-pipeline" ? { "ci-config.md": "# CI configuration\n" } : { "test-results.md": "# Test results\n" },
+    });
+    if (granted) appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, proj);
+    return proj;
+  }
+  // The fixture asked no stage questions, so the step does not wait for their summary.
+  const shownAgain = async (proj: string, extra: Record<string, string>): Promise<Step | null> =>
+    (await next(proj, [], { env: { ...extra, AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1" } })).directive as Step | null;
+  const paragraphs = (proj: string, extra: Record<string, string>, question = QUESTION): string[] =>
+    (beforeBox(proj, gateBox(question), extra)?.question ?? "").split("\n\n");
+
+  test("the box says it after what the stage produced; in the terminal the step no longer hands it to the agent", async () => {
+    const proj = await atConstructionGate("ci-pipeline");
+    const step = await shownAgain(proj, CLI);
+    expect(step?.gate_only, JSON.stringify(step)).toBe(true);
+    expect(heard(step)).not.toContain("into Operation");
+    const [question, produced, line] = paragraphs(proj, CLI);
+    expect(question).toBe(QUESTION);
+    expect(produced).toStartWith("CI Pipeline is ready for your review. It produced ci-config.md, in ");
+    expect(line).toBe(INTO_OPERATION);
+  });
+
+  test("the report that opens the approval hands it to the agent outside the terminal only", async () => {
+    for (const [extra, handed] of [[CLI, false], [SDK, true]] as Array<[Record<string, string>, boolean]>) {
+      const proj = await atConstructionGate("ci-pipeline", false, "-");
+      const res = await exec([process.execPath, ORCHESTRATE, "report", "--stage", "ci-pipeline", "--result", "awaiting-approval", "--project-dir", proj], {
+        cwd: proj, env: env(proj, { env: { ...extra, AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1", AIDLC_SKIP_ARTIFACT_GUARD: "1" } }),
+      });
+      const step = JSON.parse(res.stdout.trim().split("\n").at(-1) ?? "{}") as Step & { next_stage?: string };
+      expect(step.next_stage, `${res.stdout}${res.stderr}`).toBe("Deployment Pipeline");
+      expect(String(step.narration).split("\n").includes(INTO_OPERATION)).toBe(handed);
+      expect(paragraphs(proj, extra)[2]).toBe(INTO_OPERATION);
+    }
+  });
+
+  test("under the Agent SDK the box says it too, and the step carries it, as both do with what the stage produced", async () => {
+    const proj = await atConstructionGate("ci-pipeline");
+    const step = await shownAgain(proj, SDK);
+    expect(String(step?.narration).split("\n")).toContain(INTO_OPERATION);
+    expect(paragraphs(proj, SDK).slice(2)).toEqual([INTO_OPERATION]);
+  });
+
+  test("an approval inside Construction says nothing of Operation in its box", async () => {
+    const shown = paragraphs(await atConstructionGate("build-and-test"), CLI);
+    expect(shown[1]).toStartWith("Build and Test is ready for your review. It produced test-results.md, in ");
+    expect(shown.join(" ")).not.toContain("into Operation");
+  });
+
+  // The box is there only where the agent asks, so the person asked reads it whatever the work was set to.
+  test("with Continue automatically on record, a question the agent puts all the same says it", async () => {
+    expect(paragraphs(await atConstructionGate("ci-pipeline", true), CLI)[2]).toBe(INTO_OPERATION);
+  });
+
+  // The step no longer hands it, so the box is its only place: what the stage produced gives way first.
+  test("where the agent's question leaves room for it but not for both, what the stage produced gives way and it stays", async () => {
+    const proj = await atConstructionGate("ci-pipeline");
+    const tight = `${QUESTION} ${"x".repeat(2000 - QUESTION.length - INTO_OPERATION.length - 3)}`;
+    expect(`${tight}\n\n${INTO_OPERATION}`.length).toBe(2000);
+    expect(paragraphs(proj, SDK, tight)).toEqual([tight, INTO_OPERATION]);
   });
 });
 
