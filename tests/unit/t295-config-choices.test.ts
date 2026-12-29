@@ -794,6 +794,25 @@ describe("t295 flags section", () => {
     expect(existsSync(join(project, "aidlc.settings.local.json"))).toBe(false);
   });
 
+  test("the collaborators switch records and clears like the other ceremony switches", () => {
+    const project = install();
+    const flags = (...args: string[]) => run(
+      ["config", "flags", "--project-dir", project, ...args],
+      project,
+      runtimeEnv(),
+    );
+    const bypasses = (): string[] | undefined =>
+      (JSON.parse(readFileSync(join(project, "aidlc.settings.local.json"), "utf-8")) as { flags?: { bypasses?: string[] } })
+        .flags?.bypasses;
+    const recorded = flags("--bypass", "AIDLC_DISABLE_COLLABORATORS");
+    expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
+    expect(recorded.stdout).toContain("Recorded AIDLC_DISABLE_COLLABORATORS in aidlc.settings.local.json.");
+    expect(bypasses()).toEqual(["AIDLC_DISABLE_COLLABORATORS"]);
+    const cleared = flags("--clear-bypass", "AIDLC_DISABLE_COLLABORATORS", "--yes");
+    expect(cleared.status, cleared.stdout + cleared.stderr).toBe(0);
+    expect(bypasses()).toBeUndefined();
+  });
+
   test("a bypass typed without a layer is the person's own, and a clear finds where it is recorded", () => {
     const project = install();
     const flags = (...args: string[]) => run(
