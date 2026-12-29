@@ -5,16 +5,34 @@
 // templates leave for the person who edits them (#3542). Every line the team
 // wrote reaches the agent byte for byte, a comment-looking line in their own
 // code included; the files on disk are never written.
+//
+// A step hands AI-DLC's own rules for every agent first: the stage protocol's
+// `## Rules every agent follows` section. A new project's org.md carries a copy
+// of it for a teammate on an older AI-DLC; a step that hands the section leaves
+// that copy out of org.md, only on an exact match (line endings aside), and a
+// step without the section leaves nothing out.
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isSubstantiveRuleText, readRuleBundle } from "../../core/tools/aidlc-steering.ts";
+import type { GraphStage } from "../../core/tools/aidlc-graph.ts";
+import { withoutCommentBlocks } from "../../core/tools/aidlc-markdown.ts";
+import { placeRulesBlock, renderRulesBlock } from "../../core/tools/aidlc-plugin.ts";
+import { isSubstantiveRuleText, readRuleBundle, rulesContentEntries } from "../../core/tools/aidlc-steering.ts";
 import { augmentDispatchRules } from "../../dist/claude/.claude/hooks/aidlc-deliver-stage-rules.ts";
-import { cleanupTestProject, REPO_ROOT, setupIntegrationProject } from "../harness/fixtures.ts";
+import {
+  AGENT_RULES_HEADING,
+  agentRulesLabel,
+  agentRulesText,
+  AIDLC_MEMORY_SRC,
+  cleanupTestProject,
+  REPO_ROOT,
+  setupIntegrationProject,
+  STAGE_PROTOCOL_SRC,
+} from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -243,5 +261,159 @@ describe("the stage brief and a dispatched helper get the same rules", () => {
     const prompt = String(dispatched.updatedInput?.prompt ?? "");
     expect(prompt).toContain(team);
     expect(prompt).not.toContain("Affirmed during practices-discovery");
+  });
+});
+
+const AGENT_RULES = AGENT_RULES_HEADING;
+const PROTOCOL = STAGE_PROTOCOL_SRC;
+const SECTION_LABEL = agentRulesLabel(".claude");
+const ORG = "aidlc/spaces/default/memory/org.md";
+const SHIPPED_ORG = join(AIDLC_MEMORY_SRC, "spaces", "default", "memory", "org.md");
+const ORG_STAGE = {
+  name: "requirements-analysis",
+  slug: "requirements-analysis",
+  rules_in_context: [{ path: ORG, scope: "org" }],
+} as unknown as GraphStage;
+
+// Part of the org.md a project set up on 2.8.0 still holds: its header, its
+// Way of Working in the project's own voice, the language rule with the ID
+// form it gave, and its Corrections note.
+const ORG_2_8_0 = [
+  "# Org-Level Rules",
+  "",
+  "> Framework defaults. Read with `team.md` and `project.md` from the active",
+  "> space. The resolver loads every applicable layer; narrower layers add",
+  "> specialisation and must not contradict broader policy.",
+  "",
+  "## Way of Working",
+  "",
+  "We use **trunk-based development**. All work merges to `main` via",
+  "short-lived feature branches (typically resolved within 1-2 days).",
+  "Long-lived branches accumulate merge debt; we avoid them.",
+  "",
+  "## Mandated",
+  "",
+  "- **Conversation language \u2014 preserved tokens**: Any literal a stage file or the stage protocol " +
+    "spells in backticks and tells you to write exactly is a fixed token \u2014 keep it English, character " +
+    "for character, and localize only the prose around it. This covers option labels and sentinel " +
+    "VALUES, not just syntax: `[Answer]:` tags with their option letters, the mandatory final option " +
+    "`X. Other (please specify)`, the assumption-confirmation options `A. Accept assumptions` / `B. " +
+    "Convert to follow-up questions` (the engine compares the filled answer against the literal), the " +
+    "`None.` / `None` sentinels under `## Assumptions & Open Questions` and `## Positions`, the " +
+    "`AGREE:` / `OBJECT:` position prefixes, and the `**Collaborator:** <agent-slug>` first line the " +
+    "engine matches exactly before it accepts a stage. Glossing such a literal when you PRESENT it to " +
+    "the human is fine; what you WRITE into an artifact is the literal itself. Also preserved: the " +
+    "source-register tags `[desc]`, `[scope]`, `[assumption]`, `[Q<n>]`, `[memory:M<n>]` with their " +
+    "literal prefixes (`Initial description:`, `Workflow-selected scope:`); the H2 headings the " +
+    "claim-sources sensor matches verbatim (`## Sources`, `## Assumptions & Open Questions`, `## " +
+    "Assumption Confirmation`, `## Review`) plus any other H2 taken from a stage template, which the " +
+    "`required-sections` sensor matches verbatim whenever a template is supplied (the framework ships " +
+    "none, so a team's `aidlc/spaces/<active-space>/memory/templates/` is what arms that check); the " +
+    "reviewer verdicts `READY` and `NOT-READY`; YAML keys and enum values inside fenced blocks " +
+    "(`units`, `name`, `kind`, `depends_on`, `service | spec | ui | packaging | library`); the field " +
+    "labels, status values, and checkbox states of `aidlc-state.md` and the audit shards; the " +
+    "verbatim initial description decoded from `<record>/project-description.json` (the `**Project**` " +
+    "state field is only its safe single-line preview); stable IDs (`FR-1`, `ENT-001`, `BR1.1`); enum " +
+    "and classification values; code and identifiers; file paths; mermaid keywords; and " +
+    "cross-references.",
+  "",
+  "## Corrections",
+  "",
+  "<!-- Self-learning loop appends here. -->",
+  "",
+].join("\n");
+
+const RULES_ENV = ["AIDLC_RUNTIME_HARNESS_ROOT", "AIDLC_HARNESS_DIR", "AIDLC_RULES_DIR"] as const;
+const savedRulesEnv = Object.fromEntries(RULES_ENV.map((name) => [name, process.env[name]]));
+afterEach(() => {
+  for (const name of RULES_ENV) {
+    const value = savedRulesEnv[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+const agentRules = (): string => agentRulesText();
+
+const crlf = (text: string): string => text.replace(/\r?\n/g, "\r\n");
+
+const timesHanded = (content: Array<{ text: string }>): number =>
+  content.map((entry) => entry.text).join("").split(AGENT_RULES).length - 1;
+
+// What a stage that reads org.md hands the agent in a project whose org.md is
+// `org`, with `protocol` as the installed stage protocol when it is not the
+// one AI-DLC ships. The file on disk stays as it was.
+function stageRules(org: string, protocol?: string): Array<{ path: string; text: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "aidlc-agent-rules-"));
+  made.push(dir);
+  process.env.AIDLC_HARNESS_DIR = ".claude";
+  delete process.env.AIDLC_RULES_DIR;
+  delete process.env.AIDLC_RUNTIME_HARNESS_ROOT;
+  if (protocol !== undefined) {
+    const root = join(dir, ".claude");
+    mkdirSync(join(root, "aidlc-common", "protocols"), { recursive: true });
+    writeFileSync(join(root, "aidlc-common", "protocols", "stage-protocol.md"), protocol, "utf-8");
+    process.env.AIDLC_RUNTIME_HARNESS_ROOT = root;
+  }
+  const memory = join(dir, "aidlc", "spaces", "default", "memory");
+  mkdirSync(memory, { recursive: true });
+  writeFileSync(join(memory, "org.md"), org, "utf-8");
+  const bundle = readRuleBundle(rulesContentEntries(ORG_STAGE, dir, "default"));
+  expect(bundle.error).toBeNull();
+  expect(readFileSync(join(memory, "org.md"), "utf-8")).toBe(org);
+  return bundle.content;
+}
+
+describe("a step hands AI-DLC's own rules first, and org.md without the copy it carries", () => {
+  test("a new project's org.md: the section once and first, then org.md as the team edits it", () => {
+    const content = stageRules(readFileSync(SHIPPED_ORG, "utf-8"));
+    expect(content.map((entry) => entry.path)).toEqual([SECTION_LABEL, ORG]);
+    expect(content[0].text).toBe(agentRules());
+    expect(content[1].text).toBe(withoutCommentBlocks(template("org.md")));
+    expect(timesHanded(content)).toBe(1);
+  });
+
+  test("a CRLF checkout of both files still matches: the copy is left out once and every other line keeps its CRLF", () => {
+    const content = stageRules(crlf(readFileSync(SHIPPED_ORG, "utf-8")), crlf(readFileSync(PROTOCOL, "utf-8")));
+    expect(content.map((entry) => entry.path)).toEqual([SECTION_LABEL, ORG]);
+    expect(content[0].text).toBe(agentRules());
+    expect(content[1].text).toBe(withoutCommentBlocks(crlf(template("org.md"))));
+    expect(timesHanded(content)).toBe(1);
+  });
+
+  test("a stage protocol without the section: nothing is left out of org.md", () => {
+    const org = `${template("org.md")}\n${agentRules()}`;
+    const protocol = readFileSync(PROTOCOL, "utf-8").replace(`\n${AGENT_RULES}\n`, "\n## Some other section\n");
+    expect(protocol).not.toContain(AGENT_RULES);
+    expect(stageRules(org, protocol)).toEqual([{ path: ORG, text: withoutCommentBlocks(org) }]);
+  });
+
+  test("a copy the team changed, by a word or by a line under it, is handed whole after the section", () => {
+    const rules = agentRules();
+    const changed = rules.replace("Make a branch for it only when they ask for one", "Make a branch for every commit");
+    expect(changed).not.toBe(rules);
+    for (const org of [`${template("org.md")}\n${changed}`, `${template("org.md")}\n${rules}- Squash before you push.\n`]) {
+      expect(stageRules(org)).toEqual([
+        { path: SECTION_LABEL, text: rules },
+        { path: ORG, text: withoutCommentBlocks(org) },
+      ]);
+    }
+  });
+
+  test("an org-level plugin rules section after the copy: the copy is left out once and the plugin's section stays whole", () => {
+    const block = renderRulesBlock("test-pro", "- Run the contract tests before a merge.\n");
+    const org = placeRulesBlock(`${template("org.md")}\n${agentRules()}`, "test-pro", block);
+    expect(org.endsWith(block)).toBe(true);
+    const content = stageRules(org);
+    expect(content.map((entry) => entry.path)).toEqual([SECTION_LABEL, ORG]);
+    expect(content[1].text).toBe(withoutCommentBlocks(`${template("org.md")}\n${block}`));
+    expect(timesHanded(content)).toBe(1);
+  });
+
+  test("an older project's org.md is handed as it is, after the section, and stays as it is", () => {
+    expect(stageRules(ORG_2_8_0)).toEqual([
+      { path: SECTION_LABEL, text: agentRules() },
+      { path: ORG, text: withoutCommentBlocks(ORG_2_8_0) },
+    ]);
   });
 });

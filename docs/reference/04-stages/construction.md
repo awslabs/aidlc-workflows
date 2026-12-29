@@ -55,8 +55,9 @@ as one question.
 For eligible checkpoint work with skeleton-on, the first DAG Unit is the
 smallest working integrated slice. It completes its applicable stages, including
 Code Generation, before later Units even with stage-major selected. Its real
-end-to-end project check must pass, and a human must approve that verified
-skeleton. A legacy first Construction-stage approval is only a stage review;
+end-to-end project check must pass, unless the person says to approve the
+skeleton as it is over that check (`verify --over-failed-check`), and a human
+must approve it. A legacy first Construction-stage approval is only a stage review;
 it does not establish that an integrated skeleton has been built.
 
 All Unit/batch checkpoints reuse the intent's recorded, human-authorized
@@ -252,9 +253,7 @@ Builders receive the parent stage file, inline context roster, warnings, and
 exact accumulated steering content. A blocked builder withholds an applicable
 required path, not an optional or kind-exempt path. After build and review,
 `unit complete --wave` verifies the live entry and emits `UNIT_COMPLETED`; each
-Unit's notes stay in its own diary. The engine holds the
-current batch until every applicable Unit has all of that evidence, then permits
-a dependent batch or the single stage gate. Waves never apply under
+Unit's notes stay in its own diary. The single stage gate waits for every applicable Unit to have that evidence. Waves never apply under
 `Construction Iteration: unit-major`; harnesses without a parallel dispatch
 primitive process the entries serially. See
 `stage-protocol-wave.md` § "Per-unit batch waves" for the full contract.
@@ -368,7 +367,7 @@ legacy name and require the selected intent's exact `WORKTREE_DISCARDED`
 | Lead Agent        | aidlc-architect-agent                                                                                   |
 | support_agents    | aidlc-developer-agent                                                                                   |
 | mode              | inline                                                                                            |
-| Inputs            | unit-of-work.md, unit-of-work-story-map.md, stories.md (if produced), requirements.md, domain design artifacts |
+| Inputs            | unit-of-work.md, unit-of-work-story-map.md, stories.md (if produced), requirements.md, domain design artifacts, Refined Mockups' approved experience (if produced) |
 | Outputs           | `<record>/construction/{unit-name}/functional-design/` -- functional-spec.md, rules.md, entities.md, traceability.json, CONDITIONAL: frontend-components.md (per Unit kind) |
 
 ### Purpose
@@ -384,11 +383,14 @@ feasibility input.
 - Acceptance criteria of those stories from `<record>/inception/user-stories/stories.md` (if produced)
 - Requirements from `<record>/inception/requirements-analysis/requirements.md`
 - Domain design artifacts from `<record>/inception/domain-design/`
+- For a Unit with a user interface, Refined Mockups' approved experience from
+  `<record>/inception/refined-mockups/` (if produced)
 
 ### Steps
 
 1. **Read Unit Context** -- Read the unit definition, assigned stories and
-   their acceptance criteria, requirements, and domain design artifacts.
+   their acceptance criteria, requirements, and domain design artifacts. A
+   Unit with a user interface also reads the approved experience.
 
 2. **Create Functional Design Plan** -- Analyze the unit's scope and create a
    questions file at
@@ -427,7 +429,9 @@ feasibility input.
      attributes, lifecycle states, and entity interaction patterns
    - **frontend-components.md** (CONDITIONAL -- only if unit includes
      frontend/UI): Component hierarchy, props/state design, interaction flows,
-     form validation rules, API integration points
+     form validation rules, API integration points. It follows the approved
+     screens and cites each `UX{x}.{y}.{n}` decision of the Unit's stories at
+     the component that realises it; a departure is a recorded deviation.
 
 5. **Prepare Completion** -- Verify the unit's Functional Design artifacts.
    Do not edit state; report the gate outcome through `aidlc-orchestrate.ts`.
@@ -442,7 +446,7 @@ feasibility input.
 | rules.md        | Decision rules, validation logic, constraints, policies, conditional behavior |
 | entities.md       | Entities, relationships, data structures, attributes, lifecycle states   |
 | frontend-components.md   | (CONDITIONAL) Component hierarchy, props/state, interaction flows, form validation, API integration |
-| traceability.json        | Every acceptance criterion of each story mapped to the Unit (without stories.md, the Unit's FR rows in the story map; without a story map, every FR; a requirement with sub-requirements through its `FR{n}.{m}` IDs), each `OK` to `BRx.y` rules in rules.md (a Unit whose kind writes no `rules.md`, such as `ui`, names its `functional-spec.md` or `frontend-components.md` instead), `N/A` or `Deferred` with its reason, or `GAP` |
+| traceability.json        | Every acceptance criterion of each story mapped to the Unit (without stories.md, the Unit's FR rows in the story map; without a story map, every FR; a requirement with sub-requirements through its `FR{n}.{m}` IDs), plus, for a Unit that writes frontend-components.md, the `UX` decisions of its stories; each `OK` to `BRx.y` rules in rules.md (a Unit whose kind writes no `rules.md`, such as `ui`, names its `functional-spec.md` or `frontend-components.md` instead; a `UX` decision always targets the Unit's frontend-components.md, which must cite the ID), `N/A` or `Deferred` with its reason, or `GAP` |
 
 Which files a Unit gets follows its kind: a `ui` Unit gets no entities.md or
 rules.md, only a `ui` Unit gets frontend-components.md, and a `packaging`
@@ -892,7 +896,8 @@ Code is written to the workspace root, never to
 ### Inputs
 
 - Functional design from
-  `<record>/construction/{unit-name}/functional-design/` (if exists)
+  `<record>/construction/{unit-name}/functional-design/` (if exists),
+  including `frontend-components.md` for a Unit with a user interface
 - NFR requirements from
   `<record>/construction/{unit-name}/nfr-requirements/` (if exists)
 - NFR design from `<record>/construction/{unit-name}/nfr-design/` (if exists)
@@ -903,6 +908,10 @@ Code is written to the workspace root, never to
   `<record>/inception/units-generation/unit-of-work.md`
 - Story map from
   `<record>/inception/units-generation/unit-of-work-story-map.md`
+- Approved mockups, interaction specification, design-system mapping, and
+  accessibility checklist from `<record>/inception/refined-mockups/` when they
+  exist. These are optional graph inputs, so scopes that skip Refined Mockups
+  gain no new requirement.
 
 ### Steps
 
@@ -912,12 +921,14 @@ This stage has a **two-part structure**: planning followed by generation.
 
 1. **Read All Unit Artifacts** -- Read all design artifacts for the current
    unit (functional design, NFR requirements, NFR design, infrastructure
-   design, domain design, unit definition, story map).
+   design, domain design, unit definition, story map, and the approved
+   experience when Refined Mockups ran).
 
 2. **Create Code Generation Plan** -- Create a detailed plan at
    `<record>/construction/{unit-name}/code-generation/code-generation-plan.md`
    with checkboxes for each implementation step. Include story-to-code-step
-   traceability -- map each plan step back to the user story it implements.
+   traceability -- map each plan step back to the user story and `UX` experience
+   decisions it implements.
 
    Run `aidlc-testing-posture.ts render` to read the Testing Contract the plan
    follows; `next` writes its `## Testing Contract` JSON block into the plan
@@ -992,7 +1003,10 @@ This stage has a **two-part structure**: planning followed by generation.
    mocking/stubbing guidance, and test data management. Every run command MUST
    be scoped to this unit using exact test file paths or an exact unit filter.
    A bare project-wide command such as `npm test` is not acceptable because
-   Build and Test executes every unit's commands. A coverage floor set for the
+   Build and Test executes every unit's commands. Write each command to run as
+   written from the workspace root, with any folder it needs inside the
+   command and never in a note beside it: the review and Build and Test run it
+   exactly as recorded. A coverage floor set for the
    whole project is measured by Build and Test on the full suite, not by these
    commands (on one Unit's tests a runner's threshold can fail on source other
    Units' tests cover); the file names the floor, and the floor's threshold in
@@ -1004,8 +1018,10 @@ This stage has a **two-part structure**: planning followed by generation.
 
 
    The plan opens with a short `## Summary` (Builds, Touches and Tests lines,
-   and an Adds line when the plan adds an element no requirement asks for)
-   that the engine shows the person when it asks for approval.
+   an Adds line when the plan adds an element no requirement asks for, and an
+   Experience line giving the count of `UX` decisions a Unit implements and, in
+   words, the few that shape the screens most) that
+   the engine shows the person when it asks for approval.
 
 3. **Plan Approval** -- the engine asks. When both files are written, the
    conductor runs `next`. A ready plan (non-empty plan and instructions, a
@@ -1121,8 +1137,13 @@ This stage has a **two-part structure**: planning followed by generation.
    (subagent_type="aidlc-developer-agent").
 
    **Context passed to subagent:**
-   - First, verbatim, the output of `aidlc-testing-posture.ts brief --unit
-     <unit>` (or `--stage-level`). Its first line is the exact target marker,
+   - The plan and its test instructions, as the step's plan note says. On
+     Claude Code (with its SubagentStart delivery registered), Copilot and
+     opencode a tool hands them to the developer as it starts and the message
+     leaves them out; for a parallel batch, and on Codex, Kiro CLI, Kiro IDE
+     and Cursor, the message starts with the output of
+     `aidlc-testing-posture.ts brief --unit <unit>` (or `--stage-level`), word
+     for word, which the note names. Its first line is the exact target marker,
      `AIDLC-UNIT: <directive.unit>` for unit work or
      `AIDLC-STAGE: code-generation` for a zero-Unit directive; its second line
      is `AIDLC-TESTING-CONTRACT: <contract_sha256>` from the current plan. With
@@ -1324,6 +1345,9 @@ with the aidlc-devsecops-agent providing security testing expertise.
   `<record>/construction/*/code-generation/code-summary.md`
 - Per-unit test instructions from
   `<record>/construction/*/code-generation/unit-test-instructions.md`
+- Approved mockups, interaction specification, design-system mapping, and
+  accessibility checklist from `<record>/inception/refined-mockups/` when they
+  exist. These are optional graph inputs.
 - Every applicable artifact under each unit's `nfr-requirements/` and
   `nfr-design/` directory
 - Every current `## Testing Contract` in the stage-level or per-unit
@@ -1343,9 +1367,14 @@ with the aidlc-devsecops-agent providing security testing expertise.
 1. **Analyze Testing Requirements** -- Read code generation summaries and
    per-unit test instructions across all units. Build a source-complete
    inventory of every measurable target from NFR Requirements, NFR Design, and
-   every current Testing Contract. For each target, record a stable ID, source
-   path/section, expected value, the check that produces its actual value, and
-   any later validation stage that owns it. Catalog all required test types.
+   every current Testing Contract, and read the approved experience to test what
+   it decided where a test fits. Its `UX` decisions and accessibility checks
+   are not targets: Step 10 reports each decision built or not built and Step
+   12 names every decision and measurable accessibility check no test
+   exercised, so neither is silently dropped and neither is a failure. For each target, record a stable
+   ID, source path/section, expected value, the check that produces its actual
+   value, and any later validation stage that owns it. Catalog all required test
+   types.
 
 2. **Generate Build Instructions** -- Create
    `<record>/construction/build-and-test/build-instructions.md`:
@@ -1475,7 +1504,10 @@ with the aidlc-devsecops-agent providing security testing expertise.
        (`aidlc-common/protocols/stage-protocol-loopback.md`) -- the
        impact-estimated 3-option variant (Retry with fix [estimated impact] /
        Accept failure / Abort) when a candidate fix exists, or the no-fix
-       2-option variant (Accept failure / Abort) when rung 2 found none.
+       2-option variant (Accept failure / Abort) when rung 2 found none. A reply
+       that neither says which option nor leaves it to the agent ("please
+       continue", "ok", a question back) is asked about once, in plain words,
+       with what the agent recommends.
 
     **Loop-back replay routing:** If Construction checkpoints are off and Code
     Generation never used unit lifecycle receipts, preserved artifacts can take
@@ -1525,8 +1557,9 @@ with the aidlc-devsecops-agent providing security testing expertise.
     `aidlc engine sensor-traceability --stage build-and-test`. It reports every
     `FR` and `NFR` in `requirements.md` (a requirement with sub-requirements
     through its `FR{n}.{m}` IDs) and every `AC` in `stories.md` (when User
-    Stories ran), each built when a stage-level or per-unit Code Generation
-    `traceability.json` covers it `OK` with an existing target file. A
+    Stories ran), plus every owed `UX` decision in `interaction-spec.md`, each
+    built when a stage-level or per-unit Code Generation `traceability.json`
+    covers it `OK` with an existing target file. A
     requirement with sub-requirements is built when each Unit has built its own
     (the `NFR1.x` its NFR Requirements wrote; a row for `NFR1` alone does not
     cover them); otherwise by its own row or, when User Stories ran, through
@@ -1534,7 +1567,13 @@ with the aidlc-devsecops-agent providing security testing expertise.
     that nothing builds is settled when the latest stage that traced it (User
     Stories, NFR Requirements, then Code Generation) marked it `N/A` with its
     reason in every table there that lists it; an `N/A` with no reason is not
-    settled. Write
+    settled. A story Units Generation kept out of every Unit, `Deferred` with
+    its reason, settles its criteria the same way (a requirement, in work
+    without stories), unless a later stage's table lists them. A Code Generation
+    `N/A` whose target names another Unit on its own, by directory or `U{n}` ID,
+    hands the ID to that Unit and settles nothing: if no Unit built it, it is
+    uncovered and its row lists the hand-offs as `handed_off`.
+    Write
     `cross-unit-traceability.md` from that output with the verdict, per-ID
     coverage and every uncovered ID; an uncovered ID is a finding shown at the
     approval gate.
@@ -1542,7 +1581,12 @@ with the aidlc-devsecops-agent providing security testing expertise.
 11. **Prepare Completion** -- Verify the build/test evidence. Do not edit
     stage or phase state; the reported gate outcome owns the transition.
 
-12. **Completion** -- Present completion message and approval gate.
+12. **Completion** -- Present completion message and approval gate. When
+    Refined Mockups ran, it names in one line the `UX` decisions and measurable
+    accessibility checks no test exercised, only when there are any, and, when
+    `mockups-preview.html` exists, the built screens to compare with it; whether the build matches the approved experience, brand
+    and feel included,
+    is the person's judgement at this gate.
 
 ### Outputs
 
@@ -1557,7 +1601,7 @@ with the aidlc-devsecops-agent providing security testing expertise.
 | accessibility-test-instructions.md| WCAG compliance, screen reader, keyboard nav                    | If user-facing UI  |
 | build-and-test-summary.md         | Overall status, test inventory, coverage, readiness assessment  | Always             |
 | test-results.md                   | Actual build/test execution results, pass/fail, coverage        | Always             |
-| cross-unit-traceability.md        | FR/NFR/AC coverage across all Units, verdict, uncovered IDs     | Always             |
+| cross-unit-traceability.md        | FR/NFR/AC/UX coverage across all Units, verdict, uncovered IDs  | Always             |
 
 ### Approval Gate
 

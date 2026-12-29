@@ -259,7 +259,7 @@ at compile time.
 | `aidlc-claim-sources.md` | `**/{aidlc-docs,intents}/**` |
 | `aidlc-required-sections.md` | `**/{aidlc-docs,intents,codekb}/**` |
 | `aidlc-upstream-coverage.md` | `**/{aidlc-docs,intents,codekb}/**` |
-| `aidlc-traceability.md` | `**/traceability.json` |
+| `aidlc-traceability.md` | `**/{traceability.json,interaction-spec.md}` |
 | `aidlc-linter.md` | `**/*.{ts,js}` |
 | `aidlc-type-check.md` | `**/*.{ts,tsx}` |
 
@@ -333,6 +333,10 @@ is still there (a write-fired check such as `type-check`). A check that could
 not run, or a pass recorded with a note (tool unavailable), evaluated nothing and
 does not clear an earlier failure; a Unit's own gate names that Unit's outputs
 and writes only; with Sensors off nothing is said.
+When the gate opens, the reply's agent-only `message` also names the detail
+file of every such failure ("The findings are in ..."), from the same reading
+(`failedCheckReport`), so the agent reads the findings there instead of
+listing the sensors folder; the narration and the gate box never carry the path.
 A `blocking` gate binding proceeds only on a verified pass. Reported findings,
 dispatcher exit/spawn/timeout failures, malformed or mismatched verdicts,
 `SENSOR_BUDGET_OVERRIDE`, `SENSOR_COULD_NOT_RUN`, and `SENSOR_PASSED` rows
@@ -555,7 +559,7 @@ candidates were surfaced; `persist` uses those, never re-resolving the live
 
 ## Defaults for scaffolded manifests
 
-When a sensor proposal is confirmed at the gate, the gate-ritual tool
+When a sensor proposal is kept, the gate-ritual tool
 scaffolds a new **project-tier** manifest at
 `<project>/.claude/sensors/aidlc-<id>.md` — never the shipped framework
 distribution (a per-project learning loop must not mutate the framework;
@@ -633,7 +637,7 @@ active, so the field shape is stable when they land:
 - **Rules** — the feedforward half of the control loop pairs with these
   sensors via the `pairing:` field. See [Rule System](08-rule-system.md).
 - **The user-facing learning loop** — how sensor proposals are surfaced
-  and confirmed at the gate, and how a confirmed proposal scaffolds a
+  and kept, and how a kept proposal scaffolds a
   new manifest. See [Rules and the Learning
   Loop](../guide/09-rules-and-the-learning-loop.md) in the User Guide.
 - **The compile boundary** — how `sensors_applicable` is resolved once

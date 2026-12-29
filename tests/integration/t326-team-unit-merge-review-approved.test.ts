@@ -72,7 +72,7 @@ function reviewLeftNotReady(candidate: Candidate, label: string): void {
 // The person's approval of NFR Design records R-01 Major, open at its gate,
 // with this disposition. The engine names the reviewed document by its path
 // in the project.
-function approvalRecords(candidate: Candidate, status: "Accepted risk" | "Fix requested"): void {
+function approvalRecords(candidate: Candidate, status: "Accepted risk" | "Fix requested" | "Left open"): void {
   const reviewed = join(
     seededRecordDir(candidate.checkout), "construction", "alpha", STAGE, artifactFilename(nfrDesign.review_artifact!),
   );
@@ -164,6 +164,27 @@ describe("t326 pin and a stage approved over an open review concern", () => {
         "alpha (not this one), have it reviewed again, then publish alpha again.",
     );
     expect(pin.out).not.toContain("READY receipts");
+  });
+
+  // A plain Approve leaves the open finding open, decided by nobody: the person
+  // approved the stage with it in front of them, so the approval stands for the
+  // stage at pin as an accepted one does, and the evidence names it as left open.
+  test("the person's plain approval over a NOT-READY review, its finding left open, counts and is named", () => {
+    const fixture = makeSeed();
+    const candidate = prepareCandidate(fixture.remote, "alpha", "open-left-team");
+    reviewLeftNotReady(candidate, "open-left-team");
+    approvalRecords(candidate, "Left open");
+    publishAgain(candidate, "NFR Design approved over its review's concern, R-01 left open");
+
+    const pin = runMergeTool(UNIT, ["pin", "alpha"], fixture.seed);
+    expect(pin.status, pin.out).toBe(0);
+    const evidence = JSON.parse(pin.stdout).evidence;
+    expect(evidence.reviewers_ready).not.toContain(STAGE);
+    expect(evidence.reviewers_approved_over_concerns).toEqual([
+      { stage: STAGE, findings: [{ id: "R-01", severity: "Major", status: "Left open" }] },
+    ]);
+
+    gateAndLand(fixture.seed, "alpha");
   });
 
   test("an approval that asked for the open finding to be fixed accepted no concern, and refuses", () => {

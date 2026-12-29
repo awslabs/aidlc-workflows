@@ -139,11 +139,11 @@ An omitted `effort:` key inherits the session effort, and a pinned one overrides
 
 ### The layered rule files
 
-This implementation reads behavioral rules from the active space memory layer at `aidlc/spaces/<active-space>/memory/`, pulled into Claude's context via the `.claude/rules/aidlc.md` @-import stub, which imports the engine's git-ignored copy of those files at `aidlc/active-memory/` (written at session start and on a space switch, so a switch changes no tracked file). One file per layer of the inheritance chain:
+This implementation reads behavioral rules from the active space memory layer at `aidlc/spaces/<active-space>/memory/`, pulled into Claude's context via the `.claude/rules/aidlc.md` @-import stub, which imports the engine's git-ignored copy of those files at `aidlc/.aidlc-engine/active-memory/` (written at session start and on a space switch, so a switch changes no tracked file). One file per layer of the inheritance chain:
 
 ```
 aidlc/spaces/<active-space>/memory/
-├── org.md                        # framework defaults (shipped)
+├── org.md                        # your organization's defaults (AI-DLC ships a starting file)
 ├── team.md                       # this team's affirmed practices
 ├── project.md                    # this project's specialization
 └── phases/                       # rules scoped to a phase
@@ -194,7 +194,7 @@ Commit: aidlc/ workspace (memory layer, intents registry, per-intent
         aidlc-state.md, audit/ shards, and stage artifacts)
 Gitignore:
   - aidlc/active-space, aidlc/spaces/*/intents/active-intent  (per-user cursors)
-  - aidlc/.aidlc-clone-id, aidlc/.aidlc-sessions/             (machine-local)
+  - aidlc/.aidlc-engine/clone-id, aidlc/.aidlc-engine/sessions/             (machine-local)
   - aidlc/spaces/*/intents/*/runtime-graph.json              (re-derivable)
   - aidlc/spaces/*/intents/*/.aidlc-*
 ```
@@ -214,9 +214,10 @@ The audit trail is committed as **per-clone shards** (`audit/<host>-<clone>.md`)
   "permissions": {
     "allow": [
       "Edit(/**)",
-      "Bash(bun .claude/tools/aidlc.ts engine *)",
-      "Bash(bun .claude/tools/aidlc.ts doctor)", "...",
-      "Bash(bun .claude/tools/aidlc-log.ts)", "Bash(bun .claude/tools/aidlc-log.ts *)", "...",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine *)",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts doctor)", "...",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-log.ts)",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-log.ts *)", "...",
       "Task", "WebSearch"
     ]
   }
@@ -383,7 +384,7 @@ When a user runs `/aidlc feature`:
 2a. SessionStart hook fires      (settings.json -- if session resume)
 3.  memory/ rules load            (every conversation)
 4.  SKILL.md activates           (skill invocation -- the conductor)
-5.  Conductor calls the engine   (`aidlc-orchestrate next $ARGUMENTS`)
+5.  Conductor calls the engine   (`aidlc-orchestrate next --entry`; the engine reads the typed line, `feature`, from its own record)
 6.  Engine reads state + graph   (decides the move, emits a typed directive)
 7.  Conductor acts on directive  (run-stage: load agent .md + knowledge, run the body)
 8.  Stage executes               (stage work)

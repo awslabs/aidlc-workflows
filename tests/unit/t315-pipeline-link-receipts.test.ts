@@ -43,7 +43,9 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
+  auditBlockField,
   codekbRepoName,
   codekbStoreIsCurrent,
   codekbScopeFingerprint,
@@ -51,6 +53,7 @@ import {
   latestPipelineLinkArtifactMtime,
   pipelineLinkEvidence,
   readAllAuditShards,
+  readAuditShardEvents,
   singleStageAttemptIsOpen,
   supportAgentsAtOpenGate,
   toPosix,
@@ -68,6 +71,8 @@ const NATIVE_ORCH = join(
   "../../dist-release/claude/.claude/tools/aidlc-orchestrate.ts",
 );
 const RE_STAGE = "reverse-engineering";
+// The copy tree's link command, as it prints it.
+const COPY_LINK = withCopyLaunchOptions("bun .claude/tools/aidlc-log.ts link");
 const LEAD = "aidlc-developer-agent";
 const FINAL = "aidlc-architect-agent";
 const PRODUCES = [
@@ -164,7 +169,7 @@ function owed(
   links: string[],
   options: { repo?: string; single?: boolean; invocation?: string } = {},
 ): Array<{ link: string; repo?: string; command: string }> {
-  const invocation = options.invocation ?? "bun .claude/tools/aidlc-log.ts link";
+  const invocation = options.invocation ?? COPY_LINK;
   return links.map((link) => ({
     link,
     ...(options.repo ? { repo: options.repo } : {}),
@@ -590,10 +595,10 @@ describe("t315 pipeline link receipts", () => {
       const orchestrator = transport === "native" ? NATIVE_ORCH : ORCH;
       const nextCommand = transport === "native"
         ? "aidlc engine orchestrate next"
-        : "bun .claude/tools/aidlc-orchestrate.ts next";
+        : withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
       const linkCommand = transport === "native"
         ? "aidlc engine log link"
-        : "bun .claude/tools/aidlc-log.ts link";
+        : COPY_LINK;
       const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
       writeAllCodekbArtifacts(proj);
       expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
@@ -648,6 +653,65 @@ describe("t315 pipeline link receipts", () => {
       expect(readFileSync(seededStateFile(proj), "utf8")).toContain("- **Revision Count**: 1");
     },
   );
+
+  // A question box's pick of Request Changes alone at a pipeline stage's gate
+  // is not yet a change request: the step asks what should change and ends the
+  // turn, and the rejection is then recorded with the pick and their words.
+  test("a question box pick of Request Changes alone at a pipeline gate is not recorded yet; the words they then type are", () => {
+    const proj = pipelineProject();
+    writeAllCodekbArtifacts(proj);
+    expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    expect(report(proj, ["--stage", RE_STAGE, "--result", "awaiting-approval"]).directive?.kind).toBe("print");
+    const session = "t315-change-words";
+    const env: NodeJS.ProcessEnv = {
+      ...childEnv(), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0",
+    };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const run = (args: string[], input?: string) => {
+      const result = spawnSync(BUN, args, {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env,
+        ...(input === undefined ? {} : { input }),
+      });
+      return { rc: result.status ?? -1, stdout: result.stdout ?? "", out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+    };
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = run([join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"],
+        JSON.stringify({ session_id: session, ...payload }));
+      expect(turn.rc, turn.out).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Reverse Engineering is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const r = run([ORCH, "report", "--stage", RE_STAGE, "--result", "rejected", "--user-input", "Request Changes",
+        "--project-dir", proj]);
+      return JSON.parse(r.stdout.trim()) as { kind?: string; message?: string; ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((row) => row.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
+    says(feedback);
+    const recorded = reject();
+    expect(recorded.kind, JSON.stringify(recorded)).toBe("print");
+    expect(recorded.message).toContain("dispatch every missing link");
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(rejections()).toHaveLength(1);
+    expect(auditBlockField(rejections()[0].block, "Feedback")).toBe(`Request Changes\\n${feedback}`);
+  });
 
   test("developer handoffs reject symlinks when minting and verifying receipts", () => {
     const proj = pipelineProject();
@@ -998,7 +1062,7 @@ describe("t315 pipeline link receipts", () => {
       expect(refused.out).not.toContain("Re-run `");
       expect(refused.out).not.toContain("which shows the gate again");
       expect(refused.out).toContain(via === "report"
-        ? "then run `bun .claude/tools/aidlc-orchestrate.ts report --stage reverse-engineering --result approved"
+        ? `then run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts report --stage reverse-engineering --result approved")}`
         : "then run the same approve command again");
       expect(refused.out).toContain("the person's approval stands, so they are not asked again");
 
@@ -1914,7 +1978,7 @@ describe("t315 each link's exact command, and a held link lands again", () => {
 
   const handoffArg = (proj: string, repo?: string): string => toPosix(relative(proj, developerHandoffPath(proj, repo)));
   const linkCommand = (link: string, tail = ""): string =>
-    `bun .claude/tools/aidlc-log.ts link --stage ${RE_STAGE} --link ${link}${tail}`;
+    `${COPY_LINK} --stage ${RE_STAGE} --link ${link}${tail}`;
   type Recorded = { link: string; repo?: string; command: string };
   const recordOf = (directive: Record<string, unknown> | null | undefined): Recorded[] =>
     ((directive?.pipeline as { record?: Recorded[] } | undefined)?.record) ?? [];

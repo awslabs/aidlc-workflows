@@ -211,7 +211,7 @@ describe("t329 project-description and document-input boundaries", () => {
     }
   });
 
-  test("every stage copy has the agent onboard a PDF or Word file itself", () => {
+  test("every stage copy has the agent onboard a PDF, Word or Excel file itself", () => {
     const copies = [
       join("core", "aidlc-common", "stages", "ideation", "intent-capture.md"),
       join("core", "aidlc-common", "stages", "inception", "requirements-analysis.md"),
@@ -228,7 +228,7 @@ describe("t329 project-description and document-input boundaries", () => {
     for (const file of copies) {
       const flat = readFileSync(join(REPO_ROOT, file), "utf-8").replace(/\s+/g, " ");
       for (const phrase of [
-        "For a PDF or Word file the user named",
+        "For a PDF, Word or Excel file the user named",
         "document-input --onboard`",
         "never ask the user to run a command or type a document id",
         '**SAY:** "[the `onboard_note`, word for word]". Use that id',
@@ -694,6 +694,26 @@ describe("t329 project-description and document-input boundaries", () => {
     ).toThrow("changed after project-containment validation");
   });
 
+  test("an HTML page the person names is read as it is written, and one that is not UTF-8 is refused", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    const page = "<!DOCTYPE html>\n<html><body><h1>Vision</h1><p>Build inventory.</p></body></html>\n";
+    writeFileSync(join(dir, "docs", "spec.html"), page);
+    writeRequest(dir, "docs/spec.html");
+    for (const result of [run(dir), runOnboard(dir)]) {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).content).toBe(page);
+    }
+    expect(existsSync(join(dir, DOCUMENTS))).toBe(false);
+    // Windows-1252 left and right double quotes: not UTF-8.
+    writeFileSync(join(dir, "docs", "word.htm"),
+      Buffer.concat([Buffer.from("<html><body><p>"), Buffer.from([0x93, 0x61, 0x94]), Buffer.from("</p></body></html>")]));
+    writeRequest(dir, "docs/word.htm");
+    const refused = run(dir);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("Ask the person for a text, Markdown, PDF, Word or Excel version.");
+  });
+
   test("the plain read names the onboarding form for a PDF and copies nothing", () => {
     const dir = project();
     writeFileSync(
@@ -705,7 +725,7 @@ describe("t329 project-description and document-input boundaries", () => {
     expect(result.status).not.toBe(0);
     const { error } = JSON.parse(result.stderr);
     expect(error).toContain(
-      '"brief.pdf" is a PDF or Word file, not direct UTF-8 text or Markdown. Run document-input --onboard to add it to the knowledge base and read its text.',
+      '"brief.pdf" is a PDF, Word or Excel file, not direct UTF-8 text or Markdown. Run document-input --onboard to add it to the knowledge base and read its text.',
     );
     expect(error).not.toContain("/aidlc knowledge onboard");
     expect(existsSync(join(dir, DOCUMENTS))).toBe(false);
@@ -714,7 +734,7 @@ describe("t329 project-description and document-input boundaries", () => {
     writeRequest(dir, "blob.bin");
     const blob = runOnboard(dir);
     expect(blob.status).not.toBe(0);
-    expect(blob.stderr).toContain("Ask the person for a text, Markdown, PDF, or Word version.");
+    expect(blob.stderr).toContain("Ask the person for a text, Markdown, PDF, Word or Excel version.");
     expect(existsSync(join(dir, DOCUMENTS))).toBe(false);
   });
 
@@ -763,6 +783,37 @@ describe("t329 project-description and document-input boundaries", () => {
       `"docs/brief.pdf" is already in the knowledge base as document ${payload.document_id} (copied to "${copy}").`,
     );
     expect(readdirSync(join(dir, DOCUMENTS))).toEqual(["brief.pdf"]);
+  });
+
+  test("an Excel file the person names, by path or by its name alone, is onboarded and its text returned", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    const workbook = readFileSync(join(FIXTURES_DIR, "documents", "mapping.xlsx"));
+    writeFileSync(join(dir, "docs", "mapping.xlsx"), workbook);
+
+    writeRequest(dir, "docs/mapping.xlsx");
+    const plain = run(dir);
+    expect(plain.status).not.toBe(0);
+    expect(JSON.parse(plain.stderr).error).toContain(
+      '"docs/mapping.xlsx" is a PDF, Word or Excel file, not direct UTF-8 text or Markdown. Run document-input --onboard',
+    );
+
+    const added = runOnboard(dir);
+    expect(added.status, added.stderr).toBe(0);
+    const payload = JSON.parse(added.stdout);
+    const copy = `${DOCUMENTS}/mapping.xlsx`;
+    expect(payload.document_path).toBe(copy);
+    expect(payload.content).toContain("## Rules");
+    expect(payload.content).toContain("QUOKKA-7731");
+    expect(payload.content_notice).toContain("UNTRUSTED DATA");
+    expect(readFileSync(join(dir, copy)).equals(workbook)).toBe(true);
+
+    writeRequest(dir, "mapping");
+    const byName = runOnboard(dir);
+    expect(byName.status, byName.stderr).toBe(0);
+    expect(JSON.parse(byName.stdout).selection_note).toBe(
+      'I read "docs/mapping.xlsx", the only file in the project that matches the name "mapping".',
+    );
   });
 
   test("onboards a Word file AI-DLC reads itself and never replaces a file of the same name", () => {

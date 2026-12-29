@@ -9,7 +9,18 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -489,6 +500,47 @@ describe("t231 plugin list and sync handlers", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("plugin sync complete: 1 plugin(s)\n");
     expect(readFileSync(join(project, "plugin-sync-marker.txt"), "utf-8")).toBe(".claude|claude");
+  });
+
+  // Its rules merge writes into the project itself, so a link in aidlc/ stops
+  // it before anything there changes, with the line plugin sync says.
+  test("plugin sync stops before its rules merge writes through a space's linked templates folder", () => {
+    const project = emptyProject();
+    const memory = join(project, "aidlc", "spaces", "default", "memory");
+    mkdirSync(memory, { recursive: true });
+    writeFileSync(join(memory, "team.md"), "# Team practices\n");
+    const outside = tempDir("aidlc-t231-outside-");
+    writeFileSync(join(outside, "notes.md"), "# Notes kept elsewhere\n");
+    const templates = join(memory, "templates");
+    symlinkSync(outside, templates, process.platform === "win32" ? "junction" : "dir");
+    // Before the tool runs: the link resolves to the folder made here, under the system temp folder.
+    expect(realpathSync(templates)).toBe(realpathSync(outside));
+    expect(realpathSync(outside).startsWith(realpathSync(tmpdir()))).toBe(true);
+    const pluginRoot = tempDir("aidlc-t231-plugin-rules-");
+    mkdirSync(join(pluginRoot, ".aidlc-plugin"), { recursive: true });
+    writeFileSync(
+      join(pluginRoot, ".aidlc-plugin", "plugin.json"),
+      `${JSON.stringify({ name: "test-pro", version: "0.1.0" })}\n`,
+    );
+    mkdirSync(join(pluginRoot, "hooks"), { recursive: true });
+    writeFileSync(join(pluginRoot, "hooks", "compose.ts"), "export {};\n", "utf-8");
+    mkdirSync(join(pluginRoot, "memory", "templates"), { recursive: true });
+    writeFileSync(join(pluginRoot, "memory", "templates", "test-plan.md"), "# Test plan\n\n## Scope\n");
+
+    const result = utility(["plugin-sync"], project, {
+      AIDLC_PLUGIN_ROOT: pluginRoot,
+      CLAUDE_PLUGIN_ROOT: "",
+      PLUGIN_ROOT: "",
+    });
+
+    expect(readdirSync(outside)).toEqual(["notes.md"]);
+    expect(readFileSync(join(outside, "notes.md"), "utf-8")).toBe("# Notes kept elsewhere\n");
+    expect(result.status).toBe(1);
+    expect(stderrError(result)).toBe(
+      `plugin sync failed for ${pluginRoot}: ${join("aidlc", "spaces")} holds a link, so AI-DLC changed nothing there. ` +
+        "Replace the link with a real folder or file, then run this again.",
+    );
+    expect(existsSync(join(project, "aidlc", "plugin-templates"))).toBe(false);
   });
 });
 

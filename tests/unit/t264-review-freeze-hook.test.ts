@@ -59,6 +59,7 @@ import {
   shellCommandAltersExecutableResolution,
   shellCommandInvocationDetails,
   shellCommandInvocations,
+  shellCommandVariables,
   writeTargets,
 } from "../../dist/claude/.claude/hooks/aidlc-review-freeze.ts";
 import {
@@ -237,6 +238,18 @@ test("inspection marks altered executable lookup and data-driven mutations", () 
       launchers: ["env"],
     },
   ]);
+  // The variables a command is handed on its own command line, bare or through
+  // env, command by command; a word after the command is an argument.
+  expect(
+    shellCommandVariables("A=1 B=2 rg TODO | env C=3 sort; cat D=4; E=5 command git diff").map(
+      ({ invocation, variables }) => [invocation.name, variables],
+    ),
+  ).toEqual([
+    ["rg", ["A", "B"]],
+    ["sort", ["C"]],
+    ["git", ["E"]],
+  ]);
+  expect(shellCommandVariables("rg TODO src")).toEqual([]);
   expect(shellCommandInvocationDetails("xargs rm -rf")).toEqual([
     {
       name: "rm",
@@ -1054,6 +1067,25 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
       throw new Error(`revise failed: ${revise.stdout}${revise.stderr}`);
     }
     expect(runHook(p, writePayload(file)).code).toBe(2);
+  });
+
+  // An issue report is likely asked while a review freezes a document: its steps write only the report folder.
+  test("the issue report's steps pass while a review freezes the stage's documents", () => {
+    const p = projBeforeGate();
+    recordReview(p, "READY");
+    openGate(p);
+    expect(runHook(p, writePayload(raArtifact(p))).code).toBe(2);
+    const out = `${p}/aidlc/diagnostics/issue-reports/20261130-010203`;
+    for (const command of [
+      `aidlc engine issue-report collect --project "${p}"`,
+      `aidlc engine issue-report hide --out "${out}"`,
+      `aidlc engine issue-report finish --out "${out}"`,
+      "aidlc engine issue-report collect --project .",
+      "aidlc engine issue-report hide --out aidlc/diagnostics/issue-reports/20261130-010203",
+    ]) {
+      const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } };
+      expect(runHook(p, bash).code, command).toBe(0);
+    }
   });
 
   test("a session started under a named agent is offered the check's switch; its subagent is not", () => {
