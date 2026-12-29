@@ -373,6 +373,77 @@ describe("t203 nested-project detection (bounded recursive fallback)", () => {
     expect(nestedScan.nestedRoot).toBe("ops/deploy");
   });
 
+  // CloudFormation, SAM, Kubernetes and Helm share their extensions with plain
+  // configuration, so a file counts by what it says.
+  test("YAML and JSON infrastructure is code, named by what the files declare", () => {
+    const languagesOf = (dir: string) => {
+      const scan = detectWorkspace(dir);
+      expect(scan.projectType).toBe("Brownfield");
+      return scan.languages;
+    };
+
+    const cfn = tmp();
+    put(cfn, ["templates", "vpc.template.yaml"], "AWSTemplateFormatVersion: 2010-09-09\nResources: {}\n");
+    expect(languagesOf(cfn)).toBe("CloudFormation");
+
+    const sam = tmp();
+    put(sam, ["template.yaml"], "Transform: AWS::Serverless-2016-10-31\n");
+    expect(languagesOf(sam)).toBe("CloudFormation");
+
+    const bare = tmp();
+    put(bare, ["stacks", "bucket.yml"], "Resources:\n  Bucket:\n    Type: AWS::S3::Bucket\n");
+    expect(languagesOf(bare)).toBe("CloudFormation");
+
+    const json = tmp();
+    put(json, ["infrastructure", "queue.json"], '{"Resources": {"Q": {"Type": "AWS::SQS::Queue"}}}\n');
+    expect(languagesOf(json)).toBe("CloudFormation");
+
+    const k8s = tmp();
+    put(k8s, ["deploy", "app.yaml"], "apiVersion: apps/v1\nkind: Deployment\n");
+    expect(languagesOf(k8s)).toBe("Kubernetes");
+
+    const helm = tmp();
+    put(helm, ["charts", "web", "Chart.yaml"], "apiVersion: v2\nname: web\n");
+    put(helm, ["charts", "web", "templates", "svc.yaml"], "apiVersion: v1\nkind: Service\n");
+    expect(languagesOf(helm)).toBe("Kubernetes");
+  });
+
+  test("configuration, CI and sample YAML or JSON alone is not code", () => {
+    const d = tmp();
+    put(d, ["README.md"], "# new\n");
+    put(d, [".github", "workflows", "ci.yml"], "on: push\njobs: {}\n");
+    put(d, ["mkdocs.yml"], "site_name: Docs\n");
+    put(d, ["openapi.yaml"], "openapi: 3.0.0\ninfo:\n  title: x\n");
+    put(d, ["locales", "en.yaml"], "en:\n  type: AWS::S3::Bucket\n");
+    put(d, ["docker-compose.yml"], "services:\n  db:\n    image: postgres\n");
+    put(d, ["package.json"], '{"name": "x", "devDependencies": {"prettier": "3"}}\n');
+    put(d, ["tsconfig.json"], '{"compilerOptions": {}}\n');
+    put(d, ["catalog-info.yaml"], "apiVersion: backstage.io/v1alpha1\nkind: Component\n");
+    put(d, ["examples", "pod.yaml"], "apiVersion: v1\nkind: Pod\n");
+    put(d, ["cdk.out", "Stack.template.json"], '{"AWSTemplateFormatVersion": "2010-09-09"}\n');
+    const scan = detectWorkspace(d);
+    expect(scan.projectType).toBe("Greenfield");
+    expect(scan.languages).toBe("Unknown");
+  });
+
+  test("infrastructure files never push a programming language off the list", () => {
+    const d = tmp();
+    put(d, ["main.py"], "print(1)\n");
+    for (let i = 0; i < 10; i++) {
+      put(d, ["deploy", `svc-${i}.yaml`], "apiVersion: v1\nkind: Service\n");
+    }
+    expect(detectWorkspace(d).languages).toBe("Kubernetes, Python");
+  });
+
+  // The walk for infrastructure files is its own, so finding one in a folder
+  // does not stop the scan from reaching the code below it.
+  test("a manifest beside deeper code keeps that code's language", () => {
+    const d = tmp();
+    put(d, ["platform", "ns.yaml"], "apiVersion: v1\nkind: Namespace\n");
+    put(d, ["platform", "api", "main.go"], "package main\n");
+    expect(detectWorkspace(d).languages).toBe("Go, Kubernetes");
+  });
+
   // The stage an agent reads names the file types the scan counts as code;
   // each one added to the scan is added to Step 3 too.
   test("Step 3's source-file list names exactly the file types the scan counts", () => {
