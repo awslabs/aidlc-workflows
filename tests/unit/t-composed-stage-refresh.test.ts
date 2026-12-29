@@ -388,4 +388,54 @@ describe("a refresh after a later compose carries the plugin's additions over", 
     expect(refreshed.status, refreshed.out).toBe(0);
     placed();
   });
+
+  test("claude: config keeps a fragment anchored to the step after one whose text ends in a closing tag (#4724)", () => {
+    // An HTML block runs to the next blank line, and none stands between a
+    // fragment and the heading after it, so the tag would take in `### Step 3`.
+    const project = composed("claude", (plugin) =>
+      writeFileSync(join(plugin, "contributions", "construction", "code-generation.md"), [
+        "---", "target: code-generation", "plugin: test-pro", "fragments:",
+        "  - anchor: after-step:2", "    order: 100",
+        "  - anchor: after-step:3", "    order: 100",
+        "---", "",
+        "## fragment: after-step:2", "", "test-pro prose at after-step:2", "", "<example>", "One plan step.", "</example>", "",
+        "## fragment: after-step:3", "", "test-pro prose at after-step:3", "",
+      ].join("\n"))
+    );
+    const stagePath = join(project.dir, ".claude", "aidlc-common", "stages", "construction", "code-generation.md");
+    const order = (): string[] => {
+      const body = readFileSync(stagePath, "utf-8");
+      return ["\n### Step 2", "test-pro prose at after-step:2", "\n### Step 3", "test-pro prose at after-step:3", "\n### Step 4"]
+        .map((text) => ({ text, at: body.indexOf(text) }))
+        .filter(({ at }) => at > -1)
+        .sort((left, right) => left.at - right.at)
+        .map(({ text }) => text.trim());
+    };
+    const placed = ["### Step 2", "test-pro prose at after-step:2", "### Step 3", "test-pro prose at after-step:3", "### Step 4"];
+    expect(order()).toEqual(placed);
+    const composedStage = readFileSync(stagePath, "utf-8");
+    const refreshed = config(project, "--yes");
+    expect(refreshed.status, refreshed.out).toBe(0);
+    expect(order()).toEqual(placed);
+    expect(readFileSync(stagePath, "utf-8")).toBe(composedStage);
+  });
+
+  test("claude: config keeps a fragment anchored to a heading that stands only in an example (#4724)", () => {
+    // `## Summary` is in Code Generation's Step 2 template alone; a plugin's
+    // text anchored to it has stood before `## Sensors`.
+    const project = composed("claude", (plugin) =>
+      writeFileSync(join(plugin, "contributions", "construction", "code-generation.md"), [
+        "---", "target: code-generation", "plugin: test-pro", "fragments:",
+        "  - anchor: in:Summary", "    order: 100",
+        "---", "",
+        "## fragment: in:Summary", "", "test-pro prose at in:Summary", "",
+      ].join("\n"))
+    );
+    const stagePath = join(project.dir, ".claude", "aidlc-common", "stages", "construction", "code-generation.md");
+    const composedStage = readFileSync(stagePath, "utf-8");
+    expect(composedStage).toMatch(/test-pro prose at in:Summary\n<!-- \/plugin:test-pro:in:Summary:[^\n]+ -->\n## Sensors\n/);
+    const refreshed = config(project, "--yes");
+    expect(refreshed.status, refreshed.out).toBe(0);
+    expect(readFileSync(stagePath, "utf-8")).toBe(composedStage);
+  });
 });

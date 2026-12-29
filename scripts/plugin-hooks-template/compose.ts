@@ -2151,10 +2151,11 @@ function mergeRequiredSections(content: string, items: string[], target: string,
   return content.slice(0, insertAt) + "required_sections:\n" + render(items) + "\n" + content.slice(insertAt);
 }
 
-// A heading that starts or ends an anchor's section must be a real heading: a
+// An anchor's section ends at a real heading, and starts at one if one has the name: a
 // `## ` line inside a fenced example is code. The installed engine's
 // markdownBlocks is the one Markdown block interpreter (AGENTS.md); an engine
 // from before it keeps the plain line match until it is upgraded.
+// The whole rule stands at anchorHeadings in aidlc-init.ts; the two stay alike.
 const installedMarkdownBlocks = (await installedAidlcLib())?.markdownBlocks;
 let headingLinesCache: { content: string; kinds: string[] | null } | null = null;
 function headingMatches(content: string, pattern: RegExp, from = 0): RegExpExecArray[] {
@@ -2162,13 +2163,18 @@ function headingMatches(content: string, pattern: RegExp, from = 0): RegExpExecA
   if (found.length === 0 || typeof installedMarkdownBlocks !== "function") return found;
   if (headingLinesCache?.content !== content) {
     let kinds: string[] | null = null;
-    try { kinds = installedMarkdownBlocks(content).lines.map((line) => line.kind); } catch { /* plain match */ }
+    try {
+      const own = installedMarkdownBlocks(content).lines;
+      const stage = content.replace(/<!-- plugin:([^\n]+) -->[\s\S]*?<!-- \/plugin:\1 -->/g, (block) => block.replace(/[^\r\n]/g, ""));
+      kinds = installedMarkdownBlocks(stage).lines.map((line, index) => (line.kind === "blank" ? own[index] : line).kind);
+    } catch { /* plain match */ }
     headingLinesCache = { content, kinds };
   }
   const kinds = headingLinesCache.kinds;
   if (!kinds) return found;
   // markdownBlocks numbers lines after normalizing CR and CRLF to LF.
-  return found.filter((m) => kinds[content.slice(0, m.index).match(/\r\n?|\n/g)?.length ?? 0] === "heading");
+  const real = found.filter((m) => kinds[content.slice(0, m.index).match(/\r\n?|\n/g)?.length ?? 0] === "heading");
+  return from > 0 ? real : [...real, ...found];
 }
 
 // Resolve a fragment anchor to a char offset. Anchors are validated + escaped

@@ -5255,17 +5255,22 @@ function pluginFragments(content: string): Array<{ marker: string; anchor: strin
   return fragments;
 }
 
-// Only a real heading starts or ends an anchor's section or step: a `## `
-// line inside a fenced example is code. Compose's locateAnchor reads headings
-// the same way, so a refresh puts a fragment where compose put it.
+// Only a real heading ends an anchor's section or step, and one starts it unless
+// the name stands in a fenced example alone. A plugin's own text never hides one: a
+// tag line or an open fence at its end would take in the heading after it, so the
+// stage is read with each plugin's block blank, and a heading in a block where it
+// stands. Compose's headingMatches keeps the same rule, so both place a fragment alike.
 function anchorHeadings(content: string, pattern: RegExp, from = 0): RegExpExecArray[] {
   const found = [...content.matchAll(pattern)].filter((match) => match.index >= from);
   if (found.length === 0) return found;
-  const lines = markdownBlocks(content).lines;
+  const own = markdownBlocks(content).lines;
+  const stage = markdownBlocks(content.replace(/<!-- plugin:([^\n]+) -->[\s\S]*?<!-- \/plugin:\1 -->/g, (block) => block.replace(/[^\r\n]/g, ""))).lines;
   // markdownBlocks numbers lines after normalizing CR and CRLF to LF.
-  return found.filter((match) =>
-    lines[content.slice(0, match.index).match(/\r\n?|\n/g)?.length ?? 0]?.kind === "heading"
-  );
+  const real = found.filter((match) => {
+    const line = content.slice(0, match.index).match(/\r\n?|\n/g)?.length ?? 0;
+    return (stage[line]?.kind === "blank" ? own : stage)[line]?.kind === "heading";
+  });
+  return from > 0 ? real : [...real, ...found];
 }
 
 function anchorOffset(content: string, anchor: string): number {

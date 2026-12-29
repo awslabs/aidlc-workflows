@@ -624,7 +624,7 @@ fragments:                    # PROSE — spliced into the stage body
 | `after-preflight` | personas: right after the delegated-knowledge preflight the packager injects |
 | `end-of-body` | at the end of the authored body (before knowledge absorbed into a reviewer persona) |
 
-A heading inside a fenced code block is example text: it never starts or ends the section or step an anchor names.
+A heading inside a fenced code block is example text: it never ends the section or step an anchor names, and starts one only when no real heading has that name.
 
 **Surface-by-surface** — what a plugin uses for each kind of upstream change. "Status" marks what the compose hook merges today vs. what is designed-but-deferred:
 
