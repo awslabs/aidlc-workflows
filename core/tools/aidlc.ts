@@ -3192,9 +3192,16 @@ async function runGroupMembers(
   input: string,
 ): Promise<number> {
   let toolName: string | null = null;
+  // What the members read: Claude Code's PowerShell tool is the shell call the
+  // members know as Bash, marked as run in PowerShell, as the Kiro and Copilot
+  // adapters mark theirs, so each reads the command the way PowerShell runs it.
+  let memberInput = input;
   try {
     const parsed = JSON.parse(input) as { tool_name?: unknown };
     if (typeof parsed.tool_name === "string") toolName = parsed.tool_name;
+    if (toolName === "PowerShell") {
+      memberInput = JSON.stringify({ ...parsed, tool_name: "Bash", aidlc_shell: "powershell" });
+    }
   } catch {
     // A payload this process cannot read goes to every member, which judges it.
   }
@@ -3204,7 +3211,7 @@ async function runGroupMembers(
   const failures: string[] = [];
   for (const member of action.members) {
     if (toolName !== null && !new RegExp(member.matcher).test(toolName)) continue;
-    const said = await runGroupMember(member, input);
+    const said = await runGroupMember(member, memberInput);
     printed ||= said.printed;
     if (said.code === 2) {
       code = 2;
