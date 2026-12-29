@@ -24,6 +24,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as audit from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import * as lib from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import * as outputTree from "../../dist/claude/.claude/tools/aidlc-source-output-tree.ts";
 import * as posture from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import {
   AIDLC_SRC, cleanupTestProject, createTestProject, FIXTURES_DIR, REPO_ROOT, resetAidlcEnv,
@@ -83,6 +84,8 @@ const ROWS: readonly Folder[] = rowsTable[2].split("new Set(").slice(1).flatMap(
   return quoted(dirs.slice(0, dirs.indexOf("]"))).map((dir) => ({ dir, manifest }));
 });
 const FOLDERS = [...NAMES, ...ROWS];
+/** .NET's own outputs, which the walk leaves out by a line of their own. */
+const DOTNET: readonly Folder[] = quoted((DOTNET_TABLE.exec(libText) as RegExpExecArray)[0]).map((dir) => ({ dir, manifest: "Svc.csproj" }));
 
 const load = async (path: string): Promise<unknown> => import(pathToFileURL(join(earlierRoot, path)).href);
 const BEFORE: Release = {
@@ -424,6 +427,17 @@ describe("what a value recorded before never passes over", () => {
       expect(stands(project, before)).toBe(false);
       expect(named(project, before)).toEqual(expect.arrayContaining([REGISTRY, made]));
     }
+  });
+
+  // Every walk of this process says what its registry registers. A listing with one that no walk here read does not say it.
+  test("a .NET output, today's listing with a registry no walk here read: compared as recorded", () => {
+    const project = "\0svc/Svc.csproj";
+    const made = "\0svc/obj/made.txt";
+    const current = new Map([[project, "100644 a"], [`\0${REGISTRY}`, "100644 no walk read this one"]]);
+    const kept = (): boolean => outputTree.listingUnderBoundary(new Map([[project, "100644 a"], [made, "100644 b"]]), current, () => null).has(made);
+    expect(kept()).toBe(true);
+    current.delete(`\0${REGISTRY}`);
+    expect(kept()).toBe(false);
   });
 
   test("no list, a damaged one, one that lost the folder's lines, and a value that says the source could not be read", () => {
@@ -864,6 +878,47 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
     expect(nextUnitStep(project)).toMatchObject({ construction_checkpoint: { unit: "alpha" } });
   });
 
+  // A release before 2.11.1 kept no listing of the whole project with a Unit's review, and .NET's outputs left in 2.11.0:
+  // every such Unit with them in its own listing is one whose registry then cannot be told, so today's is asked.
+  test.each(POLICIES)("reviewed with no whole listing kept, Guard Policy %s: .NET's output, built again, leaves it approved; a file the team registers there and deletes is named", (policy) => {
+    const project = twoUnits(policy, "advisory");
+    const ours = `infra/${DOTNET[0].dir}/ours.txt`;
+    putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra", DOTNET), [ours]: "written by the team\n" });
+    buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
+    expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
+    const kept = join(seededRecordDir(project), ".aidlc-engine", "source-review", STAGE);
+    const whole = readdirSync(kept).filter((file) => !file.startsWith("unit-"));
+    expect(whole).not.toEqual([]);
+    for (const file of whole) rmSync(join(kept, file));
+    toolsRan(project, "infra", DOTNET);
+    expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+
+    put(project, REGISTRY, registering(ours));
+    rmSync(join(project, ours));
+    if (policy === "strict") {
+      expect(nextUnitStep(project)).toMatchObject({ construction_checkpoint: { unit: "alpha", rereview: { reviewer: REVIEWER } } });
+      return;
+    }
+    expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+    expect(buildUnit(NOW, project, "beta", ["src/beta.ts"], true)).toContain(`${ours} changed after the alpha Unit was reviewed; carrying on.`);
+  });
+
+  // This change decides it so: the team itself took the file out of the source, so what became of it since is not asked about.
+  // Without the change the Unit was sent back, also where nobody touched the file.
+  test.each(["off", "strict"] as const)("reviewed, Guard Policy %s: a file in .NET's output the team took out of the registry since, edited or deleted: it stays approved and nothing is said", (policy) => {
+    const project = twoUnits(policy, "advisory");
+    const ours = `infra/${DOTNET[0].dir}/ours.txt`;
+    putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra", DOTNET), [ours]: "written by the team\n", [REGISTRY]: registering(ours, "infra/kept.txt") });
+    buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
+    expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
+    put(project, REGISTRY, registering("infra/kept.txt"));
+    put(project, ours, "edited by the team\n");
+    expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+    rmSync(join(project, ours));
+    expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+    expect(buildUnit(NOW, project, "beta", ["src/beta.ts"], true)).not.toContain("changed after");
+  });
+
   test("reviewed, strict: the person changed a file beside the folder, so the Unit is asked about", () => {
     const project = twoUnits("strict", "advisory");
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra") });
@@ -930,15 +985,34 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
     expect(nextUnitStep(strict)).toMatchObject({ construction_checkpoint: { unit: "alpha" } });
     expect(unitCheckpoint(NOW, strict, "alpha", "status").approved).toBe(false);
   });
+
+  test.each(POLICIES.map((policy, index) => [policy, DOTNET[index % DOTNET.length]] as const))("without a review, .NET's output, Guard Policy %s: it stays approved and nothing is said; a file the team registered there and deleted is named", (policy, output) => {
+    const project = claiming(policy, 5, output);
+    expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+    buildUnit(NOW, project, "beta", ["src/beta.ts"], false);
+    expect(approveUnit(NOW, project, "beta")).toEqual([]);
+
+    const ours = `infra/${output.dir}/made.txt`;
+    const deleted = claiming(policy, 5, output);
+    put(deleted, REGISTRY, registering(ours));
+    rmSync(join(deleted, ours));
+    if (policy === "strict") {
+      expect(nextUnitStep(deleted)).toMatchObject({ construction_checkpoint: { unit: "alpha" } });
+      return;
+    }
+    expect(nextUnitStep(deleted)).toMatchObject({ stage: "functional-design", unit: "beta" });
+    buildUnit(NOW, deleted, "beta", ["src/beta.ts"], false);
+    expect(approveUnit(NOW, deleted, "beta")).toEqual([`${ours} changed after you approved Unit alpha; carrying on.`]);
+  });
 });
 
 // ---- Units built side by side ----------------------------------------------
 
 describe("a batch side by side, its Unit's claim a folder with tools' folders the team committed", () => {
   /** The Unit built in its worktree, checked and reviewed there. */
-  function reviewedInWorktree(policy: "off" | "strict", folders: readonly Folder[] = FOLDERS): string {
+  function reviewedInWorktree(policy: "off" | "strict", folders: readonly Folder[] = FOLDERS, more: Readonly<Record<string, string>> = {}): string {
     const { fixtureWithSource, prepare, reviewRevisedSource, swarm, writeUnitSource } = BEFORE.swarm;
-    const project = fixtureWithSource((code) => putAll(code, { "infra/main.txt": "the person's\n", ...toolFolders("infra", folders) }), ["alpha"], policy);
+    const project = fixtureWithSource((code) => putAll(code, { "infra/main.txt": "the person's\n", ...toolFolders("infra", folders), ...more }), ["alpha"], policy);
     accepted(prepare(project));
     writeUnitSource(project, "alpha", 2);
     accepted(swarm(project, ["check", "alpha"]));
@@ -971,14 +1045,38 @@ describe("a batch side by side, its Unit's claim a folder with tools' folders th
   });
 
   // As on a teammate's clone, or here once git pruned it: the listing the review committed stands in for its commit.
-  // Beside a manifest a folder is a tool's only with the registry then, which no listing here shows.
-  test.each([["by its name", NAMES, true], ["beside its manifest", ROWS, false]] as const)("strict, the reviewed commit gone, a folder left out %s: approved %p", (_how, folders, stays) => {
+  // Beside a manifest a folder is a tool's only with the registry then, which no listing here shows; .NET's outputs go by today's.
+  test.each([["by its name", NAMES, true], ["beside its manifest", ROWS, false], ["beside a .NET project", DOTNET, true]] as const)("strict, the reviewed commit gone, a folder left out %s: approved %p", (_how, folders, stays) => {
     const project = reviewedInWorktree("strict", folders);
     finalize(BEFORE, project);
     land(BEFORE, project);
     BEFORE.swarm.approveNativeCheckpoint(project, ["alpha"]);
     git(project, "gc", "--prune=now", "-q");
     expect(batch(project).approved).toBe(stays);
+  });
+
+  test("strict, the reviewed commit gone, a file the team registered in .NET's output and deleted: not approved", () => {
+    const ours = `infra/${DOTNET[0].dir}/ours.txt`;
+    const project = reviewedInWorktree("strict", DOTNET, { [ours]: "written by the team\n", [REGISTRY]: registering(ours) });
+    finalize(BEFORE, project);
+    land(BEFORE, project);
+    BEFORE.swarm.approveNativeCheckpoint(project, ["alpha"]);
+    git(project, "gc", "--prune=now", "-q");
+    expect(batch(project).approved).toBe(true);
+    rmSync(join(project, ours));
+    expect(batch(project).approved).toBe(false);
+  });
+
+  // Its check compares the review's listing with the reviewed commit's own, so the registry it asks is that commit's.
+  test("strict, .NET's output, a registry at the root: approved before the update, it stays approved, also with another registry on disk since", () => {
+    const registry = (...exclude: string[]): string => `${JSON.stringify({ version: 1, exclude })}\n`;
+    const project = reviewedInWorktree("strict", DOTNET, { [REGISTRY]: registry("scratch") });
+    finalize(BEFORE, project);
+    land(BEFORE, project);
+    BEFORE.swarm.approveNativeCheckpoint(project, ["alpha"]);
+    expect(batch(project)).toMatchObject({ approved: true, errors: [] });
+    put(project, REGISTRY, registry("scratch", "infra/old"));
+    expect(batch(project)).toMatchObject({ approved: true, errors: [] });
   });
 
   test.each(["off", "strict"] as const)("Guard Policy %s: landed before the update, it is asked about and approved after it", (policy) => {

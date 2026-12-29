@@ -115,8 +115,9 @@ function registeredUnder(paths: ReadonlySet<string>, path: string): boolean {
  * not the person: the manifest and the registry are today's, and the path is not
  * registered. `then` is the whole project's listing of the record's own moment,
  * for a `recorded` that holds only a Unit's files; null where none is here, and
- * then such a folder's files stay in. A .NET output whose registry cannot be told
- * is left out, as before the registry was asked.
+ * then such a folder's files stay in. For a .NET output today's registry answers
+ * where that one cannot be told: those outputs left in 2.11.0, and a release
+ * before 2.11.1 kept no whole listing with a Unit's review.
  */
 export function listingUnderBoundary(
   recorded: Listing,
@@ -139,16 +140,16 @@ export function listingUnderBoundary(
     }
     return projects.has(folder);
   };
-  // Null where the record cannot say: no whole listing, or another registry then.
-  const registered = (key: string): boolean | null => {
+  // By the registry then: null where the record cannot say, with no whole listing or another registry. Or by today's.
+  const registered = (key: string, today = false): boolean | null => {
     const start = key.indexOf("\0") + 1;
     const first = key.indexOf("/", start);
     // A recorded checkout's files are listed as `<label>@checkout/<path>`, under its own registry.
     for (const root of first !== -1 && key.slice(start, first).endsWith("@checkout") ? [start, first + 1] : [start]) {
       const file = key.slice(0, root) + boundary.registry;
       const now = current.get(file);
-      const before = was(file);
-      if (whole === null || !boundary.sameEntry(before, now)) return null;
+      const before = today ? now : was(file);
+      if ((!today && whole === null) || !boundary.sameEntry(before, now)) return null;
       if (now === undefined) continue;
       const paths = REGISTERED_PATHS.get(now);
       if (paths === undefined) return null;
@@ -164,7 +165,7 @@ export function listingUnderBoundary(
         (recorded.has(folder + manifest) || was(folder + manifest) !== undefined) && registered(key) === false
       ) return true;
     }
-    return boundary.dotnetOutputs.has(name) && besideDotnetProject(folder) && registered(key) !== true;
+    return boundary.dotnetOutputs.has(name) && besideDotnetProject(folder) && (registered(key) ?? registered(key, true)) === false;
   };
   const leavesOut = (key: string, entry: string): boolean => {
     if (/^100(?:644|755) /.test(entry) && boundary.leavesOutFile(key)) return true;
