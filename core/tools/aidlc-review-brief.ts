@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import {
-  addPendingPersonLines,
   asksForHelp,
   type AuditShardEvent,
   attemptEventAfterFrontier,
@@ -32,6 +31,7 @@ import {
   isUnreadableFindingsTableFinding,
   latestMainWorkflowStageRunFloorForProject,
   loadStageGraph,
+  markPersonLinesHeard,
   nextInScopeStage,
   pairedReviewCompletions,
   pairedReviewRecordForCompletion,
@@ -47,6 +47,7 @@ import {
   resolveAuditProjectPath,
   resolveBoltDag,
   resolveProjectDir,
+  resolveWorkflowSelection,
   type ReviewArtifactEntry,
   reviewArtifactEntries,
   type ReviewFinding,
@@ -60,6 +61,7 @@ import {
   findingsReportUnreadableMessage,
   reviewRecordFindings,
   reviewSectionVerdict,
+  selectedRecordIsFinished,
   sortAttemptEvents,
   stageRevisionCycles,
   type StageEntry,
@@ -73,7 +75,7 @@ import {
   validateUnitName,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
-import { joinReplyLine } from "./aidlc-record-core.ts";
+import { chatsThatHeard, joinReplyLine } from "./aidlc-record-core.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import { buildWaitsForPush, soloUnitsProgress, unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import {
@@ -2129,7 +2131,8 @@ function reviewToRead(projectDir: string, context: ReviewArtifactContext): strin
 interface StageLeftOpen extends LeftOpen {
   stage: StageEntry;
   unit: string;
-  // When it finished: the time of its own audit row.
+  // Its own audit row, and the time of it.
+  finished: AuditShardEvent;
   at: number;
 }
 
@@ -2142,9 +2145,9 @@ function stagesLeftOpen(projectDir: string, stateContent: string): StageLeftOpen
   const finished = loadStageGraph()
     .filter((stage) => stage.phase === "construction" && stage.for_each === "unit-of-work" && stage.reviewer)
     .flatMap((stage) => {
-      const last = new Map<string, { event: string; at: string; shardIndex: number; pos: number }>();
+      const last = new Map<string, AuditShardEvent>();
       for (const row of currentUnitLifecycleRows(projectDir, "", stage.slug, unitMajor, audit, stateContent)) {
-        last.set(row.unit, { ...row, at: row.ts });
+        last.set(row.unit, { ...row, timestamp: row.ts });
       }
       const floor = latestMainWorkflowStageRunFloorForProject(projectDir, stage.slug);
       for (const row of audit) {
@@ -2153,18 +2156,15 @@ function stagesLeftOpen(projectDir: string, stateContent: string): StageLeftOpen
           auditBlockField(row.block, "Checkpoint") !== "swarm-batch" ||
           auditBlockField(row.block, "Stage") !== stage.slug || auditBlockField(row.block, "Run floor") !== floor
         ) continue;
-        for (const unit of gateUnits(row) ?? []) last.set(unit, { ...row, at: row.timestamp });
+        for (const unit of gateUnits(row) ?? []) last.set(unit, row);
       }
       return [...last].flatMap(([unit, row]) =>
-        row.event === "UNIT_COMPLETED" || row.event === "GATE_APPROVED" ? [{ stage, unit, row }] : []
+        row.event === "UNIT_COMPLETED" || row.event === "GATE_APPROVED" ? [{ ...row, stage, unit }] : []
       );
-    })
-    .sort(({ row: a }, { row: b }) =>
-      a.at !== b.at ? (a.at < b.at ? -1 : 1) : a.shardIndex - b.shardIndex || a.pos - b.pos
-    );
-  return finished.flatMap(({ stage, unit, row }) => {
+    });
+  return sortAttemptEvents(finished).flatMap(({ stage, unit, ...row }) => {
     const left = openAfterLastReview(projectDir, stateContent, stage, unit);
-    return left === null ? [] : [{ ...left, stage, unit, at: Date.parse(row.at) }];
+    return left === null ? [] : [{ ...left, stage, unit, finished: row, at: Date.parse(row.timestamp) }];
   });
 }
 
@@ -2183,36 +2183,36 @@ const upTo = (items: readonly string[], most: number): string[] =>
   items.length <= most ? [...items] : [...items.slice(0, most), `${items.length - most} more`];
 const pointIds = (points: readonly ReviewFinding[]): string => listed(upTo(points.map(({ id }) => id), POINTS_NAMED_MAX));
 
-// The one line for these stages, each with points it can name: one stage with
-// its points, by their titles up to three; several by name with their counts,
-// and where to see the rest.
+// The one line for these stages: one stage with its points, by their titles up
+// to three; several by name with their counts, and where to see the rest. A
+// review that gave no list is said as that.
 function leftOpenLine(stages: readonly StageLeftOpen[]): string {
+  const [{ stage, unit, points, review }] = stages;
   if (stages.length > 1) {
+    const noList = stages.every((left) => left.points.length === 0);
     const named = listed(upTo(
-      stages.map(({ stage, unit, points }) => `${stage.name} for ${unit} (${counted(points).join(", ")}: ${pointIds(points)})`),
+      stages.map((left) => `${left.stage.name} for ${left.unit}` + (noList ? "" : left.points.length === 0
+        ? " (not ready, no list of points)"
+        : ` (${counted(left.points).join(", ")}: ${pointIds(left.points)})`)),
       STAGES_NAMED_MAX,
     ));
-    return `I finished these and went on, with points their reviews left open: ${named}. Ask for the status to see what each point is and where its review is. ${FIX_ANY}`;
+    return noList
+      ? `I finished these and went on, though their last reviews say they are not ready: ${named}. They gave no list of points I can name. Ask for the status to see where each review is. ${FIX_ANY}`
+      : `I finished these and went on, with points their reviews left open: ${named}. Ask for the status to see what each point is and where its review is. ${FIX_ANY}`;
   }
-  const [{ stage, unit, points, review }] = stages;
   const place = `${stage.name} for ${unit}`;
+  if (points.length === 0) return `I finished ${place} and went on, though its last review says it is not ready. It gave no list of points I can name; read it in ${review}. ${FIX_ONE}`;
   const count = `${listed(counted(points))} ${points.length === 1 ? "point" : "points"}`;
   const named = points.length > POINTS_TITLED_MAX ? pointIds(points) : listed(points.map(titled));
   const wayBack = points.length === 1 ? FIX_ONE : FIX_ANY;
   return `I finished ${place} and went on, with ${count} its review left open: ${named}. The review is in ${review}. ${wayBack}`;
 }
-const isLeftOpenLine = (line: string): boolean => line.startsWith("I finished ") && line.includes(" and went on, with ");
-
-function noListLine({ stage, unit, review }: StageLeftOpen): string {
-  const place = `${stage.name} for ${unit}`;
-  return `I finished ${place} and went on, though its last review says it is not ready. It gave no list of points I can name; read it in ${review}. ${FIX_ONE}`;
-}
+const isLeftOpenLine = (line: string): boolean => /^I finished .+ and went on, (?:with|though) /.test(line);
 
 // Keep the line for a stage Construction just finished by itself, for the reply
-// the person reads. One line stands for every such stage still waiting to be
-// said; a stage whose review gave no list keeps its own beside it. Gives back
-// what this chat could not keep, for the command to say itself. It never stands
-// in the way of the finished stage.
+// the person reads: one line for every such stage still waiting to be said.
+// Gives it back when this chat could not keep it, for the command to say. It
+// never stands in the way of the finished stage.
 export function keepLeftOpenLine(
   projectDir: string,
   stateContent: string,
@@ -2224,17 +2224,47 @@ export function keepLeftOpenLine(
     if (units.every((unit) => openAfterLastReview(projectDir, stateContent, stage, unit) === null)) return [];
     const all = stagesLeftOpen(projectDir, stateContent);
     const here = all.filter((left) => left.stage.slug === stage.slug && units.includes(left.unit));
-    const unsaid = here.filter(({ points }) => points.length === 0).map(noListLine)
-      .filter((line) => chat === null || !addPendingPersonLines(projectDir, chat, [line], { forReply: true }));
-    const withPoints = here.filter(({ points }) => points.length > 0);
-    if (withPoints.length === 0) return unsaid;
-    const since = (from: number): string =>
-      leftOpenLine(all.filter(({ points, at }) => points.length > 0 && at >= from));
-    return chat !== null && joinReplyLine(projectDir, chat, withPoints[0].at, isLeftOpenLine, since)
-      ? unsaid
-      : [...unsaid, leftOpenLine(withPoints)];
+    if (here.length === 0) return [];
+    const since = (from: number): string => leftOpenLine(all.filter(({ at }) => at >= from));
+    return chat !== null && joinReplyLine(projectDir, chat, here[0].at, isLeftOpenLine, since) ? [] : [leftOpenLine(here)];
   } catch {
     return [];
+  }
+}
+
+const CHAT_ROWS: ReadonlySet<string> = new Set(["SESSION_STARTED", "SESSION_RESUMED", "HUMAN_TURN"]);
+
+// Keep the same line once more where the person picks the work up in a new chat,
+// and not again after that. A chat is new to a stage that finished before the
+// first row that names the chat, in the audit's own order; one no row names, or
+// two rows nobody can order, says nothing. An earlier pick-up is another chat's
+// heard mark: it covers the stages that chat was new to, but for those its line
+// still waits with, which nobody read. This chat's own record settles it before
+// that, by the kind of line and not its text, so a point settled since brings no
+// second one. The line keeps the time of the first stage it names, so a stage
+// that finishes while it waits joins these and no others. A run nobody attends
+// leaves it for the person's chat.
+export function keepLeftOpenLineAtPickUp(projectDir: string, chat: string): void {
+  try {
+    if (process.env.AIDLC_UNATTENDED === "1" || chatsThatHeard(projectDir, isLeftOpenLine, chat).length > 0) return;
+    const rows = sortAttemptEvents(readAuditShardEvents(projectDir));
+    const firstRow = (id: string): AuditShardEvent | undefined =>
+      rows.find((row) => CHAT_ROWS.has(row.event) && auditBlockField(row.block, "Session") === id);
+    const here = firstRow(chat);
+    if (here === undefined || selectedRecordIsFinished(projectDir, resolveWorkflowSelection(projectDir, { bind: false }))) return;
+    const open = stagesLeftOpen(projectDir, readFileSync(stateFilePath(projectDir), "utf-8"))
+      .filter(({ finished }) => attemptEventDefinitelyBefore(finished, here));
+    if (open.length === 0) return;
+    const heard = chatsThatHeard(projectDir, isLeftOpenLine).filter(({ said }) => said)
+      .map(({ chat: other, waitsSince }) => ({ from: firstRow(other), waitsSince }));
+    const left = open.filter(({ finished, at }) => !heard.some(({ from, waitsSince }) =>
+      from !== undefined && attemptEventDefinitelyBefore(finished, from) && (waitsSince === null || at < waitsSince)
+    ));
+    if (left.length === 0) return;
+    const line = leftOpenLine(left);
+    if (joinReplyLine(projectDir, chat, left[0].at, isLeftOpenLine, () => line)) markPersonLinesHeard(projectDir, chat, [line]);
+  } catch {
+    // Status has the points all the same.
   }
 }
 
@@ -2242,7 +2272,7 @@ export function keepLeftOpenLine(
 export function leftOpenRows(projectDir: string, stateContent: string): string[] {
   return stagesLeftOpen(projectDir, stateContent).map(({ stage, unit, points, review }) => {
     const place = `${stage.name} for ${unit}`;
-    if (points.length === 0) return `${place}; review in ${review}`;
+    if (points.length === 0) return `${place}, its last review says it is not ready and gave no list of points; review in ${review}`;
     const count = counted(points).join(", ");
     const named = points.map(titled).join(", ");
     return `${place}, ${count}: ${named}; review in ${review}`;

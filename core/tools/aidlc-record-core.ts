@@ -4055,6 +4055,47 @@ export function markPersonLinesHeard(projectDir: string, sessionId: string, line
   }
 }
 
+export interface HeardIn {
+  chat: string;
+  // Marked as heard there.
+  said: boolean;
+  // Not shown there yet: the time from which such a line still waits.
+  waitsSince: number | null;
+}
+
+// The chats of this computer whose record holds a line `isOne` knows on the
+// selected work, marked as heard or waiting; `only` asks about one of them. The
+// one reader of another chat's record: it takes the file as written, a line of an
+// earlier turn too, and passes over one kept for other work.
+export function chatsThatHeard(projectDir: string, isOne: (line: string) => boolean, only?: string): HeardIn[] {
+  const { work } = personTurnAndWork(projectDir);
+  const suffix = ".person-lines";
+  let chats: string[];
+  try {
+    chats = only !== undefined
+      ? [only]
+      : readdirSync(sessionsDir(projectDir)).filter((name) => name.endsWith(suffix)).map((name) => name.slice(0, -suffix.length));
+  } catch {
+    return [];
+  }
+  return chats.flatMap((chat) => {
+    try {
+      const saved = JSON.parse(readFileSync(pendingPersonLinesPath(projectDir, chat), "utf-8")) as
+        { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      if (saved.work !== work) return [];
+      const said = (saved.said ?? []).some((line) => typeof line === "string" && isOne(line));
+      const waiting = (saved.lines ?? []).filter((entry) => entry.handed !== true && isOne(entry.line));
+      if (!said && waiting.length === 0) return [];
+      // A line set to show with the call that ends the turn carries that call's
+      // time, not its own: it may stand for anything before it.
+      const since = waiting.map((entry) => entry.reply === true ? entry.at : 0);
+      return [{ chat, said, waitsSince: since.length === 0 ? null : Math.min(...since) }];
+    } catch {
+      return [];
+    }
+  });
+}
+
 // Whether this chat already heard `line` on the selected work.
 export function personLineHeard(projectDir: string, sessionId: string, line: string): boolean {
   const path = pendingPersonLinesPath(projectDir, sessionId);

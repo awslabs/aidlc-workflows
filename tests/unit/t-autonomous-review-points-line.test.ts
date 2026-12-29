@@ -6,7 +6,8 @@
 // nothing stops and nothing is asked. AI-DLC says one line, once, that names
 // the stage, the Unit, the points left open and where to read them. It is kept
 // for the reply the person reads, one line however many stages finished that
-// way, and status lists the points while they are open. Minor points, a review
+// way, and status lists the points while they are open. That it is said once more
+// in a new chat is t-review-points-at-pick-up's subject. Minor points, a review
 // that did not finish, a walk that is not autonomous and a team's Unit say
 // nothing here.
 //
@@ -345,7 +346,7 @@ describe("t-autonomous-review-points-line: status lists the points while they ar
     expect(snapshot()).toEqual(before);
   });
 
-  test("while this chat's line still waits the rows are whole all the same, and in a new chat they are all there is", () => {
+  test("while this chat's line still waits the rows are whole all the same, in any chat", () => {
     project();
     atStage();
     reviewPass(proj, 1, "NOT-READY", [MAJOR]);
@@ -354,7 +355,6 @@ describe("t-autonomous-review-points-line: status lists the points while they ar
     expect(kept(proj)).toHaveLength(1);
     expect(pointRows(status())).toEqual([row]);
     const other = chatEnv({ AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000004073" });
-    expect(notices(next(proj, other)).filter((said) => said.includes("its review left open"))).toEqual([]);
     expect(pointRows(status(other))).toEqual([row]);
     expect(kept(proj)).toHaveLength(1);
   });

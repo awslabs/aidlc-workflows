@@ -255,6 +255,19 @@ describe("t-review-points-at-pick-up: what stays silent, and where the once has 
     expect(notices(next(proj, nobody)).filter(isLine)).toEqual([]);
   });
 
+  test("a chat the record names late, while the line of its own new stage waits: that line is not lost to the pick-up", () => {
+    finishedAndHeard(HERE);
+    finishes(NFR, B);
+    expect(kept(proj, B)).toEqual([lineOf(NFR)]);
+    writes(B);
+    expect(step(B)).toEqual([lineOf(NFR)]);
+    writes(B);
+    // Its first row came after its own stage too, so it reads as new to both.
+    expect(step(B)).toEqual([severalLine([counted(HERE), counted(NFR)])]);
+    writes(B);
+    expect(step(B)).toEqual([]);
+  });
+
   test("two rows of two clones in the same second: no telling which came first, so silent", () => {
     finishedAndHeard(HERE);
     const rows = readAuditShardEvents(proj);
@@ -269,10 +282,14 @@ describe("t-review-points-at-pick-up: what stays silent, and where the once has 
 
   test("finished work is not picked up", () => {
     finishedAndHeard(HERE);
+    // This chat came while the work still ran, so the record names it.
+    opens(B);
+    writes(B);
     const path = seededStateFile(proj);
     writeFileSync(path, readFileSync(path, "utf-8").replace("- **Status**: Running", "- **Status**: Completed"));
-    expect(picksUp(B)).toEqual([]);
+    expect(step(B)).toEqual([]);
     expect(kept(proj, B)).toEqual([]);
+    expect(picksUp(C)).toEqual([]);
   });
 
   test("another computer, where the audit is and the chats' files are not: once there", () => {
