@@ -127,6 +127,15 @@ describe("t31 aidlc-utility help — CLI contract (migrated from t31-help-text-c
     });
   }
 
+  // An agent looks for a command here by searching for a word or by reading the top of the page, so the row stands once
+  // and near the top.
+  test("the help names the lead's own change to a shared input", () => {
+    const row = "  unit amend --input <file> [--file <file with the new text>]  Send the lead's own change to a shared input, such as the requirements, to every team building with it, once the lead has seen the text";
+    const lines = HELP.stdout.split(/\r?\n/);
+    expect(lines.filter((line) => line.startsWith("  unit amend"))).toEqual([row]);
+    expect(lines.indexOf(row)).toBeLessThan(80);
+  });
+
   // --init/--force must be ABSENT from help (regression guard - a re-introduced
   // flag in the help reds here).
   for (const gone of ["--init", "--force"] as const) {
