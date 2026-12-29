@@ -543,6 +543,17 @@ describe("t296 first-run config setup walk", () => {
     expect(asked, section.stdout).toBeGreaterThan(said);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("an acknowledged trust status reads as acknowledged in the Trust row", () => {
+    const path = project("aidlc-t296-trust-acknowledged-");
+    const env = hookPathEnv("aidlc", true);
+    expect(run(scaffoldArgs(path), path, env, "n\n").status).toBe(0);
+    const recorded = run(["config", "trust", "--project-dir", path, "--acknowledge", "--yes"], path, env);
+    expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
+    const rerun = run(["config", "--project-dir", path], path, env, "n\n");
+    expect(rerun.status, rerun.stdout + rerun.stderr).toBe(0);
+    expect(setupRows(rerun.stdout).find((line) => line.includes("Trust"))).toBe("    [ok]     Trust       acknowledged");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("an incomplete workspace shell is reported once, never walked, with the command that rebuilds it", () => {
     const path = project("aidlc-t296-shell-missing-");
     const env = hookPathEnv("aidlc", true);
