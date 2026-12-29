@@ -80,7 +80,6 @@ CONFIG_KEYS
 CONSTRUCTION_POLICY_CHECKPOINT
 CONSTRUCTION_STAFFING_ASK
 CREATION_RECEIPT_FILE
-CURRENT_FINGERPRINTS
 CeremonyKey
 CeremonyPolicy
 CeremonyResolution
@@ -329,7 +328,6 @@ ProtectedQuestion
 ProtectedReply
 ProtectedResponse
 QUESTION_TURN_REPLY
-RAW_FINGERPRINTS
 READ_ONLY_FLAGS
 REDO_REUSE_SOURCE
 REPOSITORY_ANALYSIS_MINUTES
@@ -703,7 +701,6 @@ countCheckboxes
 createIntent
 creationHeartbeat
 crossActiveDirectiveBoundary
-currentFingerprintForm
 currentGitPathMode
 currentGuardRecoveryAskMarker
 currentPipelineLinkReceipts
@@ -1264,7 +1261,6 @@ protectedResponseFields
 protectedResponsePath
 protectedTargetDigest
 questionFilesInDir
-rawFingerprintForm
 rawGitReadDetail
 readActiveAuditShardEvents
 readActiveDirectiveMarker
@@ -1363,7 +1359,6 @@ relativeMemoryPath
 relativeSpaceRecordPrefix
 relayAsTextBlock
 remedyInteraction
-rememberRawFingerprint
 removeField
 removeHookStatusFile
 removePlanApprovalRuntimeRecord

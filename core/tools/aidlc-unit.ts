@@ -306,6 +306,7 @@ import {
   type PlanJson,
   type PlanPointer,
   planCommitOf,
+  readTextOrNull,
   PLAN_FORMAT,
   PLAN_SETTINGS,
   OWN_SETTING_VALUES,
@@ -16334,10 +16335,24 @@ function pushUnit(args: string[], projectDir?: string,
     const copy = proposalCopy(buildRecord, input);
     if (copy && textFingerprint(copy.bytes.toString("utf-8")) !== copy.taken) kept.push(input);
   }
+  // The lead's text, taken over by hand since the last look, is no text of their own.
+  const keptEdits = kept.filter((input) => {
+    const last = (claim?.payload.amendments ?? []).find((entry) => entry.input === input);
+    const sent = last === undefined ? null : amendmentText(pd, last);
+    const copy = sent === null ? null : proposalCopy(buildRecord, input);
+    return sent === null || copy === null || textFingerprint(copy.bytes.toString("utf-8")) !== textFingerprint(sent);
+  });
+  // Whether a text kept over the lead's no also lacks a later change of the lead's: only this computer has the text.
+  const keptOver = keptEdits.flatMap((input) => {
+    const down = claim?.payload.proposals?.find((entry) => entry.input === input && entry.answer === "turned down");
+    const over = claim === null || down === undefined ? null : leadTextKeptOver(pd, buildRecord, home, claim, down);
+    return over === null ? [] : [[input, over]];
+  });
   const own = ownSettingsOf(pd, state, claim?.payload.base_oid ?? "");
   const result: UnitResult = {
     by: git(pd, ["config", "user.name"]).stdout.trim() || NO_GIT_NAME, repos: results, outputs,
-    ...(kept.length > 0 ? { kept_edits: kept } : {}),
+    ...(keptEdits.length > 0 ? { kept_edits: keptEdits } : {}),
+    ...(keptOver.length > 0 ? { kept_over: Object.fromEntries(keptOver) } : {}),
     ...(own !== null ? { own_settings: own } : {}),
   };
   // The result on the Unit's record, with the Unit outputs the lead's later
@@ -18143,6 +18158,9 @@ export function inputsKeptOverNewer(record: string): string[] {
   return inputsTakenFile(record).kept;
 }
 
+// Where the lead's version of an input is put when the copy stays as the team left it.
+const besideOf = (path: string): string => `${path.replace(/\.md$/, "")}.from-lead.md`;
+
 // A newer version of one input this build was approved with, from its claim's
 // amendments: the copy here takes it, and the stages
 // that used it read as current, on every Guard Policy; a copy the team edited
@@ -18174,7 +18192,7 @@ function takeNewerInput(
   const taken = inputsTaken(record).get(input);
   if (taken === textFingerprint(text)) return null;
   if (!how.proposedHere && existsSync(path) && taken !== undefined && textFingerprint(readFileSync(path, "utf-8")) !== taken) {
-    const beside = path.replace(/\.md$/, "") + ".from-lead.md";
+    const beside = besideOf(path);
     if (existsSync(beside) && textFingerprint(readFileSync(beside, "utf-8")) === textFingerprint(text)) return null;
     writeFileSync(beside, text, "utf-8");
     noteInputTaken(record, input, null);
@@ -19009,15 +19027,24 @@ function copyChangedOn(pd: string, view: UnitClaimView, proposal: Proposal): str
   const atTake = recordText(pd, view.payload.base_oid, `inputs/${proposal.input}`) ??
     (recordRel === null ? null : recordText(pd, view.payload.base_oid, `${recordRel}/${proposal.input}`));
   if (proposal.taken === undefined || (atTake !== null && textFingerprint(atTake) === proposal.taken)) return atTake;
-  const kept = keptPlan(pd, activeIdentity(pd).intentId8);
-  const path = `inputs/${proposal.input}`;
-  const commits = kept === null ? [] : localGit(pd, ["--literal-pathspecs", "rev-list", kept.commit, "--", path]).stdout
+  return inputAtVersion(pd, keptPlan(pd, activeIdentity(pd).intentId8)?.commit ?? "", proposal.input, proposal.taken) ?? atTake;
+}
+
+// The lead's texts of an input, newest first, from the plan's history of it back from `tip`.
+function* inputVersions(pd: string, tip: string, input: string): Generator<string> {
+  const path = `inputs/${input}`;
+  const commits = tip === "" ? [] : localGit(pd, ["--literal-pathspecs", "rev-list", tip, "--", path]).stdout
     .split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   for (const commit of commits) {
     const text = recordText(pd, commit, path);
-    if (text !== null && textFingerprint(text) === proposal.taken) return text;
+    if (text !== null) yield text;
   }
-  return atTake;
+}
+
+// The text of an input at one version, a fingerprint; null where the plan never held it.
+function inputAtVersion(pd: string, tip: string, input: string, version: string): string | null {
+  for (const text of inputVersions(pd, tip, input)) if (textFingerprint(text) === version) return text;
+  return null;
 }
 
 // The text the lead last sent a Unit for an input, when that Unit proposed that
@@ -19041,6 +19068,114 @@ function ownChangeSentBack(pd: string, view: UnitClaimView, input: string): stri
 // the Unit's own text last sent to it, else the copy its proposal names.
 function copyProposalMadeOn(pd: string, view: UnitClaimView, proposal: Proposal): string | null {
   return ownChangeSentBack(pd, view, proposal.input) ?? copyChangedOn(pd, view, proposal);
+}
+
+// The lead's text a build's own text of an input stands over after the lead's
+// no, as a fingerprint: the newest one that had arrived here, where it is newer
+// than the version the turned-down change was made on and what it changed is not
+// in the copy. What had arrived is what a look here put into the copy or beside
+// it, so never the take's own version, the only one a second computer knows at
+// first. Which is newer is the plan's own order, never a clock's: an old text can
+// still lie beside a copy that took a later one. Read from the newest, so a text
+// put back counts where it last stood. A change sent by an older AI-DLC names no
+// version: it was made on the one the copy last took only while a later one is
+// noted as put beside it. Null too where that is not known, a text is not found
+// or the two are too long to compare: what is not known is not said to the lead.
+function leadTextKeptOver(
+  pd: string,
+  record: string,
+  home: { location: string; id8: string },
+  view: UnitClaimView,
+  proposal: Proposal,
+): string | null {
+  const { input } = proposal;
+  const copy = proposalCopy(record, input);
+  if (copy === null || !isGitAddress(home.location)) return null;
+  const tip = planCommitOf(pd, copyOf(home.location, planRecordRef(home.id8)));
+  const sentBack = ownChangeSentBack(pd, view, input);
+  const madeOn = sentBack !== null ? textFingerprint(sentBack)
+    : proposal.taken ?? (inputsKeptOverNewer(record).includes(input) ? copy.taken : undefined);
+  const beside = readTextOrNull(besideOf(copy.path));
+  const arrived = [inputsTakenFile(record).taken[input], ...(beside === null ? [] : [textFingerprint(beside)])];
+  let newest: string | null = null;
+  for (const text of inputVersions(pd, tip, input)) {
+    const version = textFingerprint(text);
+    if (version === madeOn) {
+      const change = newest === null ? null : linesChanged(text, newest);
+      // Asked before changeIsIn, which says no to a change that is not known: that is no word that it is missing.
+      return newest === null || change === null || changeIsIn(change, copy.bytes.toString("utf-8")) ? null : textFingerprint(newest);
+    }
+    if (newest === null && arrived.includes(version)) newest = text;
+  }
+  return null;
+}
+
+// What one text changed in another, by whole lines.
+interface LinesChanged {
+  now: string[];
+  added: string[];
+  gone: string[];
+  // Where lines went and none came: the line before and the line after, "" at the text's own ends.
+  closed: Array<[before: string, after: string]>;
+}
+
+// A text's lines as a person reads a change by them: whole lines, with blank ones, indents and line ends aside.
+const writtenLines = (text: string): string[] => planFileText(text).split("\n").map((line) => line.trim()).filter((line) => line !== "");
+
+// Two texts whose lines multiply to more than this are not laid side by side: 2,000 lines each still are.
+const LINES_COMPARED_MAX = 4_000_000;
+
+// What changed from one text to the next, by place, so a line only moved went in one place and came in another. Not
+// git's diff, whose output follows the person's own git settings. Null for texts too long to compare: whether a change
+// is in a copy is then not known, and what that means is the caller's to say.
+export function linesChanged(from: string, to: string): LinesChanged | null {
+  const [old, now] = [writtenLines(from), writtenLines(to)];
+  if (old.length * now.length > LINES_COMPARED_MAX) return null;
+  // The most lines both keep in their order, from each pair of places to the end.
+  const width = now.length + 1;
+  const kept = new Uint32Array((old.length + 1) * width);
+  for (let i = old.length - 1; i >= 0; i--) {
+    for (let j = now.length - 1; j >= 0; j--) {
+      kept[i * width + j] = old[i] === now[j] ? kept[(i + 1) * width + j + 1] + 1 : Math.max(kept[(i + 1) * width + j], kept[i * width + j + 1]);
+    }
+  }
+  const change: LinesChanged = { now, added: [], gone: [], closed: [] };
+  let [i, j] = [0, 0];
+  while (i < old.length || j < now.length) {
+    if (i < old.length && j < now.length && old[i] === now[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    const cameFrom = j;
+    while ((i < old.length || j < now.length) && !(i < old.length && j < now.length && old[i] === now[j])) {
+      if (j === now.length || (i < old.length && kept[(i + 1) * width + j] >= kept[i * width + j + 1])) change.gone.push(old[i++]);
+      else change.added.push(now[j++]);
+    }
+    if (j === cameFrom) change.closed.push([now[j - 1] ?? "", now[j] ?? ""]);
+  }
+  return change;
+}
+
+// How often each line stands in a text, and each two that follow one another, with "" before the first and after the last.
+function timesInText(lines: readonly string[]): Map<string, number> {
+  const times = new Map<string, number>();
+  const ends = [...lines, ""];
+  for (const entry of [...lines, ...ends.map((line, at) => `${lines[at - 1] ?? ""}\n${line}`)]) times.set(entry, (times.get(entry) ?? 0) + 1);
+  return times;
+}
+
+// Whether a change is in a copy already, by its lines and never by their meaning, each counted as often as the lead's
+// text has it: every line that came is there, none that went stands there more often, and where lines only went, the
+// lines around them follow each other there too, so that a line of the team's own in that place is not read as the
+// change. It does not say where a line stands: one that repeats, such as the same rating under two requirements, can
+// count for another. No for a change that is not known (linesChanged's null), the one doubt there is.
+export function changeIsIn(change: LinesChanged | null, copy: string): boolean {
+  if (change === null) return false;
+  const [theirs, leads] = [timesInText(writtenLines(copy)), timesInText(change.now)];
+  const more = (entry: string): number => (theirs.get(entry) ?? 0) - (leads.get(entry) ?? 0);
+  return change.added.every((line) => more(line) >= 0) && change.gone.every((line) => more(line) <= 0) &&
+    change.closed.every(([before, after]) => more(`${before}\n${after}`) >= 0);
 }
 
 // For the agent beside the lead's question: approving a team's waiting change
