@@ -1324,9 +1324,9 @@ change. See
    `reviewFile` path as the one file the reviewer writes. The gate and
    completion remain blocked while the request is unmatched. The reviewer
    receives the stage definition path, Q&A file, produced artifact paths, and
-   validation tools from frontmatter - never the builder's `memory.md` or
-   plan, and never a verdict to write or to prefer, so it forms independent
-   judgment. A retry reuses the original
+   any applicable test and verification commands - never the builder's
+   `memory.md` or plan, and never a verdict to write or to prefer, so it forms
+   independent judgment. A retry reuses the original
    artifact/source binding and request id and never rebaselines current bytes.
    The reviewed-output freeze stays on throughout a stale-receipt recovery:
    the reviewer writes beside the artifact, never inside it, so no write
@@ -1339,9 +1339,9 @@ change. See
    ranked by severity for the human at the gate, with no repair loop behind
    them. Under Guard Policy `relaxed` or `off` the agent first fixes the points
    its own knowledge settles and has them re-checked once, as the one recovery
-   pass; that verdict is final. Either way the reviewer reads the definition, Q&A, and artifacts, runs
-   any listed validation tools, and writes exactly ONE file: its review, at the
-   `reviewFile` path. The review contains one matching Verdict and Reviewer
+   pass; that verdict is final. Either way the reviewer reads the definition,
+   Q&A, and artifacts, runs the commands named in the dispatch brief, and
+   writes exactly ONE file: its review, at the `reviewFile` path. The review contains one matching Verdict and Reviewer
    line and one Iteration line (the request's round is the one recorded), a
    Prior findings report for open rows it re-checked, a New findings report
    without IDs or statuses, and no second H2 section. The

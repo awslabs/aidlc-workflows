@@ -1,8 +1,10 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
-import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
-export { committedTextBytes } from "./aidlc-review-manifest.ts";
+import {
+  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
+} from "./aidlc-review-manifest.ts";
+export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { claimedCheckoutReopens } from "./aidlc-unit-landing.ts";
 import {
@@ -13646,18 +13648,23 @@ export function recordFileTargetOrThrow(recordRoot: string, relativePath: string
   return assertNoSymlinkInChainOrThrow(realpathSync(recordRoot), relativePath);
 }
 
-/** Write a framework-owned record file under `recordRoot` through no symlink, creating parents. */
+/**
+ * Write a framework-owned record file under `recordRoot` through no symlink,
+ * creating parents. With `keepMode` the new file takes the permission bits of
+ * the one it replaces (writeBufferAtomic).
+ */
 export function writeRecordFileNoFollow(
   recordRoot: string,
   relativePath: string,
   data: string | Buffer,
+  options: { keepMode?: boolean } = {},
 ): string {
   const anchorReal = realpathSync(recordRoot);
   const target = assertNoSymlinkInChainOrThrow(anchorReal, relativePath);
   mkdirSync(dirname(target), { recursive: true });
   // The parents exist now; none of them, nor the leaf, may be a link.
   assertNoSymlinkInChainOrThrow(anchorReal, relativePath);
-  writeBufferAtomic(target, typeof data === "string" ? Buffer.from(data, "utf-8") : data);
+  writeBufferAtomic(target, typeof data === "string" ? Buffer.from(data, "utf-8") : data, options);
   return target;
 }
 
@@ -16080,31 +16087,6 @@ export function committedTextSha256(bytes: Buffer): string {
   const current = createHash("sha256").update(text).digest("hex");
   if (text !== bytes) rememberRawFingerprint(createHash("sha256").update(bytes).digest("hex"), current);
   return current;
-}
-
-// Fingerprints this process computed both in an older form (the raw bytes, as
-// recorded before line endings were read as LF; in the first map only, a
-// review's reviewManifestForms) and as read now. Only content this process
-// read, or found unchanged since an earlier walk read it
-// (aidlc-source-file-record.ts), is here, so a recorded older value maps to
-// the current form of the same content and nothing else.
-const RAW_FINGERPRINTS = new Map<string, string>();
-const CURRENT_FINGERPRINTS = new Map<string, string>();
-export function rememberRawFingerprint(raw: string, current: string): void {
-  if (raw === current) return;
-  RAW_FINGERPRINTS.set(raw, current);
-  CURRENT_FINGERPRINTS.set(current, raw);
-}
-// A recorded fingerprint in its current form: the value as recorded, or, when
-// it was taken over raw line endings of content read here, that content's
-// current fingerprint.
-export function currentFingerprintForm(value: string | null): string | null {
-  return value === null ? null : RAW_FINGERPRINTS.get(value) ?? value;
-}
-// The raw-bytes form of a current fingerprint this process computed, if it
-// differs.
-export function rawFingerprintForm(value: string | null): string | null {
-  return value === null ? null : CURRENT_FINGERPRINTS.get(value) ?? null;
 }
 
 function reviewArtifactContentsFingerprint(
@@ -23491,11 +23473,8 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
-  let earlierOutputFiles = 0;
-  let earlierOutputBytes = 0;
   const embeddedGitPaths = new Set<string>();
   const excludedOutputPathspecs = new Set<string>();
   const excludedSymlinkPathspecs = new Set<string>();
@@ -23569,6 +23548,8 @@ function filesystemSourceIdentity(
     JSON.stringify([carriesWorkspaceShell, [...excludedPaths].sort(), symlinkTargetMode, dotnetOutputs]),
     (rel) => (carriesWorkspaceShell && rel.startsWith("aidlc/")) || exactPathExcluded(rel),
   );
+  // The earlier walk's .NET outputs count against the same bounds.
+  const earlierOutputPast = earlierOutputLimit(legacyMaxFiles, legacyMaxBytes, record.keep);
   const registry = sourceFingerprintRegistry(
     rootReal,
     carriesWorkspaceShell,
@@ -23735,12 +23716,8 @@ function filesystemSourceIdentity(
       return noteSourceFailure(false, "budget-bytes", `more than ${maxBytes} bytes of source`, rel);
     }
     if (earlierOutputDepth > 0) {
-      earlierOutputFiles += 1;
-      earlierOutputBytes += size;
-      if (earlierOutputFiles > legacyMaxFiles || earlierOutputBytes > legacyMaxBytes) {
-        const code = earlierOutputFiles > legacyMaxFiles ? "budget-files" : "budget-bytes";
-        return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
-      }
+      const code = earlierOutputPast(size);
+      if (code !== null) return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
     }
     if (sourceOnly) {
       sourceOnlyFiles += 1;
@@ -39200,7 +39177,7 @@ export const CEREMONY_FIELDS: Record<CeremonyKey, string> = {
   collaborators: "Collaborators",
 };
 /** Global kill switches; "1" forces off. Recordable via config flags --bypass. */
-export const CEREMONY_ENV: Record<CeremonyKey, string> = {
+export const CEREMONY_ENV: Record<CeremonyKey, RecordableProjectBypass> = {
   sensors: "AIDLC_DISABLE_SENSORS",
   learnings: "AIDLC_DISABLE_LEARNINGS",
   summary_confirmation: "AIDLC_DISABLE_SUMMARY_CONFIRMATION",
