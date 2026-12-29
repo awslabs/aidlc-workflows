@@ -48,7 +48,7 @@ harness-specific CLIs or apps plus their credentials.
 | Dependency | Needed for | Notes |
 |------------|-----------|-------|
 | **`bun`** | every level | The runner, all hooks, and all CLI tools are TypeScript run via bun. No jq/sed/awk/Git-Bash dependency. |
-| **Bun >=1.3.14 + `@xterm/headless`** | native TUI journeys on Linux/Windows/macOS | `tui-drive.ts` uses Bun's native PTY. `AIDLC_TUI_BACKEND` selects `bun` or `tmux`. |
+| **Bun >=1.4.4 + `@xterm/headless`** | native TUI journeys on Linux/Windows/macOS | `tui-drive.ts` uses Bun's native PTY. `AIDLC_TUI_BACKEND` selects `bun` or `tmux`. |
 | **`tmux`** | explicit alternative on Linux/macOS | Requires Bun to run the driver. Native Linux/Windows/macOS TUI sessions do not require tmux. |
 | **`claude` CLI + AWS/Bedrock creds** | live `integration` + `e2e` files | The SDK/tui drivers spend real Bedrock tokens. The runner's preflight (`tests/integration/t19.test.ts`) gates the live tiers; unavailable substrate skips the preflight and Claude-dependent files without failing a default run. `AIDLC_CLAUDE_SDK_LIVE=1`, `AIDLC_TUI_LIVE=1`, or `--require-coverage` requires complete, non-skipped passing preflight evidence; actual failures, timeouts, and cleanup errors always fail the run. |
 | **`AIDLC_TUI_LIVE=1`** | the token-spending live TUI journeys | A bare `--e2e` SKIPs them; `--all --debug` sets it by default. Set `AIDLC_TUI_LIVE=0` to force the SKIP path. |
@@ -142,7 +142,7 @@ bash tests/run-tests.sh --integration --exclude "^t-tui-"
 # The scope runs, the scope-host runs and the guard matrix (minutes per file) run only when selected
 bash tests/run-tests.sh --integration -P 8 --filter "^t-(scope-run|scope-host|guard-matrix)-"
 
-# Run tests concurrently within a level (larger levels benefit most; smoke/unit stay serial)
+# Run tests concurrently within a level (larger levels benefit most; smoke stays serial, and unit too outside a macOS shard)
 bash tests/run-tests.sh --all --parallel 4
 bash tests/run-tests.sh --integration -P 8
 
@@ -180,7 +180,8 @@ for result/skip semantics, Windows usage and capacity tuning.
 Live SDK and TUI drivers default to the project's own Claude setting sources
 (the TUI driver adds the project's `.claude/settings.local.json`, where the
 status line choice lives). That keeps the copied test `.claude/` tree
-authoritative while excluding developer user-level hooks/settings; focused
+authoritative while excluding developer user-level hooks/settings (the SDK
+driver takes only their model names, when the run names no model); focused
 calibration can opt the TUI back into CLI
 defaults with `AIDLC_TUI_SETTING_SOURCES=default`.
 
@@ -212,12 +213,13 @@ PR CI uses 17 runners, including its required-result job.
 Full Suite full verification runs smoke, sixteen unit shards per OS, integration, and isolated
 E2E on Linux/macOS/Windows. Integration and E2E have independent jobs per OS
 with fresh Bun runner processes. Each call checks out its supplied commit,
-installs frozen dependencies with Bun 1.4.2, packages the projections, and runs
-the Bash wrapper with `--debug -P 8 --no-llm`. Smoke/unit stay serial inside
-each checkout; the independent unit jobs and eight workers in each integration
-or E2E job provide parallelism. Deterministic jobs, including smoke, plus native
-checks and production guards use two-hour file and four-hour run backstops
-inside a 270-minute step and five-hour job. Live credentialed jobs retain
+installs frozen dependencies with Bun 1.4.4, packages the projections, and runs
+the Bash wrapper with `--debug -P 8 --no-llm`. Smoke stays serial inside each
+checkout, and so does unit except a macOS shard, which starts up to the cap in
+`tests/unit-shard-weights.json` at once; the independent unit jobs and eight
+workers in each integration or E2E job provide parallelism. Deterministic jobs,
+including smoke, plus native checks and production guards use two-hour file and
+four-hour run backstops inside a 270-minute step and five-hour job. Live credentialed jobs retain
 their separate lease-bound ceilings. Nested operations share actual remaining
 file time; deliberately short timeout calibrations keep their explicit bounds.
 Sanitized `tests/logs/` and root `tmp/ci-deterministic/` captures
@@ -300,9 +302,10 @@ Windows release-contract job also runs. An unchanged preview skips publication,
 but still requires successful tests before reporting that intentional skip.
 
 Live matrices use bounded, duration-balanced shards on the existing platforms: two
-Claude SDK (five on Linux, which alone runs the golden journeys and the answers
-corpus), three Claude TUI, one Codex (two on Linux and Windows, for the Codex golden
-journey), one Copilot and one opencode shard per OS (**29 live jobs**). Linux allows four
+Claude SDK (five on Linux, for the golden journeys and the answers corpus; three on
+Windows, for the golden journeys), three Claude TUI, one Codex (two on Linux and
+Windows, for the Codex golden journey), one Copilot and one opencode shard per OS
+(**30 live jobs**). Linux allows four
 concurrent live jobs, macOS two and Windows three. Each shard uses up to two
 isolated file workers; Windows Codex files remain serial. A worker starts each
 file/attempt from the original checkout snapshot and fresh home, temporary

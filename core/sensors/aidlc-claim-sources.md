@@ -17,13 +17,14 @@ output_schema:
   scanned_files: string[]
   questions_file: string
   findings_count: integer
+  message: string
 timeout_seconds: 300
 ---
 
 # claim-sources sensor
 
-Checks the existing Intent Capture deliverables as a set when the stage enters
-its approval gate.
+Checks the existing Intent Capture deliverables as a set when they are handed
+to their review, and again when the stage enters its approval gate.
 
 For each deliverable, the sensor verifies:
 
@@ -44,7 +45,14 @@ For each deliverable, the sensor verifies:
 - `[scope]` grounds claims only in a workflow-selected Initial Scope Signal
 - `[assumption]` appears only in the assumptions section
 - retained assumptions exactly match entries under an
-  `## Assumption Confirmation` answered exactly `A. Accept assumptions`
+  `## Assumption Confirmation` the person accepted: the answer the agent
+  recorded to that question (`log answer` after `log decision
+  --question-kind assumption-confirmation`), never the file's answer line;
+  with no such question on record, nothing is said about acceptance; and that
+  section is as the questions file held it when the person gave that answer
+  (the `Questions Digest` the human-turn hook stamped on the reply the answer
+  names by its `Message Id`); with no such digest on record, nothing is said
+  about it
 
 Contract headings (`Sources`, `Q<n>`, `Assumption Confirmation`,
 `Assumptions & Open Questions`, `Initial Scope Signal`) are recognised by this
@@ -108,8 +116,17 @@ remain claim text: a definition cannot interrupt a paragraph, and a nested
 ordered list not starting at `1` cannot interrupt it either.
 
 Accepted assumptions use the same parser-backed claim blocks within
-`## Assumption Confirmation`. Only list-item entries carrying `[assumption]`
-count; the two fixed option lines and `[Answer]:` are scaffolding. Wrapped or
+`## Assumption Confirmation`. Every block inside a list item there that shows
+text of its own is an entry, with or without `[assumption]`: the heading says
+what the entries are. A block shows no text of its own, and accepts nothing,
+when its visible text is empty once the list marker, the source tags and full
+stops at the end are taken out (its words all in an HTML comment or a hidden
+element, for example). A paragraph, a table row or code outside a list item is
+not an entry. The two fixed option lines and `[Answer]:` are scaffolding. An entry accepts a
+retained assumption when the two texts are equal once the list marker and the
+source tags are taken out; letter case, runs of whitespace and full stops at
+the end are not compared, and everything else is: other punctuation, emphasis
+and code marks, typographic characters and the words. Wrapped or
 lazy-continuation text belongs to the whole entry, so a shorter confirmation
 cannot accept a longer retained assumption.
 
@@ -123,3 +140,9 @@ through.
 Emits `SENSOR_FAILED` and writes detail listing missing sections, untagged
 claim blocks, unresolved source ids, misplaced assumption tags, or an
 unconfirmed assumption set.
+
+A failing result also carries a `message` with the fix its findings ask for
+where the check itself settles it: prefix an assumption or open question with
+`[assumption]`; change a document's assumption to the words of the list the
+person accepted, or take it out; put back a list the agent changed since they
+accepted it, or ask them about it again. The findings stay beside it.

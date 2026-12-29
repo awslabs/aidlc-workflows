@@ -114,8 +114,10 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
-import { writeSessionPidEntry, stateDigest, writeActiveDirectiveMarker,
+import { writeSessionPidEntry, stateDigest, writeActiveDirectiveMarker, addPendingPersonLines, writeUnitScopeStamp,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
+import { markSubagentInflight } from "../../dist/claude/.claude/tools/aidlc-subagent-inflight.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -181,7 +183,8 @@ function seedShell(proj: string): void {
     )}\n`,
     "utf-8",
   );
-  writeFileSync(join(proj, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+  mkdirSync(join(proj, "aidlc", ".aidlc-engine"), { recursive: true });
+  writeFileSync(join(proj, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
 }
 
 // The stop-hook guard counter, re-rooted under the record (stopHookDir).
@@ -521,7 +524,7 @@ function seedActive(proj: string, slug = "requirements-analysis"): void {
  * given state — the shape the tier-1 human-wait carve-out reads. `marker` is the
  * raw checkbox glyph ("?" awaiting-approval, "R" revising, "-" in-progress); the
  * row matches parseCheckboxes' `^- \[([ xSR?-])\] (\S+)\s*—\s*(.*)$` grammar
- * (aidlc-lib.ts - note the em-dash). seedActive's stateless shape (no rows)
+ * (aidlc-record-core.ts - note the em-dash). seedActive's stateless shape (no rows)
  * remains the default the 13 legacy assertions use, which is exactly why they
  * stay green: parseCheckboxes returns [] and the carve-out cannot trigger.
  */
@@ -718,6 +721,14 @@ function seedTranscript(
  *                                 turn: an attachment entry, never a user row,
  *                                 tagged with Claude Code's origin kind (null:
  *                                 no origin field, as older builds write it).
+ *   - {kind:"helper", name, id?}  a helper call: on Codex a collaboration
+ *                                 function_call (`spawn_agent`, `followup_task`,
+ *                                 `wait_agent`, or the older `wait`), as a live
+ *                                 0.169 rollout records it; on Claude a `Task`
+ *                                 tool_use.
+ *   - {kind:"helperAnswer"}       (Codex only) the helper's answer, which Codex
+ *                                 records in the parent rollout as an
+ *                                 `agent_message` item.
  *
  * Mirrors seedTranscript's file-naming contract: the codex variant is written as
  * `rollout-*.jsonl` (so the hook picks the codex reader, aidlc-continue-workflow.ts); the
@@ -733,7 +744,9 @@ type TranscriptEntry =
   | { kind: "result"; id: string; output: unknown; failed?: boolean }
   | { kind: "meta"; text: string }
   | { kind: "userText"; text: string }
-  | { kind: "queued"; text: string; origin: string | null };
+  | { kind: "queued"; text: string; origin: string | null }
+  | { kind: "helper"; name: "spawn_agent" | "followup_task" | "wait_agent" | "wait"; id?: string }
+  | { kind: "helperAnswer" };
 
 function seedTranscriptEntries(
   proj: string,
@@ -833,6 +846,15 @@ function seedTranscriptEntries(
             },
           }));
           break;
+        case "helper":
+          lines.push(JSON.stringify({
+            type: "assistant",
+            message: {
+              role: "assistant",
+              content: [{ type: "tool_use", ...(e.id ? { id: e.id } : {}), name: "Task", input: { description: "scan", prompt: "scan", subagent_type: "aidlc-developer-agent" } }],
+            },
+          }));
+          break;
       }
     } else {
       switch (e.kind) {
@@ -928,6 +950,31 @@ function seedTranscriptEntries(
           lines.push(JSON.stringify({
             type: "response_item",
             payload: { type: "function_call_output", call_id: e.id, output: e.output, is_error: e.failed ?? false },
+          }));
+          break;
+        case "helper":
+          // Codex 0.169's collaboration calls, as a live rollout records them.
+          lines.push(JSON.stringify({
+            type: "response_item",
+            payload: {
+              type: "function_call",
+              status: "completed",
+              name: e.name,
+              namespace: "collaboration",
+              arguments: JSON.stringify(e.name === "wait_agent" || e.name === "wait" ? { timeout_ms: 60000 } : { task_name: "scan", message: "scan the code" }),
+              ...(e.id ? { call_id: e.id } : {}),
+            },
+          }));
+          break;
+        case "helperAnswer":
+          lines.push(JSON.stringify({
+            type: "response_item",
+            payload: {
+              type: "agent_message",
+              author: "/root/scan",
+              recipient: "/root",
+              content: [{ type: "input_text", text: "Message Type: FINAL_ANSWER" }],
+            },
           }));
           break;
       }
@@ -1084,7 +1131,10 @@ interface HookResult {
  * CLAUDE_CODE_STOP_HOOK_BLOCK_CAP set, capture stdout, return exit code. `cap`
  * empty-string => env var unset (default cap). `rewriteMarker` makes the mock
  * publish its directive into an existing marker, witnessing whether the hook
- * probed before evaluating a resume wait.
+ * probed before evaluating a resume wait. The run is one nobody attends
+ * (AIDLC_UNATTENDED=1) unless `extraEnv` names it: an attended, gated run ends
+ * its turn whenever the carve-outs find no wait ("(s4)" below), so the block
+ * and every carve-out are read where the work carries on by itself.
  */
 function runHook(
   proj: string,
@@ -1105,6 +1155,7 @@ function runHook(
     MOCK_UNIT: unit,
     MOCK_STAGE: stage,
     MOCK_MARKER_PATH: join(seededRecordDir(proj), ".aidlc-engine/active-directive.json"),
+    AIDLC_UNATTENDED: "1",
     ...extraEnv,
   };
   if (rewriteMarker) env.MOCK_REWRITE_MARKER = "1";
@@ -1267,31 +1318,18 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect(reason).not.toMatch(/`|requirements-analysis|hook|forwarding|directive|receipt|run-stage|loop|the person/i);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // The person on every tool gets the line once. Claude Code, Codex, Copilot
-  // and Cursor show the reason, so it is the plain line alone. Kiro CLI,
-  // opencode and Kiro IDE hide it, so after the line (still first) comes the
-  // agent's step: a person who asked to stop or pause is parked with this
-  // install's exact command, and the agent says the line itself, on its own
-  // line, only when it carries on with the work. It reaches the agent even
-  // when the aidlc skill is not loaded.
-  test("(a) the reason is the plain line where the tool shows it, and the line plus the agent's step where it hides it", () => {
+  // The reason is the same plain line on every tool, with no step for the
+  // agent after it: it comes only where the work carries on by itself, so no
+  // tool has a person waiting to be told it.
+  test("(a) the reason is the same plain line on every tool", () => {
     const line = "AI-DLC is carrying on with Requirements Analysis.";
-    const agentStep =
-      "If you had just asked the person a question, record it with `log decision` and end your turn saying nothing. " +
-      "If the person asked you to stop or pause, run `bun .claude/tools/aidlc-orchestrate.ts park --person-asked` and end your turn. " +
-      "Otherwise, if you carry on with the work, first say that line to the person once, on its own line; " +
-      "it is AI-DLC's line, not the person's, and confirms nothing, so record nothing as theirs because of it. " +
-      "Say nothing else about this note.";
     for (const tool of ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]) {
       const proj = makeProject();
       seedActive(proj, "requirements-analysis");
       const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "requirements-analysis", "", false, {
         AIDLC_HARNESS_NAME: tool,
       });
-      const reason = (JSON.parse(r.out) as { reason: string }).reason;
-      const hides = tool === "kiro" || tool === "kiro-ide" || tool === "opencode";
-      expect(reason, tool).toBe(hides ? `${line}\n${agentStep}` : line);
-      expect(reason.split("\n")[0], tool).toBe(line);
+      expect((JSON.parse(r.out) as { reason: string }).reason, tool).toBe(line);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -2405,6 +2443,27 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     const r = runHook(proj, '{"stop_hook_active":false}', "run-stage");
     expect(r.rc).toBe(0);
     expect((JSON.parse(r.out) as { decision?: string }).decision).toBe("block");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The engine's last step ended the turn on purpose (a refused Request
+  // Changes whose step asks the person what should change): its turn-end mark
+  // lets the stop through before the autonomy check, so a gate that stays the
+  // person's under autonomous Construction waits for their answer.
+  test("(f) the turn-end mark lets the stop through under Construction Autonomy Mode=autonomous", () => {
+    const proj = makeProject();
+    seedInProgressWithQuestions(proj, { slug: "code-generation", phase: "construction", autonomy: "autonomous" });
+    const engine = join(seededRecordDir(proj), ".aidlc-engine");
+    mkdirSync(engine, { recursive: true });
+    const base = Math.floor(Date.now() / 1000) - 600;
+    for (const [name, at] of [["human-turn", base], ["turn-end", base + 60]] as const) {
+      writeFileSync(join(engine, name), "seeded\n", "utf-8");
+      utimesSync(join(engine, name), at, at);
+    }
+    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "code-generation");
+    expect(r.rc, r.diagnostic).toBe(0);
+    expect(r.out).toBe("");
+    const trace = readFileSync(join(seededRecordDir(proj), ".aidlc-engine/hooks-health", "continue-workflow.trace"), "utf-8");
+    expect(trace).toContain("the engine's last step ended the turn");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("(f) AUTONOMY GUARD — [-] + blank question BUT Construction Autonomy Mode=autonomous still BLOCKS", () => {
@@ -3594,10 +3653,11 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     // engine, so this evidence never releases one).
     seedInProgressWithQuestions(proj, { autonomy: "autonomous" });
     const tp = seedTranscript(proj, { format: "claude", engineCall: false });
+    const present = { AIDLC_UNATTENDED: "0" };
     const r = runHook(
       proj,
       JSON.stringify({ stop_hook_active: false, transcript_path: tp }),
-      "run-stage",
+      "run-stage", "", "", "requirements-analysis", "", false, present,
     );
     expect(r.rc, r.diagnostic).toBe(0);
     expect(r.out).toBe("");
@@ -3606,7 +3666,7 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     const nudged = runHook(
       proj,
       JSON.stringify({ stop_hook_active: false, transcript_path: engaged }),
-      "run-stage",
+      "run-stage", "", "", "requirements-analysis", "", false, present,
     );
     expect((JSON.parse(nudged.out) as { decision?: string }).decision).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -3747,12 +3807,13 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     // moves the human-turn marker, so an unattended run is never released here.
     seedInProgressWithQuestions(proj, { autonomy: "autonomous" });
     seedTurnMarkers(proj, { humanNewer: true });
-    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage");
+    const present = { AIDLC_UNATTENDED: "0" };
+    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "requirements-analysis", "", false, present);
     expect(r.rc, r.diagnostic).toBe(0);
     expect(r.out).toBe("");
     // The engine's step newer than the person's turn is the unattended shape: nudged.
     seedTurnMarkers(proj, { humanNewer: false });
-    const nudged = runHook(proj, '{"stop_hook_active":false}', "run-stage");
+    const nudged = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "requirements-analysis", "", false, present);
     expect((JSON.parse(nudged.out) as { decision?: string }).decision).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -3777,18 +3838,20 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
   test("(f2) THE PROBE IS MARKED - the hook delivers AIDLC_STOP_HOOK_PROBE=1 to its own engine consultation", () => {
     const proj = makeProject();
     seedActive(proj, "requirements-analysis");
-    seedTurnMarkers(proj, { humanNewer: true });
+    // A turn that ran the engine, so the hook asks it; the person is there, so it lets go.
+    seedTurnMarkers(proj, { humanNewer: false });
     const enginePath = join(seededRecordDir(proj), ".aidlc-engine/engine-touch");
     const before = statSync(enginePath).mtimeMs;
-    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage");
+    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "requirements-analysis", "", false, { AIDLC_UNATTENDED: "0" });
     expect(r.rc).toBe(0);
     expect(r.out).toBe(""); // still allowed after a real hook run
 
-    // THE ASSERTION THAT ACTUALLY BITES. The hook runs `aidlc-orchestrate next`
-    // on every stop to learn whether work is pending. If that consultation were
-    // unmarked, the real engine would refresh `.aidlc-engine/engine-touch` on every
-    // stop, the engine mtime would always end up newer than the human mtime, and
-    // the carve-out would be permanently false — implemented-looking dead code.
+    // THE ASSERTION THAT ACTUALLY BITES. Where the record does not already settle
+    // the stop, the hook runs `aidlc-orchestrate next` to learn whether work is
+    // pending. If that consultation were unmarked, the real engine would refresh
+    // `.aidlc-engine/engine-touch` on those stops, so a probe would move the
+    // evidence the next turn end's conversational reading rests on, where a probe
+    // must write nothing.
     //
     // The mtime check below CANNOT catch that: the mock engine never calls
     // markEngineTouch, so the marker is unrefreshable here regardless of the
@@ -3841,7 +3904,8 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
   test("(f2) the probe mark is scoped to the engine consultation, not leaked into the hook's own process", () => {
     const proj = makeProject();
     seedActive(proj, "requirements-analysis");
-    seedTurnMarkers(proj, { humanNewer: true });
+    // A turn that ran the engine, so the hook starts its probe.
+    seedTurnMarkers(proj, { humanNewer: false });
     // The hook must mark the CHILD's env only. Were it to set the variable on
     // itself (process.env mutation) the mark would outlive the spawn and leak
     // into anything else the session runs afterwards, silently suppressing real
@@ -4250,9 +4314,10 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
   test("(h) typed guard-policy and ceremony switches through next allow the stop after their config result (#1369)", () => {
     for (const format of ["claude", "codex"] as const) {
       for (const { typed, command, reply } of [
-        { typed: "--guard-policy relaxed", command: "config set guard-policy relaxed", reply: "Guard Policy is already relaxed (set by you)" },
-        { typed: "--change-control Relaxed", command: "config set guard-policy relaxed", reply: "Guard Policy set to relaxed" },
-        { typed: "--depth minimal --summary-confirmation off", command: "config set depth minimal --summary-confirmation off", reply: "Depth set to Minimal" },
+        // A setting that turns a check off names the setter with --verbatim (the step prints its output as it is).
+        { typed: "--guard-policy relaxed", command: "config set guard-policy relaxed --verbatim", reply: "Guard Policy is already relaxed (set by you)" },
+        { typed: "--change-control Relaxed", command: "config set guard-policy relaxed --verbatim", reply: "Guard Policy set to relaxed" },
+        { typed: "--depth minimal --summary-confirmation off", command: "config set depth minimal --summary-confirmation off --verbatim", reply: "Depth set to Minimal" },
         // next names a level word lowercased, whatever case the person typed.
         { typed: "--review Advisory --depth Standard", command: "config set depth standard --review advisory", reply: "Depth set to Standard" },
       ]) {
@@ -4311,7 +4376,7 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect(JSON.parse(result.out).decision).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("(h) a setting their line did not carry, typed with next, allows the stop after the step that names their words", () => {
+  test("(h) a setting their line did not carry, typed with next, allows the stop after the step that names their message", () => {
     for (const format of ["claude", "codex"] as const) {
       for (const { typed, command, reply } of [
         { typed: "--scope mvp --sensors off", command: "scope change --scope mvp --sensors off", reply: "Switched to mvp: 22 stages (7 done), 19 approval gates." },
@@ -4319,13 +4384,13 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
       ]) {
         const proj = makeProject();
         seedActive(proj);
-        const named = `${command} --person-words '<their words>'`;
+        const named = `${command} --message '<id>'`;
         const output = terminalModifierDispatch(proj, typed.split(" "), named, false);
         const tp = seedTranscriptEntries(proj, format, [
           { kind: "human", text: "switch to mvp and turn the checks off" },
           { kind: "bash", id: "modifier-call", command: `bun .claude/tools/aidlc.ts engine orchestrate next ${typed}` },
           { kind: "result", id: "modifier-call", output },
-          { kind: "bash", id: "setter-call", command: `bun .claude/tools/aidlc.ts engine ${command} --person-words 'switch to mvp and turn the checks off'` },
+          { kind: "bash", id: "setter-call", command: `bun .claude/tools/aidlc.ts engine ${command} --message 0a1b2c3d` },
           { kind: "result", id: "setter-call", output: reply },
           { kind: "text" },
         ]);
@@ -4661,13 +4726,13 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect((JSON.parse(r.out) as { decision?: string }).decision).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("(h) content exclusion (no isMeta): a 'Stop hook feedback:' user entry is excluded by content, so the last GENUINE prompt was a chat answer -> ALLOW", () => {
+  test("(h) no isMeta: a user entry is the person's whatever its words, so one that reads 'Stop hook feedback:' answered with text only -> ALLOW", () => {
     const proj = makeProject();
     seedActive(proj, "requirements-analysis");
-    // No isMeta flag this time. The genuine human prompt is "explain X", answered
-    // with TEXT only (no engine call). A later type:"user" entry whose content
-    // starts "Stop hook feedback:" is excluded BY CONTENT, so it must not become
-    // the new anchor; the last genuine prompt stays "explain X" -> conversational.
+    // No isMeta flag this time. The human prompt is "explain X", answered with
+    // TEXT only (no engine call). A later type:"user" entry whose content starts
+    // "Stop hook feedback:" is not marked as the hook's, so it is the person's
+    // and the newest prompt; it too was answered with text only -> conversational.
     const tp = seedTranscriptEntries(proj, "claude", [
       { kind: "human", text: "explain what this stage does" },
       { kind: "text" },
@@ -4680,7 +4745,7 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
       "run-stage",
     );
     expect(r.rc).toBe(0);
-    expect(r.out).toBe(""); // allowed: feedback entry excluded by content prefix
+    expect(r.out).toBe(""); // allowed: the unmarked entry is the person's, answered with text
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // --- (h) Codex-format equivalents (read-only ALLOW + bare-next BLOCK) ---
@@ -4777,10 +4842,133 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect((JSON.parse(r.out || "{}") as { decision?: string }).decision).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // A helper the turn handed work and left running (#3977). Codex starts no
+  // turn when a helper finishes, so a turn that ends after spawn_agent or
+  // followup_task, with no wait_agent and no answer back, leaves the work
+  // stuck where the screen says it is running. In a run the person drives it
+  // is carried on, bounded by the same cap; every other attended stop ends.
+  const attendedCodexStop = (proj: string, entries: TranscriptEntry[], active = false) => runHook(
+    proj,
+    JSON.stringify({ stop_hook_active: active, transcript_path: seedTranscriptEntries(proj, "codex", entries) }),
+    "run-stage", "", "", "requirements-analysis", "", false, { AIDLC_UNATTENDED: "0" },
+  );
+  const carriedOn = (out: string) => (JSON.parse(out || "{}") as { decision?: string; reason?: string });
+
+  test("(h) Codex, attended: a continue turn that only started a helper and did not wait is carried on", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const r = attendedCodexStop(proj, [
+      { kind: "human", text: "continue" },
+      { kind: "helper", name: "spawn_agent", id: "call_spawn" },
+      { kind: "result", id: "call_spawn", output: "{\"task_name\":\"/root/scan\"}" },
+      { kind: "text" },
+    ]);
+    expect(r.rc, r.diagnostic).toBe(0);
+    expect(carriedOn(r.out)).toEqual({ decision: "block", reason: "AI-DLC is carrying on with Requirements Analysis." });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Codex, attended: an engine call, then a helper started and not waited for, is carried on", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const r = attendedCodexStop(proj, [
+      { kind: "human", text: "1" },
+      { kind: "exec", id: "call_next", cmd: "bun .codex/tools/aidlc.ts engine orchestrate next" },
+      { kind: "result", id: "call_next", output: "Process exited with code 0\nOutput:\n{\"kind\":\"run-stage\"}" },
+      { kind: "helper", name: "spawn_agent" },
+      { kind: "text" },
+    ]);
+    expect(carriedOn(r.out).decision, r.diagnostic).toBe("block");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Codex, attended: work handed to a helper after an earlier wait is carried on", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const r = attendedCodexStop(proj, [
+      { kind: "human", text: "continue" },
+      { kind: "helper", name: "spawn_agent" },
+      { kind: "helper", name: "wait_agent" },
+      { kind: "helper", name: "followup_task" },
+      { kind: "text" },
+    ]);
+    expect(carriedOn(r.out).decision, r.diagnostic).toBe("block");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Codex, attended: a helper waited for, or whose answer came back, ends the turn as before", () => {
+    for (const after of [{ kind: "helper", name: "wait_agent" }, { kind: "helper", name: "wait" }, { kind: "helperAnswer" }] as TranscriptEntry[]) {
+      const proj = makeProject();
+      seedActive(proj, "requirements-analysis");
+      const r = attendedCodexStop(proj, [
+        { kind: "human", text: "continue" },
+        { kind: "helper", name: "spawn_agent" },
+        after,
+        { kind: "text" },
+      ]);
+      expect(r.out, `${after.kind} ${r.diagnostic}`).toBe("");
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Codex, attended: a spawn_agent outside Codex's collaboration tools is no hand-off", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const path = seedTranscriptEntries(proj, "codex", [{ kind: "human", text: "continue" }, { kind: "text" }]);
+    writeFileSync(path, `${readFileSync(path, "utf-8")}${JSON.stringify({
+      type: "response_item",
+      payload: { type: "function_call", name: "spawn_agent", namespace: "mcp__their_tools", arguments: "{}", call_id: "call_mcp" },
+    })}\n`);
+    const r = runHook(
+      proj, JSON.stringify({ stop_hook_active: false, transcript_path: path }),
+      "run-stage", "", "", "requirements-analysis", "", false, { AIDLC_UNATTENDED: "0" },
+    );
+    expect(r.out, r.diagnostic).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Codex, attended: a helper started before the person last wrote does not carry their turn on", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const r = attendedCodexStop(proj, [
+      { kind: "human", text: "continue" },
+      { kind: "helper", name: "spawn_agent" },
+      { kind: "text" },
+      { kind: "human", text: "what does the scan look at?" },
+      { kind: "text" },
+    ]);
+    expect(r.out, r.diagnostic).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Codex, attended: the carry-on is bounded by the cap when the agent ends again without waiting", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const entries: TranscriptEntry[] = [
+      { kind: "human", text: "continue" },
+      { kind: "helper", name: "spawn_agent" },
+      { kind: "text" },
+    ];
+    expect(carriedOn(attendedCodexStop(proj, entries).out).decision).toBe("block");
+    const again = attendedCodexStop(proj, [...entries, { kind: "userText", text: '<hook_prompt hook_run_id="stop:1">AI-DLC is carrying on with Requirements Analysis.</hook_prompt>' }, { kind: "text" }], true);
+    expect(again.out, again.diagnostic).toBe("");
+    const trace = readFileSync(join(seededRecordDir(proj), ".aidlc-engine/hooks-health", "continue-workflow.trace"), "utf-8");
+    expect(trace).toContain("recursion guard released the stop (no-progress block cap 2 reached; stop_hook_active=true)");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(h) Claude, attended: a Task started with no answer back ends the turn as before", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const r = runHook(
+      proj,
+      JSON.stringify({ stop_hook_active: false, transcript_path: seedTranscriptEntries(proj, "claude", [
+        { kind: "human", text: "continue" },
+        { kind: "helper", name: "spawn_agent", id: "toolu_task" },
+        { kind: "text" },
+      ]) }),
+      "run-stage", "", "", "requirements-analysis", "", false, { AIDLC_UNATTENDED: "0" },
+    );
+    expect(r.out, r.diagnostic).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   // =========================================================================
-  // (i) CLASSIFIER-LEAK REGRESSIONS (commit e9b6e48). Three precision fixes to
-  // isEngineToolCall (aidlc-continue-workflow.ts) / isEngineEngagementSegment /
-  // isInjectedHookFeedback, all closing 'wrong-allow' leaks an adversarial
+  // (i) CLASSIFIER-LEAK REGRESSIONS (commit e9b6e48). Precision fixes to
+  // isEngineToolCall (aidlc-continue-workflow.ts) / isEngineEngagementSegment,
+  // closing 'wrong-allow' leaks an adversarial
   // review of the tier-3 conversational carve-out found. They could let an
   // engine-engaged turn be misread as chat (ALLOW) when it should BLOCK:
   //
@@ -4794,13 +4982,10 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
   //      state-mutating) and aidlc-state skip/reject/revise/resume now count as
   //      engagement; an unrecognised aidlc-* verb fails TOWARD
   //      engagement (BLOCK). A read-only `aidlc-bolt --help` stays chat (ALLOW).
-  //   3. CODEX RAW CONTINUATION - the hook's own injected nudge is excluded from
-  //      human-prompt detection not just by the Claude "Stop hook feedback:"
-  //      wrapper but also by the RAW continuationReason body ("The AIDLC workflow
-  //      has a pending step" + "workflow loop"; aidlc-continue-workflow.ts), in BOTH
-  //      readers. So an engine-engaged turn whose last user entry is that raw
-  //      nudge (no wrapper) still BLOCKS - the nudge must not reset the human
-  //      anchor.
+  //   3. WHO SPOKE LAST - the hook's own re-prompt is known only by the host's
+  //      mark (Claude's isMeta, Codex's Stop wrapper), never by its words. An
+  //      entry with no mark is the person's whatever it says, so the raw-body
+  //      cases below ALLOW when it was answered with no engine call.
   //
   // Each BLOCK-expecting case uses a FRESH makeProject() (the interactive cap is
   // 2; a reused project's counter would release on the 2nd no-progress call and
@@ -4911,17 +5096,12 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect(r.out).toBe(""); // allowed: read-only --help is not engagement
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // --- (i.3) CODEX RAW CONTINUATION: the raw nudge body must not reset the human anchor ---
-  // The hook's continuationReason body (aidlc-continue-workflow.ts) is excluded from
-  // human-prompt detection by isInjectedHookFeedback's RAW-body branches: the
-  // one-line "AI-DLC is carrying on ..." reason, and the older wordings kept for
-  // older transcripts. So a turn that engaged the engine (bare `next` after the
-  // real "continue") whose LAST user entry is that raw nudge (no "Stop hook
-  // feedback:" wrapper) must STILL BLOCK: were the raw nudge counted as the
-  // latest human prompt, the anchor would move past the engine call and the
-  // engaged run would be misread as chat (wrong ALLOW).
-  // The two earlier wordings, still in older transcripts, and the hook's own
-  // current one-line reason.
+  // --- (i.3) RAW CONTINUATION: the hook's words with no host mark are the person's ---
+  // A turn that engaged the engine (bare `next` after the real "continue") whose
+  // LAST user entry carries the hook's words but no mark of the host's (no
+  // isMeta, no Codex Stop wrapper) is the person's newest prompt, answered with
+  // no engine call: ALLOW. The two earlier wordings and the hook's own current
+  // one-line reason.
   const RAW_NUDGE =
     "The AIDLC workflow has a pending step (a run-stage directive). " +
     "You have not finished the workflow loop yet. Run `bun .claude/tools/aidlc-orchestrate.ts next`, " +
@@ -4942,7 +5122,7 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     return [RAW_NUDGE, RAW_NUDGE_LONG, commandNote, (JSON.parse(current.out) as { reason: string }).reason];
   };
 
-  test("(i) a RAW error diagnostic reason does NOT reset the human anchor; the engaged turn still BLOCKS", () => {
+  test("(i) Codex: the error reason inside Codex's Stop wrapper is the hook's (BLOCKS); the same words unwrapped are the person's (ALLOWS)", () => {
     const diagnosticProject = makeProject();
     seedActive(diagnosticProject, "requirements-analysis");
     const diagnostic = runHook(
@@ -4957,30 +5137,34 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
       { MOCK_MESSAGE: "source diagnostic for transcript classification" },
     );
     const reason = (JSON.parse(diagnostic.out) as { reason: string }).reason;
+    // Codex 0.160 keeps a Stop reason as <hook_prompt hook_run_id="stop:...">, with < > & escaped.
+    const wrapped = `<hook_prompt hook_run_id="stop:7:/repo/.codex/hooks.json">${
+      reason.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }</hook_prompt>`;
 
-    const proj = makeProject();
-    seedActive(proj, "requirements-analysis");
-    const tp = seedTranscriptEntries(proj, "codex", [
-      { kind: "human", text: "continue" },
-      { kind: "bash", command: "bun .codex/tools/aidlc-orchestrate.ts next" },
-      { kind: "userText", text: reason },
-    ]);
-    const stopped = runHook(
-      proj,
-      JSON.stringify({ stop_hook_active: false, transcript_path: tp }),
-      "run-stage",
-    );
-    expect(stopped.rc).toBe(0);
-    expect(
-      (JSON.parse(stopped.out) as { decision?: string }).decision,
-    ).toBe("block");
+    for (const [text, decision] of [[wrapped, "block"], [reason, undefined]] as const) {
+      const proj = makeProject();
+      seedActive(proj, "requirements-analysis");
+      const tp = seedTranscriptEntries(proj, "codex", [
+        { kind: "human", text: "continue" },
+        { kind: "bash", command: "bun .codex/tools/aidlc-orchestrate.ts next" },
+        { kind: "userText", text },
+      ]);
+      const stopped = runHook(
+        proj,
+        JSON.stringify({ stop_hook_active: false, transcript_path: tp }),
+        "run-stage",
+      );
+      expect(stopped.rc).toBe(0);
+      expect((JSON.parse(stopped.out || "{}") as { decision?: string }).decision, text).toBe(decision);
+    }
   }, 30000);
 
-  test("(i) Claude: a RAW continuation body (no 'Stop hook feedback:' wrapper) does NOT reset the human anchor; the engaged turn still BLOCKS", () => {
-    // Genuine human prompt "continue"; conductor ran the engine (bare next) then
-    // bailed; the hook re-injected its RAW nudge as a user entry (no wrapper).
-    // The classifier must exclude the raw nudge by body, keeping the anchor at
-    // "continue" with the engine call after it -> NOT conversational -> BLOCK.
+  test("(i) Claude: a user entry Claude Code did not mark (no isMeta) is the person's whatever its words; answered with no engine call it ALLOWS", () => {
+    // Genuine human prompt "continue"; conductor ran the engine (bare next);
+    // then a user entry with the hook's words and no isMeta. Only the host's
+    // mark tells its own entries from the person's, so this one is theirs and
+    // the turn after it touched no engine -> conversational -> ALLOW.
     for (const nudge of rawNudges()) {
       const proj = makeProject();
       seedActive(proj, "requirements-analysis");
@@ -4995,13 +5179,12 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
         "run-stage",
       );
       expect(r.rc).toBe(0);
-      expect((JSON.parse(r.out) as { decision?: string }).decision, nudge).toBe("block");
+      expect(r.out, nudge).toBe("");
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("(i) Codex: a RAW continuation body (no wrapper) does NOT reset the human anchor; the engaged turn still BLOCKS", () => {
-    // The codex reader applies the same isInjectedHookFeedback raw-body guard
-    // (aidlc-continue-workflow.ts), so the raw nudge is excluded there too.
+  test("(i) Codex: a user message with the hook's words and no wrapper of Codex's is the person's; answered with no engine call it ALLOWS", () => {
+    // Only Codex's own Stop wrapper marks a message as the hook's (t149 1e).
     for (const nudge of rawNudges()) {
       const proj = makeProject();
       seedActive(proj, "requirements-analysis");
@@ -5016,7 +5199,7 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
         "run-stage",
       );
       expect(r.rc).toBe(0);
-      expect((JSON.parse(r.out) as { decision?: string }).decision, nudge).toBe("block");
+      expect(r.out, nudge).toBe("");
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -5085,11 +5268,17 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
       seedCopilotDirective(proj);
       expect(runCopilotStop(proj).out === "", String(answered)).toBe(allowed);
     }
+    // The engine's open compose question is the step on record.
     for (const pending of [true, false]) {
       const proj = makeProject();
       seedInProgressWithQuestions(proj);
-      if (pending) writeFileSync(join(proj, "aidlc", ".aidlc-compose-pending"), "pending\n");
       seedCopilotDirective(proj);
+      if (pending) {
+        rewriteCopilotMarker(proj, (marker) => {
+          marker.kind = "ask";
+          marker.ask_type = "compose";
+        });
+      }
       expect(runCopilotStop(proj).out === "", String(pending)).toBe(pending);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -5126,8 +5315,8 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
       marker.human_sequence = 2;
       marker.engine_sequence = 1;
     });
-    expect(runCopilotStop(autonomous, "8").out).toBe("");
-    expect((JSON.parse(runCopilotStop(autonomous, "8").out) as { decision?: string }).decision).toBe("block");
+    expect(runCopilotStop(autonomous, "8", { AIDLC_UNATTENDED: "0" }).out).toBe("");
+    expect((JSON.parse(runCopilotStop(autonomous, "8", { AIDLC_UNATTENDED: "0" }).out) as { decision?: string }).decision).toBe("block");
 
     const bounded = makeProject();
     seedActive(bounded);
@@ -5161,5 +5350,499 @@ describe("t121 aidlc-continue-workflow hook — forwarding-loop enforcement (mig
     expect(stopped.out).toBe("");
     expect(readFileSync(markerPath, "utf-8")).toBe(before);
     expect(statSync(lockDir).isDirectory()).toBe(true);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+// (s4) An attended, gated run: a person is there (no AIDLC_UNATTENDED=1) and
+// Construction is not autonomous. When none of the carve-outs above finds a
+// wait, the record cannot tell a question the agent asked in prose from a
+// quit, and the line was wrong for the first (Kiro CLI v3 showed it as the
+// agent speaking while it waited), so the turn ends and the person's next
+// message carries the work on. The block stays where the work carries on by
+// itself; the problem line stays in every run.
+describe("t121 (s4) an attended, gated run ends the turn when nothing on record says it waits", () => {
+  const ATTENDED = { AIDLC_UNATTENDED: "0" };
+  const PENDING = ["run-stage", "load-steering", "dispatch-subagent", "invoke-swarm", "present-gate", "print", "rehydrate"];
+  const trace = (proj: string): string =>
+    readFileSync(join(seededRecordDir(proj), ".aidlc-engine/hooks-health", "continue-workflow.trace"), "utf-8");
+
+  test("(s4) every tool and every pending step: the turn ends, with a trace line and no block counted", () => {
+    for (const tool of ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]) {
+      for (const kind of PENDING) {
+        const proj = makeProject();
+        seedActive(proj, "requirements-analysis");
+        const r = runHook(proj, '{"stop_hook_active":false}', kind, "", "", "requirements-analysis", "", false, {
+          ...ATTENDED, AIDLC_HARNESS_NAME: tool,
+        });
+        expect(r.rc, r.diagnostic).toBe(0);
+        expect(r.out, `${tool} ${kind}`).toBe("");
+        expect(trace(proj), `${tool} ${kind}`).toContain("attended-run carve-out");
+        expect(existsSync(guardFilePath(proj)), `${tool} ${kind}`).toBe(false);
+      }
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(s4) an engaged Claude Code turn draws no Stop frame, and an engaged Kiro turn says nothing", () => {
+    const claude = makeProject();
+    seedActiveWithCheckbox(claude, "-");
+    const transcript = seedTranscriptEntries(claude, "claude", [
+      { kind: "human", text: "Guide me through the questions" },
+      { kind: "bash", command: "bun .claude/tools/aidlc.ts engine orchestrate next" },
+      { kind: "text" },
+    ]);
+    const c = runHook(claude, JSON.stringify({ stop_hook_active: false, transcript_path: transcript }), "run-stage", "", "", "requirements-analysis", "", false, {
+      ...ATTENDED, AIDLC_HARNESS_NAME: "claude",
+    });
+    expect(c.out).toBe("");
+    const kiro = makeProject();
+    const env = addKiroLayout(kiro);
+    seedActiveWithCheckbox(kiro, "-");
+    seedTurnMarkers(kiro, { humanNewer: false });
+    const k = runHook(kiro, '{"stop_hook_active":false}', "run-stage", "", "", "requirements-analysis", "", false, {
+      ...ATTENDED, ...env, AIDLC_HARNESS_NAME: "kiro",
+    });
+    expect(k.out).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(s4) the person's reply to an open gate stays on record when the turn ends", () => {
+    const proj = makeProject();
+    seedActiveWithCheckbox(proj, "?", "build-and-test");
+    const rows = `## STAGE_AWAITING_APPROVAL\n**Timestamp**: 2026-10-13T22:02:49Z\n**Event**: STAGE_AWAITING_APPROVAL\n**Stage**: build-and-test\n\n---\n` +
+      `## HUMAN_TURN\n**Timestamp**: 2026-10-13T22:02:50Z\n**Event**: HUMAN_TURN\n**Origin**: person\n**Source**: picker\n**Picked**: ["Approve"]\n\n---\n`;
+    seedAuditShard(proj, rows);
+    const before = readFileSync(pinnedShardPath(proj), "utf-8");
+    const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "build-and-test", "", false, ATTENDED);
+    expect(r.out).toBe("");
+    expect(readFileSync(pinnedShardPath(proj), "utf-8")).toBe(before);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(s4) autonomous Construction still carries the turn on, with the same plain line on every tool", () => {
+    for (const tool of ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]) {
+      const proj = makeProject();
+      seedInProgressWithQuestions(proj, { slug: "code-generation", phase: "construction", autonomy: "autonomous" });
+      const r = runHook(proj, '{"stop_hook_active":false}', "run-stage", "", "", "code-generation", "", false, {
+        ...ATTENDED, AIDLC_HARNESS_NAME: tool,
+      });
+      const parsed = JSON.parse(r.out || "{}") as { decision?: string; reason?: string };
+      expect(parsed.decision, tool).toBe("block");
+      expect(parsed.reason, tool).toBe("AI-DLC is carrying on with Code Generation.");
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(s4) a problem the engine hit is still said once in an attended run", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const message = "State file has no Scope field.";
+    const stop = () => runHook(proj, '{"session_id":"attended-error","stop_hook_active":false}', "error", "", "", "requirements-analysis", "", false, {
+      ...ATTENDED, MOCK_MESSAGE: message,
+    });
+    expect(JSON.parse(stop().out)).toEqual({ decision: "block", reason: `The last AI-DLC step stopped on a problem: ${message}` });
+    expect(stop().out).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(s4) Copilot's retained step ends an attended turn without counting a stop", () => {
+    const proj = makeProject();
+    seedActive(proj);
+    seedCopilotDirective(proj);
+    const r = runCopilotStop(proj, "2", ATTENDED);
+    expect(r.out).toBe("");
+    const marker = JSON.parse(readFileSync(join(seededRecordDir(proj), ".aidlc-engine/active-directive.json"), "utf-8")) as { stop_count?: number };
+    expect(marker.stop_count).toBe(0);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+// (#4068) Under "Continue automatically" a person who is there still owns some
+// stops: a stage question, a summary confirmation, a Plan Approval, the
+// verification command, a failure, a gate, a resume choice. Live on Copilot the
+// hook blocked the turn at a question kept only in the stage's questions file,
+// the agent ran `next`, asked the same question again and was blocked again,
+// up to the autonomous cap: 236 of 285 premium requests went that way. Every
+// wait kind ends the turn at once on every tool, again and again; work that is
+// still the agent's carries on.
+describe("t121 (#4068) under Continue automatically a wait on the person ends the turn on every tool", () => {
+  const ATTENDED = { AIDLC_UNATTENDED: "0" };
+  const TOOLS = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"] as const;
+  type Seeded = { proj: string; stage: string; kind?: string; unit?: string };
+
+  const autonomousState = (slug: string, box: string, extra = ""): string =>
+    `- **Workflow**: feature\n- **Scope**: feature\n- **Lifecycle Phase**: CONSTRUCTION\n- **Current Stage**: ${slug}\n` +
+    `- **Construction Autonomy Mode**: autonomous\n${extra}\n## Stage Progress\n- [${box}] ${slug} — EXECUTE\n`;
+  const seed = (slug: string, box: string, extra = ""): string => {
+    const proj = makeProject();
+    writeFileSync(seededStateFile(proj), autonomousState(slug, box, extra), "utf-8");
+    seedAuditShard(proj);
+    return proj;
+  };
+  const questionsFile = (proj: string, slug: string, body: string, unit?: string): void => {
+    const dir = unit
+      ? join(seededRecordDir(proj), "construction", unit, slug)
+      : join(seededRecordDir(proj), "construction", slug);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${slug}-questions.md`), body, "utf-8");
+  };
+  const logged = (slug: string, fields: Record<string, string>): Seeded => {
+    const proj = seed(slug, "-");
+    seedInteractionAudit(proj, [
+      { event: "STAGE_STARTED", stage: slug },
+      { event: "DECISION_RECORDED", stage: slug, fields },
+    ]);
+    return { proj, stage: slug };
+  };
+  const PLAN_APPROVAL = "# Code Generation Questions\n\n## Plan Approval\nApprove this plan?\n[Answer]:\n";
+  const SUMMARY = "## Q1\nWhich store?\n[Answer]: A\n\n## Consolidated Summary Confirmation\n" +
+    "Does this all look correct before I generate the artifact?\n- Looks correct\n- Request changes\n\n[Answer]:\n";
+
+  // Waits kept only in the stage's questions file: the ones the hook pushed on.
+  const FILE_WAITS: Record<string, () => Seeded> = {
+    "a stage question": () => {
+      const proj = seed("functional-design", "-");
+      questionsFile(proj, "functional-design", "## Q1\nWhich store?\nA) Postgres\nB) DynamoDB\n[Answer]:\n");
+      return { proj, stage: "functional-design" };
+    },
+    "a summary confirmation": () => {
+      const proj = seed("functional-design", "-");
+      questionsFile(proj, "functional-design", SUMMARY);
+      return { proj, stage: "functional-design" };
+    },
+    "a Unit's stage question in a unit-major walk": () => {
+      const proj = seed("functional-design", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "functional-design", "## Q1\nWhich store?\n[Answer]:\n", "alpha");
+      return { proj, stage: "functional-design", unit: "alpha" };
+    },
+    "a Unit's summary confirmation in a unit-major walk": () => {
+      const proj = seed("functional-design", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "functional-design", SUMMARY, "alpha");
+      return { proj, stage: "functional-design", unit: "alpha" };
+    },
+    "a Unit's Plan Approval, stage-major": () => {
+      const proj = seed("code-generation", "-");
+      questionsFile(proj, "code-generation", PLAN_APPROVAL, "alpha");
+      return { proj, stage: "code-generation", unit: "alpha" };
+    },
+    "a Unit's Plan Approval in a unit-major walk": () => {
+      const proj = seed("code-generation", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "code-generation", PLAN_APPROVAL, "alpha");
+      return { proj, stage: "code-generation", unit: "alpha" };
+    },
+    "a code-generation clarifying question in a unit-major walk": () => {
+      const proj = seed("code-generation", "-", "- **Construction Iteration**: unit-major\n");
+      questionsFile(proj, "code-generation", "# Code Generation Questions\n\n## Clarification\nWhich edge case?\n[Answer]:\n", "alpha");
+      return { proj, stage: "code-generation", unit: "alpha" };
+    },
+  };
+  const WAITS: Record<string, () => Seeded> = {
+    ...FILE_WAITS,
+    "the approval gate": () => ({ proj: seed("code-generation", "?"), stage: "code-generation" }),
+    "the Request Changes loop": () => ({ proj: seed("code-generation", "R"), stage: "code-generation" }),
+    "a logged failure question (halt-and-ask)": () =>
+      logged("code-generation", { Decision: "Bolt alpha failed. How would you like to proceed?", Options: "Retry,Skip,Abort" }),
+    "a logged summary confirmation": () =>
+      logged("functional-design", { Checkpoint: "Consolidated Summary Confirmation", Decision: "Does this all look correct?" }),
+    "a logged Plan Approval": () =>
+      logged("code-generation", { Checkpoint: "Code Generation Plan Approval", Decision: "Approve this plan?" }),
+    "the verification command": () =>
+      logged("code-generation", { Checkpoint: "Construction Verification Command", Decision: "Use this command?" }),
+    "a Construction policy change": () =>
+      logged("code-generation", { Checkpoint: "Construction Policy", Decision: "Change the policy?" }),
+    "an engine ask": () => ({ proj: seed("code-generation", "-"), stage: "code-generation", kind: "ask" }),
+    "a park the person asked for": () => ({
+      proj: seed("code-generation", "-", "- **Parked By**: person\n"), stage: "code-generation", kind: "parked",
+    }),
+    "a step that ends the turn": () => {
+      const proj = seed("code-generation", "-");
+      seedTurnMarkers(proj, { humanNewer: true });
+      writeFileSync(join(seededRecordDir(proj), ".aidlc-engine/turn-end"), "seeded\n", "utf-8");
+      return { proj, stage: "code-generation" };
+    },
+    "a resume choice": () => {
+      const proj = seed("code-generation", "-");
+      seedSessionlessResumeMarker(proj, "ask", "code-generation");
+      return { proj, stage: "code-generation" };
+    },
+    "a guard-recovery question": () => {
+      const proj = seed("code-generation", "-");
+      seedSessionlessRecoveryMarker(proj, undefined, "code-generation");
+      return { proj, stage: "code-generation" };
+    },
+    "the in-flight compose question": () => {
+      const proj = seed("code-generation", "-");
+      writeActiveDirectiveMarker(proj, {
+        kind: "ask",
+        ask_type: "compose",
+        stage: "code-generation",
+        state_sha256: stateDigest(readFileSync(seededStateFile(proj), "utf-8")),
+      });
+      return { proj, stage: "code-generation" };
+    },
+  };
+
+  const stopOn = (tool: string, seeded: Seeded, payload = '{"stop_hook_active":false}', extraEnv: Record<string, string> = ATTENDED) =>
+    runHook(seeded.proj, payload, seeded.kind ?? "run-stage", "", seeded.unit ?? "", seeded.stage, "", false, {
+      ...extraEnv,
+      ...(tool === "kiro" || tool === "kiro-ide" ? addKiroLayout(seeded.proj) : {}),
+      AIDLC_HARNESS_NAME: tool,
+    });
+
+  for (const [wait, make] of Object.entries(WAITS)) {
+    test(`(#4068) ${wait}: the turn ends at once on every tool, on every repeated stop`, () => {
+      for (const tool of TOOLS) {
+        const seeded = make();
+        for (const active of [false, true, true]) {
+          const r = stopOn(tool, seeded, JSON.stringify({ stop_hook_active: active }));
+          expect(r.rc, r.diagnostic).toBe(0);
+          expect(r.out, `${wait} on ${tool} (stop_hook_active=${active})`).toBe("");
+        }
+        expect(guardCount(seeded.proj) ?? 0, `${wait} on ${tool}`).toBe(0);
+      }
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  }
+
+  test("(#4068) Copilot's retained step ends the turn at a question kept in the questions file, and still carries on the agent's own work", () => {
+    const retained = (seeded: Seeded): Seeded => {
+      seedCopilotDirective(seeded.proj, "run-stage", seeded.unit);
+      rewriteCopilotMarker(seeded.proj, (marker) => { marker.stage = seeded.stage; });
+      return seeded;
+    };
+    const stop = (seeded: Seeded) => runHook(
+      seeded.proj, JSON.stringify({ session_id: COPILOT_SESSION, stop_hook_active: false }), "run-stage", "",
+      seeded.unit ?? "", seeded.stage, COPILOT_SESSION, false, { ...ATTENDED, AIDLC_HARNESS_NAME: "copilot" },
+    );
+    for (const [wait, make] of Object.entries(FILE_WAITS)) {
+      const seeded = retained(make());
+      for (let i = 0; i < 3; i++) {
+        const r = stop(seeded);
+        expect(r.rc, r.diagnostic).toBe(0);
+        expect(r.out, `${wait} (stop ${i + 1})`).toBe("");
+      }
+    }
+    const work = retained({ proj: seed("code-generation", "-"), stage: "code-generation" });
+    const r = stop(work);
+    expect((JSON.parse(r.out) as { decision?: string }).decision).toBe("block");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(#4068) work that is still the agent's carries on, on every tool", () => {
+    for (const tool of TOOLS) {
+      for (const make of [
+        () => ({ proj: seed("code-generation", "-"), stage: "code-generation" }),
+        () => {
+          const proj = seed("functional-design", "-");
+          questionsFile(proj, "functional-design", "## Q1\nWhich store?\n[Answer]: A\n\n## Consolidated Summary Confirmation\nDoes this all look correct?\n[Answer]: Looks correct\n");
+          return { proj, stage: "functional-design" };
+        },
+        () => {
+          const proj = seed("code-generation", "-");
+          questionsFile(proj, "code-generation", PLAN_APPROVAL, "stale-unit");
+          return { proj, stage: "code-generation", unit: "alpha" };
+        },
+      ] as Array<() => Seeded>) {
+        const seeded = make();
+        const r = stopOn(tool, seeded);
+        expect(r.rc, r.diagnostic).toBe(0);
+        const parsed = JSON.parse(r.out || "{}") as { decision?: string; reason?: string };
+        expect(parsed.decision, `${tool} ${seeded.stage}`).toBe("block");
+        expect(parsed.reason, tool).toStartWith("AI-DLC is carrying on");
+      }
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("(#4068) a run nobody attends keeps carrying on past a plain question and a resume choice: nobody is there to answer", () => {
+    const unattended = { AIDLC_UNATTENDED: "1" };
+    for (const wait of ["a stage question", "a summary confirmation", "a code-generation clarifying question in a unit-major walk", "a resume choice"]) {
+      const r = stopOn("claude", WAITS[wait](), '{"stop_hook_active":false}', unattended);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect((JSON.parse(r.out || "{}") as { decision?: string }).decision, wait).toBe("block");
+    }
+    // The mandatory Plan Approval of a unit-major walk waits even there.
+    expect(stopOn("claude", WAITS["a Unit's Plan Approval in a unit-major walk"](), '{"stop_hook_active":false}', unattended).out).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+// A turn end the record already settles asks the engine nothing: a turn in
+// which the person wrote and the agent answered in words, or work parked where
+// it stands by a park that ends the turn (at a team's project the engine's
+// `next` starts many git processes). Every case where the loop hands a step
+// back asks, each one recorded fact away from a state that is let go. The mock
+// engine's witness file says whether the hook started it.
+describe("t121 a turn end that needs nothing more from AI-DLC asks the engine nothing", () => {
+  const asked = (proj: string): boolean => existsSync(join(proj, ".probe-env-witness.json"));
+  const decision = (out: string): string | undefined => (JSON.parse(out || "{}") as { decision?: string }).decision;
+  const ATTENDED = { AIDLC_UNATTENDED: "0" };
+  const UNATTENDED = { AIDLC_UNATTENDED: "1" };
+  const hook = (proj: string, kind: string, env: Record<string, string>, payload: Record<string, unknown> = {}): HookResult =>
+    runHook(proj, JSON.stringify({ stop_hook_active: false, ...payload }), kind, "", "", "requirements-analysis", "", false, env);
+
+  // Work parked at Requirements Analysis, at the State Version this build reads.
+  function seedParked(
+    proj: string,
+    opts: { by?: string | null; at?: string; autonomous?: boolean; version?: string; team?: boolean } = {},
+  ): void {
+    writeFileSync(
+      seededStateFile(proj),
+      `- **Workflow**: feature\n- **Scope**: feature\n- **State Version**: ${opts.version ?? "8"}\n` +
+        "- **Current Stage**: requirements-analysis\n" +
+        (opts.autonomous ? "- **Construction Autonomy Mode**: autonomous\n" : "") +
+        (opts.team ? "- **Unit Ownership**: team\n" : "") +
+        `\n## Runtime State\n- **Parked**: 2026-12-17T00:00:00Z\n- **Parked At Stage**: ${opts.at ?? "requirements-analysis"}\n` +
+        (opts.by === null ? "" : `- **Parked By**: ${opts.by ?? "person"}\n`),
+      "utf-8",
+    );
+    seedAuditShard(proj);
+  }
+
+  // A teammate's checkout of the work, holding a claim on alpha: its own Unit is routed there, not the park.
+  function seedUnitStamp(proj: string): void {
+    writeUnitScopeStamp(proj, {
+      version: 1,
+      space: DEFAULT_SPACE,
+      intent_uuid: "00000000-0000-7000-8000-000000000001",
+      intent_id8: "00000001",
+      unit: "alpha",
+      owner: "teammate",
+      generation: 1,
+      nonce: "turn-end-nonce",
+      claim_ref: "refs/aidlc/claims/00000001/alpha",
+      claim_oid: "a".repeat(40),
+      claimed_from_oid: "b".repeat(40),
+      integration_ref: "refs/heads/main",
+      gate_rhythm: "per-stage",
+    });
+  }
+
+  test("a conversational turn ends without asking the engine, on the marks, a Claude Code transcript and a Codex rollout, attended or not", () => {
+    for (const env of [ATTENDED, UNATTENDED]) {
+      for (const evidence of ["marks", "claude", "codex"] as const) {
+        const proj = makeProject();
+        seedActive(proj, "requirements-analysis");
+        let payload: Record<string, unknown> = {};
+        if (evidence === "marks") seedTurnMarkers(proj, { humanNewer: true });
+        else payload = { transcript_path: seedTranscriptEntries(proj, evidence, [{ kind: "human", text: "what does this stage decide?" }, { kind: "text" }]) };
+        const r = hook(proj, "run-stage", env, payload);
+        expect(r.rc, r.diagnostic).toBe(0);
+        expect(r.out, `${evidence} ${env.AIDLC_UNATTENDED}`).toBe("");
+        expect(asked(proj), `${evidence} ${env.AIDLC_UNATTENDED}`).toBe(false);
+      }
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("work parked where it stands by the person ends a turn that ran an engine command without asking the engine, and clears the no-progress count", () => {
+    // Each one recorded fact away from a row of the case below: under Continue
+    // automatically, and in the lead's own checkout of team-owned Units.
+    for (const opts of [{}, { autonomous: true }, { team: true }]) {
+      const proj = makeProject();
+      seedParked(proj, opts);
+      seedTurnMarkers(proj, { humanNewer: false });
+      mkdirSync(dirname(guardFilePath(proj)), { recursive: true });
+      writeFileSync(guardFilePath(proj), JSON.stringify({ signature: "an earlier streak", count: 1 }));
+      const r = hook(proj, "parked", UNATTENDED);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(r.out, JSON.stringify(opts)).toBe("");
+      expect(asked(proj), JSON.stringify(opts)).toBe(false);
+      expect(guardCount(proj)).toBe(0);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a park that does not end the turn, one the work moved past, a State Version this build does not read, or a Unit checkout asks the engine and is handed back", () => {
+    const rows: Array<{ name: string; seed: (proj: string) => void; kind: string; reason?: string }> = [
+      { name: "no Parked By under Continue automatically", seed: (proj) => seedParked(proj, { by: null, autonomous: true }), kind: "parked" },
+      { name: "a park the work moved past", seed: (proj) => seedParked(proj, { at: "user-stories" }), kind: "run-stage" },
+      { name: "a newer State Version", seed: (proj) => seedParked(proj, { version: "99" }), kind: "print" },
+      {
+        name: "an older State Version",
+        seed: (proj) => seedParked(proj, { version: "7" }),
+        kind: "error",
+        reason: "The last AI-DLC step stopped on a problem: The requirements source could not be read.",
+      },
+      {
+        name: "a checkout whose stamp routes its own Unit",
+        seed: (proj) => {
+          seedParked(proj, { team: true });
+          seedUnitStamp(proj);
+        },
+        kind: "run-stage",
+      },
+    ];
+    for (const row of rows) {
+      const proj = makeProject();
+      row.seed(proj);
+      seedTurnMarkers(proj, { humanNewer: false });
+      const r = hook(proj, row.kind, UNATTENDED);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(decision(r.out), row.name).toBe("block");
+      if (row.reason) expect((JSON.parse(r.out) as { reason?: string }).reason, row.name).toBe(row.reason);
+      expect(asked(proj), row.name).toBe(true);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a record with no marks, as in a fresh clone, is no evidence: a turn that answered in words asks the engine", () => {
+    for (const [env, blocked] of [[ATTENDED, false], [UNATTENDED, true]] as const) {
+      const proj = makeProject();
+      seedActive(proj, "requirements-analysis");
+      const r = hook(proj, "run-stage", env);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(decision(r.out) === "block", env.AIDLC_UNATTENDED).toBe(blocked);
+      expect(asked(proj), env.AIDLC_UNATTENDED).toBe(true);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a problem the engine has at a conversational turn end comes once, at the next turn end that asks it", () => {
+    const proj = makeProject();
+    seedActive(proj, "requirements-analysis");
+    const message = "Incompatible workflow state: the State Version field is missing.";
+    const stop = (): HookResult => runHook(proj, '{"session_id":"problem-later","stop_hook_active":false}', "error", "", "", "requirements-analysis", "", false, { ...ATTENDED, MOCK_MESSAGE: message });
+    seedTurnMarkers(proj, { humanNewer: true });
+    const chat = stop();
+    expect(chat.out, chat.diagnostic).toBe("");
+    expect(asked(proj)).toBe(false);
+    expect(readFileSync(pinnedShardPath(proj), "utf-8")).not.toContain("ERROR_LOGGED");
+    seedTurnMarkers(proj, { humanNewer: false });
+    const step = stop();
+    expect(decision(step.out), step.diagnostic).toBe("block");
+    expect((JSON.parse(step.out) as { reason?: string }).reason).toBe(`The last AI-DLC step stopped on a problem: ${message}`);
+    expect(asked(proj)).toBe(true);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a conversational turn end while a helper of this chat still works keeps the reply's kept line for the stop after the helper", () => {
+    const SESSION = "helper-chat";
+    const LANDED = "Landed Unit beta with src/shared.ts settled by hand. `git revert 1234567` undoes the landing.";
+    const CLI = { ...ATTENDED, AIDLC_HARNESS_NAME: "claude", CLAUDE_CODE_ENTRYPOINT: "cli" };
+    const keep = (proj: string): void => {
+      expect(addPendingPersonLines(proj, SESSION, [LANDED], { forReply: true })).toBe(true);
+      const record = `${sessionRecordPath(proj, SESSION)}.person-lines`;
+      const saved = JSON.parse(readFileSync(record, "utf-8")) as { lines: Array<Record<string, unknown>> };
+      for (const entry of saved.lines) if (entry.line === LANDED) entry.tool = true;
+      writeFileSync(record, `${JSON.stringify(saved)}\n`, "utf-8");
+    };
+    for (const [kind, helper, shown] of [["ask", true, false], ["ask", false, true], ["run-stage", true, false]] as const) {
+      const proj = makeProject();
+      seedActive(proj, "requirements-analysis");
+      seedTurnMarkers(proj, { humanNewer: true });
+      keep(proj);
+      if (helper) expect(markSubagentInflight(proj, SESSION)).toBe(true);
+      const r = runHook(proj, JSON.stringify({ session_id: SESSION, stop_hook_active: false }), kind, "", "", "requirements-analysis", "", false, CLI);
+      expect(r.rc, r.diagnostic).toBe(0);
+      expect(r.out, `${kind} helper=${helper}`).toBe(shown ? JSON.stringify({ systemMessage: LANDED }) : "");
+      expect(asked(proj), `${kind} helper=${helper}`).toBe(false);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("on Copilot the retained step still decides: a retained problem with a conversation on record, and parked work with a retained step", () => {
+    const problem = makeProject();
+    seedActive(problem);
+    const message = "Copilot retained this exact engine diagnostic.";
+    seedCopilotDirective(problem, "error", undefined, message);
+    rewriteCopilotMarker(problem, (marker) => {
+      marker.event_sequence = 2;
+      marker.human_sequence = 2;
+      marker.engine_sequence = 1;
+    });
+    const first = runCopilotStop(problem);
+    expect(decision(first.out), first.diagnostic).toBe("block");
+    expect((JSON.parse(first.out) as { reason?: string }).reason).toContain(message);
+
+    const parked = makeProject();
+    seedParked(parked);
+    seedCopilotDirective(parked);
+    const handedBack = runCopilotStop(parked, "2", UNATTENDED);
+    expect(decision(handedBack.out), handedBack.diagnostic).toBe("block");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

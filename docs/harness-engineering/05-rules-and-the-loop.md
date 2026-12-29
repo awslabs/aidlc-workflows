@@ -26,10 +26,15 @@ the filename, so the file you pick *is* the scope you author at:
 
 | You want a rule that applies to… | Edit | Scope |
 |---|---|---|
-| every project at your organization | `org.md` | org (framework default) |
+| every project at your organization | `org.md` | org |
 | every project your team runs | `team.md` | team |
 | this one project | `project.md` | project |
 | every stage in one phase | `phases/<phase>.md` | phase |
+
+A plugin can bring house rules too. They land as one section of their own at
+the end of the file the plugin names (or the one chosen at install) and of the
+phase file they are for, and the team's own rules stay in the sections above
+it. See [Authoring a Plugin](10-authoring-a-plugin.md).
 
 The four phase files are `phases/ideation.md`, `phases/inception.md`,
 `phases/construction.md`, and `phases/operation.md` (initialization is
@@ -39,10 +44,12 @@ one yet.
 
 Two judgment calls drive which file you reach for:
 
-- **`org.md` is framework-shipped.** It carries the defaults every project
-  inherits — trunk-based development, the walking-skeleton policy, the testing
-  posture per scope. Treat it as upstream. Most harness engineers leave it alone
-  and author at team or project.
+- **`org.md` is your organization's.** AI-DLC starts it with suggested defaults
+  (trunk-based development, when to run a walking skeleton, tests written after
+  the code), and `aidlc update` keeps your changes. AI-DLC's own rules for its
+  agents (which language to write in, which fixed words stay in English, where a
+  commit goes) are in its stage protocol, and every update brings the current
+  ones. Your team's rules go in `team.md`, and one project's in `project.md`.
 - **Project scope is for durable deviation, not for everything.** Reach for
   `project.md` only when *this* project stably departs from team-wide
   practice — a monorepo that rebases where the team squashes, a legacy project
@@ -149,6 +156,9 @@ independently enforce this comparison; it accepts the selections it receives.
 The check is an audit aid, not an enforcement boundary. Practices-discovery is
 the other admission gate, but it does not run the org-conflict check: its
 promotion is a deterministic section-replace legitimised by user affirmation.
+Project rules are appended under `Mandated` or `Forbidden` only when the same
+text is absent from that section, ignoring generated `(affirmed YYYY-MM-DD)`
+suffixes. Re-affirming an unchanged rule keeps its existing text and date.
 Two read-only `/aidlc --doctor` rows surface state after the fact: a
 **rule-drift**
 row flags headings where team or project content overlaps a populated org heading
@@ -163,9 +173,11 @@ change the exit code. See
 ## Operating the learning loop
 
 The other way a rule gets authored is that you never open a file — you correct an
-agent during a workflow, confirm the correction at a gate, and the framework
-writes it for you. That is the learning loop. Most stage runs add nothing, which
-is healthy; the loop fires only when something during the stage is worth keeping.
+agent during a workflow, it asks once before the stage's approval whether to
+keep a correction that would hold next time, and the framework writes what you
+keep. That is the learning loop. Most stage runs add nothing, which
+is healthy; the loop comes in only when the person corrected the agent in a stage,
+or asked it to keep something for next time.
 
 The mechanics are covered in the
 [User Guide chapter](../guide/09-rules-and-the-learning-loop.md). The
@@ -173,38 +185,36 @@ harness-engineer view is what the loop produces and where it lands:
 
 1. **The diary records during the stage.** The conductor (the live `/aidlc`
    session running the active stage) keeps an observation
-   log at `<record>/<phase>/<stage>/memory.md` (under the intent's record dir, `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`), with entries under four
+   log at `<record>/<phase>/<stage>/memory.md` (under the intent's record dir, `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`; a stage that runs once per Unit keeps one per Unit, at `<record>/construction/<unit>/<stage>/memory.md`), with entries under four
    headings — Interpretations, Deviations, Tradeoffs, Open questions. It is
-   auto-created and maintained for you; never hand-edit it. The language model
-   writes the diary, and the orchestrator later performs the admission comparison.
-   Candidate extraction and final writes are deterministic tooling; selections
-   and conflict disposition are your explicit choices at the gate.
-2. **The gate surfaces candidates.** Before the approval gate the learning gate
-   reads `memory.md` and shows each Interpretation, Deviation and Tradeoff entry
-   verbatim as a candidate (each entry is one line; Open questions are never
-   offered), then always asks "Anything to add for next time?", where you can
-   add a note in your own words and pick which of the four headings it belongs
-   under. The User Guide shows [what it looks like](../guide/09-rules-and-the-learning-loop.md).
-3. **You confirm what to keep, and it writes.** A confirmed learning lands as a
-   dated entry — you never pick a file path; the heading determines the
-   destination.
+   auto-created and maintained for you; never hand-edit it. It is the stage's
+   record of the agent's reasoning, and nothing in it is offered to the person.
+2. **A correction is asked about once.** Before the approval gate of a stage
+   where the person corrected the agent (Request Changes, or a correction in
+   their own words while it worked) in a way that would hold next time, the
+   agent asks "You asked me to <their change>. Keep that for next time?" with
+   `Yes, for this project`, `Yes, for the team` and `No`. With nothing
+   corrected, nothing is asked. A note they ask outright to keep is kept with
+   no question. The User Guide shows [what it looks like](../guide/09-rules-and-the-learning-loop.md).
+3. **It writes what they keep.** A kept correction lands as a dated practice
+   line: the person never picks a file path or a heading; their pick decides the
+   file and the agent routes the heading.
 
 ### Where a kept learning lands
 
 A confirmed learning *is* a practice: it lands in the same space memory files
 practices-discovery affirms (`aidlc/spaces/<active-space>/memory/team.md` /
-`memory/project.md`) — there is no separate `*-learnings.md` surface. The gate
-routes it by topical heading:
+`memory/project.md`), with no separate `*-learnings.md` surface. The person's
+pick decides the file:
 
-| Heading at the gate | Lands in | Audit event |
+| The person's pick | Lands in | Audit event |
 |---|---|---|
-| Interpretation / Deviation / Tradeoff | `aidlc/spaces/<active-space>/memory/project.md` (default) | `RULE_LEARNED` |
-| same, promoted one click | `aidlc/spaces/<active-space>/memory/team.md` | `RULE_LEARNED` |
-| Open question | nothing — research items don't promote | — |
+| Yes, for this project (and a note they asked to keep) | `aidlc/spaces/<active-space>/memory/project.md` | `RULE_LEARNED` |
+| Yes, for the team | `aidlc/spaces/<active-space>/memory/team.md` | `RULE_LEARNED` |
+| No | nothing | none |
 
-The default scope is **project**, the narrowest. A one-click "promote to team"
-affordance widens a learning to `memory/team.md` when the lesson applies
-beyond this project. There is no widen-to-org path — org practices are framework-
+The default scope is **project**, the narrowest. **Yes, for the team** widens
+a learning to `memory/team.md` when the lesson applies beyond this project. There is no widen-to-org path: org practices are framework-
 shipped or organization-authored through a separate process, so the loop never
 writes at org scope. Keeping the default narrow stops one project's surprise from
 becoming an organization-wide rule by accident. The learning loop and
@@ -215,8 +225,8 @@ The resolver sorts the files on the clean integer chain org → team → project
 ### When the learning is a check, not a rule (`SENSOR_PROPOSED`)
 
 Sometimes the thing worth keeping is a *recurring manual check* — you keep eyeing
-a stage's output for the same gap. When you confirm that kind of learning at the
-gate, the framework treats it as a sensor binding rather than a rule. It does a
+a stage's output for the same gap. When you keep that kind of learning, the
+framework treats it as a sensor binding rather than a rule. It does a
 two-write install atomically: it scaffolds a sensor manifest under
 `.claude/sensors/` and appends the new sensor's id to the originating stage's
 `sensors:` import list, leaving a `SENSOR_PROPOSED` audit row. That is the one

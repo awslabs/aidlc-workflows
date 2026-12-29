@@ -32,6 +32,7 @@ import {
 } from "node:path";
 import {
   assertPluginContentHasNoSymlinks,
+  assertPluginCommands,
   assertSupportedPluginContributionPaths,
   pluginMarketplaceIssue,
   scanPluginFiles,
@@ -41,9 +42,14 @@ import {
   TRUSTED_ROUTE_NAMESPACE,
   trustedCommand,
 } from "./aidlc-command.ts";
-import { sharedKnowledgeWithoutFormatDocs } from "./aidlc-inline-context.ts";
-import { committedTextBytes, runWithOwnerStampedLock } from "./aidlc-lib.ts";
+import {
+  kiroKnowledgePreflightClause,
+  readBoundedRegularFile,
+  sharedKnowledgeWithoutFormatDocs,
+} from "./aidlc-inline-context.ts";
+import { committedTextBytes, isRegularFile, runWithOwnerStampedLock } from "./aidlc-lib.ts";
 import { EXTENDED_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { typedHarnessName } from "./aidlc-runtime-paths.ts";
 
 export type PluginTargetKind = "store" | "kiro" | "kiro-ide" | "cursor";
 
@@ -88,7 +94,7 @@ const CATALOGUE_DESCRIPTION = "AIDLC plugin catalogue.";
 // Kiro has no plugin store, so a plugin is dropped into the project: each one
 // in its own folder in AI-DLC's part of .kiro, so a second plugin never lands
 // on the first.
-const DROPPED_PLUGINS_FOLDER = "aidlc-plugins";
+export const DROPPED_PLUGINS_FOLDER = "aidlc-plugins";
 
 export const PLUGIN_PROJECTION_MARKER = ".aidlc-plugin-projection.json";
 const PLUGIN_PROJECTION_MARKER_SCHEMA = 1;
@@ -104,6 +110,7 @@ const CONTENT_DIRS = [
   "scopes",
   "agents",
   "knowledge",
+  "memory",
 ] as const;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -293,6 +300,7 @@ function injectDelegatedKnowledgePreflight(
     `\`aidlc/spaces/<active-space>/knowledge/aidlc-shared/\`, then ` +
     `\`aidlc/spaces/<active-space>/knowledge/${agentName}/\`. ` +
     `A native resource preload satisfies this requirement; otherwise read the files now. ` +
+    kiroKnowledgePreflightClause(harnessDir) +
     `The dispatch brief supplies rules and artifact paths separately.`;
   const frontmatter = content.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
   if (!frontmatter) return `${block}\n\n${content.trimStart()}`;
@@ -478,7 +486,8 @@ function copyHookTemplates(
 // person's shell, or PowerShell on Windows; Kiro: /bin/sh, or cmd.exe), so
 // their commands carry no sh -c. The native release runs this, the copy
 // channel the Bun launcher. It names its harness: a compiled aidlc otherwise
-// takes the first one installed in the project, .claude before the others.
+// takes the one whose tool's mark the command carries, else the first one
+// installed in the project, .claude before the others.
 function nativePluginSync(target: PluginTarget): string {
   return `aidlc ${TRUSTED_ROUTE_NAMESPACE} plugin sync --harness-dir ${target.harnessLeaf}`;
 }
@@ -501,8 +510,11 @@ function composeCommand(target: PluginTarget, hostName: string): string {
     // One entry, as Kiro IDE shows a card for each hook; || reads the same in
     // /bin/sh and cmd.exe. Kiro gives a hook no plugin root, but runs it in the
     // workspace the plugin was dropped into, where the plugin has its own folder.
+    // The launcher starts from the plugin's folder, so Bun reads none of the
+    // project's bunfig.toml and .env (it reads no parent folder's); the
+    // launcher works out the project from its own place in the drop.
     const folder = droppedPluginFolder(target.harnessLeaf, hostName);
-    return `${nativePluginSync(target)} --plugin-root ./${folder} || ${kiroIdeLauncher(target, `${folder}/`)}`;
+    return `${nativePluginSync(target)} --plugin-root ./${folder} || (cd "${folder}" && ${kiroIdeLauncher(target, "")})`;
   }
   const composePath = `${rootExpr}/hooks/compose.ts`;
   // Probe aidlc on PATH first, then bun on PATH / ~/.bun/bin. If neither is
@@ -516,13 +528,19 @@ function composeCommand(target: PluginTarget, hostName: string): string {
     '[ -z "$BUN" ] && [ -x "$HOME/.bun/bin/bun" ] && BUN="$HOME/.bun/bin/bun"; ' +
     `[ -z "$BUN" ] && { echo "${trustedCommand("plugin compose")}: aidlc and bun not found, skipping" >&2; exit 0; }`;
   // Source/tree installs without an aidlc binary still prefer the project's
-  // shared plugin tool over the vendored compose fallback.
+  // shared plugin tool over the vendored compose fallback. Bun reads the
+  // bunfig.toml and .env of the folder it starts in, so each launch starts in a
+  // folder with none of the project's files and is handed the project: the
+  // tool in the install's own tools folder, compose in the plugin's folder
+  // when the host names it.
   const sharedToolExpr =
     `PROJECT_ROOT="\${CLAUDE_PROJECT_DIR:-\${AIDLC_PROJECT_DIR:-$PWD}}"; ` +
     `PLUGIN_TOOL="$PROJECT_ROOT/${target.harnessLeaf}/tools/aidlc-plugin.ts"; ` +
-    `[ -f "$PLUGIN_TOOL" ] && { AIDLC_HARNESS_DIR=${target.harnessLeaf} AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "$PLUGIN_TOOL" sync; exit $?; }; `;
+    `[ -f "$PLUGIN_TOOL" ] && { cd "$PROJECT_ROOT/${target.harnessLeaf}/tools" && AIDLC_PROJECT_DIR="$PROJECT_ROOT" ` +
+    `AIDLC_HARNESS_DIR=${target.harnessLeaf} AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "$PLUGIN_TOOL" sync; exit $?; }; `;
   return (
-    `sh -c '${aidlcExpr}${bunExpr}; ${sharedToolExpr}AIDLC_HARNESS_DIR=${target.harnessLeaf} ` +
+    `sh -c '${aidlcExpr}${bunExpr}; ${sharedToolExpr}[ -d "${rootExpr}" ] && cd "${rootExpr}"; ` +
+    `AIDLC_PROJECT_DIR="$PROJECT_ROOT" AIDLC_HARNESS_DIR=${target.harnessLeaf} ` +
     `AIDLC_HARNESS_NAME=${target.harnessName} "$BUN" "${composePath}"'`
   );
 }
@@ -538,10 +556,14 @@ export function kiroIdeComposeRegistration(
   return composeRegistration(target, pluginName, composeCommand(target, hostName));
 }
 
+// Kiro stops a hook with no timeout after 60 seconds, so the registration asks
+// for EXTENDED_SUBPROCESS_TIMEOUT_MS in seconds, as the Claude and Codex compose
+// hooks do. null renders a registration as builds wrote it before it carried one.
 function composeRegistration(
   target: PluginTarget,
   pluginName: string,
   command: string,
+  timeout: number | null = EXTENDED_SUBPROCESS_TIMEOUT_MS / 1000,
 ): { path: string; text: string } {
   return {
     path: `${target.harnessLeaf}/hooks/aidlc-${pluginName}-compose.json`,
@@ -554,6 +576,7 @@ function composeRegistration(
             trigger: "SessionStart",
             description: `Composes the ${pluginName} AIDLC plugin at session start.`,
             action: { type: "command", command },
+            ...(timeout === null ? {} : { timeout }),
           },
         ],
       },
@@ -563,18 +586,55 @@ function composeRegistration(
   };
 }
 
-// The session-start commands Kiro IDE builds have written into a plugin's
-// registration, so a drop from an earlier build still reads as the plugin's.
-// For a plugin in its own folder: this build's, then the launcher alone, which
-// 2.11.1-preview.20261018.1 wrote. With no folder (null): the launcher from the
-// workspace root, which 2.11.0 and the 2.11.1 previews before that one wrote,
-// as their projection was dropped whole into the workspace.
-function writtenComposeCommands(target: PluginTarget, hostName: string | null): string[] {
-  if (hostName === null) return [kiroIdeLauncher(target, "")];
+// The session-start registrations Kiro IDE builds have written for a plugin,
+// so a drop from an earlier build still reads as the plugin's. For a plugin in
+// its own folder: this build's; the command that started the launcher from the
+// workspace root, with the timeout builds from 2.11.3 wrote and without it, as
+// builds from 2.11.1-preview.20261019.1 wrote it until the registration
+// carried one; then the launcher alone, which 2.11.1-preview.20261018.1 wrote.
+// With no folder (null): the launcher from the workspace root, which 2.11.0 and
+// the 2.11.1 previews before that one wrote, as their projection was dropped
+// whole into the workspace. No build wrote either launcher with a timeout.
+function writtenRegistrations(
+  target: PluginTarget,
+  pluginName: string,
+  hostName: string | null,
+): Array<{ path: string; text: string }> {
+  const untimed = (command: string) => composeRegistration(target, pluginName, command, null);
+  if (hostName === null) return [untimed(kiroIdeLauncher(target, ""))];
+  const folder = droppedPluginFolder(target.harnessLeaf, hostName);
+  const fromWorkspace = `${nativePluginSync(target)} --plugin-root ./${folder} || ${kiroIdeLauncher(target, `${folder}/`)}`;
   return [
-    composeCommand(target, hostName),
-    kiroIdeLauncher(target, `${droppedPluginFolder(target.harnessLeaf, hostName)}/`),
+    kiroIdeComposeRegistration(target, pluginName, hostName),
+    composeRegistration(target, pluginName, fromWorkspace),
+    untimed(fromWorkspace),
+    untimed(kiroIdeLauncher(target, `${folder}/`)),
   ];
+}
+
+// Far above any registration a build writes.
+const REGISTRATION_MAX_BYTES = 64 * 1024;
+
+// A plugins folder that is absent or not a folder holds no drop. One that is
+// there and cannot be listed leaves its drops unknown, which doctor says
+// (unreadableDroppedPluginsNote); config's own catch already names such a path
+// before a switch gets here.
+function listDroppedPluginsFolder(folder: string): { names: string[]; unreadable: string | null } {
+  try {
+    return { names: readdirSync(folder).sort(), unreadable: null };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { names: [], unreadable: code === "ENOENT" || code === "ENOTDIR" ? null : (code ?? "unreadable") };
+  }
+}
+
+// The line doctor shows when the project's plugins folder is there but cannot
+// be listed; null otherwise.
+export function unreadableDroppedPluginsNote(projectDir: string, harnessLeaf: string): string | null {
+  const { unreadable } = listDroppedPluginsFolder(join(projectDir, harnessLeaf, DROPPED_PLUGINS_FOLDER));
+  return unreadable === null
+    ? null
+    : `AI-DLC could not read ${harnessLeaf}/${DROPPED_PLUGINS_FOLDER} (${unreadable}), so it cannot tell a dropped plugin's hook files from ones a person added`;
 }
 
 // The hook files in a project that are exactly the registrations the builds of
@@ -597,29 +657,38 @@ export function droppedPluginRegistrations(
   const owned: string[] = [];
   const ownIfWritten = (pluginName: unknown, hostName: string | null): void => {
     if (typeof pluginName !== "string" || !/^[a-z][a-z0-9-]*$/.test(pluginName)) return;
-    const written = writtenComposeCommands(target, hostName)
-      .map((command) => composeRegistration(target, pluginName, command));
-    let onDisk: Buffer;
-    try {
-      onDisk = committedTextBytes(readFileSync(join(projectDir, written[0].path)));
-    } catch {
-      // No registration: a Kiro CLI projection writes none.
-      return;
-    }
+    const written = writtenRegistrations(target, pluginName, hostName);
+    // Builds write this registration as a plain file; a Kiro CLI projection
+    // writes none.
+    const found = readBoundedRegularFile(join(projectDir, written[0].path), REGISTRATION_MAX_BYTES);
+    if (found === null) return;
+    const onDisk = committedTextBytes(Buffer.from(found, "utf-8"));
     if (written.some(({ text }) => onDisk.equals(Buffer.from(text, "utf-8")))) {
       owned.push(written[0].path);
     }
   };
   const folder = join(projectDir, harnessLeaf, DROPPED_PLUGINS_FOLDER);
-  for (const hostName of existsSync(folder) ? readdirSync(folder).sort() : []) {
-    let pluginName: unknown;
+  // A plugins folder that cannot be listed gives no names; an earlier build's
+  // marker at the root still can.
+  for (const hostName of listDroppedPluginsFolder(folder).names) {
+    const manifestPath = join(folder, hostName, ".aidlc-plugin", "plugin.json");
+    // Reading a FIFO would block doctor and the switch.
+    if (!isRegularFile(manifestPath)) continue;
+    let manifest: Record<string, unknown>;
     try {
-      pluginName = (JSON.parse(
-        readFileSync(join(folder, hostName, ".aidlc-plugin", "plugin.json"), "utf-8"),
-      ) as { name?: unknown }).name;
+      const parsed: unknown = JSON.parse(readFileSync(manifestPath, "utf-8"));
+      if (!isPlainRecord(parsed)) continue;
+      manifest = parsed;
     } catch {
       continue;
     }
+    const pluginName = manifest.name;
+    // A build names the folder after the plugin, so a folder it never names
+    // holds no drop of that plugin, whatever registration sits beside it.
+    if (
+      typeof pluginName !== "string" ||
+      ![false, true].some((firstParty) => pluginHostNames(pluginName, manifest, firstParty).plugin === hostName)
+    ) continue;
     ownIfWritten(pluginName, hostName);
   }
   const marker = readProjectionMarker(projectDir);
@@ -781,8 +850,10 @@ function assertBuildPathHasNoSymlinks(
 // The marker a build writes at the root of its output, naming the plugin and
 // the harness it was built for; null when the folder holds none.
 function readProjectionMarker(dir: string): { plugin: string; harness: string } | null {
+  const path = join(dir, PLUGIN_PROJECTION_MARKER);
+  if (!isRegularFile(path)) return null;
   try {
-    const marker = JSON.parse(readFileSync(join(dir, PLUGIN_PROJECTION_MARKER), "utf-8")) as unknown;
+    const marker = JSON.parse(readFileSync(path, "utf-8")) as unknown;
     if (
       isPlainRecord(marker) &&
       marker.schema === PLUGIN_PROJECTION_MARKER_SCHEMA &&
@@ -833,8 +904,8 @@ export function assertPluginBuildOutput(
   ) {
     throw new Error(
       `refusing to replace "${outDir}" - its ${PLUGIN_PROJECTION_MARKER} belongs to ` +
-        `plugin "${marker.plugin}" for harness "${marker.harness}", not plugin "${pluginName}" ` +
-        `for harness "${target.harnessName}".`,
+        `plugin "${marker.plugin}" for harness "${typedHarnessName(marker.harness)}", not plugin "${pluginName}" ` +
+        `for harness "${typedHarnessName(target.harnessName)}".`,
     );
   }
 }
@@ -853,6 +924,7 @@ export function buildPluginProjection(
   const manifest = readPluginManifest(pluginRoot);
   const pluginName = pluginNameFromManifest(pluginRoot, manifest);
   assertSupportedPluginContributionPaths(manifest);
+  assertPluginCommands(manifest);
   const firstParty = options.firstParty === true;
   const marketplaceIssue = firstParty ? null : pluginMarketplaceIssue(manifest.aidlc);
   if (marketplaceIssue) {

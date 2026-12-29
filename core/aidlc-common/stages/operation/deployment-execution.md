@@ -52,11 +52,9 @@ outputs: deployment-log.md, smoke-test-results.md, health-check-report.md, deplo
 - Read build/test results from `<record>/construction/build-and-test/` (if exists)
 - Read rollback runbook (if exists)
 
-Incremental scopes (`bugfix`, `refactor`, `security-patch`, and `infra`) plus
-`express` may skip Environment Provisioning or Build and Test by design.
-`bugfix`, `refactor`, `security-patch`, and `express` retain Build and Test but
-skip Environment Provisioning; `infra` retains Environment Provisioning but
-skips Build and Test. Deployment Pipeline may also report skipped when the
+Incremental scopes (`bugfix`, `refactor`, and `security-patch`) plus `express`
+retain Build and Test but skip Environment Provisioning by design; `infra`
+retains both. Deployment Pipeline may also report skipped when the
 workspace's existing pipeline is already adequate; in that case its absent
 `cd-config` and `deployment-strategy` artifacts are expected, and this stage
 must inspect and use the real pipeline configuration in the workspace instead
@@ -106,7 +104,7 @@ Follow stage-protocol.md question flow.
 
 ### Step 3: Execute Deployment
 
-Push artifacts through the pipeline. Run smoke tests. Validate health checks. Execute database migrations if needed: delegate to Task tool with subagent_type="aidlc-developer-agent" for migration execution.
+Push artifacts through the pipeline. Run smoke tests. Validate health checks. Execute database migrations if needed.
 
 ### Step 4: Generate Artifacts
 
@@ -136,6 +134,6 @@ Upstream targets: `cd-config`, `deployment-strategy`, `environment-inventory`, `
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

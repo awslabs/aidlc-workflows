@@ -30,6 +30,7 @@ import {
   stagePreviewNotes,
   updateReport,
 } from "../../scripts/ci-preview-test-report.ts";
+import { type PreviewPlan, previewPlanJson, readPreviewPlan } from "../../scripts/preview-release.ts";
 import { MODEL_API_REASON } from "../lib/file-retry.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -189,6 +190,37 @@ describe("t-ci-preview-test-report", () => {
       { artifact: "live-release-contract-1-Linux", files: [], errors: ["ERROR: Error: isolated e2e interrupted"] },
     ]);
     expect(collectFailures(join(evidence, "missing"))).toEqual([]);
+  });
+
+  test("a Windows live artifact reports the run its job keeps one folder down", () => {
+    const evidence = fixture();
+    const hex = "0123456789abcdef0123456789abcdef";
+    // Live Windows layout: the job's run sits in a windows-isolated folder beside the launcher's logs.
+    const live = "full-suite-live-opencode-1-Windows";
+    put(evidence, `${live}/credential-broker.log`, "\n");
+    put(evidence, `${live}/windows-collection-${hex}.json`, "{}\n");
+    put(evidence, `${live}/windows-launch-${hex}/run-${hex}/out.log`, "\n");
+    put(evidence, `${live}/windows-isolated-${hex}/2026-12-01T08-45-09Z-p31/failures.txt`,
+      "FAIL: t-win-journey.serial (1 failed assertions)\n  (fail) journey > asked once [9.1ms]\n");
+    put(evidence, `${live}/windows-isolated-${hex}/2026-12-01T08-45-30Z-p40/failures.txt`, "FAIL: fixture-beside\n");
+    put(evidence, `${live}/windows-isolated-${hex}/2026-12-01T08-45-09Z-p31/a/2026-12-01T08-46-00Z-p50/failures.txt`,
+      "FAIL: fixture-below\n");
+    // A file of that name is not a run.
+    put(evidence, `full-suite-live-codex-1-Windows/windows-isolated-${hex}`, "\n");
+    // A run at the top is the artifact's own, whatever sits in a folder of that name beside it.
+    put(evidence, "full-suite-scope-runs-Windows/tests/logs/2026-12-01T08-40-52Z-p70/failures.txt", "\n");
+    put(evidence, `full-suite-scope-runs-Windows/tests/logs/windows-isolated-${hex}/2026-12-01T08-40-00Z-p60/failures.txt`,
+      "FAIL: fixture-isolated\n");
+
+    const runs = collectFailures(evidence);
+    expect(runs).toEqual([{
+      artifact: "live-opencode-1-Windows",
+      files: [{ name: "t-win-journey.serial", reason: "1 failed assertions", cases: ["journey > asked once"] }],
+      errors: [],
+    }]);
+    const page = report(runs);
+    expect(page).toContain("- `t-win-journey.serial` (1 failed assertions) in `live-opencode-1-Windows`\n  - `journey > asked once`\n");
+    expect(page).not.toContain("No failing test files were recorded");
   });
 
   test("only failed Full Suite jobs across every page are listed", () => {
@@ -393,18 +425,18 @@ describe("t-ci-preview-test-report", () => {
 
   test("the command stages a failing preview's notes in the plan file", () => {
     const root = fixture();
-    const plan = {
+    const plan: PreviewPlan = {
       schemaVersion: 1, version: "2.10.1-preview.20260925.1", tag: "v2.10.1-preview.20260925.1",
       sourceRepository: "owner/repo", sourceDigest: SHA, previousSourceDigest: null,
       notes: { name: "AI-DLC Workflow 2.10.1-preview.20260925.1", body: `- ${"x".repeat(124_700)}\n\nSource commit: owner/repo@a\n` },
     };
-    put(root, "plan.json", `${JSON.stringify(plan)}\n`);
+    put(root, "plan.json", previewPlanJson(plan));
     const report = `## Nightly test report\n\n${"- `t`\n".repeat(200)}`;
     put(root, "report.md", report);
     const staged = Bun.spawnSync([process.execPath, cli, "--stage-notes", join(root, "plan.json"), join(root, "report.md")],
       { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
     expect(staged.exitCode, staged.stderr.toString()).toBe(0);
-    expect(JSON.parse(fs.readFileSync(join(root, "plan.json"), "utf8")))
+    expect(readPreviewPlan(join(root, "plan.json")))
       .toEqual({ ...plan, notes: { ...plan.notes, body: stagePreviewNotes(plan.notes.body, report) } });
 
     const usage = Bun.spawnSync([process.execPath, cli, "--stage-notes", join(root, "plan.json")],

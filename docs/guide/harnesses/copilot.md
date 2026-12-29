@@ -19,7 +19,8 @@ that ship the neutral-only block. Keep those imports when merging project instru
 ## Layout: the engine dir and the .github shell
 
 - **`.aidlc/`** — the AIDLC engine tree (tools, hooks + the Copilot adapter,
-  agents, knowledge, scopes, sensors, aidlc-common). Neither Copilot surface
+  agents, knowledge, scopes, sensors, aidlc-common, and `bin/aidlc-engine`,
+  the Copilot CLI's command launcher). Neither Copilot surface
   scans it; everything user-visible rides `.github/`.
 - **`.github/`** — only natively-consumed, `aidlc`-named emissions: the hook
   wiring (`hooks/aidlc.json`), the 14 persona custom agents
@@ -27,8 +28,8 @@ that ship the neutral-only block. Keep those imports when merging project instru
   orchestrator, per-stage runners, scope runners, session skills). Your
   repository's own `.github/` content (workflows, templates) is untouched:
   the install MERGES these files in, all collision-free by prefix.
-- **`.vscode/settings.json`**: one VS Code setting, `chat.agent.maxRequests`,
-  added only when your project does not set it (see
+- **`.vscode/settings.json`**: the VS Code settings `chat.agent.maxRequests`
+  and `chat.useHooks`, each added only when your project does not set it (see
   [VS Code request cap](#vs-code-request-cap)). The copy runtime leaves this
   file out.
 
@@ -44,7 +45,8 @@ that ship the neutral-only block. Keep those imports when merging project instru
   [Facilitator Guide](../facilitator-guide.md#github-copilot-on-windows)
   has a readiness check that proves the hooks run.
 - **bun** only when generating or running the source/development `dist/`
-  projection. Native installs and versioned release runtimes use `aidlc`.
+  projection or the versioned manual-copy runtime. Native installs use
+  `aidlc`.
 - **Folder trust**: each Copilot surface checks its own.
   - The Copilot CLI runs repo hooks only in a folder its `trustedFolders`
     list covers (the folder itself or a folder above it). The list is in
@@ -97,13 +99,25 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+A project whose step 2 ran on AI-DLC 2.11.1 or later skips step 1: to move it to
+a newer release, set `RUNTIME_ROOT` to that release's extracted `runtime/` and
+run step 2. Running step 1 again replaces the plugin choices the project
+recorded. Any other copied project follows
+[Copy Channel](../18-install-and-lifecycle.md#copy-channel).
+
 1. Copy the distribution into your project:
+
+   The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+   The aidlc/ folder is the workspace shell: a sibling of .aidlc/, not inside it.
+
+   The .github/ copy merges with what you have: everything in it is aidlc-prefixed, so nothing of yours there is overwritten.
 
    ```bash
    mkdir -p your-project/.aidlc your-project/aidlc your-project/.github
    cp -R "$RUNTIME_ROOT/copilot/.aidlc/."  your-project/.aidlc/
-   cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/    # the workspace shell — a sibling of .aidlc/, not inside it
-   cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/  # MERGE — everything is aidlc-prefixed, nothing of yours is overwritten
+   cp -R "$RUNTIME_ROOT/copilot/aidlc/."   your-project/aidlc/
+   cp -R "$RUNTIME_ROOT/copilot/.github/." your-project/.github/
    ```
 
 2. Run the copy's own setup once:
@@ -157,10 +171,19 @@ then use the ignored local `dist/copilot/` output.
   messages. AI-DLC recognizes that brief and never records it as your turn: it
   does not satisfy an approval, is not read as your answer or your requested
   changes, and does not apply a typed switch. Anything you type, including
-  while a subagent is still running, counts as before. The exception is the
-  first few seconds after a subagent starts in your chat: a message then that
-  AI-DLC cannot match to a brief is taken to be that brief and is not counted,
-  and if it was yours you are asked to reply again.
+  while a subagent is still running, counts as before. The exception, in VS
+  Code only, is the first few seconds after a subagent starts in your chat
+  while its brief has not arrived: a message then that AI-DLC cannot match to
+  a brief is taken to be that brief and is not counted, and if it was yours
+  you are asked to reply again. The Copilot CLI never sends a brief into your
+  chat, so there every message you type counts. AI-DLC's own note to the
+  agent when a turn ends with work still pending (such as "The last AI-DLC step
+  stopped on a problem: ...") is not your turn either: the Copilot CLI hands it
+  back as a chat message, and AI-DLC recognizes it and does not record it as
+  yours. When a command the agent started takes a long time, the Copilot CLI
+  tells the agent in your chat once it has finished. That notice comes from the
+  Copilot CLI, not from you: AI-DLC does not count it as your message, so a
+  question or an approval still waits for your own reply.
 - **Typing `/aidlc` with your request keeps your words.** Copilot hands a
   skill you invoke by its slash name to AI-DLC as the skill's own text with
   your words filled in, not as the line you typed. AI-DLC rebuilds that line
@@ -169,12 +192,12 @@ then use the ignored local `dist/copilot/` output.
   it, so your request is on the record and reaches the work even when the
   agent's first command carries none of it. Anything that is not exactly that
   file is recorded as Copilot delivered it.
-- **AI-DLC's agents get the stage rules, and the builder waits for your plan
-  approval.** Whether the agent starts one of AI-DLC's agents with VS Code's
-  `runSubagent` tool or the CLI's `task` tool, AI-DLC hands it the current
-  stage's rules, and during Code Generation it does not start the developer
-  agent until you have approved the plan. The agent gets the same "approve the
-  plan first" refusal on both surfaces.
+- **AI-DLC's agents get the stage rules, and while plan approval is on the
+  builder waits for your plan approval.** Whether the agent starts one of
+  AI-DLC's agents with VS Code's `runSubagent` tool or the CLI's `task` tool,
+  AI-DLC hands it the current stage's rules, and during Code Generation, while
+  [plan approval](../13-customization.md#plan-approval) is on, it does not start
+  the developer agent until you have approved the plan.
 - **AI-DLC says when its hooks have not run.** Both surfaces skip repo hooks
   without a word in the chat (see Folder trust above), so AI-DLC watches for
   it. When no hook has run for your first message, or once a stage has
@@ -202,6 +225,10 @@ then use the ignored local `dist/copilot/` output.
   `runTerminalCommand`, `createFile`, `editFiles`, and `readFile`,
   but the IDE side has not yet been verified live — treat IDE enforcement
   as best-effort until it has.
+  The adapter also reads the Copilot runtime's own tool names and shapes,
+  which a host that does not rename them may send: `powershell` and `pwsh`
+  as the shell, `grep` with its `paths`, and an `apply_patch` whose patch
+  arrives as plain text or in `toolArgs`.
 - **In VS Code, AI-DLC's routine commands run without an Allow prompt.** VS
   Code agent mode normally asks "Run command? Allow / Skip" before every
   terminal command, so each workflow step would wait for a click. The adapter
@@ -210,7 +237,9 @@ then use the ignored local `dist/copilot/` output.
   `--doctor`) with the flags the engine names, `--version`, `--status`, and
   `--help`, AI-DLC's own checks (`engine sensor-traceability`,
   `sensor-required-sections`, `sensor-upstream-coverage`, and
-  `sensor-claim-sources`, which only read files), and the project commands in
+  `sensor-claim-sources`, which read files; the traceability check also
+  writes a stage's own coverage table in the record when the stage runs it to
+  start that table), and the project commands in
   AI-DLC's own command table (`engine log`, `engine state`, `engine runtime`,
   `engine learnings`, `engine testing-posture`, `engine intent list`,
   `engine intent add-checkout`, and the rest), in the direct, source-dispatcher, compiled, or tool-script spelling.
@@ -239,10 +268,9 @@ then use the ignored local `dist/copilot/` output.
     itself, by its full path, may come first:
     `cd C:\work\app; aidlc engine orchestrate next` runs like
     `aidlc engine orchestrate next`, also while a plan waits for approval. A
-    `cd` to any other folder, a subfolder included, keeps the prompt, and
-    while a plan waits for approval it is refused, because the installed
-    `aidlc` takes the folder it runs in as the project. Run the command
-    without the `cd`, or `cd` to the project folder itself;
+    `cd` to any other folder, a subfolder included, keeps the prompt, because
+    the installed `aidlc` takes the folder it runs in as the project. Run the
+    command without the `cd`, or `cd` to the project folder itself;
   - every argument that reads as a path stays inside the project;
   - no option hands AI-DLC a command of its own to run (`--check-cmd`);
   - a bare `aidlc` is the installed launcher: when the project holds a file
@@ -258,6 +286,7 @@ then use the ignored local `dist/copilot/` output.
   one before it runs:
   - commands that throw away or merge your work: `engine worktree discard`,
     `purge`, and `merge`, `unit land`, `engine intent archive`,
+    `engine intent delete`,
     `engine swarm finalize`, and `engine bolt abort` (with or without
     `--discard`, since aborting a Bolt needs your consent);
   - commands that change which stages, gates, or reviews you see:
@@ -295,13 +324,53 @@ then use the ignored local `dist/copilot/` output.
   check stays click-free, and so does `doctor`, which may refresh its update
   check from the release feed as it does when you run it yourself. Skipping
   the click records no decision for you: before the engine records a stage
-  approval, you must have sent a chat message after the gate was shown, which
-  the prompt hook records. That check confirms you took a turn, not what you
+  approval, you must have sent a chat message since the stage started and
+  since the last decision, which the prompt hook records: after the gate was
+  shown, or one the agent names as your answer to it. That check confirms you took a turn, not what you
   meant, so read what the agent reports back. This does not use VS Code's own
   auto-approve, so it also works where an organization policy turns that off;
   it does need chat hooks enabled, as the rest of AI-DLC does. On the Copilot
-  CLI the adapter gives no permission decision, so your own `--allow-tool` and
-  `--deny-tool` rules decide as before.
+  CLI the adapter gives no permission decision; how the same commands run
+  there without a prompt is two points below.
+- **In the Copilot CLI, AI-DLC's record of your work is written without a
+  prompt.** While the `/aidlc` skill is in use, Copilot creates and edits the
+  files under `aidlc/spaces/<space>/intents/` without asking "Do you want to
+  create ...?", because the skill allows that path (`allowed-tools` in
+  `.github/skills/aidlc/SKILL.md`). Copilot matches the path by its ending, so a
+  folder of yours whose path ends in `aidlc/spaces/<name>/intents/` counts too.
+  Your own `--deny-tool` still wins, and Copilot asks as before for writes to
+  any other file, the space's `memory/` files included.
+- **In the Copilot CLI on Linux and macOS, AI-DLC's routine commands run
+  without a prompt.** The commands VS Code runs without an Allow click (the
+  list above, under the same conditions) go out as
+  `.aidlc/bin/aidlc-engine <command>`, a launcher AI-DLC installs in the
+  project, which the `/aidlc` skill allows (`shell(.aidlc/bin/aidlc-engine)`
+  in its `allowed-tools`). The launcher runs only the commands AI-DLC's hooks
+  pass to it; anything else, typed by the agent or run with the hooks off,
+  stops with the plain command to run instead, which Copilot then asks about.
+  The commands that keep the prompt in VS Code keep it here, and so do the
+  agent's own commands. In a Windows terminal Copilot still asks before each
+  of AI-DLC's commands. On a copied Bun runtime they start with `bun`, so
+  Copilot's choice "Yes, and don't ask again for `bun` in this repo" is for
+  every `bun` command the agent runs in that folder, not only AI-DLC's; pick
+  Yes to keep being asked.
+  - Copilot checks a shell rule against a command's first word, and these
+    commands now start with the launcher, so your own `--deny-tool=shell(bun)`
+    or `shell(aidlc)` no longer stops them. To stop them, deny the launcher too:
+    `--deny-tool='shell(.aidlc/bin/aidlc-engine)'`.
+  - Where an organisation manages Copilot's permissions, the launcher saves
+    no dialogs: once its
+    [enterprise managed settings](https://docs.github.com/en/copilot/reference/enterprise-administrators/enterprise-managed-settings)
+    hold any permission rule, Copilot asks before every command they do not
+    allow, AI-DLC's included. A managed deny of `Shell(bun *)` or
+    `Shell(aidlc *)` alone does not block AI-DLC's commands; Copilot asks
+    about them instead. To block them, an administrator denies
+    `Shell(.aidlc/bin/aidlc-engine)` and `Shell(.aidlc/bin/aidlc-engine *)` as
+    well as bun or aidlc, in `permissions.deny`.
+  - A `copilot -p` script that allows exactly `shell(bun)` or `shell(aidlc)`
+    adds `--allow-tool='shell(.aidlc/bin/aidlc-engine)'`. Without it Copilot
+    refuses the launcher: `-p` has no one to ask, and the skill's rule does not
+    apply there.
 - **Command tracking is exact and best-effort.** AI-DLC tracks simple direct
   orchestrator, source-dispatcher, and real compiled `next`, `continue`,
   `report`, and `park` commands. One trailing `2>&1` is supported. Inspection
@@ -403,14 +472,18 @@ then use the ignored local `dist/copilot/` output.
 - **The method include rides AGENTS.md `@`-imports** (live-verified on the
   CLI; VS Code documents `@`-import expansion but it has not been verified
   live there). The `@`-lines and the `.github/agents/` persona twins read
-  `aidlc/active-memory/`, the engine's git-ignored copy of the active
+  `aidlc/.aidlc-engine/active-memory/`, the engine's git-ignored copy of the active
   space's method; `/aidlc space <name>` rewrites the copy, never the block.
 - **No statusline**; use `/aidlc --status` and the progress lines at gates.
 - **Construction swarm is subagent fan-out only** (`AIDLC_USE_SWARM=1` is a
   loud no-op).
 - **MCP**: none ships. If you add servers, note the surfaces diverge here —
-  the CLI reads `~/.copilot/mcp-config.json`, VS Code reads `.vscode/mcp.json`;
-  the conductor can use them, but delegated worker personas cannot.
+  the CLI reads `~/.copilot/mcp-config.json` and, by default only in a folder
+  you have trusted, looks for `.mcp.json` and `.github/mcp.json` in every folder
+  from where it starts up to the repository root (`.mcp.json` takes precedence
+  when both are in one folder); VS Code reads `.vscode/mcp.json`, which the CLI
+  does not read; the conductor can use them, but delegated worker personas
+  cannot.
 
 ## VS Code request cap
 
@@ -434,8 +507,7 @@ copilot` (first install and every refresh) therefore adds
   settings file at all gets it again.
 
 The setting is window-scoped, so the project value wins over a user setting.
-AI-DLC's `.gitignore` block keeps `.vscode/*` out of git, so the value
-belongs to each checkout: config adds it where it runs. A copied project
+A copied project
 (the copy channel) has no config step that merges this file, and its
 runtime does not ship one, so add the key yourself. `/aidlc --doctor` warns
 when the project value is below 100, unset (your user setting, else VS

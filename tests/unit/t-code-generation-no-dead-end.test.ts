@@ -20,9 +20,9 @@
 //
 // The states and the seven shapes live in tests/harness/code-generation-states.ts.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { cleanupTestProject, seededStateFile } from "../harness/fixtures.ts";
 import { refusalSignature } from "../harness/scope-run.ts";
 import {
@@ -31,6 +31,9 @@ import {
   auditEvents,
   type BuiltState,
   cleanupWorktreeFixtures,
+  copilotAdapter,
+  copilotRuns,
+  copilotStep,
   DEVELOPER,
   latestHumanTurnWords,
   namedCommands,
@@ -52,7 +55,7 @@ import {
   type Verdict,
   writePlan,
 } from "../harness/code-generation-states.ts";
-import { stateDigest, writeActiveDirectiveMarker, writeSessionPidEntry } from "../../dist/copilot/.aidlc/tools/aidlc-lib.ts";
+import { stateDigest, writeActiveDirectiveMarker } from "../../dist/copilot/.aidlc/tools/aidlc-lib.ts";
 
 setDefaultTimeout(600_000);
 
@@ -273,6 +276,32 @@ describe("a build step the chat compaction set aside, before any next", () => {
   });
 });
 
+// The Testing Contract moved under an approved build, before any `next`: every
+// refusal names a way past the guard admits, on every shape. The build waits
+// for the person's approval of the plan again, so a door gets no retry.
+describe("the Testing Contract moved after the approval, before any next", () => {
+  test("strict: each refusal names a way past that is admitted", async () => {
+    const state = STATES.find((builder) => builder.id === "S13")!.build();
+    created.push(state.proj);
+    const problems: string[] = [];
+    const doors: ToolCall[] = [
+      { tool: "Bash", command: "bun .claude/tools/aidlc-testing-posture.ts brief --stage-level" },
+      { tool: "Task", agent: DEVELOPER, prompt: developerBrief(state.proj) },
+      { tool: "Write", path: join(state.proj, "src", "slugify.ts") },
+      { tool: "Bash", command: "echo built > src/slugify.ts" },
+    ];
+    for (const shape of SHAPES) {
+      shape.install(state.proj);
+      for (const door of doors) {
+        const verdict = await shape.call(state.proj, state.session, door);
+        if (verdict.code === 0) continue;
+        await wayPastIsAdmitted(state, shape, door, verdict, problems, false);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+});
+
 // The person's lookup while the plan is written ran into a refusal on Kiro IDE;
 // on every harness and in every state an MCP call they ask for is theirs to make,
 // and the host's own card asks them.
@@ -328,7 +357,7 @@ describe("the guard judges only the build: records and engine commands pass, the
         { tool: "Task", agent: DEVELOPER, prompt: developerBrief(state.proj) },
         ...unseen,
         { tool: "Bash", command: "echo built > src/slugify.ts" },
-        { tool: "Write", path: join(state.proj, "aidlc", ".aidlc-sessions", "plan-approval", "receipt-x.json") },
+        { tool: "Write", path: join(state.proj, "aidlc", ".aidlc-engine", "sessions", "plan-approval", "receipt-x.json") },
         { tool: "Write", path: join(recordDir, ".aidlc-engine", "x.json") },
         { tool: "Write", path: join(recordDir, "audit", "x.md") },
         { tool: "Write", path: join(recordDir, "aidlc-state.md") },
@@ -340,27 +369,72 @@ describe("the guard judges only the build: records and engine commands pass, the
     });
   }
 
-  test("S11a: at the open gate a record edit passes; the build waits for the next it names, which is admitted", async () => {
-    const state = STATES.find((builder) => builder.id === "S11a")!.build();
-    created.push(state.proj);
-    const edit = await claude.call(state.proj, state.session, {
-      tool: "Edit", path: join(stageDir(state.proj), "traceability.json"),
-    });
+  test("S11a strict: at the open gate a record edit passes; the build waits for the next it names, which is admitted", async () => {
+    const proj = openCodeGenerationGate("strict");
+    created.push(proj);
+    const edit = await claude.call(proj, SESSION, { tool: "Edit", path: join(stageDir(proj), "traceability.json") });
     expect(edit.code, edit.said).toBe(0);
     const doors: ToolCall[] = [
-      { tool: "Write", path: join(state.proj, "src", "slugify.ts") },
-      { tool: "Task", agent: DEVELOPER, prompt: developerBrief(state.proj) },
+      { tool: "Write", path: join(proj, "src", "slugify.ts") },
+      { tool: "Task", agent: DEVELOPER, prompt: developerBrief(proj) },
     ];
     for (const door of doors) {
-      const verdict = await claude.call(state.proj, state.session, door);
+      const verdict = await claude.call(proj, SESSION, door);
       expect(verdict.code, `${describeCall(door)} was admitted at the open gate`).toBe(2);
       const named = namedCommands(verdict.said).filter((command) => command.startsWith("bun ") && !/[<>]/.test(command));
       expect(named.length, `${describeCall(door)} refused with no way past: ${verdict.said}`).toBeGreaterThan(0);
       for (const command of named) {
-        const way = await claude.call(state.proj, state.session, { tool: "Bash", command: respell(command, ".claude") });
+        const way = await claude.call(proj, SESSION, { tool: "Bash", command: respell(command, ".claude") });
         expect(way.code, `${command} -> ${way.said}`).toBe(0);
       }
     }
+  });
+
+  // Under relaxed and off the opening retired the step, not the person's
+  // approval: the build's calls go on from it, each with one row. Another
+  // completion is the engine's own command, with no row: the gate it reports
+  // into stays open for the person.
+  test.each(["relaxed", "off"] as const)("S11a %s: at the open gate the build's calls go on from the approved plan, one row each", async (policy) => {
+    const proj = openCodeGenerationGate(policy);
+    created.push(proj);
+    const rows = () => auditEvents(proj).filter((event) => event.event === "GUARD_STOOD_ASIDE").length;
+    const before = rows();
+    const passes: ToolCall[] = [
+      { tool: "Write", path: join(proj, "src", "slugify.ts") },
+      { tool: "Task", agent: DEVELOPER, prompt: developerBrief(proj) },
+      { tool: "Bash", command: "bun -e 'console.log(1)'" },
+    ];
+    for (const call of passes) {
+      const verdict = await claude.call(proj, SESSION, call);
+      expect(verdict.code, `${describeCall(call)} -> ${verdict.said}`).toBe(0);
+    }
+    expect(rows() - before).toBe(passes.length);
+    const completed = "bun .claude/tools/aidlc-orchestrate.ts report --stage code-generation --result completed";
+    const admitted = await claude.call(proj, SESSION, { tool: "Bash", command: completed });
+    expect(admitted.code, admitted.said).toBe(0);
+    expect(rows() - before).toBe(passes.length);
+    // The engine, checking for the person's reply as in a run, keeps the gate open.
+    runNamed(proj, completed, { AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0" });
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toMatch(/^- \[\?\] code-generation /m);
+  });
+
+  // The gate's own report showing it again passes the guard under strict too;
+  // with the plan changed after its approval the engine's own plan check is all
+  // that follows: no code is written and the stage does not complete.
+  test("S11a strict, the plan changed after its approval: the gate's own report passes, and the engine's plan step is all that follows", async () => {
+    const proj = openCodeGenerationGate("strict");
+    created.push(proj);
+    writePlan(proj, "- [ ] Step 2: handle unicode\n");
+    const again = "bun .claude/tools/aidlc-orchestrate.ts report --stage code-generation --result awaiting-approval";
+    const admitted = await claude.call(proj, SESSION, { tool: "Bash", command: again });
+    expect(admitted.code, admitted.said).toBe(0);
+    const ran = runNamed(proj, again);
+    expect((JSON.parse(ran.stdout || "{}") as Step).message).toBe(
+      `The code plan is not approved yet: run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next")}\` and follow the step it prints.`,
+    );
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toMatch(/^- \[\?\] code-generation /m);
+    const write = await claude.call(proj, SESSION, { tool: "Write", path: join(proj, "src", "slugify.ts") });
+    expect(write.code, "a code write was admitted while the changed plan waits").toBe(2);
   });
 
   test("the recorded bypass switch waits for a person to have asked, then passes", async () => {
@@ -437,19 +511,28 @@ describe("the guard judges only the build: records and engine commands pass, the
       shape.install(state.proj);
       const refused = await shape.call(state.proj, state.session, { tool: "Write", path: planPath });
       expect(refused.code, `[${shape.name}] the plan file passed while the person's edit mode is open`).toBe(2);
-      const handBack = namedCommands(refused.said).find((command) => command.includes('--details "Request Changes"'));
+      const handBack = namedCommands(refused.said)
+        .find((command) => command.includes("--details") && command.includes("Request Changes: <what they asked of the plan>"))
+        ?.replace("<what they asked of the plan>", "finish the plan");
       expect(handBack, `[${shape.name}] the refusal names no answer: ${refused.said}`).toBeDefined();
-      const admitted = await shape.call(state.proj, state.session, { tool: "Bash", command: respell(handBack as string, ".claude") });
-      expect(admitted.code, `[${shape.name}] ${handBack} -> ${admitted.said}`).toBe(0);
+      // As the agent types it: opencode's shell on Windows is cmd.exe unless its settings name another, and in
+      // cmd.exe the skill puts the person's words in double quotes.
+      const typed = shape.name === "opencode" && process.platform === "win32" ? inCmd(handBack as string) : (handBack as string);
+      const admitted = await shape.call(state.proj, state.session, { tool: "Bash", command: respell(typed, ".claude") });
+      expect(admitted.code, `[${shape.name}] ${typed} -> ${admitted.said}`).toBe(0);
+      if (shape.name === "opencode") {
+        expect(await openCodeUnderCmd(state.proj, state.session, respell(inCmd(handBack as string), ".aidlc"))).toBe("");
+      }
     }
-    // The answer, the write, next: the plan is the agent's, with their words, and no second edit-mode question.
-    const recorded = runNamed(state.proj, 'bun .claude/tools/aidlc-log.ts answer --stage code-generation --checkpoint plan-approval --details "Request Changes"');
+    // The answer, the write, next: the plan is the agent's, with what they asked as the agent read it, and no
+    // second edit-mode question.
+    const recorded = runNamed(state.proj, "bun .claude/tools/aidlc-log.ts answer --stage code-generation --checkpoint plan-approval --details 'Request Changes: finish the plan'");
     expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
     const write = await claude.call(state.proj, state.session, { tool: "Write", path: planPath });
     expect(write.code, write.said).toBe(0);
     const step = next(state.proj);
     expect(step.kind, JSON.stringify(step)).toBe("run-stage");
-    expect(step.plan_approval, JSON.stringify(step)).toEqual({ status: "revise", feedback: "you finish it" });
+    expect(step.plan_approval, JSON.stringify(step)).toEqual({ status: "revise", feedback: "finish the plan" });
   });
 
   test("S6: while the person edits the plan files, the agent's write to them is refused with that sentence", async () => {
@@ -465,6 +548,27 @@ describe("the guard judges only the build: records and engine commands pass, the
     expect(notes.code, notes.said).toBe(0);
   });
 });
+
+// A command as the skills say to type it in cmd.exe, which does not group single quotes: the person's words in
+// double quotes instead.
+const inCmd = (command: string): string => command.replace(/'([^']*)'/g, '"$1"');
+
+// The shipped opencode plugin with cmd.exe as its shell: "" when it lets the command run, else its refusal.
+async function openCodeUnderCmd(proj: string, session: string, command: string): Promise<string> {
+  const { default: createAdapter } = await import("../../dist/opencode/.opencode/plugin/aidlc-opencode-adapter.ts");
+  const client = {
+    session: { get: async () => ({ data: {} }), prompt: async () => {} },
+    config: { get: async () => ({ data: { shell: "cmd.exe" } }) },
+  };
+  const adapter = await createAdapter.server({ client: client as never, directory: proj } as never);
+  const before = (adapter as Record<string, (a: unknown, b: unknown) => Promise<void>>)["tool.execute.before"];
+  try {
+    await before({ tool: "bash", sessionID: session, callID: "cmd-hand-back" }, { args: { command } });
+    return "";
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
 
 describe("the six plan-answer cases from the hook's gate, at the open question", () => {
   const cases: Array<{ words: string; followUp?: string; builds: boolean }> = [
@@ -652,7 +756,7 @@ describe("the person's jump back from the open gate goes through on the first as
     expect(auditEvents(proj).filter((row) => row.event === "STAGE_JUMPED")).toHaveLength(1);
   });
 
-  test("still refused: a jump nobody asked for, whose way past is admitted, and the build's write after the person's ask", async () => {
+  test("still refused: a jump nobody asked for, whose way past is admitted, and under strict the build's write after the person's ask", async () => {
     const proj = gate("off", "off");
     const jump = "bun .claude/tools/aidlc-jump.ts execute --target requirements-analysis --direction backward --scope poc";
     const unasked = await claude.call(proj, SESSION, { tool: "Bash", command: jump });
@@ -663,8 +767,11 @@ describe("the person's jump back from the open gate goes through on the first as
       const way = await claude.call(proj, SESSION, { tool: "Bash", command: respell(command, ".claude") });
       expect(way.code, `${command} -> ${way.said}`).toBe(0);
     }
-    expect(reply(proj, ASK).status).toBe(0);
-    const write = await claude.call(proj, SESSION, { tool: "Write", path: join(proj, "src", "slugify.ts") });
+    // Under relaxed and off the approved plan stands at the open gate, so only
+    // strict holds the build's write there.
+    const strict = gate("strict", "on");
+    expect(reply(strict, ASK).status).toBe(0);
+    const write = await claude.call(strict, SESSION, { tool: "Write", path: join(strict, "src", "slugify.ts") });
     expect(write.code, "the build's write was admitted at the open gate").toBe(2);
   });
 
@@ -682,61 +789,6 @@ describe("the person's jump back from the open gate goes through on the first as
     expect(next(proj).stage).toBe(after.stage);
   });
 });
-
-// Copilot's adapter around one command, as VS Code runs it: the claim before
-// (the adapter may rewrite the command), the terminal, the settle after.
-const COPILOT_CHAT = "copilot-recovery-jump";
-let copilotCall = 0;
-
-function copilotAdapter(proj: string, target: string, payload: Record<string, unknown>) {
-  if (target === "record-human-turn") writeSessionPidEntry(proj, process.pid, COPILOT_CHAT);
-  const run = spawnSync(process.execPath, [join(proj, ".aidlc", "hooks", "aidlc-copilot-adapter.ts"), target], {
-    cwd: proj, input: JSON.stringify({ cwd: proj, session_id: COPILOT_CHAT, ...payload }), encoding: "utf-8",
-    env: { ...process.env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
-  });
-  return { stdout: run.stdout ?? "", stderr: run.stderr ?? "", code: run.status ?? -1 };
-}
-
-// The terminal a command runs in: Git's bash on Windows, as VS Code users there run it, and /bin/sh elsewhere.
-function terminal(proj: string, command: string) {
-  const sh = process.platform === "win32"
-    ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe")
-    : "/bin/sh";
-  const run = spawnSync(sh, [process.platform === "win32" ? "-lc" : "-c", command], {
-    cwd: proj, encoding: "utf-8",
-    env: { ...process.env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
-  });
-  return { stdout: run.stdout ?? "", stderr: run.stderr ?? "", code: run.status ?? -1 };
-}
-
-/** One command through Copilot's adapter: the guard's refusal, or what the terminal printed after the settle. */
-function copilotRuns(proj: string, command: string): { refused: string | null; stdout: string } {
-  const id = `recovery-jump-${++copilotCall}`;
-  const pre = copilotAdapter(proj, "guard-tool-call", {
-    hook_event_name: "PreToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command },
-  });
-  const decided = JSON.parse(pre.stdout.trim() || "{}") as {
-    modifiedArgs?: { command?: string };
-    hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
-  };
-  if (decided.hookSpecificOutput?.permissionDecision === "deny") {
-    return { refused: decided.hookSpecificOutput.permissionDecisionReason ?? "", stdout: "" };
-  }
-  const rewritten = decided.modifiedArgs?.command ?? command;
-  const ran = terminal(proj, rewritten);
-  expect(ran.code, `${rewritten}\n${ran.stderr}`).toBe(0);
-  copilotAdapter(proj, "post-tool", {
-    hook_event_name: "PostToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command: rewritten },
-    tool_result: { result_type: "success", text_result_for_llm: `${ran.stdout.trim()}\n<shellId: t completed with exit code 0>` },
-  });
-  return { refused: null, stdout: ran.stdout };
-}
-
-function copilotStep(proj: string, args: string): Step {
-  const ran = copilotRuns(proj, `bun .aidlc/tools/aidlc-orchestrate.ts ${args}`);
-  expect(ran.refused).toBeNull();
-  return JSON.parse(ran.stdout.trim()) as Step;
-}
 
 describe("the person's jump at an open recovery question goes through on the first ask", () => {
   const claude = SHAPES[0];
@@ -816,9 +868,11 @@ describe("the person's jump at an open recovery question goes through on the fir
     }
   });
 
-  // A Unit reopen the question offers waits for a pick it has no path to; on
-  // Copilot, running `next --stage` first does not carry it past that wait.
-  test("Copilot, through its adapter: a Unit reopen the question offers stays refused after next --stage", () => {
+  // After Copilot's settle the `next --stage` print leaves no sign of the
+  // question it replaced, so this reopen cannot be told from the person's own
+  // redo of a built Unit, which the same print names; and the person asked for
+  // it. It runs.
+  test("Copilot, through its adapter: the Unit reopen the person asked for runs after next --stage", () => {
     const proj = question();
     copilot.install(proj);
     writeActiveDirectiveMarker(proj, {
@@ -835,10 +889,10 @@ describe("the person's jump at an open recovery question goes through on the fir
     expect(said.code, said.stderr).toBe(0);
     copilotStep(proj, "next --stage code-generation");
     const reopen = copilotRuns(proj, "bun .aidlc/tools/aidlc-jump.ts reopen --target code-generation --units api");
-    expect(reopen.refused, "the offered Unit reopen ran on Copilot").not.toBeNull();
+    expect(reopen.refused, "the Unit reopen the person asked for was refused on Copilot").toBeNull();
   });
 
-  test("still refused: a jump nobody asked for, whose way past is admitted, and a jump after the person picked Request Changes", async () => {
+  test("still refused: a jump nobody asked for, whose way past is admitted, and a jump after their Request Changes is recorded", async () => {
     const proj = question();
     const jump = "bun .claude/tools/aidlc-jump.ts execute --target requirements-analysis --direction backward --scope poc";
     const unasked = await claude.call(proj, SESSION, { tool: "Bash", command: jump });
@@ -850,13 +904,19 @@ describe("the person's jump at an open recovery question goes through on the fir
       expect(way.code, `${command} -> ${way.said}`).toBe(0);
     }
     expect(reply(proj, "Request Changes").status).toBe(0);
+    // The agent records the Request Changes it read from their reply.
+    const recorded = runNamed(proj, "bun .claude/tools/aidlc-log.ts answer --stage code-generation --checkpoint guard-recovery --details request-changes");
+    expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
     const picked = await claude.call(proj, SESSION, { tool: "Bash", command: jump });
     expect(picked.code, "a jump went through against the person's pick").toBe(2);
   });
 
-  test("the person's next words after an exact pick lift it: the jump they then ask for runs", async () => {
+  test("the person's next words after their recorded pick lift it: the jump they then ask for runs", async () => {
     const proj = question();
     expect(reply(proj, "Request Changes").status).toBe(0);
+    // The agent records the Request Changes it read from their reply.
+    const recorded = runNamed(proj, "bun .claude/tools/aidlc-log.ts answer --stage code-generation --checkpoint guard-recovery --details request-changes");
+    expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
     expect(reply(proj, ASK).status).toBe(0);
     const verdict = await claude.call(proj, SESSION, { tool: "Bash", command: jumpFor(proj, "requirements-analysis") });
     expect(verdict.code, verdict.said).toBe(0);
@@ -892,5 +952,122 @@ describe("the person's jump at an open recovery question goes through on the fir
     expect(step.kind, JSON.stringify(step)).toBe("run-stage");
     expect(step.stage).toBe("build-and-test");
     expect(next(proj).stage).toBe("build-and-test");
+  });
+});
+
+// A step gone out of date makes a jump wait for a fresh step. On Copilot a
+// fresh `next` comes back as a print, which the adapter's settle leaves out of
+// date again; the jump's way on there is its own `next --stage`, and the
+// refusal names it. On the other harnesses `next` delivers the step.
+describe("a jump the person asked for on a step gone out of date names the step that lets it through", () => {
+  const claude = SHAPES[0];
+  const copilot = SHAPES.find((shape) => shape.name === "copilot") as Shape;
+  const JUMP = "bun .aidlc/tools/aidlc-jump.ts execute --target requirements-analysis --direction backward --scope poc";
+  const engineCommands = (said: string) => namedCommands(said).filter((command) => command.startsWith("bun ") && !/[<>]/.test(command));
+
+  test.each([["off", "off"], ["strict", "on"]] as const)(
+    "Copilot, Guard Policy %s, plan approval %s: the jump run without next --stage is refused naming it, and one follow admits it",
+    (policy, planApproval) => {
+      const proj = openRecoveryQuestion(policy, planApproval);
+      created.push(proj);
+      copilot.install(proj);
+      const said = copilotAdapter(proj, "record-human-turn", {
+        hook_event_name: "UserPromptSubmit", prompt: ASK, timestamp: new Date().toISOString(),
+      });
+      expect(said.code, said.stderr).toBe(0);
+      copilotStep(proj, "report --result resumed --choice jump --target requirements-analysis");
+      const refused = copilotRuns(proj, JUMP).refused;
+      expect(refused, "the jump ran with the step out of date").not.toBeNull();
+      const follow = withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage requirements-analysis", "copilot");
+      expect(engineCommands(refused as string)).toEqual([follow]);
+      expect(copilotRuns(proj, follow).refused).toBeNull();
+      const ran = copilotRuns(proj, JUMP);
+      expect(ran.refused).toBeNull();
+      expect(copilotStep(proj, "next").stage).toBe("requirements-analysis");
+    },
+  );
+
+  test("Copilot: a jump nobody asked for keeps the plain next", () => {
+    const proj = openRecoveryQuestion();
+    created.push(proj);
+    copilot.install(proj);
+    copilotStep(proj, "next");
+    const refused = copilotRuns(proj, JUMP).refused;
+    expect(refused).not.toBeNull();
+    expect(engineCommands(refused as string)).toEqual([withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next", "copilot")]);
+  });
+
+  test("Claude Code, the build step set aside by a compaction under strict: the refusal names next, and one follow admits the jump", async () => {
+    const state = approvedBuildSetAside("strict");
+    created.push(state.proj);
+    expect(reply(state.proj, ASK).status).toBe(0);
+    const jump = respell(JUMP, ".claude");
+    const refused = await claude.call(state.proj, state.session, { tool: "Bash", command: jump });
+    expect(refused.code).toBe(2);
+    const follow = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
+    expect(engineCommands(refused.said)).toEqual([follow]);
+    expect(runNamed(state.proj, follow).status).toBe(0);
+    const admitted = await claude.call(state.proj, state.session, { tool: "Bash", command: jump });
+    expect(admitted.code, admitted.said).toBe(0);
+  });
+});
+
+// The person's redo at the open gate goes through the re-entry report, whose
+// print names the jump itself. On Copilot the settle leaves that print out of
+// date like any other, and the jump it names runs on the first ask, as it does
+// on every other harness; only the jump that print named, on the state it was
+// named on, and only while it is the last step.
+describe("a redo the person asked for at the open gate runs on Copilot on the first ask", () => {
+  const copilot = SHAPES.find((shape) => shape.name === "copilot") as Shape;
+  const REDO = "Start Code Generation over from the beginning, please: redo it.";
+  const printedJump = (step: Step) =>
+    namedCommands(String(step.message ?? "")).find((command) => command.includes("aidlc-jump.ts execute"));
+
+  function redoAsked(policy: "strict" | "relaxed" | "off", planApproval: "on" | "off"): { proj: string; jump: string } {
+    const proj = openCodeGenerationGate(policy, planApproval);
+    created.push(proj);
+    copilot.install(proj);
+    const said = copilotAdapter(proj, "record-human-turn", {
+      hook_event_name: "UserPromptSubmit", prompt: REDO, timestamp: new Date().toISOString(),
+    });
+    expect(said.code, said.stderr).toBe(0);
+    const step = copilotStep(proj, "report --result resumed --choice redo");
+    const jump = printedJump(step);
+    expect(jump, JSON.stringify(step)).toContain("--direction redo");
+    return { proj, jump: jump as string };
+  }
+
+  test.each([["off", "off"], ["strict", "on"], ["relaxed", "on"]] as const)(
+    "Copilot, Guard Policy %s, plan approval %s: the jump the redo print names runs, and Code Generation starts again",
+    (policy, planApproval) => {
+      const { proj, jump } = redoAsked(policy, planApproval);
+      const ran = copilotRuns(proj, jump);
+      expect(ran.refused, "the redo the person asked for was refused on Copilot").toBeNull();
+      expect(auditEvents(proj).filter((row) => row.event === "PLAN_APPROVAL_BLOCKED")).toHaveLength(0);
+      expect(copilotStep(proj, "next").stage).toBe("code-generation");
+      expect(auditEvents(proj).filter((row) => row.event === "STAGE_JUMPED")).toHaveLength(1);
+    },
+  );
+
+  test("still refused: another jump than the one the print named", () => {
+    const { proj } = redoAsked("off", "off");
+    const other = "bun .aidlc/tools/aidlc-jump.ts execute --target requirements-analysis --direction backward --scope poc";
+    expect(copilotRuns(proj, other).refused, "a jump the print did not name ran").not.toBeNull();
+  });
+
+  test("still refused: the printed jump once the state has moved since the print", () => {
+    const { proj, jump } = redoAsked("off", "off");
+    const state = seededStateFile(proj);
+    const content = readFileSync(state, "utf-8");
+    const at = content.indexOf("\n") + 1;
+    writeFileSync(state, `${content.slice(0, at)}- **Moved**: since the print\n${content.slice(at)}`);
+    expect(copilotRuns(proj, jump).refused, "the printed jump ran on a state it was not named on").not.toBeNull();
+  });
+
+  test("still refused: the printed jump after another print that names none", () => {
+    const { proj, jump } = redoAsked("off", "off");
+    const resumed = copilotStep(proj, "report --result resumed --choice resume");
+    expect(printedJump(resumed), JSON.stringify(resumed)).toBeUndefined();
+    expect(copilotRuns(proj, jump).refused, "the redo's jump ran after a later print").not.toBeNull();
   });
 });

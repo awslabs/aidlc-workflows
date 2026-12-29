@@ -141,6 +141,34 @@ describe("log answers", () => {
     expect(read(pd, "log", ["answers", "--stage", STAGE], true)).toEqual(expected);
   });
 
+  test("an audit read leaves the calling chat unbound", () => {
+    const pd = project();
+    shard(pd, "one", question("Authentication?") + answer("A"));
+    const prior = {
+      session: process.env.CLAUDE_CODE_SESSION_ID,
+      pid: process.env.CLAUDE_PID,
+      override: process.env.AIDLC_SESSION_OVERRIDE,
+    };
+    process.env.CLAUDE_CODE_SESSION_ID = "11111111-2222-3333-4444-555555555555";
+    process.env.CLAUDE_PID = String(process.pid);
+    delete process.env.AIDLC_SESSION_OVERRIDE;
+    try {
+      readActiveAuditShardEvents(pd, { includeNotes: true });
+      readActiveAuditShardEvents(pd);
+    } finally {
+      for (const [key, value] of [
+        ["CLAUDE_CODE_SESSION_ID", prior.session],
+        ["CLAUDE_PID", prior.pid],
+        ["AIDLC_SESSION_OVERRIDE", prior.override],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+    // Only the fixture's own no-git record (tests/harness/fixtures.ts) is there.
+    expect(readdirSync(join(pd, "aidlc", ".aidlc-engine", "sessions"))).toEqual(["no-git-said"]);
+  });
+
   test("pairs only within the same unit, generation, and single-stage workflow", () => {
     const pd = project();
     const scopes = [

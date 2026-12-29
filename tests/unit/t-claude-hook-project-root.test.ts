@@ -21,6 +21,7 @@ import {
   REPO_ROOT,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -38,7 +39,7 @@ function settings(channel: "dist" | "dist-release"): Settings {
   return { ...shared, statusLine };
 }
 
-const SOURCE_ENTRY = 'bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts"';
+const SOURCE_ENTRY = withCopyLaunchOptions('bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts"');
 
 describe("Claude hook project-root anchoring", () => {
   test("every source hook and statusline anchors its entry; native preserves routes without Bun", () => {
@@ -83,7 +84,8 @@ describe("Claude hook project-root anchoring", () => {
         state_sha256: stateDigest(state),
       });
       const hooks = settings("dist").hooks.PreToolUse
-        .filter((group) => new RegExp(`^(?:${group.matcher})$`).test("Bash"))
+        // Claude Code reads "*" as every tool, and any other matcher as a pattern.
+        .filter((group) => group.matcher === "*" || new RegExp(`^(?:${group.matcher})$`).test("Bash"))
         .flatMap((group) => group.hooks);
       // One process runs the PreToolUse checks (#2066), so the shipped entry for
       // a shell call is the guard group that carries the plan-approval guard.

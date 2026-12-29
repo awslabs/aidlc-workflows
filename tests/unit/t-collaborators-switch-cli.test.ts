@@ -29,6 +29,7 @@ import {
   seedStateFile,
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -172,7 +173,7 @@ describe("t-collaborators-cli an isolated Reverse Engineering run finishes on it
     const proj = isolatedProject("bugfix", "- **Collaborators**: on (set by you)");
     const run = runNext(proj, ["--stage", RE_STAGE, "--single"]);
     expect(run.kind, JSON.stringify(run)).toBe("run-stage");
-    expect(run.pipeline).toEqual({ links: [LEAD], completed: [] });
+    expect(run.pipeline).toEqual({ links: [LEAD], completed: [], record: [expect.objectContaining({ link: LEAD })] });
     const lead = recordLink(proj, LEAD);
     expect(lead.rc, lead.out).toBe(0);
     writeCodekb(proj);
@@ -184,7 +185,7 @@ describe("t-collaborators-cli an isolated Reverse Engineering run finishes on it
     const proj = isolatedProject("enterprise", "- **Collaborators**: off (set by you)");
     const run = runNext(proj, ["--stage", RE_STAGE, "--single"]);
     expect(run.kind, JSON.stringify(run)).toBe("run-stage");
-    expect(run.pipeline).toEqual({ links: [LEAD, FINAL], completed: [] });
+    expect(run.pipeline).toEqual({ links: [LEAD, FINAL], completed: [], record: [expect.objectContaining({ link: LEAD }), expect.objectContaining({ link: FINAL })] });
     const lead = recordLink(proj, LEAD);
     expect(lead.rc, lead.out).toBe(0);
     const architect = recordLink(proj, FINAL);
@@ -220,7 +221,7 @@ describe("t-collaborators-cli the agent is told how to switch collaborators", ()
   test.each(["claude", "codex", "copilot", "cursor", "kiro-ide", "kiro", "opencode"])(
     "%s: asking in plain chat to bring collaborators in or go lead-only is carried out for the person",
     (harness) => {
-      const skill = readFileSync(join(import.meta.dir, "..", "..", "harness", harness, "skills", "aidlc", "SKILL.md"), "utf-8");
+      const skill = readConductorSurface(join("harness", harness, "skills", "aidlc", "SKILL.md"));
       const rule = skill.split("\n").find((line) => line.startsWith("**Collaborators in plain chat.**"));
       expect(rule, harness).toBeDefined();
       expect(rule).toContain("engine config set collaborators on");
@@ -285,10 +286,10 @@ describe("t-collaborators-cli a mid-stage switch never reuses a receipt that no 
     expect(scan.rc, scan.out).toBe(0);
     setCollaborators(proj, "off");
     const resumed = runNext(proj, []);
-    expect(resumed.pipeline).toEqual({ links: [LEAD], completed: [] });
+    expect(resumed.pipeline).toEqual({ links: [LEAD], completed: [], record: [expect.objectContaining({ link: LEAD })] });
     const full = recordLink(proj, LEAD, false);
     expect(full.rc, full.out).toBe(0);
-    expect(runNext(proj, []).pipeline).toEqual({ links: [LEAD], completed: [LEAD] });
+    expect(runNext(proj, []).pipeline).toEqual({ links: [LEAD], completed: [LEAD], record: [] });
   });
 
   test("off to on after the developer's full run: only the architect is left", () => {
@@ -296,7 +297,7 @@ describe("t-collaborators-cli a mid-stage switch never reuses a receipt that no 
     const full = recordLink(proj, LEAD, false);
     expect(full.rc, full.out).toBe(0);
     setCollaborators(proj, "on");
-    expect(runNext(proj, []).pipeline).toEqual({ links: [LEAD, FINAL], completed: [LEAD] });
+    expect(runNext(proj, []).pipeline).toEqual({ links: [LEAD, FINAL], completed: [LEAD], record: [expect.objectContaining({ link: FINAL })] });
     const architect = recordLink(proj, FINAL, false);
     expect(architect.rc, architect.out).toBe(0);
   });

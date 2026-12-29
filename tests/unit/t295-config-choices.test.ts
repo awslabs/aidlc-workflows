@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -37,6 +38,7 @@ import {
   invalidateSettingsCache,
   resolveAidlcSettings,
 } from "../../core/tools/aidlc-settings.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 // Cases install and refresh multiple harness projections. Their aggregate
 // workload needs the shared fixture backstop, separate from each subprocess.
@@ -102,7 +104,7 @@ function install(harness = "claude", mcp: "defaults" | "none" = "none"): string 
     "--from",
     join(DIST_RELEASE, harness),
     "--harness",
-    harness,
+    typedHarnessName(harness),
     "--mcp",
     mcp,
     "--yes",
@@ -611,7 +613,10 @@ describe("t295 flags section", () => {
     expect(planToken).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(changedSince(before)).toEqual([]);
 
-    const recorded = flags("--bypass", name, "--plan-token", planToken, "--yes");
+    // Typed at the person's own terminal, where the receipt and its undo are
+    // printed (from a chat the switch's own line is the whole print).
+    const typed = (...args: string[]) => flagsWith(ownTerminal(), ...args);
+    const recorded = typed("--bypass", name, "--plan-token", planToken, "--yes");
     expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
     // It says what happened and how to undo it, first, with no flags summary,
     // warning or closing "configured" line around it.
@@ -627,7 +632,7 @@ describe("t295 flags section", () => {
     // AI-DLC's managed .gitignore block already lists the local file. Plus the
     // gitignored record of how the switch was set, which words the line that
     // tells the person it is off.
-    const record = "aidlc/.aidlc-sessions/recorded-switches.json";
+    const record = "aidlc/.aidlc-engine/sessions/recorded-switches.json";
     expect(changedSince(before)).toEqual(["aidlc.settings.local.json", record]);
     expect(resolvedFlags(project)?.bypasses).toEqual([name]);
     // What the plan-approval guard reads on its next check.
@@ -635,7 +640,7 @@ describe("t295 flags section", () => {
 
     // Typed without --yes, it is done as asked, with no question.
     before = files();
-    const cleared = flags("--clear-bypass", name);
+    const cleared = typed("--clear-bypass", name);
     expect(cleared.status, cleared.stdout + cleared.stderr).toBe(0);
     expect(cleared.stdout).toContain(`Cleared ${name} from aidlc.settings.local.json. To undo: `);
     expect(cleared.stdout).toContain(`config flags --bypass ${name} --local --yes`);
@@ -789,6 +794,25 @@ describe("t295 flags section", () => {
     expect(existsSync(join(project, "aidlc.settings.local.json"))).toBe(false);
   });
 
+  test("the collaborators switch records and clears like the other ceremony switches", () => {
+    const project = install();
+    const flags = (...args: string[]) => run(
+      ["config", "flags", "--project-dir", project, ...args],
+      project,
+      runtimeEnv(),
+    );
+    const bypasses = (): string[] | undefined =>
+      (JSON.parse(readFileSync(join(project, "aidlc.settings.local.json"), "utf-8")) as { flags?: { bypasses?: string[] } })
+        .flags?.bypasses;
+    const recorded = flags("--bypass", "AIDLC_DISABLE_COLLABORATORS");
+    expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
+    expect(recorded.stdout).toContain("Recorded AIDLC_DISABLE_COLLABORATORS in aidlc.settings.local.json.");
+    expect(bypasses()).toEqual(["AIDLC_DISABLE_COLLABORATORS"]);
+    const cleared = flags("--clear-bypass", "AIDLC_DISABLE_COLLABORATORS", "--yes");
+    expect(cleared.status, cleared.stdout + cleared.stderr).toBe(0);
+    expect(bypasses()).toBeUndefined();
+  });
+
   test("a bypass typed without a layer is the person's own, and a clear finds where it is recorded", () => {
     const project = install();
     const flags = (...args: string[]) => run(
@@ -835,7 +859,9 @@ describe("t295 flags section", () => {
     // One way back everywhere: the no-layer clear (at the person's own terminal
     // it clears every file that records the switch), the form every other line
     // and the skills name.
-    expect(mine.stdout).toContain("To undo: bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes");
+    expect(mine.stdout).toContain(
+      `To undo: ${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes")}`,
+    );
     expect(mine.stdout).not.toContain("--clear-bypass AIDLC_DISABLE_SENSORS --local --yes");
     expect(bypasses("aidlc.settings.local.json")).toEqual(["AIDLC_DISABLE_SENSORS"]);
     expect(bypasses("aidlc.settings.json")).toBeUndefined();
@@ -870,7 +896,7 @@ describe("t295 flags section", () => {
     const aimed = flags("--local", "--clear-bypass", "AIDLC_DISABLE_SENSORS", "--yes");
     expect(aimed.status, aimed.stdout + aimed.stderr).toBe(0);
     expect(aimed.stdout).toContain(
-      "AIDLC_DISABLE_SENSORS is still recorded in aidlc.settings.json, so it stays on. To clear it there: ",
+      "Sensors are still off: the switch is recorded in aidlc.settings.json. To clear it there: ",
     );
     expect(aimed.stdout).toContain("config flags --clear-bypass AIDLC_DISABLE_SENSORS --project --yes");
     // A personal bypass added on top leaves the team's switch on.
@@ -896,6 +922,142 @@ describe("t295 flags section", () => {
     expect(other.stdout + other.stderr).toContain("requires exactly one of --local, --project, or --global");
   });
 
+  // AI-DLC 2.12.0 and older do not know the collaborators switch and stop at a
+  // settings file that names it: recorded where others read it, the command says
+  // who meets that, once, to the person alone.
+  describe("the collaborators switch recorded where AI-DLC 2.12.0 reads it", () => {
+    const NAME = "AIDLC_DISABLE_COLLABORATORS";
+    const TEAM = "Once you share aidlc.settings.json, teammates on AI-DLC 2.12.0 or older are stopped in this project until they update AI-DLC.";
+    const MACHINE = "Projects on this machine that run AI-DLC 2.12.0 or older are stopped until they are updated.";
+    const flags = (project: string, args: string[], env: NodeJS.ProcessEnv = {}): string => {
+      const result = run(["config", "flags", "--project-dir", project, ...args], project, runtimeEnv(env));
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const lines = (stdout: string): string[] => stdout.split("\n").map((line) => line.trimEnd());
+    const said = (stdout: string): string[] => lines(stdout).filter((line) => /are stopped|teammates on/.test(line));
+    const recordedIn = (project: string, file: string): string[] =>
+      (JSON.parse(readFileSync(join(project, file), "utf-8")) as { flags?: { bypasses?: string[] } }).flags?.bypasses ?? [];
+
+    test("for the project: the line stands right under the Recorded line, and only when it is new there", () => {
+      const project = install();
+      const first = lines(flags(project, ["--bypass", NAME, "--project", "--yes"]));
+      expect(first[0]).toStartWith(`Recorded ${NAME} in aidlc.settings.json. To undo: `);
+      expect(first[0]).toEndWith(`config flags --clear-bypass ${NAME} --project --yes`);
+      expect(first[1]).toBe(TEAM);
+      expect(said(first.join("\n"))).toEqual([TEAM]);
+      expect(recordedIn(project, "aidlc.settings.json")).toEqual([NAME]);
+      // There already, and taken out again: nothing new to say.
+      expect(said(flags(project, ["--bypass", NAME, "--project", "--yes"]))).toEqual([]);
+      expect(said(flags(project, ["--clear-bypass", NAME, "--project", "--yes"]))).toEqual([]);
+      // At the person's own terminal the undo leaves --project out.
+      const typed = lines(flags(project, ["--bypass", NAME, "--project"], ownTerminal()));
+      expect(typed[0]).toEndWith(`config flags --clear-bypass ${NAME} --yes`);
+      expect(typed[1]).toBe(TEAM);
+      expect(said(typed.join("\n"))).toEqual([TEAM]);
+    });
+
+    test("for the machine: its own words, since no teammate reads that file", () => {
+      const project = install();
+      const machine = { AIDLC_INSTALL_ROOT: temp("aidlc-t295-older-machine-") };
+      const first = lines(flags(project, ["--bypass", NAME, "--global", "--yes"], machine));
+      expect(first[0]).toStartWith(`Recorded ${NAME} in `);
+      expect(first[1]).toBe(MACHINE);
+      expect(said(first.join("\n"))).toEqual([MACHINE]);
+      expect(said(flags(project, ["--clear-bypass", NAME, "--global", "--yes"], machine))).toEqual([]);
+    });
+
+    test("once, beside another flag, another switch and the person's own record of it", () => {
+      const project = install();
+      flags(project, ["--bypass", NAME, "--local", "--yes"]);
+      const beside = lines(flags(project, ["--bypass", NAME, "--question-retention-days", "1", "--project", "--yes"]));
+      const recorded = beside.findIndex((line) => line.startsWith(`  Recorded ${NAME} in aidlc.settings.json.`));
+      expect(recorded, beside.join("\n")).toBeGreaterThanOrEqual(0);
+      expect(beside.indexOf(`  ${TEAM}`)).toBeGreaterThan(recorded);
+      expect(said(beside.join("\n"))).toEqual([`  ${TEAM}`]);
+      flags(project, ["--clear-bypass", NAME, "--project", "--yes"]);
+      const two = flags(project, ["--bypass", NAME, "--bypass", "AIDLC_DISABLE_LEARNINGS", "--project", "--yes"]);
+      expect(said(two)).toEqual([TEAM]);
+    });
+
+    test("in a folder where AI-DLC is not set up", () => {
+      const project = temp("aidlc-t295-older-bare-");
+      mkdirSync(join(project, ".git"));
+      const bare = lines(flags(project, ["--bypass", NAME, "--project", "--yes"]));
+      const line = bare.indexOf(`  ${TEAM}`);
+      expect(bare[line - 1], bare.join("\n")).toStartWith(`  Recorded ${NAME} in aidlc.settings.json.`);
+      expect(bare[line + 1]).toStartWith("configured flags settings in ");
+      expect(said(bare.join("\n"))).toEqual([`  ${TEAM}`]);
+    });
+
+    test("with work open: after the line that says the work picks it up", () => {
+      const project = install();
+      const intents = join(project, "aidlc", "spaces", "default", "intents");
+      mkdirSync(join(intents, "older-open"), { recursive: true });
+      writeFileSync(join(intents, "intents.json"), `${JSON.stringify([{
+        uuid: "deadbeef-0000-4000-8000-000000002120", slug: "older-open", dirName: "older-open", scope: "feature", status: "in-flight",
+      }], null, 2)}\n`);
+      writeFileSync(
+        join(intents, "older-open", "aidlc-state.md"), "# AI-DLC State Tracking\n\n## Current Status\n- **Status**: Running\n",
+      );
+      const open = lines(flags(project, ["--bypass", NAME, "--project", "--yes"]));
+      expect(open[0]).toStartWith(`Recorded ${NAME} in aidlc.settings.json.`);
+      expect(open[1]).toBe("1 open workflow (default/older-open) picks this up right away, with no restart.");
+      expect(open[2]).toBe(TEAM);
+    });
+
+    test("not for the person's own file, another switch, a trial run, --quiet or --json", () => {
+      const project = install();
+      expect(said(flags(project, ["--bypass", NAME]))).toEqual([]);
+      expect(said(flags(project, ["--clear-bypass", NAME, "--yes"]))).toEqual([]);
+      expect(said(flags(project, ["--bypass", NAME, "--local", "--yes"]))).toEqual([]);
+      expect(said(flags(project, ["--bypass", "AIDLC_DISABLE_LEARNINGS", "--project", "--yes"]))).toEqual([]);
+      const before = readFileSync(join(project, "aidlc.settings.json"), "utf-8");
+      expect(said(flags(project, ["--bypass", NAME, "--project", "--dry-run"]))).toEqual([]);
+      expect(readFileSync(join(project, "aidlc.settings.json"), "utf-8")).toBe(before);
+      const quiet = flags(project, ["--bypass", NAME, "--project", "--yes", "--quiet"]);
+      expect(quiet).toStartWith(`configured flags settings for ${project}`);
+      expect(said(quiet)).toEqual([]);
+      flags(project, ["--clear-bypass", NAME, "--project", "--yes"]);
+      const bare = temp("aidlc-t295-older-json-");
+      mkdirSync(join(bare, ".git"));
+      for (const [where, args] of [[project, []], [project, ["--question-retention-days", "2"]], [bare, []]] as const) {
+        const json = flags(where, ["--bypass", NAME, ...args, "--project", "--yes", "--json"]);
+        expect(said(json)).toEqual([]);
+        const changes = (JSON.parse(json) as { data: { changes: string[] } }).data.changes;
+        expect(changes.some((line) => line.startsWith(`Recorded ${NAME} in aidlc.settings.json. To undo: `)), json).toBe(true);
+        flags(where, ["--clear-bypass", NAME, "--project", "--yes"]);
+      }
+    });
+  });
+
+  // The collaborators switch takes no check away: the lead works alone. The note
+  // that calls a recorded switch a weakened guard is said of the others only.
+  test("the note about a weakened guard leaves the collaborators switch out and keeps every other", () => {
+    const project = install();
+    const name = "AIDLC_DISABLE_COLLABORATORS";
+    const sentence = (bypass: string): string =>
+      `${bypass} weakens a deterministic guard and is enabled only by explicit opt-in.`;
+    const flags = (...args: string[]): string => {
+      // At the person's own terminal: from a chat some of the others need the message they asked in.
+      const result = run(["config", "flags", "--project-dir", project, ...args], project, runtimeEnv(ownTerminal()));
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const notes = (stdout: string): string[] =>
+      (JSON.parse(stdout) as { data: { choices: { notes: string[] } } }).data.choices.notes;
+    expect(notes(flags("--bypass", name, "--project", "--yes", "--json"))).toEqual([]);
+    // Recorded now: a trial run of another flag, and the change itself.
+    expect(flags("--default-scope", "feature", "--project", "--dry-run")).not.toContain("weakens a deterministic guard");
+    expect(flags("--default-scope", "feature", "--project", "--yes")).not.toContain("weakens a deterministic guard");
+    const others = RECORDABLE_PROJECT_BYPASSES.filter((bypass) => bypass !== name);
+    expect(others.length).toBe(RECORDABLE_PROJECT_BYPASSES.length - 1);
+    const all = others.flatMap((bypass) => ["--bypass", bypass]);
+    expect(notes(flags(...all, "--project", "--dry-run", "--json")).sort()).toEqual(others.map(sentence).sort());
+    const printed = flags(...all, "--project", "--dry-run").split("\n").filter((line) => line.includes("weakens a deterministic guard"));
+    expect(printed.map((line) => line.trim()).sort()).toEqual(others.map((bypass) => `Note: ${sentence(bypass)}`).sort());
+  });
+
   test("a clear aimed at a file that does not record the switch writes nothing and names the file that does", () => {
     const project = install();
     const flags = (...args: string[]) => run(
@@ -913,23 +1075,104 @@ describe("t295 flags section", () => {
     expect(aimed.status, aimed.stdout + aimed.stderr).toBe(0);
     const said = aimed.stdout.trim().split("\n");
     expect(said, aimed.stdout).toHaveLength(1);
+    // The check by its own label, still off, as the person turned it.
     expect(said[0]).toStartWith(
-      "AIDLC_DISABLE_REVIEW_FREEZE_HOOK is still recorded in aidlc.settings.local.json, so it stays on. To clear it there: " +
-        "bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes",
+      "The review freeze check (it stops edits to work you already approved) is still off: " +
+        "the switch is recorded in aidlc.settings.local.json. To clear it there: " +
+        withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes"),
     );
+    expect(aimed.stdout).not.toContain("stays on");
     expect(existsSync(shared)).toBe(false);
     expect(readFileSync(local, "utf-8")).toBe(recorded);
     const json = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--global", "--yes", "--json");
     expect(json.status, json.stdout + json.stderr).toBe(0);
     const data = (JSON.parse(json.stdout) as { data: { changed: boolean; notes: string[] } }).data;
     expect(data.changed).toBe(false);
-    expect(data.notes).toEqual([expect.stringContaining("still recorded in aidlc.settings.local.json")]);
+    expect(data.notes).toEqual([
+      expect.stringContaining("is still off: the switch is recorded in aidlc.settings.local.json."),
+    ]);
     // The command the line names turns the check back on.
     const there = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--local", "--yes");
     expect(there.status, there.stdout + there.stderr).toBe(0);
-    expect(there.stdout).toContain("Cleared AIDLC_DISABLE_REVIEW_FREEZE_HOOK from aidlc.settings.local.json.");
+    expect(there.stdout).toContain("The review freeze check is on again for this project.");
     expect(resolvedFlags(project)?.bypasses).toBeUndefined();
     expect(existsSync(shared)).toBe(false);
+  });
+
+  // A local file keeps the review freeze check off while a piece of work is open.
+  function heldOffLocally(): {
+    project: string;
+    flags: (...args: string[]) => ReturnType<typeof run>;
+    local: string;
+    shared: string;
+    recorded: string;
+  } {
+    const project = install();
+    const flags = (...args: string[]) => run(
+      ["config", "flags", "--project-dir", project, ...args],
+      project,
+      runtimeEnv(),
+    );
+    const intents = join(project, "aidlc", "spaces", "default", "intents");
+    mkdirSync(join(intents, "held-off"), { recursive: true });
+    writeFileSync(join(intents, "active-intent"), "held-off\n");
+    writeFileSync(
+      join(intents, "held-off", "aidlc-state.md"),
+      "# AI-DLC State Tracking\n\n## Project Information\n- **Scope**: classic\n\n## Current Status\n- **Status**: Running\n",
+    );
+    expect(flags("--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--local", "--yes").status).toBe(0);
+    const local = join(project, "aidlc.settings.local.json");
+    return { project, flags, local, shared: join(project, "aidlc.settings.json"), recorded: readFileSync(local, "utf-8") };
+  }
+
+  const STILL_OFF_LOCALLY = "The review freeze check (it stops edits to work you already approved) is still off: " +
+    "the switch is recorded in aidlc.settings.local.json. To clear it there: " +
+    withCopyLaunchOptions("bun .claude/tools/aidlc.ts config flags --clear-bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --local --yes");
+
+  test("a clear aimed at the shared file with the message it was asked in says the file that keeps the check off", () => {
+    const { flags, local, shared, recorded } = heldOffLocally();
+    // The command the agent ran in a live run: the id it is handed for every
+    // typed message changes nothing a clear does, and neither does --verbose
+    // or the harness the project has.
+    for (const extra of [["--message", "e60e556c"], ["--verbose"], ["--harness", "claude"]]) {
+      const named = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--yes", "--project", ...extra);
+      expect(named.status, named.stdout + named.stderr).toBe(0);
+      expect(named.stdout.trim(), extra.join(" ")).toBe(STILL_OFF_LOCALLY);
+      expect(existsSync(shared), extra.join(" ")).toBe(false);
+      expect(readFileSync(local, "utf-8")).toBe(recorded);
+    }
+    const other = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--project", "--harness", "codex", "--yes");
+    expect(other.status).toBe(2);
+    expect(other.stdout + other.stderr).toContain("project uses claude; refusing codex");
+  });
+
+  test("a clear that also changes something else names the file that still keeps the check off", () => {
+    const { project, flags, local, recorded } = heldOffLocally();
+    // The second writes nothing: the shared file already holds it.
+    for (const extra of [["--question-retention-days", "3"], ["--question-retention-days", "3"], ["--harness", "claude"]]) {
+      const beside = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--project", ...extra, "--yes");
+      expect(beside.status, beside.stdout + beside.stderr).toBe(0);
+      expect(beside.stdout, extra.join(" ")).toContain(STILL_OFF_LOCALLY);
+      expect(readFileSync(local, "utf-8")).toBe(recorded);
+    }
+    expect(resolvedFlags(project)?.questionRetentionDays).toBe(3);
+  });
+
+  test("from a chat, a clear naming no file and the message it was asked in leaves the shared file as it is", () => {
+    const { flags, shared } = heldOffLocally();
+    expect(flags("--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--project", "--yes").status).toBe(0);
+    const teams = readFileSync(shared, "utf-8");
+    const plain = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--yes");
+    expect(plain.status, plain.stdout + plain.stderr).toBe(0);
+    expect(flags("--bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--local", "--yes").status).toBe(0);
+    const named = flags("--clear-bypass", "AIDLC_DISABLE_REVIEW_FREEZE_HOOK", "--message", "e60e556c", "--yes");
+    expect(named.status, named.stdout + named.stderr).toBe(0);
+    expect(named.stdout).toBe(plain.stdout);
+    expect(named.stdout).toStartWith(
+      "The project's shared settings in aidlc.settings.json keep the review freeze check " +
+        "(it stops edits to work you already approved) off for everyone on this project. Changing that file changes it.",
+    );
+    expect(readFileSync(shared, "utf-8")).toBe(teams);
   });
 
   test("a clear that reaches the machine file says which files changed when that file cannot be written", () => {
@@ -1201,7 +1444,16 @@ describe("t295 project section", () => {
     const copy = temp("aidlc-t295-copy-completions-");
     cpSync(join(DIST, "claude"), copy, { recursive: true });
     expect(completionInstruction(copy, ".claude", "bash")).toBe(
-      'eval "$(bun .claude/tools/aidlc.ts system completions bash)"',
+      `eval "$(${withCopyLaunchOptions("bun .claude/tools/aidlc.ts system completions bash")})"`,
+    );
+  });
+
+  // GitHub Copilot's copy tree writes its launch's config argument in double quotes.
+  test("a GitHub Copilot copy tree's completion line names its own launch", () => {
+    const copilot = temp("aidlc-t295-copilot-completions-");
+    cpSync(join(DIST, "copilot"), copilot, { recursive: true });
+    expect(completionInstruction(copilot, ".aidlc", "bash")).toBe(
+      `eval "$(${withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts system completions bash", "copilot")})"`,
     );
   });
 
@@ -1393,6 +1645,27 @@ describe("t295 project section", () => {
     // Nothing was recorded before, so --reset puts it back exactly.
     expect(result.stdout).toContain("config project --reset --yes");
     expect(result.stdout).toContain(`Updated. Your open work (default/${dirName}) carries on.`);
+  });
+
+  test("config project --plugins uses singular for one unknown name and plural for multiple", () => {
+    const project = install();
+    for (const [pluginsArg, expected] of [
+      ["no-such-plugin", "unknown plugin name: no-such-plugin; installed plugins: "],
+      ["dup,dup", "unknown plugin name: dup; installed plugins: "],
+      ["alpha,beta", "unknown plugin names: alpha, beta; installed plugins: "],
+    ] as const) {
+      const result = run([
+        "config",
+        "project",
+        "--project-dir",
+        project,
+        "--plugins",
+        pluginsArg,
+        "--yes",
+      ], project, runtimeEnv());
+      expect(result.status, pluginsArg).toBe(2);
+      expect(result.stdout, pluginsArg).toContain(expected);
+    }
   });
 });
 

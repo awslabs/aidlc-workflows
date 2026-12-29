@@ -94,24 +94,24 @@ describe("t234 adversarial review contract pins (reviewer-as-verifier)", () => {
   test("the revision path re-runs the reviewer on changed artifacts (Part 0 + module)", () => {
     // A rejection-driven revision edits produces[] AFTER the reviewer's
     // verdict landed; without this binding the gate reopens on a stale READY.
-    // The learnings ritual, when enabled, runs at the initial gate only - pin
-    // both so neither drifts.
+    // With learnings on, the change asked for is a correction the learnings
+    // step asks about before the revised gate - pin both so neither drifts.
     for (const path of [CORE_STATIC_PROTOCOL, DIST_STATIC_PROTOCOL]) {
       const src = readFileSync(path, "utf-8");
       expect(src).toContain(
-        "re-run the `stage-protocol-reviewer.md` §12a reviewer step before reporting revised",
+        "re-run the `stage-protocol-reviewer.md` section 12a reviewer step before reporting revised",
       );
       expect(src).toContain(
         "fresh `## Review` verdict replacing the stale one",
       );
       expect(src).toMatch(
-        /`learnings` module[^.]*ritual\b[^.]*not re-run for gate revisions/,
+        /`learnings` module, the change they asked for is a correction: [^.]*learnings step before `report --result revised`/,
       );
       // With learnings enabled, Part 0 opens the gate AFTER the logged answer;
       // without the module, it opens directly after the completion summary.
       // Core carries the {{INVOKE}} token; dist carries its channel expansion.
       expect(src).toMatch(
-        /After the learnings answer is logged[^:\n]*when the `learnings` module is absent: `(?:\{\{INVOKE\}\}|bun |aidlc )/,
+        /After the learnings answer is logged[^:\n]*when the step asks nothing: `(?:\{\{INVOKE\}\}|bun |aidlc )/,
       );
       expect(src).not.toContain(
         "Before showing the completion message",
@@ -163,6 +163,33 @@ describe("t234 adversarial review contract pins (reviewer-as-verifier)", () => {
     expect(reviewer).toContain(
       "An unresolved citation or an unsourced claim presented as fact is",
     );
+  });
+
+  test("reviewer guidance asks only for commands named in the brief", () => {
+    for (const root of [join(REPO_ROOT, "core"), join(REPO_ROOT, "dist", "claude", ".claude")]) {
+      const read = (...path: string[]) => readFileSync(join(root, ...path), "utf-8");
+      const protocol = read("aidlc-common", "protocols", "stage-protocol-reviewer.md");
+      const unit = read("aidlc-common", "protocols", "stage-protocol-reviewer-unit.md");
+      const product = read("agents", "aidlc-product-lead-agent.md");
+      const persona = read("agents", "aidlc-architecture-reviewer-agent.md");
+      const guidance = read("knowledge", "aidlc-architecture-reviewer-agent", "reviewing.md");
+      for (const text of [protocol, unit, product, persona, guidance]) {
+        expect(text).not.toMatch(/validation tools/i);
+      }
+      for (const text of [persona, guidance]) {
+        expect(text).not.toMatch(/sensor results?/i);
+        expect(text).not.toContain("validate-domain-model");
+        expect(text).not.toContain("validate-entities");
+        expect(text).toContain("commands the brief names");
+      }
+      expect(guidance).not.toContain("### Validation Tool Results");
+      expect(protocol).toContain("test_command");
+      expect(unit).toContain("unit-test-instructions.md");
+      expect(unit).toContain("Construction Verification Command");
+      expect(persona).toContain("Unit's test command");
+      expect(persona).toContain("recorded verification command");
+      expect(persona).toContain("a missing run is never by itself grounds for NOT-READY");
+    }
   });
 
   test("architecture-reviewer persona restates the contract in domain voice", () => {

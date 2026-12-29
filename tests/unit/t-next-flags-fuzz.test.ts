@@ -27,6 +27,7 @@ import {
   seededStateFile,
 } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
+import { COPY_LAUNCH_CONFIG } from "../harness/copy-launch.ts";
 import {
   argumentIsFlagShaped,
   auditBlockField,
@@ -38,6 +39,7 @@ import {
   isRetiredOnlyNextArgv,
   readAuditShardEvents,
   readNextLine,
+  personsWordsText,
   splitKiroCommandArgs,
   validScopes,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -489,12 +491,13 @@ describe("the flag parser over a seeded sweep of lines", () => {
       // The same line as one quoted argument, as a harness that quotes the
       // whole turn hands it over. Nothing but flags and their values reads as
       // those tokens; a sentence opening with a plan's name is the same reading
-      // step either way, because it is the same line; any other sentence is
+      // step either way, because it is the same line; so is a Unit command
+      // (Kiro IDE hands it over as one argument); any other sentence is
       // theirs whole.
       if (testCase.argv.length > 1 && !testCase.argv.some((token) => token === "" || /[\s"'\\]/.test(token))) {
         const line = testCase.argv.join(" ");
         const quoted = readNextLine([line]);
-        if (argumentIsFlagShaped(line) || reading.kind === "plan-word") {
+        if (argumentIsFlagShaped(line) || reading.kind === "plan-word" || (reading.kind === "exact" && reading.unit !== undefined)) {
           // A sentence opening with a plan's name is the same reading step
           // either way, because it is the same line.
           expect(quoted, `quoted ${note}`).toEqual(reading);
@@ -549,7 +552,7 @@ describe("the engine routes a seeded slice of those lines", () => {
     return proj;
   }
 
-  const questionDir = (proj: string) => join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const questionDir = (proj: string) => join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
 
   function questionIds(proj: string): string[] {
     const dir = questionDir(proj);
@@ -565,7 +568,11 @@ describe("the engine routes a seeded slice of those lines", () => {
 
   test(`routes ${slice.length} of them: no crash, no audit record, and nothing reaches the person`, () => {
     const proj = openWork();
-    const before = readAuditShardEvents(proj).length;
+    // An engine question `next` hands out goes on the record when it is asked
+    // (QUESTION_ASKED, QUESTION_SHOWN: Arden's D1); nothing else is written.
+    const recorded = () => readAuditShardEvents(proj)
+      .filter((row) => row.event !== "QUESTION_ASKED" && row.event !== "QUESTION_SHOWN").length;
+    const before = recorded();
     for (const testCase of slice) {
       const note = where(testCase);
       // The project carries every earlier line of the slice, and a token after
@@ -585,8 +592,8 @@ describe("the engine routes a seeded slice of those lines", () => {
         expect(result.out, note).not.toContain("I could not read");
         expect(newQuestionTexts(proj, questionsBefore), note).not.toContain(testCase.untaken);
       }
-      // `next` reads; it records nothing, whatever the line.
-      expect(readAuditShardEvents(proj).length, note).toBe(before);
+      // `next` reads; it records nothing but the questions it asks, whatever the line.
+      expect(recorded(), note).toBe(before);
     }
   });
 });
@@ -634,8 +641,8 @@ describe("a host's human-turn hook keeps the same reading of the line", () => {
       const expected = parsed.parseError === undefined
         ? (parsed.personWords ?? parsed.intent)?.trim() || null
         : testCase.argv.join(" ");
-      expect(records[0].words, `${note} record=${JSON.stringify(records[0])}`).toBe(expected);
-      expect(records[0].text, note).toBe(prompt);
+      expect(records[0].words && personsWordsText(records[0].words), `${note} record=${JSON.stringify(records[0])}`).toBe(expected);
+      expect(personsWordsText(records[0].text), note).toBe(prompt);
       // The hook applies nothing and says nothing about a setting: no note for
       // the agent, no row, no record kept for the next work, no `applied` field.
       expect(fired.stdout, note).not.toContain("AIDLC Guard Policy");
@@ -798,10 +805,13 @@ describe("the chain from a bare next ends, and sets each thing once", () => {
           ended = "said";
           break;
         }
+        // The script and the copy launch's config file both come from the shipped tree, which this project lacks.
         const argv = command.split(/\s+/).map((token) =>
           /^\.[\\/]?[a-z-]*[\\/]tools[\\/]aidlc[a-z-]*\.ts$/.test(token)
             ? join(AIDLC_SRC, "tools", token.split(/[\\/]/).pop() as string)
-            : token);
+            : /^--config=\.[a-z-]*[\\/]tools[\\/]aidlc-bunfig\.toml$/.test(token)
+              ? `--config=${join(AIDLC_SRC, "tools", COPY_LAUNCH_CONFIG)}`
+              : token);
         const result = spawnSync(argv[0] === "bun" ? BUN : argv[0], argv.slice(1), {
           cwd: proj,
           env: env(proj),
@@ -860,7 +870,7 @@ describe("a line of settings and words at the open code plan question", () => {
     writeFileSync(seededStateFile(proj), state, "utf-8");
     mkdirSync(join(proj, "src"), { recursive: true });
     writeFileSync(join(proj, "src", "base.ts"), "export const base = true;\n", "utf-8");
-    const sessions = join(proj, "aidlc", ".aidlc-sessions");
+    const sessions = join(proj, "aidlc", ".aidlc-engine", "sessions");
     mkdirSync(sessions, { recursive: true });
     writeFileSync(join(sessions, ".current-session"), `${SESSION}\n`, "utf-8");
     const stage = join(proj, "aidlc", "spaces", "default", "intents");

@@ -60,10 +60,11 @@ have a separate setting under **Settings → Advanced Security**.
 
 ## 2. Merge to `main`
 
-Once the checks and review feedback are addressed, a maintainer adds the PR to
-the merge queue. The queue runs the CI workflow on the queued merge commit,
-including the cross-OS checks that PR pushes skip, and squash-merges it. The
-merged commit becomes eligible for preview testing and publication.
+Once the checks and review feedback are addressed, a repository maintainer
+(Maintainer role or higher) clicks **Merge when ready** to add the PR to the merge
+queue. The queue runs the CI workflow on the queued merge commit, including the
+cross-OS checks that PR pushes skip, and squash-merges it. The merged commit
+becomes eligible for preview testing and publication.
 
 The `ci.yml` workflow has PR, merge-queue, manual-dispatch, and reusable
 workflow triggers, but no push-to-`main` trigger. CI does not run again on
@@ -204,9 +205,9 @@ Each call owns its checkout. Default PR CI includes Linux integration; the merge
 queue and expanded manual CI also run deterministic E2E. Ordinary nightly and
 release Full Suite runs do not repeat those tiers or production-guard jobs.
 
-Hosted live coverage uses 27 jobs: on each existing OS, two Claude SDK shards
-(five on Linux), three Claude TUI shards, one Codex shard, one Copilot CLI shard
-and one opencode shard. Each shard runs
+Hosted live coverage uses 30 jobs: on each existing OS, two Claude SDK shards
+(five on Linux, three on Windows), three Claude TUI shards, one Codex shard (two
+on Linux and Windows), one Copilot CLI shard and one opencode shard. Each shard runs
 at most two files concurrently, restoring the checkout and application home
 between files and retrying only a failed file after confirmed cleanup. Platform
 preparation is independent, so Linux and Windows do not wait for macOS.

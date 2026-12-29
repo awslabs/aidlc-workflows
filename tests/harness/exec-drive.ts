@@ -17,6 +17,7 @@ import { CI_BEDROCK_MODELS } from "../../scripts/ci-credential-broker.ts";
 import { STOP_HOOK_PROBE_ENV } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codexExecTimeout, codexPersonTurn, recordCodexExec } from "./codex-test-lifecycle.ts";
 import { turnEvidence } from "./codex-turn-evidence.ts";
+import { type AgentWords, keepAgentWords, keepLegAudit } from "./leg-evidence.ts";
 import type { CapturedToolResult } from "./sdk-drive.ts";
 import { LIVE_LONG_OPERATION_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 
@@ -236,6 +237,24 @@ export function codexToolResults(stdout: string): CapturedToolResult[] {
   return results;
 }
 
+/** What Codex told the person in one `codex exec --json` turn: its finished agent messages. */
+export function codexReplies(stdout: string): AgentWords[] {
+  const replies: AgentWords[] = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event: { type?: unknown; item?: { type?: unknown; text?: unknown } };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const text = event.item?.text;
+    if (event.type !== "item.completed" || event.item?.type !== "agent_message" || typeof text !== "string" || !text.trim()) continue;
+    replies.push({ text });
+  }
+  return replies;
+}
+
 export interface CodexJsonTurn extends ExecResult {
   stdout: string;
   sessionId?: string;
@@ -309,6 +328,8 @@ export function runCopilot(proj: string, args: string): ExecResult {
       timeout: remainingOperationTimeoutMs(TEST_TIMEOUT_MS, { phase: "Copilot exec" }),
     },
   );
+  keepAgentWords("copilot", copilotReplies(result.stdout ?? "", false));
+  keepLegAudit(proj);
   return {
     rc: result.status ?? -1,
     out: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
@@ -371,10 +392,31 @@ export function copilotTurn(proj: string, line: string, options: CopilotTurnOpti
       maxBuffer: 64 * 1024 * 1024,
     },
   );
+  keepAgentWords("copilot", copilotReplies(result.stdout ?? "", options.json === true));
+  keepLegAudit(proj);
   return {
     rc: result.status ?? -1,
     out: `${result.stdout ?? ""}\n${result.stderr ?? ""}${result.error ? `\n${result.error.message}` : ""}`,
   };
+}
+
+/** What Copilot told the person in one turn: the lead's finished messages of a JSON turn, or the printed reply. */
+export function copilotReplies(stdout: string, json: boolean): AgentWords[] {
+  if (!json) return stdout.trim() ? [{ text: stdout.trim() }] : [];
+  const replies: AgentWords[] = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event: { type?: unknown; timestamp?: unknown; data?: { content?: unknown; parentToolCallId?: unknown } };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = event.data?.content;
+    if (event.type !== "assistant.message" || event.data?.parentToolCallId || typeof content !== "string" || !content.trim()) continue;
+    replies.push({ ...(typeof event.timestamp === "string" ? { ts: event.timestamp } : {}), text: content });
+  }
+  return replies;
 }
 
 /**
@@ -424,18 +466,37 @@ export function setupOpencodeProject(): OpencodeProject {
 }
 
 /**
- * The argv of one `opencode run` turn for a line the person typed: `/aidlc ...`
- * runs the shipped command with the words after it, any other line goes to the
- * session as it is. Each word is its own argument: `opencode run` quotes an
- * argument that holds a space, so a whole line would arrive in quotation marks.
+ * One `opencode run` turn for a line the person typed: `/aidlc ...` runs the
+ * shipped command with the words after it, each word its own argument
+ * (`opencode run` quotes an argument that holds a space, so a whole line would
+ * arrive in quotation marks). Any other line goes to the session as it is, on
+ * stdin, which `opencode run` reads as the message: on Windows the npm launcher
+ * is a .cmd file, and Bun refuses an argument with a quotation mark for one.
  */
-export function opencodeRunArgs(line: string, sessionId?: string): string[] {
+export function opencodeRunCommand(line: string, sessionId?: string): { argv: string[]; input?: string } {
   const command = /^\/aidlc(?:\s|$)/.test(line);
-  const words = (command ? line.replace(/^\/aidlc\s*/, "") : line).split(/\s+/).filter(Boolean);
-  return [
-    "run", ...(sessionId ? ["-s", sessionId] : []), ...(command ? ["--command", "aidlc"] : []),
-    "-m", OPENCODE_MODEL, "--format", "json", ...(words.length ? ["--", ...words] : []),
-  ];
+  const words = command ? line.replace(/^\/aidlc\s*/, "").split(/\s+/).filter(Boolean) : [];
+  return {
+    argv: [
+      "run", ...(sessionId ? ["-s", sessionId] : []), ...(command ? ["--command", "aidlc"] : []),
+      "-m", OPENCODE_MODEL, "--format", "json", ...(words.length ? ["--", ...words] : []),
+    ],
+    ...(command ? {} : { input: line }),
+  };
+}
+
+/**
+ * The environment an opencode start of the live tests runs with: the one given,
+ * with npm's audit off. A first start installs opencode's own plugin package
+ * with npm into each config folder, and npm runs its audit as part of that
+ * install: the live tests do not test the audit, and it can outlast them. It is
+ * set for the started process only, never in the scratch home, the project or
+ * an npmrc. npm reads an npm_config_ name in any case, and Windows matches
+ * environment names in any case, so every other spelling is dropped first.
+ */
+export function opencodeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const kept = Object.entries(env).filter(([name]) => name.toLowerCase() !== "npm_config_audit");
+  return { ...Object.fromEntries(kept), npm_config_audit: "false" };
 }
 
 /** The session and tool calls of one `opencode run --format json` turn, in the shape the SDK drive captures tool calls. */
@@ -461,16 +522,40 @@ export function opencodeToolResults(stdout: string): { sessionId?: string; resul
   return { sessionId, results };
 }
 
+/** What opencode told the person in one turn: the text parts of a `--format json` turn, or the printed reply. */
+export function opencodeReplies(stdout: string, json: boolean): AgentWords[] {
+  if (!json) return stdout.trim() ? [{ text: stdout.trim() }] : [];
+  const replies: AgentWords[] = [];
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event: { type?: unknown; timestamp?: unknown; part?: { type?: unknown; text?: unknown } };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event.type !== "text" || typeof event.part?.text !== "string" || !event.part.text.trim()) continue;
+    replies.push({ ...(typeof event.timestamp === "number" ? { ts: new Date(event.timestamp).toISOString() } : {}), text: event.part.text });
+  }
+  return replies;
+}
+
 /** One person turn as `opencode run --format json`: a new session, or `sessionId` continued. */
 export function opencodeTurn(proj: string, line: string, options: { sessionId?: string; timeoutMs?: number } = {}): ExecResult & { stdout: string } {
-  const result = spawnSync(OPENCODE_BIN, opencodeRunArgs(line, options.sessionId), {
+  const { argv, input } = opencodeRunCommand(line, options.sessionId);
+  const result = spawnSync(OPENCODE_BIN, argv, {
     cwd: proj,
     encoding: "utf-8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, PWD: proj },
+    ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] as const } : { input, stdio: ["pipe", "pipe", "pipe"] as const }),
+    env: { ...opencodeEnv(process.env), PWD: proj },
     timeout: remainingOperationTimeoutMs(options.timeoutMs ?? TEST_TIMEOUT_MS, { phase: "opencode turn" }),
+    // An opencode that does not act on SIGTERM would otherwise hold this call,
+    // and with it the test's only thread, past its limit.
+    killSignal: "SIGKILL",
     maxBuffer: 64 * 1024 * 1024,
   });
+  keepAgentWords("opencode", opencodeReplies(result.stdout ?? "", true));
+  keepLegAudit(proj);
   return {
     rc: result.status ?? -1,
     stdout: result.stdout ?? "",
@@ -495,13 +580,17 @@ export function runOpencode(proj: string, args: string[]): ExecResult {
       cwd: proj,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, PWD: proj },
+      env: { ...opencodeEnv(process.env), PWD: proj },
       timeout: remainingOperationTimeoutMs(TEST_TIMEOUT_MS, { phase: "opencode exec" }),
+      // Why: see opencodeTurn.
+      killSignal: "SIGKILL",
     },
   );
+  keepAgentWords("opencode", opencodeReplies(result.stdout ?? "", false));
+  keepLegAudit(proj);
   return {
     rc: result.status ?? -1,
-    out: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
+    out: `${result.stdout ?? ""}\n${result.stderr ?? ""}${result.error ? `\n${result.error.message}` : ""}`,
   };
 }
 

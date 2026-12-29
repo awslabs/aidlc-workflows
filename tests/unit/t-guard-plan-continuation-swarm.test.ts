@@ -286,6 +286,16 @@ function revise(pd: string, contractChanged: boolean, unit = UNIT): void {
   writeFileSync(join(dir, "unit-test-instructions.md"), `# Test instructions\n\nVerify revised ${unit} twice.\n`);
 }
 
+// The content a build started on, which its start keeps on the parent's receipt.
+function startedOn(pd: string, unit = UNIT): string {
+  const dir = codeGenerationRecordDir(pd, unit);
+  const plan = readFileSync(join(dir, "code-generation-plan.md"), "utf-8");
+  const instructions = readFileSync(join(dir, "unit-test-instructions.md"), "utf-8");
+  return approvalFingerprint(
+    plan, instructions, parseTestingContract(plan)!.contract_sha256, resolveCodeGenerationAuthority(pd, { unit }),
+  );
+}
+
 function approvalSnapshot(pd: string, unit = UNIT) {
   const approval = evaluateCodeGenerationApproval(pd, { unit });
   expect(approval.ok, approval.reason).toBe(true);
@@ -366,7 +376,7 @@ function checkWorkerWriteHook(worker: string, unit: string, allowed: boolean, sp
   expect(blocks()).toHaveLength(blocksBefore + (allowed ? 0 : 1));
   if (allowed) {
     // Relaxed says it carried on in one line; off records the row and says nothing.
-    if (speaks) expect(out).toContain("Continuing past the plan-approval check");
+    if (speaks) expect(out).toContain("Continuing past the plan re-approval check");
     else expect(out).not.toContain("Continuing past");
     expect(err).not.toContain('"ask_type":"guard-recovery"');
     const notice = notices().at(-1)!;
@@ -480,7 +490,7 @@ describe("swarm consumes lowered plan-approval allowance", () => {
       for (const [index, unit] of GROUP_UNITS.entries()) {
         const original = originals[index];
         expect(readPlanApprovalReceipt(pd, original.key)).toEqual({
-          ...original.receipt, certifiedSourceSha256: source, status: "generation",
+          ...original.receipt, certifiedSourceSha256: source, status: "generation", startedFingerprint: startedOn(pd, unit),
         });
         expect(changes.some((row) => auditBlockField(row.block, "Unit") === unit &&
           auditBlockField(row.block, "Current") === source)).toBe(true);
@@ -581,7 +591,7 @@ describe("swarm consumes lowered plan-approval allowance", () => {
     expect(changes).toHaveLength(1);
     expect(auditBlockField(changes[0].block, "Changed")).toBe(`src/${UNIT}.ts`);
     expect(readPlanApprovalReceipt(pd, original.key)).toEqual({
-      ...original.receipt, certifiedSourceSha256: source, status: "generation",
+      ...original.receipt, certifiedSourceSha256: source, status: "generation", startedFingerprint: startedOn(pd),
     });
     expect(readAuditShardEvents(pd).filter((row) => row.event === "PLAN_APPROVAL_RECORDED")).toEqual(approvals);
     for (const project of [pd, child(pd)]) {
@@ -703,7 +713,7 @@ describe("delegated continuation follows the parent approval and live fence", ()
       const worker = child(pd, unit);
       const parentReceipt = readPlanApprovalReceipt(pd, original.key);
       const workerReceipt = readPlanApprovalReceipt(worker, original.key);
-      expect(parentReceipt).toEqual({ ...original.receipt, status: "generation" });
+      expect(parentReceipt).toEqual({ ...original.receipt, status: "generation", startedFingerprint: startedOn(pd, unit) });
       expect(workerReceipt).toMatchObject({
         ...original.receipt, status: "generation",
         delegation: { unit, parentProjectDir: realpathSync(pd), worktreeDir: worker },
@@ -807,7 +817,11 @@ describe("a parallel batch's writes judged from the parent", () => {
   const blocked = (pd: string) => readAuditShardEvents(pd).filter((row) => row.event === "PLAN_APPROVAL_BLOCKED").length;
   const stoodAside = (pd: string) => readAuditShardEvents(pd).filter((row) =>
     row.event === "GUARD_STOOD_ASIDE" && auditBlockField(row.block, "Guard") === "plan-approval").length;
-  const REFUSAL = "cannot select one approval target";
+  // A change the parallel build does not let through, said as where a change goes through.
+  const REFUSAL = "Code generation cannot start: while the Units are built in parallel, a change goes through only " +
+    "inside one Unit's own prepared worktree, with that Unit's plan as it was approved.";
+  // A write seen only in the main checkout waits for the Units' landings, which check it.
+  const HELD = "the main checkout changes only by their landings";
 
   test("the helper's write in its prepared worktree passes; a write to the main checkout or a stray folder waits", () => {
     const pd = fixture();
@@ -840,7 +854,7 @@ describe("a parallel batch's writes judged from the parent", () => {
     // The main checkout stays as approved while the batch is out.
     const main = write(pd, join(pd, "src", `${UNIT}.ts`));
     expect(main.code, `${main.out}\n${main.err}`).toBe(2);
-    expect(main.err).toContain(REFUSAL);
+    expect(main.err).toContain(HELD);
     expect(blocked(pd)).toBe(before + (win32 ? 2 : 1));
 
     // A folder under .aidlc/worktrees that prepare did not create carries no approval.
@@ -850,6 +864,39 @@ describe("a parallel batch's writes judged from the parent", () => {
     expect(strayWrite.code, `${strayWrite.out}\n${strayWrite.err}`).toBe(2);
     expect(strayWrite.err).toContain(REFUSAL);
     expect(blocked(pd)).toBe(before + (win32 ? 3 : 2));
+  });
+
+  // With the fence on, the main checkout waits for the Units' landings, which check it: the
+  // refusal says so, where the person's approval stands, and when a change there can be made.
+  test("a main-checkout write while the Units are built in parallel says why it waits and when it can be made", () => {
+    const pd = fixture();
+    succeeded(prepare(pd));
+    publish(pd);
+    for (const target of [join(pd, "README.md"), join(pd, "src", `${UNIT}.ts`)]) {
+      const held = write(pd, target);
+      expect(held.code, `${target}\n${held.out}\n${held.err}`).toBe(2);
+      expect(held.err).toContain(
+        "While the Units are built in parallel, the main checkout changes only by their landings, so each landing " +
+          "can check it. The plan for Units alpha is already approved",
+      );
+      expect(held.err).toContain("A change the person asks for in the main checkout can be made once Code Generation is over.");
+      expect(held.err).toContain("aidlc-orchestrate.ts next");
+      expect(held.err).not.toContain("a change goes through only inside one Unit's own prepared worktree");
+      expect(held.err).not.toContain("directive kind");
+    }
+  });
+
+  // A write in a Unit's own worktree is never the main checkout's, whatever its approval says.
+  test("a worker's write in its worktree after its plan changed is not told the main checkout waits", () => {
+    const pd = fixture();
+    succeeded(prepare(pd));
+    publish(pd);
+    const worker = child(pd);
+    revise(worker, false);
+    const changed = write(pd, join(worker, "src", `${UNIT}.ts`));
+    expect(changed.code, `${changed.out}\n${changed.err}`).toBe(2);
+    expect(changed.err).not.toContain("main checkout");
+    expect(changed.err).toContain(REFUSAL);
   });
 
   test("each listed Unit's worker writes in its own worktree and in no other", () => {
@@ -940,7 +987,7 @@ describe("a parallel batch's writes judged from the parent", () => {
     for (const command of refusedProbes) {
       const refused = parentHook(pd, "Bash", { command });
       expect(refused.code, `${command}\n${refused.out}\n${refused.err}`).toBe(2);
-      expect(refused.err).toContain(REFUSAL);
+      expect(refused.err).toContain(HELD);
     }
     expect(blocked(pd)).toBe(before + refusedProbes.length);
   });
@@ -981,16 +1028,16 @@ describe("a parallel batch's writes judged from the parent", () => {
     expect(blocked(pd)).toBe(before);
 
     // Seen writing in the main checkout (its code or its record), or in two worktrees: refused at once.
-    const waits = [
-      `bun test > test.log 2>&1; echo "exit=$?"`,
-      `cd ${alpha} && bun test; echo "exit=$?" > ${sh(join(pd, "src", "alpha.ts"))}`,
-      `echo "$X" > ${sh(join(recordDir(pd)!, "notes.md"))}`,
-      `echo "$X" > ${alpha}/a.txt; echo "$X" > ${beta}/b.txt`,
+    const waits: Array<[string, string]> = [
+      [`bun test > test.log 2>&1; echo "exit=$?"`, HELD],
+      [`cd ${alpha} && bun test; echo "exit=$?" > ${sh(join(pd, "src", "alpha.ts"))}`, HELD],
+      [`echo "$X" > ${sh(join(recordDir(pd)!, "notes.md"))}`, HELD],
+      [`echo "$X" > ${alpha}/a.txt; echo "$X" > ${beta}/b.txt`, REFUSAL],
     ];
-    for (const command of waits) {
+    for (const [command, why] of waits) {
       const refused = parentHook(pd, "Bash", { command });
       expect(refused.code, `${command}\n${refused.out}\n${refused.err}`).toBe(2);
-      expect(refused.err).toContain(REFUSAL);
+      expect(refused.err).toContain(why);
     }
     expect(blocked(pd)).toBe(before + waits.length);
 
@@ -1104,7 +1151,7 @@ describe("a parallel batch's writes judged from the parent", () => {
     const main = write(pd, source);
     expect(main.code, `${main.out}\n${main.err}`).toBe(0);
     expect(stoodAside(pd)).toBe(asideBefore + 1);
-    if (mode === "relaxed") expect(main.out).toContain("Continuing past the plan-approval check");
+    if (mode === "relaxed") expect(main.out).toContain("Continuing past the plan re-approval check");
     else expect(main.out).not.toContain("Continuing past");
     const changedLowered = write(pd, join(worker, "src", `${UNIT}.ts`));
     expect(changedLowered.code, `${changedLowered.out}\n${changedLowered.err}`).toBe(0);
@@ -1121,7 +1168,7 @@ describe("a parallel batch's writes judged from the parent", () => {
     publish(pd);
     const raised = write(pd, source);
     expect(raised.code).toBe(2);
-    expect(raised.err).toContain(REFUSAL);
+    expect(raised.err).toContain(HELD);
   });
 });
 
@@ -1196,6 +1243,30 @@ describe("prepare with plan approval off", () => {
     expect(codeGenerationExecutionAllowed(worker, TARGET)).toBe(true);
     expect(readAuditShardEvents(pd).filter((row) => row.event === "PLAN_APPROVAL_RECORDED")).toHaveLength(0);
     expect(readFileSync(join(codeGenerationRecordDir(pd, UNIT), "code-generation-questions.md"), "utf-8")).toBe(questions);
+  });
+
+  // Turned on once the Units are being built, the build goes on: the worker
+  // builds from its delegated record and `next` hands back the batch.
+  test("plan approval turned on after prepare started the Units: the worker still builds, and nothing is asked", () => {
+    const pd = fixture(false, false);
+    const statePath = seededStateFile(pd);
+    writeFileSync(statePath, readFileSync(statePath, "utf-8").replace(
+      "- **Guard Policy**: strict (set by you)\n",
+      "- **Guard Policy**: strict (set by you)\n- **Plan Approval**: off (set by you)\n",
+    ));
+    publish(pd);
+    const directive = { kind: "invoke-swarm", stage: STAGE, units: [UNIT] } as unknown as Parameters<typeof publishPlanApprovalSkip>[1];
+    expect(publishPlanApprovalSkip(pd, directive)).toBe(true);
+    const prepared = prepare(pd);
+    expect(prepared.code, `${prepared.out}\n${prepared.err}`).toBe(0);
+    const worker = child(pd);
+    // The setter, as the agent runs it: the step in hand stays current.
+    succeeded(tool(pd, "aidlc.ts", ["engine", "config", "set", "plan-approval", "on", "--project-dir", pd]));
+    expect(readFileSync(statePath, "utf-8")).toContain("- **Plan Approval**: on (set by a command)");
+    expect(codeGenerationExecutionAllowed(worker, TARGET)).toBe(true);
+    const after = tool(pd, "aidlc-orchestrate.ts", ["next", "--project-dir", pd]);
+    succeeded(after);
+    expect(JSON.parse(after.out)).toMatchObject({ kind: "invoke-swarm", units: [UNIT] });
   });
 
   // Nobody approved this plan, so a change after the engine's record is no

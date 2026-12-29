@@ -19,7 +19,7 @@ import {
   renderTestingContract, resolveCodeGenerationAuthority, resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import {
-  fixtureIntentId8, AIDLC_SRC, cleanupWorktreeFixture, resetAidlcEnv, seedAidlcMemory,
+  fixtureIntentId8, AIDLC_SRC, cleanupWorktreeFixture, REPO_ROOT, resetAidlcEnv, seedAidlcMemory,
   runOrchestrateNext, seedBoltDagBatches, seededStateFile, setupWorktreeFixture,
 } from "./fixtures.ts";
 import {
@@ -50,10 +50,10 @@ export const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
     : {}),
 };
 
-export function runCheckpointTool(pd: string, file: string, args: string[], input?: unknown) {
+export function runCheckpointTool(pd: string, file: string, args: string[], input?: unknown, env: NodeJS.ProcessEnv = ISOLATED_GIT_ENV) {
   const r = Bun.spawnSync([process.execPath, join(AIDLC_SRC, file), ...args], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    cwd: pd, env: { ...ISOLATED_GIT_ENV, AIDLC_PROJECT_DIR: pd, CLAUDE_PROJECT_DIR: pd },
+    cwd: pd, env: { ...env, AIDLC_PROJECT_DIR: pd, CLAUDE_PROJECT_DIR: pd },
     stdout: "pipe", stderr: "pipe",
     ...(input === undefined ? {} : { stdin: Buffer.from(JSON.stringify(input)) }),
   });
@@ -71,8 +71,8 @@ export function recordCommand(pd: string, command: string): void {
   expect(applied.code, `${applied.out}\n${applied.err}`).toBe(0);
 }
 
-export function swarm(pd: string, args: string[]) {
-  return runCheckpointTool(pd, "tools/aidlc-swarm.ts", [...args, "--project-dir", pd]);
+export function swarm(pd: string, args: string[], env?: NodeJS.ProcessEnv) {
+  return runCheckpointTool(pd, "tools/aidlc-swarm.ts", [...args, "--project-dir", pd], undefined, env);
 }
 
 export function git(pd: string, args: string[]): string {
@@ -181,7 +181,9 @@ export function addSubmodule(pd: string): void {
 
 // With `repo`, a workspace of several repositories: its roof holds the records
 // and is no repository, and the Units' code is in that one recorded sibling.
-export function fixture(units = ["alpha"], command: string | null = CHECK, withSubmodule = false, repo: string | null = null): string {
+export function fixture(
+  units = ["alpha"], command: string | null = CHECK, withSubmodule = false, repo: string | null = null, policy = "strict",
+): string {
   const pd = setupWorktreeFixture();
   projects.push(pd);
   const code = repo === null ? pd : join(pd, repo);
@@ -211,7 +213,7 @@ export function fixture(units = ["alpha"], command: string | null = CHECK, withS
 - **Skeleton Stance**: off
 - **Unit Ownership**: solo
 - **Review Override**: adversarial
-- **Change Control**: strict
+- **Change Control**: ${policy}
 - **Bolt Refs**: [empty list]
 - **Worktree Path**: -
 ## Scope Configuration
@@ -231,11 +233,15 @@ export function fixture(units = ["alpha"], command: string | null = CHECK, withS
 - **Lifecycle Phase**: CONSTRUCTION
 - **Status**: Running
 `);
-  writeFileSync(join(pd, ".gitignore"), [
-    ".aidlc/", "aidlc/.aidlc-*", "aidlc/active-space",
-    "aidlc/spaces/*/intents/active-intent", "aidlc/spaces/*/intents/*/audit/",
-    "aidlc/spaces/*/intents/*/runtime-graph.json", "aidlc/spaces/*/intents/*/.aidlc-*", "",
-  ].join("\n"));
+  // Most cases keep the records out of git. fixtureWithShippedGitignore takes
+  // the part AI-DLC ships instead, which commits them as a team's project does.
+  writeFileSync(join(pd, ".gitignore"), shippedGitignore
+    ? readFileSync(join(REPO_ROOT, "harness", "claude", "dot-gitignore"), "utf-8")
+    : [
+      ".aidlc/", "aidlc/.aidlc-*", "aidlc/active-space",
+      "aidlc/spaces/*/intents/active-intent", "aidlc/spaces/*/intents/*/audit/",
+      "aidlc/spaces/*/intents/*/runtime-graph.json", "aidlc/spaces/*/intents/*/.aidlc-*", "",
+    ].join("\n"));
   if (repo !== null) {
     const registry = join(pd, "aidlc", "spaces", "default", "intents", "intents.json");
     const entries = JSON.parse(readFileSync(registry, "utf-8"));
@@ -246,6 +252,7 @@ export function fixture(units = ["alpha"], command: string | null = CHECK, withS
   mkdirSync(join(code, "src"), { recursive: true });
   for (const unit of units) writeFileSync(join(code, "src", `${unit}.ts`), `export const ${unit} = 1;\n`);
   if (withSubmodule) addSubmodule(pd);
+  addSourceBeforeBaseline?.(code);
   const baseline = writeBaselineSourceSnapshot(pd, STAGE, workspaceSourceListing(pd)!);
   appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature", "Source Baseline": baseline }, pd);
   appendAuditEntry("STAGE_STARTED", { Stage: STAGE, "Source Baseline": baseline }, pd);
@@ -258,8 +265,37 @@ export function fixture(units = ["alpha"], command: string | null = CHECK, withS
   return pd;
 }
 
-export function prepare(pd: string, units = ["alpha"], resume = false) {
-  return swarm(pd, ["prepare", "--batch", "1", "--units", units.join(","), "--base", "main", ...(resume ? ["--resume-existing"] : [])]);
+// More of the person's code, written by fixtureWithSource before the source
+// baseline so the approved plan covers it; null for every other fixture.
+let addSourceBeforeBaseline: ((code: string) => void) | null = null;
+
+export function fixtureWithSource(addSource: (code: string) => void, units = ["alpha"], policy = "strict"): string {
+  addSourceBeforeBaseline = addSource;
+  try {
+    return fixture(units, CHECK, false, null, policy);
+  } finally {
+    addSourceBeforeBaseline = null;
+  }
+}
+
+// The .gitignore AI-DLC ships (Claude Code's part), so the project commits its
+// records; false for every other fixture.
+let shippedGitignore = false;
+
+// `addSource` as fixtureWithSource takes it.
+export function fixtureWithShippedGitignore(units = ["alpha"], addSource: ((code: string) => void) | null = null, policy = "strict"): string {
+  shippedGitignore = true;
+  addSourceBeforeBaseline = addSource;
+  try {
+    return fixture(units, CHECK, false, null, policy);
+  } finally {
+    shippedGitignore = false;
+    addSourceBeforeBaseline = null;
+  }
+}
+
+export function prepare(pd: string, units = ["alpha"], resume = false, env?: NodeJS.ProcessEnv) {
+  return swarm(pd, ["prepare", "--batch", "1", "--units", units.join(","), "--base", "main", ...(resume ? ["--resume-existing"] : [])], env);
 }
 
 export function nextDirective(pd: string) {
@@ -338,8 +374,9 @@ export function starts(pd: string, unit = "alpha") {
     auditBlockField(row.block, "Bolt slug") === boltSlugForUnit(unit));
 }
 
-export function reviewRevisedSource(pd: string, unit = "alpha", writes = [`src/${unit}.ts`]): void {
-  const child = wt(pd, unit);
+// `child` is the Unit's worktree, named by the caller when the main checkout's
+// cursor is not on the Unit's work.
+export function reviewRevisedSource(pd: string, unit = "alpha", writes = [`src/${unit}.ts`], child = wt(pd, unit)): void {
   const dir = codeGenerationRecordDir(child, unit);
   writeFileSync(join(dir, "source-manifest.json"), JSON.stringify({
     stage: STAGE, unit, version: 1, writes: writes.map((path) => ({ path })),
@@ -379,7 +416,9 @@ export function writeUnitSource(pd: string, unit: string, value: number): void {
   writeFileSync(join(wt(pd, unit), "src", `${unit}.ts`), `export const ${unit} = ${value};\n`);
 }
 
-export function checkReviewFinalizeAndLand(pd: string, values: Record<string, number>): void {
+// Lands each Unit as the swarm protocol says: on the landing_branch finalize
+// names for its row, which must be `target`.
+export function checkReviewFinalizeAndLand(pd: string, values: Record<string, number>, target = "main"): void {
   const units = Object.keys(values);
   for (const unit of units) {
     const checked = swarm(pd, ["check", unit]);
@@ -389,9 +428,12 @@ export function checkReviewFinalizeAndLand(pd: string, values: Record<string, nu
   const finalized = swarm(pd, ["finalize", "--batch", "1", "--units", units.join(","),
     "--claimed", units.join(",")]);
   expect(finalized.code, `${finalized.out}\n${finalized.err}`).toBe(0);
+  const rows = JSON.parse(finalized.out).units as Array<{ unit: string; landing_branch?: string }>;
   for (const unit of units) {
+    const landingBranch = rows.find((row) => row.unit === unit)?.landing_branch;
+    expect(landingBranch, finalized.out).toBe(target);
     const merged = runCheckpointTool(pd, "tools/aidlc-worktree.ts", [
-      "merge", "--slug", boltSlugForUnit(unit), "--target", "main", "--strategy", "squash", "--project-dir", pd,
+      "merge", "--slug", boltSlugForUnit(unit), "--target", landingBranch as string, "--strategy", "squash", "--project-dir", pd,
     ]);
     expect(merged.code, `${merged.out}\n${merged.err}`).toBe(0);
     expect(existsSync(wt(pd, unit))).toBe(false);

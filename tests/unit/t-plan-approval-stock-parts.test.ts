@@ -3,10 +3,10 @@
 // One approval starts the build, in the shapes a real install produces when
 // Code Generation's rules do not fit beside its step:
 //
-//   - a stock Kiro install whose first stage is Code Generation: that step
-//     carries the conductor's persona, so even the stock rules travel as one
-//     separate part (part 1 of 1), and the person's "1" is read by Kiro's own
-//     userPromptSubmit hook;
+//   - a Kiro install with a few rules of the team's own, whose first stage is
+//     Code Generation: that step carries the conductor's persona, so its rules
+//     travel as one separate part (part 1 of 1), and the person's "1" is read
+//     by Kiro's own userPromptSubmit hook;
 //   - one Unit under classic scope, unit-major Construction, Guard Policy off;
 //   - under a relaxed Guard Policy, a plan edited after approval keeps
 //     building through its rule parts, as it does when the rules fit.
@@ -23,6 +23,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  addTeamRules,
   AIDLC_SRC,
   cleanupTestProject,
   createOrchestrationTestProject,
@@ -112,6 +113,14 @@ function followParts(proj: string, tools: string, from: Emitted): Emitted {
   return directive;
 }
 
+// The agent's record of the choice it read from the person's reply.
+function recordApproval(proj: string, tools: string): void {
+  tool(proj, tools, [
+    "aidlc-log.ts", "answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", "Approve Plan",
+    "--project-dir", proj,
+  ]);
+}
+
 function reply(proj: string, prompt: string): void {
   tool(proj, join(AIDLC_SRC, "tools"), ["aidlc.ts", "engine", "hook", "record-human-turn"], JSON.stringify({
     hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt,
@@ -131,11 +140,12 @@ function withRulesInParts(proj: string): string {
 }
 
 describe("one approval starts the build however the rules travel", () => {
-  test("a stock Kiro install whose rules come as one separate part", () => {
+  test("a Kiro install with a few rules of the team's own, whose rules come as one separate part", () => {
     const proj = createTestProject();
     created.push(proj);
     cpSync(join(REPO_ROOT, "dist", "kiro", "aidlc"), join(proj, "aidlc"), { recursive: true });
     cpSync(join(REPO_ROOT, "dist", "kiro", ".kiro"), join(proj, ".kiro"), { recursive: true });
+    addTeamRules(proj);
     // A quick task that goes straight to Code Generation.
     writeFileSync(seededStateFile(proj), `# AI-DLC State Tracking
 
@@ -177,10 +187,12 @@ describe("one approval starts the build however the rules travel", () => {
     const ask = engine(proj, kiro, ["next"]);
     expect(ask.kind, JSON.stringify(ask)).toBe("ask");
     expect(ask.ask_type).toBe("plan-approval");
-    // The person types "1" in Kiro CLI chat; its userPromptSubmit hook reads it.
+    // The person types "1" in Kiro CLI chat; its userPromptSubmit hook keeps it,
+    // and the agent records the choice it read.
     tool(proj, kiro, ["aidlc.ts", "engine", "adapter", "kiro", "verb-intercept"], JSON.stringify({
       hook_event_name: "userPromptSubmit", cwd: proj, session_id: SESSION, prompt: "1",
     }));
+    recordApproval(proj, kiro);
     expect(answer(proj, null)).toBe("[Answer]: A. Approve Plan");
 
     const part = engine(proj, kiro, ["next"]);
@@ -244,6 +256,7 @@ describe("one approval starts the build however the rules travel", () => {
     expect(ask.kind, JSON.stringify(ask)).toBe("ask");
     expect(ask.ask_type).toBe("plan-approval");
     reply(proj, "1");
+    recordApproval(proj, tools);
     expect(answer(proj, unit)).toBe("[Answer]: A. Approve Plan");
 
     const first = engine(proj, tools, ["next"]);
@@ -275,6 +288,7 @@ describe("one approval starts the build however the rules travel", () => {
     writePlan(proj, null);
     expect(followParts(proj, tools, engine(proj, tools, ["next"])).kind).toBe("ask");
     reply(proj, "1");
+    recordApproval(proj, tools);
     writePlan(proj, null, "- [ ] Step 2: add a fast path\n");
     const first = engine(proj, tools, ["next"]);
     expect(first, JSON.stringify(first)).toMatchObject({ kind: "load-steering", part: 1 });

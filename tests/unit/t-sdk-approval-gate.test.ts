@@ -6,9 +6,10 @@
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
 } from "../harness/test-budget.ts";
-import { afterEach, describe, expect, mock, test, setDefaultTimeout } from "bun:test";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, mock, test, setDefaultTimeout } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import type { SDKMessage, query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type {
   CapturedAskUserQuestion,
@@ -17,6 +18,7 @@ import type {
 import {
   cleanupTestProject,
   createTestProject,
+  runOrchestrateNext,
   seedStateFile,
   seededAuditShard,
   seededRecordDir,
@@ -34,12 +36,20 @@ let scenario: (input: QueryInput) => AsyncGenerator<SDKMessage> = (): AsyncGener
 mock.module("@anthropic-ai/claude-agent-sdk", () => ({
   query: (input: QueryInput) => scenario(input),
 }));
+// The SDK drive starts the claude first on PATH, on the model the run names; the transport is mocked, so stand-ins do.
+const claudeBin = mkdtempSync(join(tmpdir(), "aidlc-sdk-gate-claude-"));
+writeFileSync(join(claudeBin, process.platform === "win32" ? "claude.exe" : "claude"), "", { mode: 0o755 });
+process.env.PATH = `${claudeBin}${delimiter}${process.env.PATH ?? ""}`;
+process.env.ANTHROPIC_DEFAULT_OPUS_MODEL = "stand-in-model";
+afterAll(() => rmSync(claudeBin, { recursive: true, force: true }));
 const {
+  buildAnswers,
   driveAidlc,
   prepareSdkStageFixture,
   stageApprovalQuestionBoundary,
 } = await import("../harness/sdk-drive.ts");
 const { assertResultOk } = await import("../harness/assert.ts");
+const { askedBeforeCreation, newWorkAskedInChat } = await import("../harness/golden-journey.ts");
 
 const STAGE = "reverse-engineering";
 const TS = "2026-01-01T00:00:00Z";
@@ -529,5 +539,92 @@ describe("the answer stream stays open while subagents still run", () => {
     expect(driven.resultEvent?.subtype).toBe("success");
     // The earlier success does not make the timed-out run pass.
     expect(() => assertResultOk(driven)).toThrow("the drive timed out");
+  });
+});
+
+describe("the engine's question about new work, put in chat", () => {
+  const NEXT = "bun .claude/tools/aidlc.ts engine orchestrate next";
+  const CREATED = "State initialized:";
+  const said = (text: string) => message({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  const bash = (id: string, command: string) => message({
+    type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] },
+  });
+  const printed = (id: string, content: string) => message({
+    type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content }] },
+  });
+  const reminder = () => message({
+    type: "system", subtype: "hook_response", hook_event: "Stop", outcome: "success",
+    stdout: JSON.stringify({ decision: "block", reason: "A question is open." }),
+  });
+
+  /** One drive in which the agent puts the question in chat, and once more after the reminder when `again` is set. */
+  async function drive(again: boolean) {
+    const project = setupIntegrationProject({ withState: "state-mid-ideation.md" });
+    projects.push(project);
+    const ask = runOrchestrateNext(join(project, ".claude", "tools", "aidlc-orchestrate.ts"), project,
+      ["--scope", "poc", "build a seating chart for the spring fair"], { cwd: project, env: process.env });
+    const choices = ask.directive?.choices as { label: string }[];
+    const question = ["> Where does the seating chart belong?", ">", ...choices.map(({ label }, at) => `> ${at + 1}. **${label}**`)].join("\n");
+    const typed: unknown[] = [];
+    scenario = async function* (input) {
+      const prompts = (input.prompt as AsyncIterable<{ message: { content: unknown } }>)[Symbol.asyncIterator]();
+      typed.push((await prompts.next()).value?.message.content);
+      yield said("Let me look at what is under way.");
+      yield bash("next", `${NEXT} --scope poc`);
+      yield printed("next", ask.stdout);
+      yield said(question);
+      if (again) {
+        yield reminder();
+        yield said(question);
+      }
+      yield success();
+      const reply = await prompts.next();
+      if (reply.done) return;
+      typed.push(reply.value.message.content);
+      yield bash("create", "bun .claude/tools/aidlc.ts engine intent create");
+      yield printed("create", `${CREATED} seating-chart`);
+    };
+    const driven = await driveAidlc("/aidlc build a seating chart", {
+      projectDir: project,
+      captureStopHooks: true,
+      nextMessage: (turn) => (newWorkAskedInChat(turn.agentWords ?? []).length > 0 ? "a separate new piece of work" : undefined),
+      stopAfterToolResult: { toolName: "Bash", resultIncludes: CREATED },
+    });
+    return { driven, typed };
+  }
+
+  test("the person answers it in words and the work is created after their answer", async () => {
+    const { driven, typed } = await drive(false);
+    expect(typed).toEqual(["/aidlc build a seating chart", "a separate new piece of work"]);
+    expect(driven.stoppedAfterToolResult).toBe(true);
+    expect(newWorkAskedInChat(driven.agentWords ?? [])).toEqual([1]);
+    expect(askedBeforeCreation(driven, CREATED)).toBe(true);
+  });
+
+  test("put again after the end-of-turn reminder, the drive shows it was asked twice", async () => {
+    const { driven } = await drive(true);
+    expect(newWorkAskedInChat(driven.agentWords ?? [])).toEqual([1, 1]);
+  });
+});
+
+describe("the test person's decision does not move with the box's order", () => {
+  test.each([
+    [["Approve", "Request Changes"]],
+    [["Request Changes", "Approve"]],
+    [["Request Changes", "Approve", "Add User Stories"]],
+    [["Approve, and add User Stories next", "Approve", "Request Changes"]],
+  ])("the default person approves the gate: %j", (labels) => {
+    const asked = approval();
+    asked.questions[0].options = labels.map((label) => ({ label }));
+    expect(buildAnswers(asked.questions, "default", 0)).toEqual({ [asked.questions[0].question]: "Approve" });
+  });
+
+  test("the gate is the gate whatever order the box shows its choices in", async () => {
+    const project = positionedProject();
+    const gate = await stageApprovalQuestionBoundary(project, STAGE);
+    holdGate(project);
+    expect(gate.matches(menu("Approval", ["Request Changes", "Approve"], "Review the reverse-engineering artifacts."))).toBe(true);
+    expect(gate.matches(menu("Approval", ["Approve", "Request Changes", "Add User Stories"], "Review the artifacts."))).toBe(true);
+    expect(gate.matches(menu("Approval", ["Approve", "Add User Stories"], "Review the artifacts."))).toBe(false);
   });
 });

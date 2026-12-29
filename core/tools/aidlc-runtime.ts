@@ -24,10 +24,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import { unitStageDiaryTexts, withoutWaveCopies } from "./aidlc-stage-diary.ts";
 import {
+  docsRoot,
   errorMessage,
   findAllEvents,
   getField,
+  isPerUnitStage,
   loadStageGraph,
   memoryFilePath,
   parseBoltDag,
@@ -66,7 +69,7 @@ interface MemoryBreakdown {
 interface SensorFiring {
   id: string;
   fire_id: string; // 8-hex correlator emitted by the sensor dispatcher on every row
-  result: "passed" | "failed" | "budget-override" | "incomplete"; // 4-state: the dispatcher's three terminals + the orphan "incomplete"
+  result: "passed" | "failed" | "could-not-run" | "budget-override" | "incomplete"; // 5-state: the dispatcher's four terminals + the orphan "incomplete"
   ts: string; // FIRED row's timestamp
   detail_path?: string;
 }
@@ -257,11 +260,11 @@ function buildWorkflowHeader(
 
 // Build a phase-by-slug lookup from stage-graph.json. Reuses the
 // in-memory cache; no per-compile re-parse.
-function buildPhaseMap(): Map<string, { phase: string; agent: string }> {
+function buildPhaseMap(): Map<string, { phase: string; agent: string; perUnit: boolean }> {
   const stages = loadStageGraph();
-  const map = new Map<string, { phase: string; agent: string }>();
+  const map = new Map<string, { phase: string; agent: string; perUnit: boolean }>();
   for (const s of stages) {
-    map.set(s.slug, { phase: s.phase, agent: s.lead_agent });
+    map.set(s.slug, { phase: s.phase, agent: s.lead_agent, perUnit: isPerUnitStage(s) });
   }
   return map;
 }
@@ -269,25 +272,33 @@ function buildPhaseMap(): Map<string, { phase: string; agent: string }> {
 // Read memory.md for a stage and return entries + breakdown. Returns
 // null/null when the file does not exist (backfill rule for stages
 // that completed before memory.md tracking shipped); zero counts when
-// the file exists but has no entries.
+// the file exists but has no entries. A per-Unit stage's notes are in each
+// Unit's own diary, and in the stage diary of work started before they moved
+// there: all of them count.
 function readMemory(
   projectDir: string,
   phase: string,
-  stageSlug: string
+  stageSlug: string,
+  perUnit: boolean
 ): { memory_entries: number | null; memory_breakdown: MemoryBreakdown | null } {
   const path = memoryFilePath(projectDir, phase, stageSlug);
-  if (!existsSync(path)) {
+  const texts = perUnit ? unitStageDiaryTexts(docsRoot(projectDir), stageSlug, null) : [];
+  if (existsSync(path)) {
+    const raw = readFileSync(path, "utf-8");
+    texts.push(perUnit ? withoutWaveCopies(raw) : raw);
+  }
+  if (texts.length === 0) {
     return { memory_entries: null, memory_breakdown: null };
   }
-  const raw = readFileSync(path, "utf-8");
-  const parsed = parseMemoryHeadings(raw);
+  const parsed = texts.map(parseMemoryHeadings);
+  const sum = (key: keyof MemoryBreakdown | "total") => parsed.reduce((n, p) => n + p[key], 0);
   return {
-    memory_entries: parsed.total,
+    memory_entries: sum("total"),
     memory_breakdown: {
-      interpretations: parsed.interpretations,
-      deviations: parsed.deviations,
-      tradeoffs: parsed.tradeoffs,
-      open_questions: parsed.open_questions,
+      interpretations: sum("interpretations"),
+      deviations: sum("deviations"),
+      tradeoffs: sum("tradeoffs"),
+      open_questions: sum("open_questions"),
     },
   };
 }
@@ -365,7 +376,7 @@ function compile(opts: CompileOptions): { skipped?: string; written?: string } {
     const phaseInfo = phaseMap.get(slug);
     if (!phaseInfo) continue; // unknown slug — skip rather than fail
 
-    const memory = readMemory(projectDir, phaseInfo.phase, slug);
+    const memory = readMemory(projectDir, phaseInfo.phase, slug, phaseInfo.perUnit);
     const outcome: RuntimeStage["outcome"] =
       entry.completed_at !== null ? "approved" : "pending";
 
@@ -443,7 +454,7 @@ function compile(opts: CompileOptions): { skipped?: string; written?: string } {
   const allBoltFailedEvents = findAllEvents(audit, "BOLT_FAILED");
 
   // Helper: read a field's value from an audit row block. Mirrors
-  // getField's discipline in aidlc-lib.ts (single-line match,
+  // getField's discipline in aidlc-record-core.ts (single-line match,
   // [ \t]* not \s*) without the dynamic-regexp pattern — callers pass
   // hard-coded field names but the helper is line-scanned to keep ReDoS
   // surface zero. Block format: lines of `**FieldName**: value`.
@@ -571,6 +582,7 @@ function compile(opts: CompileOptions): { skipped?: string; written?: string } {
   const firedRows = findAllEvents(audit, "SENSOR_FIRED");
   const passedRows = findAllEvents(audit, "SENSOR_PASSED");
   const failedRows = findAllEvents(audit, "SENSOR_FAILED");
+  const couldNotRunRows = findAllEvents(audit, "SENSOR_COULD_NOT_RUN");
   const budgetRows = findAllEvents(audit, "SENSOR_BUDGET_OVERRIDE");
   const ruleLearnedRows = findAllEvents(audit, "RULE_LEARNED");
   const sensorProposedRows = findAllEvents(audit, "SENSOR_PROPOSED");
@@ -578,7 +590,7 @@ function compile(opts: CompileOptions): { skipped?: string; written?: string } {
   // Map fire_id → terminal row. Duplicate fire_id across two terminals →
   // latest-ts wins (log to stderr). The literal terminal result is carried
   // alongside so the per-stage pairing reads it without re-deriving.
-  type TerminalKind = "passed" | "failed" | "budget-override";
+  type TerminalKind = "passed" | "failed" | "could-not-run" | "budget-override";
   const terminalByFireId = new Map<
     string,
     { kind: TerminalKind; ts: string; detail_path?: string }
@@ -612,6 +624,7 @@ function compile(opts: CompileOptions): { skipped?: string; written?: string } {
   };
   recordTerminal(passedRows, "passed");
   recordTerminal(failedRows, "failed");
+  recordTerminal(couldNotRunRows, "could-not-run");
   recordTerminal(budgetRows, "budget-override");
 
   // baseline_ts = MAX timestamp across all audit rows in this compile.
@@ -620,7 +633,7 @@ function compile(opts: CompileOptions): { skipped?: string; written?: string } {
   for (const ev of findAllEvents(audit, "STAGE_STARTED")) {
     if (ev.timestamp > baselineTs) baselineTs = ev.timestamp;
   }
-  for (const rows of [firedRows, passedRows, failedRows, budgetRows]) {
+  for (const rows of [firedRows, passedRows, failedRows, couldNotRunRows, budgetRows]) {
     for (const ev of rows) {
       if (ev.timestamp > baselineTs) baselineTs = ev.timestamp;
     }
@@ -916,6 +929,7 @@ interface RuntimeSummary {
     total: number;
     passed: number;
     failed: number;
+    could_not_run: number;
     budget_override: number;
     incomplete: number;
   };
@@ -963,6 +977,7 @@ function summarize(projectDir: string): RuntimeSummary | null {
     total: 0,
     passed: 0,
     failed: 0,
+    could_not_run: 0,
     budget_override: 0,
     incomplete: 0,
   };
@@ -1010,6 +1025,7 @@ function summarize(projectDir: string): RuntimeSummary | null {
         sensors.total++;
         if (f.result === "passed") sensors.passed++;
         else if (f.result === "failed") sensors.failed++;
+        else if (f.result === "could-not-run") sensors.could_not_run++;
         else if (f.result === "budget-override") sensors.budget_override++;
         else sensors.incomplete++;
       }
@@ -1096,6 +1112,7 @@ Sensors
   Fired:            ${s.sensors.total}
   Passed:           ${s.sensors.passed}
   Failed:           ${s.sensors.failed}
+  Could not run:    ${s.sensors.could_not_run}
   Budget-override:  ${s.sensors.budget_override}
   Incomplete:       ${s.sensors.incomplete}
 
@@ -1401,7 +1418,7 @@ const handleSummary: SubcommandHandler = (rest, projectDir) => {
   const summary = summarize(projectDir);
   if (!summary) {
     process.stderr.write(
-      "aidlc-runtime summary: no runtime-graph.json found — run a workflow first\n"
+      "aidlc-runtime summary: no runtime-graph.json found - run a workflow first\n"
     );
     process.exit(1);
   }
@@ -1446,7 +1463,7 @@ export function main(argv: string[]): void {
     const { projectDirArg, rest: argsAfterStrip } = stripProjectDir(argv);
 
     const [cmd, ...subargs] = argsAfterStrip;
-    if (cmd === "--help" || cmd === "-h") {
+    if (cmd === "--help" || cmd === "-h" || subargs.includes("--help") || subargs.includes("-h")) {
       printHelp();
       return;
     }

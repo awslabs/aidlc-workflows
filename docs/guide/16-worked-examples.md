@@ -50,7 +50,7 @@ The 3 Initialization stages run as a single deterministic tool call (`aidlc-util
 - **0.2 Workspace Detection** — Rule-based scan identifies Java 17, Spring Boot 3.2, Maven, brownfield project
 - **0.3 State Init** — Initializes `aidlc-state.md` with scope `bugfix`, depth `Minimal`, and the domain stages marked for execution
 
-> Setting up a bugfix workflow for this: 6 stages, 6 approval gates.
+> Setting up the bugfix workflow for this: 6 stages, 6 approval gates.
 
 ### Stage 2.1 — Reverse Engineering
 
@@ -165,8 +165,7 @@ aidlc/spaces/default/
     inception/
       requirements-analysis/ # requirements.md + questions
     construction/
-      bugfix-null-display-name/
-        code-generation/     # plan + summary
+      code-generation/       # plan + summary
       build-and-test/        # instructions + test results
     operation/
       deployment-pipeline/   # CD config + strategy + rollback runbook
@@ -207,7 +206,7 @@ This example builds a notification service for a task management application. Th
 
 The 3 Initialization stages run automatically inside `aidlc-utility intent-create`. Workspace Detection identifies: TypeScript, Node.js 20, Express, PostgreSQL, brownfield project with existing task and user services.
 
-> Setting up a feature workflow for this: 30 stages, 30 approval gates, 5 stages repeat per unit of work in Construction.
+> Setting up the feature workflow for this: 30 stages, 30 approval gates, 5 stages repeat per unit of work in Construction.
 
 ### Ideation Phase (stages 1.1-1.7)
 
@@ -351,6 +350,12 @@ recorded command through verification:
 ```bash
 aidlc engine bolt checkpoint --action verify --unit "notification-core" --kind skeleton
 ```
+
+For a longer project check, add `--timeout-ms 3600000` to `--action verify`
+(one hour). The default is 30 minutes; the value must be a positive integer
+of at most 2,147,483,647 milliseconds. A timeout retires the owned process
+group/tree and records a failed verification, reporting incomplete cleanup if
+it cannot confirm termination. See the [timeout contract](../reference/12-state-machine.md#construction-checkpoint-verification-timeout).
 
 Only after `verify` reports `verified: true` and the current checkpoint has
 `ready: true` does the conductor open its session-bound approval question:

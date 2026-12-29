@@ -1,4 +1,5 @@
 // covers: function:harnessDirectiveLimit, function:releasedHarnessData, function:directiveLimitFor, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:continue
+// covers: subcommand:aidlc-state:unit
 //
 // #1411: VS Code's Copilot `run_in_terminal` tool keeps a command result whole
 // only up to 20,000 characters (MAX_OUTPUT_LENGTH in microsoft/vscode
@@ -27,6 +28,23 @@
 // reads that project file, so after `aidlc update` it takes the budget from the
 // copy of the same harness in the runtime it ships beside itself. A Bun engine
 // reads all of its data from its own tree, so it needs nothing more.
+//
+// `unit start` asks which Unit the engine routes with a `next` of its own
+// (AIDLC_ROUTE_CHECK=1) and reads the answer off its pipe. That `next` skips
+// the rules delivery, so it prints the whole step: the conductor persona on the
+// workflow's opening stage, and a lead persona the agent's step lists as a file
+// once a team has grown it. No host shows that print, so the next cases pin
+// that a step the agent was handed whole starts its Unit, on Copilot and past
+// the common limit on Claude.
+//
+// Building the Units in parallel (swarm) hands a wave of them out on one step,
+// as many as the step can hold. The conductor persona goes ahead of that step
+// when it does not fit beside it, and the step lists the lead's persona as a
+// file, so neither takes room from the Units: on the opening stage the wave
+// holds both of the fixture's Units, and a step too long for even one is the
+// size error that says what to change. A wave picked up again with the
+// person's kept replies holds fewer Units, so the step that carries their
+// words still goes out.
 
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -47,10 +65,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AGENT_RULES_HEADING,
+  agentRulesLabel,
   cleanupTestProject,
   createTestProject,
   FIXTURES_DIR,
   REPO_ROOT,
+  seedAnsweredUnitQuestions,
+  seedBoltDag,
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
@@ -81,6 +103,8 @@ type RuleContent = { path: string; text: string };
 type Printed = {
   kind: string;
   stage?: string;
+  unit?: string;
+  lead_persona?: string;
   part?: number;
   parts?: number;
   receipt?: string;
@@ -90,6 +114,9 @@ type Printed = {
   conductor_persona?: string;
   inline_context_paths?: string[];
   message?: string;
+  wave?: { entries: Array<{ unit: string }> };
+  kept_replies?: unknown;
+  questions_only?: boolean;
 };
 type Delivery = {
   stage: string;
@@ -140,11 +167,12 @@ function stateAt(stage: string): string {
 }
 
 // A team's memory grown past one message: 20 sections of 1,500 characters
-// appended to the shipped org.md (about 30 KB more rule text).
-function inflateMemory(proj: string): void {
+// appended to the shipped org.md (about 30 KB more rule text). Fewer sections
+// give a team a few rules of its own beside the shipped ones.
+function inflateMemory(proj: string, sections = 20): void {
   appendFileSync(
     join(proj, "aidlc", "spaces", "default", "memory", "org.md"),
-    Array.from({ length: 20 }, (_, index) => `\n## Team practice ${index}\n${"x".repeat(1500)}\n`).join(""),
+    Array.from({ length: sections }, (_, index) => `\n## Team practice ${index}\n${"x".repeat(1500)}\n`).join(""),
   );
 }
 
@@ -528,7 +556,9 @@ describe("t-copilot-directive-budget: every Copilot directive fits VS Code's ter
     const memory = join(proj, "aidlc", "spaces", "default", "memory");
     writeFileSync(join(memory, "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
     writeFileSync(join(memory, "phases", "ideation.md"), "# Ideation\n\nAsk before assuming.\n");
-    addKnowledge(proj, ".aidlc", "aidlc-product-agent", 110);
+    // Short of the 110 files the case above uses, so AI-DLC's own rules, which
+    // every step carries, still fit beside the step once the persona has gone.
+    addKnowledge(proj, ".aidlc", "aidlc-product-agent", 40);
     const delivery = await deliverIn(proj, ".aidlc", "intent-capture");
     expectWholeDeliveries([delivery]);
     const [persona, stage] = delivery.results.map(({ directive }) => directive);
@@ -588,10 +618,49 @@ describe("t-copilot-directive-budget: every Copilot directive fits VS Code's ter
     expect(kinds(stock.find(({ stage }) => stage === "functional-design"))).toEqual(["load-steering", "run-stage"]);
     expect(kinds(stock.find(({ stage }) => stage === "requirements-analysis"))).toEqual(["load-steering", "run-stage"]);
     expect(existsSync(join(CLAUDE_ROOT, ".claude"))).toBe(true);
-    const claude = await deliver(CLAUDE_ROOT, ".claude", "requirements-analysis", false);
+    // With a few rules of the team's own, the step is longer than Copilot's
+    // limit, and on Claude it is still one message.
+    const claudeProject = projectFor(CLAUDE_ROOT, ".claude", "requirements-analysis", false);
+    inflateMemory(claudeProject, A_FEW_TEAM_RULES);
+    const claude = await deliverIn(claudeProject, ".claude", "requirements-analysis");
     expect(kinds(claude)).toEqual(["run-stage"]);
     expect(claude.final.rules_content?.length ?? 0).toBeGreaterThan(0);
     expect(Buffer.byteLength(claude.results[0]?.stdout ?? "", "utf-8")).toBeGreaterThan(copilotBudget());
+  });
+
+  // Reverse Engineering's step names each link's exact command for every
+  // registered repo. A workspace of many repos still gets its step: the
+  // commands ride for as many whole repos as fit, in order, and a link left out
+  // gets its exact command from the next step or from its refusal (#2865).
+  test("Reverse Engineering for 60 registered repos fits, with whole per-repo link chains in order", async () => {
+    const proj = projectFor(COPILOT_ROOT, ".aidlc", "reverse-engineering", false);
+    const statePath = seededStateFile(proj);
+    writeFileSync(statePath, readFileSync(statePath, "utf-8").replace(/^- \*\*Scope\*\*: .*$/m, "- **Scope**: enterprise"));
+    const repos = Array.from({ length: 60 }, (_, index) => `svc-${String(index + 1).padStart(2, "0")}`);
+    const registry = join(proj, "aidlc", "spaces", "default", "intents", "intents.json");
+    const rows = JSON.parse(readFileSync(registry, "utf-8")) as Array<Record<string, unknown>>;
+    rows[0].repos = repos;
+    // Named by the person, so Reverse Engineering starts without asking which to read.
+    rows[0].repos_named = true;
+    writeFileSync(registry, `${JSON.stringify(rows, null, 2)}\n`);
+    for (const repo of repos) mkdirSync(join(proj, repo, "src"), { recursive: true });
+
+    const delivery = await deliverIn(proj, ".aidlc", "reverse-engineering");
+    expect(delivery.final.kind, delivery.final.message).toBe("run-stage");
+    for (const { stdout } of delivery.results) {
+      expect(Buffer.byteLength(stdout, "utf-8")).toBeLessThanOrEqual(copilotBudget());
+    }
+    const pipeline = (delivery.final as { pipeline?: { links: string[]; record: Array<{ link: string; repo?: string }> } })
+      .pipeline;
+    const links = pipeline?.links ?? [];
+    expect(links).toEqual(["aidlc-developer-agent", "aidlc-architect-agent"]);
+    const record = pipeline?.record ?? [];
+    expect(record.length).toBeGreaterThan(0);
+    expect(record.length).toBeLessThan(repos.length * links.length);
+    expect(record.length % links.length).toBe(0);
+    expect(record.map(({ link, repo }) => `${repo}:${link}`)).toEqual(
+      repos.slice(0, record.length / links.length).flatMap((repo) => links.map((link) => `${repo}:${link}`)),
+    );
   });
 });
 
@@ -610,9 +679,11 @@ describe("t-copilot-directive-budget: a workflow already under way when AI-DLC i
     const proj = releasedProject("functional-design", (data) => {
       data.directiveMaxBytes = own;
     });
+    // A few rules of the team's own make the rules longer than one part under
+    // the project's own budget; under the release's 19,000 bytes they are one.
+    inflateMemory(proj, 5);
     const { results } = await deliverIn(proj, ".aidlc", "functional-design", nativeEngine(nativeRelease("shipped")));
     for (const { stdout } of results) expect(Buffer.byteLength(stdout, "utf-8")).toBeLessThanOrEqual(own);
-    // Under the release's 19,000 bytes the shipped rules would be one part.
     expect(results[0]?.directive.parts ?? 0).toBeGreaterThan(1);
   });
 
@@ -674,6 +745,8 @@ describe("t-copilot-directive-budget: a workflow already under way when AI-DLC i
     ] as const;
     for (const { runtime, change } of cases) {
       const proj = releasedProject("requirements-analysis", change);
+      // A few rules of the team's own: a step longer than Copilot's limit, one message under the old one.
+      inflateMemory(proj, A_FEW_TEAM_RULES);
       const { results, final } = await deliverIn(proj, ".aidlc", "requirements-analysis", nativeEngine(nativeRelease(runtime)));
       expect(results.map(({ directive }) => directive.kind), runtime).toEqual(["run-stage"]);
       expect(final.rules_content?.length ?? 0, runtime).toBeGreaterThan(0);
@@ -760,6 +833,14 @@ function reply(proj: string, prompt: string): void {
   expect(status, out).toBe(0);
 }
 
+// The agent's record of the choice it read from the person's reply.
+function agentRecords(proj: string, choice: string): void {
+  const { status, out } = copilotTool(proj, ["tools", "aidlc-log.ts"], [
+    "answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", choice, "--project-dir", proj,
+  ]);
+  expect(status, out).toBe(0);
+}
+
 // The agent writes the code the plan names; the plan approval guard decides.
 function writeCode(proj: string): { status: number; out: string } {
   return copilotTool(proj, ["hooks", "aidlc-plan-approval-guard.ts"], [], JSON.stringify({
@@ -807,18 +888,23 @@ async function codeGenerationStep(proj: string, first: string[]): Promise<CodeGe
   throw new Error("code-generation: steering did not end in 20 hops");
 }
 
+// A team's own few rules beside the shipped ones: enough that Code Generation's
+// rules no longer ride with its build on Copilot, and still one part.
+const A_FEW_TEAM_RULES = 3;
+
 describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan Approval on Copilot (#1411)", () => {
-  for (const memory of ["stock", "grown"] as const) {
+  for (const memory of ["light", "grown"] as const) {
     test(`approved once, the plan is built after its rules parts and is not asked about again (${memory} memory)`, async () => {
       const proj = codeGenerationProject("on");
-      if (memory === "grown") inflateMemory(proj);
+      inflateMemory(proj, memory === "grown" ? 20 : A_FEW_TEAM_RULES);
       const asked = await codeGenerationStep(proj, ["next"]);
       expect(asked.at(-1), JSON.stringify(asked.at(-1))).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
       expect(buildAllowed(proj)).toBe(false);
       reply(proj, "1");
+      agentRecords(proj, "Approve Plan");
       const approved = () => readFileSync(join(codeGenerationDir(proj), "code-generation-questions.md"), "utf-8");
       expect(approved()).toContain("[Answer]: A. Approve Plan");
-      // Even the stock rules do not fit beside the build under the budget.
+      // The rules do not fit beside the build under the budget.
       const engine = projectEngine(proj, ".aidlc");
       const step = async (args: string[]) => {
         const stdout = await orchestrate(proj, engine, args, LIVE_GUARDS);
@@ -827,7 +913,7 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
       };
       const part = await step(["next"]);
       expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", part: 1 });
-      if (memory === "stock") expect(part.parts).toBe(1);
+      if (memory === "light") expect(part.parts).toBe(1);
       else expect(part.parts ?? 0).toBeGreaterThan(1);
       // An agent that starts building before it runs the `continue` is told to
       // run it, by the exact command, and nothing is written.
@@ -865,8 +951,25 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
     });
   }
 
+  test("with the rules as shipped, the approved build arrives in one message that holds every rule once", async () => {
+    const proj = codeGenerationProject("on");
+    const asked = await codeGenerationStep(proj, ["next"]);
+    expect(asked.at(-1), JSON.stringify(asked.at(-1))).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
+    reply(proj, "1");
+    agentRecords(proj, "Approve Plan");
+    // AI-DLC's own rules, then org.md without the copy of them it carries.
+    const build = await codeGenerationStep(proj, ["next"]);
+    expect(build.map(({ kind }) => kind)).toEqual(["run-stage"]);
+    expect(build[0]?.plan_approval).toEqual({ status: "approved" });
+    const rules = build[0]?.rules_content ?? [];
+    expect(rules.map(({ path }) => path)).toEqual(build[0]?.rules_in_context ?? []);
+    expect(rules[0]?.path).toBe(agentRulesLabel(".aidlc"));
+    expect(rules.filter(({ text }) => text.includes(AGENT_RULES_HEADING)).length).toBe(1);
+  });
+
   test("with Plan Approval off, the build is handed over after the rules part with its record, so it can start", async () => {
     const proj = codeGenerationProject("off");
+    inflateMemory(proj, A_FEW_TEAM_RULES);
     const engine = projectEngine(proj, ".aidlc");
     const part = JSON.parse(await orchestrate(proj, engine, ["next"], LIVE_GUARDS)) as CodeGenDirective;
     expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", part: 1, parts: 1 });
@@ -890,10 +993,10 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
     expect(brief.status, brief.out).toBe(0);
     expect(buildAllowed(proj)).toBe(true);
   });
-  for (const memory of ["stock", "grown"] as const) {
+  for (const memory of ["light", "grown"] as const) {
     test(`with Plan Approval off, a handover whose record could not be written is finished by the next \`next\` (${memory} memory)`, async () => {
       const proj = codeGenerationProject("off");
-      if (memory === "grown") inflateMemory(proj);
+      inflateMemory(proj, memory === "grown" ? 20 : A_FEW_TEAM_RULES);
       const engine = projectEngine(proj, ".aidlc");
       let part = JSON.parse(await orchestrate(proj, engine, ["next"], LIVE_GUARDS)) as CodeGenDirective;
       expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", part: 1 });
@@ -926,4 +1029,170 @@ describe("t-copilot-directive-budget: Code Generation's rules in parts keep Plan
       expect(buildAllowed(proj)).toBe(true);
     });
   }
+});
+
+// A feature at Construction with two Units, built one at a time (or, with
+// "swarm", stage by stage and in parallel), Functional Design for alpha next.
+// "opening": no stage before it has finished, so its step carries the conductor
+// persona; "after-inception": Units Generation is done, as in a run that got here.
+function unitProject(
+  root: string,
+  harnessDir: string,
+  shape: "opening" | "after-inception",
+  policy = "off",
+  execution: "serial" | "swarm" = "serial",
+): string {
+  const proj = createTestProject();
+  projects.push(proj);
+  cpSync(join(root, harnessDir), join(proj, harnessDir), { recursive: true });
+  cpSync(join(root, "aidlc"), join(proj, "aidlc"), { recursive: true });
+  const construction = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"];
+  writeFileSync(seededStateFile(proj), [
+    "# AI-DLC State Tracking",
+    "## Project Information",
+    "- **Project**: Unit route",
+    "- **Project Type**: Greenfield",
+    "- **Project Type Source**: you",
+    "- **Scope**: feature",
+    "- **State Version**: 8",
+    "## Runtime State",
+    "- **Revision Count**: 0",
+    "- **Skeleton Stance**: off",
+    `- **Construction Iteration**: ${execution === "swarm" ? "stage-major" : "unit-major"}`,
+    "- **Unit Ownership**: solo",
+    "- **Construction Checkpoints**: enabled",
+    `- **Construction Execution**: ${execution}`,
+    "- **Construction Autonomy Mode**: gated",
+    "- **Review Override**: none",
+    `- **Guard Policy**: ${policy}`,
+    "## Scope Configuration",
+    "- **Stages to Execute**: all",
+    "- **Stages to Skip**: none",
+    "- **Depth**: Standard",
+    "- **Test Strategy**: Standard",
+    "## Stage Progress",
+    ...(shape === "after-inception" ? ["### INCEPTION PHASE", "- [x] units-generation \u2014 EXECUTE"] : []),
+    "### CONSTRUCTION PHASE",
+    ...construction.map((stage) => `- [${stage === "functional-design" ? "-" : " "}] ${stage} \u2014 EXECUTE`),
+    "- [ ] build-and-test \u2014 EXECUTE",
+    "## Current Status",
+    "- **Lifecycle Phase**: CONSTRUCTION",
+    "- **Current Stage**: functional-design",
+    "- **Status**: Running",
+    "",
+  ].join("\n"), "utf-8");
+  seedBoltDag(proj, ["alpha", "beta"]);
+  return proj;
+}
+
+// A team's own practices added to the lead's persona: 150 lines, about 10 KB.
+function growPersona(proj: string, harnessDir: string, agent: string, lines: number): void {
+  appendFileSync(
+    join(proj, harnessDir, "agents", `${agent}.md`),
+    `\n## Team practices\n${
+      Array.from({ length: lines }, (_, index) => `- Practice ${index}: keep the design notes short and name the trade-off.\n`)
+        .join("")
+    }`,
+  );
+}
+
+// The agent's own steps to alpha's Functional Design, then `unit start` as the
+// stage says. The route check `unit start` runs prints more than `limit`.
+async function startAlpha(proj: string, harnessDir: string, limit: number): Promise<Delivery> {
+  const delivery = await deliverIn(proj, harnessDir, "functional-design");
+  expect(delivery.final, JSON.stringify(delivery.final).slice(0, 400))
+    .toMatchObject({ kind: "run-stage", stage: "functional-design", unit: "alpha" });
+  const routed = await orchestrate(proj, projectEngine(proj, harnessDir), ["next"], { AIDLC_ROUTE_CHECK: "1" });
+  expect(Buffer.byteLength(routed, "utf-8")).toBeGreaterThan(limit);
+  const state: Engine = (args) => [process.execPath, join(proj, harnessDir, "tools", "aidlc-state.ts"), ...args];
+  const started = await runEngine(proj, state, ["unit", "start", "--stage", "functional-design", "--unit", "alpha"]);
+  expect(started.code, `${started.stdout}${started.stderr}`).toBe(0);
+  expect(JSON.parse(started.stdout)).toMatchObject({ emitted: "UNIT_STARTED", stage: "functional-design", unit: "alpha" });
+  return delivery;
+}
+
+describe("t-copilot-directive-budget: a Unit whose step is longer than one command result still starts", () => {
+  for (const policy of ["off", "relaxed", "strict"]) {
+    test(`the workflow's opening stage, with the conductor persona, starts its Unit (Guard Policy ${policy})`, async () => {
+      const proj = unitProject(COPILOT_ROOT, ".aidlc", "opening", policy);
+      const delivery = await startAlpha(proj, ".aidlc", copilotBudget());
+      expectWholeDeliveries([delivery]);
+      expect(delivery.results[0]?.directive.conductor_persona ?? "").toContain("conductor");
+    });
+  }
+
+  const teams: Array<[string, (proj: string) => void]> = [
+    ["a grown lead persona", (proj) => growPersona(proj, ".aidlc", "aidlc-architect-agent", 150)],
+    ["130 knowledge files for the lead", (proj) => addKnowledge(proj, ".aidlc", "aidlc-architect-agent", 130)],
+  ];
+  for (const [label, team] of teams) {
+    test(`after Inception, ${label}: the agent's step lists the persona and fits, and the Unit starts`, async () => {
+      const proj = unitProject(COPILOT_ROOT, ".aidlc", "after-inception");
+      team(proj);
+      const delivery = await startAlpha(proj, ".aidlc", copilotBudget());
+      expectWholeDeliveries([delivery]);
+      expect(delivery.final.lead_persona).toBeUndefined();
+    });
+  }
+
+  test("on Claude, a lead persona grown past the common limit still starts its Unit", async () => {
+    const proj = unitProject(CLAUDE_ROOT, ".claude", "after-inception");
+    growPersona(proj, ".claude", "aidlc-architect-agent", 300);
+    await startAlpha(proj, ".claude", 28 * 1024);
+  });
+});
+
+describe("t-copilot-directive-budget: building the Units in parallel hands them out within the budget", () => {
+  test("the workflow's opening stage lists both Units in its wave, and every part fits", async () => {
+    const proj = unitProject(COPILOT_ROOT, ".aidlc", "opening", "off", "swarm");
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
+    const delivery = await deliverIn(proj, ".aidlc", "functional-design");
+    expectWholeDeliveries([delivery]);
+    expect(delivery.final.wave?.entries.map(({ unit }) => unit)).toEqual(["alpha", "beta"]);
+    // On a part of its own or on the step itself, whichever fits, and once.
+    const personas = delivery.results.flatMap(({ directive }) => directive.conductor_persona ?? []);
+    expect(personas.length).toBe(1);
+    expect(personas[0]).toContain("conductor");
+  });
+
+  test("a wave step too long for even one Unit is the size error that says what to change", async () => {
+    const own = 9_000;
+    const proj = unitProject(COPILOT_ROOT, ".aidlc", "opening", "off", "swarm");
+    addKnowledge(proj, ".aidlc", "aidlc-architect-agent", 110);
+    const path = join(proj, ".aidlc", "tools", "data", "harness.json");
+    writeFileSync(path, `${JSON.stringify({ ...shippedHarnessData(join(proj, ".aidlc")), directiveMaxBytes: own }, null, 2)}\n`);
+    const { results, final } = await deliverIn(proj, ".aidlc", "functional-design");
+    expect(results.map(({ directive }) => directive.kind)).toEqual(["error"]);
+    for (const { stdout } of results) expect(Buffer.byteLength(stdout, "utf-8")).toBeLessThanOrEqual(own);
+    expect(final.message).toContain(`GitHub Copilot shows at most ${own} bytes`);
+    expect(final.message).toContain("knowledge files");
+  });
+
+  test("a Unit's questions picked up with the person's kept replies still go out before its wave", async () => {
+    const proj = unitProject(COPILOT_ROOT, ".aidlc", "after-inception", "off", "swarm");
+    const units = Array.from({ length: 12 }, (_, index) => `unit-${String(index).padStart(2, "0")}`);
+    seedBoltDag(proj, units);
+    seedAnsweredUnitQuestions(proj, "functional-design", units);
+    const first = await deliverIn(proj, ".aidlc", "functional-design");
+    expectWholeDeliveries([first]);
+    const handedOut = first.final.wave?.entries.length ?? 0;
+    expect(handedOut).toBeGreaterThan(1);
+    expect(handedOut).toBeLessThan(units.length);
+    // The first Unit's question is still blank: the person answered it in a
+    // chat that ended before the answer was written.
+    const dir = join(seededRecordDir(proj), "construction", "unit-00", "functional-design");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "functional-design-questions.md"),
+      "# Functional Design questions\n\n## Question 1\nWho runs it?\n\nA) A shop owner\nB) A developer\nX) Other\n\n[Answer]:\n",
+    );
+    reply(proj, `A, the shop owner. ${"They run it monthly from the terminal and want totals by month, refunds apart. ".repeat(15)}`);
+    const resumed = await deliverIn(proj, ".aidlc", "functional-design");
+    expectWholeDeliveries([resumed]);
+    expect(JSON.stringify(resumed.final.kept_replies ?? null)).toContain("A, the shop owner.");
+    // The open answer is unit-00's question step's, asked before the wave builds it.
+    expect(resumed.final.unit).toBe("unit-00");
+    expect(resumed.final.questions_only).toBe(true);
+    expect(resumed.final.wave).toBeUndefined();
+  });
 });

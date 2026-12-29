@@ -14,6 +14,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -170,7 +171,7 @@ describe("parseWorkspaceCommand", () => {
       noun: "intent",
       code: "missing-name",
       verb: "switch",
-      message: "Usage: aidlc intent switch <name>",
+      message: "Usage: /aidlc intent switch <name>",
     });
     expect(parseWorkspaceCommand(["intent", "create", "--scope", "poc", "--label", "x"])).toEqual({
       kind: "create-intent",
@@ -228,13 +229,13 @@ describe("parseWorkspaceCommand", () => {
       kind: "error",
       noun: "space",
       code: "missing-name",
-      message: "Usage: aidlc space create <name>",
+      message: "Usage: /aidlc space create <name>",
     });
     expect(parseWorkspaceCommand(["space", "switch"])).toMatchObject({
       kind: "error",
       noun: "space",
       code: "missing-name",
-      message: "Usage: aidlc space switch <name>",
+      message: "Usage: /aidlc space switch <name>",
     });
   });
 
@@ -270,6 +271,41 @@ describe("parseWorkspaceCommand", () => {
     });
   });
 
+  test("intent add-repo carries its --url, --reason and --person-words to the utility whole", () => {
+    const tokens = [
+      "intent", "add-repo", "payments",
+      "--url", "git@github.com:acme/payments.git",
+      "--reason", "the consent API",
+      "--person-words", "add payments",
+    ];
+    const command = parseWorkspaceCommand(tokens);
+    expect(command).toEqual({
+      kind: "add-repo",
+      noun: "intent",
+      name: "payments",
+      rest: tokens.slice(3),
+    });
+    expect(workspaceCommandUtilityArgv(command)).toEqual(tokens);
+  });
+
+  test("intent set-repos takes a list or --all and forwards verbatim", () => {
+    expect(parseWorkspaceCommand(["intent", "set-repos", "app-a,app-b"])).toEqual({
+      kind: "set-repos",
+      noun: "intent",
+      name: "app-a,app-b",
+      rest: [],
+    });
+    expect(workspaceCommandUtilityArgv({ kind: "set-repos", noun: "intent", name: "--all", rest: [] }))
+      .toEqual(["intent", "set-repos", "--all"]);
+    expect(parseWorkspaceCommand(["intent", "set-repos", "--all"])).toMatchObject({ kind: "set-repos", name: "--all" });
+    expect(parseWorkspaceCommand(["intent", "set-repos", "--json"])).toMatchObject({
+      kind: "error",
+      code: "missing-name",
+      verb: "set-repos",
+      message: "Usage: /aidlc intent set-repos <name,...|--all>",
+    });
+  });
+
   test("intent add-checkout / remove-checkout take a path and forward verbatim", () => {
     expect(parseWorkspaceCommand(["intent", "add-checkout", ".claude/worktrees/app"])).toEqual({
       kind: "add-checkout",
@@ -290,7 +326,34 @@ describe("parseWorkspaceCommand", () => {
       kind: "error",
       code: "missing-name",
       verb: "add-checkout",
-      message: "Usage: aidlc intent add-checkout <path>",
+      message: "Usage: /aidlc intent add-checkout <path>",
+    });
+  });
+
+  test("intent delete parses as a lifecycle command that forwards verbatim", () => {
+    const plain = parseWorkspaceCommand(["intent", "delete", "260903-old-spike"]);
+    expect(plain).toEqual({
+      kind: "delete",
+      noun: "intent",
+      name: "260903-old-spike",
+      rest: [],
+    });
+    expect(workspaceCommandUtilityArgv(plain)).toEqual(["intent", "delete", "260903-old-spike"]);
+    // No name is the usage error, never a switch to a record named "delete".
+    expect(parseWorkspaceCommand(["intent", "delete"])).toMatchObject({
+      kind: "error",
+      noun: "intent",
+      code: "missing-name",
+      verb: "delete",
+    });
+    // The yes rides along verbatim, and is never taken for the name.
+    const withYes = parseWorkspaceCommand(["intent", "delete", "260903-old-spike", "--yes"]);
+    expect(withYes).toEqual({ kind: "delete", noun: "intent", name: "260903-old-spike", rest: ["--yes"] });
+    expect(workspaceCommandUtilityArgv(withYes)).toEqual(["intent", "delete", "260903-old-spike", "--yes"]);
+    expect(parseWorkspaceCommand(["intent", "delete", "--yes"])).toMatchObject({
+      kind: "error",
+      code: "missing-name",
+      verb: "delete",
     });
   });
 
@@ -327,7 +390,7 @@ describe("parseWorkspaceCommand", () => {
         noun: "intent",
         code: "missing-name",
         verb,
-        message: `Usage: aidlc intent ${verb} <name>`,
+        message: `Usage: /aidlc intent ${verb} <name>`,
       });
       expect(parseWorkspaceCommand(["intent", verb, "--reason", "x"])).toMatchObject({
         kind: "error",
@@ -395,8 +458,10 @@ describe("parseWorkspaceCommand", () => {
       "create",
       "archive",
       "unarchive",
+      "delete",
       "add-repo",
       "remove-repo",
+      "set-repos",
       "add-checkout",
       "remove-checkout",
     ]);
@@ -462,11 +527,11 @@ describe("classifier and next parser parity", () => {
 
   test("parser errors agree between classifier and next", () => {
     const rows = [
-      { args: ["space", "create"], message: "Usage: aidlc space create <name>" },
-      { args: ["space", "switch"], message: "Usage: aidlc space switch <name>" },
-      { args: ["intent", "switch"], message: "Usage: aidlc intent switch <name>" },
-      { args: ["intent", "archive"], message: "Usage: aidlc intent archive <name>" },
-      { args: ["intent", "unarchive"], message: "Usage: aidlc intent unarchive <name>" },
+      { args: ["space", "create"], message: "Usage: /aidlc space create <name>" },
+      { args: ["space", "switch"], message: "Usage: /aidlc space switch <name>" },
+      { args: ["intent", "switch"], message: "Usage: /aidlc intent switch <name>" },
+      { args: ["intent", "archive"], message: "Usage: /aidlc intent archive <name>" },
+      { args: ["intent", "unarchive"], message: "Usage: /aidlc intent unarchive <name>" },
     ];
     for (const row of rows) {
       const cmd = classifyTerminalCommand(row.args);
@@ -589,7 +654,7 @@ describe("utility handlers and reservation chokepoints", () => {
   // whole, to read what the person meant (a mistyped verb or name, or something
   // the noun cannot do) and run that command, or ask them once.
   const INTENT_VERB_LIST =
-    "list, switch <name>, create, archive <name>, unarchive <name>, add-repo <name>, remove-repo <name>, add-checkout <path>, remove-checkout <path>";
+    "list, switch <name>, create, archive <name>, unarchive <name>, delete <name>, add-repo <name>, remove-repo <name>, set-repos <name,...>, add-checkout <path>, remove-checkout <path>";
   const SPACE_VERB_LIST = "list, switch <name>, create <name>";
   function activeIntentCursor(projectDir: string): string {
     const path = join(projectDir, "aidlc", "spaces", "default", "intents", "active-intent");
@@ -839,7 +904,7 @@ describe("utility handlers and reservation chokepoints", () => {
       // A shell has no agent to hand extra words to: the dispatcher says the usage line.
       const extra = runDispatcher(REPO_ROOT, ["engine", "intent", "show", "extra", "--project-dir", projectDir]);
       expect(extra.status).not.toBe(0);
-      expect(`${extra.stdout}${extra.stderr}`).toContain("Usage: aidlc intent switch <name>");
+      expect(`${extra.stdout}${extra.stderr}`).toContain("Usage: bun .claude/tools/aidlc.ts engine intent switch <name>");
       const made = scratchProject();
       try {
         expect(() => createIntent(made, "show", "default", "feature")).not.toThrow();
@@ -866,6 +931,52 @@ describe("utility handlers and reservation chokepoints", () => {
       } finally {
         cleanup(projectDir);
       }
+    }
+  });
+
+  test("space-create refuses a Windows device name on Windows, and on macOS and Linux makes it and says the risk once", () => {
+    // Windows keeps these names for devices, so git there cannot add the
+    // folder: refused. Elsewhere the space is made under its stored name, and
+    // the first line says what a teammate on Windows meets and the way back.
+    const stored: Record<string, string> = {
+      aux: "aux", Aux: "aux", AUX: "aux", CON: "con", "con.": "con", nul: "nul", prn: "prn", com1: "com1", LPT9: "lpt9",
+    };
+    for (const [raw, name] of Object.entries(stored)) {
+      const projectDir = scratchProject();
+      try {
+        const r = runUtility(projectDir, ["space-create", raw]);
+        const spaces = join(projectDir, "aidlc", "spaces");
+        if (process.platform === "win32") {
+          expect(r.status, raw).not.toBe(0);
+          expect(JSON.parse(r.stderr.trim().split("\n").at(-1) ?? "{}").error, raw).toBe(
+            `"${name}" is a device name on Windows, where git cannot add or check out a folder with that name. Pick another name, such as "${name}-team".`,
+          );
+          // Listed, not probed: on Windows a path that ends in a device name
+          // can answer "exists" with no folder there.
+          expect(existsSync(spaces) ? readdirSync(spaces) : [], raw).not.toContain(name);
+        } else {
+          expect(r.status, r.out).toBe(0);
+          expect(r.stdout.split("\n").slice(0, 3), raw).toEqual([
+            `Space created: ${name}. A teammate on Windows cannot check out a folder with this name; to pick another, delete aidlc/spaces/${name} and create it again.`,
+            "  memory/org.md (copied from default), team.md, project.md, phases/, templates/, codekb/, knowledge/",
+            `Switch to it with /aidlc space ${name}.`,
+          ]);
+          expect(existsSync(join(spaces, name)), raw).toBe(true);
+        }
+      } finally {
+        cleanup(projectDir);
+      }
+    }
+    // Only the whole name is a device: these are ordinary names everywhere.
+    const projectDir = scratchProject();
+    try {
+      for (const raw of ["console", "aux-team", "com10", "nullable"]) {
+        const r = runUtility(projectDir, ["space-create", raw]);
+        expect(r.status, r.out).toBe(0);
+        expect(r.stdout.split("\n")[0], raw).toBe(`Space created: ${raw}`);
+      }
+    } finally {
+      cleanup(projectDir);
     }
   });
 

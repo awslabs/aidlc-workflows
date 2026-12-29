@@ -57,9 +57,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -75,10 +77,10 @@ import {
   remainingOperationTimeoutMs,
   TestBudgetExhaustedError,
 } from "./test-budget.ts";
+import { type AgentWords, keepAgentWords, keepLegAudit } from "./leg-evidence.ts";
 import { PersonTurnLedger, unbackedFailure } from "./person-turns.ts";
 import type { PermissionRequest } from "./stock-permissions.ts";
 import { recordWindowsFolderHolderVerdict } from "./windows-folder-holders.ts";
-import { CI_BEDROCK_MODELS } from "../../scripts/ci-credential-broker.ts";
 
 const HARNESS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(HARNESS_DIR, "..", "..");
@@ -89,7 +91,6 @@ const SHIPPED_SETTINGS = join(
   ".claude",
   "settings.json",
 );
-const HARNESS_DEFAULT_MODEL = "opus[1m]";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -166,6 +167,8 @@ export interface DriveResult {
    * The whole prose when it asked nothing. Same DANGER as assistantText; for judging words, never for asserting bytes.
    */
   assistantTextBeforeFirstAsk?: string;
+  /** Each text the lead agent wrote, in order, with the tool results before it. For what was put to the person, never for asserting bytes. */
+  agentWords?: AgentWords[];
   /** The SDK's terminal result event, or undefined if the stream never ended. */
   resultEvent: ResultEvent | undefined;
   /** Contents of aidlc-docs/aidlc-state.md after the run, if it exists. */
@@ -190,6 +193,8 @@ export interface DriveResult {
   sessionStarts?: string[];
   /** What each UserPromptSubmit hook printed, when capturePromptHooks was set. */
   promptHooks?: string[];
+  /** What each SubagentStart hook printed (its name is `SubagentStart:<agent>`), when captureSubagentStartHooks was set. */
+  subagentStartHooks?: Array<{ hookName: string; stdout: string }>;
   /**
    * Every request Claude Code put to canUseTool other than AskUserQuestion:
    * what a person on the drive's permission mode and settings would be asked.
@@ -202,13 +207,80 @@ export interface DriveResult {
 // AnswerScript — declarative, structure-based question answering.
 //
 // Resolved against the STRUCTURED AskUserQuestion input (questions[].options),
-// never by screen-scraping rendered text. The default policy mirrors the tmux
-// "take the default" loop: pick option 1 for every question.
+// never by screen-scraping rendered text. The default person picks by label,
+// never by position (defaultChoice), so a box the agent shows in another
+// order gets the same decision.
 // ---------------------------------------------------------------------------
+
+/** The plain choice a person makes in each kind of menu, first match wins. */
+const PLAIN_CHOICES: RegExp[] = [
+  /^Approve Plans?\b/,
+  /^Guide me\b/i,
+  /^Looks correct\b/i,
+  /^Nothing to add\b/i,
+  /^Approve\b/,
+];
+
+/**
+ * The plain choice at an approval, a mode, a summary or a learnings question;
+ * the shortest of several, so "Approve" wins over "Approve, and add User
+ * Stories next".
+ */
+export function plainChoice(options: string[]): string | undefined {
+  for (const choice of PLAIN_CHOICES) {
+    const hits = options.filter((o) => choice.test(o));
+    if (hits.length > 0) return hits.reduce((a, b) => (b.length < a.length ? b : a));
+  }
+  return undefined;
+}
+
+export function recommended(options: string[]): string | undefined {
+  return options.find((o) => /recommended/i.test(o));
+}
+
+/** What the test person picks when the test names nothing: the plain choice, else the recommended one, else the first. */
+export function defaultChoice(options: string[]): string | undefined {
+  return plainChoice(options) ?? recommended(options) ?? options[0];
+}
+
+/** One list of a message, numbered 1 to k, and the rows between it and the list before (or the message's start). */
+export interface NumberedList {
+  above: string[];
+  choices: string[];
+}
+
+/**
+ * The numbered lists in a message's rows, each with at least two choices; null
+ * when a number is out of order. A wrapped choice is read as its first row: the
+ * rows right below a choice that are indented deeper than its number belong to
+ * it, so a last choice's second row is never read as part of the next question.
+ */
+export function numberedLists(rows: readonly string[]): NumberedList[] | null {
+  const lists: NumberedList[] = [];
+  let above: string[] = [];
+  let choiceIndent: number | undefined;
+  for (const row of rows) {
+    const option = /^(\s*)(\d+)\.\s+(\S.*?)\s*$/.exec(row);
+    if (!option) {
+      if (choiceIndent !== undefined && row.trim() !== "" && row.search(/\S/) > choiceIndent) continue;
+      choiceIndent = undefined;
+      above.push(row);
+      continue;
+    }
+    const label = option[3].replace(/\s+/g, " ");
+    const list = lists.at(-1);
+    if (option[2] === "1") lists.push({ above, choices: [label] });
+    else if (list && Number(option[2]) === list.choices.length + 1) list.choices.push(label);
+    else return null;
+    above = [];
+    choiceIndent = option[1].length;
+  }
+  return lists.every((list) => list.choices.length > 1) ? lists : null;
+}
 
 /** How a single question's answer is chosen. */
 export type AnswerSpec =
-  /** Pick the option at this 0-based index (default 0 / option 1). */
+  /** Pick the option at this 0-based index. */
   | { optionIndex: number }
   /** Pick the option whose label === this string exactly. */
   | { label: string }
@@ -221,11 +293,11 @@ export type AnswerSpec =
 
 /**
  * A declarative answer policy:
- *   - 'default'    — every question takes option 1 (index 0).
- *   - byHeader     — map a question's `header` (or `question` text) to a spec;
- *                    questions not matched fall back to option 1.
- *   - sequence     — answer the Nth AskUserQuestion menu (across the whole run)
- *                    with the Nth spec; menus past the array fall back to default.
+ *   - 'default': every question takes the default person's pick (defaultChoice).
+ *   - byHeader: map a question's `header` (or `question` text) to a spec;
+ *     questions not matched take the default pick.
+ *   - sequence: answer the Nth AskUserQuestion menu (across the whole run)
+ *     with the Nth spec; menus past the array take the default pick.
  *   - pick: a function chooses each question's answer as the person would,
  *     seeing the whole menu (a live journey's person script).
  *
@@ -238,25 +310,23 @@ export type AnswerScript =
   | { kind: "default" }
   | { kind: "byHeader"; map: Record<string, AnswerSpec>; fallback?: AnswerSpec }
   | { kind: "sequence"; specs: AnswerSpec[]; fallback?: AnswerSpec }
-  /** The person decides per question, seeing the whole menu; undefined takes option 1. */
+  /** The person decides per question, seeing the whole menu; undefined takes the default pick. */
   | { kind: "pick"; pick: (question: AskUserQuestionItem, menu: AskUserQuestionItem[], menuIndex: number) => AnswerSpec | undefined };
-
-const DEFAULT_SPEC: AnswerSpec = { optionIndex: 0 };
 
 /**
  * Resolve one AnswerSpec against a single question's options into the chosen
- * label (or label[] for multi). Falls back to option 1 if a spec can't match,
- * so the driver never stalls a run — a calibrator can detect the fallback by
- * comparing askedQuestions to the script.
+ * label (or label[] for multi). No spec, or a spec that can't match, takes
+ * the default pick, so the driver never stalls a run; a calibrator can detect
+ * the fallback by comparing askedQuestions to the script.
  */
-function resolveSpec(item: AskUserQuestionItem, spec: AnswerSpec): string | string[] {
+function resolveSpec(item: AskUserQuestionItem, spec: AnswerSpec | undefined): string | string[] {
   const labels = item.options.map((o) => o.label);
-  const pickIndex = (i: number): string => labels[i] ?? labels[0] ?? "";
-  const pickLabel = (l: string): string =>
-    labels.includes(l) ? l : (labels[0] ?? "");
-  const pickContains = (sub: string): string =>
-    labels.find((l) => l.includes(sub)) ?? labels[0] ?? "";
+  const fallback = defaultChoice(labels) ?? "";
+  const pickIndex = (i: number): string => labels[i] ?? fallback;
+  const pickLabel = (l: string): string => (labels.includes(l) ? l : fallback);
+  const pickContains = (sub: string): string => labels.find((l) => l.includes(sub)) ?? fallback;
 
+  if (spec === undefined) return fallback;
   if ("optionIndex" in spec) return pickIndex(spec.optionIndex);
   if ("label" in spec) return pickLabel(spec.label);
   if ("labelContains" in spec) return pickContains(spec.labelContains);
@@ -268,7 +338,7 @@ function resolveSpec(item: AskUserQuestionItem, spec: AnswerSpec): string | stri
       return pickContains(s.labelContains);
     });
   }
-  return pickIndex(0);
+  return fallback;
 }
 
 /**
@@ -286,14 +356,14 @@ export function buildAnswers(
 
   const answers: Record<string, string | string[]> = {};
   for (const q of questions) {
-    let spec: AnswerSpec = DEFAULT_SPEC;
+    let spec: AnswerSpec | undefined;
     if (norm.kind === "byHeader") {
       const key = q.header ?? q.question;
-      spec = norm.map[key] ?? norm.map[q.question] ?? norm.fallback ?? DEFAULT_SPEC;
+      spec = norm.map[key] ?? norm.map[q.question] ?? norm.fallback;
     } else if (norm.kind === "sequence") {
-      spec = norm.specs[menuIndex] ?? norm.fallback ?? DEFAULT_SPEC;
+      spec = norm.specs[menuIndex] ?? norm.fallback;
     } else if (norm.kind === "pick") {
-      spec = norm.pick(q, questions, menuIndex) ?? DEFAULT_SPEC;
+      spec = norm.pick(q, questions, menuIndex);
     }
     answers[q.question] = resolveSpec(q, spec);
   }
@@ -313,11 +383,13 @@ export function buildAnswers(
 export function separateWorkOptionIndex(options: AskUserQuestionItem["options"]): number {
   let at = options.findIndex((o) => /^yes\b/i.test(o.label));
   if (at < 0) at = options.findIndex((o) => /separate/i.test(o.label));
-  if (at < 0) {
-    at = options.findIndex((o) =>
-      /\bseparate\b/i.test(o.description ?? "") && !/\bnot (?:a |the )?separate\b/i.test(o.description ?? ""));
-  }
+  if (at < 0) at = options.findIndex((o) => offersSeparateWork(o.description ?? ""));
   return at;
+}
+
+/** Words that offer separate new work, never words that say it is not separate. */
+function offersSeparateWork(text: string): boolean {
+  return /\bseparate\b/i.test(text) && !/\bnot (?:a |the )?separate\b/i.test(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +443,7 @@ export function driveInput(prompt: string): DriveInput {
 }
 
 /** Claude Code's own result when the person picks a picker's "Chat about
- *  this" instead of an option (bundled CLI 2.1.158): no answer, and the agent
+ *  this" instead of an option: no answer, and the agent
  *  is told to ask what they want to clarify. */
 export function chatAboutThisResult(questions: AskUserQuestionItem[]): string {
   return `The user wants to clarify these questions.
@@ -449,14 +521,10 @@ export interface DriveOptions {
     | "dontAsk"
     | "auto";
   /**
-   * Explicit SDK model override. Defaults to the shipped dist/claude settings
-   * model so live harness runs exercise the same model pin users receive.
-   */
-  model?: string;
-  /**
    * settingSources for the SDK. Default ['project'] so live harness runs load
    * the copied shipped .claude/settings.json/CLAUDE.md but do not inherit the
-   * developer's user-level hooks or settings. Pass [] for SDK isolation, or
+   * developer's user-level hooks or settings (only their model names, when the
+   * run names no model: resolveDriveSdkSettings). Pass [] for SDK isolation, or
    * opt into ['project','local','user'] from focused calibration tests.
    * (sdk.d.ts)
    */
@@ -530,6 +598,8 @@ export interface DriveOptions {
   captureStopHooks?: boolean;
   /** Capture what every UserPromptSubmit hook printed into DriveResult.promptHooks. */
   capturePromptHooks?: boolean;
+  /** Capture what every SubagentStart hook printed into DriveResult.subagentStartHooks. */
+  captureSubagentStartHooks?: boolean;
   /**
    * End the drive, as a person closing the session would, as soon as this
    * returns true. Checked after every tool result with the results so far, so
@@ -548,6 +618,8 @@ export interface DriveTurnEnd {
   stopHooks: number;
   /** The assistant's prose so far (a prefix of DriveResult.assistantText): what the person had read when this turn ended. */
   assistantText: string;
+  /** The lead agent's texts so far (a prefix of DriveResult.agentWords). */
+  agentWords?: readonly AgentWords[];
 }
 
 /** One Stop hook run, from the SDK's hook_response event. */
@@ -561,14 +633,13 @@ export interface CapturedStopHook {
 }
 
 interface ClaudeSettings {
-  model?: unknown;
   env?: unknown;
 }
 
 interface DriveSdkSettings {
-  model?: string;
+  /** The Claude Code the drive starts: the first claude on the drive's own PATH. */
+  executable: string;
   env: Record<string, string>;
-  modelSource?: string;
 }
 
 function readClaudeSettings(path: string): ClaudeSettings | undefined {
@@ -588,45 +659,138 @@ function stringEnv(settings: ClaudeSettings | undefined): Record<string, string>
   return out;
 }
 
-function settingsModel(settings: ClaudeSettings | undefined): string | undefined {
-  return typeof settings?.model === "string" && settings.model.trim()
-    ? settings.model
-    : undefined;
-}
+// The suite often runs from inside a Claude Code session, which marks every
+// child process with CLAUDE_CODE_CHILD_SESSION. A Claude started with that
+// marker saves no transcript ("Transcript saving is off"), so the session under
+// test would not be the one a person starts. Every drive and TUI session starts
+// without it.
+export const LAUNCHING_SESSION_MARKERS = ["CLAUDE_CODE_CHILD_SESSION"];
 
-// A Claude Code session that launches the suite (it sets CLAUDECODE=1) passes
-// its own model defaults to every child. The SDK's bundled Claude Code resolves
-// `opus` from them, so a session model newer than that build turns every live
-// drive into a refused request. They are the session's, not the suite's: such a
-// run uses CI's pinned models when the drive's final provider is Bedrock, and
-// the bundled defaults otherwise. A run from any other shell, CI's included,
-// keeps its environment as it is.
-const SESSION_MODEL_ENV = Object.keys(CI_BEDROCK_MODELS.claude);
-
-function launchedFromClaudeSession(): boolean {
-  return process.env.CLAUDECODE === "1";
-}
-
-function processEnv(): Record<string, string> {
-  const fromSession = launchedFromClaudeSession();
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value !== "string" || (fromSession && SESSION_MODEL_ENV.includes(key))) continue;
-    out[key] = value;
+// Claude keeps .claude.json inside an explicit CLAUDE_CONFIG_DIR; without the
+// override it uses the legacy home-level file. Explicit inputs let synthetic
+// checks exercise the Windows preseed without changing the host environment.
+export function preseedClaudeOnboarding(
+  projectDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir: string = homedir(),
+  trustProject = true,
+): void {
+  try {
+    const configDir = env.CLAUDE_CONFIG_DIR || homeDir;
+    mkdirSync(configDir, { recursive: true });
+    const cfgPath = join(configDir, ".claude.json");
+    let cfg: Record<string, unknown> = {};
+    if (existsSync(cfgPath)) {
+      try {
+        cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
+      } catch {
+        cfg = {};
+      }
+    }
+    cfg.hasCompletedOnboarding = true;
+    if (trustProject) {
+      const projects =
+        (cfg.projects as Record<string, unknown> | undefined) ?? {};
+      // Forward-slash key: Claude normalises project paths this way.
+      const key = projectDir.replaceAll("\\", "/");
+      if (!(key in projects)) projects[key] = { hasTrustDialogAccepted: true };
+      cfg.projects = projects;
+    }
+    // A freshly created profile file can be briefly refused on Windows (a
+    // scanner or indexer holding it); a lost preseed shows Claude's first-run
+    // chooser instead of the expected startup screens.
+    const deadline = Date.now() + 10_000;
+    for (;;) {
+      try {
+        writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? "";
+        if (process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(code) || Date.now() >= deadline) throw error;
+        Bun.sleepSync(20);
+      }
+    }
+  } catch (error) {
+    // Best-effort: a lost preseed shows a TUI session Claude's first-run
+    // screens and leaves an SDK drive's folder untrusted. Say so, because
+    // either is otherwise unexplained.
+    process.stderr.write(`Claude onboarding preseed failed: ${(error as NodeJS.ErrnoException).code ?? String(error)}\n`);
   }
-  return out;
+}
+
+/** The environment names Claude Code takes a model from. */
+const MODEL_NAME = /^ANTHROPIC_(?:MODEL|DEFAULT_[A-Z]+_MODEL)$/;
+
+function namesAModel(env: Record<string, string>): boolean {
+  return Object.entries(env).some(([key, value]) => MODEL_NAME.test(key) && value.trim() !== "");
 }
 
 /**
- * Resolve the SDK model/env the harness should pass explicitly. Per-call
- * options remain the escape hatch for adversarial calibration; shipped dist
- * settings retain authority when they carry a model; project settings are the
- * next fallback for non-repo harness reuse; the test-only harness default is
- * last so live coverage remains deterministic when shipped settings inherit.
+ * The box's own Claude Code settings, the file a person's Claude Code reads,
+ * give only their model names. The drive's child gets them; the
+ * suite's own environment never does. A file Claude Code itself could not read
+ * names nothing here either.
+ */
+function boxModelNames(home: string): Record<string, string> {
+  let settings: ClaudeSettings | undefined;
+  try {
+    settings = readClaudeSettings(join(home, ".claude", "settings.json"));
+  } catch {
+    return {};
+  }
+  return Object.fromEntries(Object.entries(stringEnv(settings)).filter(([key]) => MODEL_NAME.test(key)));
+}
+
+/** Windows keys its environment in any case: a layer's PATH, however spelled, replaces the one before it. */
+function layerEnv(env: Record<string, string>, layer: Record<string, string>): void {
+  for (const [key, value] of Object.entries(layer)) {
+    if (process.platform === "win32" && key.toUpperCase() === "PATH") {
+      for (const old of Object.keys(env)) if (old.toUpperCase() === "PATH") delete env[old];
+    }
+    env[key] = value;
+  }
+}
+
+function pathOf(env: Record<string, string>): string {
+  if (process.platform !== "win32") return env.PATH ?? "";
+  return Object.entries(env).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
+}
+
+/**
+ * The Claude Code a person and the TUI legs start: the first claude on PATH.
+ * The Agent SDK spawns it without a shell, so on Windows an npm .cmd or .ps1
+ * shim cannot stand in for claude.exe.
+ */
+function installedClaudeCode(path: string): string {
+  const found = path.trim() === "" ? null : Bun.which("claude", { PATH: path });
+  if (!found) {
+    const name = process.platform === "win32" ? "claude.exe" : "claude";
+    throw new Error(
+      `Live SDK drive stopped before it started: no ${name} on this run's PATH. ` +
+        "Install Claude Code, or put the folder that holds it on PATH, and run again.",
+    );
+  }
+  if (process.platform === "win32" && !/\.exe$/i.test(found)) {
+    throw new Error(
+      `Live SDK drive stopped before it started: the first claude on this run's PATH is ${found}, a shim the Agent ` +
+        "SDK cannot start. Put the folder that holds claude.exe before it on PATH, and run again.",
+    );
+  }
+  return found;
+}
+
+/**
+ * Which Claude Code a drive starts and the environment its child gets. The
+ * drive names no model: the installed Claude Code takes it from the run's
+ * environment (project settings, shipped settings and per-call env layered over
+ * it), else from the box's own Claude Code settings, else runs its own default.
+ * It never updates itself under a drive, whose scratch config carries no
+ * autoUpdates setting.
  */
 export function resolveDriveSdkSettings(
   projectDir: string,
-  opts: Pick<DriveOptions, "model" | "env"> = {},
+  opts: Pick<DriveOptions, "env"> = {},
+  home: string = homedir(),
 ): DriveSdkSettings {
   const shipped = readClaudeSettings(SHIPPED_SETTINGS);
   const projectSettingsPath = join(projectDir, ".claude", "settings.json");
@@ -634,33 +798,15 @@ export function resolveDriveSdkSettings(
     ? shipped
     : readClaudeSettings(projectSettingsPath);
 
-  const explicitModel = opts.model?.trim();
-  const shippedModel = settingsModel(shipped);
-  const projectModel = settingsModel(project);
-  const model = explicitModel || shippedModel || projectModel || HARNESS_DEFAULT_MODEL;
-  const modelSource = explicitModel
-    ? "option"
-    : shippedModel
-      ? SHIPPED_SETTINGS
-      : projectModel
-        ? projectSettingsPath
-        : "harness-default";
-
-  // Keep the normal shell environment (PATH, AWS creds, etc.) intact. Project
-  // settings provide fallbacks, shipped dist settings win by default, and
-  // explicit per-call env remains the final override for focused tests.
-  const env: Record<string, string> = {
-    ...processEnv(),
-    ...stringEnv(project),
-    ...stringEnv(shipped),
-    ...(opts.env ?? {}),
-  };
-  // A session's dropped model defaults are replaced only for the provider the
-  // drive ends up on, and only where no later layer named a model itself.
-  if (launchedFromClaudeSession() && env.CLAUDE_CODE_USE_BEDROCK === "1") {
-    for (const [key, pinned] of Object.entries(CI_BEDROCK_MODELS.claude)) env[key] ??= pinned;
-  }
-  return { model, modelSource, env };
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (typeof value === "string") env[key] = value;
+  for (const layer of [stringEnv(project), stringEnv(shipped), opts.env ?? {}]) layerEnv(env, layer);
+  for (const name of LAUNCHING_SESSION_MARKERS) delete env[name];
+  const executable = installedClaudeCode(pathOf(env));
+  // All or nothing: a box name never sits beside a model the run names itself.
+  if (!namesAModel(env)) Object.assign(env, boxModelNames(home));
+  env.DISABLE_AUTOUPDATER = "1";
+  return { executable, env };
 }
 
 function sdkTracePath(): string | undefined {
@@ -679,6 +825,44 @@ function writeSdkTrace(
   if (!tracePath) return;
   mkdirSync(dirname(tracePath), { recursive: true });
   appendFileSync(tracePath, `${JSON.stringify({ ts: new Date().toISOString(), event, ...data })}\n`);
+}
+
+/**
+ * The tokens the drive's sessions used, per model, from Claude Code's own
+ * transcripts (the nightly's model cost). A drive that ends at a stop condition
+ * gets no result message, and a streamed reply's usage is counted before its
+ * output ends, so the transcript's last usage for each reply is the record.
+ */
+export function transcriptUsage(configDir: string): Record<string, { input: number; cacheRead: number; cacheWrite: number; output: number }> {
+  const replies = new Map<string, { model: string; usage: Record<string, number> }>();
+  const visit = (dir: string): void => {
+    for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else if (entry.name.endsWith(".jsonl")) {
+        for (const line of readFileSync(path, "utf8").split("\n")) {
+          if (!line.includes('"usage"')) continue;
+          try {
+            const message = (JSON.parse(line) as { message?: { id?: string; model?: string; usage?: Record<string, number> } }).message;
+            if (message?.id && message.usage) replies.set(message.id, { model: String(message.model), usage: message.usage });
+          } catch {
+            // A line cut off by the drive's stop is no reply.
+          }
+        }
+      }
+    }
+  };
+  visit(join(configDir, "projects"));
+  const models: Record<string, { input: number; cacheRead: number; cacheWrite: number; output: number }> = {};
+  for (const { model, usage } of replies.values()) {
+    models[model] ??= { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+    const total = models[model];
+    total.input += usage.input_tokens ?? 0;
+    total.cacheRead += usage.cache_read_input_tokens ?? 0;
+    total.cacheWrite += usage.cache_creation_input_tokens ?? 0;
+    total.output += usage.output_tokens ?? 0;
+  }
+  return models;
 }
 
 async function removeEphemeralConfigDir(path: string): Promise<void> {
@@ -769,6 +953,18 @@ export async function driveAidlc(
     mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-sdk-claude-"));
   const ephemeralConfigDir = requestedConfigDir ? undefined : claudeConfigDir;
   sdkSettings.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
+  // A person runs AI-DLC in a folder whose trust question they answered once; a
+  // drive's fresh config has none, and Claude Code then ignores the project's
+  // allow rules. Claude keys the project by its resolved path.
+  let resolvedProjectDir = projectDir;
+  try {
+    resolvedProjectDir = realpathSync(projectDir);
+  } catch {
+    // A missing folder fails when Claude Code starts in it, inside the drive's cleanup.
+  }
+  for (const dir of new Set([projectDir, resolvedProjectDir])) {
+    preseedClaudeOnboarding(dir, sdkSettings.env, homedir(), true);
+  }
 
   const toolResults: CapturedToolResult[] = [];
   const askedQuestions: CapturedAskUserQuestion[] = [];
@@ -777,6 +973,7 @@ export async function driveAidlc(
   const stopHooks: CapturedStopHook[] = [];
   const sessionStarts: string[] = [];
   const promptHooks: string[] = [];
+  const subagentStartHooks: Array<{ hookName: string; stdout: string }> = [];
   // toolUseID -> { toolName, input } so we can join tool_use to its later
   // synthetic-user tool_result block.
   const pendingTools = new Map<
@@ -784,6 +981,9 @@ export async function driveAidlc(
     { toolName: string; input: Record<string, unknown> }
   >();
   const permissionToolInputs = new Map<string, Record<string, unknown>>();
+  const agentWords: AgentWords[] = [];
+  let resultsBeforeWords = 0;
+  let stopsBeforeWords = 0;
   let assistantText = "";
   let assistantTextBeforeFirstAsk: string | undefined;
   let resultEvent: ResultEvent | undefined;
@@ -801,8 +1001,7 @@ export async function driveAidlc(
     permissionMode,
     settingSources,
     persistSession: opts.persistSession ?? false,
-    model: sdkSettings.model,
-    modelSource: sdkSettings.modelSource,
+    executable: sdkSettings.executable,
     timeoutMs: opts.timeoutMs,
     stopAfterAskUserQuestionAt,
     stopAfterAskUserQuestionWhen: opts.stopAfterAskUserQuestionWhen !== undefined,
@@ -832,6 +1031,7 @@ export async function driveAidlc(
       toolResults: toolResults.length,
       stopHooks: stopHooks.length,
       assistantText,
+      agentWords: [...agentWords],
     };
     turns.push(ended);
     const next = resultEvent?.is_error ? undefined : opts.nextMessage?.(ended);
@@ -900,9 +1100,9 @@ export async function driveAidlc(
         // need the transcript that Stop hooks inspect before accepting a stop.
         persistSession: opts.persistSession ?? false,
         // The SDK reports a hook other than SessionStart only when asked.
-        ...(opts.captureStopHooks || opts.capturePromptHooks ? { includeHookEvents: true } : {}),
-        ...(sdkSettings.model ? { model: sdkSettings.model } : {}),
-        ...(Object.keys(sdkSettings.env).length > 0 ? { env: sdkSettings.env } : {}),
+        ...(opts.captureStopHooks || opts.capturePromptHooks || opts.captureSubagentStartHooks ? { includeHookEvents: true } : {}),
+        pathToClaudeCodeExecutable: sdkSettings.executable,
+        env: sdkSettings.env,
         ...(containment
           ? { spawnClaudeCodeProcess: (spawnOptions) => containment.spawn(spawnOptions) }
           : {}),
@@ -990,11 +1190,18 @@ export async function driveAidlc(
       if (msg.type === "system") {
         const m = msg as Record<string, unknown>;
         trackDriveTask(pendingTasks, m, settledTasks);
+        // Which Claude Code ran and on which model: the live tier follows the box's install.
+        if (m.subtype === "init") {
+          writeSdkTrace(tracePath, "session", { claudeCodeVersion: m.claude_code_version, model: m.model });
+        }
         if (m.subtype === "hook_response" && m.hook_event === "SessionStart" && typeof m.stdout === "string") {
           sessionStarts.push(m.stdout);
         }
         if (m.subtype === "hook_response" && m.hook_event === "UserPromptSubmit" && typeof m.stdout === "string") {
           promptHooks.push(m.stdout);
+        }
+        if (m.subtype === "hook_response" && m.hook_event === "SubagentStart" && typeof m.stdout === "string") {
+          subagentStartHooks.push({ hookName: String(m.hook_name ?? ""), stdout: m.stdout });
         }
         if (m.subtype === "hook_response" && m.hook_event === "Stop") {
           const stop = capturedStopHook(m, turn);
@@ -1014,10 +1221,22 @@ export async function driveAidlc(
         // join them to their tool_result by toolUseID.
         const content = (msg as { message?: { content?: unknown } }).message
           ?.content;
+        const lead = !(msg as { parent_tool_use_id?: unknown }).parent_tool_use_id;
         if (Array.isArray(content)) {
           for (const block of content as Array<Record<string, unknown>>) {
             if (block.type === "text" && typeof block.text === "string") {
               assistantText += block.text;
+              if (lead) {
+                keepAgentWords("claude-sdk", [{ turn, text: block.text }]);
+                agentWords.push({
+                  turn,
+                  text: block.text,
+                  results: toolResults.slice(resultsBeforeWords),
+                  reminded: stopHooks.slice(stopsBeforeWords).some((stop) => stop.blocked),
+                });
+                resultsBeforeWords = toolResults.length;
+                stopsBeforeWords = stopHooks.length;
+              }
             } else if (
               block.type === "tool_use" &&
               typeof block.id === "string"
@@ -1206,6 +1425,8 @@ export async function driveAidlc(
         });
       }
     }
+    keepLegAudit(projectDir);
+    if (tracePath) writeSdkTrace(tracePath, "usage", { models: transcriptUsage(claudeConfigDir) });
     if (ephemeralConfigDir && process.env.AIDLC_KEEP_TEMP !== "1") {
       await removeEphemeralConfigDir(ephemeralConfigDir);
     }
@@ -1238,6 +1459,7 @@ export async function driveAidlc(
     toolResults,
     assistantText,
     assistantTextBeforeFirstAsk: assistantTextBeforeFirstAsk ?? assistantText,
+    agentWords,
     resultEvent,
     askedQuestions,
     timedOut,
@@ -1248,6 +1470,7 @@ export async function driveAidlc(
     stopHooks,
     sessionStarts,
     ...(opts.capturePromptHooks ? { promptHooks } : {}),
+    ...(opts.captureSubagentStartHooks ? { subagentStartHooks } : {}),
     permissionRequests,
   };
 
@@ -1505,8 +1728,9 @@ export async function prepareSdkStageFixture(projectDir: string, stage: string):
 
 /**
  * Bind a main-workflow approval menu to this record, workflow and stage attempt.
- * English labels are the fixture's stage-protocol vocabulary; arbitrary
- * question prose, blockers and the preceding learnings menus are not gates.
+ * English labels are the fixture's stage-protocol vocabulary, in any order and
+ * beside any other choice; arbitrary question prose, blockers and the preceding
+ * learnings menus are not gates.
  */
 export async function stageApprovalQuestionBoundary(projectDir: string, stage: string) {
   const {
@@ -1544,11 +1768,11 @@ export async function stageApprovalQuestionBoundary(projectDir: string, stage: s
     identity: { record, stage, workflow, attempt },
     matches(menu: CapturedAskUserQuestion): boolean {
       const q = menu.questions[0];
+      const labels = q?.options.map((o) => o.label.trim().toLowerCase()) ?? [];
       if (
         menu.questions.length !== 1 || q.multiSelect ||
         q.header?.trim().toLowerCase() !== "approval" ||
-        q.options[0]?.label.trim().toLowerCase() !== "approve" ||
-        q.options[1]?.label.trim().toLowerCase() !== "request changes"
+        !labels.includes("approve") || !labels.includes("request changes")
       ) return false;
       const state = readStateFile(projectDir);
       if (

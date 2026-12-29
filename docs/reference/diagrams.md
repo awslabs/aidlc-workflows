@@ -217,7 +217,7 @@ flowchart TD
 
 ## 5. Operation Flow
 
-The Operation phase covers deployment, environment provisioning, observability, incident response, performance validation, and feedback. All seven stages are CONDITIONAL (the entire phase may be skipped for mvp and poc scopes). All stages run inline. Stage 4.7 is the terminal stage; upon approval, the workflow is complete or a new Ideation cycle can begin.
+The Operation phase covers deployment, environment provisioning, observability, incident response, performance validation, and feedback. All seven stages are CONDITIONAL (classic, mvp and poc run none of them). All stages run inline. Stage 4.7 is the terminal stage; upon approval, the workflow is complete.
 
 ```mermaid
 flowchart TD
@@ -237,7 +237,6 @@ flowchart TD
     S46 -.->|CONDITIONAL| S47
 
     S47 -->|"Approve"| DONE(["Workflow Complete"])
-    S47 -->|"Start New Cycle"| IDEATION(["Return to Ideation 1.1"])
 
     style S41 fill:#fce4ec,stroke:#c62828,color:#000
     style S42 fill:#fce4ec,stroke:#c62828,color:#000
@@ -247,7 +246,6 @@ flowchart TD
     style S46 fill:#fce4ec,stroke:#c62828,color:#000
     style S47 fill:#fce4ec,stroke:#c62828,color:#000
     style DONE fill:#a5d6a7,stroke:#2e7d32,color:#000
-    style IDEATION fill:#e8f5e9,stroke:#4caf50,color:#000
 ```
 
 ---
@@ -381,7 +379,7 @@ flowchart LR
 
 ## 8. Session Resume Flow
 
-When the user invokes `/aidlc`, the orchestrator checks for an active intent's `aidlc-state.md`. If found, it carries on from the checkpoint (the first call is `next --resume`), and the person can ask to redo, jump to a stage, or start fresh at any time. If not found, it creates the first intent. The orchestrator also checks for `.aidlc-engine/recovery.md` to detect possible state corruption from context compaction.
+When the user invokes `/aidlc`, the orchestrator checks for an active intent's `aidlc-state.md`. If found, it carries on from the checkpoint (the first call is `next --resume`), and the person can ask to redo, jump to a stage, or start fresh at any time. If not found, it creates the first intent.
 
 ```mermaid
 flowchart TD
@@ -389,9 +387,6 @@ flowchart TD
     ARG_CHECK{"Arguments\nprovided?"}
     STATUS_CHECK{"Argument =\n--status?"}
     STATE_EXISTS{"Active intent\nexists?"}
-    RECOVERY_CHECK{".aidlc-engine/recovery.md\nexists?"}
-    CORRUPTION{"State matches\nrecovery file?"}
-    WARN["Warn user about\npossible corruption"]
 
     CONTINUE["Carry on from the\ncheckpoint:\nnext --resume"]
     OTHER["Person asks to redo,\njump, or start fresh:\nreport --result resumed"]
@@ -410,13 +405,8 @@ flowchart TD
     STATUS_CHECK -->|Yes| STATUS_DISPLAY
     STATUS_CHECK -->|No| STATE_EXISTS
 
-    STATE_EXISTS -->|Yes| RECOVERY_CHECK
+    STATE_EXISTS -->|Yes| CONTINUE
     STATE_EXISTS -->|No| SCOPE_DETECT
-
-    RECOVERY_CHECK -->|Yes| CORRUPTION
-    RECOVERY_CHECK -->|No| CONTINUE
-    CORRUPTION -->|Mismatch| WARN --> CONTINUE
-    CORRUPTION -->|Match| CONTINUE
 
     CONTINUE -.->|"any time"| OTHER
     OTHER -->|"start fresh: confirm"| CREATE
@@ -429,7 +419,6 @@ flowchart TD
     style OTHER fill:#bbdefb,stroke:#1565c0,color:#000
     style CONTINUE fill:#c8e6c9,stroke:#388e3c,color:#000
     style CREATE fill:#c8e6c9,stroke:#388e3c,color:#000
-    style WARN fill:#ffcdd2,stroke:#c62828,color:#000
 ```
 
 ---

@@ -67,24 +67,24 @@ Phases execute sequentially. At each phase boundary (except Initialization → I
 **Stages run one at a time, in order.** When a stage completes, the engine moves to the next stage in lifecycle order that your scope runs and that is not already done or skipped (Construction repeats its stages per Unit, as described below). Within one workflow, a later phase does not start while a stage in an earlier phase is still open.
 
 - To move ahead anyway, jump: `/aidlc --stage <name>` or `/aidlc --phase <name>`. The stages you pass over are marked skipped (`[S]`); they are not run later on their own. Jumping back to an earlier stage reopens it and every later stage in your plan. The files stay; a reopened stage that finds its earlier files asks whether to keep them, modify them, or redo the stage from scratch. See [Skipping and Navigating Stages](07-interaction-modes.md#skipping-and-navigating-stages).
-- To run one stage without moving your workflow, use `/aidlc --stage <name> --single`. It writes that stage's artifact and stops with no workflow gate; your workflow stays where it was.
+- To run one stage without moving your workflow, use `/aidlc --stage <name> --single`. It writes that stage's artifact and stops with no workflow gate; your workflow stays where it was. When your work already holds files for that stage, it keeps a copy of them in the record's `archive/` folder first, and one line says where.
 
 **Construction repeats its stages for each Unit**, in one of two walks:
 
-- **Unit-major** (the default for new solo work that has Units and produces source): one Unit goes through its design stages and Code Generation, then the next Unit starts again at the first design stage. You approve each Unit at a verified Unit checkpoint; the stage gates that follow the last Unit are recorded as bookkeeping. Workflows without Unit checkpoints, such as older ones, get one question for those stage approvals instead: one Approve approves them all, and a change request approves none of them. A change for one Unit's stage ("in beta's NFR design, retry failed calls through a queue") redoes that stage and the ones after it for that Unit only, from your words; the other Units are asked nothing, and the one question comes back once. See [Why Construction works the way it does](#why-construction-works-the-way-it-does).
+- **Unit-major** (the default for new solo work that has Units and produces source): one Unit goes through its design stages and Code Generation, then the next Unit starts again at the first design stage. Each Unit is approved at its Unit checkpoint; your team's blocking checks run on that Unit's own files at its checkpoint, so a check that fails is put to you there (fix it, or override it for that Unit), before the next Unit is built on it, and is not checked again at the end while that file and the check's settings stay as they were. The stage gates that follow the last Unit are recorded as bookkeeping. Workflows without Unit checkpoints, such as older ones, get one question for those stage approvals instead: one Approve approves them all, and a change request approves none of them. A change for one Unit's stage ("in beta's NFR design, retry failed calls through a queue") redoes that stage and the ones after it for that Unit only, from your words; the other Units are asked nothing, and the one question comes back once. See [Why Construction works the way it does](#why-construction-works-the-way-it-does).
 - **Stage-major**: every Unit goes through one stage before the next stage starts, and that stage's gate comes once, after the last Unit. With a walking skeleton on, the first Unit still goes through every stage, including Code Generation, before the other Units start.
 
 **What can run in parallel**, within a stage or across Units in Construction:
 
 - **Units in Construction.** On a stage-major walk with `Construction Execution: swarm`, Units whose dependencies are done build together in one batch, then share one batch checkpoint. Unit-major stays serial. See [Parallel Unit batches](#parallel-unit-batches).
-- **Per-Unit design passes.** On a stage-major walk, the design stages can hand you a wave of Units that do not depend on each other.
+- **Per-Unit design passes.** On a stage-major walk, the design stages can hand you a wave of Units whose designs can proceed together, even when one Unit’s implementation depends on another. Each Unit's questions are asked in your chat first, one Unit after another; then the Units are designed side by side from your answers.
 - **People, in team mode.** With `Unit Ownership: team`, each person claims a Unit and builds it in their own checkout at the same time as the others. Each checkout keeps its own place, so two people can be at different Construction stages at once. A claim is refused until that Unit's dependencies, and any required walking skeleton, are complete.
 - **Agents within a stage.** User Stories (2.4) is a mob: the design, developer, and quality agents contribute at the same time. Practices Discovery (2.2) has its inspectors look at the draft independently. Agents and design waves run at the same time where the harness can dispatch in parallel; on a harness that cannot, they run one after another with the same briefs. See [Stage Execution Modes Reference](#stage-execution-modes-reference).
 
 **Which stops you always get, and what settings change.**
 
 - Every stage your scope runs, outside Initialization, ends with an approval gate. Your scope decides which stages run; a stage it skips has no gate. In Construction, the walk above decides whether you approve per Unit or per stage. In team mode, the gate rhythm you choose when claiming (`per-stage` or `unit-end`) sets the review points instead. See [Multi-Team Construction](workshop-mode.md).
-- In Construction, choosing **Continue automatically** waives the ordinary completion checkpoints. You still get Plan Approval (unless plan approval is off for the work), an enabled summary confirmation, the verification command choice, skeleton approval, and every failure.
+- In Construction, choosing **Continue automatically** waives the ordinary completion checkpoints. You still get Plan Approval (unless plan approval is off for the work), an enabled summary confirmation, the verification command choice, skeleton approval, and the failures Construction stops on ([Halt-and-ask on failure](#halt-and-ask-on-failure)).
 - The ceremony switches remove only what they name: sensors, learnings, the summary confirmation, plan approval, and collaborators (the support agents a stage brings in). See [Ceremony Switches](13-customization.md#ceremony-switches). Guard Policy changes how hard the guards hold, not which gates you see.
 - A gate that is put to you needs a real message from you to approve it. Nothing in a scope, a per-work setting, or Guard Policy lowers that; only `AIDLC_SKIP_HUMAN_PRESENCE_GUARD=1` does, set machine-wide or recorded with `aidlc config flags --bypass`, and AI-DLC tells you while it is off. Checkpoints you chose to let run automatically are recorded without asking you.
 
@@ -262,9 +262,12 @@ Generation before the next. Runtime order follows `unit-of-work-dependency.md`;
 `bolt-plan.md` records delivery grouping and rationale without replacing that DAG.
 
 With skeleton-on, the first DAG Unit is the smallest working integrated slice.
-Its code must run through a real end-to-end check, and you approve the verified
-skeleton before later Units begin. This happens even if you explicitly choose
-stage-major order. A first design-stage review alone is not a working skeleton.
+Its code must run through a real end-to-end check, and you approve the skeleton
+before later Units begin. This happens even if you explicitly choose
+stage-major order. When the check runs to its end and does not pass, you can still
+[approve the skeleton as it is](12-cli-commands.md#aidlc-engine-bolt-checkpoint-verify-and-approve-a-completed-unit),
+unless your team has locked Guard Policy to strict. A first design-stage review
+alone is not a working skeleton.
 
 The check is the intent's recorded, human-authorized `Construction Verification
 Command`, reused for every Unit/batch checkpoint. Delivery Planning proposes it
@@ -273,7 +276,8 @@ in your own words or by picking **Approve**, is what sets it, in the chat that
 asked or in a new one while it is the newest question asked; **Request
 Changes** or an answer to some other question does not. You may
 defer if no runnable check exists yet; the first checkpoint then asks before
-verification. A missing authorization or later command change always requires
+verification (on Kiro IDE and Kiro CLI v3, a side-by-side build asks once its plans
+are approved, before its workers start). A missing authorization or later command change always requires
 the [recorded-command flow](12-cli-commands.md#construction-verification-command-record-human-authorization),
 never a command chosen at verify time. The approval question shows **Verified
 with `<verification_command>` (exit 0)**.
@@ -294,7 +298,8 @@ The autonomy offer is **Continue automatically** / **Review each checkpoint**:
 for eligible checkpoint workflows, skeleton-off offers it at Construction entry,
 and skeleton-on offers it after the real skeleton checkpoint. An existing choice
 is not repeated; on-demand grant/revoke requests remain available. Plan Approval,
-enabled summary confirmation, verification command selection, and failures still
+enabled summary confirmation, verification command selection, and the failures
+Construction stops on ([Halt-and-ask on failure](#halt-and-ask-on-failure)) still
 need human attention under either choice. Summary confirmation applies only when
 `directive.ceremony.summary_confirmation === "on"`.
 
@@ -379,7 +384,7 @@ path; serial inline Unit work uses its lifecycle and checkpoint receipts.
 
 ### Halt-and-ask on failure
 
-Failures always stop Construction, even in autonomous mode. The Build-and-Test loop-back's rung 4 also stops for the human; required Plan Approvals, summary confirmations, and verification command selection remain separate human decisions.
+A Code Generation failure always stops Construction, even in autonomous mode. A Build and Test failure stops for you once the fixes AI-DLC tries for it do not make it pass: fixes inside the stage and, when you chose **Continue automatically**, up to three returns to Code Generation in all. A Unit's checkpoint check that does not pass also stops for you. Required Plan Approvals, summary confirmations, and verification command selection remain separate human decisions.
 
 - If a solo Unit's Code Generation fails, Construction halts immediately and offers **retry** (re-run just that Unit), **skip** (mark it `[S]` and continue — dependents will likely also fail), or **abort**.
 - If one Unit in a parallel batch fails while others succeed, the conductor waits for the whole batch to finish, preserves the successful Units' artifacts on disk, and presents the same retry / skip / abort choice for the failed Unit only.
@@ -399,10 +404,11 @@ Failures always stop Construction, even in autonomous mode. The Build-and-Test l
 **Key behaviors:**
 
 - Eligible new source-producing solo Unit workflows default to unit-major and serial execution. Legacy, design-only, no-Unit, and team-owned workflows retain their existing paths.
-- The real skeleton is the first complete integrated Unit, verified and human-approved before later Units; a legacy first-stage gate is only a stage review.
+- The real skeleton is the first complete integrated Unit; its checkpoint runs the check and needs your approval before later Units, which you can give over a check that ran to its end and did not pass unless your team has locked Guard Policy to strict; a legacy first-stage gate is only a stage review.
 - Ordinary completion follows the recorded autonomy policy. `completion_only` stage directives settle existing approvals without repeating bodies, reviewers, or human completion questions.
 - An autonomy answer does not choose swarm or change iteration order. Explicit stage-major/swarm selection supports guided or automatic batch checkpoints.
-- While Plan Approval is on for the work, each Unit's plan is approved; grouping its presentation never removes individual approval receipts. Enabled summary confirmation, verification command selection, and failures still require the human.
+- While Plan Approval is on for the work, each Unit's plan is approved; grouping its presentation never removes individual approval receipts. Enabled summary confirmation, verification command selection, and the failures Construction stops on still require the human.
+- Build and Test reads every Unit's code. When Code Generation has not finished for some Units (a jump ahead skipped it, say), it says which in one line, with its gate or with your approval when you approve before the gate is shown (also when you ask to stop for now): "Code Generation has not finished for units beta and gamma, so their code may be missing from Build and Test." It never stops the approval.
 
 ---
 
@@ -428,7 +434,6 @@ flowchart TD
     S46 -.->|CONDITIONAL| S47
 
     S47 -->|"Approve"| DONE(["Workflow Complete"])
-    S47 -->|"Start New Cycle"| IDEATION(["Return to Ideation 1.1"])
 
     style S41 fill:#fce4ec,stroke:#c62828,color:#000
     style S42 fill:#fce4ec,stroke:#c62828,color:#000
@@ -438,10 +443,9 @@ flowchart TD
     style S46 fill:#fce4ec,stroke:#c62828,color:#000
     style S47 fill:#fce4ec,stroke:#c62828,color:#000
     style DONE fill:#a5d6a7,stroke:#2e7d32,color:#000
-    style IDEATION fill:#e8f5e9,stroke:#4caf50,color:#000
 ```
 
-<!-- Text fallback: All Operation stages are CONDITIONAL. 4.1 through 4.7 flow sequentially. Stage 4.7 can either complete the workflow or loop back to start a new Ideation cycle at 1.1. -->
+<!-- Text fallback: All Operation stages are CONDITIONAL. 4.1 through 4.7 flow sequentially. On approval of Stage 4.7 the workflow is complete. -->
 
 | # | Stage | Lead | Supporting | Key Artifacts | Condition |
 |---|-------|------|-----------|---------------|-----------|
@@ -454,9 +458,8 @@ flowchart TD
 | 4.7 | Feedback & Optimization | aidlc-operations-agent | aidlc-aws-platform-agent | SLO report, cost analysis, feedback loop doc | CONDITIONAL |
 
 **Key behaviors:**
-- All 7 stages are **conditional** — the entire phase may be skipped for `mvp` and `poc` scopes
+- All 7 stages are **conditional**; `classic`, `mvp` and `poc` run none of them
 - Stage 4.7 is the **terminal stage** — on approval, the workflow is complete
-- The **feedback loop** from 4.7 back to 1.1 enables iterative development cycles
 
 ---
 
@@ -469,7 +472,7 @@ At each phase boundary (Ideation → Inception, Inception → Construction, Cons
 - No orphaned artifacts or missing references
 - Consistency between related artifacts
 
-If verification fails, the conductor reports the issues and asks whether to proceed or go back to fix them.
+If the check at the end of Inception or Construction finds a problem, the next phase does not start yet: the agent first goes back to the stage the problem belongs to.
 
 ---
 

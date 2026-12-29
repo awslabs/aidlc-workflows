@@ -1,5 +1,6 @@
 // covers: subcommand:aidlc-orchestrate:next, subcommand:aidlc-utility:detect
 // covers: function:classifyTerminalCommand, function:composerProposalPath, subcommand:aidlc-graph:validate-grid
+// covers: function:composedPlanBoxAsked, function:composedPlanBoxInput
 //
 // t198 - the compose surfaces (adaptive workflows):
 //   - `compose` as a LEADING verb reaches the composer-dispatch branch (Branch
@@ -22,6 +23,10 @@
 //     the project and ignored by every shipped gitignore (Kiro IDE on Windows
 //     could not write the OS temp dir the composer used), and `validate-grid`
 //     with no --proposal reads it.
+//   - on Claude Code the plan question's box names the stages a custom plan
+//     skips, from the plan the composer record keeps, for the chat that asked
+//     for the plan until it answers (the shipped guard-tool-call row before the
+//     box, the human-turn hook after it).
 //
 // Mechanism: CLI spawn of the shipped dist engine (same convention as t114/
 // t179); no LLM, no network - unit tier.
@@ -43,6 +48,7 @@ import {
   FIXTURES_DIR,
   followProposal,
   intentsDirOf,
+  proposalFollowUp,
   removeWorkspaceRecord,
   REPO_ROOT,
   resetAidlcEnv,
@@ -52,7 +58,10 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
-import { classifyTerminalCommand } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { classifyTerminalCommand, composerProposalPath, MESSAGE_FILL, MESSAGE_SLOT, personsWordsText } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { openPlanQuestion } from "../../dist/claude/.claude/tools/aidlc-question-store.ts";
+import { DISPATCHER, env, exec, next, say, SECOND_SESSION, SESSION } from "../harness/aidlc-input-corpus.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -81,6 +90,20 @@ function runUtility(proj: string, args: string[]): RunResult {
     cwd: proj,
   });
   return { rc: res.status ?? -1, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
+}
+
+// The review level a creation step's own command gives the work: its printed
+// `intent create`, run with only the label filled in.
+function reviewCreatedBy(proj: string, step: Record<string, unknown>): string {
+  const create = /`[^`]*? engine intent create ([^`]+)`/.exec(String(step.message))?.[1];
+  expect(create, String(step.message)).toBeDefined();
+  expect(create).toContain("--review none");
+  const args = (create as string).replace("'<2-3 word kebab essence>'", "login-crash").split(" ");
+  const made = runUtility(proj, ["intent-create", ...args]);
+  expect(made.rc, made.out).toBe(0);
+  const intents = intentsDirOf(proj);
+  const record = readFileSync(join(intents, "active-intent"), "utf-8").trim();
+  return /- \*\*Review Override\*\*: ?(.*)/.exec(readFileSync(join(intents, record, "aidlc-state.md"), "utf-8"))?.[1] ?? "";
 }
 
 function directiveOf(out: string): Record<string, unknown> {
@@ -139,6 +162,18 @@ describe("t198 cold-start compose surfaces -> composer dispatch", () => {
     expect(String(d.message)).toContain("pass `--guard-policy <value>` for `strict` or `relaxed`, never for `off`");
     expect(String(d.message)).toContain("flips a matched plan's value below its stock default");
     expect(String(d.message)).toContain("a flip above the default keeps the plan matched");
+    // Every stage a custom plan skips reaches the offer in the plan check's own
+    // line, once; the tables stay on request. The print hands that line on and
+    // does not say what the list holds, so an agent is given no recipe to write
+    // one for a plan the check gave none.
+    const message = String(d.message);
+    expect([
+      ...(message.split("when the summary carries skipped_note, that line, once").length === 2 ? [] : ["the plan check's skip line, once"]),
+      ...(message.includes("Apart from the skipped_note line, keep the composer's stage-decision table")
+        ? [] : ["the tables stay on request apart from that line"]),
+      ...(message.includes("skipped_inputs") ? ["no recipe for the skip line: the list"] : []),
+      ...(message.includes("each a stage this plan skips") ? ["no recipe for the skip line: what it holds"] : []),
+    ]).toEqual([]);
   });
 
   test("--report <path> consumes its value (no leak into the intent text)", () => {
@@ -273,7 +308,7 @@ describe("t198 mid-flow compose -> in-flight dispatch, not an advance", () => {
       expect(next.status, `${next.stdout}\n${next.stderr}`).toBe(0);
       const directive = directiveOf(next.stdout);
       expect(directive.kind).toBe("print");
-      const command = /on approve run `([^`]+)`/.exec(String(directive.message))?.[1];
+      const command = /on approve run `([^`]+)`/i.exec(String(directive.message))?.[1];
       expect(command).toBeDefined();
       // Fill only the approved proposal placeholders; execute the launcher
       // and route supplied to the conductor, so an invalid route cannot pass.
@@ -281,7 +316,7 @@ describe("t198 mid-flow compose -> in-flight dispatch, not an advance", () => {
         .replace(" [--skip <changes.skip>]", " --skip team-formation")
         .replace(" [--add <changes.add>]", "")
         // No settings were approved with this stage change.
-        .replace(" [approved setting flags --person-words '<their words>']", "")
+        .replace(` [approved setting flags --message '${MESSAGE_SLOT}']`, "")
         .split(/\s+/);
       expect(argv.shift()).toBe(native ? "aidlc" : "bun");
       const before = readFileSync(seededStateFile(proj), "utf-8");
@@ -314,6 +349,9 @@ describe("t198 mid-flow compose -> in-flight dispatch, not an advance", () => {
       expect(String(d.message)).toContain("go through next --skip or --add only BEFORE calling next compose");
       expect(String(d.message)).toContain("Dispatch the composer subagent with this message as its task");
       expect(String(d.message)).toContain("use its validated proposal at the approval gate");
+      // A recompose validates strictly, so an unmade input is refused, never a line on the offer.
+      expect(String(d.message)).not.toContain("skipped_note");
+      expect(String(d.message)).toContain("Keep the composer's stage-decision table");
       // The counterfactual: a guard-less engine routes this to the current
       // run-stage. Pin the absence.
       expect(d.kind).not.toBe("run-stage");
@@ -427,7 +465,7 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     const dispatch = directiveOf(runNext(proj, compose.slice(compose.indexOf(" next ") + 6).split(" ")).out);
     expect(dispatch.kind, String(dispatch.message)).toBe("print");
     expect(String(dispatch.message)).toContain(`This request carries ${typed}: add exactly that to the approval's \`next\` command`);
-    expect(String(dispatch.message)).toContain("A switch typed here is the person's choice");
+    expect(String(dispatch.message)).toContain("A switch or review level typed here is the person's choice");
     const created = directiveOf(runNext(proj, confirm.slice(confirm.indexOf(" next ") + 6).split(" ")).out);
     expect(created.kind).toBe("print");
     const message = String(created.message);
@@ -441,6 +479,56 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     const record = readFileSync(join(intents, "active-intent"), "utf-8").trim();
     const state = readFileSync(join(intents, record, "aidlc-state.md"), "utf-8");
     expect(state).toContain(`- **${field}**: ${value} (set by a command)`);
+  });
+
+  // A review level typed with the description is the person's too: each of the
+  // plan question's answers carries it on to the saved work, the tailored plan's
+  // through the composer, as a switch's goes.
+  describe("a review level typed with the description reaches the saved work", () => {
+    const answer = (command: string): Record<string, unknown> =>
+      directiveOf(runNext(proj, command.slice(command.indexOf(" next ") + 6).split(" ")).out);
+    const planQuestion = (): Record<string, unknown> => {
+      proj = createTestProject();
+      removeWorkspaceRecord(proj);
+      const ask = directiveOf(runNext(proj, ["--review", "none", "Fix the login crash when the session expires"]).out);
+      expect(ask.ask_type).toBe("scope-confirm");
+      expect(ask.proposed_scope).toBe("bugfix");
+      return ask;
+    };
+
+    test("through go ahead", () => {
+      const confirm = String(planQuestion().confirm_command);
+      expect(confirm).toContain("--review none");
+      const created = answer(confirm);
+      expect(String(created.message)).toContain("intent create --scope bugfix");
+      expect(reviewCreatedBy(proj, created)).toBe("none");
+    });
+
+    test("through a different plan", () => {
+      const rows = planQuestion().scope_commands as Array<{ scope: string; command: string }>;
+      const feature = rows.find((row) => row.scope === "feature")?.command ?? "";
+      expect(feature).toContain("--review none");
+      const created = answer(feature);
+      expect(String(created.message)).toContain("intent create --scope feature");
+      expect(reviewCreatedBy(proj, created)).toBe("none");
+    });
+
+    test("through the tailored plan, to the composer and to creation", () => {
+      const compose = String(planQuestion().compose_command);
+      expect(compose).toContain("--review none");
+      const dispatch = answer(compose);
+      expect(dispatch.kind, String(dispatch.message)).toBe("print");
+      const message = String(dispatch.message);
+      expect(message).toContain("This request carries --review none: add exactly that to the approval's `next` command");
+      expect(message).toContain("A switch or review level typed here is the person's choice");
+      const request = /On approval, run `next --scope <scopeName> --request ([0-9a-f]{8})`/.exec(message)?.[1];
+      const carried = /This request carries (.+?): add exactly that/.exec(message)?.[1];
+      expect(request, message).toBeDefined();
+      // The approval as the step has the agent run it for a bugfix plan.
+      const created = directiveOf(runNext(proj, ["--scope", "bugfix", "--request", request as string, ...(carried as string).split(" ")]).out);
+      expect(String(created.message)).toContain("intent create --scope bugfix");
+      expect(reviewCreatedBy(proj, created)).toBe("none");
+    });
   });
 
   // `/aidlc-init "<description>"` asks for new work with no scope: the person
@@ -475,6 +563,22 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     expect(String(created.message)).toContain("intent create --scope bugfix");
     expect(String(created.message)).toContain("--depth comprehensive");
     expect(String(created.message)).toContain("to start the new intent");
+  });
+
+  test("a review level typed with new work asked for beside an active workflow reaches the saved work", () => {
+    proj = createTestProject();
+    seedAidlcMemory(proj);
+    seedStateFile(proj, MID_IDEATION);
+    const ask = directiveOf(runNext(proj, [
+      "--new-intent", "--review", "none", "Fix the login crash when the session expires",
+    ]).out);
+    expect(ask.ask_type).toBe("scope-confirm");
+    const confirm = String(ask.confirm_command);
+    expect(confirm).toContain("--review none");
+    expect(String(ask.compose_command)).toContain("--review none");
+    const created = directiveOf(runNext(proj, confirm.slice(confirm.indexOf(" next ") + 6).split(" ")).out);
+    expect(String(created.message)).toContain("to start the new intent");
+    expect(reviewCreatedBy(proj, created)).toBe("none");
   });
 
   // poc builds its code plans without asking. Typing plan approval back on with
@@ -621,10 +725,27 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     const id = /--request ([0-9a-f]{8})/.exec(String(read.message))?.[1];
     expect(id).toBeDefined();
     const ask = directiveOf(runNext(proj, ["--request", id!]).out);
-    const confirm = String(ask.confirm_command);
-    const next = directiveOf(runNext(proj, confirm.slice(confirm.indexOf(" next ") + 6).split(" ")).out);
-    expect(next.kind).toBe("ask");
-    expect(next.ask_type).toBe("new-work-routing");
+    expect(ask.kind).toBe("ask");
+    expect(ask.ask_type).toBe("new-work-routing");
+  });
+
+  // Its tailored answer carries the settings typed with the words as its other
+  // answers do: run once a listed piece is selected, they are set on that piece
+  // before it is reshaped.
+  test("a review level typed with the words in an unselected workspace rides the which-work question's tailored answer", () => {
+    seedTwoRecordsNoneSelected();
+    const ask = directiveOf(runNext(proj, [
+      "--depth", "minimal", "--review", "none", "Fix the login crash when the session expires",
+    ]).out);
+    expect(ask.ask_type, JSON.stringify(ask).slice(0, 300)).toBe("new-work-routing");
+    const compose = String(ask.compose_command);
+    expect(compose).toContain("--depth minimal --review none");
+    const listed = ask.available_intents as string[];
+    expect(runUtility(proj, ["intent", "switch", listed[0]]).rc).toBe(0);
+    const reshaped = directiveOf(runNext(proj, compose.slice(compose.indexOf(" next ") + 6).split(" ")).out);
+    expect(String(reshaped.message)).toContain(
+      "config set depth minimal --review none` to apply the settings typed with this request to the work being reshaped",
+    );
   });
 
   // Settings typed with a new description beside other work go with the work
@@ -664,15 +785,17 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     expect(String(created.message)).toContain("to start the new intent");
     const kept = runEmitted(String(ask.continue_command));
     expect(kept.kind).toBe("print");
-    // No line of the person's is on record here, so the step names their words
-    // for the agent to fill with the reply that asked.
+    // No line of the person's is on record here, so the step names the message
+    // slot for the agent to fill with the id of the message that asked.
     expect(String(kept.message)).toContain(
-      "config set depth minimal --learnings off --person-words '<their words>'` to update the configuration",
+      `config set depth minimal --learnings off --message '${MESSAGE_SLOT}'\` to update the configuration${MESSAGE_FILL}`,
     );
     expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
     // A setting typed alone is still for the active work.
     const alone = directiveOf(runNext(proj, ["--learnings", "off"]).out);
-    expect(String(alone.message)).toContain("config set learnings off --person-words '<their words>'` to update the configuration");
+    expect(String(alone.message)).toContain(
+      `config set learnings off --message '${MESSAGE_SLOT}'\` to update the configuration${MESSAGE_FILL}`,
+    );
   });
 
   test("the reshape answer applies the typed settings to the active work first, then composes", () => {
@@ -688,9 +811,10 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     const first = runEmitted(compose);
     expect(first.kind).toBe("print");
     const message = String(first.message);
-    // No line of the person's is on record here, so the step names their words.
+    // No line of the person's is on record here, so the step names the message slot.
     expect(message).toContain(
-      "config set review none --learnings off --person-words '<their words>'` to apply the settings typed with this request to the work being reshaped",
+      `config set review none --learnings off --message '${MESSAGE_SLOT}'\` to apply the settings typed with this request to the ` +
+        `work being reshaped${MESSAGE_FILL}`,
     );
     const then = /then run `([^`]+)` and follow what it returns/.exec(message)?.[1];
     expect(then, message).toBeDefined();
@@ -733,8 +857,9 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
     expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
   });
 
-  // The person may answer the question by its number in chat; that reply is
-  // the option's own command, settings included.
+  // The person may answer the question by its number in chat; the agent reads
+  // it and runs the option's own command, which keeps the settings typed with
+  // the request.
   test("a reply that only names an option keeps the settings typed with the request", () => {
     proj = createTestProject();
     seedAidlcMemory(proj);
@@ -743,13 +868,16 @@ describe("t198 Branch 8: inference confirm + compose offer", () => {
       "--depth", "minimal", "--guard-policy", "relaxed", "Fix the login crash when the session expires",
     ]).out);
     expect(ask.ask_type).toBe("new-work-routing");
-    const kept = directiveOf(runNext(proj, ["1"]).out);
+    const named = String(directiveOf(runNext(proj, ["1"]).out).message);
+    const command = (label: string): string[] =>
+      (new RegExp(`"${label}": \`[^\`]*? next ([^\`]+)\``).exec(named)?.[1] ?? "").split(" ");
+    const kept = directiveOf(runNext(proj, command("Part of the active work")).out);
+    // Guard Policy relaxed lowers checks, so the step asks the setter for its lines alone.
     expect(String(kept.message)).toContain(
-      "config set depth minimal --guard-policy relaxed --person-words '<their words>'` to update the configuration",
+      `config set depth minimal --guard-policy relaxed --message '${MESSAGE_SLOT}' --verbatim\` to update the configuration${MESSAGE_FILL}`,
     );
-    // The separate-work reply reaches the plan question, then the creation; once
-    // that question is in front of them, a bare number answers it, not this one.
-    const separate = createdThrough(directiveOf(runNext(proj, ["2"]).out));
+    // The separate-work choice reaches the plan question, then the creation.
+    const separate = createdThrough(directiveOf(runNext(proj, command("Separate new piece of work")).out));
     const create = /Run `([^`]+)` to start the new intent/.exec(String(separate.message))?.[1] ?? "";
     expect(create).toContain("intent create --scope bugfix");
     expect(create).toContain("--depth minimal");
@@ -991,5 +1119,152 @@ describe("t198 the composer's grid proposal lives in the project, not the temp d
       expect(composer, harness.name).not.toContain("temp file");
       expect(composer, harness.name).not.toContain("--proposal <path>");
     }
+  });
+});
+
+// ===========================================================================
+// Claude Code's plan question box names what a custom plan skips. The plan
+// check's line reached the person only when the agent passed it on, and once
+// it did not: the person approved, and saved, a plan whose gap nobody named.
+// The guard-tool-call row before the box puts that line under the agent's own
+// question, from the plan the composer record keeps, in the chat that asked for
+// the plan and only until that chat answers; the step still tells the agent to
+// say it after the plan line, so it can be read twice and is never missed in
+// the box. Nothing reads what the question or its choices say.
+// ===========================================================================
+describe("t198 the plan question's box on Claude Code names the stages a custom plan skips", () => {
+  const TASK = "a made-up tool that sorts recipe cards by season";
+  const QUESTION = "How would you like to go on with this plan?";
+  const CLI = { CLAUDE_CODE_ENTRYPOINT: "cli" };
+  const SDK = { CLAUDE_CODE_ENTRYPOINT: "sdk-cli" };
+  const SETTINGS = {
+    sensors: "on", learnings: "on", summary_confirmation: "off", plan_approval: "on", collaborators: "off", review_cap: "advisory",
+  };
+  const EXPRESS_SETTINGS = {
+    sensors: "off", learnings: "off", summary_confirmation: "off", plan_approval: "off", collaborators: "off", review_cap: "none",
+  };
+  interface Box { question: string; header: string; multiSelect: boolean; options: Array<{ label: string; description: string }> }
+  const planBox = (question = QUESTION): Box => ({
+    question, header: "Plan", multiSelect: false,
+    options: [
+      { label: "Approve", description: "Set this plan up and start." },
+      { label: "Approve and save as scope", description: "Set it up and keep the plan for next time." },
+      { label: "Edit the plan", description: "Change the plan first." },
+      { label: "Reject", description: "Set nothing up." },
+    ],
+  });
+  const grids = (): Record<string, { stages: Record<string, string> }> =>
+    JSON.parse(readFileSync(join(AIDLC_SRC, "tools", "data", "scope-grid.json"), "utf-8")) as Record<string, { stages: Record<string, string> }>;
+  const projects: string[] = [];
+  afterEach(() => {
+    for (const project of projects.splice(0)) cleanupTestProject(project);
+  });
+
+  // The guard-tool-call row before Claude Code opens the box: the box it hands Claude Code, or null when it prints nothing.
+  async function beforeBox(project: string, box: Box, extra: Record<string, string> = CLI, session = SESSION): Promise<Box | null> {
+    const res = await exec([process.execPath, DISPATCHER, "engine", "hook", "guard-tool-call"], {
+      cwd: project, env: env(project, { session, env: extra }),
+      input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: project, tool_name: "AskUserQuestion", tool_input: { questions: [box] } }),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toBe("");
+    if (res.stdout.trim() === "") return null;
+    const output = JSON.parse(res.stdout) as { hookSpecificOutput: { updatedInput: { questions: Box[] }; permissionDecision?: string } };
+    expect(output.hookSpecificOutput.permissionDecision).toBeUndefined();
+    return output.hookSpecificOutput.updatedInput.questions[0];
+  }
+
+  // Claude Code's PostToolUse for the box as it was shown.
+  async function answered(project: string, shown: Box, answer: string, extra: Record<string, string> = CLI): Promise<void> {
+    const res = await exec([process.execPath, DISPATCHER, "engine", "hook", "record-human-turn"], {
+      cwd: project, env: env(project, { env: extra }),
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse", session_id: SESSION, cwd: project, tool_name: "AskUserQuestion",
+        tool_input: { questions: [shown] }, tool_response: { questions: [shown], answers: { [shown.question]: answer } },
+      }),
+    });
+    expect(res.status, res.stderr).toBe(0);
+  }
+
+  // A project where one chat asked for new work, another chat of it said
+  // something before (or, with `secondAsks`, asked for new work of its own
+  // first), the composer was sent for the request, and its final plan check
+  // passed `stages` in a later second than the request (the box reads a reply to
+  // the second). The check's summary comes back with the project.
+  async function planKept(
+    stages: Record<string, string>,
+    proposal: Record<string, unknown>,
+    route: string[],
+    { secondAsks = false }: { secondAsks?: boolean } = {},
+  ): Promise<{ project: string; note?: string }> {
+    const project = createTestProject();
+    projects.push(project);
+    const other = "a made-up list of birthdays to remember";
+    expect((await say(project, secondAsks ? `/aidlc compose "${other}"` : "a made-up note in another chat", "claude",
+      { session: SECOND_SESSION })).status).toBe(0);
+    if (secondAsks) {
+      const asked = await next(project, ["compose", other], { session: SECOND_SESSION });
+      expect(String(asked.directive?.message), asked.out).toContain("aidlc-composer-agent");
+    }
+    expect((await say(project, `/aidlc compose "${TASK}"`, "claude")).status).toBe(0);
+    let step = await next(project, ["compose", TASK]);
+    const follow = proposalFollowUp(step.directive);
+    if (follow !== null) step = await next(project, follow);
+    expect(String(step.directive?.message), step.out).toContain("aidlc-composer-agent");
+    await Bun.sleep(1100);
+    const target = composerProposalPath(project);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, JSON.stringify({ stages, ...proposal }), "utf-8");
+    const checked = await exec(
+      [process.execPath, DISPATCHER, "engine", "graph", "validate-grid", "--project-type", "greenfield", ...route],
+      { cwd: project, env: env(project) },
+    );
+    expect(checked.status, `${checked.stdout}${checked.stderr}`).toBe(0);
+    return { project, note: (JSON.parse(checked.stdout) as { summary: { skipped_note?: string } }).summary.skipped_note };
+  }
+  const customPlan = (opts: { secondAsks?: boolean } = {}): Promise<{ project: string; note?: string }> =>
+    planKept({ ...grids().express.stages, "functional-design": "EXECUTE" }, { scopeSettings: SETTINGS, depth: "minimal" },
+      ["--custom", "--guard-policy", "off"], opts);
+
+  test("the box the asking chat opens before it answers shows the plan check's line under its question, on the terminal and under the SDK", async () => {
+    const { project, note } = await customPlan();
+    expect(note ?? "").toStartWith("This plan skips ");
+    for (const extra of [CLI, SDK]) {
+      const shown = await beforeBox(project, planBox(), extra);
+      expect(shown, JSON.stringify(extra)).toEqual({ ...planBox(), question: `${QUESTION}\n\n${note}` });
+    }
+  });
+
+  test("a plan that matches a stock plan gets nothing in its box", async () => {
+    const { project, note } = await planKept(grids().express.stages, { scopeSettings: EXPRESS_SETTINGS },
+      ["--matched", "express", "--guard-policy", "off"]);
+    expect(note).toBeUndefined();
+    expect(await beforeBox(project, planBox())).toBeNull();
+    expect(await beforeBox(project, planBox(), SDK)).toBeNull();
+  });
+
+  test("another chat's box gets nothing, and the asking chat's answer keeps the box as shown and ends the line", async () => {
+    const { project, note } = await customPlan({ secondAsks: true });
+    // The other chat's own plan question is still open, so only the chat the
+    // kept plan's request names keeps the line out of its box.
+    expect(openPlanQuestion(project, SECOND_SESSION)).not.toBeNull();
+    expect(await beforeBox(project, planBox(), CLI, SECOND_SESSION)).toBeNull();
+    const shown = await beforeBox(project, planBox());
+    expect(shown?.question).toBe(`${QUESTION}\n\n${note}`);
+    await answered(project, shown as Box, "Approve");
+    const picked = listMessages(project).filter((message) => message.session === SESSION && message.source === "picker");
+    expect(picked.length, JSON.stringify(picked)).toBe(1);
+    expect(picked[0].picker?.map((entry) => [entry.question, entry.reply === null ? null : personsWordsText(entry.reply)]))
+      .toEqual([[`${QUESTION}\n\n${note}`, "Approve"]]);
+    // Answered: a box after it, such as the name to save the plan under, is the agent's own.
+    expect(await beforeBox(project, planBox("What should the saved plan be called?"))).toBeNull();
+  });
+
+  test("a question with no room left for the line, and another harness, leave the box as written", async () => {
+    const { project, note } = await customPlan();
+    const long = `${QUESTION} ${"Say which way you would like to go with it. ".repeat(60)}`.slice(0, 1995);
+    expect(long.length + 2 + (note ?? "").length).toBeGreaterThan(2000);
+    expect(await beforeBox(project, planBox(long))).toBeNull();
+    expect(await beforeBox(project, planBox(), { ...CLI, AIDLC_HARNESS_NAME: "codex" })).toBeNull();
   });
 });

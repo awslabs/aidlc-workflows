@@ -23,6 +23,8 @@ consumes:
     required: false
   - artifact: entities
     required: false
+  - artifact: frontend-components
+    required: false
   - artifact: contract-summary
     required: false
   - artifact: performance-design
@@ -35,6 +37,14 @@ consumes:
     required: true
   - artifact: requirements
     required: true
+  - artifact: mockups
+    required: false
+  - artifact: interaction-spec
+    required: false
+  - artifact: design-system-mapping
+    required: false
+  - artifact: accessibility-checklist
+    required: false
 requires_stage:
   - units-generation
   - functional-design
@@ -52,6 +62,7 @@ scopes:
   - bugfix
   - refactor
   - security-patch
+  - infra
   - classic
   - workshop
   - express
@@ -67,6 +78,7 @@ outputs: application code + code-generation-plan.md, code-generation-questions.m
 
 - Application code goes to workspace root, NEVER to the record dir. The developer's one change there is ticking each step's box in the plan as it finishes that step
 - Brownfield: modify files in-place. NEVER create duplicates like ClassName_modified.java
+- Files already in the project that this work did not create (a README, LICENSE, docs, configs) are the person's, on a new project too: leave them as they are and build the code around them; this work's own notes on what it built with and how to run it go in `code-summary.md`, and its test command is already in `unit-test-instructions.md`. Change one of them only when the person asks for it or the work cannot be built without it (on brownfield, the code the work changes), and name the change in the plan
 - Add data-testid attributes to interactive UI elements for test automation
 - Work in this order: plan (Step 2), Step 3 (the person's Plan Approval; with plan approval off, only its one-line notice), generation (Step 4), the Step 5 files, then the review (when `directive.protocol_modules` lists `reviewer`) and the completion handoff (Step 6). The review checks the finished work: never dispatch the reviewer before the Step 5 files exist. When the directive already carries `plan_approval.status: "approved"` (a resumed or continued build), the plan and test instructions on disk are the approved ones: skip Steps 2 and 3 and build them as they are. Never rewrite an approved plan or its test instructions; change them only when the person asks
 - For a Unit (`directive.unit` present), write `source-manifest.json` in Step 5, before the review, listing every application-source path this unit created, modified, or deleted in this stage, including shell-, scaffolding-, and generator-written files; a unit reopened by a rejection keeps the paths its earlier attempts listed. Zero-Unit work writes no `source-manifest.json`
@@ -78,7 +90,7 @@ outputs: application code + code-generation-plan.md, code-generation-questions.m
 ### Step 1: Read All Unit Artifacts
 
 Read all design artifacts for the current unit:
-- Functional design from `<record>/construction/{unit-name}/functional-design/` (if exists)
+- Functional design from `<record>/construction/{unit-name}/functional-design/` (if exists), including `frontend-components.md` for a Unit with a user interface: the component design that realises its `UX` decisions
 - NFR requirements from `<record>/construction/{unit-name}/nfr-requirements/` (if exists)
 - NFR design from `<record>/construction/{unit-name}/nfr-design/` (if exists)
 - Infrastructure design from `<record>/construction/{unit-name}/infrastructure-design/` (if exists)
@@ -87,11 +99,12 @@ Read all design artifacts for the current unit:
 - Unit definition from `<record>/inception/units-generation/unit-of-work.md` (if exists)
 - Story map from `<record>/inception/units-generation/unit-of-work-story-map.md` (if exists)
 - Requirements from `<record>/inception/requirements-analysis/requirements.md` (if exists)
+- The approved experience from `<record>/inception/refined-mockups/`: `interaction-spec.md`, `design-system-mapping.md`, `accessibility-checklist.md` and `mockups.md` (if they exist); the `UX{x}.{y}.{n}` decisions of this unit's stories are inputs the plan implements
 
-Incremental scopes (bugfix, poc, refactor, security-patch) and the zero-Unit
-`express` scope skip Units Generation by design. When those inputs are absent,
-scope the work from Requirements Analysis and the workspace; on brownfield, also
-use the reverse-engineered code knowledge base at
+Incremental scopes (bugfix, poc, refactor, security-patch, infra) and the
+zero-Unit `express` scope skip Units Generation by design. When those inputs
+are absent, scope the work from Requirements Analysis and the workspace; on
+brownfield, also use the reverse-engineered code knowledge base at
 `aidlc/spaces/<active-space>/codekb/<repo>/`. Never invent the content of a
 missing artifact.
 
@@ -116,7 +129,8 @@ When the directive already carries `plan_approval.status: "approved"`, this plan
 Create a detailed code generation plan at
 `<code-generation-record>/code-generation-plan.md` with checkboxes for each
 implementation step. Include story-to-code-step traceability — map each plan
-step back to the user story it implements.
+step back to the user story it implements, and to the `UX` experience decisions
+it implements when `interaction-spec.md` has them.
 
 Plan should cover (as applicable to the unit):
 - [ ] Business logic implementation
@@ -128,6 +142,39 @@ Plan should cover (as applicable to the unit):
 - [ ] Configuration files
 - [ ] Documentation (inline and API docs)
 - [ ] Deployment artifacts (Dockerfiles, IaC)
+
+**Data-model elements are named, never implied.** A step that creates or
+changes an object, entity, table, field or column names each one, with the
+requirement, acceptance criterion, business rule or design element that asks
+for it; a technical column that element needs (a key, an index, its created
+or updated time) shares its reason. "Schema changes" or "data model" as a step
+with no names is not a plan step. An element that nothing upstream asks for is
+the developer's own call, and the person decides it: put it under a
+`## Assumptions` section of the plan, one line each, not a checkbox (the
+checkbox is on the step that adds it), naming that step and why the work needs
+it, never only in a step. The person reads the Summary's `Adds:` line when
+the engine asks for approval, so that line is where they learn of such an
+element before anything is written; on a platform where a schema change is
+shared and hard to undo, it is their one chance to say no. When nothing
+upstream covers an element the work cannot do without, say so there rather
+than inventing a requirement for it. A plan that adds no such element has no
+`## Assumptions` section and no `Adds:` line.
+
+When the deliverable is infrastructure-as-code (always in the `infra` scope),
+this stage writes the IaC, under the same Plan Approval as application code:
+Infrastructure Design only describes it, and Environment Provisioning
+provisions from what this stage wrote. The plan's implementation steps are the
+IaC changes themselves (CDK constructs, Terraform modules or roots,
+CloudFormation templates, IAM policies, dashboards, and alarms), derived from
+Infrastructure Design's `infrastructure-specification.md` and
+`monitoring-design.md`; with no user stories, map each step to the requirement
+or NFR it implements. Its tests are the IaC's own executable checks, such as CDK
+assertion tests, `terraform test`, or policy-as-code rules, run by the
+unit-scoped command in `unit-test-instructions.md`. Static checks
+(`terraform fmt -check` and `terraform validate`, `cdk synth`, `cfn-lint`) are
+build steps that Build and Test runs. When the IaC language has no line-coverage
+tool, say so in the plan rather than reporting a figure. Never apply or deploy
+from this stage.
 
 **Test files are MANDATORY in the plan.** Consult the active test strategy (stage-protocol.md §8 "Test Strategy") to determine test scope and volume:
 - **Minimal strategy**: Requirement-driven tests (1 per requirement, happy-path unit floor per component); unit tests are the default, but a `bugfix` / `security-patch` targeted regression uses the narrowest level that reproduces the defect
@@ -153,7 +200,7 @@ If the plan presented to the user omits test file steps, add them before present
 bun {{HARNESS_DIR}}/tools/aidlc-testing-posture.ts render
 ```
 
-Paste the command's complete `## Testing Contract` JSON block into `code-generation-plan.md` unchanged, using your file-editing tool: a shell command that rewrites the file (for example PowerShell `Set-Content`) can re-encode its characters, and the block's `contract_sha256` then no longer matches. When the contract is refused, re-run `render` and replace the whole section; never edit the block or its hash by hand. The resolver reads all `## Testing Posture` sections additively and selects the narrowest explicit methodology/order statement; coverage, tooling, integration, or scope notes remain applicable but cannot erase a broader methodology. A contradictory narrower methodology is an error, not an override: halt and ask for the memory rule to be revised.
+The resolver reads all `## Testing Posture` sections additively and selects the narrowest explicit methodology/order statement; coverage, tooling, integration, or scope notes remain applicable but cannot erase a broader methodology. A contradictory narrower methodology is an error, not an override: halt and ask for the memory rule to be revised.
 
 Use the contract's `plan_profile.steps` as the required ordering baseline, adapting names and omitting genuinely inapplicable layers without changing the methodology:
 - **TDD**: for every applicable testable layer — data-model/database behavior, repository/data access, business logic, API/endpoint, and frontend behavior — plan Red (failing tests), Green (minimal implementation), then Refactor while green.
@@ -191,9 +238,31 @@ Every run command in this file MUST be scoped to this unit only, using exact
 test file paths or an exact unit filter. A bare project-wide command like
 `npm test` is not acceptable. Build and Test executes every unit's commands,
 so an unscoped command would rerun the whole suite once per unit.
+Write each command to run as written from the workspace root, with any
+folder it needs inside the command and never in a note beside it: the
+review and Build and Test run it exactly as recorded.
+Built side by side, this Unit has its own copy of the project with none of
+the other Units of its batch in it: plan code and tests that pass with this
+Unit's code, the Units it depends on, and the project as it stands.
 
-Start the plan with a short `## Summary` section of three lines. The engine
-shows them to the person when it asks for approval:
+A coverage floor set for the whole project (the Testing Contract's line
+floor, a team rule, or a threshold in the project's coverage configuration
+that applies to all measured source) is measured by Build and Test on the
+full test suite of the assembled project. A Unit-scoped run does not judge
+it: on one Unit's tests a runner's coverage threshold can fail on source that
+other Units' tests cover, with every selected test passing. Never change that
+threshold to make a Unit's run pass (setting it up when this work bootstraps
+the runner is part of the floor); under Expected coverage targets, name the
+floor and say Build and Test checks it on the full suite. When this file's
+command exits non-zero only on that floor's threshold with every selected
+test passing, record that with this Unit's test results; it is not a failed
+test. Put any run that floor's threshold can fail in a command of its own,
+with no step after it that the threshold exit would stop: Build and Test does
+not exempt a command whose exit stopped a later step. A coverage target set
+for this Unit or one of its paths still gets its own Unit-scoped check.
+
+Start the plan with a short `## Summary` section of three lines, one line each.
+The engine shows them to the person when it asks for approval:
 
 ```
 ## Summary
@@ -201,6 +270,25 @@ shows them to the person when it asks for approval:
 - Builds: <what this plan builds, in a few words>
 - Touches: <the main files or folders it creates or changes>
 - Tests: <how many tests, and of what kind>
+```
+
+When the plan adds an element nothing upstream asks for, the Summary gets one
+more line, the count first:
+
+```
+- Adds: <how many data-model elements no requirement asks for, then their names>; see Assumptions
+```
+
+The question shows the `Touches` line whole, or only the plan's path where a
+question box is too small for it. It cuts every other Summary line at 200
+characters.
+
+When the Unit implements `UX` experience decisions, the Summary gets one more
+line, the count first, then in words the few decisions that shape the screens
+most, each with its ID. Keep it under 200 characters:
+
+```
+- Experience: <7 decisions, among them one-page sign-in (UX1.1.1) and a failed save keeps what you typed (UX1.1.2)>
 ```
 
 ### Step 3: Plan Approval
@@ -222,8 +310,10 @@ When both files from Step 2 are written, run `next`:
   --details "Approve Plan"` (or `"Request Changes"`, or `"I'll edit the files"`).
   For a question about several Units, add `--units "<unit>,<unit>"` to record a
   choice for some of them, then record the rest. The person's words are kept
-  with the record, and a change request uses them as what to change; add
-  `--reason` only to say more. When they approved and asked for a change ("approve,
+  with the record. When they asked for changes, pass what to change after the
+  choice (`--details 'Request Changes: <what they asked>'`, single-quoted); when
+  their reply only picked Request Changes, ask what should change before you
+  record it. When they approved and asked for a change ("approve,
   but add a test for the empty cart"), make that change in the plan first (once
   they have replied, its plan and test instructions are open to you; code
   waits), then record "Approve Plan": the approval covers the plan as it stands
@@ -233,9 +323,8 @@ When both files from Step 2 are written, run `next`:
   When the person says they answered in the file, in whatever words they use
   ("done", "I put my answer in the file", "my answer is in the questions file"),
   their answer is on the `[Answer]:` line of `questions_path`: read it and record
-  the choice they made, exactly as you would a reply typed in chat. An answer
-  there that is one of the choices is already recorded for you, and the engine
-  says so in one line; never ask them to type it again in chat.
+  the choice they made, exactly as you would a reply typed in chat; never ask
+  them to type it again in chat.
 - **Edit mode.** For "I'll edit the files", `next` returns the question with
   `plan_approval.editing: true`. Tell the person they can change `plan_path` and
   `instructions_path`; then end the turn and wait for them to say done. While
@@ -246,16 +335,15 @@ When both files from Step 2 are written, run `next`:
   - `approved`: continue with Step 4. Say any `change_notices` line once.
     When it also carries `plan_approval.skipped: true`, plan approval is off
     for this piece of work: say `plan_approval.notice` as written (it names the
-    plan file and asks whether they want to look at it first), then continue
-    with Step 4 without waiting; a yes is their request to review the plan.
+    plan file and says they can ask to go over it at any time), then continue
+    with Step 4 without waiting.
   - `revise`: revise the plan and test instructions from
     `plan_approval.feedback` (the person's words, from their Request Changes
     or from the gate they rejected); when it is absent, ask "What should
     change?" and end the turn first. Put the requested change in the plan as
     its own step, then run `next`.
-  - `repair`: fix exactly what `plan_approval.note` names (for example re-render
-    a Testing Contract block an edit broke), then run `next`; the engine asks the
-    person once to build the edited plan. A Testing Contract left out of date by
+  - `repair`: fix exactly what `plan_approval.note` names, then run `next`; the
+    engine asks the person once to build the edited plan. A Testing Contract left out of date by
     a scope or setting change the person asked for is not a repair: the engine
     renders that block again when they approve, their approval stands, and it
     says so in one line for you to pass on.
@@ -300,12 +388,12 @@ After approval:
 or the machine switch `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1` can turn the plan
 stop off for this piece of work; the engine then routes straight to the build
 with the notice above. When the person asks for it, in their own words or with
-`/aidlc --plan-approval off`, run `{{INVOKE}} engine config set guard.plan-approval off --person-words '<their words>'`
+`/aidlc --plan-approval off`, run `{{INVOKE}} engine config set guard.plan-approval off --message <id>`, with `<id>` the message they asked in,
 and say in one line that it is off. When they only ask about it ("skip plan
 approval?"), answer in one line, offer to turn it off for this piece of work, and
 show the plan question again; their yes is the ask. Never suggest turning it off
 otherwise.
-Turning it back on (`config set plan-approval on --person-words '<their words>'`) is fine whenever they ask.
+Turning it back on (`config set plan-approval on --message <id>`) is fine whenever they ask.
 - A new stage attempt (a jump, a rejected gate, a workflow restart) needs its own
   approval: `next` asks again, or, while plan approval is off, builds the plan
   for that attempt with the same one-line notice. After a rejected gate, while the plan is still
@@ -337,7 +425,8 @@ the override; the reason travels in that file, never on the command line:
 bun {{HARNESS_DIR}}/tools/aidlc-log.ts answer --stage code-generation --checkpoint plan-approval --questions-file "<code-generation-record>/code-generation-questions.md" --details "Approve Plan" --override-file "<code-generation-record>/override-reason.txt" --unit "<directive.unit>"
 ```
 
-Tell the person the `say` line it prints, once, then run `next`.
+Tell the person in one line, in your own words, that their approval to build it with no check of the project's
+files is recorded, then run `next`.
 
 > **Build-and-Test loop-back:** The loop-back protocol module
 > (`aidlc-common/protocols/stage-protocol-loopback.md`) defines this replay.
@@ -388,58 +477,44 @@ plan's steps yourself.
 
 Delegate to Task tool with subagent_type="aidlc-developer-agent".
 
+Each Unit's build starts a new developer subagent. Never continue the developer
+of an earlier Unit by sending it a message: it still holds that earlier build in
+its context. The delegation prompt below carries everything it needs.
+
 The aidlc-developer-agent persona and its knowledge are loaded automatically by the named agent. Do NOT manually inject the persona in the prompt.
 
-Include in the delegation prompt:
-- First, verbatim and unedited, the output of
-  `bun {{HARNESS_DIR}}/tools/aidlc-testing-posture.ts brief --unit
-  <directive.unit>` (or `--stage-level` for a zero-Unit directive). Its first
-  line is the exact target marker (`AIDLC-UNIT: <directive.unit>` or
-  `AIDLC-STAGE: code-generation`), which identifies the target for the
-  dispatch; its second line is
-  `AIDLC-TESTING-CONTRACT: <contract_sha256>` from the current plan's Testing
-  Contract. With its fence on, the plan-approval guard rejects a missing,
-  different, or stale hash. Do not write either marker yourself and do not repeat either marker
-  for contextual dependencies.
+Include in the delegation prompt (the step's plan note says how the developer gets the
+plan and its test instructions; for a step with no plan note, start the message with the
+output of `bun {{HARNESS_DIR}}/tools/aidlc-testing-posture.ts brief --unit <directive.unit>`
+(or `--stage-level` for a zero-Unit directive), word for word):
 - Design artifacts for the CURRENT UNIT ONLY (not all units)
 - A 1-2 line summary of each inception-phase artifact with its file path (requirements summary, stories summary, domain design summary) — the subagent can Read specific files if it needs full content
-- The current plan and unit-test-instructions.md are already in that output:
-  the plan with a terminal `## Review` appendix removed (when a review recorded under the
-  earlier protocol left one), task markers reset to `[ ]`, and spacing
-  normalized; the instructions byte for byte. The plan is also this stage's
-  review artifact; the review itself lives in its record, not in the plan. Only
-  what was fingerprinted was approved. After a permitted content-change
-  continuation, use the updated brief without describing the edits as approved.
-  The excluded appendix is never work to execute. With its fence on, the
-  plan-approval guard refuses a handoff that quotes it. Do not read the
-  plan file into the prompt yourself; the subagent ticks its progress in the
-  plan file, not in the prompt. When a build of this plan was interrupted and
-  the plan is unchanged since that build started, the output also carries a
-  `## Progress before the interruption`
-  section after its two marker lines: the steps done (the ones the plan file
-  ticks or, with none ticked, the ones whose named files changed since the build
-  started), any file a done step names that is not in the project (the step may
-  say not to add it: redo the step only if it should have made that file), and
-  the step to continue at. When neither says what is done (no tick, and no step
-  naming a file the engine can check), that section says the build wrote code
-  and the plan marks none of its steps: check each step against the project,
-  tick the box of each one that is done, and carry on from the first that is not
 - Project workspace details (languages, frameworks, conventions from aidlc-state.md)
 - Instructions to execute each plan step sequentially and mark checkboxes as
-  completed, starting where that progress section says when the output has one.
+  completed, starting where the brief's progress section says when it has one.
   Task markers are excluded from the approval fingerprint, so ticking
   a box never changes the content binding; other edits follow Step 3's
   after-approval rules
 - The instruction that the current Testing Contract in the tool-produced brief is
   authoritative for Part 2. The subagent must not independently re-resolve or
   reinterpret memory. TDD records each Red command's failing output before
-  Green; BDD and ATDD follow their scenario/acceptance-first cross-layer
-  profiles; custom/mixed follows the exact ordering in that contract.
+  Green; BDD follows its scenario-first cross-layer profile; ATDD follows its
+  acceptance-first cross-layer profile and records the Acceptance Red run's
+  failing output before the feature implementation; custom/mixed follows the
+  exact ordering in that contract.
 - The instruction that measurable quality targets from NFR Requirements, NFR
   Design, and the Testing Contract coverage floor are inputs, not suggestions.
   The subagent must NEVER relax, lower, or disable a defined target, including
   threshold settings in test or build configuration, to make a step pass; it
   must surface the gap instead.
+- The instruction that a data-model element (an object, entity, table, field
+  or column) that nothing upstream or in the approved plan asks for is built
+  only once the plan names it; a key, index or created or updated time that a
+  requested element needs is part of that element. One the build turns out to
+  need goes into the plan first, as a step of its own, with its line under
+  `## Assumptions` and the Summary's `Adds:` line, and only then into the code:
+  that edit is a change to the approved plan, and Step 3's after-approval rules
+  decide what the person sees.
 
 The subagent generates all code, test files, and configuration artifacts in the workspace.
 
@@ -504,16 +579,23 @@ source instead. Its Step 5 files are
 `<record>/construction/code-generation/traceability.json`.
 
 Create
-`<code-generation-record>/traceability.json`.
-Enumerate every assigned AC, detailed `NFRx.y`, and `BRx.y` (or direct `FR` /
-`NFR` IDs when incremental scope skipped the design chain); a requirement with
-sub-requirements is traced through its `FR{n}.{m}` IDs and needs no row of its
-own. Every `OK` target
+`<code-generation-record>/traceability.json` by running
+`{{INVOKE}} engine sensor-traceability --stage code-generation --output-path <that path> --write-upstream`:
+it lists every assigned AC, detailed `NFRx.y`, `BRx.y`, and `UX{x}.{y}.{n}`
+experience decision of this Unit's stories (or direct `FR` / `NFR` IDs when
+incremental scope skipped the design chain), each with a `GAP` row; a
+requirement with sub-requirements is traced through its `FR{n}.{m}` IDs and
+needs no row of its own. Set each row's `status` and `target`: every `OK` target
 must be one existing workspace-relative implementation or test file. When the
 person asks to leave planned work out of this build (for example "skip the
 remaining stories"), do it: list each item they left out as `Deferred` (not
 built in this Unit), with their words as its `target`, and carry on; the
-approved plan stays as it is, and the approval says what was left out:
+approved plan stays as it is, and the approval says what was left out.
+An `N/A` row takes its reason as its `target`; to hand the ID to another Unit,
+name that Unit on its own as the `target`, its directory or `U{n}` ID and
+nothing else (for example `u2-profile`). That Unit must be on the story's row
+in `unit-of-work-story-map.md`, and the ID counts as built only when that Unit
+builds it, so Build and Test lists it as uncovered if no Unit did:
 
 ```json
 {
@@ -572,9 +654,7 @@ the record dir); the planning, plan-approval, and summary artefacts
 
 Imports: `required-sections`, `traceability`.
 
-`required-sections` checks each planning and summary artefact for at least two
-H2 headings, and `traceability` verifies the per-Unit coverage table and every
-`OK` target.
+`traceability` verifies the per-Unit coverage table and every `OK` target.
 
 `linter` and `type-check` are not imported here: they ran on every file write
 and nothing read their results; Build and Test runs the project's build and
@@ -590,6 +670,6 @@ file is subject to the `required-sections` floor.
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

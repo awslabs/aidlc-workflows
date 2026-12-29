@@ -1,4 +1,4 @@
-// covers: function:keptRepliesSinceStageStart
+// covers: function:keptRepliesSinceStageStart, function:handedEngineQuestion
 //
 // The person's words are kept when they reply (the human-turn hook keeps every
 // typed reply). When a stage's questions were answered in a chat that ended
@@ -6,8 +6,13 @@
 // hand those replies back, so the agent records them instead of asking the
 // person again. Live: Kiro CLI, Guide me, the person picked 1 for the first
 // question, the agent said "Recorded" and wrote nothing, and the chat ended.
-// The engine reads no meaning into the replies: it hands them back in order,
-// and the agent reads them against the questions.
+// The engine reads no meaning into the replies: it hands back, in order,
+// every reply no decision has used yet (an answer uses none), with the stage's
+// questions and answers on record, unpaired, and the agent reads which reply
+// answers which question. A reply to the question AI-DLC puts after an update
+// (whether to commit its own updated files) is that question's and never comes
+// back: live on Kiro CLI and Claude Code the person's "yes" came back in the next
+// chat as their reply to the stage, and the agent read it back to them as one.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
@@ -25,6 +30,7 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { auditBlockField, noteEngineAskMark, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -48,19 +54,19 @@ function env(session: string): Record<string, string | undefined> {
   return e;
 }
 
-function log(proj: string, args: string[]): void {
+function log(proj: string, args: string[], session = SESSION): void {
   const r = spawnSync(BUN, [LOG, ...args, "--project-dir", proj], {
-    env: env(SESSION), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    env: env(session), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
   expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
 }
 
 // What the person types, through the real UserPromptSubmit route every harness uses.
-function says(proj: string, prompt: string): void {
+function says(proj: string, prompt: string, session = SESSION): void {
   const r = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
     cwd: proj,
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
-    env: { ...env(SESSION), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
+    env: { ...env(session), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
     encoding: "utf-8",
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
@@ -69,11 +75,12 @@ function says(proj: string, prompt: string): void {
 
 // What the person picks in the harness's question box (Claude Code's
 // AskUserQuestion; Codex's request_user_input arrives through the same hook
-// shape): one question, or several, each answered with one of its labels.
-function picks(proj: string, answers: Record<string, string>): void {
-  const questions = Object.keys(answers).map((question) => ({
+// shape): one question, or several, each answered with one of its labels;
+// `blank` are questions the box asked too and the person left blank.
+function picks(proj: string, answers: Record<string, string>, blank: string[] = []): void {
+  const questions = [...Object.keys(answers), ...blank].map((question) => ({
     question,
-    options: [{ label: answers[question] }, { label: "Something else" }],
+    options: [{ label: answers[question] ?? "Guide me" }, { label: "Something else" }],
   }));
   const r = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
     cwd: proj,
@@ -152,12 +159,13 @@ describe("a stage resumed with blank answers hands back what the person already 
   test("the first question's reply, never written or logged, comes back on resume", () => {
     says(proj, "1");
     const kept = resumed(proj).directive.kept_replies as
-      | { answered: Array<{ question: string; answer: string }>; replies: string[]; note: string }
+      | { questions: string[]; answers: string[]; replies: string[]; note: string }
       | undefined;
-    expect(kept?.replies).toEqual(["1"]);
-    // What came before it is on record, so the later chat reads "1" as the
-    // first question's answer, not as the way to answer.
-    expect(kept?.answered).toEqual([{ question: "How would you like to answer the questions?", answer: "Guide me" }]);
+    // The "1" that chose the way to answer comes back too: which reply answers
+    // which question is the later chat's to read, beside what is on record.
+    expect(kept?.replies).toEqual(["1", "1"]);
+    expect(kept?.questions).toEqual(["How would you like to answer the questions?"]);
+    expect(kept?.answers).toEqual(["Guide me"]);
     expect(kept?.note).toContain("record");
     expect(kept?.note).toContain("ask them again what they already answered");
   });
@@ -167,27 +175,45 @@ describe("a stage resumed with blank answers hands back what the person already 
     inflateRules(proj);
     const { directive, parts } = resumed(proj);
     expect(parts).toBeGreaterThan(0);
-    expect((directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+    expect((directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "1"]);
   });
 
   test("several replies come back in the order the person gave them", () => {
     says(proj, "1");
     says(proj, "B, every year counts on its own though");
     expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
-      .toEqual(["1", "B, every year counts on its own though"]);
+      .toEqual(["1", "1", "B, every year counts on its own though"]);
   });
 
   // Live (Kiro CLI, Guide me): eight guided answers in a row, none of them logged.
   test("a whole run of guided answers comes back, every one in order", () => {
     const answers = ["1", "A", "B", "2", "A, and keep it small", "X: round to one decimal", "A", "1"];
     for (const answer of answers) says(proj, answer);
-    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(answers);
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1", ...answers]);
   });
 
-  test("a reply whose answer was logged is not handed back", () => {
+  // An answer uses no reply, so a recorded one comes back beside its answer;
+  // the step asks the agent to record only what the answers do not hold, so
+  // nothing is recorded or asked twice.
+  test("a reply whose answer was logged comes back beside that answer, and nothing asks to record it again", () => {
     says(proj, "1");
     log(proj, ["answer", "--stage", STAGE, "--details", "Q1: A"]);
-    expect(resumed(proj).directive.kept_replies).toBeUndefined();
+    const kept = resumed(proj).directive.kept_replies as { answers: string[]; replies: string[]; note: string };
+    expect(kept.replies).toEqual(["1", "1"]);
+    expect(kept.answers).toEqual(["Guide me", "Q1: A"]);
+    expect(kept.note).toContain("record with `log answer` only what `answers` does not hold yet");
+  });
+
+  // In the later chat the window is that chat's: an answer recorded there for
+  // a reply kept in the earlier chat keeps none of its words and names no
+  // message, and is not refused.
+  test("an answer recorded in the later chat for a reply kept in the earlier one keeps no words of it", () => {
+    says(proj, "1");
+    log(proj, ["answer", "--stage", STAGE, "--details", "Q1: A"], LATER);
+    const answer = readAuditShardEvents(proj).filter((row) => row.event === "QUESTION_ANSWERED").at(-1)!;
+    expect(auditBlockField(answer.block, "Details")).toBe("Q1: A");
+    expect(auditBlockField(answer.block, "Person Reply")).toBeNull();
+    expect(auditBlockField(answer.block, "Message Id")).toBeNull();
   });
 
   test("with every answer written, nothing is handed back", () => {
@@ -201,27 +227,101 @@ describe("a stage resumed with blank answers hands back what the person already 
   // chat asked the same question again.
   test("a pick in the question box, never written or logged, comes back on resume as the label picked", () => {
     picks(proj, { [Q1]: SHOP });
-    const kept = resumed(proj).directive.kept_replies as { replies: string[]; answered: unknown[] } | undefined;
-    expect(kept?.replies).toEqual([SHOP]);
-    expect(kept?.answered).toEqual([{ question: "How would you like to answer the questions?", answer: "Guide me" }]);
+    const kept = resumed(proj).directive.kept_replies as { replies: string[]; answers: string[] } | undefined;
+    expect(kept?.replies).toEqual(["1", SHOP]);
+    expect(kept?.answers).toEqual(["Guide me"]);
   });
 
   test("a pick and a typed reply come back in the order they were given", () => {
     picks(proj, { [Q1]: SHOP });
     says(proj, "B, every year counts on its own though");
     expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
-      .toEqual([SHOP, "B, every year counts on its own though"]);
+      .toEqual(["1", SHOP, "B, every year counts on its own though"]);
   });
 
   test("a box that asked two questions hands back both picks, in order", () => {
     picks(proj, { [Q1]: SHOP, [Q2]: "A) By year-month" });
-    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual([SHOP, "A) By year-month"]);
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
+      .toEqual(["1", SHOP, "A) By year-month"]);
   });
 
-  test("a pick whose answer was logged is not handed back", () => {
+  test("a pick whose answer was logged comes back beside that answer", () => {
     picks(proj, { [Q1]: SHOP });
     log(proj, ["answer", "--stage", STAGE, "--details", "Q1: A"]);
-    expect(resumed(proj).directive.kept_replies).toBeUndefined();
+    const kept = resumed(proj).directive.kept_replies as { answers: string[]; replies: string[] };
+    expect(kept.replies).toEqual(["1", SHOP]);
+    expect(kept.answers).toEqual(["Guide me", "Q1: A"]);
+  });
+
+  // A decision that used their replies (the stage's gate shown and answered in
+  // an earlier attempt, a routing answer) ends what comes back.
+  test("replies a routing answer took are not handed back", () => {
+    says(proj, "1");
+    appendAuditEntry("REQUEST_ROUTED", { Request: "0000beef" }, proj);
+    says(proj, "B, every year counts on its own though");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
+      .toEqual(["B, every year counts on its own though"]);
+  });
+
+  // A record from before the hook named each message (2.11.0 and older), updated
+  // mid-stage: that turn's words are not on the message record, and the replies
+  // after it still come back.
+  test("a turn an older release kept with no message record leaves the later replies standing", () => {
+    appendAuditEntry("HUMAN_TURN", { Session: SESSION, Origin: "person", Source: "typed" }, proj);
+    says(proj, "B, every year counts on its own though");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
+      .toEqual(["1", "B, every year counts on its own though"]);
+  });
+  // After an update the chat's start puts AI-DLC's own question to this chat, whether to commit its updated files,
+  // and notes it there; the agent asks it in its answer to the chat's first message.
+  const UPDATE_QUESTION = "AI-DLC updated its own files in this project. Want me to commit them on main, as one commit " +
+    "of their own? Nothing is pushed.";
+  const updateAsked = (session = SESSION) => noteEngineAskMark(proj, `update-commit-asked-${session}.json`);
+
+  test("a yes to the update's question is not handed back", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    says(proj, "yes");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+  });
+
+  test("a no to it is not handed back", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    says(proj, "no");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+  });
+
+  // Live (Claude Code): the agent put the update's question and the stage's in one box; the person answered the
+  // update's tab only.
+  test("a box that asked the update's question beside the stage's, answered for the update only, hands back none of it", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    picks(proj, { [UPDATE_QUESTION]: "Yes, commit on main" }, [Q1]);
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1"]);
+  });
+
+  test("the reply after the update's reply is the stage's own", () => {
+    updateAsked();
+    says(proj, "/aidlc");
+    says(proj, "yes");
+    says(proj, "A");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "A"]);
+  });
+
+  // The question is put in the answer to the chat's first message, so that message is never its reply.
+  test("words typed as the chat's first message come back as before", () => {
+    updateAsked();
+    says(proj, "B, every year counts on its own though");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies)
+      .toEqual(["1", "B, every year counts on its own though"]);
+  });
+
+  test("another chat's reply is not taken for the update's", () => {
+    updateAsked(LATER);
+    says(proj, "/aidlc");
+    says(proj, "yes");
+    expect((resumed(proj).directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "yes"]);
   });
 });
 
@@ -242,10 +342,10 @@ describe("a chat that only picked in the question box, with nothing typed, hands
   });
   afterEach(() => cleanupTestProject(proj));
 
-  test("the picks come back, and the way to answer is on record before them", () => {
+  test("the picks come back, and the way to answer is on record beside them", () => {
     picks(proj, { [Q1]: SHOP });
-    const kept = resumed(proj).directive.kept_replies as { replies: string[]; answered: unknown[] } | undefined;
-    expect(kept?.replies).toEqual([SHOP]);
-    expect(kept?.answered).toEqual([{ question: "How would you like to answer the questions?", answer: "Guide me" }]);
+    const kept = resumed(proj).directive.kept_replies as { replies: string[]; answers: string[] } | undefined;
+    expect(kept?.replies).toEqual(["Guide me", SHOP]);
+    expect(kept?.answers).toEqual(["Guide me"]);
   });
 });

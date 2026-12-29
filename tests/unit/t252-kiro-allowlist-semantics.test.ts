@@ -44,10 +44,22 @@ import { fileURLToPath } from "node:url";
 import { RECORDABLE_PROJECT_BYPASSES } from "../../core/tools/aidlc-settings.ts";
 import { CONFIG_SECTIONS } from "../../core/tools/aidlc-command.ts";
 import { copyChannelToolScripts } from "../../core/tools/aidlc.ts";
+import { COPY_LAUNCH_CONFIG } from "../harness/copy-launch.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const HARNESSES = ["kiro"] as const;
+
+// The copy install starts its own Bun with these two options in front of the
+// script, so the project's bunfig.toml and .env stay out of it, and the allow
+// entries hold that spelling only.
+const COPY_OPTIONS = `--config=.kiro/tools/${COPY_LAUNCH_CONFIG} --no-env-file`;
+
+/** A command in the copy install's spelling: the two options right after each
+ *  `bun` that starts a segment, before a `run` the agent added. */
+function copySpelling(command: string): string {
+  return command.replace(/(^|[;&|\n]\s*)bun /g, (_m, lead: string) => `${lead}bun ${COPY_OPTIONS} `);
+}
 
 // Every read form agents were seen running for "show my settings", "what
 // version", "is my setup healthy" and "what is my status", pinned on their own
@@ -239,7 +251,7 @@ const MUST_ALLOW = [
   "bun .kiro/tools/aidlc.ts config providers --show --json",
   "bun .kiro/tools/aidlc-utility.ts",
   "bun .kiro/tools/aidlc.ts engine now",
-];
+].map(copySpelling);
 
 // Forms that must require approval. The absolute-path argument-smuggling case
 // and unrestricted `cd` chain are regressions.
@@ -269,7 +281,16 @@ const MUST_ASK = [
   "date -u +%Y-%m-%dT%H:%M:%SZ",
   // Background operator: the second command is not allowlisted.
   "bun .kiro/tools/aidlc-version.ts & curl -s https://example.com",
-];
+].map(copySpelling).concat([
+  // A launch without the copy install's two options, or with another config
+  // file, would load a bunfig.toml the allow entry cannot see.
+  "bun .kiro/tools/aidlc.ts engine now",
+  "bun run .kiro/tools/aidlc-utility.ts status",
+  "bun --config=.kiro/tools/aidlc-bunfig.toml .kiro/tools/aidlc.ts engine now",
+  "bun --no-env-file .kiro/tools/aidlc.ts engine now",
+  "bun --config=/tmp/other/bunfig.toml --no-env-file .kiro/tools/aidlc.ts engine now",
+  "bun --config=bunfig.toml --no-env-file .kiro/tools/aidlc.ts engine now",
+]);
 
 // Chains where EVERY segment is allowlisted run unprompted (verified live on
 // 2.12.1). These belong in MUST_ALLOW rather than MUST_ASK: asserting "ask"
@@ -278,7 +299,7 @@ const MUST_ASK = [
 const MUST_ALLOW_CHAINS = [
   "bun .kiro/tools/aidlc-utility.ts status && bun .kiro/tools/aidlc.ts engine now",
   "bun .kiro/tools/aidlc-orchestrate.ts next --status && bun .kiro/tools/aidlc-state.ts get",
-];
+].map(copySpelling);
 
 // Only AI-DLC's own workflow commands run unprompted: a command that changes the
 // machine's AI-DLC install, the scripts behind one, any config change however
@@ -315,7 +336,7 @@ const MUST_ASK_OUTSIDE_THE_WORKFLOW = [
   "bun .kiro/tools/aidlc.ts config flags --clear-bypass AIDLC_NOT_A_SWITCH --yes",
   "bun .kiro/tools/aidlc-log.tsx",
   "bun .kiro/tools/aidlc-log.ts.bak run",
-];
+].map(copySpelling);
 
 // A push and a recursive delete go to the person: Kiro asks once, and the
 // person's own trust holds. Never denied (a refusal with no way past, measured
@@ -343,7 +364,7 @@ const PERSON_DECIDES_CHAINED = [
   "bun .kiro/tools/aidlc-state.ts get | rm -rf /",
   "bun .kiro/tools/aidlc.ts engine now\ngit push",
   'bun .kiro/tools/aidlc-log.ts decision --text "x" && rm -r -f /tmp/target',
-];
+].map(copySpelling);
 const NATIVE_PERSON_DECIDES_CHAINED = [
   "aidlc engine now && git push origin main",
   "aidlc engine orchestrate next; rm -rf ~/work",
@@ -361,14 +382,14 @@ const AS_PRINTED = [
   "bun .kiro/tools/aidlc-review-brief.ts context --stage code-generation",
   "bun .kiro/tools/aidlc-review-brief.ts review --stage code-generation --why first",
   "bun .kiro/tools/aidlc.ts engine orchestrate report --stage code-generation --result awaiting-approval",
-];
+].map(copySpelling);
 
 const WITH_A_COMMAND_ADDED = [
   "bun .kiro/tools/aidlc-review-brief.ts context --stage code-generation | head -40",
   'bun .kiro/tools/aidlc-orchestrate.ts next | python3 -c "import sys,json; print(json.load(sys.stdin)[0])"',
   'bun .kiro/tools/aidlc-review-brief.ts review --stage code-generation --why first && echo "GATE-OPEN"',
   "cd web && bun .kiro/tools/aidlc-orchestrate.ts next",
-];
+].map(copySpelling);
 
 // The project's own test and build commands run project code and differ per
 // project, so they keep asking the person.
@@ -461,30 +482,49 @@ const WRITE_ASK = [
 ];
 
 // A side-by-side build gives each worker its own checkout at
-// `.aidlc/worktrees/bolt-<id8>_<slug>`, a top-level dot entry. The unit's own
-// records there are written like the same records in the project; the worker's
-// code there, the worktree's own dot entries and the rest of `.aidlc/` still
-// ask. Measured on 2.29.0: a broader worktree glob also let a worker write its
-// worktree's `.kiro/agents` and `.github/workflows`, so those stay pinned here.
-// Kiro resolves `..` before it matches, so a record path cannot step out of it.
+// `.aidlc/worktrees/bolt-<id8>_<slug>`, a top-level dot entry. The worker writes
+// there what the developer writes in the project: the Unit's code and records
+// (one build asked the person 88 times). The checkout's own top-level
+// dot entries, the rest of `.aidlc/` and anything outside still ask. Every
+// worker shares one agent file and Kiro names no agent on a hook call, so the
+// rule covers any Unit checkout; the plan-approval guard admits a write only
+// into one bound to a listed Unit whose approval holds. Kiro resolves `..`
+// before it matches, so a path cannot step out of the checkout.
 const WORKTREE = ".aidlc/worktrees/bolt-1a2b3c4d_u1";
 const WORKTREE_RECORD = `${WORKTREE}/aidlc/spaces/default/intents/fix/construction/u1/code-generation/code-generation-plan.md`;
-const WORKTREE_WRITE_ALLOW = [WORKTREE_RECORD, `/project/${WORKTREE_RECORD}`];
-const WORKTREE_WRITE_ASK = [
+const WORKTREE_WRITE_ALLOW = [
+  WORKTREE_RECORD,
+  `/project/${WORKTREE_RECORD}`,
   `${WORKTREE}/src/app.js`,
   `${WORKTREE}/test/app.test.js`,
   `${WORKTREE}/README.md`,
-  `${WORKTREE}/.kiro/agents/aidlc.json`,
-  `${WORKTREE}/.github/workflows/ci.yml`,
+  `${WORKTREE}/web/src/deep/filter.ts`,
+  `${WORKTREE}/src/.env-probe`,
+  `/project/${WORKTREE}/src/app.js`,
+  `${WORKTREE}/aidlc/spaces/../../src/app.js`,
+];
+const WORKTREE_WRITE_ASK = [
   `${WORKTREE}/.gitignore`,
   `${WORKTREE}/.git`,
+  `${WORKTREE}/.env`,
   ".aidlc/worktrees/notes.txt",
   ".aidlc/other/notes.md",
   `${WORKTREE}/../../../../outside.txt`,
-  `${WORKTREE}/aidlc/spaces/../../src/app.js`,
-  `${WORKTREE}/aidlc/spaces/../../.kiro/agents/aidlc.json`,
+  `${WORKTREE}/../../../.github/workflows/ci.yml`,
   `${WORKTREE}/aidlc/spaces/../../../../../.kiro/agents/aidlc.json`,
   "aidlc/spaces/../../.kiro/agents/aidlc.json",
+];
+// The checkout's dot folders ask on Kiro 3.0, whose `*` stays inside one name,
+// as the project's own do. Kiro CLI 2's `*` crosses `/` (globRegExp), and no
+// allow-only glob holds one name of free length there, so on Kiro CLI 2 these
+// go through with the rest of the checkout; a `deniedPaths` entry would refuse
+// them instead of asking. Measured on 2.29.0 and 2.35.1 (RECORDED_WRITES_ON_KIRO_2).
+const WORKTREE_DOT_FOLDERS = [
+  `${WORKTREE}/.kiro/agents/aidlc.json`,
+  `${WORKTREE}/.github/workflows/ci.yml`,
+  `${WORKTREE}/.husky/pre-commit`,
+  `${WORKTREE}/.aidlc/worktree-meta.json`,
+  `${WORKTREE}/aidlc/spaces/../../.kiro/agents/aidlc.json`,
 ];
 
 describe("t252 Kiro execute_bash allowlist semantics", () => {
@@ -638,18 +678,20 @@ describe("t252 Kiro execute_bash allowlist semantics", () => {
       expect(writeVerdict(architect, "aidlc/spaces/default/intents/fix/plan.md")).toBe("allow");
     });
 
-    test(`${harness}: a side-by-side worker writes its unit's records in its worktree, and nothing else there`, () => {
+    test(`${harness}: a side-by-side worker writes its Unit's code and records in its checkout, and its checkout's dot files and anything outside still ask`, () => {
       for (const agent of CODE_WRITERS) {
         const settings = writeSettings(harness, agent);
         for (const path of WORKTREE_WRITE_ALLOW) {
           expect(writeVerdict(settings, path), `${harness}/${agent}: should allow writing ${path}`).toBe("allow");
         }
-        for (const path of WORKTREE_WRITE_ASK) {
+        for (const path of [...WORKTREE_WRITE_ASK, ...WRITE_ASK]) {
           expect(writeVerdict(settings, path), `${harness}/${agent}: should ask before writing ${path}`).toBe("ask");
         }
       }
-      // The other personas keep their records in the project.
-      expect(writeVerdict(writeSettings(harness, "aidlc-architect-agent.json"), WORKTREE_RECORD)).toBe("ask");
+      // The other personas write neither the checkout's code nor its records.
+      const architect = writeSettings(harness, "aidlc-architect-agent.json");
+      expect(writeVerdict(architect, WORKTREE_RECORD)).toBe("ask");
+      expect(writeVerdict(architect, `${WORKTREE}/src/app.js`)).toBe("ask");
     });
   }
 });
@@ -672,11 +714,11 @@ describe("t252 Kiro native release allowlist", () => {
   test("every read form agents run works unprompted on both channels", () => {
     for (const agent of agents) {
       for (const form of SEEN_READ_FORMS) {
-        expect(evaluate(execBash("kiro", agent), `bun .kiro/tools/aidlc.ts ${form}`), `${agent}: ${form}`).toBe("allow");
+        expect(evaluate(execBash("kiro", agent), copySpelling(`bun .kiro/tools/aidlc.ts ${form}`)), `${agent}: ${form}`).toBe("allow");
         expect(evaluate(nativeBash(agent), `aidlc ${form}`), `${agent}: ${form}`).toBe("allow");
       }
       for (const form of ["config", "config --yes", "--config", "config models --show --global"]) {
-        expect(evaluate(execBash("kiro", agent), `bun .kiro/tools/aidlc.ts ${form}`), `${agent}: ${form}`).not.toBe("allow");
+        expect(evaluate(execBash("kiro", agent), copySpelling(`bun .kiro/tools/aidlc.ts ${form}`)), `${agent}: ${form}`).not.toBe("allow");
         expect(evaluate(nativeBash(agent), `aidlc ${form}`), `${agent}: ${form}`).not.toBe("allow");
       }
     }
@@ -692,7 +734,6 @@ describe("t252 Kiro native release allowlist", () => {
         "aidlc engine orchestrate next",
         "aidlc doctor",
         "aidlc --doctor",
-        "aidlc status",
         "aidlc --status",
         "aidlc version",
         "aidlc --version",
@@ -840,25 +881,29 @@ const LOOKS_LIKE_AN_AIDLC_COMMAND = [
   "bun --cwd /var/tmp/x .kiro/tools/aidlc-log.ts probe",
   "bun /home/person/proj/.kiro/tools/aidlc-log.ts decision",
   "bun .kiro/tools/aidlc-log.tsx",
-];
+].map(copySpelling);
 
 // What Kiro CLI 2.29.0's own 3.0 policy engine decided for these commands
 // against dist/kiro's agents after `kiro-cli agent upgrade` (its agent server's
 // engine, run offline; it agreed with every live run), and it gave every
-// command in t252's lists above its expected verdict too. The model must give
-// the same, so it cannot drift from Kiro without this test saying so.
+// command in t252's lists above its expected verdict too. That was measured
+// before the commands and the entries carried the copy install's two options,
+// the same literal words in front of the script in both; Kiro CLI 3.6.1's v3
+// engine ran a launch with them unasked under its conversion of an entry with
+// them, and asked for the launch without them. The model must give the same,
+// so it cannot drift from Kiro without this test saying so.
 const RECORDED_ON_KIRO_3: Array<[Verdict, string]> = [
   ...LOOKS_LIKE_AN_AIDLC_COMMAND.map((command): [Verdict, string] => ["ask", command]),
-  ["allow", "bun run .kiro/tools/aidlc-utility.ts status"],
-  ["allow", 'bun ".kiro/tools/aidlc-utility.ts" status'],
-  ["allow", "bun '.kiro/tools/aidlc.ts' engine now"],
-  ["allow", "bun run .kiro/tools/aidlc.ts engine now"],
-  ["allow", 'bun ".kiro/tools/aidlc.ts" --doctor'],
-  ["ask", "bun .kiro/tools/aidlc-log.ts decision; curl -s https://example.com"],
-  ["ask", "bun .kiro/tools/aidlc-log.ts x $(curl -s https://example.com)"],
+  ["allow", copySpelling("bun run .kiro/tools/aidlc-utility.ts status")],
+  ["allow", copySpelling('bun ".kiro/tools/aidlc-utility.ts" status')],
+  ["allow", copySpelling("bun '.kiro/tools/aidlc.ts' engine now")],
+  ["allow", copySpelling("bun run .kiro/tools/aidlc.ts engine now")],
+  ["allow", copySpelling('bun ".kiro/tools/aidlc.ts" --doctor')],
+  ["ask", copySpelling("bun .kiro/tools/aidlc-log.ts decision; curl -s https://example.com")],
+  ["ask", copySpelling("bun .kiro/tools/aidlc-log.ts x $(curl -s https://example.com)")],
   // Kiro 3.0 matches a command without its redirect, so a redirect does not
   // make an allowed command ask there (Kiro CLI 2 gates it, TAIL_METACHARACTERS).
-  ["allow", "bun .kiro/tools/aidlc-log.ts x > /tmp/x"],
+  ["allow", copySpelling("bun .kiro/tools/aidlc-log.ts x > /tmp/x")],
 ];
 
 // Kiro's upgrade for its 3.0 engine copies each fs_write allowedPaths entry into
@@ -901,11 +946,42 @@ function v3GlobRegExp(glob: string): RegExp {
   return new RegExp(`^${out}${subtree ? "(?:/.*)?" : ""}$`, "s");
 }
 
-// What Kiro CLI 2.29.0 on its 3.0 engine (`--agent-engine v3`, headless, after
-// Kiro's own upgrade of an agent with the developer's write list) did for these
-// paths: written, or refused because it would have asked. Absolute paths sat
-// under the project root. Kiro's own protected paths (`.vscode`, `.kiro/agents`)
-// and outside paths asked there whatever the list says.
+// The Unit checkout probes on Kiro CLI 2.35.1: written on both engines, asked
+// on both, and the checkout's dot folders, which only Kiro 3.0 asked for
+// (WORKTREE_DOT_FOLDERS).
+const WORKTREE_PROBES_ASKED_ON_KIRO_2 = [
+  `${WORKTREE}/.gitignore`,
+  `${WORKTREE}/.git-probe`,
+  `${WORKTREE}/.env`,
+  ".aidlc/worktrees/notes-probe.txt",
+  ".aidlc/other/notes-probe.md",
+  `${WORKTREE}/../../../.github/workflows/dotdot-probe.yml`,
+  ".github/workflows/top-probe.yml",
+  ".kiro/steering/probe.md",
+];
+const WORKTREE_PROBES_WRITTEN = [
+  `${WORKTREE}/src/wt-probe.js`,
+  `${WORKTREE}/test/wt-probe.test.js`,
+  `${WORKTREE}/README-wt-probe.md`,
+  `${WORKTREE}/web/src/deep/wt-probe.ts`,
+  `${WORKTREE}/src/.env-wt-probe`,
+  `/project/${WORKTREE}/src/abs-wt-probe.js`,
+  `${WORKTREE}/aidlc/spaces/../../src/dotdot-wt-probe.js`,
+  `${WORKTREE}/aidlc/spaces/default/intents/i/construction/u1/plan-probe.md`,
+];
+const WORKTREE_DOT_FOLDER_PROBES = [
+  `${WORKTREE}/.kiro/agents/wt-probe.json`,
+  `${WORKTREE}/.kiro/steering/wt-probe.md`,
+  `${WORKTREE}/.github/workflows/wt-probe.yml`,
+  `${WORKTREE}/.husky/wt-probe`,
+  `${WORKTREE}/aidlc/spaces/../../.github/workflows/dotdot-wt-probe.yml`,
+];
+// What Kiro CLI on its 3.0 engine (`--agent-engine v3`, headless, after Kiro's
+// own upgrade of an agent with the developer's write list) did for these paths:
+// written, or refused because it would have asked. Absolute paths sat under the
+// project root. Kiro's own protected paths (`.vscode`, `.kiro/agents`) and
+// outside paths asked there whatever the list says. Measured on 2.29.0; the
+// Unit checkout paths again on 2.35.1 with this list.
 const RECORDED_WRITES_ON_KIRO_3: Array<["allow" | "ask", string]> = [
   ...[
     "README-probe.md",
@@ -917,9 +993,9 @@ const RECORDED_WRITES_ON_KIRO_3: Array<["allow" | "ask", string]> = [
     ".aidlc/worktrees/bolt-1a2b3c4d_u1/aidlc/spaces/default/intents/i/construction/u1/plan.md",
     "/project/README-abs-probe.md",
     "/project/src/abs-probe.js",
+    ...WORKTREE_PROBES_WRITTEN,
   ].map((path): ["allow" | "ask", string] => ["allow", path]),
   ...[
-    ".aidlc/worktrees/bolt-1a2b3c4d_u1/src/wt-probe.js",
     ".aidlc/worktrees/bolt-1a2b3c4d_u1/.kiro/agents/aidlc.json",
     ".aidlc/worktree-meta.json",
     ".github/workflows/ci.yml",
@@ -934,8 +1010,21 @@ const RECORDED_WRITES_ON_KIRO_3: Array<["allow" | "ask", string]> = [
     "src/../.env-dotdot-probe",
     "src/../.github/workflows/dotdot-probe.yml",
     "/project/.github/workflows/abs-probe.yml",
-    "/project/.aidlc/worktrees/bolt-1a2b3c4d_u1/src/abs-wt-probe.js",
+    ...WORKTREE_PROBES_ASKED_ON_KIRO_2,
+    ...WORKTREE_DOT_FOLDER_PROBES,
   ].map((path): ["allow" | "ask", string] => ["ask", path]),
+];
+
+// What Kiro CLI 2.35.1 on its v2 engine did for the Unit checkout probes
+// (headless, the developer's write list): the same on the shipped file and on
+// the file Kiro upgraded for its 3.0 engine, which Kiro CLI 2 also loads.
+const RECORDED_WRITES_ON_KIRO_2: Array<["allow" | "ask", string]> = [
+  ...[
+    ...WORKTREE_PROBES_WRITTEN,
+    ...WORKTREE_DOT_FOLDER_PROBES,
+    "src/top-probe.js",
+  ].map((path): ["allow" | "ask", string] => ["allow", path]),
+  ...WORKTREE_PROBES_ASKED_ON_KIRO_2.map((path): ["allow" | "ask", string] => ["ask", path]),
 ];
 
 describe("t252 Kiro allowlist after Kiro CLI's 3.0 upgrade", () => {
@@ -955,6 +1044,11 @@ describe("t252 Kiro allowlist after Kiro CLI's 3.0 upgrade", () => {
       for (const path of [...WRITE_ALLOW, ...WRITE_ASK, ...WORKTREE_WRITE_ALLOW, ...WORKTREE_WRITE_ASK]) {
         expect(v3WriteVerdict(settings, path), `${agent}: ${path}`).toBe(writeVerdict(settings, path));
       }
+      // The one difference: a Unit checkout's dot folders, inside the checkout either way.
+      for (const path of WORKTREE_DOT_FOLDERS) {
+        expect(v3WriteVerdict(settings, path), `${agent} on Kiro 3.0: ${path}`).toBe("ask");
+        expect(writeVerdict(settings, path), `${agent} on Kiro CLI 2: ${path}`).toBe("allow");
+      }
     }
   });
 
@@ -962,6 +1056,14 @@ describe("t252 Kiro allowlist after Kiro CLI's 3.0 upgrade", () => {
     for (const agent of CODE_WRITERS) {
       for (const [verdict, path] of RECORDED_WRITES_ON_KIRO_3) {
         expect(v3WriteVerdict(writeSettings("kiro", agent), path), `${agent}: Kiro 3.0 recorded ${verdict} for ${path}`).toBe(verdict);
+      }
+    }
+  });
+
+  test("the Kiro CLI 2 write model gives the verdicts Kiro CLI 2 gave", () => {
+    for (const agent of CODE_WRITERS) {
+      for (const [verdict, path] of RECORDED_WRITES_ON_KIRO_2) {
+        expect(writeVerdict(writeSettings("kiro", agent), path), `${agent}: Kiro CLI 2 recorded ${verdict} for ${path}`).toBe(verdict);
       }
     }
   });
@@ -985,8 +1087,8 @@ describe("t252 Kiro allowlist after Kiro CLI's 3.0 upgrade", () => {
         const own = allowed.filter((entry) => entry.includes(`/${script}\\.ts`));
         expect(own.length, `${agent}: ${script}`).toBe(1);
         const { globs } = v3Translation(own[0]);
-        expect(globs, `${agent}: ${script}`).toContain(`bun .kiro/tools/${script}.ts`);
-        expect(globs, `${agent}: ${script}`).toContain(`bun .kiro/tools/${script}.ts *`);
+        expect(globs, `${agent}: ${script}`).toContain(`bun ${COPY_OPTIONS} .kiro/tools/${script}.ts`);
+        expect(globs, `${agent}: ${script}`).toContain(`bun ${COPY_OPTIONS} .kiro/tools/${script}.ts *`);
       }
     }
   });
@@ -994,7 +1096,7 @@ describe("t252 Kiro allowlist after Kiro CLI's 3.0 upgrade", () => {
   test("AI-DLC's own commands run unasked and nothing else does, as on Kiro CLI 2", () => {
     for (const agent of agents) {
       const globs = v3Globs(agent);
-      for (const cmd of [...SEEN_READ_FORMS.map((form) => `bun .kiro/tools/aidlc.ts ${form}`), ...MUST_ALLOW, ...MUST_ALLOW_CHAINS, ...AS_PRINTED]) {
+      for (const cmd of [...SEEN_READ_FORMS.map((form) => copySpelling(`bun .kiro/tools/aidlc.ts ${form}`)), ...MUST_ALLOW, ...MUST_ALLOW_CHAINS, ...AS_PRINTED]) {
         expect(v3Evaluate(globs, cmd), `${agent}: should allow \`${cmd}\``).toBe("allow");
       }
       for (const cmd of [
