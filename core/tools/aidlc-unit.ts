@@ -269,6 +269,7 @@ import {
   unitMergeVerdict,
   type MergeVerdict,
   resultAtTip,
+  knownPaths,
   mergeCandidate,
   pullRequestHeadRefs,
   unitMergesStanding,
@@ -316,7 +317,7 @@ import {
 import { gitOperationUnderWay, rebaseUnderWay, recordChanged, recordCommitBlock, recordPaths, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 import { ownFilesToCommit } from "./aidlc-brought-files.ts";
 import { PERSONS_STANCE_FIRST } from "./aidlc-directive.ts";
-import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
+import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, notRegularFile, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
 import { gitConfigAfter, maskUserinfo, withoutExtTransport, workspaceCloneUrl } from "./aidlc-workspace-sync.ts";
 import { gitAddressKey } from "./aidlc-workspace-repos.ts";
 import { loadGraph } from "./aidlc-graph.ts";
@@ -523,7 +524,7 @@ export interface UnitClaimPayload {
   proposals?: Proposal[];
   amendments?: Amendment[];
   // The lead's sign-off of the result, when Lead Sign-off is on.
-  signoff?: { words: string; at: string };
+  signoff?: UnitWord["signoff"];
   // The lead's word that a repo merged the Unit where the check cannot see it.
   said_merged?: Array<{ repo: string; words: string; at: string }>;
   // The pull requests the lead named as the Unit's build (in a view only, never a record's).
@@ -1547,7 +1548,10 @@ export interface UnitWord {
   verdicts?: Array<{ repo: string; head?: string; merged: boolean; commit?: string; how?: string }>;
   done?: true;
   turned_down?: { repo: string; heads: Record<string, string>; words: string; at: string; from?: "build-and-test"; person_reply?: string };
-  signoff?: { words: string; at: string };
+  // `files`: what the signed-off result changed in each repo (resultFiles). None
+  // for a named pull request, or a sign-off an earlier release wrote: it holds
+  // for the take, as it did there.
+  signoff?: { words: string; at: string; files?: Record<string, string> };
   said_merged?: Array<{ repo: string; head?: string; words: string; at: string }>;
   answers?: Array<{ input: string; at: string; answer: "approved" | "turned down"; words?: string }>;
   amendments?: Array<Amendment & { blob: string }>;
@@ -1573,6 +1577,15 @@ export function resultHeads(payload: UnitClaimPayload): Record<string, string> {
   return Object.fromEntries((payload.result?.repos ?? []).map((repo) => [repo.repo, repo.heads.at(-1) ?? ""]));
 }
 
+// What a result changed in each of its repos: each path at its content. A push
+// that only adds AI-DLC's notes moves the head and leaves this as it was. A
+// sign-off on the plan keeps it (`signoff.files`), so another form of it, or of
+// the paths a push records, ends every sign-off that waits for its merge.
+export function resultFiles(payload: UnitClaimPayload): Record<string, string> {
+  return Object.fromEntries((payload.result?.repos ?? []).map((repo) =>
+    [repo.repo, createHash("sha256").update(JSON.stringify(repo.paths ?? {}, Object.keys(repo.paths ?? {}).sort())).digest("hex")]));
+}
+
 // A record's view with the lead's word on it, where the word is for this take
 // and push. A Build and Test send-back that holds leaves the view with no result
 // and not done, so the lead's look does not count the old merge again; a take
@@ -1588,7 +1601,12 @@ export function viewWithWord(view: UnitClaimView, word: UnitWord): UnitClaimView
   if (said.length > 0) payload.said_merged = said;
   if ((word.pull_requests ?? []).length > 0) payload.pull_requests = word.pull_requests;
   if (word.done) payload.done = true;
-  if (word.signoff) payload.signoff = word.signoff;
+  // A sign-off is of the result the lead accepted: a pushed result with other
+  // changes waits for a new one. A Unit already done stays done.
+  if (word.signoff && (word.signoff.files === undefined || word.done || payload.result === undefined ||
+    sameByRepo(word.signoff.files, resultFiles(view.payload)))) {
+    payload.signoff = word.signoff;
+  }
   if ((word.amendments ?? []).length > 0) payload.amendments = word.amendments;
   if (payload.proposals !== undefined && (word.answers ?? []).length > 0) {
     payload.proposals = payload.proposals.map((entry) => {
@@ -1614,12 +1632,17 @@ export function viewWithWord(view: UnitClaimView, word: UnitWord): UnitClaimView
   return { ...view, payload };
 }
 
+// Whether what was said names each of a result's repos as it is now, and no
+// other.
+function sameByRepo(said: Record<string, string> = {}, now: Record<string, string>): boolean {
+  return Object.keys(now).length === Object.keys(said).length && Object.entries(said).every(([repo, value]) => now[repo] === value);
+}
+
 // The lead's turn-down holds for a result that ends where it was said of, in
 // each of its repositories and no other. A record's own turn-down field (one
 // written by hand or by an older build) names no heads, so it holds for none.
 function turnDownHolds(down: { repo: string; heads?: Record<string, string> }, heads: Record<string, string>): boolean {
-  const said = down.heads ?? {};
-  return Object.keys(heads).length === Object.keys(said).length && Object.entries(said).every(([repo, head]) => heads[repo] === head);
+  return sameByRepo(down.heads, heads);
 }
 
 // A record's view with the lead's word from the plan of its work, as this
@@ -1977,13 +2000,114 @@ type OpeningStatus = {
   // once its stages are approved, before the Unit is landed.
   landed: Set<string>;
   skeleton: string;
+  // The stages the record leaves open for each Unit not done (unitsApprovedAt).
+  open?: RecordReading["open"];
 };
 
 function openingStatus(projectDir: string, baseOid: string): OpeningStatus {
-  return openingStatusFrom(
-    stateAtOid(projectDir, baseOid),
-    dependencyBodyAtOid(projectDir, baseOid),
-  );
+  const state = stateAtOid(projectDir, baseOid);
+  const dependencyBody = dependencyBodyAtOid(projectDir, baseOid);
+  return openingStatusFrom(state, dependencyBody, unitsApprovedAt(projectDir, baseOid, state, dependencyBody));
+}
+
+// Each Unit's row at a commit as the audit trail there has it (#4585). The
+// Unit Progress table is the engine's projection of that record, rewritten by
+// a later step: a Unit approved and committed before that step reads
+// unfinished in the table, though its gates are in the record and the status
+// (which derives the table from the record) has it done. So a row's stage
+// counts as done when the table has it [x], the Unit owes it nothing (its kind
+// writes nothing there, or it skipped it), or the record has its gate
+// approved: per stage for a Unit walked that way, and the one gate at its end
+// (which covers its stages) for one walked unit-end. A merged cell not [x]
+// counts when the record has the Unit merged, or for a Unit built on main
+// (owner - or main), whose merge follows its gates. `done` holds the Units the
+// record finishes; `open` says, for each other row, what the record leaves
+// open there, for the refusal.
+interface RecordReading {
+  done: Set<string>;
+  open: Map<string, { stages: string[] } | { gate: true } | { merged: true }>;
+}
+
+// One read of a commit's audit per process: the claim, the overview and the
+// landing each read the same integration commit.
+const AUDIT_ROWS_AT = new Map<string, AuditShardEvent[]>();
+function sortedAuditRowsAt(projectDir: string, oid: string): AuditShardEvent[] {
+  const key = `${projectDir}\u0000${oid}`;
+  let rows = AUDIT_ROWS_AT.get(key);
+  if (rows === undefined) {
+    const recordPrefix = relativeRecordDir(projectDir);
+    rows = recordPrefix ? sortAttemptEvents(auditRowsAt(projectDir, recordPrefix, oid)) : [];
+    AUDIT_ROWS_AT.set(key, rows);
+  }
+  return rows;
+}
+
+function unitsApprovedAt(projectDir: string, oid: string, state: string, dependencyBody: string): RecordReading {
+  const reading: RecordReading = { done: new Set(), open: new Map() };
+  const table = unitProgressTable(state);
+  const gateAt = table?.header.findIndex((cell) => cell.toLowerCase() === "gate") ?? -1;
+  if (!table || gateAt < 2) return reading;
+  const done = completedUnits(state);
+  const unfinished = table.rows.filter((cells) => !done.has(cells[0]));
+  if (unfinished.length === 0) return reading;
+  const rows = sortedAuditRowsAt(projectDir, oid);
+  const dag = parseBoltDag(dependencyBody);
+  const kinds = new Map(dag.ok ? dag.units.map((entry) => [entry.name, entry.kind ?? null]) : []);
+  const mergedAt = table.header.findIndex((cell) => cell.toLowerCase() === "merged");
+  const merged = mergedAt < 0 ? new Set<string>() : unitMergedReceipts(projectDir, rows);
+  const graph = new Map(loadGraph().map((stage) => [stage.slug, stage]));
+  const stages = table.header.slice(2, gateAt);
+  const skipped = new Map(stages.map((stage) => [stage, unitSkippedUnits(projectDir, stage, rows, state)]));
+  const rhythm = readUnitGateRhythm(state);
+  for (const cells of unfinished) {
+    const unit = cells[0];
+    const approved = (stage: string, scope: UnitClaimPayload["gate_rhythm"]): boolean =>
+      unitGateStatus(projectDir, stage, unit, scope, rows) === "approved";
+    // The rhythm the Unit's own gate rows were recorded under (the last that
+    // names one, as the derivation reads it), else the work's.
+    const scoped = auditBlockField(rows.findLast((row) =>
+      (row.event === "GATE_APPROVED" || row.event === "STAGE_AWAITING_APPROVAL") &&
+      auditBlockField(row.block, "Unit") === unit &&
+      ["unit-end", "per-stage"].includes(auditBlockField(row.block, "Gate Scope") ?? "")
+    )?.block ?? "", "Gate Scope");
+    const scope = scoped === "unit-end" || scoped === "per-stage" ? scoped : rhythm;
+    const owesNothing = (slug: string): boolean => {
+      const stage = graph.get(slug);
+      return (stage !== undefined && !teamUnitStageApplies(stage, kinds.get(unit) ?? null)) ||
+        skipped.get(slug)?.has(unit) === true;
+    };
+    const endApproved = scope === "unit-end" && stages.length > 0 && approved(stages[stages.length - 1], "unit-end");
+    const open = stages.filter((stage, at) =>
+      cells[2 + at] !== "[x]" && !endApproved && !owesNothing(stage) &&
+      !(scope === "per-stage" && approved(stage, "per-stage"))
+    );
+    const gateDone = cells[gateAt] === "[x]" || endApproved || (scope === "per-stage" && open.length === 0);
+    const mergedDone = mergedAt < 0 || cells[mergedAt] === "[x]" || merged.has(unit) ||
+      cells[1] === "-" || cells[1] === "main";
+    if (open.length > 0) reading.open.set(unit, { stages: open.map((stage) => graph.get(stage)?.name ?? stage) });
+    else if (!gateDone) reading.open.set(unit, { gate: true });
+    else if (!mergedDone) reading.open.set(unit, { merged: true });
+    else reading.done.add(unit);
+  }
+  return reading;
+}
+
+// What a Unit the claim waits on still needs on `where`, for its refusal: what
+// the record there leaves open, and the step that lets `claimed` pass. The
+// claim reads the integration branch's commit, so the step is to commit there
+// (push, for a remote).
+function notDoneOn(opening: OpeningStatus, dep: string, where: string, remote: boolean, claimed: string): string {
+  const open = opening.open?.get(dep);
+  const again = `claim ${claimed} again once ${dep}'s approvals are ${remote ? "pushed to" : "committed on"} ${where}`;
+  if (open !== undefined && "merged" in open) {
+    return `${dep} is not merged on ${where}; claim ${claimed} again once it lands there`;
+  }
+  const what = open !== undefined && "stages" in open
+    ? `${namesInProse(open.stages)} ${open.stages.length === 1 ? "is" : "are"} not approved for ${dep} on ${where}`
+    : open !== undefined
+    ? `${dep}'s gate is not approved on ${where}`
+    : `${dep} is not done on ${where}`;
+  return `${what}; ${again}`;
 }
 
 function localOpeningStatus(projectDir: string): OpeningStatus {
@@ -2008,11 +2132,11 @@ export function claimsOpenHere(projectDir: string): boolean {
 // board. The walking skeleton is the first DAG Unit, built on main; while it is
 // on, every Unit waits until its Unit Progress row is complete, the same
 // evidence a dependency is read from.
-export function openingStatusFrom(state: string, dependencyBody: string): OpeningStatus {
+export function openingStatusFrom(state: string, dependencyBody: string, record?: RecordReading): OpeningStatus {
   if (!isTeamUnitOwnership(state)) fail("Unit claims require Unit Ownership: team.");
   const parsed = parseBoltDag(dependencyBody);
   if (!parsed.ok) fail(`Cannot resolve Unit dependencies: ${parsed.reason}: ${parsed.detail}`);
-  const completed = completedUnits(state);
+  const completed = new Set([...completedUnits(state), ...(record?.done ?? [])]);
   const skeleton = parsed.batches[0][0];
   const skeletonBlocked = teamSkeletonOn(state) && !completed.has(skeleton);
   const blockers = new Map<string, string[]>();
@@ -2022,7 +2146,7 @@ export function openingStatusFrom(state: string, dependencyBody: string): Openin
     blockers.set(edge.name, [...new Set(waiting)]);
   }
   const landed = new Set([...completed].filter((unit) => unitRowMerged(state, unit)));
-  return { units: parsed.units.map((edge) => edge.name), blockers, completed, landed, skeleton };
+  return { units: parsed.units.map((edge) => edge.name), blockers, completed, landed, skeleton, open: record?.open ?? new Map() };
 }
 
 function allClaims(
@@ -3123,7 +3247,11 @@ function candidateEvidence(
   // A Unit lands after every Unit it depends on, read by the claim's own
   // opening rule. A revised plan can give a Unit already claimed a dependency
   // that has not landed yet (the walking skeleton is not one).
-  const notLanded = (openingStatusFrom(integrationState, dagBody).blockers.get(claim.unit) ?? [])
+  const notLanded = (openingStatusFrom(
+    integrationState,
+    dagBody,
+    unitsApprovedAt(projectDir, liveIntegrationOid, integrationState, dagBody),
+  ).blockers.get(claim.unit) ?? [])
     .filter((dep) => dep !== "walking-skeleton").sort();
   if (notLanded.length > 0) {
     const names = notLanded.map((dep) => `"${dep}"`).join(" and ");
@@ -5994,10 +6122,13 @@ function claimUnit(args: string[], projectDir?: string): void {
   const blockers = opening.blockers.get(unit) ?? [];
   if (blockers.length > 0) {
     const where = integration.remote ? `${integration.remote}/${integration.branch}` : integration.branch;
-    const named = blockers.map((dep) =>
+    // The skeleton named once, when it is also what the Unit waits on.
+    const held = blockers.includes("walking-skeleton");
+    const named = blockers.filter((dep) => !(held && dep === opening.skeleton)).map((dep) =>
       dep === "walking-skeleton"
-        ? `the walking skeleton, Unit "${opening.skeleton}", is not complete on ${where} yet`
-        : `${unit} waits on ${dep}`
+        ? `the walking skeleton, Unit "${opening.skeleton}", is not complete on ${where} yet` +
+          (unit === opening.skeleton ? "" : `: ${notDoneOn(opening, opening.skeleton, where, integration.remote !== null, unit)}`)
+        : `${unit} waits on ${dep}: ${notDoneOn(opening, dep, where, integration.remote !== null, unit)}`
     );
     fail(named.join("; "));
   }
@@ -7985,7 +8116,8 @@ function planBranchBack(pd: string): void {
 // otherwise. Hashes, so a CRLF checkout of an unchanged list reads as unchanged.
 export function reposListToCommit(pd: string, unitBuild: boolean): { names: string[]; blob: string } | null {
   const list = reposManifestPath(pd);
-  if (!existsSync(list)) return null;
+  // git hash-object would block on a FIFO: only a regular file is offered.
+  if (!existsSync(list) || notRegularFile(list)) return null;
   const rel = relative(pd, list).replaceAll("\\", "/");
   if (git(pd, ["check-ignore", "-q", "--", rel]).ok) return null;
   const blob = git(pd, ["hash-object", "--", rel]).stdout.trim();
@@ -15958,8 +16090,8 @@ function pushUnit(args: string[], projectDir?: string,
     const base = (earlierBase && git(dir, ["rev-parse", "--verify", "--quiet", `${earlierBase}^{commit}`]).ok ? earlierBase : undefined) ??
       (git(dir, ["merge-base", "HEAD", integrationOf(repo, dir, remote)]).stdout.trim() || head);
     // The Unit's files that changed, in runs a command line holds (pathRuns).
-    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "--name-only", "--no-renames", base, head, "--", ...run]));
-    const changed = diffs.flatMap((diff) => diff.stdout.split(/\r?\n/).filter(Boolean));
+    const diffs = (paths.length === 0 ? [[]] : pathRuns(paths)).map((run) => git(dir, ["diff", "-z", "--name-only", "--no-renames", base, head, "--", ...run]));
+    const changed = diffs.flatMap((diff) => diff.stdout.split("\0").filter(Boolean));
     const unread = diffs.find((diff) => !diff.ok);
     const listed = unread === undefined ? blobsAt(dir, head, changed) : { said: (unread.stderr || unread.stdout).trim().split(/\r?\n/)[0] ?? "" };
     // Never a result with every file read as deleted: this push sends none, and a push again sends it.
@@ -17372,7 +17504,7 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // integration branch fetched quietly (no sign-in, the lead's own time limits)
 // and the result's heads looked for there. A repo whose fetch failed goes on
 // `unreached`, its verdict the last fetch's. A repo not merged as the result
-// was sent is read again as at its Unit branch's later tip (keptUnitTip), then,
+// was sent is read again as at its Unit branch's tip (keptUnitTip), then,
 // reached this look, as at its pull request's last head on the host
 // (mergedAtPullRequestHead). The lead's look (`look`) alone counts a repo its
 // project already proved merged at the result's last head (its verdict on the
@@ -17409,7 +17541,7 @@ function resultVerdicts(
     let verdict = unitMergeVerdict(dir, integration, repo);
     if (!verdict.merged && repoRemote !== null) {
       const tip = keptUnitTip(dir, repoRemote, repo, reached, pd);
-      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip);
+      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip, knownPaths(repo).length < Object.keys(repo.paths).length);
       if (atTip !== null) verdict = unitMergeVerdict(dir, integration, atTip);
       const named = payload.pull_requests?.find((entry) => entry.repo === repo.repo)?.number;
       if (!verdict.merged && reached) verdict = mergedAtPullRequestHead(pd, dir, repoRemote, integration, repo, named) ?? verdict;
@@ -17840,12 +17972,13 @@ export function inputsKeptOverNewer(record: string): string[] {
 // A newer version of one input this build was approved with, from its claim's
 // amendments: the copy here takes it, and the stages
 // that used it read as current, on every Guard Policy; a copy the team edited
-// since it took it, other than the text it proposed (`proposedHere`), stays as
-// they left it, with the new version beside it and their result saying so to
-// the lead. A version taken already is not newer: a copy that differs from it
-// is the team's own edit since, which the send question asks about. The one
-// line to say, or null when there is nothing new. `how.by` names who put the
-// change on the plan (amendedBy), asked only when a line is said.
+// since it took it, other than the text it proposed (`proposedHere`, a
+// turned-down one only until that answer is settled here), stays as they left
+// it, with the new version beside it and their result saying so to the lead. A
+// version taken already is not newer: a copy that differs from it is the team's
+// own edit since, which the send question asks about. The one line to say, or
+// null when there is nothing new. `how.by` names who put the change on the plan
+// (amendedBy), asked only when a line is said.
 function takeNewerInput(
   projectDir: string,
   record: string,
@@ -17943,6 +18076,13 @@ export function proposeAskName(input: string, fingerprint: string): string {
   return `unit-propose-${input.replace(/[^A-Za-z0-9.-]+/g, "_")}-${fingerprint.slice("sha256:".length, 19)}.json`;
 }
 
+// Whether the change was sent from this computer and no look here has settled its turn-down yet. Read only: every look
+// at an amendment asks it before settleTurnedDown takes the mark away.
+function sentHereUnsettled(pd: string, mark: string, proposal: Proposal): boolean {
+  const asked = engineAskMark(pd, mark)?.at;
+  return asked !== undefined && asked === proposal.at;
+}
+
 // Whether a mark is gone now. One that cannot be taken away (a read-only folder, a file held open) never holds up what
 // the builder asked for: the caller goes on without it.
 function askMarkTakenAway(pd: string, mark: string): boolean {
@@ -17966,10 +18106,9 @@ function settleTurnedDown(
   const name = inputName(input);
   const shown = relative(pd, join(record, ...input.split("/"))).split(sep).join("/");
   const rejected = recordText(pd, view.oid, `proposals/${input}`);
-  const mark = rejected === null ? "" : proposeAskName(input, textFingerprint(rejected));
-  const asked = mark === "" ? undefined : engineAskMark(pd, mark)?.at;
+  const mark = rejected === null ? null : proposeAskName(input, textFingerprint(rejected));
   // A mark still there after this look could undo their own edit at a later one, so then nothing is written.
-  const first = asked !== undefined && asked === proposal.at && askMarkTakenAway(pd, mark);
+  const first = mark !== null && sentHereUnsettled(pd, mark, proposal) && askMarkTakenAway(pd, mark);
   const local = proposalCopy(record, input);
   if (!local) return { tail: `I can't open your copy. Please check it: ${shown}` };
   const { path, bytes, taken } = local;
@@ -18178,11 +18317,16 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       at: amendment.at,
       done: mine.payload.done === true,
       pushed: getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed" && (pushedAt === undefined || amendment.at >= pushedAt),
-      // The copy is still the text the team proposed: the lead's answer replaces it.
+      // The copy is still the text the team proposed: the lead's answer replaces it. Turned down, that is so only until
+      // the answer is settled here: the same text in the copy after that is the one they chose to keep.
       proposedHere: ((): boolean => {
         const proposed = recordText(projectDir, mine.oid, `proposals/${amendment.input}`);
         const copy = join(record, ...amendment.input.split("/"));
-        return proposed !== null && existsSync(copy) && textFingerprint(readFileSync(copy, "utf-8")) === textFingerprint(proposed);
+        if (proposed === null || !existsSync(copy)) return false;
+        const sent = textFingerprint(proposed);
+        if (textFingerprint(readFileSync(copy, "utf-8")) !== sent) return false;
+        const proposal = mine.payload.proposals?.find((entry) => entry.input === amendment.input);
+        return proposal?.answer !== "turned down" || sentHereUnsettled(projectDir, proposeAskName(amendment.input, sent), proposal);
       })(),
       by: () => amendedBy(projectDir, build, amendment),
     }, doneNames);
@@ -18554,6 +18698,13 @@ function renewForAmendedInput(projectDir: string, rel: string, extra: Record<str
   return renewed;
 }
 
+// A checkout path must name an approved file exactly. Only the original
+// selector, never a shortened checkout path, can match by suffix.
+function namedInputsInCheckout(pd: string, paths: readonly string[], given: string): string[] {
+  const inRecord = relative(activeRecordDir(pd), resolve(pd, given.replace(/\\/g, "/"))).split(sep).join("/");
+  return paths.includes(inRecord) ? [inRecord] : inputsNamed(paths, given);
+}
+
 // A build proposes a change to one input it was approved with: from the
 // person's own file, or their edited copy. The build carries on meanwhile.
 function proposeChange(args: string[], projectDir?: string): void {
@@ -18565,10 +18716,14 @@ function proposeChange(args: string[], projectDir?: string): void {
   if (build === null) fail("A change is proposed from a Unit's build; this work is not one.");
   const record = activeRecordDir(pd);
   const approved = approvedInputsOf(record).filter((entry) => !entry.path.endsWith("unit-of-work-dependency.md"));
-  const named = inputsNamed(approved.map((entry) => entry.path), flags.input)[0];
-  const match = approved.find((entry) => entry.path === named);
+  const paths = approved.map((entry) => entry.path);
+  const named = namedInputsInCheckout(pd, paths, flags.input);
+  if (named.length > 1) {
+    fail(`${flags.input} matches several approved files. Use one of these paths for --input: ${named.map(shellArg).join(", ")}.`);
+  }
+  const match = approved.find((entry) => entry.path === named[0]);
   if (match === undefined) {
-    fail(`${flags.input} is not one of the files ${build.unit} was approved with (${approved.map((entry) => entry.path.split("/").at(-1)).join(", ")}).`);
+    fail(`${flags.input} is not one of the files ${build.unit} was approved with (${paths.map(shellArg).join(", ")}).`);
   }
   const name = inputName(match.path);
   const text = flags.file !== undefined ? readFileSync(resolve(pd, flags.file), "utf-8") : readFileSync(join(record, ...match.path.split("/")), "utf-8");
@@ -19230,10 +19385,7 @@ function heldOwnChangeLine(name: string, units: string[], file: string, lengths:
 // approve it; nothing is asked or answered.
 function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefined>): void {
   const shared = approvedInputPathsHere(pd);
-  // The lead's own copy of one shared input, named by its path as the agent has just read it (a backslash read as a
-  // slash on every platform): that input. Path arithmetic only, nothing read; any other name is matched as one.
-  const inRecord = relative(activeRecordDir(pd), resolve(pd, flags.input!.replace(/\\/g, "/"))).split(sep).join("/");
-  const named = shared.includes(inRecord) ? [inRecord] : inputsNamed(shared, flags.input!);
+  const named = namedInputsInCheckout(pd, shared, flags.input!);
   if (named.length === 0) {
     fail(`${flags.input} is not one of the files I can change for the teams ` +
       `(${joinNames([...new Set(shared.map((path) => path.split("/").at(-1)!))])}), so nothing was changed.`);
@@ -19659,7 +19811,7 @@ function sendBack(args: string[], projectDir?: string): void {
   const live = leadsRecordNow(pd, unit);
   if (live?.status !== "claimed" || (!live.payload.result && !live.payload.done)) fail(`${unit} has no result to send back.`);
   const heads = resultHeads(live.payload);
-  const sent = writeUnitWord(pd, live, `${unit} sent back`, ({ done: _done, verdicts: _verdicts, ...word }) => ({
+  const sent = writeUnitWord(pd, live, `${unit} sent back`, ({ done: _done, verdicts: _verdicts, signoff: _signoff, ...word }) => ({
     ...word, turned_down: { repo: "", heads, words: failure.trim(), at: isoTimestamp(), from: "build-and-test" },
   }));
   failUnlessWritten(pd, sent, `${unit}'s send-back`, lead.fields["Message Id"]);
@@ -19691,7 +19843,8 @@ function turnedDown(args: string[], projectDir?: string): void {
   const live = leadsRecordNow(pd, unit);
   if (live?.status !== "claimed" || !live.payload.result) fail(`${unit} has no result to turn down.`);
   const heads = resultHeads(live.payload);
-  const sent = writeUnitWord(pd, live, `${unit} turned down in ${flags.repo}`, (word) => ({
+  // An earlier sign-off comes off with it, as where a merge is taken back: its words stay in the plan's history and the audit.
+  const sent = writeUnitWord(pd, live, `${unit} turned down in ${flags.repo}`, ({ signoff: _signoff, ...word }) => ({
     ...word,
     turned_down: { repo: flags.repo!, heads, words: words.trim(), at: isoTimestamp(), ...(said !== null ? { person_reply: said } : {}) },
   }));
@@ -20408,6 +20561,15 @@ export function signOffAskName(unit: string): string {
   return `signoff-${unit}.json`;
 }
 
+// Why the sign-off is asked once more, where a push changed what the lead signed off; "" elsewhere. The word is read
+// where the claim's view reads it (withLeadsWord), so a sign-off the lead has not kept here yet is no reason.
+export function signedBeforeLine(projectDir: string, claim: UnitClaimView): string {
+  const plan = wordPlanOf(resolveProjectDir(projectDir), claim.payload.intent_id8);
+  const word = plan === null ? {} : unitWordIn(plan, claim.unit);
+  return word.generation === claim.generation && word.signoff !== undefined && claim.payload.signoff === undefined
+    ? `${claim.unit} has changed since you signed it off, so I'm asking again.` : "";
+}
+
 // What a Unit merged and waiting only for the lead's sign-off is said as, to the lead.
 export function waitsForSignOffLine(unit: string): string {
   return `${unit} waits for your sign-off.`;
@@ -20421,6 +20583,8 @@ function signOff(args: string[], projectDir?: string): void {
   if (!unit) fail(`usage: ${unitUsage("sign-off")}`);
   const pd = resolveProjectDir(projectDir);
   const given = personWordsOf(pd, flags);
+  // Where the question was put, the result as the last look here had it: a push since then is said with the answer.
+  const asked = engineAskMark(pd, signOffAskName(unit)) === null ? undefined : cachedClaims(pd).get(unit)?.payload;
   const live = leadsRecordNow(pd, unit);
   if ((live?.status !== "claimed" || !live.payload.result) && (namedPullRequests(pd).get(unit) ?? []).length > 0) {
     signOffNamed(pd, unit, flags, given);
@@ -20429,17 +20593,22 @@ function signOff(args: string[], projectDir?: string): void {
   if (live?.status !== "claimed" || !live.payload.result) fail(`${unit} has no result to sign off.`);
   const lead = leadsWord(pd, flags, "The sign-off");
   const words = lead.said ?? given;
-  const sent = writeUnitWord(pd, live, `${unit} signed off`, (word) => ({ ...word, signoff: { words, at: isoTimestamp() } }));
+  const sent = writeUnitWord(pd, live, `${unit} signed off`,
+    (word) => ({ ...word, signoff: { words, at: isoTimestamp(), files: resultFiles(live.payload) } }));
   failUnlessWritten(pd, sent, `${unit}'s sign-off`, lead.fields["Message Id"]);
   appendAuditEntry("QUESTION_ANSWERED", {
     Question: `Sign off ${unit} from ${builderOf(live)}`, Answer: "Sign it off", [QUESTION_TYPE_FIELD]: "unit-signoff", ...lead.fields,
   }, pd);
+  // The answer is this sign-off: once a push outgrows it, the sign-off is asked once again.
+  clearEngineAskMark(pd, signOffAskName(unit));
   const merged = (live.payload.verdicts ?? []).length > 0 && live.payload.verdicts!.every((verdict) => verdict.merged);
+  const since = asked?.result !== undefined && !sameByRepo(resultFiles(asked), resultFiles(live.payload))
+    ? ` ${unit} changed after I asked you, so your sign-off counts for what is there now.` : "";
   console.log(JSON.stringify({
     unit,
-    notice: withPlanNotes(merged
+    notice: withPlanNotes((merged
       ? `Signed off ${unit}; every repo it changed has merged, so it is done.`
-      : `Signed off ${unit}; it counts as done once every repo it changed has merged.`),
+      : `Signed off ${unit}; it counts as done once every repo it changed has merged.`) + since),
   }));
 }
 

@@ -654,9 +654,10 @@ results.
 **Batch limits.** A pathless `onboard` and `sync` apply the 20-document/256 MiB
 limits to new and changed work, not to already-current catalog rows. Rows `sync`
 reads again unchanged (an extractor installed, a reader added) take the room the
-limits leave, and the rest are read by the following runs of `sync`. An
-already-reconciled catalog can be larger. When a work batch exceeds a cap, onboard
-the affected files individually before syncing again. Nothing is indexed when a cap
+limits leave, and the rest are read by the following runs of `sync`. Word, Excel
+and HTML files that an older version of AI-DLC read are all read again in one `sync`,
+outside those limits. An already-reconciled catalog can be larger. When a work batch
+exceeds a cap, onboard the affected files individually before syncing again. Nothing is indexed when a cap
 is hit, so the refusal is never half-finished. A single document over 32 MiB is
 refused without being read at all; the message says so, because "refused" and "read,
 then refused" have very different costs on a large file.
@@ -673,7 +674,8 @@ document). Scoping to an intent that has finished is refused unless you add
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
 install: a Word file's paragraphs and tables, and every sheet of a workbook as a
 table, with each formula's last saved result (dates and numbers as the file stores
-them; images, charts, comments and headers are not read). HTML pages (`.html`,
+them; images, charts, comments, headers and a cell past column XFD, Excel's last
+column, are not read). HTML pages (`.html`,
 `.htm`) are read by AI-DLC itself too: their text, without markup, styles, scripts or
 embedded images, and their tables as tables, read as UTF-8 when the bytes are UTF-8,
 otherwise in the charset the page declares, otherwise as Windows-1252. To keep a
@@ -720,8 +722,7 @@ its own process under the same extraction budget and the same 50-page and
 that needs a password to open is `extraction_failed` with that reason. Known
 limits, where pdftotext does better: words in Thai, Hindi and other scripts whose
 letters combine can come out with spaces inside them, a PDF encrypted with AES-256
-or with its text compressed the older LZW or RunLength way is `extraction_failed`
-with the reason, and a PDF whose fonts carry no text mapping gives unreadable text. A scanned PDF has no text for either reader (`no_extractable_text`;
+is `extraction_failed` with the reason, and a PDF whose fonts carry no text mapping gives unreadable text. A scanned PDF has no text for either reader (`no_extractable_text`;
 there is no OCR).
 
 A configured extractor's `argv` must contain **exactly one `$IN`** — the placeholder
@@ -809,7 +810,12 @@ means fewer approvals, so a Unit is taken that way only when you ask for it: say
 so in the chat, type the claim there yourself, or run it at your own terminal. The
 agent cannot choose it on its own, and a run with nobody there never does.
 Claims are refused until dependencies and any required
-walking skeleton are complete, and a checkout with a live claim routes only its
+walking skeleton are complete on the integration branch, as its committed
+audit trail has their gates approved (the answer `aidlc engine status` gives),
+even where the Unit Progress table committed there has not caught up yet. A
+refusal names what is still not approved and when to claim again. Pin and
+land read a Unit's dependencies the same way. A
+checkout with a live claim routes only its
 stamped Unit. While main is back at Units Generation changing the Unit plan, a
 claim still goes ahead, and its result says once that if the approved plan
 changes that Unit's own entry, pin asks for a rebase onto main. A step you
@@ -1073,7 +1079,14 @@ In a Unit's build, `propose --input <file> [--file <changed text>]` sends the
 lead your change to one of the files the Unit was approved with (your edited
 copy, or the text in `--file`), with your words in the request file its command
 names (`--request-file`); the build carries on, and
-offers it once when your copy changed. At the lead's project, the owner of the shared
+offers it once when your copy changed.
+
+For `--input`, use a unique file name or a path relative to the Unit's record,
+relative to the project root, or absolute. If a name such as `traceability.json`
+matches several approved files, nothing is sent. Retry with one of the paths
+listed by the command.
+
+At the lead's project, the owner of the shared
 plan is asked once, with the path of the team's version (after a "Not now" it
 is not put again, and the board offers the choice once in each later chat), and
 the agent runs
@@ -1186,7 +1199,15 @@ command yourself. The agent cannot switch it off on its own, and a run with nobo
 because off means results stop waiting for you. Turning it on is always allowed. While it is on, a taken Unit counts as done only once the
 lead signed its result off and every repo it changed merged. A Unit with no result at
 the lead's project that you count merged in your own words is done on that word: there
-is nothing to sign off. The lead's project asks
+is nothing to sign off.
+
+Your sign-off covers the files AI-DLC recorded for the Unit, as the pushed result
+has them in each repository. If a later push changes one of them, the question
+comes once more, as it does for a new push after a turn-down or a send-back. A
+push that only adds AI-DLC's notes keeps your sign-off, and a Unit already marked
+done stays done. A sign-off you gave on an earlier release stays as it was.
+
+The lead's project asks
 once as a result arrives, and past the Unit stages a move kept, at the step that
 records its merge while a stage is left (after the last one, the work's end says
 it waits); the answer counts, so after a "Not now" the question is not
@@ -1806,6 +1827,9 @@ variables, or command output. Every emitted string is redacted: your home dir
 becomes `~`, the project root becomes `<project>`, intent ids and Unit names are
 hashed, and secret-like values are scrubbed. The project pin registry row gives
 only how many stale registrations there are, not those other projects' folders.
+The warning that a workflow was run only in other clones leaves out the machine
+names recorded in their audit shard file names; the live `--doctor` still shows
+them.
 Inputs whose real path escapes the project root
 are refused (a symlinked leaf or parent is not followed out of the tree),
 per-file and total size are capped (truncations are recorded in the manifest),
@@ -3880,7 +3904,11 @@ one exception: when the compared file is the stage's own
 `inception/reverse-engineering/`, the compare removes it, whatever the verdict,
 and says so ("The scope draft has been removed.", or `"draft_removed": true`
 with `--json`). The fingerprint
-is a `git write-tree` over a temporary index restricted to the analyzed paths,
+covers every file git tracks under the analyzed paths, also one a `.gitignore`
+rule matches (committed with `git add -f`), and leaves out untracked ignored
+files. A knowledge base scanned before such tracked files counted is compared
+without them until its next scan. The fingerprint is a `git write-tree` over a
+temporary index restricted to those paths,
 with a temporary object store beside it: nothing is written into the
 repository's own `.git`, so it works where a harness sandbox keeps `.git`
 read-only, and it leaves no objects behind.
@@ -4020,7 +4048,9 @@ The command validates names, writes `.claude/tools/data/harness.json`, strips a 
 
 `/aidlc plugin sync` (`aidlc engine plugin sync`) runs installed plugin compose
 hooks from the host's plugin inventory, and prints `plugin sync complete: <n>
-plugin(s)` when it is done. It is safe to run repeatedly. It composes base
+plugin(s)` when it is done. It is safe to run repeatedly. While a rebase, merge,
+cherry-pick or revert is stopped in the project, a sync that a chat's start
+begins waits for a later chat's start; one you type runs. It composes base
 plugins first, then the plugins built on them (a plugin builds on core and at
 most one base, named in its manifest's `dependencies`). A plugin it cannot
 compose on its base (not installed, outside the plugin's version range, built

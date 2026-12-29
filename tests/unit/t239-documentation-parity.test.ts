@@ -497,7 +497,7 @@ describe("documentation parity derives current behavior from authored implementa
       const page = read("docs", "guide", "harnesses", "kiro.md");
       expect(page.indexOf(heading), `kiro.md has the heading ${heading}`).toBeGreaterThan(-1);
       const rest = page.slice(page.indexOf(heading) + heading.length);
-      // The next heading; the blocks' shell comments start with a single "# ".
+      // The next heading, of level 2 to 6, ends the section; no block in it holds a comment.
       const end = rest.search(/\n#{2,6} /);
       const section = end === -1 ? rest : rest.slice(0, end);
       const blocks = [...section.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1].trim());

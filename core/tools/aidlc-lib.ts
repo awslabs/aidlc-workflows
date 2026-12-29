@@ -1,4 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
 export { committedTextBytes } from "./aidlc-review-manifest.ts";
@@ -92,7 +93,7 @@ export {
 } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { committedTreeModes, gitCommonDirOf, hasRealGitEntry, isWindowsDeviceName, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+import { committedTreeModes, gitCommonDirOf, gitIgnoredPaths, hasRealGitEntry, indexTree, isWindowsDeviceName, stageTrackedIgnored, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 export { hasRealGitEntry } from "./aidlc-git.ts";
 import {
   INTENT_VERBS,
@@ -630,6 +631,7 @@ import {
   freshSubagentEntries,
   inspectSubagentInflight,
   readSubagentInflightLedger,
+  retryReachedNoReviewer,
   subagentInflightMarkerPath,
   subagentSessionIdentity,
   unrecordedFinishSince,
@@ -2714,7 +2716,7 @@ export function tailText(path: string, maxBytes: number): string | null {
 
 // A file's first line, read in pieces only until its newline and no further
 // than `maxBytes`; null when no line ends within them.
-function firstLine(path: string, maxBytes: number): string | null {
+export function firstLine(path: string, maxBytes: number): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
@@ -4518,7 +4520,7 @@ export function gitAlternateEntry(path: string): string {
 // <paths>`. Hashes what is actually on disk (uncommitted edits included), so
 // rebases/squashes/amends that vaporise a recorded commit hash cannot break
 // the comparison, and reverting an edit restores the original fingerprint.
-// Ignored files stay excluded (git add semantics). Callers may exclude generated
+// Ignored files stay excluded unless git tracks them. Callers may exclude generated
 // paths that live inside an analyzed root, such as the codekb being fingerprinted;
 // exclusions outside every analyzed root are omitted before invoking git.
 // Returns null when repoDir is not a git work tree, git is unavailable, or any
@@ -4528,6 +4530,7 @@ export function codekbScopeFingerprint(
   repoDir: string,
   paths: string[],
   excludedPaths: string[] = [],
+  recorded: string | null = null,
 ): string | null {
   if (paths.length === 0) return null;
   const normalizePath = (path: string): string => normalizeScopePath(path.replaceAll("\\", "/"));
@@ -4557,18 +4560,9 @@ export function codekbScopeFingerprint(
   // `add` already leaves ignored paths out, and naming one, even as an
   // exclusion, makes it fail, so only exclusions it would otherwise add are
   // named. The temporary index starts empty, so ignore rules also cover paths
-  // the real index tracks (--no-index).
-  let ignoredExclusions = new Set<string>();
-  if (candidateExclusions.length > 0) {
-    const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin", "-z"], {
-      cwd: repoDir,
-      input: candidateExclusions.map((path) => `${path}\0`).join(""),
-      encoding: "utf-8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    if (ignored.status !== 0 && ignored.status !== 1) return null;
-    ignoredExclusions = new Set(ignored.stdout.split("\0").filter(Boolean));
-  }
+  // the real index tracks.
+  const ignoredExclusions = gitIgnoredPaths(repoDir, candidateExclusions);
+  if (ignoredExclusions === null) return null;
   const exclusions = candidateExclusions
     .filter((path) => !ignoredExclusions.has(path))
     .map((exclusion) => `:(exclude,literal)${exclusion}`);
@@ -4619,18 +4613,21 @@ export function codekbScopeFingerprint(
   };
   try {
     // Not read: add can warn per path, past any spawn buffer.
-    const add = spawnSync("git", ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" });
-    if (add.status !== 0) return null;
-    for (const batch of sourceSnapshotPathBatches(repoDir, outputs) ?? [null]) {
-      if (batch === null) return null;
-      const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });
-      if (removed.status !== 0) return null;
-    }
-    const wt = spawnSync("git", ["write-tree"], { cwd: repoDir, env, encoding: "utf-8" });
-    const emptyTree = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: repoDir, env, input: "", encoding: "utf-8" });
-    if (wt.status !== 0 || emptyTree.status !== 0) return null;
-    const hash = wt.stdout.trim();
-    return /^[0-9a-f]{40,64}$/.test(hash) && hash !== emptyTree.stdout.trim() ? hash : null;
+    const added = spawnSync("git", ["add", "-A", "--", ...survivingPaths.map(({ original }) => original), ...exclusions], { cwd: repoDir, env, stdio: "ignore" }).status === 0;
+    const tree = (): string | null => {
+      for (const batch of sourceSnapshotPathBatches(repoDir, outputs) ?? [null]) {
+        if (batch === null) return null;
+        const removed = spawnSync("git", ["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...batch], { cwd: repoDir, env, encoding: "utf-8" });
+        if (removed.status !== 0) return null;
+      }
+      return indexTree(repoDir, env);
+    };
+    // Made without tracked ignored files, as it once was: a `recorded` one that
+    // equals it holds until the next scan.
+    const asBefore = added ? tree() : null;
+    if (asBefore !== null && asBefore === recorded) return asBefore;
+    const more = stageTrackedIgnored(repoDir, env, survivingPaths, candidateExclusions, added);
+    return more ? tree() : more === false ? asBefore : null;
   } finally {
     try {
       unlinkSync(indexFile);
@@ -5000,6 +4997,7 @@ export function codekbStoreIsCurrent(
     sourceRoot,
     parsed.scope.analyzedPaths,
     codekbFingerprintExcludes(projectDir, sourceRoot),
+    parsed.scope.fingerprint,
   );
   return current !== null && current === parsed.scope.fingerprint;
 }
@@ -7403,7 +7401,9 @@ export function hookChildEnv(
 }
 
 // The folder the host started the chat in, from its own record of the running
-// chat, read only and no further than that one field: Claude Code's
+// chat, read only and no further than that one field (inCodexTerminal in
+// aidlc-plan-approval-ask.ts reads one other of the Codex line, its `originator`,
+// measured on Codex 0.179.0 and 0.180.0): Claude Code's
 // sessions/<pid>.json in its config folder (its `cwd`, when its pid and session
 // id are this chat's), and the first line of the Codex thread's rollout (its
 // session record's `payload.cwd`). Both stay the folder the tool started in
@@ -7444,7 +7444,7 @@ const CODEX_SESSION_RECORD_MAX_BYTES = 1024 * 1024;
 // (sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl), and the thread id is a
 // UUIDv7 whose first 48 bits are that start, so the folder is found from the id
 // alone; the days either side cover a time zone other than Codex's.
-function codexRolloutPath(thread: string): string | null {
+export function codexRolloutPath(thread: string): string | null {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(thread)) return null;
   const started = Number.parseInt(thread.slice(0, 8) + thread.slice(9, 13), 16);
   const root = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
@@ -18924,6 +18924,8 @@ export function reviewAttemptAccounting(
       personAsked: boolean;
     }
   >();
+  // Each pending request's own row and its retry rows, for retryReachedNoReviewer.
+  const requestRows = new Map<number, { request: AuditShardEvent; retries: AuditShardEvent[] }>();
   for (let i = floor + 1; i < events.length; i++) {
     const entry = events[i];
     if (
@@ -18972,6 +18974,9 @@ export function reviewAttemptAccounting(
         recoverySpent = true;
       }
       pendingIterations.add(iteration);
+      const tracked = (replacement ? undefined : requestRows.get(iteration)) ?? { request: entry, retries: [] };
+      requestRows.set(iteration, tracked);
+      if (auditBlockField(entry.block, "Retry") === "pending-request" && !replacement) tracked.retries.push(entry);
       const modernBinding = reviewRequestBindingIsModern(binding, stage);
       pendingRequests.set(iteration, {
         binding,
@@ -18995,7 +19000,22 @@ export function reviewAttemptAccounting(
       ) {
         pendingIterations.delete(iteration);
         pendingRequests.delete(iteration);
+        requestRows.delete(iteration);
       }
+    }
+  }
+  // A request's first retry that the record shows went to no reviewer is not
+  // spent (#4693); a second retry is spent whatever the rows say, so a reviewer
+  // that never starts cannot keep the review from ending.
+  for (const [iteration, pending] of pendingRequests) {
+    const rows = requestRows.get(iteration);
+    if (
+      pending.retried && rows?.retries.length === 1 &&
+      // The legacy upgrade row spends the retry as the protocol says.
+      auditBlockField(rows.retries[0].block, "Upgrade") !== "legacy-request" &&
+      retryReachedNoReviewer(projectDir, hooksHealthReadDir(projectDir), attemptView.allEvents, reviewer, rows.request, rows.retries[0])
+    ) {
+      pending.retried = false;
     }
   }
   return {
@@ -21216,10 +21236,10 @@ function legacyFilesystemFingerprint(
 // change instead of stopping on a file nobody touched.
 const legacyWorkspaceSourceAliases = new Map<string, string>();
 
-// Evidence recorded before .NET output directories left the boundary bound
-// their files. That earlier walk is redone only when a comparison would
-// otherwise fail, once per value, and yields what it recorded both before and
-// after the name exclusions above.
+// Evidence from before .NET output folders left the boundary bound their
+// files. A failing comparison redoes that walk, once per value, if an output
+// folder holds a file, symlink or special file, with and without the name
+// exclusions above.
 const earlierBoundarySources = new Map<
   string,
   { projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[]; values?: string[] }
@@ -22378,12 +22398,15 @@ export function lastWorkspaceSourceFailure(): WorkspaceSourceFailure | null {
   return lastSourceFailure === null ? null : { ...lastSourceFailure };
 }
 
-/** ` (reason: <code> at <path>)` for the last failed walk, or "" when none is recorded. */
+/** Why the last walk failed, in brackets, or "" when no failure is recorded. */
 // The path is the workspace's own name, so the refusals that carry this
 // suffix leave it to the doctor, which names it on its source boundary row.
 export function workspaceSourceFailureSuffix(): string {
   const failure = lastSourceFailure;
   if (failure === null) return "";
+  if (failure.code === "registered-sources-invalid") {
+    return ` (AI-DLC cannot use .aidlc-source-paths.json as it is now; run ${aidlcInvocation()} doctor to see what is wrong with it)`;
+  }
   const where = failure.path === undefined ? "" : `; ${aidlcInvocation()} doctor names the path`;
   return ` (reason: ${failure.code}${where})`;
 }
@@ -22516,12 +22539,7 @@ function sourceFingerprintRegistry(
       !registryLinkStat.isFile() ||
       registryLinkStat.size > 1024 * 1024
     ) {
-      return noteSourceFailure(
-        null,
-        "registered-sources-invalid",
-        `${SOURCE_FINGERPRINT_REGISTRY} must be a regular file of at most 1 MiB, not a symlink`,
-        SOURCE_FINGERPRINT_REGISTRY,
-      );
+      return noteSourceFailure(null, "registered-sources-invalid", `${SOURCE_FINGERPRINT_REGISTRY} must be a regular file of at most 1 MiB, not a symlink`, SOURCE_FINGERPRINT_REGISTRY);
     }
     const parsed = JSON.parse(readFileSync(registryPath, "utf-8")) as {
       version?: unknown;
@@ -22534,12 +22552,7 @@ function sourceFingerprintRegistry(
       Object.values(lists).some((list) =>
         !Array.isArray(list) || list.length > 10_000 || list.some((entry) => typeof entry !== "string"))
     ) {
-      return noteSourceFailure(
-        null,
-        "registered-sources-invalid",
-        `${SOURCE_FINGERPRINT_REGISTRY} must be {"version":1,"paths":[...],"exclude":[...]}, each list optional and at most 10000 strings`,
-        SOURCE_FINGERPRINT_REGISTRY,
-      );
+      return noteSourceFailure(null, "registered-sources-invalid", `${SOURCE_FINGERPRINT_REGISTRY} must be {"version":1,"paths":[...],"exclude":[...]}, each list optional and at most 10000 strings`, SOURCE_FINGERPRINT_REGISTRY);
     }
     // A relative path inside the project, or null for anything else.
     const normalizedPath = (raw: unknown): string | null => {
@@ -22564,12 +22577,7 @@ function sourceFingerprintRegistry(
     for (const raw of lists.exclude as unknown[]) {
       const path = normalizedPath(raw);
       if (path === null) {
-        return noteSourceFailure(
-          null,
-          "registered-sources-invalid",
-          `excluded path ${JSON.stringify(String(raw))} must be a relative path inside the project without "." or ".." segments`,
-          SOURCE_FINGERPRINT_REGISTRY,
-        );
+        return noteSourceFailure(null, "registered-sources-invalid", `excluded path ${JSON.stringify(String(raw))} must be a relative path inside the project without "." or ".." segments`, SOURCE_FINGERPRINT_REGISTRY);
       }
       excludes.add(path);
     }
@@ -22577,12 +22585,7 @@ function sourceFingerprintRegistry(
     for (const raw of lists.paths as unknown[]) {
       const path = normalizedPath(raw);
       if (path === null) {
-        return noteSourceFailure(
-          null,
-          "registered-sources-invalid",
-          `registered source path ${JSON.stringify(String(raw))} must be a relative path inside the project without "." or ".." segments`,
-          SOURCE_FINGERPRINT_REGISTRY,
-        );
+        return noteSourceFailure(null, "registered-sources-invalid", `registered source path ${JSON.stringify(String(raw))} must be a relative path inside the project without "." or ".." segments`, SOURCE_FINGERPRINT_REGISTRY);
       }
       const parts = path.split("/");
       if (
@@ -22609,12 +22612,7 @@ function sourceFingerprintRegistry(
     }
     return { paths, excludes };
   } catch (error) {
-    return noteSourceFailure(
-      null,
-      "registered-sources-invalid",
-      `${SOURCE_FINGERPRINT_REGISTRY} could not be parsed: ${errorMessage(error)}`,
-      SOURCE_FINGERPRINT_REGISTRY,
-    );
+    return noteSourceFailure(null, "registered-sources-invalid", `${SOURCE_FINGERPRINT_REGISTRY} could not be parsed: ${errorMessage(error)}`, SOURCE_FINGERPRINT_REGISTRY);
   }
 }
 
@@ -22824,7 +22822,7 @@ export function _setSourceWalkTestHooksForTests(hooks: SourceWalkTestHooks | nul
 }
 
 interface FilesystemSourceIdentity {
-  /** The walk met a .NET output directory (see SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES). */
+  /** A .NET output folder held a file, symlink or special file. */
   dotnetOutputSeen: boolean;
   embeddedGitPaths: string[];
   excludedOutputPathspecs: string[];
@@ -23493,8 +23491,7 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk of .NET output directories is optional too: it stops at
-  // the same bounds, counted over the files beneath them.
+  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
   let earlierOutputFiles = 0;
@@ -24003,7 +24000,7 @@ function filesystemSourceIdentity(
           dotnetProject &&
           (entry.isDirectory() || entry.isSymbolicLink()) &&
           SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES.has(entry.name);
-        dotnetOutputSeen ||= dotnetOutput;
+        dotnetOutputSeen ||= dotnetOutput && holdsNonFolder(dir, entry);
         const earlierOutput = dotnetOutput && !dotnetOutputs;
         const manifestDependency =
           (entry.isDirectory() || entry.isSymbolicLink()) &&
@@ -26028,7 +26025,7 @@ function validateUnitSourceManifestBytes(
   const allowedTopLevel = new Set(["stage", "unit", "version", "writes"]);
   const unknownTopLevel = Object.keys(value).filter((key) => !allowedTopLevel.has(key));
   if (unknownTopLevel.length > 0) {
-    return { ok: false, reason: `source-manifest.json has unknown field(s): ${unknownTopLevel.sort().join(", ")}` };
+    return { ok: false, reason: `source-manifest.json has unknown field(s): ${unknownTopLevel.sort().join(", ")}; allowed: ${[...allowedTopLevel].join(", ")}` };
   }
   if (value.stage !== stageSlug) return { ok: false, reason: `stage must equal ${JSON.stringify(stageSlug)}` };
   if (value.unit !== unit) return { ok: false, reason: `unit must equal ${JSON.stringify(unit)}` };
@@ -26123,7 +26120,10 @@ function validateUnitSourceManifestBytes(
     const allowedWriteFields = new Set(["repo", "path"]);
     const unknownWriteFields = Object.keys(write).filter((key) => !allowedWriteFields.has(key));
     if (unknownWriteFields.length > 0) {
-      return { ok: false, reason: `writes[${index}] has unknown field(s): ${unknownWriteFields.sort().join(", ")}` };
+      // With no recorded repo (a Bolt's worktree has none) every `repo` is refused
+      // below, so it is listed there only when the write already has that field.
+      const usable = [...allowedWriteFields].filter((key) => key !== "repo" || recordedRepos.length > 0 || "repo" in write);
+      return { ok: false, reason: `writes[${index}] has unknown field(s): ${unknownWriteFields.sort().join(", ")}; allowed: ${usable.join(", ")}` };
     }
     if (typeof write.path !== "string") return { ok: false, reason: `writes[${index}].path must be a string` };
     if ("repo" in write && typeof write.repo !== "string") {
@@ -29054,10 +29054,11 @@ export function answeredBeforeShownStep(
 // reads meaning into them. A stage already at its gate, or a reply whose
 // message is no longer on record whole, gives none; a turn that names no
 // message (an older release's record) is left out.
+// `messageIds` holds the id of each reply's message, in the order of `replies`.
 export function keptRepliesSinceStageStart(
   projectDir: string,
   stage: { stage: string; unit?: string },
-): { replies: string[]; questions: string[]; answers: string[] } | null {
+): { replies: string[]; messageIds: string[]; questions: string[]; answers: string[] } | null {
   let rows: AuditShardEvent[];
   try {
     rows = ownShardRows(projectDir).mine;
@@ -29088,6 +29089,7 @@ export function keptRepliesSinceStageStart(
   }
   const { readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
   const replies: string[] = [];
+  const messageIds: string[] = [];
   // A turn that only commanded AIDLC, or that answered another engine question
   // (where the work belongs, a switch), is no reply to the stage.
   for (const row of rows.slice(from + 1)) {
@@ -29099,9 +29101,9 @@ export function keptRepliesSinceStageStart(
     const said = message.picker !== null
       ? message.picker.flatMap(({ reply }) => (reply === null ? [] : [personsWordsText(reply)]))
       : message.words === null ? [] : [personsWordsText(message.words)];
-    replies.push(...said.filter((words) => words.trim() !== ""));
+    for (const words of said) if (words.trim() !== "") { replies.push(words); messageIds.push(id); }
   }
-  return replies.length > 0 ? { replies, questions, answers } : null;
+  return replies.length > 0 ? { replies, messageIds, questions, answers } : null;
 }
 
 // The person's words at an Approve / Request Changes question as what to

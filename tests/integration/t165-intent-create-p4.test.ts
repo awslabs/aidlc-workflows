@@ -41,6 +41,7 @@ import {
   cleanupTestProject,
   createTestProject,
   FIXTURES_DIR,
+  intentsDirOf,
   proposalFollowUp,
   removeWorkspaceRecord,
   seedStateFile,
@@ -1081,6 +1082,10 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
   const stateStatus = (dir: string): string | null =>
     getField(readFileSync(join(recordPath(dir), "aidlc-state.md"), "utf-8"), "Status");
   const auditText = (dir: string): string => readIntentAudit(proj, dir);
+  const setStage = (dir: string, stage: string): void => {
+    const path = join(recordPath(dir), "aidlc-state.md");
+    writeFileSync(path, setField(readFileSync(path, "utf-8"), "Current Stage", stage), "utf-8");
+  };
   // Two in-flight intents; the second one created holds the cursor.
   function createTwo(): { a: string; b: string } {
     expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
@@ -1122,7 +1127,8 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     const { a, b } = createTwo();
     const r = util(["intent", "archive", b, "--reason", "superseded by a broader design"]);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain(`Archived intent → ${b}`);
+    expect(r.stdout).toContain("`second-feature` is archived. Its record and audit trail stay on disk;");
+    expect(r.stdout).toContain("`/aidlc intent unarchive second-feature` brings it back.");
     expect(registryStatus(b)).toBe("archived");
     expect(registryStatus(a)).toBe("in-flight");
     expect(stateStatus(b)).toBe("Archived");
@@ -1209,10 +1215,11 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
 
   test("unarchive restores in-flight / Running, audits it, and leaves the cursor alone", () => {
     const { a, b } = createTwo();
+    setStage(a, "requirements-analysis");
     expect(util(["intent", "archive", a]).status).toBe(0);
     const r = util(["intent", "unarchive", a]);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain(`Unarchived intent → ${a}`);
+    expect(r.stdout).toBe("`first-spike` is back in progress at Requirements Analysis. Switch to it with `/aidlc intent first-spike`.\n");
     expect(r.stdout).not.toContain("--reason");
     expect(registryStatus(a)).toBe("in-flight");
     expect(stateStatus(a)).toBe("Running");
@@ -1277,7 +1284,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(util(["intent", "archive", b]).status).toBe(0);
     const reasoned = util(["intent", "unarchive", b, "--reason", "back on the roadmap"]);
     expect(reasoned.status, reasoned.out).toBe(0);
-    expect(reasoned.stdout).toMatch(new RegExp(`^Unarchived intent \\S+ ${b} `, "m"));
+    expect(reasoned.stdout).toMatch(/^`second-feature` is back in progress/m);
     expect(reasoned.stdout).toContain("The --reason was not recorded: only intent archive records a reason.");
     expect(registryStatus(b)).toBe("in-flight");
     expect(stateStatus(b)).toBe("Running");
@@ -1301,7 +1308,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(util(["intent"]).stdout).toContain(`${a}  [complete]`);
     const archived = util(["intent", "archive", a]);
     expect(archived.status, archived.out).toBe(0);
-    expect(archived.stdout).toMatch(new RegExp(`^Archived intent \\S+ ${a} `, "m"));
+    expect(archived.stdout).toMatch(/^`first-spike` is archived\./m);
     expect(archived.stdout).toContain(
       "It was complete, so it now leaves the default /aidlc intent list; unarchive brings it back as complete.",
     );
@@ -1312,7 +1319,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(util(["intent", "list", "--all"]).stdout).toContain(`${a}  [archived]`);
     const back = util(["intent", "unarchive", a]);
     expect(back.status, back.out).toBe(0);
-    expect(back.stdout).toContain(` ${a} (space: default); it is complete again`);
+    expect(back.stdout).toContain("`first-spike` is complete again and back in the default `/aidlc intent list`.");
     expect(back.stdout).not.toContain("in-flight");
     expect(registryStatus(a)).toBe("complete");
     expect(stateStatus(a)).toBe("Completed");
@@ -1337,7 +1344,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     };
     const archived = codex(["intent", "archive", a]);
     expect(archived.status, archived.out).toBe(0);
-    expect(archived.stdout).toContain(`$aidlc intent list --all shows it and $aidlc intent unarchive ${a} brings it back.`);
+    expect(archived.stdout).toContain("`$aidlc intent list --all` shows it and `$aidlc intent unarchive first-spike` brings it back.");
     const codexWorktree = join(REPO_ROOT, "dist", "codex", ".codex", "tools", "aidlc-worktree.ts");
     const merge = Bun.spawnSync({
       cmd: [BUN, codexWorktree, "merge", "--slug", "auth-service", "--target", "main", "--strategy", "squash", "--intent", a, "--project-dir", proj],
@@ -1350,7 +1357,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(codex(["intent"]).stdout).toContain("archived intent hidden - $aidlc intent list --all shows them");
     const back = codex(["intent", "unarchive", a]);
     expect(back.status, back.out).toBe(0);
-    expect(back.stdout).toContain(`Switch to it with $aidlc intent ${a}.`);
+    expect(back.stdout).toContain("Switch to it with `$aidlc intent first-spike`.");
     expect(codex(["intent", "nope"]).out).toContain("run $aidlc intent list --all to see them");
     for (const r of [archived, back]) expect(r.out).not.toContain("/aidlc ");
     const help = codex(["help"]).stdout;
@@ -1358,7 +1365,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(help).not.toMatch(/^\s*\/aidlc /m);
     expect(codex(["space-create", "help"]).out).toContain("Did you mean $aidlc --help?");
     // The Claude tree still names /aidlc.
-    expect(util(["intent", "archive", b]).stdout).toContain(`/aidlc intent unarchive ${b} brings it back.`);
+    expect(util(["intent", "archive", b]).stdout).toContain("`/aidlc intent unarchive second-feature` brings it back.");
   });
 
   test("archiving an intent with Bolt worktrees keeps them on disk, names them, and unarchive brings them back", () => {
@@ -1372,7 +1379,7 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     const r = util(["intent", "archive", b]);
     expect(r.status, r.out).toBe(0);
     expect(r.stdout).toContain(
-      `Its Bolt worktree(s) stay on disk as they are (auth-service); /aidlc intent unarchive ${b} brings that work back.`,
+      "Its Bolt worktree(s) stay on disk as they are (auth-service); `/aidlc intent unarchive second-feature` brings that work back.",
     );
     expect(registryStatus(b)).toBe("archived");
     expect(stateStatus(b)).toBe("Archived");
@@ -1461,6 +1468,60 @@ describe("t165 intent archive / unarchive (issue #980)", () => {
     expect(direct.exitCode).not.toBe(0);
     expect(`${direct.stdout}${direct.stderr}`).toContain("Workflow is Archived");
     expect(stateStatus(only)).toBe("Archived");
+  });
+
+  test("unarchive of work going Unit by Unit says it is in its phase, not at a stage", () => {
+    const { a } = createTwo();
+    setStage(a, "code-generation");
+    const statePath = join(recordPath(a), "aidlc-state.md");
+    writeFileSync(statePath, `${readFileSync(statePath, "utf-8")}- **Construction Iteration**: unit-major\n`, "utf-8");
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    const back = util(["intent", "unarchive", a]);
+    expect(back.status, back.out).toBe(0);
+    expect(back.stdout).toBe(
+      "`first-spike` is back in progress in Construction. Switch to it with `/aidlc intent first-spike`.\n",
+    );
+  });
+
+  test("unarchive of work whose stage is not known leaves the stage out", () => {
+    const { a } = createTwo();
+    setStage(a, "none");
+    expect(util(["intent", "archive", a]).status).toBe(0);
+    const back = util(["intent", "unarchive", a]);
+    expect(back.status, back.out).toBe(0);
+    expect(back.stdout).toBe("`first-spike` is back in progress. Switch to it with `/aidlc intent first-spike`.\n");
+  });
+
+  test("archive and unarchive in a space that is not the default name the space after the work", () => {
+    expect(util(["space-create", "payments"]).status).toBe(0);
+    expect(util(["space", "payments"]).status).toBe(0);
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
+    const payments = intentsDirOf(proj, "payments");
+    const a = readdirSync(payments).find((name) => existsSync(join(payments, name, "aidlc-state.md"))) as string;
+    writeFileSync(
+      join(payments, a, "aidlc-state.md"),
+      setField(readFileSync(join(payments, a, "aidlc-state.md"), "utf-8"), "Current Stage", "none"),
+      "utf-8",
+    );
+    const archived = util(["intent", "archive", a]);
+    expect(archived.status, archived.out).toBe(0);
+    expect(archived.stdout).toContain("`first-spike` in space `payments` is archived.");
+    const back = util(["intent", "unarchive", a]);
+    expect(back.status, back.out).toBe(0);
+    expect(back.stdout).toBe(
+      "`first-spike` in space `payments` is back in progress. Switch to it with `/aidlc intent first-spike`.\n",
+    );
+  });
+
+  test("two works with one plain name: the sentence names the plain name, the command the folder", () => {
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
+    expect(util(["intent-create", "--scope", "poc", "--label", "first spike"]).status).toBe(0);
+    const b = activeIntent(proj) as string;
+    setStage(b, "none");
+    expect(util(["intent", "archive", b]).status).toBe(0);
+    const back = util(["intent", "unarchive", b]);
+    expect(back.status, back.out).toBe(0);
+    expect(back.stdout).toBe(`\`first-spike\` is back in progress. Switch to it with \`/aidlc intent ${b}\`.\n`);
   });
 });
 
@@ -2770,16 +2831,18 @@ describe("t165 intent delete", () => {
 
   describe("the way back", () => {
     const folderOf = (dir: string): string => `aidlc/spaces/default/intents/${dir}`;
-    const stageOf = (dir: string): string =>
-      (getField(readFileSync(join(recordPath(dir), "aidlc-state.md"), "utf-8"), "Current Stage") ?? "").trim() || "none";
+    const setStage = (dir: string, stage: string): void => {
+      const path = join(recordPath(dir), "aidlc-state.md");
+      writeFileSync(path, setField(readFileSync(path, "utf-8"), "Current Stage", stage), "utf-8");
+    };
     const KNOWLEDGE = join(REPO_ROOT, "dist", "claude", ".claude", "tools", "aidlc-knowledge.ts");
 
     test("the way back: the folder back from git, then unarchive, puts the work back in the list as it was", () => {
       const { a } = createTwo();
+      setStage(a, "requirements-analysis");
       expect(util(["intent", "archive", a]).status).toBe(0);
       commitAll("work so far");
       const row = rowOf(a);
-      const stage = stageOf(a);
       expect(util(["intent", "delete", a]).status).toBe(0);
       expect(rowOf(a)).toBeUndefined();
       expect(git("checkout", "HEAD", "--", folderOf(a)).status).toBe(0);
@@ -2791,7 +2854,25 @@ describe("t165 intent delete", () => {
       expect(listedDirs()).toContain(a);
       expect(back.stdout).toBe(
         "`first-spike` is back in your list of work.\n" +
-          `Unarchived intent → ${a} (space: default); it is in-flight again at "${stage}". Switch to it with /aidlc intent ${a}.\n`,
+          "It is back in progress at Requirements Analysis. Switch to it with `/aidlc intent first-spike`.\n",
+      );
+    });
+
+    test("the way back of work archived complete: the folder back from git brings it back complete", () => {
+      const { a } = createTwo();
+      const statePath = join(recordPath(a), "aidlc-state.md");
+      writeFileSync(statePath, setField(readFileSync(statePath, "utf-8"), "Status", "Completed"), "utf-8");
+      expect(updateIntentStatus(proj, a, "complete")).toBe(true);
+      expect(util(["intent", "archive", a]).status).toBe(0);
+      commitAll("work so far");
+      expect(util(["intent", "delete", a]).status).toBe(0);
+      expect(git("checkout", "HEAD", "--", folderOf(a)).status).toBe(0);
+      const back = util(["intent", "unarchive", a]);
+      expect(back.status, back.out).toBe(0);
+      expect(rowOf(a)?.status).toBe("complete");
+      expect(back.stdout).toBe(
+        "`first-spike` is back in your list of work.\n" +
+          "It is complete again and back in the default `/aidlc intent list`.\n",
       );
     });
 
@@ -2815,8 +2896,8 @@ describe("t165 intent delete", () => {
       const statePath = join(recordPath(b), "aidlc-state.md");
       writeFileSync(statePath, setField(readFileSync(statePath, "utf-8"), "Status", "Completed"), "utf-8");
       expect(updateIntentStatus(proj, b, "complete")).toBe(true);
+      setStage(a, "requirements-analysis");
       commitAll("work so far");
-      const stage = stageOf(a);
       for (const dir of [a, b]) {
         expect(util(["intent", "archive", dir]).status).toBe(0);
         const deleted = util(["intent", "delete", dir]);
@@ -2827,7 +2908,7 @@ describe("t165 intent delete", () => {
       expect(running.status, running.out).toBe(0);
       expect(running.stdout).toBe(
         "`first-spike` is back in your list of work.\n" +
-          `It is in progress at "${stage}", as that commit had it; switch to it with \`/aidlc intent first-spike\`.\n`,
+          "It is back in progress at Requirements Analysis, as that commit had it. Switch to it with `/aidlc intent first-spike`.\n",
       );
       expect(rowOf(a)?.status).toBe("in-flight");
       const finished = util(["intent", "unarchive", "second-feature"]);
