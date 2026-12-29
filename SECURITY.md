@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-**Please do not report security vulnerabilities through public GitHub issues.**
+**Please do not report security vulnerabilities through public GitHub issues, pull requests, or public announcements.**
 
 AI-DLC is maintained by AWS. Report a suspected vulnerability through AWS's
 coordinated vulnerability disclosure process:
