@@ -79,8 +79,14 @@
 //  11. The CLI hands a Stop block's reason back to the agent as a new prompt,
 //      with the same keys as a typed one (live-captured on 1.0.103). The Stop
 //      case keeps a digest of the reason it sent for that chat and the chat's
-//      next prompt spends it: an exact match is the host's turn, never the
-//      person's message or reply (armStopNote, spendStopNote).
+//      next prompt but Copilot's notice (#12) spends it: an exact match is the
+//      host's turn, never the person's message or reply (armStopNote,
+//      spendStopNote).
+//  12. When a shell command it handed back still running ends, the CLI starts a
+//      turn with its own notice, one `<system_notification>` element with the
+//      same keys as a typed prompt (live-captured on 1.0.128; its session
+//      record marks it only after this hook returns). The whole element is the
+//      host's turn (COPILOT_HOST_TEMPLATES), and it spends no Stop note.
 //
 // Wiring (.github/hooks/aidlc.json, emitted by harness/copilot/emit.ts) is
 // matcher-FREE by design: VS Code parses but IGNORES matchers, so a matcher
@@ -119,7 +125,9 @@ import {
   constructionPolicyChangeAllowed,
   personCheckSwitchAllowed,
   humanActedSinceGate,
+  hostTemplateOrigin,
   type CopilotCommandClaim,
+  type HostTurnTemplate,
   type CopilotDirectiveMetadata,
   isReadOnlyNextArgv,
   nextLineFlags,
@@ -149,6 +157,13 @@ import { LAUNCHER_PATH, launcherBody, launcherVoucherUnspent, recordLauncherVouc
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const ATTEMPT_FLAG = "--aidlc-attempt-id";
+// Copilot CLI's notice that a shell command has ended (difference #12): the
+// element alone, as Claude Code's task notification is framed; no word inside
+// it is read, and a word of the person's before or after it leaves the message
+// theirs.
+const COPILOT_HOST_TEMPLATES: readonly HostTurnTemplate[] = [
+  { name: "copilot system notification", pattern: /^<system_notification>\r?\n[\s\S]*\r?\n<\/system_notification>$/ },
+];
 
 // Names the command the way this tree renders every other one: `aidlc` on a
 // shipped install, the bun entry on a source checkout (#1411).
@@ -202,6 +217,25 @@ interface CopilotHookInput {
 // Nothing here reads meaning.
 const ARGUMENTS_TOKEN = "$ARGUMENTS";
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Copilot desktop on Windows reports its session root as an extended-length
+// path (\\?\C:\...), while the agent writes ordinary C:\... paths. Node and
+// Bun keep that spelling through realpath(), so the two forms land in
+// different path namespaces: relative() returns the target unchanged and
+// confinedPath() drops every in-project write. The same raw root is pinned as
+// AIDLC_PROJECT_DIR, where core hooks compare it with startsWith() against
+// plain paths and miss there too. Fold both forms into the ordinary one at
+// the trust boundary, for the root and for every target. Drive-letter case
+// is normalized separately by core's normalizeDriveLetter().
+function normalizeExtendedLengthPath(input: string): string {
+  if (platform() !== "win32") return input;
+  // Windows takes either slash in the prefix: //?/C:/x names C:\x too.
+  const drive = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/.exec(input);
+  if (drive) return drive[1].replace(/\//g, "\\");
+  const unc = /^[\\/]{2}\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)([\\/].*)?$/i.exec(input);
+  if (unc) return `\\\\${unc[1]}\\${unc[2]}${unc[3] ?? ""}`.replace(/\//g, "\\");
+  return input;
+}
 
 function copilotSkillInvocationLine(prompt: string, projectDir: string): string {
   const named = /<skill-context name="([^"]+)">/.exec(prompt)?.[1] ??
@@ -288,7 +322,9 @@ export async function run(
     }
   }
 
-  const projectDirRaw = process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd();
+  const projectDirRaw = normalizeExtendedLengthPath(
+    process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd(),
+  );
   const projectDir = isAbsolute(projectDirRaw)
     ? projectDirRaw
     : resolve(process.cwd(), projectDirRaw);
@@ -1473,7 +1509,8 @@ export async function run(
 
   function confinedPath(raw: string): string | null {
     if (!PROJECT_ROOT) return null;
-    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(PROJECT_ROOT_LEXICAL, raw);
+    const normalized = normalizeExtendedLengthPath(raw);
+    const candidate = isAbsolute(normalized) ? resolve(normalized) : resolve(PROJECT_ROOT_LEXICAL, normalized);
     const missingSegments: string[] = [];
     let cursor = candidate;
     let canonical: string | null = null;
@@ -2139,8 +2176,9 @@ export async function run(
   }
 
   // Whether `prompt` is the note this chat's last Stop sent. Every prompt in the
-  // chat spends the record, matched or not. A record that cannot be read, or
-  // cannot be spent, is no match: the prompt is the person's.
+  // chat spends the record, matched or not, but Copilot's notice (difference
+  // #12), which is read before it. A record that cannot be read, or cannot be
+  // spent, is no match: the prompt is the person's.
   function spendStopNote(chat: string, prompt: unknown): boolean {
     const path = stopNotePath(chat);
     if (!path) return false;
@@ -2222,17 +2260,23 @@ export async function run(
 
     case "record-human-turn": {
       const delivered = copilot.prompt ?? copilot.user_prompt ?? copilot.message ?? "";
-      // The note this chat's last Stop sent, handed back by Copilot (difference
-      // #11): the host's turn, so the core hook keeps nothing of the person's,
-      // and the human sequence stays where it is.
-      if (spendStopNote(coreSessionId, delivered)) {
+      // Copilot's notice that a command ended (difference #12), or the note this
+      // chat's last Stop sent, handed back by Copilot (difference #11): the
+      // host's turn, so the core hook keeps nothing of the person's, and the
+      // human sequence stays where it is. The notice is read first and spends
+      // nothing, so the note's echo after it is still the host's.
+      const hostTurn = (typeof delivered === "string" ? hostTemplateOrigin(delivered, COPILOT_HOST_TEMPLATES) : null) ??
+        (spendStopNote(coreSessionId, delivered)
+          ? { kind: "host" as const, reason: "copilot stop hook reason", source: "record" as const }
+          : null);
+      if (hostTurn) {
         runCore(
           "aidlc-record-human-turn.ts",
           JSON.stringify({
             hook_event_name: "UserPromptSubmit",
             session_id: coreSessionId,
             prompt: delivered,
-            origin: { kind: "host", reason: "copilot stop hook reason", source: "record" },
+            origin: hostTurn,
           }),
         );
         return 0;
@@ -2689,9 +2733,13 @@ export async function run(
         const command = orchestrationCommand();
         if (command.status === "recognized" && sessionId) {
           try {
+            // Copilot hands a long shell call back while the command still runs,
+            // with no step in it yet: the settle then leaves the claim to the
+            // engine's own answer.
             settleCopilotCommand(projectDir, currentState(), command.claim, capturedDirective());
           } catch {
-            // A fresh next is the bounded recovery for an unsettled result.
+            // A settle that throws leaves the claim as it was, for the chat's
+            // next claim to replace.
           }
         }
         if (sessionId) {

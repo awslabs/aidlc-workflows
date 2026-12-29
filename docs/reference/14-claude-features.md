@@ -143,7 +143,7 @@ This implementation reads behavioral rules from the active space memory layer at
 
 ```
 aidlc/spaces/<active-space>/memory/
-├── org.md                        # framework defaults (shipped)
+├── org.md                        # your organization's defaults (AI-DLC ships a starting file)
 ├── team.md                       # this team's affirmed practices
 ├── project.md                    # this project's specialization
 └── phases/                       # rules scoped to a phase

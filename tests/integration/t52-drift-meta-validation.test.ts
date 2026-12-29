@@ -85,11 +85,14 @@ function makeSandbox(): string {
   cpSync(join(REPO_ROOT, "docs"), join(sb, "docs"), { recursive: true });
   mkdirSync(join(sb, "tests", "integration"), { recursive: true });
   mkdirSync(join(sb, "tests", "harness"), { recursive: true });
+  mkdirSync(join(sb, "core", "tools"), { recursive: true });
   for (const file of [
     T48_REL,
     join("tests", "harness", "fixtures.ts"),
     join("tests", "harness", "custom-harness.ts"),
     join("tests", "harness", "test-budget.ts"),
+    // fixtures.ts reads the stage protocol's sections with this.
+    join("core", "tools", "aidlc-markdown.ts"),
   ]) {
     cpSync(join(REPO_ROOT, file), join(sb, file));
   }

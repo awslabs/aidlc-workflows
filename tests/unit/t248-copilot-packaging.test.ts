@@ -91,8 +91,9 @@ describe("t248 dist/copilot packaging parity + shell shape", () => {
         if (rel.split(sep).includes("data")) continue;
         const claudeTwin = join(CLAUDE_SRC, rel);
         expect(existsSync(claudeTwin)).toBe(true);
+        // Copilot's launch sits in string literals with its double quotes escaped.
         const copilot = readFileSync(file, "utf-8").replaceAll(
-          withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts"),
+          JSON.stringify(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts", "copilot")).slice(1, -1),
           withCopyLaunchOptions("bun .claude/tools/aidlc.ts"),
         );
         expect(copilot).toBe(readFileSync(claudeTwin, "utf-8"));
@@ -175,7 +176,7 @@ describe("t248 dist/copilot packaging parity + shell shape", () => {
     const orchestrator = readFileSync(join(SHELL, "skills", "aidlc", "SKILL.md"), "utf-8");
     expect(orchestrator).toContain("Copilot harness");
     expect(orchestrator).toContain(
-      withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts engine orchestrate next"),
+      withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts engine orchestrate next", "copilot"),
     );
     expect(orchestrator).not.toContain("{{HARNESS_DIR}}");
     expect(orchestrator).toContain("numbered prose");
@@ -433,13 +434,66 @@ describe("t248 dist/copilot packaging parity + shell shape", () => {
       .filter((file) => readFileSync(file, "utf-8").includes("GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS"))
       .map((file) => relative(COPILOT_ROOT, file).split(sep).join("/"));
     expect(naming).toEqual([]);
-    // Where a headless run's hooks did not run, the agent gives the step that works.
+    // Where a headless run's hooks did not run, the agent gives the step that works: Copilot CLI marks a
+    // `copilot -p` run's commands as it marks an interactive one's, so the CLI's one line tells them to remember.
     const activation = (JSON.parse(readFileSync(join(ENGINE, "tools", "data", "harness.json"), "utf-8")) as {
-      hookActivation: { agentStep: string };
+      hookActivation: { agentStepInHost?: { env: string[]; text: string } };
     }).hookActivation;
-    expect(activation.agentStep).toContain(
-      'In a headless `copilot -p` run, show this line instead: "Start copilot in this folder once, trust the folder ' +
-        'when it asks and choose to remember it, then run copilot -p again."',
+    expect(activation.agentStepInHost?.env).toEqual(["COPILOT_CLI"]);
+    expect(activation.agentStepInHost?.text).toContain(
+      '"Quit Copilot if it is open, start copilot in this folder and trust the folder when it asks (choose to ' +
+        'remember it if you use copilot -p here). Then type <entry> to carry on, or run your copilot -p command again."',
+    );
+  });
+
+  // Copilot CLI on Windows asks about a command that holds an unquoted
+  // `--option=value` argument one command at a time, with no choice to stop
+  // asking; with the argument in double quotes it offers "don't ask again".
+  // Bun reads the double-quoted argument as the bare one in every shell
+  // Copilot runs; single quotes reach Bun whole in cmd.
+  test("11: the commands Copilot's tree gives its agent write the config argument in double quotes; its hook file keeps it bare", () => {
+    const written: string[] = [];
+    const bare: string[] = [];
+    const files = [...walk(COPILOT_ROOT)].filter((file) => !/\.(?:ts|json|toml|hook)$/.test(file));
+    for (const file of files) {
+      const text = readFileSync(file, "utf-8");
+      // A launch that opens a double-quoted string (a JSON example's value) keeps the bare word, so the example stays JSON.
+      for (const match of text.matchAll(/(?<!")bun ("?)--config=[^\s"]*aidlc-bunfig\.toml/g)) {
+        (match[1] === '"' ? written : bare).push(`${relative(COPILOT_ROOT, file).split(sep).join("/")}: ${match[0]}`);
+      }
+    }
+    expect(bare).toEqual([]);
+    expect(written.length).toBeGreaterThan(100);
+    for (const file of ["AGENTS.md", join(".aidlc", "bin", "aidlc-engine"), join(".github", "skills", "aidlc", "SKILL.md")]) {
+      expect(readFileSync(join(COPILOT_ROOT, file), "utf-8"), file).toContain('bun "--config=.aidlc/tools/aidlc-bunfig.toml" --no-env-file ');
+    }
+    expect(readFileSync(join(ENGINE, "knowledge", "aidlc-shared", "worktree-info-schema.md"), "utf-8")).toContain(
+      `"restore_hint": "${withCopyLaunchOptions("bun .aidlc/tools/aidlc-worktree.ts restore")} `,
+    );
+    const wiring = JSON.parse(readFileSync(join(SHELL, "hooks", "aidlc.json"), "utf-8")) as {
+      hooks: Record<string, Array<{ bash: string; powershell: string }>>;
+    };
+    for (const entry of Object.values(wiring.hooks).flat()) {
+      for (const command of [entry.bash, entry.powershell]) {
+        expect(command).toStartWith(withCopyLaunchOptions("bun .aidlc/hooks/aidlc-copilot-adapter.ts"));
+      }
+    }
+  });
+
+  test("12: Copilot's copy tree's tools load, and its launcher is the file the adapter checks", () => {
+    // From a folder of its own (left for the run's temporary folder), so nothing is written into the tree.
+    const r = spawnSync("bun", [join(ENGINE, "tools", "aidlc.ts"), "--version"], {
+      encoding: "utf-8",
+      cwd: mkdtempSync(join(tmpdir(), "t248-copilot-load-")),
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const runtime = readFileSync(join(ENGINE, "tools", "aidlc-runtime-paths.ts"), "utf-8");
+    const invoke = /^const PROJECTED_INVOKE = (".*");$/m.exec(runtime)?.[1];
+    expect(invoke).toBeDefined();
+    expect(JSON.parse(invoke as string)).toBe(withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts", "copilot"));
+    expect(readFileSync(join(ENGINE, "bin", "aidlc-engine"), "utf-8")).toBe(
+      `#!/bin/sh\nexport AIDLC_ENGINE_LAUNCHER="$0"\nexec ${JSON.parse(invoke as string)} engine "$@"\n`,
     );
   });
 });

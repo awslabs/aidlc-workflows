@@ -393,7 +393,8 @@ The exception is a build of Units in parallel under `strict`. A change in the pr
 
 **When the owner of a shared plan amends an input.** A change a team proposed
 to a shared input (a contract summary, the requirements) that the lead
-approved is not a stale approval on any value. The lead's project's stages
+approved, or the lead's own change to one that AI-DLC made or sent at their
+word, is not a stale approval on any value. The lead's project's stages
 that used it are recorded as current with a
 `SHARED_INPUT_AMENDED` row, and each team building with it hears one line from
 the amendment itself, with the offer to redo a stage that used it, on

@@ -597,6 +597,28 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(alphaFindings(pd)).toEqual([{ id: "R-01", status: "New" }]);
   });
 
+  // A plain Approve of the batch leaves the point open, decided by nobody; what
+  // the person says about it as they approve is recorded on the batch's one
+  // approval row as they said it.
+  test.each([
+    { said: "Approve", named: [] as string[], status: "Left open" },
+    { said: "Approve, I'm fine with R-01", named: ["--accept-finding", "R-01"], status: "Accepted risk" },
+    {
+      said: "Approve, R-01 does not apply, retry is out of scope", named: ["--reject-finding", "R-01=retry is out of scope"],
+      status: "Rejected: retry is out of scope",
+    },
+  ])("approving a batch with $said records $status on its one approval row", ({ said, named, status }) => {
+    const pd = fixture();
+    openFinding(pd);
+    converge(pd);
+    human(pd, said);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-checkpoint", "--user-input", "Approve", ...named]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(gates(pd)).toHaveLength(1);
+    expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status }]]);
+  });
+
   test("a misspelled finding flag on a batch is refused with no row, and the retry approves with no new question", () => {
     const pd = fixture();
     openFinding(pd);

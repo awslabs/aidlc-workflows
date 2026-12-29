@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { appendAuditEntryUnlocked as AppendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import type {
+  appendAuditEntryUnlocked as AppendAuditEntryUnlocked,
+  maskSecretShapes as MaskSecretShapes,
+} from "./aidlc-audit.ts";
 import {
   acquireAuditLock,
   agentTerminalHost,
@@ -27,7 +30,9 @@ import {
   MESSAGE_SPENDING_EVENTS,
   ownShardRows,
   parseArgs,
+  PLAN_APPROVAL_ASK_TYPE,
   type PersonsWords,
+  PERSON_ASKED_SKIP_REASON,
   personsWordsText,
   promptHookRanRecently,
   readAuditShardEvents,
@@ -43,6 +48,7 @@ import {
   sessionsDir,
   splitKiroCommandArgs,
   stateFilePathForSelection,
+  toPosix,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.ts";
 import { stateShowsCompletion } from "./aidlc-doctor-bundle.ts";
@@ -134,6 +140,11 @@ export function isMessageId(id: string): boolean {
 function messageRel(projectDir: string, id?: string): string {
   const dir = join(sessionsDir(projectDir), "messages");
   return relative(projectDir, id === undefined ? dir : join(dir, `${id}.json`));
+}
+
+/** The folder of the records from the project, with forward slashes on Windows too, as a step names it to the agent. */
+export function messageFolder(projectDir: string): string {
+  return toPosix(messageRel(projectDir));
 }
 
 // The whole text of a typed prompt its record cut, beside the record under the same id.
@@ -345,6 +356,23 @@ export function noReplySince(projectDir: string, session: string | null, since: 
   return !(chat.length > 0 ? chat : all).some((message) => Date.parse(message.at) >= from && !command(message));
 }
 
+// Whether the person has said something since `since` in the chat `session`:
+// the reply-since-shown rule (noReplySince), which a person at their own
+// terminal and a switched-off presence check pass.
+export function personRepliedSince(projectDir: string, session: string | null, since: string): boolean {
+  return humanPresenceGuardDisabled() || commandAtPersonsTerminal() || !noReplySince(projectDir, session, since);
+}
+
+// Whether the person replied after a composed plan was kept at `at`. With no
+// reply of theirs on record at all (a host whose prompt hook keeps none, a
+// prompt it skipped) nothing places a plan before or after one, so every plan
+// counts as seen and the plan kept last stands, as before plans had times. The
+// step that creates the work and the creation itself read the same plan by it.
+export function composerPlanSeen(projectDir: string, session: string | null): (at: string) => boolean {
+  if (!personRepliedSince(projectDir, session, new Date(0).toISOString())) return () => true;
+  return (at) => personRepliedSince(projectDir, session, at);
+}
+
 // Nothing on record: no prompt hook kept the person's message. While AI-DLC's
 // hooks beat just now and the prompt hook did not, the host skipped that hook
 // for their message (one that failed to start, as Copilot CLI's PowerShell
@@ -483,11 +511,14 @@ export type RequestKind = "any" | "setting" | "plan-approval-off" | "intent-dele
 export function answersEngineAsk(
   pd: string, rows: readonly AuditShardEvent[], message: Pick<StoredMessage, "id" | "at">, askType: string,
 ): boolean {
-  const asks = (row: AuditShardEvent): boolean =>
-    (row.event === QUESTION_ASKED || row.event === QUESTION_SHOWN) && auditBlockField(row.block, QUESTION_TYPE_FIELD) === askType;
+  const asks = (row: AuditShardEvent): boolean => showsEngineQuestion(row, askType);
   const turn = rows.find((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === message.id);
   if (turn === undefined) return ownShardRows(pd).mine.filter(asks).every((row) => row.timestamp < message.at);
   return rows.filter((row) => row.shardIndex === turn.shardIndex && asks(row)).every((row) => row.pos < turn.pos);
+}
+
+function showsEngineQuestion(row: AuditShardEvent, askType: string): boolean {
+  return (row.event === QUESTION_ASKED || row.event === QUESTION_SHOWN) && auditBlockField(row.block, QUESTION_TYPE_FIELD) === askType;
 }
 
 // Which rows came since the waiting code plan question was shown, by their
@@ -535,19 +566,47 @@ export function planApprovalOffStands(pd: string, turn: string | AuditShardEvent
 }
 
 // What the person reads when they asked before the plan was shown: why this
-// plan is asked about once, and how to turn it off now. True also when the
+// plan is asked about once, and how to turn it off now. The plan question
+// the engine shows next says it (planApprovalOffLineOwed). True also when the
 // agent misread their words.
 export const PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE = "Turning plan approval off needs your word after the plan is " +
   "shown, so this plan is asked once; say so now and it is built without asking.";
 
+// The refusal's own words, which its ERROR_LOGGED row keeps (emitError) for
+// planApprovalOffLineOwed to find.
+const PLAN_APPROVAL_OFF_WAITS = "Show them the plan question as it is (run next for it) and end the turn";
+
 // The step for an agent turning plan approval off on what came before the
-// waiting plan question (planApprovalOffStands): the question, and the line
-// only when the person's words did ask for it.
+// waiting plan question (planApprovalOffStands): the question, fetched again
+// if it already went out. It gives no reason: after the setter's refusal the question
+// says why to the person, and a reason here is one the agent would tell them as well.
 export function planApprovalOffWaitsStep(messageId?: string): string {
-  return `${messageId === undefined ? "Plan approval stays on for now" : `Cannot turn plan approval off on message ${messageId}`}: ` +
-    "the code plan question waits, and only a message the person sends since it was shown can turn plan approval " +
-    "off. Show them the plan question as it is (run next for it, if it is not shown yet) and end the turn. If " +
-    `their words did ask for plan approval off, say first, in one line: "${PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE}"`;
+  return `${messageId === undefined ? "Plan approval stays on for now" : `Cannot turn plan approval off on message ${messageId} yet`}. ` +
+    `${PLAN_APPROVAL_OFF_WAITS}.`;
+}
+
+// Whether the plan question shown now owes the person that line: the latest
+// refusal on this clone's record is neither answered (their word turned plan
+// approval off since) nor seen (a plan question shown since, then a turn of
+// theirs). `shownAt`, when the plan question was last shown, stands for a
+// showing in a chat that had it already, which leaves no row. It moves with
+// every fetch and keeps no earlier showing, so a turn of theirs since the
+// refusal counts once the question has been shown since: counting only a turn
+// after `shownAt` would say the line again in every box fetched after they spoke.
+export function planApprovalOffLineOwed(pd: string, shownAt?: string): boolean {
+  try {
+    const rows = ownShardRows(pd).mine;
+    const at = rows.findLastIndex((row) =>
+      row.event === "ERROR_LOGGED" && (auditBlockField(row.block, "Error") ?? "").includes(PLAN_APPROVAL_OFF_WAITS));
+    const since = rows.slice(at + 1);
+    const spoke = (from: number): boolean => since.slice(from).some((row) => row.event === "HUMAN_TURN");
+    const shown = since.findIndex((row) => showsEngineQuestion(row, PLAN_APPROVAL_ASK_TYPE));
+    if (at < 0 || since.some((row) => row.event === "CEREMONY_SET" && auditBlockField(row.block, "Key") === "plan_approval" &&
+      auditBlockField(row.block, "New") === "off")) return false;
+    return shown >= 0 ? !spoke(shown + 1) : !(shownAt !== undefined && shownAt >= rows[at].timestamp && spoke(0));
+  } catch {
+    return false;
+  }
 }
 
 // The person's messages in this chat a request can stand on (proveMessage's
@@ -717,8 +776,9 @@ function onlyItsOwnDecisionAfter(
   rows: readonly AuditShardEvent[],
   message: Pick<StoredMessage, "id" | "at" | "session">,
   after: (row: AuditShardEvent) => boolean = (row) => row.timestamp > message.at,
+  stop = false,
 ): boolean {
-  return messageReach(pd, rows, message, after, false) === "stands";
+  return messageReach(pd, rows, message, after, false, stop) === "stands";
 }
 
 // What a message still stands for after the decisions since it: "stands",
@@ -740,6 +800,7 @@ function messageReach(
   message: Pick<StoredMessage, "id" | "at" | "session">,
   after: (row: AuditShardEvent) => boolean,
   setting: boolean,
+  stop = false,
 ): "stands" | "spent" | "backed" {
   const decisions = new Set<string>();
   let unnamed = false;
@@ -752,7 +813,12 @@ function messageReach(
     // A row that names this message came from it, whatever its second.
     if (!after(row) && !(setting && auditBlockField(row.block, "Message Id") === message.id)) continue;
     // A grant of autonomous Construction uses up the message that gave it.
-    if (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous") return "spent";
+    // A stop asked for in that same message still stands: the grant it gave is
+    // no decision against it.
+    if (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous") {
+      if (stop && message.id !== "" && auditBlockField(row.block, "Message Id") === message.id) continue;
+      return "spent";
+    }
     if (!MESSAGE_SPENDING_EVENTS.has(row.event)) continue;
     if (setting && (row.event === "REQUEST_ROUTED" || row.event === "QUESTION_UNANSWERED")) continue;
     // A stage approved together with another is part of that one approval;
@@ -935,6 +1001,28 @@ export function proveMessage(
   if (options.request !== true || !("refusal" in proof)) return proof;
   const kind: RequestKind = options.planApprovalOff === true ? "plan-approval-off" : what === "setting" ? "setting" : "any";
   return { refusal: requestMessageStep(pd, proof.refusal, kind) };
+}
+
+// The reason a skip the person named is recorded with: the engine's token,
+// then their words as the message they named it in keeps them, when that
+// message proves as theirs (the request form), masked by the row writer's own
+// masker (maskSecretShapes): the reason goes to the state tool as an argument
+// another account may list, so it holds no key the row would mask. It only adds their words, so
+// it never refuses: a message that does not prove, or a record that cannot be
+// read, leaves the reason as given, and so does any reason but the token.
+export function skipReasonWithTheirWords(pd: string, reason: string, id: string | undefined): string {
+  if (reason !== PERSON_ASKED_SKIP_REASON || id === undefined) return reason;
+  try {
+    const proof = proveMessage(pd, id, "request", { request: true });
+    if (!("message" in proof) || proof.message.words === null) return reason;
+    const words = personsWordsText(proof.message.words).trim();
+    if (words === "") return reason;
+    // Loaded here: aidlc-audit.ts reaches this module through aidlc-lib.ts.
+    const audit = require("./aidlc-audit.ts") as { maskSecretShapes: typeof MaskSecretShapes };
+    return `${reason}: ${audit.maskSecretShapes(words)}`;
+  } catch {
+    return reason;
+  }
 }
 
 function messageProof(
@@ -1253,7 +1341,11 @@ export function personTurnStands(
   return standingPersonTurn(pd, mode, options) !== null;
 }
 
+// `stop`: the read is for a stop the person asked for (park --person-asked),
+// which a grant of autonomous Construction on that same message leaves
+// standing (#4493); every other read keeps the grant using the message up.
 type TurnOptions = {
+  stop?: boolean;
   replies?: boolean; requests?: boolean; intent?: string; space?: string; planApprovalOff?: boolean; broughtHere?: boolean;
 };
 
@@ -1363,6 +1455,7 @@ function turnOnTheRecord(pd: string, mode: "request" | "plain", options: TurnOpt
       rows,
       kept ?? { id: id ?? "", at: of.timestamp, session: auditBlockField(of.block, "Session") },
       after,
+      options.stop === true,
     ) ? of : null;
   } catch {
     return null;

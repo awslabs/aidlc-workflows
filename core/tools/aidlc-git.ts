@@ -41,6 +41,59 @@ export function git(pd: string, args: string[], outside = false): string | null 
   }
 }
 
+// Those of `paths` an ignore rule matches, tracked or not (--no-index); null
+// when git cannot say.
+export function gitIgnoredPaths(dir: string, paths: readonly string[]): Set<string> | null {
+  const ignored = spawnSync("git", ["check-ignore", "--no-index", "--stdin", "-z"], {
+    cwd: dir, input: paths.map((path) => `${path}\0`).join(""), encoding: "utf-8", maxBuffer: 64 * 1024 * 1024,
+  });
+  return ignored.status === 0 || ignored.status === 1 ? new Set(ignored.stdout.split("\0").filter(Boolean)) : null;
+}
+
+// The tree the index `env` names holds; null when it is empty or git fails.
+export function indexTree(dir: string, env: NodeJS.ProcessEnv): string | null {
+  const wt = spawnSync("git", ["write-tree"], { cwd: dir, env, encoding: "utf-8" });
+  const emptyTree = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: dir, env, input: "", encoding: "utf-8" });
+  if (wt.status !== 0 || emptyTree.status !== 0) return null;
+  const hash = wt.stdout.trim();
+  return /^[0-9a-f]{40,64}$/.test(hash) && hash !== emptyTree.stdout.trim() ? hash : null;
+}
+
+// `git add -A` into an empty index takes a file the repository tracks for an
+// ignored one where a rule matches it (committed with `add -f`, before the rule,
+// or matched only by this person's own global list), and leaves it out. Puts
+// those files into the index `env` names and has `add` read them as tracked ones.
+// False when there are none; null when git fails. `added` false: that `add`
+// failed, as it does on an ignored path it is given by name. Those are left to
+// `add -u`, and one that holds no tracked file is still a failure; without one of
+// them the failure was another, and stands.
+export function stageTrackedIgnored(
+  dir: string, env: NodeJS.ProcessEnv, paths: ReadonlyArray<{ original: string; normalized: string }>,
+  excluded: readonly string[], added: boolean,
+): boolean | null {
+  const run = (args: string[], input = "") =>
+    spawnSync("git", args, { cwd: dir, env, input, stdio: ["pipe", "ignore", "ignore"] }).status === 0;
+  const named = (some = paths) => some.map(({ original }) => original);
+  const without = (some = excluded) => some.map((path) => `:(exclude,literal)${path}`);
+  const held = spawnSync("git", [
+    "ls-files", "-c", "-i", "--exclude-standard", "-s", "-z", "--full-name", "--", ...named(), ...without(),
+  ], { cwd: dir, encoding: "utf-8", maxBuffer: 1024 ** 3 });
+  if (held.status !== 0) return null;
+  if (held.stdout === "") return false;
+  const ignored = gitIgnoredPaths(dir, [...excluded, ...paths.map(({ normalized }) => normalized)].filter(Boolean));
+  if (ignored === null) return null;
+  const refused = added ? [] : paths.filter(({ normalized }) => ignored.has(normalized));
+  if (!added && refused.length === 0) return null;
+  const rest = paths.filter((path) => !refused.includes(path));
+  const kept = without(excluded.filter((path) => !ignored.has(path)));
+  // `add -A` runs after the files are in, so a link or a file in the place of
+  // their folder wins. `add -u` takes no paths: from git 2.45 it fails on one
+  // that matches nothing, and this index holds only the scan's own files.
+  return run(["update-index", "-z", "--index-info"], held.stdout) &&
+    (rest.length === 0 || run(["add", "-A", "--", ...named(rest), ...kept])) &&
+    (refused.length === 0 || (run(["add", "-u"]) && run(["ls-files", "--error-unmatch", "--", ...named(refused)]))) || null;
+}
+
 // Whether git in `dir` reads a file's executable bit: not where core.fileMode
 // is false, as Git for Windows sets it in each repository it makes, so a change
 // of the bit alone is no change to git there.
@@ -294,4 +347,53 @@ export function recordCommitBlock(dir: string, unitBuild: boolean, paths?: reado
 export function recordChanged(dir: string): boolean | null {
   const changed = git(dir, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ...recordPaths(dir)]);
   return changed === null ? null : changed !== "";
+}
+
+// A commit's whole file list, each path's mode as `git ls-tree -r -t` names it
+// (a folder is 040000), kept for the process: a commit's files never change,
+// and the checks of one step read the same Units' source claims at the same
+// commit many times over. gitSourceClaimHeadAndTree asks where HEAD is at every
+// manifest read (once for the reads of one snapshot or freshReviewReceipts
+// call), so a moved HEAD is a new key. Kept only for a full commit id git
+// listed; a list git could not give is asked for again. Only the eight used
+// last are kept, to bound memory: readCommittedUnitSourceManifest lists each
+// reviewed commit in a throwaway checkout of its own, and such a list is never
+// asked for again.
+const keptTreeModes = new Map<string, ReadonlyMap<string, string>>();
+
+export function committedTreeModes(repoDir: string, commit: string): ReadonlyMap<string, string> | null {
+  const key = `${resolve(repoDir)}\0${commit}`;
+  const kept = keptTreeModes.get(key);
+  if (kept !== undefined) {
+    keptTreeModes.delete(key);
+    keptTreeModes.set(key, kept);
+    return kept;
+  }
+  const listed = spawnSync(
+    "git",
+    [
+      "-C",
+      repoDir,
+      "ls-tree",
+      "-r",
+      "-t",
+      "-z",
+      "--full-tree",
+      commit,
+    ],
+    { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 },
+  );
+  if (listed.status !== 0) return null;
+  const treeModes = new Map<string, string>();
+  for (const record of listed.stdout.split("\0")) {
+    const tab = record.indexOf("\t");
+    if (tab === -1) continue;
+    const mode = /^(\d{6}) /.exec(record.slice(0, tab))?.[1];
+    if (mode !== undefined) treeModes.set(record.slice(tab + 1), mode);
+  }
+  if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+    keptTreeModes.set(key, treeModes);
+    if (keptTreeModes.size > 8) keptTreeModes.delete([...keptTreeModes.keys()][0]);
+  }
+  return treeModes;
 }

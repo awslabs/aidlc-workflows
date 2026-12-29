@@ -1,5 +1,6 @@
 // covers: function:takePersonsOwnLine, function:planNamedReply, function:planQuestionChoice, function:shortcutEntryWords,
-// function:planSentBesideWaitingRequest, function:planOrWaitingRequestStep
+// function:planSentBesideWaitingRequest, function:planOrWaitingRequestStep, function:describedOnApproval,
+// function:entryWordAt
 //
 // The request a piece of work is recorded with is the person's own words. Live
 // on opencode in Spanish: the person typed "/aidlc quiero agregar un modo oscuro
@@ -35,7 +36,7 @@ import {
   splitKiroCommandArgs,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { CUT_MESSAGE_PERSON_LINE, parseNextFlags, requestAsTyped } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
+import { CUT_MESSAGE_PERSON_LINE, entryWordAt, parseNextFlags, requestAsTyped } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 
 setDefaultTimeout(120_000);
 
@@ -274,6 +275,92 @@ describe("the request is recorded in the person's own words", () => {
     expect(id).toBeDefined();
     const again = next(proj, ["--request", id as string, "--propose", "poc"]);
     expect(JSON.stringify(again)).toContain(TYPED);
+  });
+});
+
+// A plan AI-DLC composes with no request of the person's (from a report, or a
+// composition started with nothing more) is described by the agent when the
+// person approves it. That description is the plan's: the work records it as
+// the plan's, never behind a /aidlc the person did not type.
+describe("work started from a plan AI-DLC composed records the plan's description as the plan's, not a line the person typed", () => {
+  const DESCRIPTION = "Guard the empty list in the sample widget and drop the dead store";
+  const RECORDED = `From the plan you approved: ${DESCRIPTION}`;
+  let proj: string;
+  beforeEach(() => {
+    resetAidlcEnv();
+    proj = createOrchestrationTestProject();
+  });
+  afterEach(() => cleanupTestProject(proj));
+
+  // Their Approve at the plan's gate, in a later second than the step that
+  // showed it: the record keeps whole seconds.
+  function approves(): void {
+    const second = Math.floor(Date.now() / 1000);
+    while (Math.floor(Date.now() / 1000) === second) Bun.sleepSync(25);
+    says(proj, "Approve");
+  }
+  // Their line, the first command, their Approve, the approval with the
+  // description the agent wrote, and the creation it names.
+  function startedFrom(line: string): void {
+    writeFileSync(join(proj, "scan.json"), `${JSON.stringify({
+      findings: [{ id: "W-1", file: "src/widget.ts", message: "the list may be empty" }],
+    })}\n`);
+    says(proj, line);
+    const entry = String(next(proj, ["--entry"]).message).match(/--request ([0-9a-f]{8})/)?.[1];
+    expect(entry, line).toBeDefined();
+    approves();
+    create(proj, next(proj, ["--scope", "bugfix", "--request", entry as string, "--", DESCRIPTION]));
+  }
+
+  for (const line of ["/aidlc compose --report scan.json", "/aidlc compose", "/aidlc --new-scope"]) {
+    test(`${line}: every Request row is the plan's description, said to be the plan's`, () => {
+      startedFrom(line);
+      const { requests } = recorded(proj);
+      expect(requests.length).toBeGreaterThanOrEqual(3);
+      for (const request of requests) expect(request).toBe(RECORDED);
+    });
+  }
+
+  test("with question-retention-days set, the plan's description is still recorded as the plan's", () => {
+    const previous = process.env.AIDLC_QUESTION_RETENTION_DAYS;
+    process.env.AIDLC_QUESTION_RETENTION_DAYS = "30";
+    try {
+      startedFrom("/aidlc compose --report scan.json");
+    } finally {
+      if (previous === undefined) delete process.env.AIDLC_QUESTION_RETENTION_DAYS;
+      else process.env.AIDLC_QUESTION_RETENTION_DAYS = previous;
+    }
+    const { requests } = recorded(proj);
+    expect(requests.length).toBeGreaterThanOrEqual(3);
+    for (const request of requests) expect(request).toBe(RECORDED);
+  });
+
+  test("a composition with a task typed keeps the person's words on every Request row", () => {
+    says(proj, "/aidlc compose tidy the sample widget code");
+    const id = String(next(proj, ["compose", "tidy the sample widget code"]).message).match(/--request ([0-9a-f]{8})/)?.[1];
+    expect(id).toBeDefined();
+    approves();
+    create(proj, next(proj, ["--scope", "bugfix", "--request", id as string]));
+    const { requests } = recorded(proj);
+    expect(requests.length).toBeGreaterThanOrEqual(3);
+    for (const request of requests) expect(request).toBe("/aidlc tidy the sample widget code");
+  });
+
+  // Its plan question is a copy of the request whose first copy is still kept.
+  test("a request typed with no plan, answered on its plan question, keeps the person's words on every Request row", () => {
+    says(proj, "/aidlc fix the sample date parser");
+    const proposal = String(next(proj, ["--entry"]).message).match(/--request ([0-9a-f]{8})/)?.[1];
+    expect(proposal).toBeDefined();
+    const ask = next(proj, ["--propose", "bugfix", "--request", proposal as string]) as {
+      scope_commands?: Array<{ scope: string; command: string }>;
+    };
+    const command = ask.scope_commands?.find((row) => row.scope === "bugfix")?.command;
+    expect(command, JSON.stringify(ask)).toBeDefined();
+    approves();
+    create(proj, next(proj, (command as string).split(" next ")[1].split(" ").filter(Boolean)));
+    const { requests } = recorded(proj);
+    expect(requests.length).toBeGreaterThanOrEqual(3);
+    for (const request of requests) expect(request).toBe("/aidlc fix the sample date parser");
   });
 });
 
@@ -1435,6 +1522,100 @@ describe("AI-DLC's first command carries none of the person's words", () => {
         }
       });
     }
+  }
+
+  // An agent may put the entry word after its own reading of their line (`next --stage reverse-engineering --single
+  // --entry`), in the middle of it, or after a flag of its own: wherever it stands among next's own words it is the
+  // same first command, so with their line on record it gives what the entry word alone gives in a project set up
+  // alike, and the agent's copy is not what runs.
+  const JUMP = ["--stage", "reverse-engineering", "--single"];
+  const PLACED: Array<[string, string[]]> = [
+    ["last", [...JUMP, "--entry"]],
+    ["in the middle", ["--stage", "reverse-engineering", "--entry", "--single"]],
+    ["twice, neither first", [...JUMP, "--entry", "--entry"]],
+    ["after a flag of the agent's own that reads otherwise", ["--status", "--entry"]],
+  ];
+  // Where the entry word stands among next's own words, as `main` reads it: the first `--entry` that is a word of its
+  // own there, never one behind `--`, a flag's value or a word inside one argument.
+  test("the entry word is the first --entry among next's own words, never one behind the mark or a flag's value", () => {
+    const at = (lines: string[][]): number[] => lines.map((args) => entryWordAt(args));
+    expect(at([
+      ["--entry"], ["--entry", ...JUMP], [...JUMP, "--entry"], ["--stage", "reverse-engineering", "--entry", "--single"],
+      ["--stage", "reverse-engineering", "--entry", "--entry"], ["--depth", "--entry"], ["--scope", "bugfix", "--entry"],
+      ["build", "the", "export", "--entry"], ["add", "an", "--entry", "flag"],
+    ])).toEqual([0, 0, 3, 2, 2, 1, 2, 3, 2]);
+    expect(at([
+      [], JUMP, ["--stage", "reverse-engineering", "--", "--entry"], ["--scope", "--entry"], ["--stage", "--entry"],
+      ["add an --entry flag"],
+    ])).toEqual([-1, -1, -1, -1, -1, -1]);
+  });
+  for (const work of ["fresh", "over work in hand"] as const) {
+    // What the first command `args` gives in a project of its own, just after they typed `line` there.
+    const firstCommand = (args: string[], through: typeof run = run, line = JUMP.join(" ")): string => {
+      const at = createOrchestrationTestProject();
+      try {
+        if (work === "over work in hand") seedStateFile(at, join(FIXTURES_DIR, "state-mid-inception.md"));
+        typed(`/aidlc ${line}`, {}, at);
+        return shape(through(args, {}, at)).replace(/continue [A-Za-z0-9_-]{8}\b/g, "continue <r>");
+      } finally {
+        cleanupTestProject(at);
+      }
+    };
+    test(`/aidlc ${JUMP.join(" ")}, ${work}: the entry word first gives what the entry word alone gives`, () => {
+      expect(firstCommand(["--entry", ...JUMP])).toBe(firstCommand(["--entry"]));
+    });
+    for (const [where, args] of PLACED) {
+      test(`/aidlc ${JUMP.join(" ")}, ${work}: the entry word ${where} gives what the entry word alone gives`, () => {
+        expect(firstCommand(args)).toBe(firstCommand(["--entry"]));
+      });
+    }
+    test(`/aidlc ${JUMP.join(" ")}, ${work}: the entry word last gives what it gives alone, through the dispatcher`, () => {
+      expect(firstCommand([...JUMP, "--entry"], dispatched)).toBe(firstCommand(["--entry"], dispatched));
+    });
+    test(`their request typed, ${work}: the entry word after the agent's copy of their words gives what it gives alone`, () => {
+      expect(firstCommand([REQUEST, "--entry"], run, REQUEST)).toBe(firstCommand(["--entry"], run, REQUEST));
+    });
+  }
+
+  // In a run nobody attends AI-DLC has no line of theirs, so the words beside the entry word are the command: where
+  // the agent put the word changes nothing of what runs, the request file is read, a shortcut's plan stays on the
+  // request-file step's command, and a word behind `--` is one of theirs.
+  const PUT_AFTER: Array<[string[], string[]]> = [
+    [["--scope", "bugfix", "--entry", "--request-file", FILE], ["--entry", "--scope", "bugfix", "--request-file", FILE]],
+    [["--status", "--entry"], ["--entry", "--status"]],
+    [["--scope", "bugfix", "--entry"], ["--entry", "--scope", "bugfix"]],
+  ];
+  for (const [args, first] of PUT_AFTER) {
+    test(`in a run nobody attends, next ${args.join(" ")} gives what next ${first.join(" ")} gives`, () => {
+      const [placed, entered] = [createOrchestrationTestProject(), createOrchestrationTestProject()];
+      try {
+        for (const at of [placed, entered]) {
+          mkdirSync(join(at, "aidlc", ".aidlc-engine", "request-text"), { recursive: true });
+          writeFileSync(join(at, ...FILE.split("/")), REQUEST, "utf-8");
+        }
+        const step = dispatched(args, UNATTENDED, placed);
+        expect(shape(step)).toBe(shape(dispatched(first, UNATTENDED, entered)));
+        if (args.includes("--request-file")) expect(step.message).toContain("intent create --scope bugfix --request ");
+        if (args.join(" ") === "--scope bugfix --entry") expect(step.message).toContain("next --scope bugfix --request-file");
+      } finally {
+        cleanupTestProject(placed);
+        cleanupTestProject(entered);
+      }
+    });
+  }
+  test("in a run nobody attends, an entry word behind -- is one of their words, kept with the rest", () => {
+    expect(JSON.stringify(dispatched(["--", "add", "an", "--entry", "flag"], UNATTENDED))).toContain("add an --entry flag");
+  });
+  // Among their unmarked words, with no line of theirs to read, an entry word may be one of theirs: the line runs as
+  // the agent sent it, and next says what it could not take. Their words may open with one of the engine's own words
+  // (`help me ...`, `park the ...`) and are still theirs.
+  for (const [args, named] of [
+    [["add", "an", "--entry", "flag"], "--entry flag"], [["build", "the", "export", "--entry"], "--entry"],
+    [["help", "me", "add", "an", "--entry", "flag"], "--entry flag"], [["park", "the", "--entry", "flag", "idea"], "--entry flag"],
+  ] as Array<[string[], string]>) {
+    test(`in a run nobody attends, next ${args.join(" ")} runs as it was sent`, () => {
+      expect(dispatched(args, UNATTENDED).message).toStartWith(`\`next\` does not take \`${named}\`.`);
+    });
   }
 
   // Over finished work the human-turn hook writes no turn row in the record, so a jump, a plan, a setting or plain

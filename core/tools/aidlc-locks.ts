@@ -10,7 +10,7 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { lockFolderHeldGiveUpMs } from "./aidlc-lock-line.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from "node:path";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
@@ -308,8 +308,7 @@ export function engineDirFor(recordRoot: string): string {
 
 // The env marker that identifies the Stop hook's OWN read-only `next` probe.
 // Set by aidlc-continue-workflow.ts on its spawn; read by aidlc-orchestrate.ts
-// to suppress the engine touch. Without this the carve-out can never fire (see
-// above).
+// to suppress the engine touch, so a probe moves no mark a later turn end reads.
 export const STOP_HOOK_PROBE_ENV = "AIDLC_STOP_HOOK_PROBE";
 
 // The env marker that identifies the route check (readEngineUnitDirective in
@@ -323,6 +322,12 @@ export const ROUTE_CHECK_ENV = "AIDLC_ROUTE_CHECK";
 // it to the chat only when it fits the hook's reply, so a line on it is not
 // yet heard.
 export const HOOK_PRE_DISPATCH_ENV = "AIDLC_HOOK_PRE_DISPATCH";
+
+// The env marker on a jump `next` runs and whose landing step it hands itself
+// (the move back to a stage the work owes): the jump prints its line for that
+// step instead of keeping it for the chat, so a step the agent leaves (a skip
+// asked for with the yes) takes the line with it.
+export const JUMP_LINE_TO_CALLER_ENV = "AIDLC_JUMP_LINE_TO_CALLER";
 
 // --- Engine observer mode -----------------------------------------------------
 //
@@ -425,6 +430,14 @@ export function isPlainObject(x: unknown): x is Record<string, unknown> {
 
 // The reserved bucket for workspace-level mutations (intents.json, intent creation).
 export const WORKSPACE_LOCK_SENTINEL = "__workspace__";
+
+// The lock for work that rewrites a project's harness files from what it read
+// of them: a plugin's sync holds it from its copy to its commit, and a chat's
+// start around its refresh after an update. Both run at the same start, and
+// one that wrote in the middle of the other would make it stop. The name sets
+// it apart from the workspace and intent locks. It is passed as both intent
+// and space so the lock never reads the active space.
+export const PLUGIN_SYNC_LOCK = "plugin-sync";
 
 // Default stale-lock age threshold (ms). Doctor uses this to surface a
 // live-but-old owner for manual diagnosis; automatic acquisition never reaps a
@@ -1796,6 +1809,15 @@ function auditLockBoundIdentity(
   };
 }
 
+// How long a wait for a lock lasts: `defaultMs`, unless the timeout override
+// says otherwise. It lets a CLI caller deliberately calibrate contention
+// without retuning a production default or changing any owner/reaper predicate.
+export function auditLockWaitMs(defaultMs = DEFAULT_SUBPROCESS_TIMEOUT_MS): number {
+  const raw = process.env.AIDLC_AUDIT_LOCK_TIMEOUT_MS;
+  const configured = raw?.trim() ? Number(raw) : NaN;
+  return Number.isSafeInteger(configured) && configured >= 0 ? configured : defaultMs;
+}
+
 export function acquireAuditLock(
   projectDir: string,
   maxRetries?: number,
@@ -1814,17 +1836,10 @@ export function acquireAuditLock(
     if (!existing.releasePending || !releaseAuditReceipt(identityKey)) return false;
   }
   const lockDir = auditLockDir(projectDir, intent, space);
-  // Explicit retry counts win. The timeout override also lets a CLI caller
-  // deliberately calibrate contention without retuning the production default
-  // or changing any owner/reaper predicate.
-  const raw = process.env.AIDLC_AUDIT_LOCK_TIMEOUT_MS;
-  const configured = raw?.trim() ? Number(raw) : NaN;
-  const timeoutMs = Number.isSafeInteger(configured) && configured >= 0
-    ? configured
-    : DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  // Explicit retry counts win.
   const receipt = acquireOwnerStampedLock(
     lockDir,
-    maxRetries ?? Math.floor(timeoutMs / Math.max(1, retryMs)),
+    maxRetries ?? Math.floor(auditLockWaitMs() / Math.max(1, retryMs)),
     retryMs,
     reapLiveOwnerAfterStale,
   );
@@ -1948,19 +1963,45 @@ export function writeFileAtomic(path: string, data: string): void {
   }
 }
 
+// The nine permission bits of the regular file a write is about to replace,
+// for a caller that keeps them; undefined when nothing regular is there, so a
+// new file gets the mode any new file gets. Never read on Windows: the one
+// part of a mode it keeps is a file's read-only mark, and it will not replace
+// a file that carries it, so no save there has a mode to keep
+// (takeReadOnlyMarksOff in aidlc-lifecycle.ts owns taking that mark off).
+function modeToKeep(path: string): number | undefined {
+  if (process.platform === "win32") return undefined;
+  try {
+    const old = lstatSync(path);
+    return old.isFile() ? old.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // writeBufferAtomic — the byte-exact twin of writeFileAtomic for binary
 // payloads: a captured PDF, an image, any non-text source. Same exclusive-create
 // sibling-temp-then-rename discipline, deliberately sharing writeFileAtomic's
-// shape so the two cannot drift; the only difference is no utf-8 coercion, so
-// the bytes round-trip identical to the source and stay sha256-verifiable.
-export function writeBufferAtomic(path: string, data: Buffer | Uint8Array): void {
+// shape so the two cannot drift; the differences are no utf-8 coercion, so
+// the bytes round-trip identical to the source and stay sha256-verifiable, and
+// `keepMode`, for a file whose mode is the person's (team.md and project.md):
+// the new file takes the permission bits of the one it replaces.
+export function writeBufferAtomic(path: string, data: Buffer | Uint8Array, options: { keepMode?: boolean } = {}): void {
   refuseEngineObserverWrite("writeBufferAtomic");
+  const mode = options.keepMode ? modeToKeep(path) : undefined;
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   let fd: number | undefined;
   let ownsTmp = false;
   try {
-    fd = openSync(tmp, "wx");
+    // Made with the old file's bits, so the new text never stands in a wider
+    // file, not even for the moment before fchmod.
+    fd = mode === undefined ? openSync(tmp, "wx") : openSync(tmp, "wx", mode);
     ownsTmp = true;
+    if (mode !== undefined) {
+      // The umask may have narrowed what the open asked for. A filesystem
+      // that keeps no modes refuses this, and the save lands all the same.
+      try { fchmodSync(fd, mode); } catch { /* the save matters more than the mode */ }
+    }
     writeFileSync(fd, data);
     closeSync(fd);
     fd = undefined;

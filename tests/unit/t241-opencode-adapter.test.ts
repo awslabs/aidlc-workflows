@@ -166,9 +166,11 @@ function copyCore(root: string, relativePath: string): void {
       "aidlc-reply-reader.ts",
       "aidlc-answer-mode.ts",
       "aidlc-runtime-budget.ts",
+      "aidlc-source-output-tree.ts",
       "aidlc-lock-line.ts",
       "aidlc-review-manifest.ts",
       "aidlc-command.ts",
+      "aidlc-source-file-record.ts",
       // aidlc-lib.ts reads a plugin command leading a line with this.
       "aidlc-plugin-commands.ts",
       "aidlc-color.ts",
@@ -1225,7 +1227,7 @@ describe("t241 OpenCode adapter dispatch rules", () => {
     // rules must be on that object, not on a new one in output.args.
     expect(output.args).toBe(handed);
     const prompt = String(handed.prompt ?? "");
-    expect(prompt).toContain("first-class");
+    expect(prompt).toContain("trunk-based development");
     expect(prompt).toContain("Given/When/Then");
     expect(prompt).toContain("AIDLC_DISPATCH_RULES_BEGIN");
     expect(handed).toMatchObject({ subagent_type: "aidlc-product-agent", run_in_background: true });

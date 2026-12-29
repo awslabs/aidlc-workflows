@@ -22,6 +22,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sourceListing } from "../harness/golden-journey.ts";
+import { kiroSessionCredits } from "../harness/kiro-cli-launch.ts";
 import { PersonTurnError } from "../harness/person-turns.ts";
 import {
   aidlcCommand, checkoutIdentity, checkReleaseJourneyTurn, doctorChecks, expectPersonFirstInJourney, hooksRanProblems,
@@ -342,4 +343,16 @@ describe("t-release-journey-report: the person's files until their pick of a pla
       expect(fileLines(edited, 2)).toEqual([`after "${PICK}": the person's files changed before their pick started the work: src/app.js`]);
     });
   }
+});
+
+describe("the credits line that ends a Kiro CLI turn", () => {
+  test("the last session total is read in both forms, and a screen without the line has none", () => {
+    expect(kiroSessionCredits("a reply\nCredits: turn 0.12 credits session 0.34 credits\nfooter")).toBe(0.34);
+    expect(kiroSessionCredits("a reply\n  turn 0.12 credits · session 0.34 credits · 5s\nfooter")).toBe(0.34);
+    expect(kiroSessionCredits("  turn 1.50 credits · session 1.50 credits · 5s\nmore\n  turn 2.25 credits · session 3.75 credits · 2m 28s")).toBe(3.75);
+    expect(kiroSessionCredits("a reply\nask a question or describe a task")).toBeUndefined();
+    // A reworded line ends no turn, so the journey stops there and keeps its screen.
+    expect(kiroSessionCredits("  used 0.12 of 0.34 credits")).toBeUndefined();
+    expect(kiroSessionCredits("In this turn 3 files changed, session 2 follows")).toBeUndefined();
+  });
 });

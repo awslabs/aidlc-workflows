@@ -22,7 +22,7 @@ import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts
 import { bringBranchLevel, unitBranchInTheWay, workToCommit } from "../../dist/claude/.claude/tools/aidlc-unit.ts";
 import { unitsStillOpenLine } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { namesRepoOfItsOwn } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
-import { AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
+import { addTeamRules, AIDLC_SRC, fixtureIntentId8, REPO_ROOT, seededRecordDir, seededStateFile, writeLearningsSelections } from "../harness/fixtures.ts";
 import { builtHere, oneRepoTeams, UNITS } from "../harness/own-repo-teams.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 import {
@@ -2071,7 +2071,7 @@ describe("a Unit on the workspace's own repository", () => {
       expect(readFileSync(trackedLog(record), "utf-8")).toBe(committedText(alice, trackedLog(record)));
       // What was written after the record commit is in the build's own log.
       expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: QUESTION_ASKED") && row.includes("unit-take"))).toBe(true);
-      expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: SESSION_STARTED"))).toBe(true);
+      expect(rowsOf(ownLog(record)).some((row) => row.includes("**Event**: SESSION_STARTED"))).toBe(false);
       expect(readAuditShardEvents(alice).filter((row) => row.event === "QUESTION_ASKED").length).toBeGreaterThan(0);
       const back = spawnSync("git", ["switch", "main"], { cwd: alice, encoding: "utf-8", env: ENV });
       expect(back.status, back.stderr).toBe(0);
@@ -2958,6 +2958,9 @@ describe("a Unit on the workspace's own repository", () => {
     const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-1" };
     const took = takeEarly(dana, home, true, chat);
     expect(took.status, took.out).toBe(0);
+    // A few rules of the team's own bring Functional Design's rules in parts: the
+    // continue that ends them issues the step anew, and the take's lines ride it.
+    addTeamRules(dana, "data");
     const step = next(dana, chat);
     expect(((step.change_notices ?? []) as string[]).some((line) => line.endsWith(keptLine("main", "file src/refunds.ts"))), JSON.stringify(step).slice(0, 800)).toBe(true);
     const note = String(step.change_notices_note);
@@ -2973,6 +2976,28 @@ describe("a Unit on the workspace's own repository", () => {
     expect(git(dana, ["branch", "--show-current"])).toBe("reporting");
     const after = next(dana, chat);
     expect((after.change_notices ?? []) as string[], JSON.stringify(after).slice(0, 800)).toContain(SWITCHED);
+  });
+
+  // With rules short enough that Functional Design's step fits one message, the
+  // `next` after the take is handed the step already issued, unchanged: the
+  // switch's line rides it all the same, once.
+  test("kept by a file of theirs in a chat, on a step that fits one message: the step after the switch says where they are, once", () => {
+    const { home, dana } = refundsPushedTwoFiles();
+    ownFile(dana, "src/refunds.ts");
+    const chat = { ...ENV, AIDLC_SESSION_OVERRIDE: "chat-1" };
+    expect(takeEarly(dana, home, true, chat).status).toBe(0);
+    writeFileSync(join(dana, "aidlc", "spaces", "data", "memory", "org.md"), "# Org-Level Rules\n\nKeep changes small.\n");
+    const step = next(dana, chat);
+    expect(step.kind, JSON.stringify(step).slice(0, 400)).toBe("run-stage");
+    expect(step.rules_content, JSON.stringify(step).slice(0, 400)).toBeDefined();
+    moveAside(dana, "src/refunds.ts");
+    const ran = takeEarly(dana, home, true, chat);
+    expect(ran.status, ran.out).toBe(0);
+    expect(git(dana, ["branch", "--show-current"])).toBe("reporting");
+    const after = next(dana, chat);
+    expect(((after.change_notices ?? []) as string[]).filter((line) => line === SWITCHED), JSON.stringify(after).slice(0, 800)).toHaveLength(1);
+    expect(String(after.change_notices_note)).toStartWith("Say each notice listed beside this note to the person once");
+    expect((next(dana, chat).change_notices ?? []) as string[]).not.toContain(SWITCHED);
   });
 
   // A review on GitLab: a suggestion committed on the Unit's branch, then a

@@ -322,6 +322,14 @@ describe("t-summary-confirmation-plain-form: the plain form is refused where it 
       .toContain("Keep the login flow as it is");
   });
 
+  test.each(["1", "2: rename the handler"])("after the summary is confirmed, a number (%s) is another question's pick and is recorded", (details) => {
+    const { proj, questions } = project();
+    confirmedSummary(proj, questions);
+    const result = run(["answer", "--stage", STAGE, "--details", details], proj);
+    expect(result.status, result.error).toBe(0);
+    expect(rows(proj, "QUESTION_ANSWERED").map((row) => auditBlockField(row.block, "Details"))).toContain(details);
+  });
+
   test("after a change request at the summary, an answer in other words is still led to the checkpoint form", () => {
     const { proj, questions } = project();
     confirmedSummary(proj, questions, "Request changes: the date is wrong, it should be Q3");

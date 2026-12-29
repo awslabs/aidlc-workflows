@@ -4,6 +4,8 @@
 > **Sources**: OpenAI Codex docs, Anthropic Claude Code docs, Cursor official plugins repo, OpenCode docs, HuggingFace Context Course  
 > **Platforms compared**: Codex, Claude Code, Cursor, OpenCode, Pi
 
+> **Correction (2026-12-16 UTC):** two premises below were already wrong on this report's date. Cursor plugins are not VS Code extensions: [Cursor 2.5](https://cursor.com/changelog/2-5) (February 17, 2026) introduced Marketplace plugins that can bundle skills, subagents, MCP servers, hooks and rules, and the [cursor/plugins](https://github.com/cursor/plugins) repository gives each plugin a `.cursor-plugin/plugin.json` and lists them in `.cursor-plugin/marketplace.json`. OpenCode documented SKILL.md skills in December 2025; today it discovers them in `.opencode/skills/`, `.claude/skills/` and `.agents/skills/` ([OpenCode skills](https://opencode.ai/docs/skills)), separately from its JS/TS plugins. Cells and sentences below that rest on either premise are wrong on that point.
+
 ---
 
 ## Platform Architecture Models

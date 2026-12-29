@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import {
   closeSync,
@@ -15,10 +15,11 @@ import {
   readSync,
   realpathSync,
   statSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { unitBuildLog } from "./aidlc-record-core.ts";
+import { unitBuildLog, type WorkflowSelection } from "./aidlc-record-core.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -62,6 +63,8 @@ import {
   resolveInvokingSessionId,
   resolveProjectDir,
   resolveWorkflowSelection,
+  stateFilePathForSelection,
+  type EmitErrorMessage,
   validateBoltSlug,
   validSessionId,
   validateLiveUnitScope,
@@ -1153,6 +1156,121 @@ export function appendCoordinationStoodAside(
   }
 }
 
+// Recursion guard: if the row is entered again while emitting ERROR_LOGGED
+// fails, it is not written again. Cleared when the call ends, written or not,
+// so a second refusal in one process writes its own row (a state command run
+// inside a report's process, runStateCommand in aidlc-state.ts).
+let _errorEmitInProgress = false;
+
+function waitAtErrorEmitSelectionBarrier(selection: WorkflowSelection): void {
+  const barrier = process.env.AIDLC_TEST_ERROR_EMIT_SELECTION_BARRIER?.trim();
+  if (!barrier) return;
+  writeFileSync(
+    `${barrier}.selected`,
+    `${selection.space}/${selection.intent ?? ""}\n`,
+    "utf-8",
+  );
+  const waitCell = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + DEFAULT_SUBPROCESS_TIMEOUT_MS;
+  while (!existsSync(`${barrier}.release`)) {
+    if (Date.now() >= deadline) {
+      throw new Error("timed out waiting at the ERROR_LOGGED selection barrier");
+    }
+    Atomics.wait(waitCell, 0, 0, 10);
+  }
+}
+
+// A refused command's ERROR_LOGGED row and its JSON error line: emitError
+// (aidlc-lib.ts) prints the line and exits; a state command run inside a
+// report's process returns it. The row is written best-effort: a failure is
+// swallowed, as the caller is already refusing and the line is said regardless.
+//
+// It uses the canonical unlocked audit emitter inside withAuditLock so the drift
+// test's forward and reverse check sees ERROR_LOGGED as a standard emission call
+// site without coupling the lock bucket to the selected destination.
+//
+// The row lands in the workflow the command was TARGETING. The caller's
+// explicit selectors (--intent/--space, or the per-intent lock context a
+// state transaction set) are resolved once with the same resolver the lock and
+// the append use, and the append is gated on THAT selection's state file: a
+// refusal for an explicit target with no active cursor still records, and a
+// refusal naming an intent that does not exist records nothing (an append
+// there would create a phantom audit directory). The bare space record root
+// never holds a state file, so an unresolved selection also records nothing.
+// Refusals may need to name something outside the current project dir, such as
+// another checkout's path, on stderr while keeping the committed audit portable.
+export function errorLoggedLine(
+  projectDir: string,
+  tool: string,
+  command: string,
+  msg: EmitErrorMessage,
+  intent?: string,
+  space?: string,
+  changeNotices: readonly string[] = [],
+): string {
+  const message = typeof msg === "string" ? msg : msg.message;
+  const auditCommand = redactProjectDirPrefix(command, projectDir);
+  const auditMessage = redactProjectDirPrefix(typeof msg === "string" ? msg : msg.auditMessage, projectDir);
+  if (!_errorEmitInProgress) {
+    _errorEmitInProgress = true;
+    try {
+      const selection = resolveWorkflowSelection(projectDir, { intent, space });
+      if (
+        selection.intent !== null &&
+        existsSync(stateFilePathForSelection(projectDir, selection))
+      ) {
+        waitAtErrorEmitSelectionBarrier(selection);
+        // Preserve the caller's lock class: an omitted intent uses the workspace
+        // sentinel, while an explicit intent uses its per-intent bucket. Pin the
+        // destination to the resolved selection so a concurrent cursor move
+        // cannot redirect the row between validation and append. Recheck the
+        // state under that lock so a removed record is not recreated as a
+        // phantom audit directory.
+        const lockIntent = intent === undefined ? undefined : selection.intent;
+        const lockSpace = selection.space;
+        withAuditLock(
+          projectDir,
+          () => {
+            if (!existsSync(stateFilePathForSelection(projectDir, selection))) {
+              return;
+            }
+            appendAuditEntryUnlocked(
+              "ERROR_LOGGED",
+              {
+                Tool: tool,
+                Command: auditCommand,
+                Error: auditMessage,
+              },
+              projectDir,
+              selection.intent ?? undefined,
+              selection.space,
+            );
+          },
+          lockIntent,
+          lockSpace,
+          // ERROR_LOGGED is optional reporting on an already failing command.
+          // Retain its original short wait rather than delaying error delivery.
+          50,
+          100,
+        );
+      }
+    } catch {
+      // Audit write failed: the caller is already refusing, swallow.
+    } finally {
+      _errorEmitInProgress = false;
+    }
+  }
+  // A caller may have persisted a Change Control acceptance before a later
+  // validation failed. Carry its notice on the failure too: a retry will
+  // correctly deduplicate that already-recorded acceptance. Keep the text in
+  // `error` for existing consumers and expose it structurally for newer ones.
+  return JSON.stringify({
+    error: changeNotices.length > 0 ? `${changeNotices.join("\n")}\n${message}` : message,
+    ...(changeNotices.length > 0 ? { change_notices: changeNotices } : {}),
+    ...(typeof msg !== "string" && msg.agentGuidance ? { agent_guidance: msg.agentGuidance } : {}),
+  });
+}
+
 // Lock-already-held variant for callers that need to hold the audit lock
 // across multiple operations (e.g., aidlc-state.ts fork/merge, which read
 // state, decide on a write, emit audit, and write state — all inside one
@@ -1232,25 +1350,36 @@ interface ClaimAuditRules {
 // `<record>/.aidlc-engine/audit/<claim shard>` (auditFilePath), and the claim's
 // tracked shard of the same name, the one publish ships and pin reads, takes a
 // copy of each row pin accepts. The claim's rules (claimAuditRules, aidlc-unit.ts)
-// say which those are. A Bolt worktree of the Unit (aidlc-worktree create leaves
-// its .aidlc/worktree-meta.json) has no rules: it keeps only its local record,
+// say which those are. A Bolt worktree forked from the claimed checkout
+// (forkedBoltWorktree) has no rules: it keeps only its local record,
 // since audit-merge copies the delta's rows pin takes into the main checkout's
 // tracked shard, and a second copy in the worktree's own would meet that one
-// when the Bolt lands. A Unit's build with no claim stamp keeps its whole log
+// when the Bolt lands. A worktree the Unit is claimed in is no such fork: its
+// rows reach main through publish alone, so it has its claim's rules.
+// A Unit's build with no claim stamp keeps its whole log
 // the same way (auditFilePath): its tracked shard takes a copy of every row
 // until the build is pushed or finished (unitBuildLog), and from then on no
 // rules, as in a Bolt worktree: never a `takes` that drops a row, which
 // startLocalRecordUnlocked would rewrite the committed shard down to. Each push
 // and each commit of the record carry in the rows since (foldBuildOwnLog).
+// The claimed checkout bringing its records into step (applyClaimRules,
+// startClaimLocalRecord) reads its claim's rules in any worktree: a
+// claim typed in a session there finds the session's first rows in the shard
+// it now tracks, and only the claim's rules take them out.
 function claimOfLocalRecord(
   projectDir: string,
   shardPath: string,
+  applyClaimRules = false,
 ): { tracked: string; rules: ClaimAuditRules | null } | null {
   const tracked = trackedTwin(shardPath);
   if (tracked === null) return null;
-  if (insideBoltWorktree(projectDir)) return { tracked, rules: null };
+  const boltSlug = boltWorktreeSlug(projectDir);
   const stamp = readApplicableTeamUnitScopeStamp(projectDir);
+  if (stamp && boltSlug !== null && !applyClaimRules && forkedBoltWorktree(projectDir, shardPath, boltSlug)) {
+    return { tracked, rules: null };
+  }
   if (!stamp) {
+    if (boltSlug !== null) return { tracked, rules: null };
     const build = unitBuildLog(dirname(dirname(dirname(shardPath))));
     if (build === null) return null;
     return { tracked, rules: build.kept ? null : COPY_EVERY_ROW };
@@ -1312,17 +1441,43 @@ function trackedTwin(shardPath: string): string | null {
   return join(dirname(dirname(dir)), "audit", basename(shardPath));
 }
 
-function insideBoltWorktree(projectDir: string): boolean {
+// The slug `aidlc-worktree create` made this worktree for, or null outside one.
+function boltWorktreeSlug(projectDir: string): string | null {
   const metaPath = join(projectDir, ".aidlc", "worktree-meta.json");
-  if (!existsSync(metaPath)) return false;
+  if (!existsSync(metaPath)) return null;
   try {
     const meta = JSON.parse(
       readRegularFileNoFollowOrThrow(metaPath, "worktree metadata").toString("utf-8"),
-    ) as { version?: unknown; intentRecord?: unknown };
-    return meta.version === 1 && typeof meta.intentRecord === "string";
+    ) as { version?: unknown; intentRecord?: unknown; boltSlug?: unknown };
+    return meta.version === 1 && typeof meta.intentRecord === "string" && typeof meta.boltSlug === "string"
+      ? meta.boltSlug
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+// Whether audit-merge will bring this worktree's rows to the checkout it was
+// forked from: its log then opens with the AUDIT_FORKED row audit-merge reads,
+// since audit-fork writes a claimed Unit's fork as that row alone. A row further
+// down is this checkout's own fork of a Bolt of the same name (its code in a
+// repository of its own), so it says nothing of this one. The worktree's
+// metadata and the claim stamp do not say so either: a worktree the Unit is
+// claimed in has the same metadata, and a fork gets a copy of the stamp. A fork
+// made before local records existed still has its log in the tracked shard, also
+// while its local record is made and not filled yet.
+function forkedBoltWorktree(projectDir: string, localPath: string, slug: string): boolean {
+  const text = readShardText(projectDir, localPath) ||
+    readShardText(projectDir, trackedTwin(localPath) ?? localPath);
+  const first = text === null ? undefined : completeAuditBlocks(text)[0];
+  return first !== undefined && parseAuditForkBlock(first, slug) !== null;
+}
+
+// The same for doctor, of any folder: false outside a worktree AI-DLC made.
+// Throws when the worktree's log cannot be read.
+export function auditForkedWorktree(projectDir: string): boolean {
+  const slug = boltWorktreeSlug(projectDir);
+  return slug !== null && forkedBoltWorktree(projectDir, auditFilePath(projectDir), slug);
 }
 
 function readShardText(projectDir: string, path: string): string | null {
@@ -1343,7 +1498,8 @@ function readShardText(projectDir: string, path: string): string | null {
 // tracked shard's rows it lacks. Then the tracked shard keeps its header and the
 // rows the claim's pin takes, so a claim taken again (the next generation)
 // leaves the last one's receipts behind; never rewritten when the claim's base
-// commit holds it, or in a Bolt worktree, and its bytes kept when nothing drops.
+// commit holds it, or in a Bolt worktree but at a claim made there, and its
+// bytes kept when nothing drops.
 // The caller holds the audit lock.
 function startLocalRecordUnlocked(
   projectDir: string,
@@ -1374,17 +1530,48 @@ function startLocalRecordUnlocked(
   writeBufferAtomic(claim.tracked, Buffer.from(trimmed, "utf-8"));
 }
 
+// In a worktree the Unit is claimed in, a tracked shard that lacks rows pin takes
+// is written again from the local record, which holds every row by now
+// (startLocalRecordUnlocked): an earlier AI-DLC kept them there alone, and
+// publishing again then ships the approvals already given. Written whole, so a
+// Unit half built before the update keeps its rows in order. Never where the
+// claim's base commit holds the shard. The caller holds the audit lock.
+function carryClaimEvidenceUnlocked(
+  projectDir: string,
+  localPath: string,
+  claim: { tracked: string; rules: ClaimAuditRules | null },
+): void {
+  const { tracked, rules } = claim;
+  const slug = boltWorktreeSlug(projectDir);
+  if (rules === null || slug === null || forkedBoltWorktree(projectDir, localPath, slug)) return;
+  if (rules.baseHolds(relative(projectDir, tracked).replaceAll("\\", "/"))) return;
+  const own = readShardText(projectDir, localPath);
+  if (own === null) return;
+  const held = new Set(auditShardBlocks(readShardText(projectDir, tracked) ?? "").map(unheaded));
+  const evidence = auditShardBlocks(own).map(unheaded).filter((block) => rules.takes(block));
+  if (evidence.every((block) => held.has(block))) return;
+  // The append makes the folder and refuses a path outside the project.
+  if (!existsSync(tracked)) writeAuditBlockAtPath(projectDir, tracked, "");
+  writeBufferAtomic(tracked, Buffer.from(AUDIT_SHARD_HEADER + evidence.map((block) => `${block}\n---\n`).join(""), "utf-8"));
+}
+
 // The claim brings its checkout's local record and tracked shard into step
-// (finalizeClaimCheckout), so the rows written before it, and a last
-// generation's receipts, leave the tracked shard at once. Best-effort: the
-// first write starts a local record that is not there yet.
+// (finalizeClaimCheckout, and again at publish, audit fork and audit merge), so
+// the rows written before it, and a last generation's receipts, leave the
+// tracked shard at once, in a Bolt worktree as anywhere else (a session's start
+// and the human turn that asked for the claim, written there before it), and
+// evidence the tracked shard lacks joins it (carryClaimEvidenceUnlocked).
+// Best-effort: the first write starts a local record that is not there yet.
 export function startClaimLocalRecord(projectDir: string): void {
   try {
     if (!acquireAuditLock(projectDir)) return;
     try {
       const localPath = auditFilePath(projectDir);
-      const claim = claimOfLocalRecord(projectDir, localPath);
-      if (claim) startLocalRecordUnlocked(projectDir, localPath, claim);
+      const claim = claimOfLocalRecord(projectDir, localPath, true);
+      if (claim) {
+        startLocalRecordUnlocked(projectDir, localPath, claim);
+        carryClaimEvidenceUnlocked(projectDir, localPath, claim);
+      }
     } finally {
       releaseAuditLock(projectDir);
     }

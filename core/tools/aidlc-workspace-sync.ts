@@ -57,6 +57,7 @@ import {
   noCloneAtSharedPlace,
   parseWorkspaceManifest,
   placeOfAnotherComputer,
+  readReposListFile,
   readWorkspaceRepos,
   REPOS_LOCAL_PLACE,
   reposManifestPath,
@@ -131,6 +132,8 @@ interface RemoteObjectProof {
 function git(dir: string, args: string[], input?: string, env?: NodeJS.ProcessEnv): GitResult {
   const result = spawnSync("git", args, {
     cwd: dir,
+    // Orphan checks enumerate the whole index before and after the move to recovery.
+    maxBuffer: 512 * 1024 * 1024,
     encoding: "utf-8",
     ...(input === undefined ? {} : { input }),
     ...(env === undefined ? {} : { env }),
@@ -151,7 +154,7 @@ function readManifest(path: string): ManifestSnapshot {
     );
   }
   try {
-    const raw = readFileSync(path, "utf-8");
+    const raw = readReposListFile(path);
     return { manifest: parseWorkspaceManifest(raw), raw };
   } catch (err) {
     throw new SyncFailure((err as Error).message);
@@ -1686,7 +1689,7 @@ function writeManifest(root: string): number {
   const shown = relative(root, manifestPath).replaceAll("\\", "/");
   const origin = (dir: string): string => withoutCredentials(originUrl(dir) ?? "");
   if (pathEntryExists(manifestPath)) {
-    const raw = reposManifestListsOnlyAddedWorkspace(root) ? readFileSync(manifestPath, "utf-8") : null;
+    const raw = reposManifestListsOnlyAddedWorkspace(root) ? readReposListFile(manifestPath) : null;
     const manifest = raw === null ? null : parseWorkspaceManifest(raw);
     const found = manifest === null ? [] : discoverSiblingRepos(root)
       .filter((name) => !isProjectSubmodule(root, name) && !manifest.repos.some((repo) => repo.name === name));

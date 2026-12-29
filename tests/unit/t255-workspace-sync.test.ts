@@ -787,6 +787,23 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     expect(cw.folders).toEqual([{ path: "." }, { path: "checkout-api" }]);
   });
 
+  test("a large tracked-file listing still lets a clean pushed orphan move to recovery", () => {
+    const ws = freshRealWorkspace('{"repos":[]}');
+    const repo = makeRepo(ws, "large");
+    // Repeat the paths in Git's output without requiring thousands of loose objects.
+    const prefix = "tracked-".repeat(15);
+    for (let i = 0; i < 9000; i++) writeFileSync(join(repo, prefix + i), "");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "large tracked index");
+    git(repo, "push", "-q");
+
+    const result = runSync(ws, ["--force"]);
+    expect(result.status, result.out).toBe(0);
+    const recovery = readdirSync(ws).find((name) => name.startsWith(".aidlc-workspace-sync-recovery-"));
+    expect(recovery).toBeDefined();
+    expect(existsSync(join(ws, recovery!, "large", prefix + 8999))).toBe(true);
+  });
+
   test("dirty orphan BLOCKS even with --force", () => {
     // checkout-web is an orphan with an uncommitted file - dirty state means
     // it cannot be auto-removed even under --force (unrecoverable).

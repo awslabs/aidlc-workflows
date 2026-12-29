@@ -215,7 +215,7 @@ export function isCustomClaudeStatusLine(
 /** Keep event, matcher, and item metadata while excluding project hook entries. */
 export function aidlcHookRegistrations(
   hooks: unknown,
-  ownedTargets?: ReadonlySet<string>,
+  ownedTargets?: ReadonlySet<string> | ((target: string, event: string, matcher: unknown) => boolean),
   projectDir?: string,
 ): Record<string, unknown[]> {
   const registrations: Record<string, unknown[]> = {};
@@ -231,7 +231,10 @@ export function aidlcHookRegistrations(
         typeof item.command === "string" &&
         (() => {
           const target = aidlcHookTarget(item.command, projectDir);
-          return target !== null && (!ownedTargets || ownedTargets.has(target));
+          if (target === null || !ownedTargets) return target !== null;
+          return typeof ownedTargets === "function"
+            ? ownedTargets(target, event, entry.matcher)
+            : ownedTargets.has(target);
         })()
       );
       return items.length > 0 ? [{ ...entry, hooks: items }] : [];

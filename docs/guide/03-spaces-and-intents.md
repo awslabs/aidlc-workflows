@@ -43,7 +43,7 @@ my-project/
 │   └── spaces/
 │       ├── default/              ★ the only space most people ever see
 │       │   ├── memory/           THE METHOD — how this team works (committed)
-│       │   │   ├── org.md          framework defaults
+│       │   │   ├── org.md          your organization's defaults
 │       │   │   ├── team.md         your team's practices  (adds to org)
 │       │   │   ├── project.md      project-specific practices (adds to org and team)
 │       │   │   ├── phases/         phase-scoped rules
@@ -276,8 +276,8 @@ Codex CLI, Kiro CLI (V2) and opencode, that work's checks (Plan Approval during 
 Generation, the review freeze) hold the chat from its first AI-DLC step there
 (`/aidlc`, an answer, a review you ask for, a setting you change), so a chat you opened in the same
 folder for something else runs your requests as in a folder with no workflow. On
-Cursor, GitHub Copilot and Kiro (Kiro IDE, or Kiro CLI started with `kiro-cli --v3`), a command cannot tell AI-DLC
-which chat it runs in, so there the checks hold the chat from the start. A worktree
+Cursor, GitHub Copilot and Kiro (Kiro IDE, or Kiro CLI started with `kiro-cli --v3`), the checks hold the chat
+from the start. A worktree
 AI-DLC made for the work, or a Unit claimed on this machine, holds the chat from
 the start on every host.
 
@@ -650,7 +650,11 @@ and one git tracks moves when you say yes to committing the update
 - An `org` key, which releases before 2.12 used to clone a repo with no `url`
   from `git@github.com:<org>/<name>.git`, is read and ignored.
 - `branch` selects the checkout for a new clone and is an advisory expectation
-  for a repo already on disk; omit it to use the repo's own default.
+  for a repo already on disk; omit it to use the repo's own default. A Unit
+  starts from, and is merged back into, the branch your team named for its
+  repo, else the repo's default branch
+  ([Teams across repos](workshop-mode.md#teams-across-repos)); this `branch`
+  stands in for that only when the lead has no clone of the repo.
 - A repo name is the name of one folder, with the characters a discovered folder
   may have (above).
 

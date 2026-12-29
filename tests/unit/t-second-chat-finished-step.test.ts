@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { cleanupTestProject, seedBoltDag, seededRecordDir, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
+import { addTeamRules, cleanupTestProject, seedBoltDag, seededRecordDir, seededStateFile, setupIntegrationProject } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -546,6 +546,8 @@ describe("t-second-chat-finished-step: a stage finished in another chat is shown
   // been read as one from a chat that never saw it.
   test("a new chat that reaches a gate the first chat opened shows it once, after its rules parts", () => {
     const folder = new Folder();
+    // A few rules of the team's own, so the stage's rules come in parts.
+    addTeamRules(folder.dir);
     const first = new Chat(folder, FIRST);
     first.start();
     folder.ok(first.tool("jump", ["execute", "--target", STAGE, "--direction", "redo"]), "start the stage");

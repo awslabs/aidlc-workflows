@@ -1637,7 +1637,9 @@ describe("what the lead reads", () => {
       "^Do you want me to share the plan\\? I'd put it in checkout-api: the Units " +
         "\\(refunds in checkout-api and billing, checkout-ui in checkout-web, reporting in billing\\) and what each is built from" +
         "(, with your [a-z' ]+)?\\. " +
-        "Nothing is added to a branch or to your files\\. Everyone who can read checkout-api can read it\\.$",
+        "Nothing is added to a branch or to your files\\. Everyone who can read checkout-api can read it\\. " +
+        "Work on the Units starts from the main branch in checkout-api, in billing and in checkout-web, and is merged back into it; " +
+        "tell me if it should be a different branch\\.$",
     ));
     const choices = ask.choices as Array<{ label: string; detail: string; command: string }>;
     expect(choices.map((choice) => [choice.label, choice.detail])).toEqual([
@@ -2077,8 +2079,8 @@ describe("a stage's documents the lead changed after approving them", () => {
     writeFileSync(join(seededRecordDir(home.dir), ...REQUIREMENTS.split("/")), changed);
     expect(share(home.dir).json?.notice).toBe(
       "The plan is shared in checkout-api. requirements.md changed after Requirements Analysis finished. Anyone who takes a " +
-        "Unit from now gets it as it is; anyone already building keeps the version they have until you redo Requirements " +
-        "Analysis with your change.",
+        "Unit from now gets it as it is; anyone already building keeps the version they have until you tell me to send it " +
+        "to them.",
     );
     expect(share(home.dir).json?.notice).toBe("The plan in checkout-api already has everything here.");
   });
@@ -2107,7 +2109,7 @@ describe("a stage's documents the lead changed after approving them", () => {
     expect(notice).not.toContain("changed after");
   });
 
-  test("several files, of several stages, are named together, and the redo names the earliest stage", () => {
+  test("several files, of several stages, are named together, and the teams building keep theirs until the lead says send", () => {
     const home = makePlanHome({ share: false });
     finishInception(home.dir);
     share(home.dir);
@@ -2119,7 +2121,7 @@ describe("a stage's documents the lead changed after approving them", () => {
     expect(share(home.dir).json?.notice).toBe(
       "The plan is shared in checkout-api. requirements.md and unit-of-work.md changed after Requirements Analysis and Units " +
         "Generation finished. Anyone who takes a Unit from now gets them as they are; anyone already building keeps the " +
-        "versions they have until you redo Requirements Analysis with your changes.",
+        "versions they have until you tell me to send the new ones to them.",
     );
   });
 });

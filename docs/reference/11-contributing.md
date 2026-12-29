@@ -338,7 +338,7 @@ matches for a numbered pick. When git fails inside a repository or the walk
 hits its cap, it chooses nothing and asks for the path. `project-description` splits a pasted
 document from the person's directions, so no stage splits it by itself. Successful reads emit the same inline untrusted-path and
 untrusted-content notices as DocumentKB. `document-input --onboard` is the one
-form that writes: for a PDF or Word file it copies the bytes it read into the
+form that writes: for a PDF, Word or Excel file it copies the bytes it read into the
 active space's `knowledge/documents/` (a staged file published with `link()`, so
 no existing file is replaced) and calls the knowledge tool's `onboard` and
 `showDocument` in-process. A git-ignored source, or one git cannot check, returns
@@ -471,13 +471,13 @@ Agent metadata (display name, example knowledge files) is read from each agent's
      - example-knowledge-file-one.md
      - example-knowledge-file-two.md
    description: >
-     One-paragraph description of the agent's responsibilities and which stages it leads or supports.
+     One-paragraph description of the agent's role and responsibilities.
    disallowedTools: Task
    tier: judgment
    ---
    ```
 
-   The `name` field must match the filename stem exactly. `display_name` is the human-facing label used by the statusline. `examples` lists suggested knowledge filenames documented in the agent→examples table — they're suggestions for the user, not loaded at runtime and not written to disk. `tier` (`judgment` | `balanced` | `templated`) is the authored dial the packager projects into each harness's model/effort keys — never author raw `model:`/`effort:` in core frontmatter (see [Agent System](05-agent-system.md)).
+   The `description` names the role only; which stages the agent works in is set by each stage file's `lead_agent` / `support_agents`. The `name` field must match the filename stem exactly. `display_name` is the human-facing label used by the statusline. `examples` lists suggested knowledge filenames documented in the agent→examples table — they're suggestions for the user, not loaded at runtime and not written to disk. `tier` (`judgment` | `balanced` | `templated`) is the authored dial the packager projects into each harness's model/effort keys — never author raw `model:`/`effort:` in core frontmatter (see [Agent System](05-agent-system.md)).
 
 2. **Verify the agent is discovered** — `bun -e "import { loadAgents } from 'core/tools/aidlc-lib.ts'; console.log(loadAgents().find(a => a.slug === '<slug>-agent'));"` should print the new agent's metadata.
 

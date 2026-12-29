@@ -11,13 +11,16 @@
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, REPO_ROOT, runOrchestrateNext } from "../harness/fixtures.ts";
+import {
+  AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, createTestProject, FIXTURES_DIR, REPO_ROOT, runOrchestrateNext,
+  seededRecordDir, seededStateFile,
+} from "../harness/fixtures.ts";
 import { addPendingPersonLines, pendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { inputsNote, planNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
-import { withAuditLock } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
+import { HOOK_PRE_DISPATCH_ENV, withAuditLock } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import {
   finishedAtCodeGeneration, openCodeGenerationGate, openRecoveryQuestion, reply as replyAfterFinish, runNamed, STATES,
   type StateBuilder,
@@ -480,14 +483,16 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     writeFileSync(record(proj), `${JSON.stringify(saved)}\n`, "utf-8");
   };
 
-  test("with nothing written since the read, the handed lines go and nothing else changes", () => {
+  test("with nothing written since the read, the handed lines are marked and nothing else changes", () => {
     const proj = project();
     expect(addPendingPersonLines(proj, SESSION, ["First line."])).toBe(true);
     expect(addPendingPersonLines(proj, SESSION, ["Reply line."], { forReply: true })).toBe(true);
     const read = pendingPersonLines(proj, SESSION);
     expect(read.lines).toEqual(["First line.", "Reply line."]);
     read.said();
-    expect(raw(proj).lines.map((entry) => [entry.line, entry.handed])).toEqual([["Reply line.", true]]);
+    expect(raw(proj).lines.map((entry) => [entry.line, entry.handed])).toEqual([["First line.", true], ["Reply line.", true]]);
+    // The ordinary line rides no later step; the reply line does, until the person writes.
+    expect(pendingPersonLines(proj, SESSION).lines).toEqual(["Reply line."]);
   });
 
   test("a line queued after the read, even in the same words as one it handed, stays with its time and flags", () => {
@@ -500,8 +505,12 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     });
     read.said();
     const after = raw(proj).lines;
-    expect(after.map((entry) => entry.line)).toEqual(["Same words.", "Kept for the reply."]);
-    expect(after[1]).toEqual({ line: "Kept for the reply.", at: 1234, turn: after[1].turn, reply: true });
+    expect(after.map((entry) => [entry.line, entry.handed])).toEqual([
+      ["Same words.", true],
+      ["Same words.", undefined],
+      ["Kept for the reply.", undefined],
+    ]);
+    expect(after[2]).toEqual({ line: "Kept for the reply.", at: 1234, turn: after[2].turn, reply: true });
   });
 
   test("a carry and a heard mark written after the read stay as written", () => {
@@ -514,7 +523,10 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     });
     read.said();
     const after = raw(proj);
-    expect(after.lines).toEqual([{ line: "Carried line.", at: after.lines[0].at, turn: "another-turn" }]);
+    expect(after.lines).toEqual([
+      { line: "Handed line.", at: after.lines[0].at, turn: after.lines[0].turn, handed: true },
+      { line: "Carried line.", at: after.lines[1].at, turn: "another-turn" },
+    ]);
     expect(after.said).toEqual(["Heard elsewhere."]);
   });
 });
@@ -605,8 +617,9 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     expect(shell(proj)).toBe("");
   });
 
-  // A marked line kept for the reply (a landing settled by hand) is the gate's box's or the Stop hook's to show, so on
-  // the interactive CLI nothing before them hands it to the agent or shows it mid-turn.
+  // A line kept for the reply (a landing settled by hand), marked by its writer or not, is a hook's to show on the
+  // interactive CLI, so nothing hands it to the agent: the shell hook after the call that ends the turn in a question
+  // (a question the agent logs before asking it), else the gate's box or the Stop hook.
   const REPLY = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
   function replyWaiting(): string {
     const proj = project();
@@ -625,13 +638,50 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
   }
 
-  test("one kept for the reply: on the interactive CLI no step, no logged question and no shell call hands or shows it", () => {
+  const shownReply = `${JSON.stringify({ systemMessage: REPLY })}\n`;
+
+  test("one kept for the reply: on the interactive CLI no step and no logged question hands it, and the shell call after the logged question shows it once", () => {
     const proj = replyWaiting();
     const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
     expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
-    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
     expect(shell(proj)).toBe("");
     expect(left(proj)).toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
+    expect(shell(proj)).toBe("");
+  });
+
+  // Seen on Claude Code: a line kept for the reply that its writer did not mark rode every step and the logged
+  // question to the agent, and the agent asked in its box with no message before it, so the person never read it.
+  test("one kept for the reply with no mark of its writer's: on the interactive CLI no step and no logged question hands it, and the shell call after the logged question shows it", () => {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
+    expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
+  });
+
+  // Said means shown: answering the box the agent logged, before any hook showed the line, does not count it said.
+  test("one kept for the reply stays waiting when the person answers the logged box before any hook showed it, and the next shell call shows it once", () => {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const question = "Build and Test failed: how would you like to proceed?";
+    logged(proj, cli(proj));
+    const questions = [{ question, options: [{ label: "Accept failure" }, { label: "Abort" }] }];
+    const answered = spawnSync(BUN, [AIDLC, "engine", "hook", "record-human-turn"], {
+      encoding: "utf-8", cwd: proj, env: cli(proj), timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
+        tool_input: { questions }, tool_response: { questions, answers: { [question]: "Accept failure" } } }),
+    });
+    expect(answered.status, `${answered.stdout}${answered.stderr}`).toBe(0);
+    expect(left(proj)).toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
   });
 
   test("one kept for the reply, off the interactive CLI: the step and the logged question carry it, as before", () => {
@@ -639,5 +689,129 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     const step = runOrchestrateNext(ORCH, proj, [], { env: chat });
     expect(notices(step.directive ?? {}).filter((line) => line === REPLY), step.out).toHaveLength(1);
     expect(notices(logged(proj, chat))).toEqual([REPLY]);
+  });
+});
+
+// A step `next` hands back unchanged (the step already issued for the same state, which fits one message) carries
+// the lines kept since it was issued, as every step the agent speaks from does, under the same order. It is
+// still the step already issued: the marker is not written again. A prompt hook that runs `next` ahead of the agent
+// (Kiro CLI's, for a typed /aidlc with an exact flag) gets them on that step too, and counts them said itself once
+// its output holds the step, so until then they wait.
+describe("t-lines-said-before-they-reply: a line kept while the step stays the same rides the step handed back", () => {
+  const KEY_LINE = "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record, " +
+    "but this chat still received it, so if it is real, change it where it was issued.";
+  const KEPT = "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record.";
+  const LANDED = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
+  // A fake key, put together at run time: no line of this file is shaped like one.
+  const TOKEN = `ghp_${"aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2eF4hJ6kL8nP0rS2uV4xY6zA8cD0fG2iL4oR6tU8wX0".slice(0, 36)}`;
+  // Host identity variables a test inherits from the shell that runs it.
+  const HOST_ENV = ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "KIRO_SESSION_ID", "OPENCODE", "CODEX_THREAD_ID",
+    "AIDLC_HARNESS_NAME", "AIDLC_HARNESS_DIR", "AIDLC_RUNTIME_ROOT", "AIDLC_RUNTIME_HARNESS_ROOT", HOOK_PRE_DISPATCH_ENV];
+  function chatIn(proj: string, extra: Record<string, string> = {}): Record<string, string | undefined> {
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const key of HOST_ENV) delete env[key];
+    return { ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0",
+      AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_SESSION_OVERRIDE_SOURCE: "payload", ...extra };
+  }
+  function revision(proj: string): number {
+    return (JSON.parse(readFileSync(join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json"), "utf-8")) as
+      { revision: number }).revision;
+  }
+  // Code Generation's planning step with the shipped rules, in this chat: one message on Claude Code.
+  function planning(): string {
+    const proj = (STATES.find((state) => state.id === "S1") as StateBuilder).build().proj;
+    tempDirs.push(proj);
+    return proj;
+  }
+  // A tree copied as an install lays it, with the work at Reverse Engineering of the brownfield feature fixture,
+  // whose step fits one message on every tree but Copilot's.
+  const STAGE_LINE = /^- \[[ x-]\] ([a-z0-9-]+) \u2014 EXECUTE$/gm;
+  function installedAtReverseEngineering(harness: string, dir: string): string {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    cpSync(join(REPO_ROOT, "dist", harness, dir), join(proj, dir), { recursive: true });
+    cpSync(join(REPO_ROOT, "dist", harness, "aidlc"), join(proj, "aidlc"), { recursive: true });
+    const fixture = readFileSync(join(FIXTURES_DIR, "state-brownfield-feature.md"), "utf-8");
+    const stages = [...fixture.matchAll(STAGE_LINE)].map((match) => match[1] ?? "");
+    const at = stages.indexOf("reverse-engineering");
+    writeFileSync(seededStateFile(proj), fixture
+      .replace(/^(- \*\*Current Stage\*\*: ).*$/m, "$1reverse-engineering")
+      .replace(/^(- \*\*In Progress\*\*: ).*$/m, "$1reverse-engineering")
+      .replace(STAGE_LINE, (line, slug: string) => {
+        const index = stages.indexOf(slug);
+        return line.replace(/^- \[[ x-]\]/, `- [${index < at ? "x" : index === at ? "-" : " "}]`);
+      }), "utf-8");
+    return proj;
+  }
+
+  test("a key in the person's reply at Code Generation's planning step: the step handed back says the line once, and the next ask is the step as issued", () => {
+    const proj = planning();
+    const first = runOrchestrateNext(ORCH, proj, [], { env: chatIn(proj) });
+    expect(first.directive?.kind, first.out).toBe("run-stage");
+    expect(first.steering, "the step fits one message").toHaveLength(0);
+    const issued = revision(proj);
+    expect(replyAfterFinish(proj, `here is the token for the staging registry: ${TOKEN}`).status).toBe(0);
+    const after = runOrchestrateNext(ORCH, proj, [], { env: chatIn(proj) });
+    expect(notices(after.directive ?? {}).filter((line) => line === KEY_LINE), after.out).toHaveLength(1);
+    expect(String(after.directive?.change_notices_note)).toContain(WHEN);
+    expect(revision(proj)).toBe(issued);
+    const again = runOrchestrateNext(ORCH, proj, [], { env: chatIn(proj) });
+    expect(again.stdout).toBe(first.stdout);
+    expect(pendingPersonLines(proj, SESSION).lines).not.toContain(KEY_LINE);
+  });
+
+  // The trees whose `next` asked again hands back the step already issued; Kiro IDE and Copilot issue it anew.
+  const HANDED_BACK: readonly string[] = ["claude", "codex", "cursor", "kiro", "opencode"];
+  test("on every tool's tree, a line kept after the step was issued rides the next step once, and a step handed back still is", () => {
+    expect(TREES.filter(([harness]) => HANDED_BACK.includes(harness))).toHaveLength(HANDED_BACK.length);
+    for (const [harness, dir] of TREES) {
+      const proj = installedAtReverseEngineering(harness, dir);
+      const engine = join(proj, dir, "tools", "aidlc-orchestrate.ts");
+      const ask = () => runOrchestrateNext(engine, proj, [], { env: chatIn(proj) });
+      const first = ask();
+      expect(first.directive?.kind, `${harness}: ${first.out.slice(0, 400)}`).toBe("run-stage");
+      if (HANDED_BACK.includes(harness)) expect(first.steering, `${harness}: the step fits one message`).toHaveLength(0);
+      const issued = revision(proj);
+      expect(addPendingPersonLines(proj, SESSION, [KEPT]), harness).toBe(true);
+      const second = ask();
+      expect(notices(second.directive ?? {}).filter((line) => line === KEPT), `${harness}: ${second.out.slice(0, 400)}`).toHaveLength(1);
+      expect(String(second.directive?.change_notices_note), harness).toContain(WHEN);
+      // Still the step already issued where a tree hands it back: the marker is not written again.
+      if (HANDED_BACK.includes(harness)) expect(revision(proj), harness).toBe(issued);
+      expect(notices(ask().directive ?? {}), harness).not.toContain(KEPT);
+    }
+  });
+
+  test("a line kept for the reply rides the step handed back each time it is asked, until the person writes", () => {
+    const proj = planning();
+    expect(runOrchestrateNext(ORCH, proj, [], { env: chatIn(proj) }).steering, "the step fits one message").toHaveLength(0);
+    const issued = revision(proj);
+    expect(addPendingPersonLines(proj, SESSION, [LANDED], { forReply: true })).toBe(true);
+    for (let asked = 0; asked < 2; asked++) {
+      const step = runOrchestrateNext(ORCH, proj, [], { env: chatIn(proj) });
+      expect(notices(step.directive ?? {}).filter((line) => line === LANDED), step.out).toHaveLength(1);
+    }
+    expect(revision(proj)).toBe(issued);
+    personWrites(proj);
+    expect(pendingPersonLines(proj, SESSION).lines).not.toContain(LANDED);
+  });
+
+  test("on Kiro CLI, the prompt hook's own next ahead of the agent carries the line and leaves counting it to the hook", () => {
+    const proj = installedAtReverseEngineering("kiro", ".kiro");
+    const engine = join(proj, ".kiro", "tools", "aidlc-orchestrate.ts");
+    const first = runOrchestrateNext(engine, proj, [], { env: chatIn(proj) });
+    expect(first.directive?.kind, first.out).toBe("run-stage");
+    expect(first.steering, "the step fits one message").toHaveLength(0);
+    const issued = revision(proj);
+    expect(addPendingPersonLines(proj, SESSION, [KEPT])).toBe(true);
+    // As the Kiro CLI adapter runs it for a typed `/aidlc --resume`, before the agent reads anything.
+    const ahead = runOrchestrateNext(engine, proj, ["--resume"], { env: chatIn(proj, { [HOOK_PRE_DISPATCH_ENV]: "1" }) });
+    expect(ahead.directive?.kind, ahead.out).toBe("run-stage");
+    expect(revision(proj)).toBe(issued);
+    expect(notices(ahead.directive ?? {}).filter((line) => line === KEPT), ahead.out).toHaveLength(1);
+    expect(pendingPersonLines(proj, SESSION).lines).toContain(KEPT);
+    // No hook wrote that step out here, so the agent's own step still carries it.
+    const own = runOrchestrateNext(engine, proj, [], { env: chatIn(proj) });
+    expect(notices(own.directive ?? {}).filter((line) => line === KEPT), own.out).toHaveLength(1);
   });
 });

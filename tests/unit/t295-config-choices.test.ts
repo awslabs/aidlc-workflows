@@ -1293,6 +1293,15 @@ describe("t295 project section", () => {
     );
   });
 
+  // GitHub Copilot's copy tree writes its launch's config argument in double quotes.
+  test("a GitHub Copilot copy tree's completion line names its own launch", () => {
+    const copilot = temp("aidlc-t295-copilot-completions-");
+    cpSync(join(DIST, "copilot"), copilot, { recursive: true });
+    expect(completionInstruction(copilot, ".aidlc", "bash")).toBe(
+      `eval "$(${withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts system completions bash", "copilot")})"`,
+    );
+  });
+
   test("MCP consent is rerunnable and --yes never adds defaults", () => {
     const project = install("claude", "none");
     const noConsent = run([
@@ -1481,6 +1490,27 @@ describe("t295 project section", () => {
     // Nothing was recorded before, so --reset puts it back exactly.
     expect(result.stdout).toContain("config project --reset --yes");
     expect(result.stdout).toContain(`Updated. Your open work (default/${dirName}) carries on.`);
+  });
+
+  test("config project --plugins uses singular for one unknown name and plural for multiple", () => {
+    const project = install();
+    for (const [pluginsArg, expected] of [
+      ["no-such-plugin", "unknown plugin name: no-such-plugin; installed plugins: "],
+      ["dup,dup", "unknown plugin name: dup; installed plugins: "],
+      ["alpha,beta", "unknown plugin names: alpha, beta; installed plugins: "],
+    ] as const) {
+      const result = run([
+        "config",
+        "project",
+        "--project-dir",
+        project,
+        "--plugins",
+        pluginsArg,
+        "--yes",
+      ], project, runtimeEnv());
+      expect(result.status, pluginsArg).toBe(2);
+      expect(result.stdout, pluginsArg).toContain(expected);
+    }
   });
 });
 

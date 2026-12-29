@@ -317,17 +317,46 @@ function startSync(
 
 const STARTED_GROUPS: number[] = [];
 
-describe("t353 a stopped plugin sync", () => {
-  afterEach(() => {
-    // A compose a stopped sync left running, on a build where it is left.
-    for (const group of STARTED_GROUPS.splice(0)) {
-      try {
-        process.kill(POSIX ? -group : group, "SIGKILL");
-      } catch {
-        // Already gone.
-      }
+// A compose a stopped sync left running, on a build where it is left.
+function killStartedGroups(): void {
+  for (const group of STARTED_GROUPS.splice(0)) {
+    try {
+      process.kill(POSIX ? -group : group, "SIGKILL");
+    } catch {
+      // Already gone.
     }
+  }
+}
+
+describe("t353 a sync in a checkout that has been used", () => {
+  afterEach(killStartedGroups);
+  // A used checkout keeps a Claude Code turn waiting to be settled, and the
+  // staged copy carries it. Compose holds the staged copy's workspace lock
+  // while its table generators run; one that settled turns first would wait on
+  // that lock while compose waits on it (#4579).
+  test("finishes with a Claude Code turn waiting to be settled, which it leaves as it was", async () => {
+    const scratch = temp("aidlc-used-sync-");
+    const project = join(scratch, "project");
+    cpSync(CLAUDE_DIST, project, { recursive: true });
+    const pending = join(project, "aidlc", ".aidlc-engine", "sessions", "claude-turns", "chat-4579.json");
+    mkdirSync(join(pending, ".."), { recursive: true });
+    writeFileSync(pending, "[]\n");
+    // A generator that waited would wait this long, past the deadline below.
+    const sync = startSync(scratch, project, overlayPlugin(scratch, "used"), { AIDLC_AUDIT_LOCK_TIMEOUT_MS: "1200000" });
+    const deadline = Bun.sleep(180_000).then(() => "deadline" as const);
+
+    const ended = await Promise.race([sync.ended, deadline]);
+
+    expect(ended, sync.output()).toEqual({ code: 0, signal: null });
+    expect(readFileSync(join(project, ".claude", "aidlc-common", "stages", "construction", "nfr-design.md"), "utf-8"))
+      .toContain("marker used-nfr-design");
+    expect(readFileSync(pending, "utf-8")).toBe("[]\n");
+    expect(stagingFolders(sync.tmp)).toEqual([]);
   });
+});
+
+describe("t353 a stopped plugin sync", () => {
+  afterEach(killStartedGroups);
 
   for (const stop of STOPS) {
     test.skipIf(!POSIX)(`a sync stopped during the copy by ${stop} leaves no staging folder of its own`, async () => {

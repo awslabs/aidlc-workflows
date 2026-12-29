@@ -55,6 +55,8 @@ This is the orchestrator's whole control structure. Run it from the moment `/aid
 
 **When an `AI-DLC reply:` line says Kiro's terminal here runs without its shell integration**, whether or not the reply after it is whole, tell the person this once in the chat, in their language, then go on with their request: "Kiro's terminal here runs without its shell integration, so every command shows exit code -1, replies that take over a second are cut off, and steps take extra turns. `{{INVOKE}} doctor` run in Kiro's terminal says why and what to change."
 
+**When Kiro blocks a command.** A command whose result starts "Kiro blocked this action:" did not run: Kiro's Approve for me judged it unsafe, and AI-DLC did not refuse it. Never run what Kiro blocked again, or try it another way, until the person asks. When that command also held other steps (an edit or a commit chained with a push), run those steps on their own first. Then **SAY:** "Kiro's Approve for me blocked `[the part it blocked]`. You can run it yourself in a terminal in this project folder, or turn Approve for me off (in Kiro IDE, pick Accept file changes in the mode menu at the bottom right of the chat box; in Kiro CLI, `/permissions`, then Policies) and ask me to try again." and end the turn.
+
 ```
 Loop:
   1. directive = the JSON printed by running `{{INVOKE}} engine orchestrate next --entry` bare (no shell capture, no pipe), whatever they typed: `{{INVOKE}} --help` is the command-line tool's own help, not the AI-DLC help the person asked for

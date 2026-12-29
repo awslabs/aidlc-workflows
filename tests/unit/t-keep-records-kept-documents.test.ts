@@ -11,8 +11,10 @@
 // check switched off, Keep records what it did before. On a stage that runs
 // for each Unit, Keep for one Unit binds that Unit's documents only. In a run of
 // the stage on its own, Keep binds that run's confirmation, which the main run
-// does not take as its own. Runs the shipped tools and each host's own write
-// path with production guards.
+// does not take as its own. Keep given as the answer to the question logged
+// with its kind records the same kept documents, and on a stage that runs for
+// each Unit a Redo given that way names that Unit's folder. Runs the shipped
+// tools and each host's own write path with production guards.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -447,6 +449,21 @@ class Work {
       extraEnv), "record Keep");
   }
 
+  // The same question logged with its kind (`asked`: its flags), and the
+  // person's pick recorded by its answer (`answered`: the answer's flags), the
+  // one command that also records the choice for the documents.
+  answerReuse(choice: string, asked: string[] = [], answered: string[] = asked): Run {
+    const labels = ["Keep", "Modify", "Redo from scratch"];
+    this.ok(this.tool("log", ["decision", "--stage", this.stage, "--decision", REUSE_QUESTION, "--options", labels.join(","),
+      "--question-kind", "artifact-reuse", ...asked]), "ask the keep, modify or redo question");
+    this.picked(REUSE_QUESTION, labels, choice);
+    return this.ok(this.tool("log", ["answer", "--stage", this.stage, "--details", choice, ...answered]), `record ${choice}`);
+  }
+
+  reuseRows(): number {
+    return readAuditShardEvents(this.dir).filter((row) => row.event === "ARTIFACT_REUSED").length;
+  }
+
   keepRow(): { block: string } {
     const rows = readAuditShardEvents(this.dir).filter((row) =>
       row.event === "ARTIFACT_REUSED" && auditBlockField(row.block, "Stage") === this.stage);
@@ -520,6 +537,22 @@ describe("t-keep-records-kept-documents: Keep after going back records the kept 
     const kept = auditBlockField(row.block, "Kept Outputs") ?? "";
     expect(kept).toContain("inception/requirements-analysis/requirements.md");
     expect(kept).toMatch(/\b[0-9a-f]{64}\b/);
+    expect(kept).toContain(sha256(readFileSync(work.artifact, "utf-8").replace(/\r\n/g, "\n")));
+  });
+
+  test("Keep given as the answer to the keep, modify or redo question records the kept documents as the reuse command does", () => {
+    const work = new Work();
+    work.approvedThenBack();
+    work.confirmSummary();
+    const writes = work.writeRows();
+    work.answerReuse("Keep");
+    expect(work.writeRows()).toBe(writes);
+    const row = work.keepRow();
+    expect(auditBlockField(row.block, "Decision")).toBe("keep");
+    expect(auditBlockField(row.block, "Artifacts")).toBe(`inception/${STAGE}/`);
+    expect(auditBlockField(row.block, "Summary Authorization Id")).toBe(work.authorization);
+    const kept = auditBlockField(row.block, "Kept Outputs") ?? "";
+    expect(kept).toContain("inception/requirements-analysis/requirements.md");
     expect(kept).toContain(sha256(readFileSync(work.artifact, "utf-8").replace(/\r\n/g, "\n")));
   });
 
@@ -608,6 +641,72 @@ describe("t-keep-records-kept-documents: Keep after going back records the kept 
     const bare = work.keepRow().block;
     expect(auditBlockField(bare, "Kept Outputs")).toBeNull();
     expect(auditBlockField(bare, "Summary Authorization Id")).toBeNull();
+  });
+
+  test("on a stage that runs for each Unit, Redo from scratch given as the answer names that Unit's own folder", () => {
+    const work = new Work({ unitWalk: true });
+    work.ok(work.tool("state", ["unit", "start", "--stage", UNIT_STAGE, "--unit", "alpha"]), "start alpha's step");
+    work.answerReuse("Redo from scratch", ["--unit", "alpha"]);
+    const row = work.keepRow().block;
+    expect(auditBlockField(row, "Decision")).toBe("redo");
+    expect(auditBlockField(row, "Artifacts")).toBe(`construction/alpha/${UNIT_STAGE}/`);
+    // As the reuse command writes it, only a Keep names the Unit.
+    expect(auditBlockField(row, "Unit")).toBeNull();
+  });
+
+  test("on a stage that runs for each Unit, an answer that names no Unit for that Unit's question records the answer only", () => {
+    const work = new Work({ unitWalk: true });
+    work.ok(work.tool("state", ["unit", "start", "--stage", UNIT_STAGE, "--unit", "alpha"]), "start alpha's step");
+    const before = work.reuseRows();
+    work.answerReuse("Keep", ["--unit", "alpha"], []);
+    expect(work.reuseRows()).toBe(before);
+  });
+
+  test("in an isolated run, Keep given as the answer names that run and binds its confirmation", () => {
+    const work = new Work();
+    work.approvedThenBack();
+    work.said(`/aidlc --stage ${STAGE} --single`);
+    const isolated = work.next(["--stage", STAGE, "--single"]);
+    expect(isolated, JSON.stringify(isolated)).toMatchObject({ kind: "run-stage", stage: STAGE });
+    work.confirmSummary(true);
+    const isolatedId = work.authorization;
+    work.answerReuse("Keep", ["--single"]);
+    const row = work.keepRow().block;
+    expect(auditBlockField(row, "Workflow")).toBe(`single-stage:${STAGE}`);
+    expect(auditBlockField(row, "Summary Authorization Id")).toBe(isolatedId);
+  });
+
+  // Where the main run owes no summary confirmation, an answer that leaves
+  // --single off is taken in an isolated run, and the run is read from the
+  // question's own row.
+  test("in an isolated run, the step for the question names --single, and an answer that leaves it off still names that run", () => {
+    const work = new Work();
+    work.confirmSummary();
+    work.write(work.artifact, REQUIREMENTS);
+    work.finishReview(work.requestReview());
+    work.openGate();
+    work.picked("Approve the requirements?", ["Approve", "Request Changes"], "Approve");
+    work.json(work.tool("orchestrate", ["report", "--stage", STAGE, "--result", "approved", "--user-input", "Approve"]),
+      "approve");
+    work.next();
+    work.typedSetting("/aidlc --summary-confirmation off", ["--summary-confirmation", "off"]);
+    work.back();
+    work.said(`/aidlc --stage ${STAGE} --single`);
+    const isolated = work.next(["--stage", STAGE, "--single"]);
+    expect(isolated, JSON.stringify(isolated)).toMatchObject({ kind: "run-stage", stage: STAGE });
+    work.ok(work.tool("log", ["decision", "--stage", STAGE, "--decision", REUSE_QUESTION, "--options",
+      "Keep,Modify,Redo from scratch", "--question-kind", "artifact-reuse", "--single"]), "ask the question in the isolated run");
+    work.said("start it over");
+    const step = work.next();
+    for (const label of ["Keep", "Modify", "'Redo from scratch'"]) {
+      expect(String(step.message ?? ""), JSON.stringify(step)).toContain(`answer --stage ${STAGE} --single --details ${label}`);
+    }
+    const before = work.reuseRows();
+    work.ok(work.tool("log", ["answer", "--stage", STAGE, "--details", "Redo from scratch"]), "record Redo, --single left off");
+    expect(work.reuseRows()).toBe(before + 1);
+    const row = work.keepRow().block;
+    expect(auditBlockField(row, "Decision")).toBe("redo");
+    expect(auditBlockField(row, "Workflow")).toBe(`single-stage:${STAGE}`);
   });
 
   test("in an isolated run, Keep binds the isolated confirmation, which the main run does not take as its own", () => {

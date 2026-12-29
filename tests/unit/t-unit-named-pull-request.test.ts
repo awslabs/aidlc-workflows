@@ -17,6 +17,7 @@ import {
   cloneOf,
   codeGenerated,
   DEPENDENCIES,
+  ENV,
   git,
   HOME_RECORD,
   makePlanHome,
@@ -300,7 +301,7 @@ describe("the lead names a pull request as a Unit's build", () => {
     partnerPullRequest(web, 7, UI);
     expect(name(home.dir, "checkout-ui", "checkout-web", "7").status).toBe(0);
     renameSync(web, `${web}-gone`);
-    const step = next(home.dir);
+    const step = next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(JSON.stringify(step.change_notices ?? []), JSON.stringify(step).slice(0, 600)).toContain("checkout-web could not be reached just now");
     expect(JSON.stringify(step)).not.toContain("has no pull request 7");
   });

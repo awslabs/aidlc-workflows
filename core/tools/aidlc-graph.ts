@@ -80,6 +80,7 @@ import {
   loadAgents,
   loadScopeMapping,
   loadScopeMetadata,
+  planWithChanges,
   loadScopeMetadataAll,
   harnessDir,
   PHASES,
@@ -150,6 +151,7 @@ import {
   type StageFrontmatter,
   validateStageFrontmatter,
 } from "./aidlc-stage-schema.ts";
+import { requestTypedProjectType } from "./aidlc-question-store.ts";
 
 // --- Types ---
 
@@ -282,11 +284,12 @@ export interface ScopeValidation {
   // counts). The composer copies this into its proposal verbatim so the gate the
   // human sees leads with numbers the validator computed, not an LLM recount.
   // A passing --custom run adds skipped_inputs when the plan drops a stage from
-  // its base or leaves a kept stage without what it uses: the offer says it
-  // once, in one line. A passing --matched or --custom run adds depth, the
+  // its base or leaves a kept stage without what it uses, and skipped_note, the
+  // one line the offer says for them (skippedNote), so the words are the tool's
+  // on every harness. A passing --matched or --custom run adds depth, the
   // depth the plan's work is created at unless the person named one
   // (composedPlanDepth), which the offer's plan line names.
-  summary?: ScopeCostSummary & { skipped_inputs?: SkippedInput[]; depth?: CreationDepth };
+  summary?: ScopeCostSummary & { skipped_inputs?: SkippedInput[]; skipped_note?: string; depth?: CreationDepth };
   // Graph/plugin-authored stock scopes ranked by grid distance from the
   // validated proposal; composer-authored entries are excluded. A front/report
   // matched-vs-custom verdict routes on nearest_stock[0].diff (match when <= 2
@@ -1443,6 +1446,14 @@ export function loadGraph(): GraphStage[] {
   return _graph;
 }
 
+/** The project's own compiled graph, for the hook that runs its checks: the install's knows none that a plugin, the
+ *  team or a kept learning added. loadGraph() where the two are the same file or a test names one. */
+export function loadProjectGraph(projectDir: string): GraphStage[] {
+  const own = join(resolveHarnessPath(["tools", "data"], { projectDir, projectData: true }), "stage-graph.json");
+  if (process.env.AIDLC_STAGE_GRAPH || own === stageGraphPath()) return loadGraph();
+  return (JSON.parse(readFileSync(own, "utf-8")) as GraphStage[]).filter((stage) => stage.enabled !== false);
+}
+
 // A stage a plugin added after the work started has no row in the state file's
 // Stage Progress, so a transition onto it would write nothing and the stage
 // would never read as started or done. Its first transition writes the row
@@ -2014,6 +2025,28 @@ function skippedInputs(
         gaps.filter((gap) => gap.producers.some((p) => p.slug === producer.slug)).map((gap) => gap.stage.name),
       )],
     }));
+}
+
+/** The offer's one line for what a custom plan skips (skippedInputs), as the
+ *  person reads it: each stage, with the kept stages that use what it makes.
+ *  Two stages join with ", and" when either is used by others, more than two
+ *  with semicolons then, so the "which" parts do not run together. A list of
+ *  names that holds one with "and" in it (Build and Test) takes a comma before
+ *  its last "and", so that name reads whole. */
+function skippedNote(skipped: readonly SkippedInput[]): string {
+  const names = (list: readonly string[]): string =>
+    list.length === 1
+      ? list[0]
+      : `${list.slice(0, -1).join(", ")}${list.some((name) => name.includes(" and ")) ? "," : ""} and ${list[list.length - 1]}`;
+  const parts = skipped.map(({ stage, used_by }) =>
+    used_by.length === 0 ? stage : `${stage}, which ${names(used_by)} ${used_by.length === 1 ? "uses" : "use"}`);
+  const which = skipped.some(({ used_by }) => used_by.length > 0);
+  const list = !which || parts.length === 1
+    ? names(parts)
+    : parts.length === 2
+      ? `${parts[0]}, and ${parts[1]}`
+      : `${parts.slice(0, -1).join("; ")}; and ${parts[parts.length - 1]}`;
+  return `This plan skips ${list}.`;
 }
 
 /** Check a composer proposal's `scopeSettings` member. All four keys are
@@ -3900,7 +3933,7 @@ export function computeArs(
 // `validate-grid` keeps the plan its last routed run passed, the one the gate
 // shows, with the project type that run was given. Creation of that plan takes
 // its stage changes, and its type when the composer planned for another type
-// than that scan's (the person's word, never a scan the folder has outgrown),
+// than that scan's (the plan's type, never a scan the folder has outgrown),
 // writes the scores on WORKFLOW_STARTED, then removes the record. The plan
 // also keeps the depth, settings and Guard Policy the gate showed beside its
 // stages, so the creation that approves it runs at them. The plan the gate
@@ -4093,6 +4126,25 @@ export function keptComposerPlans(
   return { ...shownAndUnseen(record.plan, record.earlier ?? [], seen), named: record.named === true };
 }
 
+/** The plan check's line (skippedNote) for the plan the record keeps last,
+ *  worked out again from that plan for Claude Code's plan question box
+ *  (composedPlanBoxInput), with the request it was composed for and when it was
+ *  kept. Its grid is its scope's with its kept changes, which customPlanBase
+ *  took as the difference from the proposal's grid, so the line is the one that
+ *  routed run printed (t190 holds the two to the same words). Null when the
+ *  record keeps no plan, the plan has no time, or the line would name nothing,
+ *  as for a matched plan, which keeps no changes. */
+export function keptPlanSkippedNote(projectDir: string): { request: string; at: string; note: string } | null {
+  const record = readComposerScores(projectDir);
+  const plan = record?.plan;
+  if (!record || plan?.at === undefined) return null;
+  const base = loadScopeGrid()[plan.scope]?.stages;
+  const planned = planWithChanges(plan.scope, plan.changes);
+  if (base === undefined || planned.errors.length > 0) return null;
+  const skipped = skippedInputs(planned.stages, base, plan.projectType);
+  return skipped.length > 0 ? { request: record.request, at: plan.at, note: skippedNote(skipped) } : null;
+}
+
 /** Creation named the approval of the plan the person saw for one of
  *  `requests`: once said, a creation typed with that plan's stages is created
  *  as typed, with any setting the person asked for in their own words. */
@@ -4122,10 +4174,11 @@ function shownAndUnseen(
  *  stage changes creation of the approved plan carries, whatever list was
  *  typed for it, and the project type it was validated for when that is not
  *  the type the scan found as the dispatch opened the record: the composer
- *  plans on the scan's type unless the person said otherwise, so only their
- *  word is carried. The depth, settings and Guard Policy the gate showed ride
- *  with it. Null when the record belongs to other work, keeps no plan (one an
- *  older version wrote), or the plan they saw runs on another scope. */
+ *  plans on the scan's type unless it read the request otherwise, so only a
+ *  type it chose over the scan is carried, and creation records it as the
+ *  plan's (projectTypeIsPlans). The depth, settings and Guard Policy the gate
+ *  showed ride with it. Null when the record belongs to other work, keeps no
+ *  plan (one an older version wrote), or the plan they saw runs on another scope. */
 export function approvedComposerPlan(
   projectDir: string,
   requests: readonly string[],
@@ -4147,6 +4200,34 @@ export function approvedComposerPlan(
   };
 }
 export type ApprovedComposerPlan = Omit<KeptComposerPlan, "scope" | "at">;
+
+/** Whether `typed`, the project type a creation for `requests` on `scope` is
+ *  given, is the approved plan's own rather than the person's word: the plan
+ *  they saw carries it over the scan's type (approvedComposerPlan), the
+ *  creation makes that plan's stage changes, and no type was typed with the
+ *  request (requestTypedProjectType). The engine puts the plan's type on the
+ *  creation command itself, and an agent may repeat it on the approval, so the
+ *  flag alone never says it was theirs. */
+export function projectTypeIsPlans(
+  projectDir: string,
+  requests: readonly string[],
+  scope: string,
+  typed: string | undefined,
+  changes: PlanChanges | undefined,
+  seen: (at: string) => boolean,
+): boolean {
+  if (typed === undefined) return false;
+  const plan = approvedComposerPlan(projectDir, requests, scope, seen);
+  if (plan?.projectType === undefined || plan.projectType !== typed.toLowerCase()) return false;
+  if (!sameStageChanges(plan.changes, changes ?? { skip: [], add: [] })) return false;
+  return !requests.some((id) => requestTypedProjectType(projectDir, id));
+}
+
+export function sameStageChanges(a: PlanChanges, b: PlanChanges): boolean {
+  const same = (x: readonly string[], y: readonly string[]): boolean =>
+    new Set(x).size === new Set(y).size && x.every((slug) => y.includes(slug));
+  return same(a.skip, b.skip) && same(a.add, b.add);
+}
 
 /** The WORKFLOW_STARTED fields for a plan being created for `requests` (its
  *  request id and the one it was composed from): the composer's scores when
@@ -4491,7 +4572,10 @@ const COMMANDS: Record<string, Handler> = {
           r.base_scope = base.scope;
           r.plan_changes = base.changes;
           const skipped = skippedInputs(grid, loadScopeGrid()[base.scope]?.stages ?? {}, projectType);
-          if (skipped.length > 0 && r.summary) r.summary.skipped_inputs = skipped;
+          if (skipped.length > 0 && r.summary) {
+            r.summary.skipped_inputs = skipped;
+            r.summary.skipped_note = skippedNote(skipped);
+          }
           r.creation_settings = creationSettingsFor(base.scope, r.scope_settings);
           const baseDepth = (loadScopeMapping()[base.scope]?.depth ?? "").toLowerCase();
           if (planDepth !== undefined && planDepth !== baseDepth) r.creation_depth = planDepth;
@@ -4518,7 +4602,16 @@ const COMMANDS: Record<string, Handler> = {
         if (depth !== undefined && r.summary) r.summary.depth = depth;
       }
     }
-    process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    // The plan offer's line says the summary's stage and approval counts, and
+    // the work is created with the stages after Initialization. The counts of
+    // the whole grid take Initialization in, so the printed summary leaves them
+    // out and the line has one stage count to say.
+    const printed: Record<string, unknown> = { ...r };
+    if (r.summary) {
+      const { total: _total, execute: _execute, skip: _skip, ...offered } = r.summary;
+      printed.summary = offered;
+    }
+    process.stdout.write(`${JSON.stringify(printed, null, 2)}\n`);
     if (!r.valid) process.exit(1);
   },
   compile: (args) => {
