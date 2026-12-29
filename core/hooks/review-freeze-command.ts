@@ -1359,6 +1359,10 @@ interface PowerShellCommand {
   name: string | null;
   args: CmdletArg[];
   piped: boolean;
+  // Every word, the name's too, as read.
+  words: PowerShellWord[];
+  // Run through the & call operator.
+  call: boolean;
 }
 
 // This reader answers what a command line may write, so it reads every line
@@ -1409,6 +1413,8 @@ function readPowerShell(
         name: named ? shellExecutableName(first.arg.values[0]) : null,
         args: named ? rest.map((word) => word.arg) : [],
         piped,
+        words,
+        call,
       });
     }
     words = [];
@@ -1505,6 +1511,61 @@ function readPowerShell(
   }
   finish(false);
   return { commands, redirects };
+}
+
+/** One command a PowerShell line runs, read as readPowerShell reads it. */
+export interface PowerShellCommandWords {
+  /** The name PowerShell runs, lower case without folder or .exe (shellExecutableName); null for an expression. */
+  name: string | null;
+  /** The words after the name, or every word of an expression: a parameter as -Name, each array value its own word. */
+  words: string[];
+  /** Some word holds a variable or a group, so the command runs on what PowerShell computes. */
+  computed: boolean;
+  /** The line calls (& or .) a command whose name PowerShell computes. */
+  dynamic: boolean;
+  /** The command reads the output of the command before it through a pipe. */
+  piped: boolean;
+}
+
+/**
+ * The commands of a PowerShell command line, with the commands its groups and
+ * script blocks hold after them. Groups nested deeper than eight read as one
+ * dynamic command.
+ */
+export function powerShellCommandWords(command: string, depth = 0): PowerShellCommandWords[] {
+  if (depth > 8) return [{ name: null, words: [], computed: true, dynamic: true, piped: false }];
+  const nested: string[] = [];
+  const out: PowerShellCommandWords[] = [];
+  const texts = (words: PowerShellWord[]): string[] =>
+    words.flatMap(({ arg }) => arg.parameter === undefined ? arg.values : [`-${arg.parameter}`, ...arg.values]);
+  for (const { name, words, call, piped } of readPowerShell(command, nested).commands) {
+    const computed = words.some((word) => word.computed);
+    // `. <command>` dot-sources the command after the dot.
+    // A script block written out is not a computed name: its commands are
+    // read with the groups below.
+    const block = (word: PowerShellWord | undefined): boolean => /^\{/.test(word?.arg.values[0] ?? "");
+    const [dot, target] = words;
+    if (name === null && !call && dot?.bare && dot.arg.parameter === undefined && dot.arg.values.join() === "." && target) {
+      const named = target.arg.parameter === undefined && target.arg.values.length === 1 && !target.computed;
+      out.push({
+        name: named ? shellExecutableName(target.arg.values[0]) : null,
+        words: texts(words.slice(named ? 2 : 1)),
+        computed,
+        dynamic: !named && !block(target),
+        piped,
+      });
+      continue;
+    }
+    out.push({
+      name,
+      words: texts(name === null ? words : words.slice(1)),
+      computed,
+      dynamic: name === null && call && !block(words[0]),
+      piped,
+    });
+  }
+  for (const inner of nested) out.push(...powerShellCommandWords(inner, depth + 1));
+  return out;
 }
 
 // PowerShell aliases of the commands shellWriteTargets reads. Aliases that
