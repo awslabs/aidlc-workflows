@@ -2,7 +2,7 @@ import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import {
-  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
+  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms, sumMovedSince,
 } from "./aidlc-review-manifest.ts";
 export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
@@ -20126,10 +20126,9 @@ export function freshReviewReceipts(
         mergedBoltUnits,
       },
     );
-    const fingerprintUsable =
-      artifactFingerprintUsable && currentFingerprint !== null;
-    const fingerprintMatches =
-      fingerprintUsable && currentFingerprintForm(recordedFingerprint) === currentFingerprint;
+    const moved = sumMovedSince(recordedFingerprint, currentFingerprint, currentFingerprintForm);
+    const fingerprintUsable = moved !== null;
+    const fingerprintMatches = moved === false;
     const terminalVerdict = request.recovery
       ? verdict
       : terminalReviewVerdict(

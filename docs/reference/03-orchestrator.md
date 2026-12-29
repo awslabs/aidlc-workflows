@@ -564,7 +564,11 @@ The line on points a review left open is kept once more when the person picks th
 audit. Its record then marks the line as heard (`said`), and `chatsThatHeard`
 reads that mark in every chat's record on this computer, so no later chat says it
 again, unless the line still waits there and was never shown. A run with
-`AIDLC_UNATTENDED=1` leaves it for the person's chat. On Claude Code's interactive CLI, where the agent
+`AIDLC_UNATTENDED=1` leaves it for the person's chat. There, and in status, a
+stage whose documents no longer match the fingerprint its last finished review
+recorded (`sumMovedSince`) is said as changed since, each document by name where
+its write is on record; the line of the chat that finished the stage never says
+it. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in

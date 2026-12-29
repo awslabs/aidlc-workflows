@@ -15,11 +15,11 @@
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIDLC_SRC, seedAnsweredUnitQuestions, seededRecordDir } from "../harness/fixtures.ts";
-import { atStage, changes, chatEnv, completes, CRITICAL, drop, FIRST, HERE, hook, humanTurn, kept, LOGGED, MAJOR, next, notices, proj, project, reviewPass, reviewUnfinished, run, SECOND, SESSION, setting, shellHook, shows, SLUG, status, TERMINAL, tick, unitVerb, writeUnitArtifacts } from "../harness/review-points-run.ts";
+import { atStage, changes, chatEnv, completes, CRITICAL, drop, FIRST, HERE, hook, humanTurn, kept, LOGGED, MAJOR, next, notices, OTHER, proj, project, reviewPass, reviewUnfinished, run, SECOND, SESSION, setting, shellHook, shows, SLUG, status, TERMINAL, tick, unitVerb, writeUnitArtifacts } from "../harness/review-points-run.ts";
 import { DOCUMENT_CHANGED, DOCUMENTS_CHANGED, lineSince, noListLine, noListRow, oneLine, type Place, pointRows, rowSince, severalLine, severalNoListLine, statusRow } from "../harness/review-points-words.ts";
 import { loadStageGraphAll } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
@@ -96,8 +96,12 @@ describe("t-review-points-changed-since: the row in status", () => {
     expect(pointRows(status())[1]).toBe(rowSince(rowOf(NFR), "its documents were"));
   });
 
-  test("an edit by hand, with no write on record: its documents, no name guessed", () => {
+  test("an edit by hand, with no write on record: its documents, no name guessed from another Unit's", () => {
     finished();
+    const other: Place = { stage: SLUG, unit: OTHER };
+    writeUnitArtifacts(proj, other);
+    changes(other, ["entities.md"]);
+    expect(pointRows(status())).toEqual([rowOf(HERE)]);
     changes(HERE, ["rules.md"], true);
     expect(pointRows(status())).toEqual([rowSince(rowOf(HERE), "its documents were")]);
   });
@@ -126,15 +130,18 @@ describe("t-review-points-changed-since: the row in status", () => {
     expect(pointRows(status())).toEqual([rowSince(noListRow(proj, HERE, 1), "rules.md was")]);
   });
 
-  test("an edit taken back, a change of the stage's diary alone, a sum that cannot be made: the row says nothing of it", () => {
+  test("an edit taken back, or a change of the stage's diary alone: the row says nothing of it", () => {
     finished();
     for (const [path, text] of changes(HERE, ["rules.md"])) writeFileSync(path, text, "utf-8");
     expect(pointRows(status())).toEqual([rowOf(HERE)]);
-    const dir = join(seededRecordDir(proj), "construction", FIRST, SLUG);
-    writeFileSync(join(dir, "memory.md"), "# Diary\n\nA line of the stage's own notes.\n", "utf-8");
+    writeFileSync(join(seededRecordDir(proj), "construction", FIRST, SLUG, "memory.md"), "# Diary\n\nA line of the stage's own notes.\n", "utf-8");
     expect(pointRows(status())).toEqual([rowOf(HERE)]);
-    rmSync(join(dir, "rules.md"));
-    mkdirSync(join(dir, "rules.md"));
+  });
+
+  test("a changed document the engine will not read, linked from elsewhere: no sum can be made, and the row says nothing of a change", () => {
+    finished();
+    changes(HERE, ["rules.md"]);
+    linkSync(join(seededRecordDir(proj), "construction", FIRST, SLUG, "rules.md"), join(proj, "rules-elsewhere.md"));
     expect(pointRows(status())).toEqual([rowOf(HERE)]);
   });
 

@@ -38,6 +38,20 @@ export function reviewManifestForms(
   return { fingerprint, raw: raw === fingerprint ? null : raw, older: [...older] };
 }
 
+/**
+ * Whether the documents of a stage moved since a review: the fingerprint its row
+ * recorded against theirs now. Null where either is missing, which says nothing
+ * of a change. `todaysForm` (currentFingerprintForm) knows an older form only
+ * once this process has made today's, so it is asked here, with `now` in hand.
+ */
+export function sumMovedSince(
+  recorded: string | null,
+  now: string | null,
+  todaysForm: (recorded: string | null) => string | null,
+): boolean | null {
+  return recorded === null || now === null ? null : todaysForm(recorded) !== now;
+}
+
 // A committed text file's bytes as its identity: CRLF reads as LF, so a
 // checkout that turns line endings (Git for Windows' default) is no change to
 // the work. Only a file Git itself converts is read this way; one it takes as
