@@ -25,6 +25,10 @@
 //   - dist/claude/.claude/tools/aidlc-utility.ts   (handleIntentCreate body)
 //   - dist/claude/.claude/skills/aidlc/            (forbidden prose-append scan)
 //
+// The stated-counts check compares the numbers the taxonomy section writes (the
+// event and category totals at its top, and the Swarm paragraph's counts) with
+// the section's own tables and headings.
+//
 // The four named checks (forward / reverse / tertiary / pairing) plus the
 // md-md catalog cross-check and the prose-append check use these
 // emission-pattern definitions:
@@ -87,10 +91,9 @@ function hasEmission(event: string, text: string): boolean {
   return p1.test(live) || p2.test(live) || p3.test(live) || p4.test(live);
 }
 
-/** Read the emitter taxonomy registry rows from 12-state-machine.md.
- *  From `## Audit event taxonomy` to `## Audit-first atomicity`, keep rows
- *  starting with `| ` followed by a backticked event name. */
-function registryRows(): string[] {
+/** The lines of 12-state-machine.md from `## Audit event taxonomy` to
+ *  `## Audit-first atomicity`. */
+function taxonomySection(): string[] {
   const lines = readFileSync(DOC, "utf-8").split("\n");
   const start = lines.findIndex((l) => /^## Audit event taxonomy/.test(l));
   const end = lines.findIndex(
@@ -101,9 +104,13 @@ function registryRows(): string[] {
       "12-state-machine.md: taxonomy section headers not found (renamed?)",
     );
   }
-  return lines
-    .slice(start, end + 1)
-    .filter((l) => /^\| `[A-Z_]+`/.test(l));
+  return lines.slice(start, end + 1);
+}
+
+/** The emitter registry rows among `lines`: those starting with `| ` followed
+ *  by a backticked event name. */
+function registryRows(lines: string[] = taxonomySection()): string[] {
+  return lines.filter((l) => /^\| `[A-Z_]+`/.test(l));
 }
 
 /** The event name for a registry row: first backticked [A-Z_]+ token. */
@@ -122,6 +129,26 @@ function validEventTypeCount(): number {
     .filter((l) => /"[A-Z_]+"/.test(l)).length;
 }
 
+const NUMBER_WORDS = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+  "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+  "nineteen", "twenty",
+];
+
+/** Compare the number a sentence states (group 1 of `sentence`, in digits or
+ *  as a word) with `actual`. Returns the problem to report, or null. */
+function statedCountProblem(text: string, sentence: RegExp, actual: number): string | null {
+  const m = text.match(sentence);
+  if (!m) return `no sentence matches ${sentence} (reworded?); it must state ${actual}`;
+  const [quoted, stated] = m;
+  const inDigits = /^\d+$/.test(stated);
+  const value = inDigits ? Number(stated) : NUMBER_WORDS.indexOf(stated.toLowerCase());
+  if (value === actual) return null;
+  let right = inDigits ? String(actual) : (NUMBER_WORDS[actual] ?? String(actual));
+  if (/^[A-Z]/.test(stated)) right = right[0].toUpperCase() + right.slice(1);
+  return `"${quoted}": change ${stated} to ${right}`;
+}
+
 describe("t48 audit event-emitter drift (migrated from t48-audit-event-emitters.sh, plan 16)", () => {
   test("state-machine doc exists [.sh test 1]", () => {
     expect(existsSync(DOC)).toBe(true);
@@ -133,6 +160,36 @@ describe("t48 audit event-emitter drift (migrated from t48-audit-event-emitters.
     // The source of truth is VALID_EVENT_TYPES; a stale hard-coded count would
     // silently hide drift, so we derive both and compare.
     expect(rows.length).toBe(validEventTypeCount());
+  });
+
+  test("stated counts: the numbers the taxonomy section writes match its tables", () => {
+    const section = taxonomySection();
+    const text = section.join("\n");
+    const categories = section.filter((l) => /^### /.test(l)).length;
+
+    const swarmStart = section.indexOf("### Swarm");
+    expect(swarmStart, 'heading "### Swarm" not found (renamed?)').toBeGreaterThan(-1);
+    const swarmEnd = section.findIndex((l, i) => i > swarmStart && /^##/.test(l));
+    const swarm = section.slice(swarmStart, swarmEnd);
+    const swarmText = swarm.join("\n");
+    const swarmRows = registryRows(swarm);
+    const refereeRows = swarmRows.filter((row) =>
+      (row.split("|")[2] ?? "").includes("`tools/aidlc-swarm.ts`"),
+    );
+
+    const total = registryRows(section).length;
+    const problems = [
+      statedCountProblem(text, /\*\*(\w+) events\*\*/, total),
+      statedCountProblem(text, /grouped below into (\w+) categories/, categories),
+      statedCountProblem(text, /splits the same (\w+) into/, total),
+      statedCountProblem(swarmText, /The swarm taxonomy has (\w+) events/, swarmRows.length),
+      statedCountProblem(
+        swarmText,
+        /(\w+) emit from the stateless referee `aidlc-swarm\.ts`/,
+        refereeRows.length,
+      ),
+    ].filter((p) => p !== null);
+    expect(problems, "docs/reference/12-state-machine.md, Audit event taxonomy").toEqual([]);
   });
 
   test("forward: every doc (event, emitter) row has a matching call site [.sh test 3]", () => {
