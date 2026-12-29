@@ -455,12 +455,15 @@ export interface RunStageDirective {
   // (every shipped stage does). Absent only when the bundle arrived through a
   // preceding load-steering sequence.
   rules_content?: Array<{ path: string; text: string }>;
-  // Instead of rules_content: the digest of a bundle the chat already holds,
-  // unchanged (the host's own copy of the memory files, or what this Codex
-  // thread was handed; see aidlc-rules-held.ts). Never beside rules_content.
+  // The digest of this step's bundle when the chat already holds it, unchanged
+  // (the host's own copy of the memory files, or what this Codex thread was
+  // handed; see aidlc-rules-held.ts). Instead of rules_content when the chat
+  // holds every file; beside it, or after the load-steering parts, when the
+  // step still carries the files the chat does not hold as they are now.
   rules_held?: string;
   // Beside rules_held: one sentence telling the agent where those rules are,
-  // so the step applies them with no skill loaded.
+  // and which files this step carries, so the step applies them with no skill
+  // loaded.
   rules_held_note?: string;
   // Presentation projection only: detailed fire policy remains on stage-graph.
   sensors_applicable: string[];
@@ -2799,8 +2802,8 @@ function checkRunStageShared(
   if (o.rules_held !== undefined) {
     if (typeof o.rules_held !== "string" || !/^sha256:[0-9a-f]{64}$/.test(o.rules_held)) {
       errors.push(`${kind}: rules_held must be a sha256 bundle digest`);
-    } else if (o.rules_content !== undefined) {
-      errors.push(`${kind}: rules_held and rules_content cannot both be present`);
+    } else if (o.rules_content !== undefined && o.rules_held_note === undefined) {
+      errors.push(`${kind}: rules_held beside rules_content needs rules_held_note, which says which files are which`);
     }
   }
   if (o.rules_held_note !== undefined) {

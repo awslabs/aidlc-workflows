@@ -1296,14 +1296,20 @@ approval requirements.
 **Rules the chat already holds (#2023).** A run-stage carries `rules_held` (the
 bundle's digest) instead of `rules_content`, with no parts before it, when the
 chat that runs the command provably holds that exact text
-(`core/tools/aidlc-rules-held.ts`). The proof differs by tool, as measured live:
+(`core/tools/aidlc-rules-held.ts`). On Claude Code and Kiro IDE the proof is made
+file by file: where it covers only some files of the bundle, the run-stage
+carries `rules_held` and the text of the others, in `rules_content` or in the
+parts before it (#4778). One edited `team.md` goes out with every step until the
+chat loads it, because Claude Code can clear an old tool result with no hook, and
+the files that did not change stay a pointer. The proof differs by tool, as
+measured live:
 
 | Tool | The chat holds the text when | Recorded by |
 |---|---|---|
 | Kiro CLI (`kiro`, 2.0 agent engine) | the conductor agent's `resources` glob covers the stage's files, and the engine's copy of the active space (`aidlc/.aidlc-engine/active-memory/`, which the glob reads) holds them as they are now; the host sends the copy with every request, and a step that finds the copy behind sends the text and writes the copy again | session start (agentSpawn) |
 | opencode | `opencode.json` `instructions` covers the stage's files and the copy holds them as they are now; same per-request reload | session start (first chat message) |
-| Claude Code | each file of the stage's rules that Claude's import names (the @-import stub beside CLAUDE.md reads the engine's copy of the active space, which config writes before the first chat) still has the hash recorded at the chat's last load (startup, resume, clear, compact or fork); a mid-chat edit is not reloaded by the host, a resume can carry older copies of a file edited since the chat's last load, and a fork proves nothing | SessionStart |
-| Kiro IDE (`kiro-ide`; Kiro CLI v3 runs the same tree) | the chat's session start found its always-included steering file `aidlc-active-memory.md` exactly as the memory files made it then (AI-DLC writes their text into it, `aidlc-includes.ts`) and did not rewrite it, each file of the stage's rules is as it was then, and the file on disk carries them as they are now (a helper Kiro starts reads it); the engine's copy of the active space is not read on this tree, so writing it changes nothing a chat holds; Kiro captures steering once when a chat starts, before its hooks run, and keeps that copy through summaries and reloads, never a mid-chat edit. Kiro IDE gives the agent's shell no chat id, so every chat with an open turn (a prompt with no Stop since) must hold the same file; Kiro CLI v3 names the chat in `KIRO_SESSION_ID` instead | session start (SessionStart, or the chat's first prompt) |
+| Claude Code | a file of the stage's rules that Claude's import names (the @-import stub beside CLAUDE.md reads the engine's copy of the active space, which config writes before the first chat), whose copy was as the memory file is when the chat loaded it, still has the hash recorded at the chat's last load (startup, resume, clear, compact or fork); a mid-chat edit is not reloaded by the host, a resume can carry older copies of a file edited since the chat's last load, and a fork proves nothing | SessionStart |
+| Kiro IDE (`kiro-ide`; Kiro CLI v3 runs the same tree) | the chat's session start found its always-included steering file `aidlc-active-memory.md` exactly as the memory files made it then (AI-DLC writes their text into it, `aidlc-includes.ts`) and did not rewrite it, a file of the stage's rules is as it was then, and the file on disk carries them as they are now (a helper Kiro starts reads it); the engine's copy of the active space is not read on this tree, so writing it changes nothing a chat holds; Kiro captures steering once when a chat starts, before its hooks run, and keeps that copy through summaries and reloads, never a mid-chat edit. Kiro IDE gives the agent's shell no chat id, so every chat with an open turn (a prompt with no Stop since) must hold the same file; Kiro CLI v3 names the chat in `KIRO_SESSION_ID` instead | session start (SessionStart, or the chat's first prompt) |
 | Codex | this thread was handed the bundle in full, no SessionStart or PreCompact ran since, and the thread's rollout shows no `compacted` entry after it and the rule text it was handed since its last compaction rebuilds exactly to the bundle digest (Codex trims a command's output to the token budget the model asks for by cutting out the middle, which can leave valid JSON) | the engine, when a run-stage carries the text |
 
 The `## Rules every agent follows` section counts as held when the engine's copy
@@ -1316,8 +1322,9 @@ the chat's last step named, gets the full text once, so the rules are in front o
 the agent (live on Kiro CLI, an agent holding the edited file still repeated its
 old behaviour when the step only named the rules; live on Kiro IDE, an agent in a
 new chat once ignored a team rule its steering held). A pointer step also carries
-`rules_held_note`, one sentence telling the agent that the step's rules are the
-memory text already in its context, so it applies them with no skill loaded. The command must also run inside that tool's chat (its own variable:
+`rules_held_note`, which tells the agent that the step's rules are the
+memory text already in its context, and which files it carries instead, so it
+applies them with no skill loaded. The command must also run inside that tool's chat (its own variable:
 `CLAUDE_CODE_SESSION_ID`, `KIRO_SESSION_ID`, `OPENCODE`, `CODEX_THREAD_ID`; on
 Kiro IDE, an open turn). Cursor and Copilot always get the text, and so does
 every case where a record, a session id or a file is missing or unreadable. The records live in
