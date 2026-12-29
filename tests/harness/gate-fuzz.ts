@@ -816,14 +816,24 @@ export interface Call {
 
 /** A command the engine named on Claude Code's tree (a fixture built there), as this host's tree names it. */
 function onTree(host: ScopeHost, command: string): string {
-  return host.dir === ".claude" ? command : command.replace(/(^|\s)\.claude\/tools\//g, `$1${host.dir}/tools/`);
+  return host.dir === ".claude" ? command : command.replace(/(^|\s|--config=)\.claude\/tools\//g, `$1${host.dir}/tools/`);
 }
 
 function engineLine(host: ScopeHost, ...args: string[]): string {
-  const head = host.launcher === null ? ["bun", `${host.dir}/tools/aidlc.ts`] : ["aidlc"];
+  const head = host.launcher === null ? [...host.bunWords(), `${host.dir}/tools/aidlc.ts`] : ["aidlc"];
   return [...head, "engine", ...args].map(shellQuote).join(" ");
 }
 const bashOp = (line: string): Op => ({ kind: "bash", line });
+// A print is one JSON line: its message as the agent reads it, so a quote in a
+// command it names is a quote, not the line's own escape.
+function printedText(out: string): string {
+  try {
+    const message = (JSON.parse(out.trim()) as { message?: unknown }).message;
+    return typeof message === "string" ? message : out;
+  } catch {
+    return out;
+  }
+}
 const SHELL_REASON = "they said: keep $HOME, `id` and \"quotes\" | as typed; 50% & more";
 
 /** The agent's calls from the closed set at this state, each built for the run's chat. */
@@ -1300,8 +1310,9 @@ export function play(state: State, seed: number, steps: Step[], opts: { twin?: b
           // A plan change answers with the recompose it runs the same way (planChangeDirective).
           if (call.ops.some((op) => op.kind === "bash" && /--result resumed\b|orchestrate next --(?:skip|add)\b/.test(op.line))) {
             for (let hop = 0; hop < 4; hop++) {
-              const named = /^\{"message":"Run `((?:next|report|bun |aidlc )[^`]*)`/.exec(ops.at(-1)?.out ?? "")?.[1]?.trim() ??
-                /`((?:next|report|bun |aidlc )[^`]*)`/.exec(ops.at(-1)?.out ?? "")?.[1]?.trim();
+              const said = printedText(ops.at(-1)?.out ?? "");
+              const named = /^Run `((?:next|report|bun |aidlc )[^`]*)`/.exec(said)?.[1]?.trim() ??
+                /`((?:next|report|bun |aidlc )[^`]*)`/.exec(said)?.[1]?.trim();
               if (!named || /(?:^|\s)next$/.test(named) || /orchestrate(?:\.ts)? next$/.test(named)) break;
               runOp(bashOp(/^(?:bun|aidlc) /.test(named) ? named : engineLine(host, "orchestrate", ...named.split(/\s+/))), ops);
             }

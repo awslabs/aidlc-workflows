@@ -14,7 +14,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node
 import { join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { AIDLC_SRC, cleanupTestProject, seededRecordDir } from "../harness/fixtures.ts";
-import { getField, stateFilePath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { getField, STOP_HOOK_PROBE_ENV, stateFilePath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { env, exec, next, projectAt, say, templateProjects, type Exec } from "../harness/aidlc-answers-corpus.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -87,15 +87,12 @@ describe("a stage skipped where it stood, asked back, goes back on the line", ()
     const added = await tool(proj, UTILITY, ["recompose", "--add", "reverse-engineering"]);
     expect(added.status, added.stdout + added.stderr).toBe(0);
     expect(row(proj, "reverse-engineering")).toBe("- [ ] reverse-engineering \u2014 EXECUTE");
-    // `next` runs it now with the redo, and the work comes back to Requirements Analysis after it.
-    const route = await next(proj, []);
-    const redo = named(String(route.directive?.message ?? ""), "aidlc-jump\\.ts execute");
-    expect(redo, route.out).toEndWith("execute --target reverse-engineering --direction redo --scope bugfix");
-    const jumped = await tool(proj, JUMP, ["execute", "--target", "reverse-engineering", "--direction", "redo", "--scope", "bugfix"]);
-    expect(jumped.status, jumped.stdout + jumped.stderr).toBe(0);
+    // `next` runs it now with the redo, made in that same call, and the work comes back to Requirements Analysis
+    // after it.
     const run = await next(proj, []);
     expect(run.directive?.kind, run.out).toBe("run-stage");
     expect(run.directive?.stage, run.out).toBe("reverse-engineering");
+    expect(getField(state(proj), "Next Stage")).toBe("requirements-analysis");
   });
 
   test("a stage skipped at its own gate and asked back as the next one starts runs next, past the plan-approval guard", async () => {
@@ -110,18 +107,18 @@ describe("a stage skipped where it stood, asked back, goes back on the line", ()
     const added = await tool(proj, UTILITY, ["recompose", "--add", "requirements-analysis"]);
     expect(added.status, added.stdout + added.stderr).toBe(0);
     expect(row(proj, "requirements-analysis")).toBe("- [ ] requirements-analysis \u2014 EXECUTE");
-    const route = await next(proj, []);
-    const jump = named(String(route.directive?.message ?? ""), "aidlc-jump\\.ts execute");
-    expect(jump, route.out).toEndWith("execute --target requirements-analysis --direction backward --scope bugfix");
+    // A probe names the move back, and the plan-approval guard lets the agent run it as named.
+    const probe = await next(proj, [], { env: { [STOP_HOOK_PROBE_ENV]: "1" } });
+    const jump = named(String(probe.directive?.message ?? ""), "aidlc-jump\\.ts execute");
+    expect(jump, probe.out).toEndWith("execute --target requirements-analysis --direction backward --scope bugfix");
     const guard = guardAllows(proj, jump);
     expect(guard.allowed, guard.said).toBe(true);
-    const jumped = await tool(proj, JUMP, ["execute", "--target", "requirements-analysis", "--direction", "backward", "--scope", "bugfix"]);
-    expect(jumped.status, jumped.stdout + jumped.stderr).toBe(0);
-    // The person never stood at Code Generation, so the move back says nothing.
-    expect(jumped.stdout).not.toContain("Moved back to");
+    // `next` makes the move itself at Code Generation and hands the stage. The person never stood at Code Generation,
+    // so the move back says nothing.
     const run = await next(proj, []);
     expect(run.directive?.kind, run.out).toBe("run-stage");
     expect(run.directive?.stage, run.out).toBe("requirements-analysis");
+    expect(run.out).not.toContain("Moved back to");
   });
 
   test("two stages skipped where they stood one after the other, asked back together, both go back and the first runs next", async () => {
@@ -138,9 +135,9 @@ describe("a stage skipped where it stood, asked back, goes back on the line", ()
     expect(added.status, added.stdout + added.stderr).toBe(0);
     expect(row(proj, "requirements-analysis")).toBe("- [ ] requirements-analysis \u2014 EXECUTE");
     expect(row(proj, "code-generation")).toBe("- [ ] code-generation \u2014 EXECUTE");
-    const route = await next(proj, []);
-    const jump = named(String(route.directive?.message ?? ""), "aidlc-jump\\.ts execute");
-    expect(jump, route.out).toEndWith("execute --target requirements-analysis --direction backward --scope bugfix");
+    const run = await next(proj, []);
+    expect(run.directive?.kind, run.out).toBe("run-stage");
+    expect(run.directive?.stage, run.out).toBe("requirements-analysis");
   });
 
   test("once the stage after it has work of its own, the add names the way to run it on its own, as before", async () => {

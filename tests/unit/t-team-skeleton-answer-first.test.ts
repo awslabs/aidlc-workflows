@@ -8,6 +8,8 @@
 // ruled out. Now, on the lead's checkout, the first step after the work is team
 // work has the agent read the answer through the round-trip it already runs on
 // that stage, once; with no answer of the team's own, the scope's default holds.
+// The lead's own word for this work comes before the team's answer: the reading
+// step says so, and the report takes it at any step before Construction.
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -46,13 +48,26 @@ const ENV: NodeJS.ProcessEnv = {
 };
 delete ENV.AWS_AIDLC_DEFAULT_SCOPE;
 
-const HANDOUT_LINE = "No team has taken a Unit yet, so this session builds them here, starting with the alpha " +
-  "Unit. To hand Units to teams instead, share this work through git; each team then runs `/aidlc` in its own " +
-  "clone to take one.";
-const SKELETON_HANDOUT_LINE = "No team has taken a Unit yet, so this session builds them here, starting with the " +
-  "alpha Unit, the walking skeleton the others build on. To hand the others to teams, share this work through " +
-  "git once it is built and approved; each team then runs `/aidlc` in its own clone to take one.";
-const OFF_GATE_REFUSAL = "is not the skeleton-gate stage";
+const HANDOUT_LINE = "Nobody has taken a Unit yet, so this session builds them here, starting with the alpha " +
+  "Unit. To leave the Units open for a person or a team to take instead, share this work through git; whoever takes " +
+  "one then runs `/aidlc` in their own clone.";
+const SKELETON_HANDOUT_LINE = "Nobody has taken a Unit yet, so this session builds them here, starting with the " +
+  "alpha Unit, the walking skeleton the others build on. To leave the others open for a person or a team to take, " +
+  "share this work through git once it is built and approved; whoever takes one then runs `/aidlc` in their own clone.";
+// The refusals, word for word: a copy that follows the lead's record, work whose building has started, and a stage
+// the plan does not know.
+const COPY_FOLLOWS_LEAD = "Nothing was changed: whether this work builds a thin end-to-end slice first is set in the " +
+  "lead's project, and your copy follows the lead's plan. To have it changed, ask the lead; if you are the lead, say " +
+  "it in that project.";
+const BUILDING_STARTED = "Nothing was changed: building has started on this work, and what was built and approved so " +
+  "far was planned with this choice about a thin end-to-end slice first, so it stays as it is. You can carry on from " +
+  "where you are.";
+const unknownStage = (slug: string): string => `Nothing was changed: AI-DLC has this work at "${slug}", which is not ` +
+  "a step in its plan, so the choice about a thin end-to-end slice first could not be set. Run `/aidlc --doctor` to " +
+  "see why.";
+// The reading step's rule for the person's own word, ahead of the memory text.
+const PERSONS_WORD_FIRST = "when the person has said whether this work builds a thin end-to-end slice first, that " +
+  "is the stance: on if they want one, off if they do not. Otherwise read";
 
 const NO = "We do not build a thin end-to-end slice first: every Unit starts as soon as what it depends on is done.";
 const ALWAYS = "We always build a thin end-to-end slice first, before any other Unit.";
@@ -191,10 +206,21 @@ function expectRecorded(proj: string, value: string): void {
   expect(stance(proj)).toBe(value);
 }
 
-function expectRefused(proj: string, value: string): void {
+function expectRefused(proj: string, value: string, refusal: string): void {
   const ran = report(proj, value);
   expect(ran.json?.kind, ran.out).toBe("error");
-  expect(String(ran.json?.message)).toContain(OFF_GATE_REFUSAL);
+  expect(String(ran.json?.message)).toBe(refusal);
+}
+
+// The person approves Delivery Planning at its gate.
+function approveDeliveryPlanning(proj: string): void {
+  const opened = run(ORCH, proj, ["report", "--stage", "delivery-planning", "--result", "awaiting-approval"]);
+  expect(opened.rc, opened.out).toBe(0);
+  const approved = run(ORCH, proj, [
+    "report", "--stage", "delivery-planning", "--result", "approved", "--user-input", "Approve",
+  ]);
+  expect(approved.rc, approved.out).toBe(0);
+  expect(approved.json?.kind, approved.out).not.toBe("error");
 }
 
 // The person jumps from Delivery Planning to Code Generation and is asked who
@@ -227,7 +253,29 @@ describe("the team's walking-skeleton answer is read before a team step decides"
     expect(after.gate).toBe(true);
   });
 
-  test("a jump past the first Construction stage, then Several teams: a no names no walking skeleton", () => {
+  test("the lead's no for this work after their team's yes is recorded at Delivery Planning, and every Unit opens", () => {
+    const proj = project("delivery-planning", "team", ALWAYS);
+    expectSettleStep(next(proj), "delivery-planning");
+    // What the agent read from team.md, then the lead's own word for this work.
+    expectRecorded(proj, "on");
+    expect(claimsOpenHere(proj)).toBe(false);
+    expectRecorded(proj, "off");
+    expect(claimsOpenHere(proj)).toBe(true);
+    approveDeliveryPlanning(proj);
+    const step = next(proj);
+    expect(settles(step), JSON.stringify(step)).toBe(false);
+    expect(step.change_notices ?? []).toContain(HANDOUT_LINE);
+    expect(step.change_notices ?? []).not.toContain(SKELETON_HANDOUT_LINE);
+  });
+
+  test("the reading step puts the person's own word for this work before the team's memory", () => {
+    const proj = project("delivery-planning", "team", ALWAYS);
+    const settle = next(proj);
+    expectSettleStep(settle, "delivery-planning");
+    expect(settle.gate_note ?? "").toContain(PERSONS_WORD_FIRST);
+  });
+
+  test("a jump past the first Construction stage, then Several teams or people: a no names no walking skeleton", () => {
     const proj = project("delivery-planning", null, NO);
     jumpThenTeams(proj);
     expectSettleStep(next(proj), "code-generation");
@@ -252,8 +300,6 @@ describe("the team's walking-skeleton answer is read before a team step decides"
     const inInception = project("delivery-planning", "team", null);
     const step = next(inInception);
     expect(settles(step), JSON.stringify(step)).toBe(false);
-    expectRefused(inInception, "off");
-    expect(stance(inInception)).toBeUndefined();
     expect(claimsOpenHere(inInception)).toBe(false);
 
     const jumped = project("delivery-planning", null, null);
@@ -263,7 +309,7 @@ describe("the team's walking-skeleton answer is read before a team step decides"
     expect(there.change_notices ?? []).toContain(SKELETON_HANDOUT_LINE);
   });
 
-  test("read once: after the report the step never comes back, and a second report is refused", () => {
+  test("read once: after the report the step never comes back, and a later word of the lead's is recorded", () => {
     const proj = project("delivery-planning", "team", NO);
     expectSettleStep(next(proj), "delivery-planning");
     expectRecorded(proj, "off");
@@ -271,8 +317,46 @@ describe("the team's walking-skeleton answer is read before a team step decides"
       const step = next(proj);
       expect(settles(step), JSON.stringify(step)).toBe(false);
     }
-    expectRefused(proj, "on");
-    expect(stance(proj)).toBe("off");
+    // No share asked for this one, so the step after it is next's, never a share.
+    const later = report(proj, "on");
+    expect(later.rc, later.out).toBe(0);
+    expect(later.json?.kind, later.out).not.toBe("error");
+    expect(String(later.json?.message)).not.toContain("unit share");
+    expect(stance(proj)).toBe("on");
+    const step = next(proj);
+    expect(settles(step), JSON.stringify(step)).toBe(false);
+  });
+
+  test("the lead's no before anyone picked who builds the Units is recorded, and choosing teams then opens every Unit with no reading step", () => {
+    const proj = project("delivery-planning", null, ALWAYS);
+    expectRecorded(proj, "off");
+    teams(proj);
+    const step = next(proj);
+    expect(settles(step), JSON.stringify(step)).toBe(false);
+    expect(claimsOpenHere(proj)).toBe(true);
+  });
+
+  test("once Construction has started, a stance off its first stage is still refused", () => {
+    const proj = project("delivery-planning", "solo", NO);
+    const built = join(seededRecordDir(proj), "construction", "alpha", "functional-design");
+    mkdirSync(built, { recursive: true });
+    writeFileSync(join(built, "business-logic-model.md"), "# alpha\n");
+    expectRefused(proj, "off", BUILDING_STARTED);
+    expect(stance(proj)).toBeUndefined();
+  });
+
+  test("a stage the plan does not know records nothing, and the line says where to look", () => {
+    const proj = project("delivery-planning", "solo", NO);
+    const file = seededStateFile(proj);
+    writeFileSync(file, readFileSync(file, "utf-8").replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: no-such-stage"));
+    expectRefused(proj, "off", unknownStage("no-such-stage"));
+    expect(stance(proj)).toBeUndefined();
+  });
+
+  test("solo work in a checkout that holds a teammate's marker records the person's word before Construction", () => {
+    const proj = project("delivery-planning", "solo", NO);
+    writeFileSync(unitParticipantPath(proj), "participant\n");
+    expectRecorded(proj, "off");
   });
 
   test("a stage awaiting approval shows its gate first; never answered, the work still moves on", () => {
@@ -315,7 +399,7 @@ describe("the team's walking-skeleton answer is read before a team step decides"
     writeFileSync(unitParticipantPath(proj), "participant\n");
     const step = next(proj);
     expect(settles(step), JSON.stringify(step)).toBe(false);
-    expectRefused(proj, "off");
+    expectRefused(proj, "off", COPY_FOLLOWS_LEAD);
     expect(stance(proj)).toBeUndefined();
   });
 
@@ -332,10 +416,15 @@ describe("the team's walking-skeleton answer is read before a team step decides"
     expect(step.change_notices ?? []).toContain(HANDOUT_LINE);
   });
 
-  test("solo work is not asked off the first Construction stage", () => {
+  test("solo work is not asked off the first Construction stage, and the person's word there is recorded", () => {
     const proj = project("delivery-planning", "solo", NO);
     const step = next(proj);
     expect(settles(step), JSON.stringify(step)).toBe(false);
-    expectRefused(proj, "off");
+    expectRecorded(proj, "off");
+    // The word stands on the first Construction stage: no reading step there.
+    approveDeliveryPlanning(proj);
+    const first = next(proj);
+    expect(settles(first), JSON.stringify(first)).toBe(false);
+    expect(stance(proj)).toBe("off");
   });
 });

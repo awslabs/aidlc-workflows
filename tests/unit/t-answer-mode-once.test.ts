@@ -27,13 +27,14 @@ import {
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   answerModeFromReply,
   answerModeStageStartedFields,
   resolveStageAnswerMode,
 } from "../../core/tools/aidlc-lib.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   auditBlockField,
   getField,
@@ -112,10 +113,10 @@ function runStageAnswerMode(proj: string): AnswerMode {
   return mode;
 }
 
-function askModeQuestion(proj: string, stage: string, reply: string, extra: string[] = []): void {
+function askModeQuestion(proj: string, stage: string, reply: string, extra: string[] = [], answerOnly: string[] = []): void {
   const asked = run(LOG, ["decision", "--stage", stage, "--decision", MODE_QUESTION, "--options", MODE_OPTIONS, ...extra], proj);
   expect(asked.status, asked.stderr).toBe(0);
-  const answered = run(LOG, ["answer", "--stage", stage, "--details", reply, ...extra], proj);
+  const answered = run(LOG, ["answer", "--stage", stage, "--details", reply, ...extra, ...answerOnly], proj);
   expect(answered.status, answered.stderr).toBe(0);
 }
 
@@ -198,6 +199,70 @@ describe("answer mode across a piece of work", () => {
     expect(run(LOG, ["answer", "--stage", second, "--details", "A, C, B"], proj).status).toBe(0);
     expect(hasPendingDecision(proj, second, "STAGE_STARTED")).toBe(false);
     expect(runStageAnswerMode(proj)).toMatchObject({ mode: "file", reused_from: first });
+  });
+
+  // A live run on Codex (the second teammate): a build carried on from someone
+  // else said "Answering the way you chose earlier: Guide me." to a person who
+  // chose nothing; the choice was the first teammate's.
+  test("on a build carried on from someone else, the line names who chose; the one who chose hears it as before", () => {
+    const { proj, state } = project();
+    const first = currentStage(state);
+    Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wes Web"], cwd: proj });
+    askModeQuestion(proj, first, "Guide me");
+    advance(proj, state);
+    // Wes's clone: a decision of his named, then the whole shard is another clone's.
+    appendAuditEntry("GATE_APPROVED", { Stage: first, "Git Name": "Wes Web" }, proj);
+    const audit = join(dirname(state), "audit");
+    const [shard] = readdirSync(audit).filter((name) => name.endsWith(".md"));
+    renameSync(join(audit, shard), join(audit, "aidlc-weshost-0123456789ab.md"));
+    // Not a Unit's build: main's line, whoever looks.
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wren Web"], cwd: proj });
+    expect(runStageAnswerMode(proj).notice).toBe(
+      "Answering the way you chose earlier: Guide me. Say if you'd rather edit the file or chat.",
+    );
+    // A Unit's build, carried on by Wren from Wes's take.
+    const text = readFileSync(state, "utf-8");
+    writeFileSync(state, text.replace(/^(- \*\*Project\*\*: .*)$/m, "$1\n- **Unit Build**: checkout-ui"));
+    expect(runStageAnswerMode(proj).notice).toBe(
+      "Answering the way Wes Web chose for this build: Guide me. Say if you'd rather edit the file or chat.",
+    );
+    // Wes, who chose, hears it as before.
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wes Web"], cwd: proj });
+    expect(runStageAnswerMode(proj).notice).toBe(
+      "Answering the way you chose earlier: Guide me. Say if you'd rather edit the file or chat.",
+    );
+  });
+
+  // Live runs (Claude Code on Windows Server, Kiro CLI): a teammate told
+  // 'Later stages will use this way too' was asked again at her second Unit,
+  // a build of its own.
+  test("a person's second Unit's build takes the answer from their first build of the same work; a teammate's choice is never theirs", () => {
+    const { proj, state: firstState } = project();
+    const asBuild = (path: string, unit: string): void => {
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/^(- \*\*Project\*\*: .*)$/m,
+        `$1\n- **Unit Build**: ${unit}\n- **Home Work**: 8f2c1a34-5b6d-4e7f-9a0b-1c2d3e4f5a6b`));
+    };
+    Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Bea Web"], cwd: proj });
+    asBuild(firstState, "checkout-ui");
+    askModeQuestion(proj, currentStage(firstState), "Guide me");
+    const created = run(UTILITY, [
+      "intent-create", "--scope", "classic", "--arguments", "second unit fixture", "--label", "second-unit",
+    ], proj);
+    expect(created.status, created.stderr).toBe(0);
+    const intents = join(proj, "aidlc", "spaces", "default", "intents");
+    const second = join(intents, readFileSync(join(intents, "active-intent"), "utf-8").trim(), "aidlc-state.md");
+    expect(second).not.toBe(firstState);
+    asBuild(second, "check-page");
+    expect(runStageAnswerMode(proj).notice).toBe(
+      "Answering the way you chose earlier: Guide me. Say if you'd rather edit the file or chat.",
+    );
+    // The first build's answer made in another clone, a teammate's: asked again.
+    const audit = join(dirname(firstState), "audit");
+    const [shard] = readdirSync(audit).filter((name) => name.endsWith(".md"));
+    renameSync(join(audit, shard), join(audit, "aidlc-weshost-0123456789ab.md"));
+    expect(runStageAnswerMode(proj).ask).toBe(true);
   });
 
   test("a new choice the person makes later is the one the following stages use", () => {
@@ -306,5 +371,102 @@ describe("answer mode across a piece of work", () => {
     const first = currentStage(state);
     askModeQuestion(proj, first, "Chat", ["--single"]);
     expect(runStageAnswerMode(proj)).toMatchObject({ ask: true, mode: null });
+  });
+});
+
+// "Use your recommendations": never offered, recorded only when the person's
+// own words leave the questions to the agent for the later stages too. Later
+// stages read it and the step tells the agent to choose for them; it is the
+// person's own, so a teammate's never answers for them and a teammate's later
+// choice never ends it.
+const CHOOSE_FOR_ME_STAGE_LINE = "As you asked, I chose the recommended answers for <Stage>'s <N> questions: " +
+  "<question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
+const CHOOSE_FOR_ME_SOME_LINE = "As you asked, I chose the recommended answers for <N> of <Stage>'s questions: " +
+  "<question: choice; ...>. Say if you want any of them changed, or if you'd rather answer them yourself.";
+
+// This clone's shard of the record, renamed to another clone's, and back.
+function shardOf(state: string): string {
+  const audit = join(dirname(state), "audit");
+  const [shard] = readdirSync(audit).filter((name) => name.endsWith(".md"));
+  return join(audit, shard);
+}
+
+describe("Use your recommendations", () => {
+  test("the label reads as its way; its number does not, and a numbered reply names only the three offered", () => {
+    expect(answerModeFromReply("Use your recommendations")).toBe("recommended");
+    expect(answerModeFromReply("use your recommendations")).toBe("recommended");
+    expect(answerModeFromReply("4")).toBeNull();
+    expect(answerModeFromReply("1. Use your recommendations")).toBeNull();
+    expect(answerModeFromReply("3")).toBe("chat");
+  });
+
+  test("recorded once, later stages choose for them: the step says so, with both lines, and the start row records it", () => {
+    const { proj, state } = project();
+    const first = currentStage(state);
+    askModeQuestion(proj, first, "Use your recommendations", [], ["--later-stages"]);
+    const second = advance(proj, state);
+    const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
+    expect(next.status, next.out).toBe(0);
+    const note = String((next.directive as Record<string, unknown>).answer_mode_note ?? "");
+    expect(note).toContain("choosing for them");
+    expect(note).toContain("--on-instruction`, with no --message");
+    expect(note).toContain(CHOOSE_FOR_ME_STAGE_LINE);
+    expect(note).toContain(CHOOSE_FOR_ME_SOME_LINE);
+    expect(note).not.toContain("ask the person once how they want to answer them");
+    expect(resolveStageAnswerMode(proj)).toMatchObject({ mode: "recommended", ask: false, reused_from: first });
+    expect(stageStartedAnswerMode(proj, second)).toBe(`recommended (reused from ${first})`);
+    expect(modeQuestionCount(proj)).toBe(1);
+  });
+
+  // A live run: words that leave only this stage to the agent had no place in
+  // the note at the mode question, and the agent passed "Use your
+  // recommendations".
+  test("at the mode question the step gives words that leave only this stage a place: one of the three, nothing more", () => {
+    const { proj } = project();
+    const next = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: cliEnv() });
+    expect(next.status, next.out).toBe(0);
+    const note = String((next.directive as Record<string, unknown>).answer_mode_note ?? "");
+    expect(note).toContain("ask the person once how they want to answer them");
+    expect(note).toContain('"Use your recommendations" with --later-stages');
+    expect(note).toContain("and for only this stage one of the three, each with --on-instruction --message <id>");
+  });
+
+  test("their own Use your recommendations holds when a teammate's clone records another way after it", () => {
+    const { proj, state } = project();
+    const first = currentStage(state);
+    Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Bea Web"], cwd: proj });
+    askModeQuestion(proj, first, "Use your recommendations", [], ["--later-stages"]);
+    const own = shardOf(state);
+    const held = join(dirname(own), "aidlc-beahold-0123456789ab.md");
+    renameSync(own, held);
+    Bun.sleepSync(1100);
+    // Wes's clone, a second later: his rows, his name, Guide me.
+    appendAuditEntry("GATE_APPROVED", { Stage: first, "Git Name": "Wes Web" }, proj);
+    askModeQuestion(proj, first, "Guide me");
+    // Wes's rows went into a fresh shard of this clone's name: that file becomes his clone's.
+    renameSync(own, join(dirname(own), "aidlc-weshost-0123456789ab.md"));
+    renameSync(held, own);
+    expect(resolveStageAnswerMode(proj)).toMatchObject({ mode: "recommended", ask: false });
+  });
+
+  test("a teammate's Use your recommendations never answers for this person: the stage asks them", () => {
+    const { proj, state } = project();
+    const first = currentStage(state);
+    Bun.spawnSync({ cmd: ["git", "init", "-q"], cwd: proj });
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wes Web"], cwd: proj });
+    appendAuditEntry("GATE_APPROVED", { Stage: first, "Git Name": "Wes Web" }, proj);
+    askModeQuestion(proj, first, "Use your recommendations", [], ["--later-stages"]);
+    renameSync(shardOf(state), join(dirname(shardOf(state)), "aidlc-weshost-0123456789ab.md"));
+    Bun.spawnSync({ cmd: ["git", "config", "user.name", "Wren Web"], cwd: proj });
+    expect(resolveStageAnswerMode(proj)).toMatchObject({ mode: null, ask: true });
+  });
+
+  test("a mode question recorded before Question Kind existed is still known by its three offered ways", () => {
+    const { proj, state } = project();
+    const first = currentStage(state);
+    askModeQuestion(proj, first, "Chat");
+    advance(proj, state);
+    expect(runStageAnswerMode(proj)).toMatchObject({ ask: false, mode: "chat", reused_from: first });
   });
 });

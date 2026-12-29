@@ -71,6 +71,11 @@ less.
    - Not ready: a `Hook failures, the latest within the last day` warning
      means a hook ran into a failure it could not report at the time; the row
      names the reasons.
+   - Not ready (GitHub Copilot): a `Steps not passed to the agent` warning means steps AI-DLC worked out did
+     not reach the agent; the row says how many times, when, what can cause it, and what to do.
+   - Slow, not broken: a `Git start time` warning means this machine takes long to start git, so AI-DLC's steps
+     take longer on it. Run doctor again when the machine is quiet; if it still warns, allow more time on this
+     machine and show the row to whoever looks after it.
    - Not ready: a `Your replies are not being recorded: ...` warning means
      your answers are not reaching AI-DLC, so approvals will be refused later.
      Its fix line names the step for this tool.
@@ -208,6 +213,15 @@ Once Construction has started, say it in the chat ("from here on, build one
 unit at a time"): the agent switches it at once and says how to undo it, and
 the Units already finished keep their work. See
 [Construction order and execution](12-cli-commands.md#construction-order-and-execution).
+
+When a participant opens the facilitator's solo work in their own clone while
+the facilitator builds it, AI-DLC offers them an open Unit to take as their
+own, the whole work to carry on, or to follow along. When they take one, the
+facilitator's next step says so in one line ("<name> took checkout-ui; this
+session carries on with the rest, one Unit at a time, and you can ask to sign
+off each taken Unit's result yourself before it counts as done.") and
+the work carries on as team work, with nothing asked again. See
+[A second person on solo work](workshop-mode.md#a-second-person-on-solo-work-and-the-leads-sign-off).
 
 ---
 

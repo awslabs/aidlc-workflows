@@ -127,7 +127,7 @@ Discard parks each attempt; its snapshot remains
 recoverable with `{{INVOKE}} engine worktree restore --slug <slug>` in a
 separate restored checkout, never as current-attempt evidence. Do not spend a worker turn per unit: after
 `prepare`, run
-`check <unit> --check-cmd '<the convergence check the project runs>'` on every unit
+`check <unit>` on every unit
 FIRST. A unit already green needs no builder turn, but before putting it in
 `finalize --claimed`, dispatch code-generation's reviewer in that fresh
 worktree and record a terminal current-attempt `REVIEW_COMPLETED`. `finalize`
@@ -140,6 +140,13 @@ once that attempt's git code merge actually completed; if it did not (the
 attempt halted before finalizing), every `check` comes back red and the cheap
 path degrades gracefully to full re-dispatch rather than silently claiming
 unbuilt units.
+
+For either question below, the person chooses what happens next. When their
+reply neither says which one nor leaves it to you ("please continue", "ok", a
+question back), nothing is chosen yet: answer any question they asked, ask once
+in plain words which one they want, saying what each means for them and which
+you recommend, and wait. Their next reply answers that question: record what it
+means.
 
 **Halt-and-ask, impact-estimated variant (gated or unset mode, or bound exhausted, WITH
 a candidate fix identified):**
@@ -172,6 +179,13 @@ options:
   - label: Abort
     description: Stop here; the workflow can resume later.
 ```
+
+At a lead's project whose Units others take, a Unit the diagnosis names that
+someone else built and merged keeps "Retry with fix" (description: it is taken
+back and fixed here, on top of what they merged), with one more option beside
+it: **Send it back to <who built it> with this failure** (description: they get
+it back in the failure's own words, and it waits for them here). The step
+`next --stage code-generation --unit <unit>` returns says how to do either.
 
 Choose the variant by whether rung 2's classify-and-estimate step actually
 produced an impact-estimated candidate fix — never render the impact-estimated template's

@@ -38,25 +38,17 @@ import {
   withAuditLock,
 } from "./aidlc-lib.ts";
 
-export type TransactionOperation =
-  | { kind: "write"; path: string; data: string; mode?: number; expected?: string | "absent" }
-  | {
-      kind: "copy";
-      path: string;
-      source: string;
-      sourceHash: string;
-      mode?: number;
-      expected?: string | "absent";
-    }
-  | {
-      kind: "tree";
-      path: string;
-      source: string;
-      sourceHash: string;
-      expected?: string | "absent";
-    }
-  | { kind: "remove"; path: string; expected?: string }
-  | { kind: "symlink"; path: string; target: string; expected?: string | "absent" };
+export type TransactionOperation = {
+  path: string;
+  expected?: string;
+  expectedMode?: number;
+} & (
+  | { kind: "write"; data: string; mode?: number }
+  | { kind: "copy"; source: string; sourceHash: string; mode?: number }
+  | { kind: "tree"; source: string; sourceHash: string }
+  | { kind: "remove" }
+  | { kind: "symlink"; target: string }
+);
 
 export type TransactionPlan = {
   schemaVersion: 1;
@@ -292,9 +284,7 @@ function verifyPlan(plan: TransactionPlan, root: string): void {
     if (lstatSync(existing).dev !== rootDevice) {
       throw new Error(`${rel}: transaction destination crosses a filesystem boundary`);
     }
-    if (operation.expected && transactionState(target) !== operation.expected) {
-      throw new Error(`${rel}: source changed after planning`);
-    }
+    verifyExpectedState(operation, target, rel);
     if (operation.kind === "copy" || operation.kind === "tree") {
       if (!isAbsolute(operation.source)) throw new Error(`${rel}: copy source must be absolute`);
       const sourceStat = lstatSync(operation.source);
@@ -327,10 +317,10 @@ function verifyExpectedState(
   rel: string,
 ): void {
   if (
-    operation.expected !== undefined &&
-    transactionState(target) !== operation.expected
+    (operation.expected !== undefined && transactionState(target) !== operation.expected) ||
+    (operation.expectedMode !== undefined && (lstatSync(target).mode & 0o777) !== operation.expectedMode)
   ) {
-    throw new Error(`${rel}: source changed after planning`);
+    throw new TransactionTargetChangedError(rel);
   }
 }
 
@@ -373,6 +363,36 @@ function heldByLaterProcess(pid: number, recorded: unknown, ownerPath: string): 
   }
 }
 
+// Windows answers a read of a file its holder is deleting with an error, not
+// ENOENT, until the deleting handle closes. There a failed read is tried again
+// and only ENOENT changes its answer, so a lock still there stays unreadable.
+const VANISHING_LOCK_RETRY_MS = 10;
+const VANISHING_LOCK_WAIT_MS = 1_000;
+
+function readLockOwner(ownerPath: string, directory: boolean): string {
+  const read = (): string => {
+    if (directory && !lstatSync(ownerPath).isFile()) {
+      throw new Error("directory owner is not a regular file");
+    }
+    return readFileSync(ownerPath, "utf-8");
+  };
+  try {
+    return read();
+  } catch (error) {
+    if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code === "ENOENT") throw error;
+    for (const deadline = Date.now() + VANISHING_LOCK_WAIT_MS; Date.now() < deadline;) {
+      Bun.sleepSync(VANISHING_LOCK_RETRY_MS);
+      try {
+        read();
+        break;
+      } catch (again) {
+        if ((again as NodeJS.ErrnoException).code === "ENOENT") throw again;
+      }
+    }
+    throw error;
+  }
+}
+
 function clearStaleLock(lockPath: string): void {
   // The lock can go at any moment, since its holder may not share the local
   // gate (a release from before it): one look here, and a lock gone by the
@@ -388,10 +408,7 @@ function clearStaleLock(lockPath: string): void {
   let raw: string | null;
   let unfinished = false;
   try {
-    if (directory && !lstatSync(ownerPath).isFile()) {
-      throw new Error("directory owner is not a regular file");
-    }
-    raw = readFileSync(ownerPath, "utf-8");
+    raw = readLockOwner(ownerPath, directory);
   } catch (error) {
     const absent = (error as NodeJS.ErrnoException).code === "ENOENT";
     if (absent && (!directory || !pathExists(lockPath))) return;
@@ -543,6 +560,17 @@ export class TransactionBusyError extends TransactionLockStateError {
       "wait for it to finish, then run this command again.",
       cause,
     );
+  }
+}
+
+// A file the plan was made against changed before the plan was applied. A
+// commit that meets it rolls back first, so when it reaches a caller nothing of
+// the plan is applied; plugin sync and plugin select start again once on
+// exactly this class. Unlike the filesystem errors above it keeps the name
+// "Error", so a caller that prints the name or the stack shows a plain Error.
+export class TransactionTargetChangedError extends Error {
+  constructor(readonly path: string) {
+    super(`${path}: source changed after planning`);
   }
 }
 
@@ -722,6 +750,7 @@ export function assertTransactionFilesystem(path: string): void {
         fsyncSync(descriptor);
         const opened = fstatSync(descriptor);
         const current = lstatSync(candidate);
+        // No sync-upload allowance: a second link on a file the probe just made means the filesystem cannot be trusted.
         if (opened.dev !== current.dev || opened.ino !== current.ino || current.nlink !== 1) {
           throw new Error("the open descriptor does not identify the published file");
         }

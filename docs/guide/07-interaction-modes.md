@@ -81,9 +81,19 @@ still tells you, in one line, which mode it is using:
 Answering the way you chose earlier: Guide me. Say if you'd rather edit the file or chat.
 ```
 
+On a Unit's build you carried on from a teammate, the line names whose choice
+it is ("Answering the way Wes Web chose for this build: Guide me.").
+
 To change it, just say so ("let me edit the file this time"). The agent switches
 and later stages use your new choice. However you word your answer, the agent
 records the mode you meant, so you are not asked again because of the wording.
+
+You can also leave the questions to the agent for the rest of the work: say so, for example
+"use your recommended answers for the later stages too". At each later stage the agent then
+chooses the recommended answers and tells you in one line what it chose; say if you want any
+changed, or if you'd rather answer the questions yourself again. Approvals stay yours, and where
+the summary confirmation is on, the agent still reads the answers back for you to confirm before
+it writes the stage's documents.
 
 ---
 
@@ -146,7 +156,9 @@ choice the agent read and, for a change request, what you asked to change. A
 decision needs a reply from you after the question was shown (at a stage gate,
 one since the stage started that the agent names as your answer counts too,
 such as an approval you gave at the learnings question, when you sent it after
-the stage's output was last written). The agent cannot answer for you.
+the stage's output was last written, or your latest reply at the gate itself
+when the agent wrote to that output after it, as described below). The agent
+cannot answer for you.
 
 When you ask for changes at a stage gate, the audit trail records, as the
 revision feedback, the words your harness passed to the human-turn hook for
@@ -160,7 +172,7 @@ where it does not, the feedback is what the agent reports, as before. Like the
 human turn itself, this records what the prompt seam received, not who typed
 it.
 
-The gate requires an observed human-interaction seam: typing a prompt or answering a native question picker records a human turn (a `HUMAN_TURN` event) in the audit ledger, and approve (and any clarifying-question answer) refuses unless one was recorded since the last gate resolution, and a stage gate's approval or change request needs one sent since the stage started and after the gate was shown, or the message the agent names as your answer (for an approval, one you sent after the stage's output was last written: an earlier one did not see what you approve). This proves presence and ordering, not authorship of the later caller-supplied decision text; some harnesses expose no trusted prompt/widget content. On a harness whose picker does not record a human turn, type a short message once (for example "approve") so one is on record.
+The gate requires an observed human-interaction seam: typing a prompt or answering a native question picker records a human turn (a `HUMAN_TURN` event) in the audit ledger, and approve (and any clarifying-question answer) refuses unless one was recorded since the last gate resolution, and a stage gate's approval or change request needs one sent since the stage started and after the gate was shown, or the message the agent names as your answer (for an approval, one you sent after the stage's output was last written: an earlier one did not see what you approve; at a stage gate of the whole piece of work, your latest reply, sent with the gate on screen, also stands when the agent writes to the stage's output after it and before your next message, unless a review that finished after your reply is not ready or lists a finding as new or still open, and then the gate is shown to you again). This proves presence and ordering, not authorship of the later caller-supplied decision text; some harnesses expose no trusted prompt/widget content. On a harness whose picker does not record a human turn, type a short message once (for example "approve") so one is on record.
 
 The human-turn hook is activated only through the dispatcher's hook route;
 it does not authenticate who launched the dispatcher. Hooks and tool calls run

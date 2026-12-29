@@ -1,4 +1,4 @@
-// covers: function:unitReceiptOnlyStep, function:unitReviewStep, subcommand:aidlc-orchestrate:next, subcommand:aidlc-state:unit, audit:UNIT_COMPLETED
+// covers: function:unitReceiptOnlyStep, function:unitReviewStep, function:reviewVerdictStep, subcommand:aidlc-orchestrate:next, subcommand:aidlc-state:unit, audit:UNIT_COMPLETED
 //
 // Issue #2021: a new solo workflow (Construction Checkpoints on, unit-major,
 // autonomous) where the agent writes a Unit's files but never runs the Unit's
@@ -6,8 +6,14 @@
 // Unit's stage, so the agent looped. Each `next` here is recorded and the Unit
 // must leave its stage on the step `next` names.
 //
+// The same holds stage by stage with the Units built in parallel when the
+// work has a walking skeleton: its first Unit is walked through its stages
+// alone, as one Unit at a time walks them, so its receipts are owed the same
+// way. Without a skeleton the design stage runs as a wave, whose Units settle
+// through `unit complete --wave`, and no serial receipt is named.
+//
 // Mechanism: cli. Every step drives the real aidlc-state.ts, aidlc-log.ts and
-// aidlc-orchestrate.ts against a seeded unit-major Construction fixture.
+// aidlc-orchestrate.ts against a seeded Construction fixture.
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -19,6 +25,7 @@ import {
   cleanupTestProject,
   createOrchestrationTestProject,
   runOrchestrateNext,
+  seedAnsweredUnitQuestions,
   seedBoltDag,
   seededRecordDir,
   seededStateFile,
@@ -44,9 +51,18 @@ const COMPLETE = `unit complete --stage ${SLUG} --unit ${FIRST}`;
 const SEPARATOR = "\u2014";
 const STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"];
 
+// How Construction walks the Units: one at a time, or stage by stage with the
+// Units built in parallel, with or without a walking skeleton.
+type Walk = "unit-major" | "stage-major with skeleton" | "stage-major without skeleton";
+
 // The issue's workflow: classic, greenfield, solo, checkpoints on, unit-major,
-// serial, autonomous, in its first per-Unit stage.
-function state(reviewOverride: string | null): string {
+// serial, autonomous, in its first per-Unit stage. Stage by stage, the Units
+// are built in parallel (swarm); with the skeleton the walk has no autonomy
+// answer yet (it is offered after the skeleton's checkpoint), and without it
+// the answer is in, so no autonomy question comes first.
+function state(reviewOverride: string | null, walk: Walk = "unit-major"): string {
+  const stageMajor = walk !== "unit-major";
+  const autonomy = walk === "stage-major with skeleton" ? "" : "- **Construction Autonomy Mode**: autonomous\n";
   return `# AI-DLC State Tracking
 
 ## Project Information
@@ -57,13 +73,12 @@ function state(reviewOverride: string | null): string {
 
 ## Runtime State
 - **Revision Count**: 0
-- **Skeleton Stance**: off
-- **Construction Iteration**: unit-major
+- **Skeleton Stance**: ${walk === "stage-major with skeleton" ? "on" : "off"}
+- **Construction Iteration**: ${stageMajor ? "stage-major" : "unit-major"}
 - **Unit Ownership**: solo
 - **Construction Checkpoints**: enabled
-- **Construction Execution**: serial
-- **Construction Autonomy Mode**: autonomous
-${reviewOverride === null ? "" : `- **Review Override**: ${reviewOverride}\n`}
+- **Construction Execution**: ${stageMajor ? "swarm" : "serial"}
+${autonomy}${reviewOverride === null ? "" : `- **Review Override**: ${reviewOverride}\n`}
 ## Scope Configuration
 - **Stages to Execute**: all
 - **Stages to Skip**: none
@@ -115,38 +130,60 @@ function next(proj: string): Record<string, unknown> {
 
 // unit complete's artifact check is a subject here, so the suite-wide
 // artifact-guard skip is cleared per spawn, as in t260.
-function unitVerb(proj: string, action: string, unit: string): { rc: number; out: string } {
+function unitVerb(proj: string, action: string, unit: string, slug = SLUG): { rc: number; out: string } {
   const env = cleanEnv();
   delete env.AIDLC_SKIP_ARTIFACT_GUARD;
   const r = spawnSync(
     BUN,
-    [STATE, "unit", action, "--stage", SLUG, "--unit", unit, "--project-dir", proj],
+    [STATE, "unit", action, "--stage", slug, "--unit", unit, "--project-dir", proj],
     { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env },
   );
   return { rc: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
-function writeUnitArtifacts(proj: string, unit: string): void {
-  const dir = join(seededRecordDir(proj), "construction", unit, SLUG);
+function writeUnitArtifacts(proj: string, unit: string, slug = SLUG): void {
+  const dir = join(seededRecordDir(proj), "construction", unit, slug);
   mkdirSync(dir, { recursive: true });
-  for (const name of findStageBySlug(SLUG)!.produces ?? []) {
+  for (const name of findStageBySlug(slug)!.produces ?? []) {
     writeFileSync(join(dir, artifactFilename(name)), `# ${name}\n${unit} design\n`, "utf-8");
   }
 }
 
 // The Unit's review as the reviewer agent records it: the request, the review
-// file, then the verdict.
-function reviewThroughLog(proj: string, unit: string): void {
-  const reviewer = findStageBySlug(SLUG)!.reviewer!;
-  const args = ["review", "--stage", SLUG, "--reviewer", reviewer, "--unit", unit, "--iteration", "1"];
-  const requested = run(LOG, args, proj);
-  expect(requested.rc, requested.out).toBe(0);
-  const { reviewFile } = directiveOf(requested.out) as { reviewFile: string };
-  mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
-  writeFileSync(join(proj, reviewFile), `**Verdict:** READY\n**Reviewer:** ${reviewer}\n**Iteration:** 1\n\n` +
-    "### Findings\n\nNo blocking findings.\n");
-  const recorded = run(LOG, [...args, "--verdict", "READY"], proj);
-  expect(recorded.rc, recorded.out).toBe(0);
+// file, then the verdict, one pass per verdict. A NOT-READY pass names a
+// finding and the agent repairs a document before the next pass. Returns what
+// each verdict printed, in order.
+function reviewThroughLog(
+  proj: string,
+  unit: string,
+  verdicts: Array<"READY" | "NOT-READY"> = ["READY"],
+  slug = SLUG,
+): Array<Record<string, unknown>> {
+  const stage = findStageBySlug(slug)!;
+  const reviewer = stage.reviewer!;
+  const printed: Array<Record<string, unknown>> = [];
+  verdicts.forEach((verdict, index) => {
+    const iteration = String(index + 1);
+    const args = ["review", "--stage", slug, "--reviewer", reviewer, "--unit", unit, "--iteration", iteration];
+    const requested = run(LOG, args, proj);
+    expect(requested.rc, requested.out).toBe(0);
+    const { reviewFile } = directiveOf(requested.out) as { reviewFile: string };
+    mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
+    const findings = verdict === "READY"
+      ? "No blocking findings.\n"
+      : "| ID | Severity | Location | Finding | Required action | Status |\n|---|---|---|---|---|---|\n" +
+        `| R-0${iteration} | Major | ${artifactFilename(stage.produces![0])} | A rule is missing. | Add it. | New |\n`;
+    writeFileSync(join(proj, reviewFile), `**Verdict:** ${verdict}\n**Reviewer:** ${reviewer}\n**Iteration:** ${iteration}\n\n` +
+      `### Findings\n\n${findings}`);
+    const recorded = run(LOG, [...args, "--verdict", verdict], proj);
+    expect(recorded.rc, recorded.out).toBe(0);
+    printed.push(directiveOf(recorded.out));
+    if (verdict === "NOT-READY" && index < verdicts.length - 1) {
+      const repaired = join(seededRecordDir(proj), "construction", unit, slug, artifactFilename(stage.produces![0]));
+      writeFileSync(repaired, `# ${stage.produces![0]}\n${unit} design, repaired after pass ${iteration}\n`, "utf-8");
+    }
+  });
+  return printed;
 }
 
 let proj = "";
@@ -156,9 +193,9 @@ afterEach(() => {
   nexts = [];
 });
 
-function project(reviewOverride: string | null): string {
+function project(reviewOverride: string | null, walk: Walk = "unit-major"): string {
   proj = createOrchestrationTestProject();
-  writeFileSync(seededStateFile(proj), state(reviewOverride), "utf-8");
+  writeFileSync(seededStateFile(proj), state(reviewOverride, walk), "utf-8");
   seedBoltDag(proj, [FIRST, "orders-api"]);
   appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, proj);
   return proj;
@@ -266,5 +303,98 @@ describe("t-checkpoint-unit-receipt-step: reviews off, work genuinely left keeps
     const d = next(proj);
     expect(d.kind, nexts.join("\n")).toBe("run-stage");
     expect(d.unit).toBe(FIRST);
+  });
+});
+
+describe("t-checkpoint-unit-receipt-step: stage by stage, the walking skeleton's first Unit done without receipts", () => {
+  const NO_FURTHER_PASS = /^No further review pass follows: run `[^`]*orchestrate next` and follow the step it returns/;
+
+  // The agent's turn on the skeleton's first Unit: it writes the files and
+  // gets the review, but runs no receipt.
+  function skeletonBody(verdicts: Array<"READY" | "NOT-READY">): Array<Record<string, unknown>> {
+    project(null, "stage-major with skeleton");
+    const first = next(proj);
+    expect(first.kind, nexts.join("\n")).toBe("run-stage");
+    expect(first.stage).toBe(SLUG);
+    expect(first.unit).toBe(FIRST);
+    expect(first.wave, nexts.join("\n")).toBeUndefined();
+    writeUnitArtifacts(proj, FIRST);
+    return reviewThroughLog(proj, FIRST, verdicts);
+  }
+
+  test("files and a READY review: the verdict's step names next", () => {
+    const [verdict] = skeletonBody(["READY"]);
+    expect(String(verdict.agent_note), nexts.join("\n")).toMatch(NO_FURTHER_PASS);
+  });
+
+  test("files and a READY review: next names start then complete, and the Unit moves on", () => {
+    skeletonBody(["READY"]);
+    followStep(next(proj), [START, COMPLETE]);
+  });
+
+  // classic caps its reviews at advisory, so a NOT-READY already ends the
+  // Unit's review passes, as it does one Unit at a time.
+  test("files and NOT-READY at both review passes: each verdict's step names what follows", () => {
+    const [firstPass, lastPass] = skeletonBody(["NOT-READY", "NOT-READY"]);
+    expect(String(firstPass.agent_note), nexts.join("\n")).toMatch(NO_FURTHER_PASS);
+    expect(String(lastPass.agent_note), nexts.join("\n")).toMatch(NO_FURTHER_PASS);
+  });
+
+  test("files and NOT-READY at both review passes: next names start then complete, and the Unit moves on", () => {
+    skeletonBody(["NOT-READY", "NOT-READY"]);
+    followStep(next(proj), [START, COMPLETE]);
+  });
+
+  test("the Unit already started: the verdict's step names its completion, then next", () => {
+    project(null, "stage-major with skeleton");
+    expect(next(proj).unit, nexts.join("\n")).toBe(FIRST);
+    const started = unitVerb(proj, "start", FIRST);
+    expect(started.rc, started.out).toBe(0);
+    writeUnitArtifacts(proj, FIRST);
+    const [verdict] = reviewThroughLog(proj, FIRST);
+    expect(String(verdict.agent_note), nexts.join("\n")).toMatch(
+      new RegExp(`^No further review pass follows: record this Unit's completion with \`[^\`]*${COMPLETE}\`, then run \`[^\`]*orchestrate next\``),
+    );
+    followStep(next(proj), [COMPLETE]);
+  });
+
+  test("the same Unit's next design stage: the verdict's step names next, and next names its start then complete", () => {
+    const NEXT_SLUG = "nfr-requirements";
+    project(null, "stage-major with skeleton");
+    expect(next(proj).unit, nexts.join("\n")).toBe(FIRST);
+    writeUnitArtifacts(proj, FIRST);
+    reviewThroughLog(proj, FIRST);
+    for (const action of ["start", "complete"]) {
+      const result = unitVerb(proj, action, FIRST);
+      expect(result.rc, result.out).toBe(0);
+    }
+    const second = next(proj);
+    expect(second.kind, nexts.join("\n")).toBe("run-stage");
+    expect(second.stage, nexts.join("\n")).toBe(NEXT_SLUG);
+    expect(second.unit).toBe(FIRST);
+    writeUnitArtifacts(proj, FIRST, NEXT_SLUG);
+    const [verdict] = reviewThroughLog(proj, FIRST, ["READY"], NEXT_SLUG);
+    expect(String(verdict.agent_note), nexts.join("\n")).toMatch(NO_FURTHER_PASS);
+    const step = next(proj);
+    expect(step.kind, nexts.join("\n")).toBe("print");
+    expect(String(step.message), nexts.join("\n")).toContain(`unit start --stage ${NEXT_SLUG} --unit ${FIRST}`);
+    expect(String(step.message), nexts.join("\n")).toContain(`unit complete --stage ${NEXT_SLUG} --unit ${FIRST}`);
+  });
+
+  test("without a walking skeleton the stage runs as a wave: no serial receipt is named", () => {
+    project(null, "stage-major without skeleton");
+    seedAnsweredUnitQuestions(proj, SLUG, [FIRST, "orders-api"]);
+    const first = next(proj);
+    expect(first.kind, nexts.join("\n")).toBe("run-stage");
+    expect(first.stage).toBe(SLUG);
+    expect(first.wave, nexts.join("\n")).toBeDefined();
+    writeUnitArtifacts(proj, FIRST);
+    const [verdict] = reviewThroughLog(proj, FIRST);
+    expect(verdict.agent_note, nexts.join("\n")).toBeUndefined();
+    const after = next(proj);
+    expect(after.kind, nexts.join("\n")).toBe("run-stage");
+    const entries = (after.wave as { entries: Array<{ unit: string; completion_required: boolean }> } | undefined)?.entries ?? [];
+    expect(entries.find((entry) => entry.unit === FIRST)?.completion_required, nexts.join("\n")).toBe(true);
+    expect(JSON.stringify(after), nexts.join("\n")).not.toContain(START);
   });
 });
