@@ -23,6 +23,8 @@ consumes:
     required: false
   - artifact: entities
     required: false
+  - artifact: frontend-components
+    required: false
   - artifact: contract-summary
     required: false
   - artifact: performance-design
@@ -35,6 +37,14 @@ consumes:
     required: true
   - artifact: requirements
     required: true
+  - artifact: mockups
+    required: false
+  - artifact: interaction-spec
+    required: false
+  - artifact: design-system-mapping
+    required: false
+  - artifact: accessibility-checklist
+    required: false
 requires_stage:
   - units-generation
   - functional-design
@@ -80,7 +90,7 @@ outputs: application code + code-generation-plan.md, code-generation-questions.m
 ### Step 1: Read All Unit Artifacts
 
 Read all design artifacts for the current unit:
-- Functional design from `<record>/construction/{unit-name}/functional-design/` (if exists)
+- Functional design from `<record>/construction/{unit-name}/functional-design/` (if exists), including `frontend-components.md` for a Unit with a user interface: the component design that realises its `UX` decisions
 - NFR requirements from `<record>/construction/{unit-name}/nfr-requirements/` (if exists)
 - NFR design from `<record>/construction/{unit-name}/nfr-design/` (if exists)
 - Infrastructure design from `<record>/construction/{unit-name}/infrastructure-design/` (if exists)
@@ -89,6 +99,7 @@ Read all design artifacts for the current unit:
 - Unit definition from `<record>/inception/units-generation/unit-of-work.md` (if exists)
 - Story map from `<record>/inception/units-generation/unit-of-work-story-map.md` (if exists)
 - Requirements from `<record>/inception/requirements-analysis/requirements.md` (if exists)
+- The approved experience from `<record>/inception/refined-mockups/`: `interaction-spec.md`, `design-system-mapping.md`, `accessibility-checklist.md` and `mockups.md` (if they exist); the `UX{x}.{y}.{n}` decisions of this unit's stories are inputs the plan implements
 
 Incremental scopes (bugfix, poc, refactor, security-patch, infra) and the
 zero-Unit `express` scope skip Units Generation by design. When those inputs
@@ -118,7 +129,8 @@ When the directive already carries `plan_approval.status: "approved"`, this plan
 Create a detailed code generation plan at
 `<code-generation-record>/code-generation-plan.md` with checkboxes for each
 implementation step. Include story-to-code-step traceability — map each plan
-step back to the user story it implements.
+step back to the user story it implements, and to the `UX` experience decisions
+it implements when `interaction-spec.md` has them.
 
 Plan should cover (as applicable to the unit):
 - [ ] Business logic implementation
@@ -226,6 +238,9 @@ Every run command in this file MUST be scoped to this unit only, using exact
 test file paths or an exact unit filter. A bare project-wide command like
 `npm test` is not acceptable. Build and Test executes every unit's commands,
 so an unscoped command would rerun the whole suite once per unit.
+Write each command to run as written from the workspace root, with any
+folder it needs inside the command and never in a note beside it: the
+review and Build and Test run it exactly as recorded.
 Built side by side, this Unit has its own copy of the project with none of
 the other Units of its batch in it: plan code and tests that pass with this
 Unit's code, the Units it depends on, and the project as it stands.
@@ -262,6 +277,18 @@ more line, the count first:
 
 ```
 - Adds: <how many data-model elements no requirement asks for, then their names>; see Assumptions
+```
+
+The question shows the `Touches` line whole, or only the plan's path where a
+question box is too small for it. It cuts every other Summary line at 200
+characters.
+
+When the Unit implements `UX` experience decisions, the Summary gets one more
+line, the count first, then in words the few decisions that shape the screens
+most, each with its ID. Keep it under 200 characters:
+
+```
+- Experience: <7 decisions, among them one-page sign-in (UX1.1.1) and a failed save keeps what you typed (UX1.1.2)>
 ```
 
 ### Step 3: Plan Approval
@@ -456,43 +483,15 @@ its context. The delegation prompt below carries everything it needs.
 
 The aidlc-developer-agent persona and its knowledge are loaded automatically by the named agent. Do NOT manually inject the persona in the prompt.
 
-Include in the delegation prompt:
-- First, verbatim and unedited, the output of
-  `bun {{HARNESS_DIR}}/tools/aidlc-testing-posture.ts brief --unit
-  <directive.unit>` (or `--stage-level` for a zero-Unit directive). Its first
-  line is the exact target marker (`AIDLC-UNIT: <directive.unit>` or
-  `AIDLC-STAGE: code-generation`), which identifies the target for the
-  dispatch; its second line is
-  `AIDLC-TESTING-CONTRACT: <contract_sha256>` from the current plan's Testing
-  Contract. With its fence on, the plan-approval guard rejects a missing,
-  different, or stale hash. Do not write either marker yourself and do not repeat either marker
-  for contextual dependencies.
+Include in the delegation prompt (the step's plan note says how the developer gets the
+plan and its test instructions; for a step with no plan note, start the message with the
+output of `bun {{HARNESS_DIR}}/tools/aidlc-testing-posture.ts brief --unit <directive.unit>`
+(or `--stage-level` for a zero-Unit directive), word for word):
 - Design artifacts for the CURRENT UNIT ONLY (not all units)
 - A 1-2 line summary of each inception-phase artifact with its file path (requirements summary, stories summary, domain design summary) — the subagent can Read specific files if it needs full content
-- The current plan and unit-test-instructions.md are already in that output:
-  the plan with a terminal `## Review` appendix removed (when a review recorded under the
-  earlier protocol left one), task markers reset to `[ ]`, and spacing
-  normalized; the instructions byte for byte. The plan is also this stage's
-  review artifact; the review itself lives in its record, not in the plan. Only
-  what was fingerprinted was approved. After a permitted content-change
-  continuation, use the updated brief without describing the edits as approved.
-  The excluded appendix is never work to execute. With its fence on, the
-  plan-approval guard refuses a handoff that quotes it. Do not read the
-  plan file into the prompt yourself; the subagent ticks its progress in the
-  plan file, not in the prompt. When a build of this plan was interrupted and
-  the plan is unchanged since that build started, the output also carries a
-  `## Progress before the interruption`
-  section after its two marker lines: the steps done (the ones the plan file
-  ticks or, with none ticked, the ones whose named files changed since the build
-  started), any file a done step names that is not in the project (the step may
-  say not to add it: redo the step only if it should have made that file), and
-  the step to continue at. When neither says what is done (no tick, and no step
-  naming a file the engine can check), that section says the build wrote code
-  and the plan marks none of its steps: check each step against the project,
-  tick the box of each one that is done, and carry on from the first that is not
 - Project workspace details (languages, frameworks, conventions from aidlc-state.md)
 - Instructions to execute each plan step sequentially and mark checkboxes as
-  completed, starting where that progress section says when the output has one.
+  completed, starting where the brief's progress section says when it has one.
   Task markers are excluded from the approval fingerprint, so ticking
   a box never changes the content binding; other edits follow Step 3's
   after-approval rules
@@ -582,15 +581,21 @@ source instead. Its Step 5 files are
 Create
 `<code-generation-record>/traceability.json` by running
 `{{INVOKE}} engine sensor-traceability --stage code-generation --output-path <that path> --write-upstream`:
-it lists every assigned AC, detailed `NFRx.y`, and `BRx.y` (or direct `FR` /
-`NFR` IDs when incremental scope skipped the design chain), each with a `GAP`
-row; a requirement with sub-requirements is traced through its `FR{n}.{m}` IDs
-and needs no row of its own. Set each row's `status` and `target`: every `OK` target
+it lists every assigned AC, detailed `NFRx.y`, `BRx.y`, and `UX{x}.{y}.{n}`
+experience decision of this Unit's stories (or direct `FR` / `NFR` IDs when
+incremental scope skipped the design chain), each with a `GAP` row; a
+requirement with sub-requirements is traced through its `FR{n}.{m}` IDs and
+needs no row of its own. Set each row's `status` and `target`: every `OK` target
 must be one existing workspace-relative implementation or test file. When the
 person asks to leave planned work out of this build (for example "skip the
 remaining stories"), do it: list each item they left out as `Deferred` (not
 built in this Unit), with their words as its `target`, and carry on; the
-approved plan stays as it is, and the approval says what was left out:
+approved plan stays as it is, and the approval says what was left out.
+An `N/A` row takes its reason as its `target`; to hand the ID to another Unit,
+name that Unit on its own as the `target`, its directory or `U{n}` ID and
+nothing else (for example `u2-profile`). That Unit must be on the story's row
+in `unit-of-work-story-map.md`, and the ID counts as built only when that Unit
+builds it, so Build and Test lists it as uncovered if no Unit did:
 
 ```json
 {

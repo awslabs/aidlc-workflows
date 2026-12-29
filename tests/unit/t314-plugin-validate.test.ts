@@ -305,6 +305,88 @@ describe("t314 standalone plugin validator", () => {
     );
   });
 
+  test("a plugin's templates are flat lowercase artifact files with `##` headings; markers and shapeless ones are warned", () => {
+    const root = fixture();
+    const manifestPath = join(root, ".aidlc-plugin", "plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as {
+      aidlc: { rulesLevel?: string; contributes: Record<string, string> };
+    };
+    manifest.aidlc.contributes.memory = "memory/";
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf-8");
+
+    const memoryFindings = (kind: "errors" | "warnings") =>
+      validatePluginRoot(root)[kind].filter((finding) => finding.rule === "memory-template")
+        .map((finding) => `${finding.file} ${finding.rule}`).sort();
+
+    // A well-formed template: no error, no warning, and no rulesLevel needed
+    // (the level belongs to rules.md alone).
+    write(join(root, "memory", "templates", "integration-test-plan.md"), "# Plan\n\n## Scope\n\n## Branch Coverage\n");
+    expect(validatePluginRoot(root).errors).toEqual([]);
+    expect(memoryFindings("warnings")).toEqual([]);
+
+    // Not a flat lowercase <artifact>.md: refused.
+    write(join(root, "memory", "templates", "Bad Name.md"), "## Scope\n");
+    expect(validatePluginRoot(root).errors).toContainEqual(
+      expect.objectContaining({ rule: "memory-template", file: "memory/templates/Bad Name.md" }),
+    );
+    rmSync(join(root, "memory", "templates", "Bad Name.md"));
+    write(join(root, "memory", "templates", "nested", "plan.md"), "## Scope\n");
+    expect(validatePluginRoot(root).errors).toContainEqual(
+      expect.objectContaining({ rule: "memory-template", file: "memory/templates/nested/plan.md" }),
+    );
+    rmSync(join(root, "memory", "templates", "nested"), { recursive: true });
+
+    // A questions/timestamp marker is never shape-checked; a template without
+    // `##` headings requires nothing. Both are authoring smells, said once.
+    write(join(root, "memory", "templates", "stage-questions.md"), "## Asked\n");
+    write(join(root, "memory", "templates", "shapeless.md"), "just prose, no headings\n");
+    expect(validatePluginRoot(root).errors).toEqual([]);
+    expect(memoryFindings("warnings")).toEqual([
+      "memory/templates/shapeless.md memory-template",
+      "memory/templates/stage-questions.md memory-template",
+    ]);
+  });
+
+  test("templates: OS and editor files are skipped, other non-Markdown files and misnamed or core-document templates are named", () => {
+    const root = fixture();
+    const manifestPath = join(root, ".aidlc-plugin", "plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as {
+      aidlc: { contributes: Record<string, string> };
+    };
+    manifest.aidlc.contributes.memory = "memory/";
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf-8");
+    const templateWarnings = () =>
+      validatePluginRoot(root).warnings.filter((finding) => finding.rule === "memory-template")
+        .map((finding) => finding.file).sort();
+    write(join(root, "memory", "templates", "integration-test-plan.md"), "# Plan\n\n## Scope\n");
+
+    // macOS Finder and an empty-folder keeper never block validate.
+    write(join(root, "memory", "templates", ".DS_Store"), "\u0000\u0000");
+    write(join(root, "memory", "templates", ".gitkeep"), "");
+    expect(validatePluginRoot(root).errors).toEqual([]);
+    expect(templateWarnings()).toEqual([]);
+
+    // Any other non-Markdown file is named once, since sync does not place it.
+    write(join(root, "memory", "templates", "notes.txt"), "x\n");
+    expect(validatePluginRoot(root).errors).toEqual([]);
+    expect(templateWarnings()).toEqual(["memory/templates/notes.txt"]);
+    rmSync(join(root, "memory", "templates", "notes.txt"));
+
+    // A template is found by the file its artifact writes.
+    write(join(root, "memory", "templates", "build-test-results.md"), "## Results\n");
+    expect(validatePluginRoot(root).warnings).toContainEqual(
+      expect.objectContaining({ rule: "memory-template", file: "memory/templates/build-test-results.md" }),
+    );
+    rmSync(join(root, "memory", "templates", "build-test-results.md"));
+
+    // A core stage's own document is allowed and named: it sets that
+    // document's whole shape in every space.
+    write(join(root, "memory", "templates", "requirements.md"), "## 개요\n\n## 기능 요구사항\n");
+    const core = validatePluginRoot(root).warnings.find((finding) => finding.file === "memory/templates/requirements.md");
+    expect(validatePluginRoot(root).errors).toEqual([]);
+    expect(core?.message).toContain("Requirements Analysis");
+  });
+
   test("dependencies name core and at most one base plugin, with a range npm can read", () => {
     const withDependencies = (dependencies: string[]): string[] => {
       const root = fixture();
@@ -319,6 +401,31 @@ describe("t314 standalone plugin validator", () => {
     expect(withDependencies(["core", "zeta@^1.2.0"])).toEqual([]);
     expect(withDependencies(["zeta@1.x || >=2.1.0 <3"])).toEqual([]);
     expect(withDependencies(["core", "zeta"])).toEqual([]);
+    // A range on core is an engine requirement sync checks against the
+    // installed AI-DLC; offline validate accepts any range npm can read.
+    expect(withDependencies(["core@>=2.11.4"])).toEqual([]);
+    expect(withDependencies(["core@>=2.11.0 <2.12.0", "zeta@^1.2.0"])).toEqual([]);
+    expect(withDependencies(["core@banana"])).toEqual([
+      'manifest dependencies: "core@banana" has a version range npm cannot read, such as "^1.2.0" or ">=1.2.0 <2.0.0"',
+    ]);
+    // Sync judges a core range against release versions, a preview build
+    // counting as the stable it was built after: a range naming a preview
+    // version is read, and warned, since only a release can meet it; a
+    // base's range may name one freely.
+    for (const range of ["2.6.0-preview.20260101.1", ">=2.6.0-preview.1 <3", "1.0.0 - 2.6.0-rc.1", ">=2.11.5--rc.1"]) {
+      const root = fixture();
+      const manifestPath = join(root, ".aidlc-plugin", "plugin.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
+      manifest.dependencies = [`core@${range}`];
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf-8");
+      const result = validatePluginRoot(root);
+      expect(result.errors.filter((finding) => finding.message.startsWith("manifest dependencies")), range).toEqual([]);
+      expect(result.warnings.map((finding) => finding.message), range).toContain(
+        `manifest dependencies: "core@${range}" names a preview version, but a core range is met by release versions (a preview build counts as the stable release it was built after), so a range only a preview could meet holds the plugin everywhere`,
+      );
+    }
+    expect(withDependencies(["core@1.0.0 - 2.6.0"])).toEqual([]);
+    expect(withDependencies(["core", "zeta@^1.2.0-beta.1"])).toEqual([]);
     expect(withDependencies(["core", "zeta", "mid@^1.0.0"])).toEqual([
       "manifest dependencies name more than one base plugin (zeta, mid)",
     ]);

@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -101,4 +101,17 @@ test("an answer the agent wrote and no script applied yet keeps the check from p
     expect([r.status, JSON.parse(r.stdout).check.pending]).toEqual([1, [{ file: `local/${file}`, run: run_ }]]);
     expect(existsSync(join(dir, "local", file))).toBe(true);
   }
+});
+
+test("discard leaves a folder alone whose local/ is a link, and the folder it points at", () => {
+  const dir = mkdtempSync(join(tmpdir(), "finish-test-"));
+  const other = mkdtempSync(join(tmpdir(), "finish-other-"));
+  writeFileSync(join(other, "keep.txt"), "the person's own file");
+  writeFileSync(join(other, "redaction-map.json"), map("Contoso"));
+  writeFileSync(join(dir, "safe.json"), "{}");
+  symlinkSync(other, join(dir, "local"), process.platform === "win32" ? "junction" : "dir");
+  const r = run(dir, ["--discard", "--out", dir]);
+  expect([r.status, JSON.parse(r.stdout).ok]).toEqual([2, false]);
+  expect(readdirSync(other).sort()).toEqual(["keep.txt", "redaction-map.json"]);
+  expect(existsSync(join(dir, "safe.json"))).toBe(true);
 });

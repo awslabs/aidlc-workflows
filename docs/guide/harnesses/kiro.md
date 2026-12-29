@@ -23,12 +23,12 @@ AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05,
 ([Root Integrations and Ownership](../18-install-and-lifecycle.md#root-integrations-and-ownership)).
 
 > [!IMPORTANT]
-> **Run AI-DLC on Kiro with Claude Opus 4.8.** The conductor drives a
+> **Run AI-DLC on Kiro with Claude Opus 5.5.** The conductor drives a
 > multi-step ritual per stage — clarifying questions, artifact generation, a
-> reviewer pass, the learnings ritual, then the approval gate. Opus 4.8
+> reviewer pass, the learnings ritual, then the approval gate. Opus 5.5
 > follows the full ritual and pauses correctly at every gate. Weaker models
 > skip optional steps (the reviewer pass and the learnings ritual) and may
-> rush gates. Set the chat model to **Claude Opus 4.8** before starting a
+> rush gates. Set the chat model to **Claude Opus 5.5** before starting a
 > workflow.
 
 ## Prerequisites
@@ -37,7 +37,7 @@ AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05,
   (`kiro-cli --version`), signed in. These are the oldest builds this
   distribution has been checked on. `/aidlc --doctor` warns when the
   `kiro-cli` on the PATH is older; it cannot read the Kiro IDE version.
-- **Claude Opus 4.8** selected as the chat model (see the note above)
+- **Claude Opus 5.5** selected as the chat model (see the note above)
 - **bun** only when generating or running the source/development `dist/`
   projection or the versioned manual-copy runtime. Native installs are
   self-contained.
@@ -113,9 +113,18 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+The brackets and unsetopt nomatch are for zsh, which otherwise skips the whole removal when one pattern finds no file.
+
+Safe on fresh installs; required over an install from v2.5.56 or earlier.
+
+The copy replaces .kiro/settings/cli.json; keep the project's own first.
+
+The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .kiro/, not inside it.
+
 ```bash
 mkdir -p your-project/.kiro your-project/aidlc
-# Safe on fresh installs; required when upgrading from v2.5.56 or earlier.
 for retired_hook in \
   audit-logger block mint runtime-compile stop sync-statusline \
   enforce-approval-gate plan-approval-guard review-freeze state-transition-guard \
@@ -126,20 +135,44 @@ do
     "your-project/.kiro/hooks/aidlc-${retired_hook}.json" \
     "your-project/.kiro/hooks/aidlc-${retired_hook}.kiro.hook"
 done
-rm -f \
+(unsetopt nomatch 2>/dev/null; rm -f \
   your-project/.kiro/agents/aidlc.json \
   your-project/.kiro/agents/aidlc-*-agent.json \
-  your-project/.kiro/hooks/aidlc-*.kiro.hook
-# The copy replaces .kiro/settings/cli.json; keep the project's own first.
+  your-project/.kiro/hooks/aidlc-*.kiro.hook)
 if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.before-aidlc ]; then
   cp your-project/.kiro/settings/cli.json your-project/cli.json.before-aidlc
 fi
 cp -R "$RUNTIME_ROOT/kiro-ide/.kiro/." your-project/.kiro/
-cp -R "$RUNTIME_ROOT/kiro-ide/aidlc/." your-project/aidlc/     # the workspace shell (spaces/default/memory) — a sibling of .kiro/, not inside it
-cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro
+cp -R "$RUNTIME_ROOT/kiro-ide/aidlc/." your-project/aidlc/
+(cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro)
 ```
 
-The first removal loop is the v2.5.57 hook-name migration. The second removes
+To move a project set up this way to a newer release, do not run the block
+again: its copy replaces `.kiro/tools/data/harness.json`, where the project
+keeps its plugin choices and setup answers, and your changes to the files it
+copies, without saying it reset them. Set `RUNTIME_ROOT` to the newer
+release's extracted `runtime/` directory and run only the setup command, from
+the project folder:
+
+```bash
+bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT"
+```
+
+It brings the project's AI-DLC files to that release and keeps the plugin
+choices and setup answers. It removes the AI-DLC files that release no longer
+ships and names them, so the removals in the copy block are not needed; if a
+change you made to an AI-DLC file conflicts with the refresh, it changes
+nothing and names the file. With no `--harness` it refreshes the one harness
+the project has; in a project that also has another harness, such as Claude
+Code's, it changes nothing and asks for one: add `--harness kiro-ide`, which
+releases before 2.11.4 also read as Kiro. This needs a project whose
+setup command ran on AI-DLC 2.11.0 or later; on 2.11.0, answer `y` if it asks
+to initialize the project, then run it once more, so that the newer release's
+own tool checks the setup. A project copied from an earlier release, or one
+whose setup command never ran, runs the whole block; that copy turns every
+plugin back on, so turn off again any you had turned off.
+
+In the copy block, the first removal loop is the v2.5.57 hook-name migration. The second removes
 Kiro CLI-format agent JSON shipped by older distributions and the IDE 0.x
 `.kiro.hook` registrations, which Kiro IDE 1.x never executes. An overlay copy
 cannot delete retired files. The copy also replaces `.kiro/settings/cli.json`,
@@ -150,10 +183,10 @@ than overwrite a copy that differs from the shipped one, and `--force` replaces
 it. Keep your own Kiro CLI settings in the user-level `~/.kiro/settings/cli.json`
 instead: Kiro CLI reads that file too, and the project file wins only for the
 keys it sets.
-If the project kept settings in `.kiro/settings/cli.json`, the block above saves
+If the project kept settings in `.kiro/settings/cli.json`, the copy block saves
 them as `cli.json.before-aidlc` so you can move them there; a copy saved by an
 earlier run is kept, so running the block again never writes over it. Each run
-puts AI-DLC's `.kiro/settings/cli.json` back, so make later changes in the
+of the block puts AI-DLC's `.kiro/settings/cli.json` back, so make later changes in the
 user-level file. Both removals are
 no-ops on a fresh install. After that cleanup, the
 `cp -R <src>/. <dst>/` form copies the tree **contents** whether
@@ -179,7 +212,7 @@ runs the same commands, as `aidlc ...`, with no card too. Any other
 a backtick, `>`, `<`, `&`, `@(`, `@{`, or a line break show Kiro's card first.
 When the work you ask AI-DLC to start, or the change you ask it to make to the
 plan, holds one of them, the agent passes your words through a file it writes in
-`aidlc/.aidlc-request-text/` instead, so those words put no card in front of
+`aidlc/.aidlc-engine/request-text/` instead, so those words put no card in front of
 you.
 
 Framework developers who
@@ -189,7 +222,7 @@ ignored local `dist/kiro-ide/` output instead.
 
 The shipped `.gitignore` carries the workspace's commit/ignore split: the
 per-user cursors (`aidlc/active-space`, `aidlc/spaces/*/intents/active-intent`)
-and machine-local runtime (`aidlc/.aidlc-clone-id`, `runtime-graph.json`, sensor
+and machine-local runtime (`aidlc/.aidlc-engine/clone-id`, `runtime-graph.json`, sensor
 caches, `spaces/*/knowledge/.sources.local.json`) stay untracked, while the
 shared records — method memory, state, audit shards, artifacts — travel with
 git. The last line, the copy's own setup, adds those lines and AI-DLC's part of
@@ -375,6 +408,16 @@ a workflow. It does not change which AI-DLC checkpoints stop for you.
   `/permissions` → **Policies**, where Kiro offers it: **approve for me** works
   as in Kiro IDE, Kiro keeps the choice for this project, and the status line
   shows **approve for me** while it is on.
+- A command Approve for me blocks does not run, and Kiro shows no card for
+  it. For example, when a team rule says to push after every commit, the
+  agent runs `git push` as its own step, and Kiro can block that push to a
+  shared branch. When the blocked command also held other steps, such as an
+  edit or a commit, the `aidlc` agent runs those on their own, then names the
+  blocked command and stops. To let it through, run it yourself in a terminal
+  in the project folder, or switch to Accept file changes or Supervised (in
+  Kiro CLI 2.36 or later, turn approve for me off under `/permissions` →
+  **Policies**) and ask the agent to try again: Kiro then asks you to
+  **Allow** it.
 - In Supervised and Accept file changes (Autopilot), Kiro asks you to **Allow**
   any command that the `aidlc` agent does not already allow, such as your
   project's test command, a `git push` or a recursive delete. Your own commands
@@ -384,8 +427,9 @@ a workflow. It does not change which AI-DLC checkpoints stop for you.
   or a substitution (`>`, `&&`, `$(...)`), so an allowed AI-DLC command cannot
   be stretched into another. Kiro also asks before the two AI-DLC commands
   held back on purpose (see [Native channel](#native-channel-recommended)).
-- In Kiro CLI (its v3 engine), when a side-by-side build's workers or
-  reviewers ask, Kiro gathers their requests in a "tool approval pending" box;
+- In Kiro CLI (its v3 engine), when an agent AI-DLC hands work to asks (a
+  stage's helper, or a side-by-side build's workers and reviewers), Kiro
+  gathers their requests in a "tool approval pending" box;
   (f) **Approve all pending and auto-approve future subagent requests** lets
   them run whatever they ask without asking you, reviewers that start later
   included, though on Kiro CLI 3.1.0 you may see that box again later in the
@@ -633,8 +677,19 @@ AI-DLC records the model and effort in `aidlc.settings.json` and writes
 `.kiro/agents/aidlc-architecture-reviewer-agent.md`; a Unit's reviewer copy
 keeps them. Kiro reads them when it next dispatches the agent, in a chat that
 is already open too. The model must be one your Kiro offers
-(`kiro-cli chat --list-models`, or Kiro IDE's model picker): one it does not
-offer can fail that agent's dispatch. An effort the model does not take runs
+(`kiro-cli chat --list-models`, or Kiro IDE's model picker): Kiro runs an
+agent whose model it does not offer on your chat's model, with that agent's
+effort, and shows no warning (measured on Kiro CLI 3.3.0 and Kiro IDE
+1.4.178). `aidlc config models`, `aidlc config models --check` and
+`aidlc doctor` compare the agent models with the list of the account
+`kiro-cli` is signed in to and name one that is not in it. When that list
+cannot be read (`kiro-cli` not found, not signed in, or offline),
+`config models` says it could not check, and doctor says so with `--verbose`.
+`config models` prints each such line as a `Note:`, or as a `Warning:` line
+with `--quiet`; with `--json` the check is `agentModels` and its lines are in
+`notes`, under `models` when the run writes files or plans to (`--dry-run`),
+and at the top of `data` for `--check` and an unchanged policy.
+An effort the model does not take runs
 at the model's own default, and an agent given a model but no effort runs at
 that model's default effort, not your chat's. `--model default` and
 `--effort default` take them out again. A preset or a group effort
@@ -720,7 +775,7 @@ is **Command Prompt**, Kiro hands AI-DLC a command's reply only when the
 command finishes within a second (Command Prompt has no shell integration, so
 Kiro reads the result one second after sending the command and shows exit code
 -1 for every run). Most AI-DLC steps take longer. So in Command Prompt every
-AI-DLC command prints one line first, `AI-DLC reply: aidlc/.aidlc-sessions/replies/<id>.txt`,
+AI-DLC command prints one line first, `AI-DLC reply: aidlc/.aidlc-engine/sessions/replies/<id>.txt`,
 and writes its reply to that file as well as to the terminal; when Kiro cuts
 the result off at that line or later in the reply, the agent goes on from the
 file instead of running the command again (the newest twenty replies are kept,
@@ -869,7 +924,7 @@ See [Porting to a New Harness](../../harness-engineering/09-porting-to-a-new-har
 ## Kiro CLI (V2)
 
 > [!NOTE]
-> AI-DLC on Kiro CLI works best with **Claude Opus 4.8**, which requires a
+> AI-DLC on Kiro CLI works best with **Claude Opus 5.5**, which requires a
 > **paid Kiro plan**. On weaker models the conductor may skip optional stage
 > steps (reviewer pass, learnings ritual) or rush approval gates. The
 > Kiro distribution is documented in the
@@ -880,8 +935,8 @@ See [Porting to a New Harness](../../harness-engineering/09-porting-to-a-new-har
 > kiro-v2`), which pins no Kiro engine; start it with `kiro-cli --v2` (Kiro CLI 2.21.4 or later; for an older one, see
 > [Kiro CLI (V2) prerequisites](#kiro-cli-v2-prerequisites)). The
 > interactive `aidlc config` lists it as Kiro CLI (V2); when it detects Kiro
-> CLI 2.24.1 or later, it makes it the default over Kiro, except in Kiro IDE's
-> own terminal, where Kiro leads. For Kiro's v3 engine on Kiro CLI 2.24.1 or
+> CLI 2.24.1 or later, it makes Kiro the default over it, and you take Kiro CLI
+> (V2) by its number. For Kiro's v3 engine on Kiro CLI 2.24.1 or
 > later, use the Kiro harness (`--harness kiro`), listed as Kiro: it runs in
 > Kiro CLI (started with `kiro-cli --v3`) as well as Kiro IDE. In an existing
 > Kiro CLI (V2) project, `aidlc config --harness kiro` switches `.kiro/` to it
@@ -970,28 +1025,59 @@ Download and extract a specific release's `aidlc-copy-runtime-X.Y.Z.tar.gz` as d
 [Install and Lifecycle: Copy Channel](../18-install-and-lifecycle.md#copy-channel),
 then set `RUNTIME_ROOT` to the extracted `runtime/` directory.
 
+The copy replaces .kiro/settings/cli.json; keep the project's own first.
+
+Leave .kiro/settings/mcp.json to config, which merges it.
+
+The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+The aidlc/ folder is the workspace shell (spaces/default/memory): a sibling of .kiro/, not inside it.
+
 ```bash
 mkdir -p your-project/.kiro your-project/aidlc
-# The copy replaces .kiro/settings/cli.json; keep the project's own first.
 if [ -f your-project/.kiro/settings/cli.json ] && [ ! -f your-project/cli.json.before-aidlc ]; then
   cp your-project/.kiro/settings/cli.json your-project/cli.json.before-aidlc
 fi
-# Leave .kiro/settings/mcp.json to config, which merges it.
 if kiro_copy="$(mktemp -d)"; then
   cp -R "$RUNTIME_ROOT/kiro/.kiro/." "$kiro_copy/"
   rm -f "$kiro_copy/settings/mcp.json"
   cp -R "$kiro_copy/." your-project/.kiro/
   rm -rf "$kiro_copy"
 fi
-cp -R "$RUNTIME_ROOT/kiro/aidlc/." your-project/aidlc/    # the workspace shell (spaces/default/memory) — a sibling of .kiro/, not inside it
-cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro-v2
+cp -R "$RUNTIME_ROOT/kiro/aidlc/." your-project/aidlc/
+(cd your-project && bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT" --harness kiro-v2)
 ```
 
-The copy replaces `.kiro/settings/cli.json`, which sets `chat.defaultAgent` to
-`aidlc`, and each run puts AI-DLC's file back. Keep your own Kiro CLI settings
+To move a project set up this way to a newer release, do not run the block
+again: its copy replaces `.kiro/tools/data/harness.json`, where the project
+keeps its plugin choices and setup answers, and your changes to the files it
+copies, without saying it reset them; at a terminal the setup then asks the
+Models question again. Set `RUNTIME_ROOT` to the newer release's extracted
+`runtime/` directory and run only the setup command, from the project folder:
+
+```bash
+bun .kiro/tools/aidlc.ts config --from "$RUNTIME_ROOT"
+```
+
+It brings the project's AI-DLC files to that release and keeps the plugin
+choices and setup answers. It removes the AI-DLC files that release no longer
+ships and names them; if a change you made to an AI-DLC file conflicts with
+the refresh, it changes nothing and names the file. With no `--harness` it
+refreshes the one harness the project has; in a project that also has another
+harness, such as Claude Code's, it changes nothing and asks for one: add `--harness kiro-v2` when the
+project is on AI-DLC 2.11.4 or later, and `--harness kiro` when it is on
+2.11.3 or earlier or a 2.11.4 preview of 2026-11-04 or 2026-11-05. This needs a
+project whose setup command ran on AI-DLC 2.11.0 or later; on 2.11.0, answer
+`y` if it asks to initialize the project, then run it once more, so that the
+newer release's own tool checks the setup. A project copied from an earlier
+release, or one whose setup command never ran, runs the whole block; that
+copy turns every plugin back on, so turn off again any you had turned off.
+
+The copy block replaces `.kiro/settings/cli.json`, which sets `chat.defaultAgent` to
+`aidlc`, and each run of the block puts AI-DLC's file back. Keep your own Kiro CLI settings
 in the user-level `~/.kiro/settings/cli.json` instead: Kiro CLI reads that file
 too, and the project file wins only for the keys it sets. If the project kept
-settings in `.kiro/settings/cli.json`, the block above saves them as
+settings in `.kiro/settings/cli.json`, the copy block saves them as
 `cli.json.before-aidlc` so you can move them there; a copy saved by an earlier
 run is kept, so running the block again never writes over it. The block copies
 `.kiro/` through a temporary folder without `settings/mcp.json`, so a project's
@@ -1011,7 +1097,7 @@ ignored local `dist/kiro/` output instead.
 
 The shipped `.gitignore` carries the workspace's commit/ignore split: the
 per-user cursors (`aidlc/active-space`, `aidlc/spaces/*/intents/active-intent`)
-and machine-local runtime (`aidlc/.aidlc-clone-id`, `runtime-graph.json`, sensor
+and machine-local runtime (`aidlc/.aidlc-engine/clone-id`, `runtime-graph.json`, sensor
 caches, `spaces/*/knowledge/.sources.local.json`) stay untracked, while the
 shared records — method memory, state, audit shards, artifacts — travel with
 git. The last line, the copy's own setup, adds those lines and AI-DLC's part of
@@ -1175,9 +1261,10 @@ top-level dot entry, and anything outside the project, still ask. Your
 project's own test and build commands (`bun test`, `npm test`, `pytest`, and so
 on), a `git push` and a recursive delete still ask, so you see each one before
 it runs. In a side-by-side build the workers and reviewers run the test command
-you approved through AI-DLC's own `swarm check`, which does not ask. When a
-side-by-side build's workers or reviewers ask, Kiro gathers their requests in a
-"tool approval pending" box; choosing (f) **Approve all pending and
+you approved through AI-DLC's own `swarm check`, which does not ask. When an
+agent AI-DLC hands work to asks (a stage's helper, or a side-by-side build's
+workers and reviewers), Kiro gathers their requests in a "tool approval
+pending" box; choosing (f) **Approve all pending and
 auto-approve future subagent requests** there lets them run whatever they ask
 without asking you, reviewers that start later included, though on Kiro CLI
 3.1.0 you may see that box again later in the same chat, for example after you
@@ -1215,7 +1302,11 @@ Kiro said nothing about it on screen. After that, the hooks run on v3 too.
 `aidlc doctor --verbose` counts those agent JSON files as upgraded by Kiro, not as
 your changes, and a refresh keeps them as Kiro left them except where
 [Refresh Safety](../18-install-and-lifecycle.md#refresh-safety) says
-otherwise. To undo the upgrade, first run `kiro-cli settings
+otherwise. AI-DLC tells Kiro's upgrade of an agent file from your own edit by
+the backup beside it. Keep the backups, and commit them with the upgraded agent
+files so every clone of the project has them: an upgraded file with no backup
+beside it counts as your own change, and `aidlc config` stops rather than
+replace it. To undo the upgrade, first run `kiro-cli settings
 chat.enableAutoAgentUpgrade false`, or Kiro upgrades the files again at its
 next start on v3, then rename each agent JSON file's newest backup (the highest
 `.json.bak.N`, or `.json.bak` when there is no other) back to `.json`, and

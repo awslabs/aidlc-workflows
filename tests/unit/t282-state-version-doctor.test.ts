@@ -100,8 +100,17 @@ describe("t282 state-version doctor gate", () => {
     expect(out).not.toMatch(/state version current/);
   });
 
+  // Team work that records where its home is says 9 (an older AI-DLC stops at
+  // it); this build reads it as current and the row names the version it read.
+  test("a v9 state, team work's, passes the state-version row and says 9", () => {
+    const { out } = runDoctor("9");
+    expect(out).toMatch(/State Version: 9/);
+    expect(out).not.toMatch(/State Version: 8/);
+    expect(out).not.toMatch(/state version compatible/);
+  });
+
   // Doctor must classify malformed and future numeric versions the SAME way the
-  // runtime guard does (both call the shared classifyStateVersion in aidlc-lib).
+  // runtime guard does (both call the shared classifyStateVersion in aidlc-state-upgrade).
   // Malformed values must NOT receive stale-version wording, and future values
   // must receive upgrade guidance (not archive-and-reinit).
   test("a MALFORMED (non-numeric) state fails the readable row, not the past-version row", () => {
@@ -112,15 +121,17 @@ describe("t282 state-version doctor gate", () => {
     expect(status).not.toBe(0);
   });
 
-  test("a FUTURE (v9) state fails the compatible row with upgrade guidance, not archive-and-reinit", () => {
-    const { status, out } = runDoctor("9");
+  test("a FUTURE (v10) state fails the compatible row with the step that carries it on, not archive-and-reinit", () => {
+    const { status, out } = runDoctor("10");
     expect(out).toMatch(/state version compatible/);
     expect(out).not.toMatch(/state version current/);
-    expect(out).toMatch(/is newer than the current/);
-    expect(out).toMatch(/Upgrade the framework/);
-    // The past-version's archive path template ('mv aidlc aidlc.v9-archive')
-    // MUST NOT appear — that would be the wrong remediation for a future state.
-    expect(out).not.toMatch(/aidlc\.v9-archive/);
+    // The release that writes it and this install's one step, in plain words.
+    expect(out).toContain("This plan was set up with a newer AI-DLC");
+    expect(out).toContain("To carry on");
+    expect(out).not.toMatch(/Upgrade the framework|state schema/);
+    // The past-version's archive path template ('mv aidlc aidlc.v10-archive')
+    // MUST NOT appear: that would be the wrong remediation for a future state.
+    expect(out).not.toMatch(/aidlc\.v10-archive/);
     expect(status).not.toBe(0);
   });
 
@@ -193,6 +204,14 @@ describe("t282 runtime state-version guard (next / report)", () => {
     expect(r.kind).not.toBe("error");
   });
 
+  test("a v9 state, team work's, is NOT blocked by `next` or `report`", () => {
+    for (const sub of ["next", "report"]) {
+      const r = runOrchestrate(sub, "9");
+      expect(r.out, sub).not.toMatch(/is newer than the current/);
+      expect(r.out, sub).not.toMatch(/Incompatible workflow state/);
+    }
+  });
+
   // Runtime must align with `--doctor`, which rejects a state whose version is
   // missing, empty, or unparseable - not only an explicit stale one. Assertions
   // pin the EXACT remediation branch, not generic wording, so a future regression
@@ -240,14 +259,15 @@ describe("t282 runtime state-version guard (next / report)", () => {
     expect(r.out).toMatch(UNPARSEABLE);
   });
 
-  // A FUTURE numeric schema (v9) is incompatible with THIS build's v8 graph, but
-  // it does not "predate" v8 — it must be reported as newer, with upgrade (not
-  // archive-and-reinit) guidance.
-  test("`next` refuses a FUTURE (v9) state as newer, not as predating v8", () => {
-    const r = runOrchestrate("next", "9");
-    expect(r.kind).toBe("error");
-    expect(r.out).toMatch(/State Version 9 is newer than the current/);
-    expect(r.out).not.toMatch(/predates the current/);
+  // A FUTURE numeric schema (v10; this build reads 8 and 9) is one this build
+  // cannot read, but it does not "predate" v8: a copied project hears that a
+  // newer AI-DLC wrote it and its own step to carry on (t-newer-work-update-offer
+  // owns the native offer).
+  test("`next` on a FUTURE (v10) state names the newer release and the step, not a past-version refusal", () => {
+    const r = runOrchestrate("next", "10");
+    expect(r.kind).toBe("print");
+    expect(r.out).toContain("This plan was set up with a newer AI-DLC");
+    expect(r.out).not.toMatch(/predates the current|Upgrade the framework/);
   });
 
   // A parser that captures only the first non-whitespace token accepts anything
@@ -279,7 +299,8 @@ describe("t282 runtime state-version guard (next / report)", () => {
   });
 });
 
-// All three refusals point at doctor. The pointer must name the harness's own
+// The past and unparseable refusals point at doctor (a newer state names its own
+// step instead). The pointer must name the harness's own
 // skill prefix: Codex routes `$aidlc`, so a literal `/aidlc --doctor` sends a
 // Codex user to a command their harness does not have.
 describe("t282 state-version refusals name doctor through the harness skill prefix", () => {
@@ -298,7 +319,7 @@ describe("t282 state-version refusals name doctor through the harness skill pref
     });
     return `${res.stdout ?? ""}${res.stderr ?? ""}`;
   };
-  for (const [branch, version] of [["past", "6"], ["future", "9"], ["unparseable", "8 garbage"]]) {
+  for (const [branch, version] of [["past", "6"], ["unparseable", "8 garbage"]]) {
     test(`the ${branch} refusal says $aidlc --doctor on Codex and /aidlc --doctor on Claude`, () => {
       const codex = nextOn(CODEX_ORCH, version);
       expect(codex).toContain("Run `$aidlc --doctor`");
@@ -311,7 +332,6 @@ describe("t282 state-version refusals name doctor through the harness skill pref
 // The real records 2.1.x to 2.3.0 wrote (Project Root made relative), brought
 // up by main's engine the first time it reads them.
 const V7 = join(REPO_ROOT, "tests", "fixtures", "state-v7");
-const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
 
 function v7Project(fixture: string, withDesign = false): { proj: string; state: string; record: string } {
   const proj = createOrchestrationTestProject();
@@ -375,15 +395,10 @@ describe("t282 a v7 record is brought up in place and resumes", () => {
     const { proj } = v7Project("aidlc-state-2.1.7-units-approved.md");
     // The 2.1.7 audit holds no STAGE_STARTED for Delivery Planning here, so every add
     // since the record began counts; the bring-up row is the only one.
+    // That `next` makes the backward jump itself and hands Contract Design's step.
     const r = engine(proj, ["next"]);
-    const message = String(r.directive.message ?? "");
-    expect(r.directive.kind).toBe("print");
-    expect(message).toMatch(/--target contract-design --direction backward/);
-    const jump = spawnSync(BUN, [JUMP, "execute", "--target", "contract-design", "--direction", "backward", "--scope", "workshop"], {
-      cwd: proj, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
-      env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
-    });
-    expect(jump.status, `${jump.stdout}${jump.stderr}`).toBe(0);
+    expect(r.directive.kind, r.out).not.toBe("print");
+    expect(r.directive.stage, r.out).toBe("contract-design");
     const now = readFileSync(seededStateFile(proj), "utf-8");
     expect(now).toMatch(/^- \[-\] contract-design \u2014 EXECUTE$/m);
     expect(now).toMatch(/^- \*\*Current Stage\*\*: contract-design$/m);

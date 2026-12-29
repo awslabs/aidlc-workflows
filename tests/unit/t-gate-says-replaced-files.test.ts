@@ -1,5 +1,6 @@
 // covers: subcommand:aidlc-orchestrate:report, subcommand:aidlc-orchestrate:next, subcommand:aidlc-bolt:checkpoint
-// covers: function:broughtFilesChanged, function:broughtFilesLine, function:unheardBroughtFilesLine, function:workStartSourceBaseline
+// covers: function:broughtFilesChanged, function:broughtFilesLine, function:unheardBroughtFilesLine, function:workStartSourceBaseline, function:remoteBranchCopies
+// covers: function:keepParkListing, subcommand:aidlc-orchestrate:park, subcommand:aidlc-state:unpark
 //
 // The build replaced the README the person brought and nothing on screen said
 // so (t51, P182). The gate that approves Code Generation now says once which
@@ -10,20 +11,34 @@
 // work started is not theirs; nothing is said when the engine cannot know. Built
 // Unit by Unit, a Unit's approval names what that Unit changed and puts it back
 // as that Unit found it. The gate itself is unchanged: no refusal, no question,
-// no step.
+// no step. After a git pull, a teammate's files are not the build's change: a
+// file exactly as the branch the person's branch tracks holds it, as merged
+// here, is not named, and one the build changed on top of the teammate's copy
+// is put back as the teammate left it. A submodule a teammate moved, pulled and
+// updated, is read the same way, at the commit that branch records for it.
+// What the person changed, or asked the agent for, while they had paused the
+// work themselves during the build is theirs: it is not named, and a file of
+// theirs the build changed again after the resume is named with no way back
+// that takes out their edit.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import {
   AIDLC_SRC, cleanupTestProject, createTestProject, runOrchestrateNext, seedAidlcMemory, seedBoltDag, seededRecordDir, seededStateFile,
+  toPortablePath,
 } from "../harness/fixtures.ts";
 import { createCodeGenerationProject, reply, reviewText, runNamed, stageDir, writePlan } from "../harness/code-generation-states.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { broughtFilesChanged, broughtFilesLine, withWayBack } from "../../dist/claude/.claude/tools/aidlc-brought-files.ts";
+import { driveCodeGeneration, teammateTakes } from "../harness/early-start.ts";
+import { cleanupTeamBuild, shellHook } from "../harness/team-build.ts";
 import {
-  artifactFilename, findStageBySlug, latestMainWorkflowStageRunFloorForProject, reviewArtifactFingerprint, sourceBaselineAuditFields,
-  workspaceBaselineStageSlugs,
+  addPendingPersonLines, artifactFilename, committedTextSha256, findStageBySlug, latestMainWorkflowStageRunFloorForProject, reviewArtifactFingerprint,
+  sourceBaselineAuditFields, workspaceBaselineStageSlugs,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -32,6 +47,7 @@ import {
 process.env.AIDLC_DISABLE_SENSORS = "1";
 
 setDefaultTimeout(600_000);
+afterEach(cleanupTeamBuild);
 const created: string[] = [];
 afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
@@ -65,6 +81,9 @@ function next(proj: string, env: NodeJS.ProcessEnv = chat(CHAT_A)): Record<strin
 
 interface Setup {
   type?: "Greenfield" | "Brownfield";
+  policy?: "strict" | "relaxed" | "off";
+  // The project is a folder (shop/) of its repository, as a monorepo's package is.
+  folder?: boolean;
   // The person's files, there when the work starts.
   brought: Record<string, string>;
   git?: boolean;
@@ -72,13 +91,26 @@ interface Setup {
   uncommitted?: string[];
   // Added after the work started and before the build (a teammate's, an earlier attempt's).
   later?: Record<string, string>;
+  // Brought files git stops tracking before the work starts, kept on disk as last committed.
+  untracked?: string[];
+  // A submodule at web with these files, from its own team remote, there when the work starts.
+  web?: Record<string, string>;
+  // Plan approval on, as bugfix ships it: the work stops at the code plan's question instead of beginning the build.
+  planApproval?: "on";
 }
 
 // A poc project at Code Generation with plan approval off (t51's path), its
 // work started over the person's files and the build begun.
 function atBuild(setup: Setup): string {
-  const proj = createCodeGenerationProject("off", "off");
+  let proj = createCodeGenerationProject(setup.policy ?? "off", setup.planApproval ?? "off");
   created.push(proj);
+  let root = proj;
+  if (setup.folder) {
+    root = toPortablePath(realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-repo-"))));
+    created.push(root);
+    renameSync(proj, join(root, "shop"));
+    proj = join(root, "shop");
+  }
   const stateFile = seededStateFile(proj);
   writeFileSync(stateFile, readFileSync(stateFile, "utf-8")
     .replace("- **Project Type**: Brownfield", `- **Project Type**: ${setup.type ?? "Greenfield"}`)
@@ -89,9 +121,26 @@ function atBuild(setup: Setup): string {
     writeFileSync(join(proj, path), text, "utf-8");
   }
   if (setup.git) {
-    git(proj, ["init", "-q"]);
+    git(root, ["init", "-q"]);
     git(proj, ["add", "-A", "--", ...Object.keys(setup.brought).filter((path) => !setup.uncommitted?.includes(path))]);
     git(proj, ["commit", "-qm", "the person's files"]);
+    if (setup.untracked) {
+      git(proj, ["rm", "-q", "--cached", "--", ...setup.untracked]);
+      git(proj, ["commit", "-qm", "stop tracking them"]);
+    }
+    if (setup.web) {
+      const web = `${proj}-web`;
+      created.push(web, `${web}.git`);
+      write(web, setup.web);
+      git(web, ["init", "-q"]);
+      git(web, ["add", "-A"]);
+      git(web, ["commit", "-qm", "the web page"]);
+      git(web, ["init", "-q", "--bare", `${web}.git`]);
+      git(web, ["remote", "add", "origin", `${web}.git`]);
+      git(web, ["push", "-q", "-u", "origin", "HEAD"]);
+      git(proj, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", toPortablePath(`${web}.git`), "web"]);
+      git(proj, ["commit", "-qm", "the web page as a submodule"]);
+    }
   }
   appendAuditEntry("WORKFLOW_STARTED", { Scope: "poc", ...sourceBaselineAuditFields(proj, workspaceBaselineStageSlugs()) }, proj);
   for (const [path, text] of Object.entries(setup.later ?? {})) {
@@ -102,7 +151,7 @@ function atBuild(setup: Setup): string {
   next(proj);
   writePlan(proj);
   const step = next(proj);
-  expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe("run-stage");
+  expect(step.kind, JSON.stringify(step).slice(0, 600)).toBe(setup.planApproval === "on" ? "ask" : "run-stage");
   return proj;
 }
 
@@ -368,6 +417,31 @@ describe("t-gate-says-replaced-files", () => {
 // fixture: one solo intent in Construction, Units alpha and beta.
 const UNIT_STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation"];
 
+// A team's build whose repo sits beside the workspace (x2783-s8): the way back
+// names the folder the repo is in, read from the workspace, as git needs it.
+describe("t-gate-says-replaced-files for a repo beside the workspace", () => {
+  test("the command puts the file back from the workspace, in the folder repos.local.json puts the repo", () => {
+    const ws = createTestProject();
+    created.push(ws);
+    const outside = join(dirname(ws), `${basename(ws)}-alerts-web`);
+    created.push(outside);
+    mkdirSync(outside, { recursive: true });
+    git(outside, ["init", "-q"]);
+    writeFileSync(join(outside, "README.md"), README, "utf-8");
+    git(outside, ["add", "-A"]);
+    git(outside, ["commit", "-qm", "the team's files"]);
+    // The content the build replaced, as the walk hashes it.
+    const sha = committedTextSha256(Buffer.from(README, "utf-8"));
+    writeFileSync(join(ws, "repos.json"), `${JSON.stringify({ repos: [{ name: "alerts-web", path: "../alerts-web" }] })}\n`, "utf-8");
+    writeFileSync(join(ws, "aidlc", "repos.local.json"), `${JSON.stringify({ repos: [{ name: "alerts-web", path: `../${basename(outside)}` }] })}\n`, "utf-8");
+    writeFileSync(join(outside, "README.md"), "# Replaced\n", "utf-8");
+    const line = broughtFilesLine(withWayBack(ws, [{ repo: "alerts-web", path: "README.md", deleted: false, sha }]));
+    expect(line).toContain(`To put it back, run \`git -C ../${basename(outside)} checkout HEAD -- README.md\`.`);
+    git(ws, ["-C", `../${basename(outside)}`, "checkout", "HEAD", "--", "README.md"]);
+    expect(readFileSync(join(outside, "README.md"), "utf-8")).toBe(README);
+  });
+});
+
 function checkpointProject(review: "none" | "advisory" = "none"): string {
   const p = createTestProject();
   created.push(p);
@@ -516,6 +590,24 @@ describe("t-gate-says-replaced-files at a Unit checkpoint", () => {
     );
     expect(String(following.narration ?? "")).not.toContain("you had before this work started");
     expect(told(next(p))).not.toContain("you had before this work started");
+  });
+
+  // On Claude Code's interactive CLI no step hands the agent a line kept for the person's reply, so the Unit's own
+  // question shows it: the shell hook after the call that asks it, right above its box.
+  test("on Claude Code's interactive CLI the shell hook after the Unit checkpoint's question shows a line kept for the reply, once", () => {
+    const p = checkpointProject();
+    recordCommand(p);
+    cover(p, "alpha");
+    expect((next(p) as { construction_checkpoint?: { unit: string } }).construction_checkpoint?.unit).toBe("alpha");
+    const kept = "The plan this build follows was closed by its lead. Your build is still here: carry it on, or tell me and I will hand it back.";
+    expect(addPendingPersonLines(p, CHAT_A, [kept], { forReply: true })).toBe(true);
+    const cli = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1", ...chat(CHAT_A, { CLAUDE_CODE_ENTRYPOINT: "cli" }) };
+    const verified = tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", "verify"], cli);
+    expect(verified.verified, JSON.stringify(verified)).toBe(true);
+    const asked = tool(p, "bolt", ["checkpoint", "--unit", "alpha", "--kind", "unit", "--action", "ask", "--session", CHAT_A], cli);
+    expect(JSON.stringify(asked)).not.toContain(kept);
+    expect(shellHook(p, cli, CHAT_A)).toBe(JSON.stringify({ systemMessage: kept }));
+    expect(shellHook(p, cli, CHAT_A)).toBe("");
   });
 });
 
@@ -667,3 +759,551 @@ describe("t-gate-says-replaced-files: a later Unit's approval puts back only tha
     );
   });
 });
+
+// The person pauses the work themselves during the build (/aidlc park) and
+// asks the agent for an edit in the project, which AI-DLC's guard lets
+// through; they pick the work up again and the build goes on.
+describe("t-gate-says-replaced-files: what the person changed while they had paused the work", () => {
+  const PERSON = { ...process.env, ...chat(CHAT_A) };
+  const LICENSE = "MIT\n";
+
+  // The agent's file write, through AI-DLC's PreToolUse hooks as Claude Code fires them: they let it through.
+  function agentWrites(proj: string, rel: string, text: string): void {
+    const input = { hook_event_name: "PreToolUse", session_id: CHAT_A, cwd: proj, tool_name: "Write", tool_input: { file_path: join(proj, rel), content: text } };
+    const r = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+      cwd: proj, encoding: "utf-8", input: JSON.stringify(input), timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      env: { ...PERSON, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    write(proj, { [rel]: text });
+  }
+
+  // The person's `/aidlc park`, run as the engine names it for them; or the agent's own park, with no word of theirs.
+  function parks(proj: string, theirs = true): void {
+    if (theirs) expect(reply(proj, "/aidlc park", CHAT_A).status).toBe(0);
+    tool(proj, "orchestrate", ["park", ...(theirs ? ["--person-asked"] : [])], PERSON);
+    expect(readFileSync(seededStateFile(proj), "utf-8").includes("- **Parked By**: person")).toBe(theirs);
+  }
+
+  // `/aidlc --resume`: the pause lifted.
+  function resumes(proj: string): void {
+    expect(reply(proj, "/aidlc --resume", CHAT_A).status).toBe(0);
+    tool(proj, "state", ["unpark"], PERSON);
+    expect(readFileSync(seededStateFile(proj), "utf-8")).not.toContain("- **Parked**:");
+  }
+
+  // Their Approve Plan, recorded as the agent records it; the step that begins the build.
+  function approvesPlan(proj: string): void {
+    expect(next(proj).ask_type).toBe("plan-approval");
+    expect(reply(proj, "Approve Plan", CHAT_A).status).toBe(0);
+    tool(proj, "log", ["answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", "Approve Plan"], PERSON);
+    expect(next(proj).kind).toBe("run-stage");
+  }
+
+  const pauseListings = (proj: string): string[] => {
+    try {
+      return readdirSync(join(seededRecordDir(proj), ".aidlc-engine", "brought-files"))
+        .filter((name) => name.startsWith("paused-")).map((name) => join(seededRecordDir(proj), ".aidlc-engine", "brought-files", name));
+    } catch {
+      return [];
+    }
+  };
+
+  const ASKED = `${README}\nPrices are kept in cents.\n`;
+
+  test("paused at the code plan question: an edit of theirs to a file the plan does not name is not named after the build", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(proj);
+    agentWrites(proj, "README.md", ASKED);
+    resumes(proj);
+    approvesPlan(proj);
+    const gate = openGate(proj);
+    expect(said(gate)).toContain("Code Generation is ready for your review.");
+    expect(said(gate)).not.toContain("README.md");
+    expect(readFileSync(join(proj, "README.md"), "utf-8")).toBe(ASKED);
+  });
+
+  test("a file deleted while paused, and one changed in a second pause during the build, are not named", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README, LICENSE, "CHANGELOG.md": "# Changelog\n" } });
+    parks(proj);
+    const rm = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+      cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: CHAT_A, cwd: proj, tool_name: "Bash", tool_input: { command: "rm LICENSE" } }),
+      env: { ...PERSON, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
+    });
+    expect(rm.status, `${rm.stdout}${rm.stderr}`).toBe(0);
+    unlinkSync(join(proj, "LICENSE"));
+    resumes(proj);
+    approvesPlan(proj);
+    parks(proj);
+    agentWrites(proj, "CHANGELOG.md", "# Changelog\n\n- Zero is a price.\n");
+    resumes(proj);
+    expect(next(proj).kind).toBe("run-stage");
+    const gate = openGate(proj);
+    expect(said(gate)).not.toContain("LICENSE");
+    expect(said(gate)).not.toContain("CHANGELOG.md");
+  });
+
+  test("a file they edited while paused and the build changed again: said in its own sentence, with no way back that takes out their edit", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README, LICENSE } });
+    parks(proj);
+    agentWrites(proj, "README.md", ASKED);
+    resumes(proj);
+    approvesPlan(proj);
+    write(proj, { "README.md": `${ASKED}\nformatPrice(0) is $0.00.\n`, LICENSE: "MIT, 2026\n" });
+    const line = said(openGate(proj));
+    expect(line).toContain("The build changed LICENSE, a file you had before this work started. To put it back, run `git checkout HEAD -- LICENSE`.");
+    expect(line).toContain(
+      "The build also changed README.md, after the edit you made to it while the work was paused. " +
+        "Your edit was never saved in git, so putting the file back from git would remove your edit too.",
+    );
+    expect(line).not.toContain("-- README.md");
+  });
+
+  test("said alone, and with no git", () => {
+    const alone = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(alone);
+    agentWrites(alone, "README.md", ASKED);
+    resumes(alone);
+    approvesPlan(alone);
+    write(alone, { "README.md": `${ASKED}\nformatPrice(0) is $0.00.\n` });
+    expect(said(openGate(alone))).toContain(
+      "The build changed README.md, after the edit you made to it while the work was paused. " +
+        "Your edit was never saved in git, so putting the file back from git would remove your edit too.",
+    );
+
+    const noGit = atBuild({ planApproval: "on", brought: { "README.md": README } });
+    parks(noGit);
+    agentWrites(noGit, "README.md", ASKED);
+    resumes(noGit);
+    approvesPlan(noGit);
+    write(noGit, { "README.md": `${ASKED}\nformatPrice(0) is $0.00.\n` });
+    expect(said(openGate(noGit))).toContain(
+      "The build changed README.md, after the edit you made to it while the work was paused. There is no saved copy to go back to.",
+    );
+  });
+
+  test("their edit committed while paused and changed again by the build: the command gives back their version", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(proj);
+    agentWrites(proj, "README.md", ASKED);
+    git(proj, ["add", "--", "README.md"]);
+    git(proj, ["commit", "-qm", "the person's note"]);
+    resumes(proj);
+    approvesPlan(proj);
+    write(proj, { "README.md": `${ASKED}\nformatPrice(0) is $0.00.\n` });
+    expect(said(openGate(proj))).toContain(
+      "The build changed README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+    git(proj, ["checkout", "HEAD", "--", "README.md"]);
+    expect(readFileSync(join(proj, "README.md"), "utf-8")).toBe(ASKED);
+  });
+
+  test("a file the build changed before the pause and they edited while paused is named as before", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    approvesPlan(proj);
+    write(proj, { "README.md": "# The app's own\n" });
+    parks(proj);
+    agentWrites(proj, "README.md", "# The app's own\n\nPrices are kept in cents.\n");
+    resumes(proj);
+    expect(next(proj).kind).toBe("run-stage");
+    expect(said(openGate(proj))).toContain(
+      "The build changed README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+  });
+
+  test("a file they edited while paused that the build then deletes keeps the line a deleted file has", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(proj);
+    agentWrites(proj, "README.md", ASKED);
+    resumes(proj);
+    approvesPlan(proj);
+    unlinkSync(join(proj, "README.md"));
+    expect(said(openGate(proj))).toContain(
+      "The build deleted README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+  });
+
+  test("paused twice with no resume between: the edit after the first pause is not named", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(proj);
+    agentWrites(proj, "README.md", ASKED);
+    parks(proj);
+    resumes(proj);
+    approvesPlan(proj);
+    expect(said(openGate(proj))).not.toContain("README.md");
+  });
+
+  test("the build's own change before or after their pause is still named with its way back", () => {
+    const after = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(after);
+    resumes(after);
+    approvesPlan(after);
+    write(after, { "README.md": "# The app's own\n" });
+    expect(said(openGate(after))).toContain(
+      "The build changed README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+
+    const before = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    approvesPlan(before);
+    write(before, { "README.md": "# The app's own\n" });
+    parks(before);
+    resumes(before);
+    expect(next(before).kind).toBe("run-stage");
+    expect(said(openGate(before))).toContain(
+      "The build changed README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+  });
+
+  test("approving Code Generation and pausing in the same reply takes no listing of a pause", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    approvesPlan(proj);
+    openGate(proj);
+    expect(reply(proj, "Approve, and let's stop here for today", CHAT_A).status).toBe(0);
+    const approved = runNamed(proj,
+      "bun .claude/tools/aidlc.ts engine orchestrate report --stage code-generation --result approved --user-input Approve --park", PERSON);
+    expect(approved.status, `${approved.stdout}${approved.stderr}`).toBe(0);
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toContain("- **Parked By**: person");
+    expect(pauseListings(proj)).toEqual([]);
+  });
+
+  test("on a park the agent made on its own, an edit is named as before", () => {
+    const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README } });
+    parks(proj, false);
+    agentWrites(proj, "README.md", ASKED);
+    resumes(proj);
+    approvesPlan(proj);
+    expect(said(openGate(proj))).toContain(
+      "The build changed README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+    expect(pauseListings(proj)).toEqual([]);
+  });
+
+  test("with the pause's listing gone or unreadable, the edit is named as before and the build's own change still is", () => {
+    for (const lose of ["gone", "unreadable"] as const) {
+      const proj = atBuild({ git: true, planApproval: "on", brought: { "README.md": README, LICENSE } });
+      parks(proj);
+      agentWrites(proj, "README.md", ASKED);
+      resumes(proj);
+      approvesPlan(proj);
+      write(proj, { LICENSE: "MIT, 2026\n" });
+      const listings = pauseListings(proj);
+      expect(listings, lose).toHaveLength(1);
+      if (lose === "gone") unlinkSync(listings[0]);
+      else writeFileSync(listings[0], "not a listing\n", "utf-8");
+      expect(said(openGate(proj)), lose).toContain(
+        "The build changed LICENSE and README.md, files you had before this work started. " +
+          "To put them back, run `git checkout HEAD -- LICENSE README.md`.",
+      );
+    }
+  });
+
+  test("Unit by Unit: an edit while paused during alpha's Code Generation is not named at alpha's checkpoint", () => {
+    const p = checkpointProject();
+    recordCommand(p);
+    git(p, ["init", "-q"]);
+    git(p, ["add", "--", "README.md"]);
+    git(p, ["commit", "-qm", "the person's files"]);
+    // A pause before alpha's Code Generation is not one in Code Generation: nothing is taken for it.
+    parks(p);
+    resumes(p);
+    expect(pauseListings(p)).toEqual([]);
+    cover(p, "alpha", UNIT_STAGES.filter((stage) => stage !== "code-generation"));
+    unitStep(p, "alpha");
+    parks(p);
+    agentWrites(p, "README.md", ASKED);
+    resumes(p);
+    cover(p, "alpha", ["code-generation"]);
+    expect((next(p) as { construction_checkpoint?: { unit: string } }).construction_checkpoint?.unit).toBe("alpha");
+    expect(askCheckpoint(p, "alpha").changed_files).toBeUndefined();
+  });
+
+  test("Unit by Unit: paused twice during alpha's Code Generation, an edit after the first pause is not named", () => {
+    const p = checkpointProject();
+    recordCommand(p);
+    git(p, ["init", "-q"]);
+    git(p, ["add", "--", "README.md"]);
+    git(p, ["commit", "-qm", "the person's files"]);
+    cover(p, "alpha", UNIT_STAGES.filter((stage) => stage !== "code-generation"));
+    unitStep(p, "alpha");
+    parks(p);
+    agentWrites(p, "README.md", ASKED);
+    parks(p);
+    resumes(p);
+    cover(p, "alpha", ["code-generation"]);
+    expect((next(p) as { construction_checkpoint?: { unit: string } }).construction_checkpoint?.unit).toBe("alpha");
+    expect(askCheckpoint(p, "alpha").changed_files).toBeUndefined();
+  });
+});
+
+// An early start the person switched onto during Code Generation, after its
+// first step: the dependency changed README.md on its branch, and the build
+// changed PERSONAL.md, a file the person had. The gate's line is about the
+// build's own change only.
+describe("the brought files an early start's build changed", () => {
+  test("are the build's own changes, never the dependency's change to a file the person had", () => {
+    const build = teammateTakes({ early: true, uncommitted: true });
+    driveCodeGeneration(build, () => {
+      git(build.code, ["switch", "-q", build.unit]);
+      writeFileSync(join(build.code, "PERSONAL.md"), "changed by the build\n");
+    });
+    const changed = broughtFilesChanged(build.dana, readFileSync(join(build.record, "aidlc-state.md"), "utf-8"), build.unit);
+    expect(changed?.files.map((file) => file.path)).toEqual(["PERSONAL.md"]);
+  });
+});
+
+// After a git pull, a teammate's files are not the build's change. The
+// person's project is a clone whose branch tracks a branch of a team remote (a
+// bare repository here), and a teammate pushes to that branch from a clone of
+// their own; the person runs a plain git pull while the build is open.
+const WEB = { "web/app.js": "render();\n", "web/index.html": "<html></html>\n", "web/styles.css": "body {}\n" };
+const MOVED_README = `${README}\nThe web page now lives in its own repository.\n`;
+const MOVE = { web: null, "README.md": MOVED_README };
+
+// The team remote the project's branch tracks, and a teammate's clone of it.
+function tracked(proj: string): string {
+  const remote = `${proj}-origin.git`;
+  const mate = `${proj}-mate`;
+  created.push(remote, mate);
+  git(proj, ["init", "-q", "--bare", remote]);
+  git(proj, ["remote", "add", "origin", remote]);
+  git(proj, ["push", "-q", "-u", "origin", "HEAD"]);
+  const branch = git(proj, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+  git(proj, ["clone", "-q", "-b", branch, remote, mate]);
+  return mate;
+}
+
+// A teammate's commit, pushed to the team's branch: each file written, or removed when null.
+function teammatePushes(mate: string, files: Record<string, string | null>): void {
+  for (const [path, text] of Object.entries(files)) {
+    if (text === null) git(mate, ["rm", "-q", "-r", "--", path]);
+    else write(mate, { [path]: text });
+  }
+  git(mate, ["add", "-A"]);
+  git(mate, ["commit", "-qm", "a teammate's change"]);
+  git(mate, ["push", "-q"]);
+}
+
+const pull = (proj: string): string => git(proj, ["pull", "-q", "--no-rebase"]);
+const short = (proj: string, rev = "HEAD"): string => git(proj, ["rev-parse", "--short", rev]).trim();
+
+describe("t-gate-says-replaced-files after a git pull", () => {
+  for (const policy of ["off", "relaxed", "strict"] as const) {
+    test(`${policy}: a teammate's move of web/ and README change, pulled during the build, are not named`, () => {
+      const proj = atBuild({ type: "Brownfield", policy, git: true, brought: { "README.md": README, ...WEB } });
+      teammatePushes(tracked(proj), MOVE);
+      pull(proj);
+      expect(said(openGate(proj))).not.toContain("you had before this work started");
+    });
+  }
+
+  test("a file the teammate and the build both changed is named, and its way back keeps the teammate's change", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README } });
+    const theirs = `${README}\nThe teammate's line.\n`;
+    teammatePushes(tracked(proj), { "README.md": theirs });
+    pull(proj);
+    write(proj, { "README.md": `${theirs}The build's line.\n` });
+    expect(said(openGate(proj))).toContain(
+      "The build changed README.md, a file you had before this work started. To put it back, run `git checkout HEAD -- README.md`.",
+    );
+    git(proj, ["checkout", "HEAD", "--", "README.md"]);
+    expect(readFileSync(join(proj, "README.md"), "utf-8")).toBe(theirs);
+  });
+
+  test("a file of the person's the build deleted, never committed, is still named beside a pull", () => {
+    const proj = atBuild({
+      type: "Brownfield", git: true, brought: { "README.md": README, ...WEB, "NOTES.md": "my notes\n" }, uncommitted: ["NOTES.md"],
+    });
+    teammatePushes(tracked(proj), MOVE);
+    pull(proj);
+    unlinkSync(join(proj, "NOTES.md"));
+    expect(said(openGate(proj))).toContain(
+      "The build deleted NOTES.md, a file you had before this work started. There is no committed copy to put back.",
+    );
+  });
+
+  test("the person's uncommitted edit, put back to the committed copy, is still named beside a pull", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, ...WEB }, later: { "README.md": `${README}My edit.\n` } });
+    teammatePushes(tracked(proj), { web: null });
+    pull(proj);
+    git(proj, ["checkout", "--", "README.md"]);
+    expect(said(openGate(proj))).toContain(
+      "The build changed README.md, a file you had before this work started. There is no committed copy to put back.",
+    );
+  });
+
+  test("a checkout that writes line endings as CRLF: the pulled files are not named", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, ...WEB } });
+    const mate = tracked(proj);
+    git(proj, ["config", "core.autocrlf", "true"]);
+    teammatePushes(mate, MOVE);
+    pull(proj);
+    expect(readFileSync(join(proj, "README.md"), "utf-8")).toContain("\r\n");
+    expect(said(openGate(proj))).not.toContain("you had before this work started");
+  });
+
+  test("a project in a folder of its repository: the pulled files are not named", () => {
+    const proj = atBuild({ type: "Brownfield", folder: true, git: true, brought: { "README.md": README, ...WEB } });
+    teammatePushes(tracked(proj), { "shop/web": null, "shop/README.md": MOVED_README });
+    pull(proj);
+    expect(said(openGate(proj))).not.toContain("you had before this work started");
+  });
+
+  test("fetched and not merged: the build's own README change keeps its way back at HEAD, and its own deletion is named", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, ...WEB } });
+    teammatePushes(tracked(proj), MOVE);
+    git(proj, ["fetch", "-q"]);
+    write(proj, { "README.md": "# The build's own\n" });
+    unlinkSync(join(proj, "web", "app.js"));
+    expect(said(openGate(proj))).toContain(
+      "The build changed README.md and deleted web/app.js, files you had before this work started. " +
+        "To put them back, run `git checkout HEAD -- web/app.js README.md`.",
+    );
+  });
+
+  test("the person's own commit of their README edit, not pushed, is named as before", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README } });
+    tracked(proj);
+    const theirs = short(proj);
+    write(proj, { "README.md": `${README}My own edit.\n` });
+    git(proj, ["commit", "-qam", "my edit"]);
+    expect(said(openGate(proj))).toContain(`To put it back, run \`git checkout ${theirs} -- README.md\`.`);
+  });
+
+  test("the build's own README commit is named until it is pushed to the branch the person's branch tracks", () => {
+    const local = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README } });
+    tracked(local);
+    const first = short(local);
+    write(local, { "README.md": "# The app's own\n" });
+    git(local, ["commit", "-qam", "the build"]);
+    expect(said(openGate(local))).toContain(`To put it back, run \`git checkout ${first} -- README.md\`.`);
+    const pushed = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README } });
+    tracked(pushed);
+    write(pushed, { "README.md": "# The app's own\n" });
+    git(pushed, ["commit", "-qam", "the build"]);
+    git(pushed, ["push", "-q"]);
+    expect(said(openGate(pushed))).not.toContain("you had before this work started");
+  });
+
+  test("with no branch to compare (a detached head) or one git cannot read, the pulled files are named as before", () => {
+    for (const how of ["detached", "unreadable"] as const) {
+      const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, ...WEB } });
+      const mate = tracked(proj);
+      const first = short(proj);
+      teammatePushes(mate, MOVE);
+      pull(proj);
+      if (how === "detached") git(proj, ["checkout", "-q", "--detach"]);
+      else {
+        const branch = git(proj, ["rev-parse", "--abbrev-ref", "HEAD"]).trim();
+        writeFileSync(join(proj, ".git", "refs", "remotes", "origin", branch), `${"1".repeat(40)}\n`);
+      }
+      expect(said(openGate(proj)), how).toContain(
+        "The build changed README.md and deleted web/app.js, web/index.html and web/styles.css, files you had before this work " +
+          `started. To put them back, run \`git checkout ${first} -- web/app.js web/index.html web/styles.css README.md\`.`,
+      );
+    }
+  });
+
+  test("a branch whose files git cannot list: the build's own deletion keeps its way back", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, LICENSE: "MIT\n", "docs/guide.md": "a guide\n" } });
+    tracked(proj);
+    // One folder of the commit can no longer be read, so git cannot list the branch's files.
+    const docs = git(proj, ["rev-parse", "HEAD:docs"]).trim();
+    const object = join(proj, ".git", "objects", docs.slice(0, 2), docs.slice(2));
+    // git keeps its objects read-only, and Windows deletes no read-only file.
+    chmodSync(object, 0o644);
+    unlinkSync(object);
+    unlinkSync(join(proj, "LICENSE"));
+    expect(said(openGate(proj))).toContain(
+      "The build deleted LICENSE, a file you had before this work started. To put it back, run `git checkout HEAD -- LICENSE`.",
+    );
+  });
+
+  test("a pulled file saved again unchanged is not named, and asking writes nothing in git's index", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, ...WEB } });
+    teammatePushes(tracked(proj), MOVE);
+    pull(proj);
+    // A formatter rewrote the file with the same bytes: only its time changed.
+    utimesSync(join(proj, "README.md"), new Date("2030-01-01T00:00:00Z"), new Date("2030-01-01T00:00:00Z"));
+    const index = (): string => createHash("sha256").update(readFileSync(join(proj, ".git", "index"))).digest("hex");
+    const before = index();
+    expect(said(openGate(proj))).not.toContain("you had before this work started");
+    expect(index()).toBe(before);
+  });
+
+  test("a file the teammate deleted and the build wrote again is named, and its way back is the copy the person had", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README, "docs/guide.md": "the guide\n" } });
+    const mate = tracked(proj);
+    const first = short(proj);
+    teammatePushes(mate, { "docs/guide.md": null });
+    pull(proj);
+    write(proj, { "docs/guide.md": "the build's guide\n" });
+    expect(said(openGate(proj))).toContain(
+      `The build changed docs/guide.md, a file you had before this work started. To put it back, run \`git checkout ${first} -- docs/guide.md\`.`,
+    );
+  });
+
+  test("with no pull, a file git no longer tracks, kept as last committed and changed by the build, keeps its way back", () => {
+    const proj = atBuild({
+      type: "Brownfield", git: true, brought: { "README.md": README, "docs/notes.md": "the old notes\n" }, untracked: ["docs/notes.md"],
+    });
+    tracked(proj);
+    const held = short(proj, "HEAD~1");
+    write(proj, { "docs/notes.md": "the build's notes\n" });
+    expect(said(openGate(proj))).toContain(
+      `The build changed docs/notes.md, a file you had before this work started. To put it back, run \`git checkout ${held} -- docs/notes.md\`.`,
+    );
+  });
+
+  test("checkpoints: a teammate's README change pulled during a Unit's build is not named at its checkpoint", () => {
+    const p = unitsProject(false);
+    const mate = tracked(p);
+    recordCommand(p);
+    unitStep(p, "alpha");
+    teammatePushes(mate, { "README.md": `${README}\nThe teammate's line.\n` });
+    pull(p);
+    unitBuild(p, "alpha", {}, false);
+    expect((next(p) as { construction_checkpoint?: { unit: string } }).construction_checkpoint?.unit).toBe("alpha");
+    const asked = askCheckpoint(p, "alpha");
+    expect(asked.changed_files, JSON.stringify(asked)).toBeUndefined();
+  });
+
+  for (const policy of ["off", "strict"] as const) {
+    test(`${policy}: a teammate's move of the web submodule, pulled and updated during the build, is not named`, () => {
+      const proj = atBuild({ type: "Brownfield", policy, git: true, brought: { "README.md": README }, web: WEB_PAGE });
+      teammateMovesWeb(tracked(proj), { "app.js": "render(wishlist);\n", "README.md": "# web\n\nA wishlist.\n" });
+      pullAndUpdate(proj);
+      expect(said(openGate(proj))).not.toContain("you had before this work started");
+    });
+  }
+
+  test("beside a teammate's move of the web submodule, the build's own change inside it is named", () => {
+    const proj = atBuild({ type: "Brownfield", git: true, brought: { "README.md": README }, web: WEB_PAGE });
+    teammateMovesWeb(tracked(proj), { "app.js": "render(wishlist);\n" });
+    pullAndUpdate(proj);
+    write(proj, { "web/README.md": "# web\n\nThe build's line.\n" });
+    expect(said(openGate(proj))).toContain(
+      "The build changed web/README.md, a file you had before this work started. There is no committed copy to put back.",
+    );
+  });
+});
+
+const WEB_PAGE = { "app.js": "render();\n", "index.html": "<html></html>\n", "README.md": "# web\n" };
+
+// A teammate's commit in the web submodule, pushed to web's own remote, and the shop's pointer moved to it and pushed.
+function teammateMovesWeb(mate: string, files: Record<string, string>): void {
+  git(mate, ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+  const web = join(mate, "web");
+  write(web, files);
+  git(web, ["commit", "-qam", "the wishlist"]);
+  const branch = git(web, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).trim().replace(/^origin\//, "");
+  git(web, ["push", "-q", "origin", `HEAD:refs/heads/${branch}`]);
+  git(mate, ["add", "--", "web"]);
+  git(mate, ["commit", "-qm", "web moved on"]);
+  git(mate, ["push", "-q"]);
+}
+
+function pullAndUpdate(proj: string): void {
+  pull(proj);
+  git(proj, ["-c", "protocol.file.allow=always", "submodule", "update", "-q"]);
+}

@@ -616,6 +616,71 @@ describe("t332 preview publication pipeline", () => {
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("preview reports a Full Suite result only for a run that has completed", async () => {
+    const workflow = Bun.YAML.parse(readFileSync(PREVIEW_RELEASE_WORKFLOW, "utf8")) as {
+      jobs: Record<string, { steps: Array<{ run?: string }> }>;
+    };
+    const script = workflow.jobs.full_suite.steps[0].run!;
+    const root = mkdtempSync(join(tmpdir(), "aidlc-preview-wait-"));
+    roots.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    // A run GitHub has just dispatched answers 404 to its first SUITE_UNREADABLE
+    // reads, is still going for the next SUITE_RUNNING (a watch ends on an API
+    // error, a view finds no conclusion yet) and has completed after that. A view
+    // answers a plain conclusion read, an empty line while the run goes on as gh
+    // prints it, and the step's own read; any other query exits 2.
+    writeFileSync(join(bin, "gh"), [
+      "#!/usr/bin/env bash", 'printf "%s\\n" "$*" >>"$GH_CALLS"',
+      'case "$1 $2" in',
+      '  "api --method") echo 12345; exit 0 ;;',
+      '  "run watch" | "run view") ;;',
+      "  *) exit 2 ;;", "esac",
+      'reads=$(($(cat "$GH_READS" 2>/dev/null || echo 0) + 1))',
+      'echo "$reads" >"$GH_READS"',
+      'if [ "$reads" -le "$SUITE_UNREADABLE" ]; then echo "failed to get run: HTTP 404: Not Found" >&2; exit 1; fi',
+      "completed=$((reads > SUITE_UNREADABLE + SUITE_RUNNING))",
+      'if [ "$2" = watch ]; then',
+      '  if [ "$completed" = 1 ]; then test "$SUITE_CONCLUSION" = success; exit; fi',
+      '  echo "failed to get run: HTTP 502: Bad Gateway" >&2; exit 1', "fi",
+      'case "$*" in',
+      '  *"--json conclusion --jq .conclusion") if [ "$completed" = 1 ]; then echo "$SUITE_CONCLUSION"; else echo; fi ;;',
+      `  *'--json status,conclusion --jq select(.status == "completed") | .conclusion')`,
+      '    if [ "$completed" = 1 ]; then echo "$SUITE_CONCLUSION"; fi ;;',
+      "  *) exit 2 ;;", "esac",
+    ].join("\n"));
+    // The step waits a minute between reads; this records the wait and returns at once.
+    writeFileSync(join(bin, "sleep"), ["#!/usr/bin/env bash", 'printf "sleep %s\\n" "$*" >>"$GH_CALLS"'].join("\n"));
+    for (const name of ["gh", "sleep"]) chmodSync(join(bin, name), 0o755);
+    for (const [name, unreadable, running, conclusion, waits] of [
+      ["the watch answers 404, then the run passes", 1, 1, "success", 1],
+      ["the watch and the view answer 404, then the run passes", 2, 0, "success", 1],
+      ["the watch ends on an API error twice while the run goes on, then the run fails", 0, 4, "failure", 2],
+    ] as const) {
+      const id = `${unreadable}-${running}-${conclusion}`;
+      const output = join(root, `output-${id}`);
+      const calls = join(root, `calls-${id}`);
+      const result = await runWorkflowStep(script, root, {
+        PATH: `${bin}${delimiter}${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`,
+        GITHUB_REPOSITORY: "owner/repo", SOURCE_SHA: SOURCE_A, GITHUB_OUTPUT: output, GH_CALLS: calls,
+        GH_READS: join(root, `reads-${id}`), SUITE_UNREADABLE: String(unreadable), SUITE_RUNNING: String(running),
+        SUITE_CONCLUSION: conclusion,
+      });
+      expect(result.status, `${name}: ${result.stdout}${result.stderr}`).toBe(0);
+      // A run still going is never reported, so no conclusion is ever empty.
+      expect(result.stdout, name).not.toContain("concluded ;");
+      expect(result.stdout, name).toBe(conclusion === "success" ? ""
+        : `::warning::Full Suite run 12345 concluded ${conclusion}; preview publication remains allowed\n`);
+      expect(readFileSync(output, "utf8"), name)
+        .toBe(`result=failure\nrun_id=12345\n${conclusion === "success" ? "result=success\n" : ""}`);
+      // One wait for each read that did not find the run completed, through the stand-in,
+      // so a real sleep would fail here instead of slowing the test down.
+      const commands = readFileSync(calls, "utf8").split("\n");
+      expect(commands.filter((line) => line === "sleep 60").length, name).toBe(waits);
+      expect(commands.filter((line) => line.startsWith("run watch 12345 ")).length, name).toBe(waits + 1);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("the tag message binds a preview to its source commit and parses back", () => {
     const message = previewTagMessage({
       version: PREVIEW_ID,
