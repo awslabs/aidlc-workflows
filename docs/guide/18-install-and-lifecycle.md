@@ -1016,8 +1016,10 @@ The recordable bypass set includes the documented recovery and ceremony switches
 
 The wizard never offers bypasses. They require an explicit `--bypass <name>`;
 `--show` surfaces every enabled bypass and its guard-weakening consequence.
-Recording or clearing one prints only what changed with its undo command and
-the line for the check it switched (plus any setup step still outstanding);
+Recording or clearing one prints only what changed with its undo command, the
+line for the check it switched and, for `AIDLC_DISABLE_COLLABORATORS` in the
+project or machine file, who an older AI-DLC stops (plus any setup step still
+outstanding);
 `--json` and `--quiet` output are unchanged.
 Every bypass except usage tracking, sensors, learnings, and collaborators takes a
 check away from the person, so while one is on AI-DLC says so in one line: on the next

@@ -4260,7 +4260,8 @@ function choiceSummary(
             }`
           : "  Flags        reset to environment and shipped defaults",
       ],
-      notes: (record?.bypasses ?? []).map((name) =>
+      // The collaborators switch takes no check away: the lead works alone.
+      notes: (record?.bypasses ?? []).filter((name) => name !== CEREMONY_ENV.collaborators).map((name) =>
         `${name} weakens a deterministic guard and is enabled only by explicit opt-in.`
       ),
     };
@@ -12488,7 +12489,7 @@ function handleSettingsOnlySection(
       ))]
       : [];
     if (options.mode === "human") {
-      writeMenuLines("", changes.map((line) => `  ${line}`));
+      writeMenuLines("", [...changes, ...olderReleasesStopLines(mutations)].map((line) => `  ${line}`));
       writeMenuLines("", notes.map((note) => `  Note: ${note}`));
       writeMenuLines("", switchLines);
     }
@@ -12690,6 +12691,22 @@ function stillRecordedLines(projectDir: string, name: string, harness?: string):
       settingsCommand(projectDir, "flags", ["--clear-bypass", name], layer, harness)
     }`
   );
+}
+
+// AI-DLC 2.12.0 and older do not know this one switch and stop at a settings file
+// that names it. Recording it where others read it says so once, to the person
+// alone: settingsChangeLines feeds --json too. It can go when no one is expected
+// to run 2.12.0 any more.
+function olderReleasesStopLines(mutations: readonly SettingsMutation[]): string[] {
+  const names = (file: AidlcSettingsFile | null): boolean =>
+    file?.flags?.bypasses?.includes(CEREMONY_ENV.collaborators) === true;
+  return mutations
+    .filter((change) => change.target !== "local" && names(change.next) && !names(change.previous))
+    .map((change) =>
+      change.target === "project"
+        ? "Once you share aidlc.settings.json, teammates on AI-DLC 2.12.0 or older are stopped in this project until they update AI-DLC."
+        : "Projects on this machine that run AI-DLC 2.12.0 or older are stopped until they are updated."
+    );
 }
 
 // What a settings change did, one line each, with the command that undoes it.
@@ -13411,7 +13428,7 @@ function recordBypassesOnly(
       const shown = switchLines.length > 0 && !commandAtPersonsTerminal() && ownSwitchesOnly
         ? stillRecordedAfter(projectDir, mutations, undefined, context.clears)
         : changes;
-      writeMenuLines("", shown);
+      writeMenuLines("", [...shown, ...olderReleasesStopLines(mutations)]);
       writeMenuLines("", notes.map((note) => `Note: ${note}`));
       writeMenuLines("", switchLines);
       if (shown.length + notes.length + switchLines.length === 0) {
@@ -15331,7 +15348,10 @@ export async function main(
         );
       }
     }
-    if (options.mode === "human") writeMenuLines("", changes.map((line) => `  ${line}`));
+    if (options.mode === "human") {
+      const older = olderReleasesStopLines(settingsMutation ? [settingsMutation] : []);
+      writeMenuLines("", [...changes, ...older].map((line) => `  ${line}`));
+    }
     // Cursor may skip project hooks in a folder outside any git repository
     // (issue #976), so such a project gets `git init` as its first next step,
     // and a Cursor already open on it has to restart to load the hooks.
