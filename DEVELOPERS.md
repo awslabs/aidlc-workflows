@@ -46,8 +46,8 @@ Internal changes and fixes restoring a contract can report no product change.
 Product advice does not affect technical finding severity or the next-action
 labels. A maintainer decides in the PR discussion; no approval command, required
 product check, merge-queue verification or ruleset activation is added.
-Prior judgments in PR comments and reviews appear as AIDA's interpretation, with
-a link to the maintainer's own words and without re-asking the question.
+When a maintainer may have answered a question already, in a comment or a review,
+the section keeps the question and links it.
 Maintainer attribution uses the ledger's repository write-permission check.
 Unavailable permission lookups are retried up to three times. If GitHub still
 cannot confirm access, context collection stops before model calls; unknown

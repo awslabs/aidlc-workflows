@@ -1909,9 +1909,11 @@ export function renderReview(
         "",
         `After: ${markdownText(choice.after)}`,
         "",
-        choice.decision && source
-          ? `Prior judgment (AIDA interpretation): ${markdownText(choice.decision.summary)} ([${source.kind} #${source.id}](#${sourceAnchor}${source.id}), ${markdownText(source.by)})`
-          : `Question: ${markdownText(choice.question ?? "")}`,
+        // Which comment answers the question is the model's reading, so the question always stays.
+        `Question: ${markdownText(choice.question)}`,
+        ...(source
+          ? ["", `A maintainer may have answered this already: [${source.kind} #${source.id}](#${sourceAnchor}${source.id}) (${markdownText(source.by)})`]
+          : []),
         "",
         `Files: ${choice.paths.map(path => `<code>${codeText(path)}</code>`).join(", ")}`,
       );

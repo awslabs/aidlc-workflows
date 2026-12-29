@@ -60,7 +60,7 @@
             "maxLength": 1000
           },
           "question": {
-            "type": ["string", "null"],
+            "type": "string",
             "minLength": 1,
             "maxLength": 1000
           },
@@ -70,9 +70,8 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["summary", "source"],
+                "required": ["source"],
                 "properties": {
-                  "summary": { "type": "string", "minLength": 1, "maxLength": 1000 },
                   "source": {
                     "type": "object",
                     "additionalProperties": false,

@@ -6,9 +6,8 @@ export interface ProductChoice {
   change: string;
   before: string;
   after: string;
-  question: string | null;
+  question: string;
   decision: {
-    summary: string;
     source: { kind: "comment" | "review" | "review-comment"; id: number; by: string };
   } | null;
   paths: string[];
@@ -53,13 +52,11 @@ export function validateAssessment(value: unknown, manifest: ChangedFileManifest
       const source = object(judgment.source);
       const entry = entries.find(entry => entry.kind === source.kind && entry.id === source.id && entry.actor.maintainer);
       if (!entry || entry.kind === "ai-review") throw new Error("product decision must cite a maintainer's discussion entry");
-      if (choice.question !== null) throw new Error("a decided choice must not ask the question again");
-      decision = { summary: text(judgment.summary, 1000),
-        source: { kind: entry.kind, id: entry.id, by: entry.actor.login } };
+      decision = { source: { kind: entry.kind, id: entry.id, by: entry.actor.login } };
     }
     return {
       change: text(choice.change, 1000), before: text(choice.before, 1000),
-      after: text(choice.after, 1000), question: decision ? null : text(choice.question, 1000), decision,
+      after: text(choice.after, 1000), question: text(choice.question, 1000), decision,
       paths: choice.paths as string[],
     };
   });
