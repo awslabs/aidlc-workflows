@@ -1264,8 +1264,13 @@ This stage has a **two-part structure**: planning followed by generation.
    `stage-protocol-reviewer.md`. The review is recorded against
    `code-generation-plan`, the stage's `review_artifact`; that names where the
    review is filed, not a review of the plan before it is built. For a Unit the
-   engine refuses the review request until the Step 5 files exist and, when the build-start check applies, the approved
-   build has started. Then verify
+   engine refuses the review request until the Step 5 files exist. For a solo
+   Unit whose approved build has not started, it also refuses until the build
+   starts. It does not wait for a review the person asked for, or at the stage
+   gate while Plan Approval is off, unless the person sent the work back at that
+   gate. It does not wait where no AI-DLC hook can record the start: the
+   plan-approval hook is switched off on this machine, no hook ever ran for this
+   work, or the person types the command at their own terminal. Then verify
    the unit's code and summary artifacts. Do not edit state; report the gate
    outcome through `aidlc-orchestrate.ts`.
 

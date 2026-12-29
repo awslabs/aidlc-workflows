@@ -3885,9 +3885,10 @@ function handleLink(args: string[]): void {
 // PER UNIT, so pass --unit; the approve guard requires one review per unit.
 const VALID_VERDICTS = new Set(["READY", "NOT-READY"]);
 
-// A refusal of a review past the cap when the person spoke since it was last
-// requested and the conductor did not say they asked for it: their words decide
-// which way it goes on, so the flag comes first and the usual way on only if
+// A refusal of a review past the cap, or before its Unit's approved build has
+// started, when the person spoke since it was last requested and the conductor
+// did not say they asked for it: their words decide which way it goes on, so
+// the flag comes first and the usual way on only if
 // they did not ask. `retryWith` is everything that retry needs (the flag, and
 // the next pass when the request named another), so one refusal says it all.
 function unlessPersonAsked(lead: string, rest: string, retryWith: string | null): string {
@@ -5046,17 +5047,56 @@ function handleReview(args: string[]): void {
         if (flags.unit !== undefined && !autonomousCandidate) {
           refuseWithoutUnitStart(pd, flags.stage, flags.unit, flags.single === "true", "request a review", refuseReview);
         }
+        const expected = attempt.requestCount + 1;
+        // A review the person asked for is never refused for want of passes, or
+        // because its Unit's approved build has not started: the conductor says
+        // they asked (--person-asked) and names the message they asked in
+        // (--message, proved), sent since the review was last requested. The lift
+        // goes on the row.
+        let spoke: boolean | null = null;
+        const personSpoke = (): boolean =>
+          (spoke ??= personSpokeSinceReviewRequest(pd, flags.stage as string, flags.reviewer as string, flags.unit, intent, space));
+        const saysPersonAsked = flags["person-asked"] === "true";
+        let asked: boolean | null = null;
+        const askedInNamedMessage = (): boolean => {
+          if (asked === null) {
+            if (!saysPersonAsked || flags.message === undefined) {
+              asked = false;
+            } else {
+              const proof = proveMessage(pd, flags.message, "request", { request: true });
+              if ("refusal" in proof) error(proof.refusal);
+              asked = messageSinceReviewRequest(
+                pd, flags.stage as string, flags.reviewer as string, flags.unit, proof.message, intent, space,
+              );
+            }
+          }
+          return asked;
+        };
+        let lifted = false;
+        const boundStands = (): boolean => {
+          if (!askedInNamedMessage()) return true;
+          lifted = true;
+          return false;
+        };
+        const personMayHaveAsked = (): boolean => !askedInNamedMessage() && personSpoke();
+        // `inPlaceOf` names a flag the retry drops: kept, it would land here again.
+        const personAskedRetry = (inPlaceOf?: string): string | null =>
+          !personMayHaveAsked()
+            ? null
+            : `--person-asked --message <id>${iteration === expected ? "" : ` --iteration ${expected}`}` +
+              `${inPlaceOf === undefined ? "" : ` in place of ${inPlaceOf}`}${messageFill(pd)}`;
         if (
           !retryPending && node.slug === "code-generation" && flags.unit &&
-          approvedUnitBuildHasNotStarted(pd, flags.unit, state)
+          approvedUnitBuildHasNotStarted(pd, flags.unit, state) && boundStands()
         ) {
-          refuseReview(
-            `Start the approved build for Unit "${flags.unit}" before requesting its review. ` +
-            `Run \`${aidlcToolInvocation("orchestrate")} next\` to pick up the build step, then request the review again.`,
-          );
+          refuseReview(unlessPersonAsked(
+            `Start the approved build for Unit "${flags.unit}" before requesting its review. `,
+            `Run \`${aidlcToolInvocation("orchestrate")} next\`, dispatch the developer for this Unit even when that ` +
+              "step is the stage gate, then request the review again.",
+            personAskedRetry(),
+          ));
         }
         const { pendingStatus, teamGate } = admitReviewSummary(context, "review-request", requestChangeNotices);
-        const expected = attempt.requestCount + 1;
         const sameSourceRecoveryScope =
           receipts?.newestSourceUnit === (flags.unit ?? null);
         const sourceScopeStale =
@@ -5092,42 +5132,6 @@ function handleReview(args: string[]): void {
         const recoverySpent =
           !(receipts !== null && flags.unit !== undefined && receipts.unitRecheckReopened.has(flags.unit)) &&
           (attempt.recoverySpent || sourceRecoverySpent);
-        // A review the person asked for is never refused for want of passes:
-        // the conductor says they asked (--person-asked) and names the message
-        // they asked in (--message, proved), sent since the review was last
-        // requested. The lift goes on the row.
-        let spoke: boolean | null = null;
-        const personSpoke = (): boolean =>
-          (spoke ??= personSpokeSinceReviewRequest(pd, flags.stage as string, flags.reviewer as string, flags.unit, intent, space));
-        const saysPersonAsked = flags["person-asked"] === "true";
-        let asked: boolean | null = null;
-        const askedInNamedMessage = (): boolean => {
-          if (asked === null) {
-            if (!saysPersonAsked || flags.message === undefined) {
-              asked = false;
-            } else {
-              const proof = proveMessage(pd, flags.message, "request", { request: true });
-              if ("refusal" in proof) error(proof.refusal);
-              asked = messageSinceReviewRequest(
-                pd, flags.stage as string, flags.reviewer as string, flags.unit, proof.message, intent, space,
-              );
-            }
-          }
-          return asked;
-        };
-        let lifted = false;
-        const boundStands = (): boolean => {
-          if (!askedInNamedMessage()) return true;
-          lifted = true;
-          return false;
-        };
-        const personMayHaveAsked = (): boolean => !askedInNamedMessage() && personSpoke();
-        // `inPlaceOf` names a flag the retry drops: kept, it would land here again.
-        const personAskedRetry = (inPlaceOf?: string): string | null =>
-          !personMayHaveAsked()
-            ? null
-            : `--person-asked --message <id>${iteration === expected ? "" : ` --iteration ${expected}`}` +
-              `${inPlaceOf === undefined ? "" : ` in place of ${inPlaceOf}`}${messageFill(pd)}`;
         const refuseAttemptGuard = (
           code: string,
           invariant: string,

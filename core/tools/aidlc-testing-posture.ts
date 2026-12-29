@@ -2699,14 +2699,16 @@ export function approvedUnitBuildHasNotStarted(
       !startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false)) return false;
     // The stage gate is issued once routing finds every Unit covered. Under the
     // engine's plan-approval-off receipt no build is due there, so its review
-    // goes ahead; a plan the person approved still waits for its build.
-    return !(earlier.receipt.skipped !== undefined && signedGateStep(projectDir, marker));
+    // goes ahead; a plan the person approved still waits for its build, and so
+    // does a Unit they sent back (its attempt starts at their rejection).
+    return !(earlier.receipt.skipped !== undefined && !earlier.authority.runFloor.startsWith("GATE_REJECTED:") &&
+      signedGateStep(projectDir, marker));
   } catch {
     return false;
   }
 }
 
-/** The marker's route says it is the stage gate, read only when its receipt verifies. */
+/** The marker's route says it is the stage gate, read only when its receipt verifies (as signedPartRoute reads it). */
 function signedGateStep(projectDir: string, marker: ActiveDirectiveMarker): boolean {
   const payload = marker.steering_payload;
   const receipt = marker.steering_payload_receipt;

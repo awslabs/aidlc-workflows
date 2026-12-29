@@ -25,7 +25,9 @@
 //     no change since the approval, carry the folder line and nothing more,
 //     byte for byte (pinned as literals, never through the function under
 //     change), with the same JSON keys;
-//   - beside another open work's line, both lines are carried.
+//   - beside another open work's line, both lines are carried;
+//   - a solo Unit's review waits while its approved build is due and has not
+//     started, and goes ahead where none is due or no hook can record a start.
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -45,7 +47,9 @@ import {
   resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { hooksHealthDir, hooksNeverRanHere } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  auditBlockField, hooksHealthDir, hooksNeverRanHere, readAuditShardEvents, sourceBaselineAuditFields,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { reviewRequestNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -56,6 +60,9 @@ const POSTURE = join(AIDLC_SRC, "tools", "aidlc-testing-posture.ts");
 const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
 const GUARD = join(AIDLC_SRC, "hooks", "aidlc-plan-approval-guard.ts");
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
+const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
+const BOLT = join(AIDLC_SRC, "tools", "aidlc-bolt.ts");
+const UTILITY = join(AIDLC_SRC, "tools", "aidlc-utility.ts");
 const SESSION = "01995000-7a11-7000-8000-00000000c1df";
 const UNIT = "unit-2";
 const REVIEWER = "aidlc-architecture-reviewer-agent";
@@ -428,11 +435,22 @@ test("a Unit review waits for the build an approval carried into a change reques
   expect(requestReview(proj).reviewFile).toBeTruthy();
 });
 
-// Cleared for each case: the runner's own switches, since its presence switch
-// lets the check stand aside where no hook ever ran, and the marks of a host this
-// run was started from, since with one a terminal is not the person's own. The
-// stage's checks are off: the fixture documents are not written for them.
+// The gate as a chat walks it: the real `next`, `report`, human-turn hook and
+// plan-approval guard. Cleared for each case: the runner's own switches, since
+// its presence switch lets the check stand aside where no hook ever ran, and
+// the marks of a host this run was started from, since with one a terminal is
+// not the person's own. The stage's checks are off: the fixture documents are
+// not written for them.
 describe("a Unit's review waits only while its approved build is due", () => {
+  type Step = {
+    kind?: string; unit?: string; gate?: unknown; ask_type?: string; message?: string;
+    plan_approval?: { status?: string };
+  };
+  const OFF = "\n- **Plan Approval**: off (set by you)";
+  const ONE_BY_ONE = "\n- **Construction Checkpoints**: enabled\n- **Construction Iteration**: unit-major" +
+    "\n- **Construction Execution**: serial\n- **Unit Ownership**: solo";
+  const CHANGE = "Request changes: say there is one test per part";
+  const TICKED = STEPS.length;
   // What a host puts on the processes it starts: with one of these a terminal does not read as the person's own.
   const HOST_MARKS = /^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_|TERM_PROGRAM$)/i;
   let switches: [string, string | undefined][] = [];
@@ -446,6 +464,234 @@ describe("a Unit's review waits only while its approved build is due", () => {
   afterEach(() => {
     delete process.env.AIDLC_DISABLE_SENSORS;
     for (const [key, value] of switches) process.env[key] = value;
+  });
+
+  // A notice line can come before the step.
+  function lastStep(out: string): Step {
+    const steps = out.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as Step)
+      .filter((entry) => entry.kind !== undefined);
+    expect(steps.length, out).toBeGreaterThan(0);
+    return steps[steps.length - 1];
+  }
+
+  function step(proj: string, args: string[] = [], more: NodeJS.ProcessEnv = {}): Step {
+    return lastStep(runOrchestrateNext(ORCHESTRATE, proj, args, { env: { ...env(proj), ...more } }).stdout);
+  }
+
+  function ran(proj: string, args: string[]): string {
+    const result = run(proj, [...args, "--project-dir", proj]);
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    return String(result.stdout);
+  }
+
+  function report(proj: string, result: string, args: string[] = []): Step {
+    return lastStep(ran(proj, [ORCHESTRATE, "report", "--stage", "code-generation", "--result", result, ...args]));
+  }
+
+  function atCodeGeneration(extraState = "", chat = true): string {
+    const proj = project("strict", UNIT, extraState);
+    if (extraState.includes(ONE_BY_ONE)) {
+      const state = seededStateFile(proj);
+      writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \[x\] (\S+) \u2014 EXECUTE$/gm, "- [S] $1 \u2014 SKIP"));
+    }
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", ...sourceBaselineAuditFields(proj, "code-generation") }, proj);
+    if (chat) say(proj, "start code generation");
+    return proj;
+  }
+
+  function planned(proj: string, planApproval: "on" | "off", more: NodeJS.ProcessEnv = {}): void {
+    if (planApproval === "on") {
+      approvedPlan(proj);
+      return;
+    }
+    mkdirSync(recordDir(proj), { recursive: true });
+    writeFileSync(planPath(proj), planText(proj), "utf-8");
+    writeFileSync(instructionsPath(proj), INSTRUCTIONS, "utf-8");
+    expect(step(proj, [], more).plan_approval?.status).toBe("approved");
+  }
+
+  const ticks = (proj: string): number => (readFileSync(planPath(proj), "utf-8").match(/^- \[x\] Step/gm) ?? []).length;
+
+  function tick(proj: string): void {
+    writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8").replace(/^- \[ \] Step/gm, "- [x] Step"), "utf-8");
+    expect(ticks(proj)).toBe(TICKED);
+  }
+
+  function built(proj: string): void {
+    build(proj);
+    tick(proj);
+  }
+
+  function verdict(proj: string, reviewFile: string): void {
+    mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
+    writeFileSync(join(proj, reviewFile), `**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n` +
+      "### Findings\n\nNo blocking findings.\n", "utf-8");
+    expect(ran(proj, [
+      LOG, "review", "--stage", "code-generation", "--reviewer", REVIEWER, "--iteration", "1", "--unit", UNIT,
+      "--verdict", "READY",
+    ])).toContain('"emitted":"REVIEW_COMPLETED"');
+  }
+
+  const reviewed = (proj: string): void => verdict(proj, requestReview(proj).reviewFile);
+
+  // The reviewer saves its test output in the project: a write the guard reads
+  // as the build starting, when none has.
+  function reviewerShell(proj: string): void {
+    const seen = run(proj, [GUARD], JSON.stringify({
+      hook_event_name: "PreToolUse", session_id: SESSION, cwd: proj, tool_name: "Bash",
+      tool_input: { command: "bun test src/ 2>&1 | tee test-output.txt" },
+    }));
+    expect(seen.status, String(seen.stderr)).toBe(0);
+  }
+
+  function gateShown(proj: string): void {
+    expect(step(proj)).toMatchObject({ kind: "run-stage", unit: UNIT, gate: true });
+    expect(report(proj, "awaiting-approval").message).toContain("Recorded awaiting-approval");
+  }
+
+  function approved(proj: string): void {
+    say(proj, "Approve");
+    expect(report(proj, "approved", ["--user-input", "Approve"]).kind).toBe("done");
+  }
+
+  /** The person's Request Changes, and the plan revised for it with the last build's ticks still on it. */
+  function sentBack(proj: string, args: string[] = []): void {
+    say(proj, CHANGE);
+    const answer = report(proj, "rejected", ["--unit", UNIT, "--reason", "say there is one test per part", ...args]);
+    const reopen = /reopen --target \S+ --stages \S+ --units \S+ --scope \S+ --via change/.exec(answer.message ?? "")?.[0];
+    if (reopen !== undefined) ran(proj, [JUMP, ...reopen.split(" ")]);
+    expect(step(proj).plan_approval?.status).toBe("revise");
+    writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8")
+      .replace("- Tests: 3 unit tests", "- Tests: 3 unit tests, one per part"), "utf-8");
+    expect(ticks(proj)).toBe(TICKED);
+  }
+
+  function sentBackAtTheGate(proj: string): void {
+    gateShown(proj);
+    sentBack(proj, ["--user-input", CHANGE]);
+  }
+
+  function earlyRequestWaits(proj: string): void {
+    expect(() => requestReview(proj)).toThrow("Start the approved build");
+    expect(ticks(proj)).toBe(TICKED);
+  }
+
+  test("sent back with Units one by one: the request waits for the build, and the reviewer's own command does not cost the review", () => {
+    const proj = atCodeGeneration(ONE_BY_ONE);
+    expect(step(proj).ask_type).toBe("project-type");
+    say(proj, "No, it is a new project");
+    ran(proj, [UTILITY, "reclassify", "--project-type", "greenfield"]);
+    say(proj, "Review each checkpoint");
+    ran(proj, [BOLT, "set-autonomy", "--mode", "gated"]);
+    planned(proj, "on");
+    built(proj);
+    sentBack(proj);
+    approve(proj);
+    expect(step(proj)).toMatchObject({ kind: "run-stage", unit: UNIT, gate: false, plan_approval: { status: "approved" } });
+
+    earlyRequestWaits(proj);
+    built(proj);
+    const request = requestReview(proj);
+    reviewerShell(proj);
+    expect(ticks(proj)).toBe(TICKED);
+    verdict(proj, request.reviewFile);
+  });
+
+  // `next` shows the stage gate here, though the build is still due.
+  for (const planApproval of ["on", "off"] as const) {
+    test(`sent back at the stage gate, Plan Approval ${planApproval}: the request waits, and a build at the gate lets it through`, () => {
+      const proj = atCodeGeneration(planApproval === "off" ? OFF : "");
+      planned(proj, planApproval);
+      built(proj);
+      reviewed(proj);
+      sentBackAtTheGate(proj);
+      if (planApproval === "on") approve(proj);
+      expect(step(proj)).toMatchObject({ kind: "run-stage", unit: UNIT, gate: true, plan_approval: { status: "approved" } });
+
+      earlyRequestWaits(proj);
+      built(proj);
+      reviewed(proj);
+      step(proj);
+      expect(report(proj, "revised").message).toContain("Recorded revised");
+      approved(proj);
+    });
+  }
+
+  test("reopened to look at it again, Plan Approval off: the kept Unit is reviewed without being built again", () => {
+    const proj = atCodeGeneration(OFF);
+    planned(proj, "off");
+    built(proj);
+    reviewed(proj);
+    gateShown(proj);
+    approved(proj);
+    // Records keep whole seconds: the reopen comes in a later one than the approval.
+    Bun.sleepSync(1100);
+    say(proj, "I did not mean to approve that, show me code generation again");
+    expect(step(proj, ["--stage", "code-generation"])).toMatchObject({ kind: "run-stage", unit: UNIT, gate: true });
+
+    const kept = readFileSync(planPath(proj), "utf-8");
+    reviewed(proj);
+    expect(readFileSync(planPath(proj), "utf-8")).toBe(kept);
+    gateShown(proj);
+    approved(proj);
+  });
+
+  /** Sent back at the stage gate and approved again: the build is due and has not started. */
+  function buildDueAtTheGate(): string {
+    const proj = atCodeGeneration();
+    planned(proj, "on");
+    built(proj);
+    reviewed(proj);
+    sentBackAtTheGate(proj);
+    approve(proj);
+    expect(step(proj).plan_approval?.status).toBe("approved");
+    return proj;
+  }
+
+  // The agent's own command in the person's chat.
+  function requestInChat(proj: string, ...more: string[]) {
+    return spawnSync(BUN, [
+      LOG, "review", "--stage", "code-generation", "--reviewer", REVIEWER, "--iteration", "1", "--unit", UNIT, ...more,
+      "--project-dir", proj,
+    ], {
+      cwd: proj, env: { ...env(proj), AIDLC_SESSION_OVERRIDE: SESSION }, encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+  }
+
+  test("the refusal names the build at the step next hands out, and no other way while the person asked for no review", () => {
+    const proj = buildDueAtTheGate();
+    // Their approval was of the plan: it does not say they asked for a review.
+    const own = requestInChat(proj);
+    expect(own.status, own.stdout).not.toBe(0);
+    const { error } = JSON.parse(own.stderr) as { error: string };
+    expect(error.replace(/`[^`]+ next`/, "`<next>`")).toBe(
+      `Start the approved build for Unit "${UNIT}" before requesting its review. Run \`<next>\`, dispatch the developer ` +
+        "for this Unit even when that step is the stage gate, then request the review again.",
+    );
+  });
+
+  test("a review the person asks for goes ahead before the build starts, on the message they asked in", () => {
+    const proj = buildDueAtTheGate();
+    const words = `have the reviewer look at ${UNIT} again`;
+    say(proj, words);
+    const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const message = auditBlockField(turn?.block ?? "", "Message Id") as string;
+    // The flag alone names no message: the refusal names the one to add.
+    const unnamed = requestInChat(proj, "--person-asked");
+    expect(unnamed.status, unnamed.stdout).not.toBe(0);
+    expect(unnamed.stderr).toContain("If the person asked for this review, run the same command again with --person-asked --message <id>");
+    expect(unnamed.stderr).toContain(`${message}, sent `);
+
+    const recorded = requestInChat(proj, "--person-asked", "--message", message);
+    expect(recorded.status, `${recorded.stdout}${recorded.stderr}`).toBe(0);
+    const row = readAuditShardEvents(proj).filter((entry) => entry.event === "REVIEW_REQUESTED").at(-1)?.block ?? "";
+    expect(auditBlockField(row, "Person Asked")).toBe("true");
+    expect(auditBlockField(row, "Person Reply")).toBe(words);
+    const line = recorded.stdout.split("\n").find((entry) => entry.includes('"emitted":"REVIEW_REQUESTED"'));
+    expect(line, recorded.stdout).toBeDefined();
+    verdict(proj, String((JSON.parse(line as string) as { reviewFile: string }).reviewFile));
   });
 
   test("a solo Unit's review goes ahead at the person's own terminal after a chat, and waits in the chat", () => {
@@ -477,6 +723,15 @@ describe("a Unit's review waits only while its approved build is due", () => {
     } finally {
       set(saved);
     }
+  });
+
+  test("no hook ever ran for the work, the presence guard left on: the review goes ahead", () => {
+    const proj = atCodeGeneration(OFF, false);
+    planned(proj, "off", { AIDLC_UNATTENDED: "1" });
+    writeBuildArtifacts(proj);
+    tick(proj);
+    expect(hooksNeverRanHere(proj)).toBe(true);
+    reviewed(proj);
   });
 });
 
