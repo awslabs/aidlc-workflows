@@ -21,10 +21,10 @@ afterEach(cleanupCheckpointFixtures, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 const UNITS = ["alpha", "beta"];
 const ID = ["-c", "user.name=AI-DLC Tests", "-c", "user.email=tests@example.com"];
 const ENV = "API_KEY=not-a-real-secret\n";
-// What prepare hands the agent when the project has changes its last commit does not hold.
-const NOT_COMMITTED = JSON.stringify({
+// What prepare hands the agent when the project has changes its last commit does not hold: `file` is the one named.
+const notCommitted = (file: string) => JSON.stringify({
   error: "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit " +
-    "starts from your last commit. Commit them, then tell me to go on.",
+    `starts from your last commit. Not committed: ${file}. Commit them, then tell me to go on.`,
 });
 
 // A project whose .gitignore covers .env and logs, committed before the plans were approved.
@@ -104,7 +104,7 @@ test("an untracked file Git does not ignore still has to be committed first", ()
   approveAll(pd);
   const result = prepare(pd, UNITS);
   expect(result.code).not.toBe(0);
-  expect(result.err.trim()).toBe(NOT_COMMITTED);
+  expect(result.err.trim()).toBe(notCommitted("notes.txt (new)"));
   for (const unit of UNITS) expect(existsSync(wt(pd, unit))).toBe(false);
 });
 
@@ -117,7 +117,7 @@ test("a tracked file the .gitignore also matches is compared as any tracked file
   approveAll(pd);
   const result = prepare(pd, UNITS);
   expect(result.code).not.toBe(0);
-  expect(result.err.trim()).toBe(NOT_COMMITTED);
+  expect(result.err.trim()).toBe(notCommitted("settings.log (changed)"));
 });
 
 test("an ignored file the person registered as source still has to be committed first", () => {
@@ -131,7 +131,7 @@ test("an ignored file the person registered as source still has to be committed 
   approveAll(pd);
   const result = prepare(pd, UNITS);
   expect(result.code).not.toBe(0);
-  expect(result.err.trim()).toBe(NOT_COMMITTED);
+  expect(result.err.trim()).toBe(notCommitted("config/local.json (ignored by Git, so a commit leaves it out)"));
   for (const unit of UNITS) expect(existsSync(wt(pd, unit))).toBe(false);
 });
 
