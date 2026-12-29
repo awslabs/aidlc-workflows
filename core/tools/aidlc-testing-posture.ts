@@ -5894,24 +5894,26 @@ const SOURCE_DIFFERENCE_LIMIT = 3;
  * Names the first paths by which the selected repository's HEAD fails to
  * reproduce the approved source, and the nested repository one sits in, so the
  * refusal says what to commit and where. Both arguments are serialized source
- * listings; returns "" when none can be told apart.
+ * listings; returns null when none can be told apart. `commit` is where to
+ * commit when a named file sits in a nested repository, else null. A path Git
+ * ignores (a .env) is named as ignored, never as new.
  */
 function describeSourceDifferences(
   repoCwd: string,
   repoName: string | null,
   committedBytes: string,
   expectedBytes: string,
-): string {
+): { files: string; commit: string | null } | null {
   const committed = parseSourceListing(committedBytes);
   const expected = parseSourceListing(expectedBytes);
-  if (!committed || !expected) return "";
-  const differing = new Map<string, "new" | "deleted" | "modified">();
+  if (!committed || !expected) return null;
+  const differing = new Map<string, "new" | "deleted" | "changed">();
   for (const key of new Set([...committed.keys(), ...expected.keys()])) {
     const path = splitSourcePathKey(key)?.path;
     if (path === undefined) continue;
     if (!committed.has(key)) differing.set(path, "new");
     else if (!expected.has(key)) differing.set(path, "deleted");
-    else if (committed.get(key) !== expected.get(key)) differing.set(path, "modified");
+    else if (committed.get(key) !== expected.get(key)) differing.set(path, "changed");
   }
   const sorted = [...differing].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const nestedRepoOf = (path: string): string | null => {
@@ -5925,17 +5927,21 @@ function describeSourceDifferences(
   let nestedShown = false;
   const shown = sorted.slice(0, SOURCE_DIFFERENCE_LIMIT).map(([path, kind]) => {
     const nested = nestedRepoOf(path);
+    const owner = nested === null ? repoCwd : join(repoCwd, ...nested.split("/"));
+    // Without --no-index: a file added by force is in the next commit, whatever .gitignore says.
+    const ignored = kind === "new" && spawnSync("git", ["check-ignore", "-q", "--", nested === null ? path : path.slice(nested.length + 1)], {
+      cwd: owner, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS,
+    }).status === 0;
+    if (ignored) return `${prefix}${path} (ignored by Git, so a commit leaves it out)`;
     nestedShown ||= nested !== null;
-    const where = nested === null ? "" : ` in the nested repository ${prefix}${nested}`;
-    const what = kind === "new" ? "is not committed (new or untracked)"
-      : kind === "deleted" ? "is deleted but still committed"
-        : "differs from the last commit (modified)";
-    return `${prefix}${path} ${what}${where}`;
+    return `${prefix}${path} (${kind}${nested === null ? "" : `, in the nested repository ${prefix}${nested}`})`;
   });
-  if (shown.length === 0) return "";
+  if (shown.length === 0) return null;
   const more = sorted.length - shown.length;
-  return ` ${shown.join("; ")}${more > 0 ? `; and ${more} more` : ""}.${
-    nestedShown ? " Commit inside the nested repository first, then commit it in the parent repository." : ""}`;
+  return {
+    files: `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+    commit: nestedShown ? "Commit inside the nested repository first, then commit it in the parent repository" : null,
+  };
 }
 
 function approvedWorktreeSource(
@@ -6086,8 +6092,9 @@ export function validateCodeGenerationForkApproval(
     );
   }
   if (theirs(committed) !== expectedBytes) {
+    const named = describeSourceDifferences(repo.cwd, repo.repo, theirs(committed), expectedBytes);
     throw new UnitsNotBuiltAtOnceError(
-      "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit. Commit them, then tell me to go on.",
+      `I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit.${named ? ` Not committed: ${named.files}.` : ""} ${named?.commit ?? "Commit them"}, then tell me to go on.`,
     );
   }
   const base = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "--end-of-options", `${baseCommit}^{commit}`]);
@@ -6158,8 +6165,8 @@ function worktreeApprovalTransfer(parentDir: string, childDir: string, unit: str
     const parentHead = worktreeApprovalGit(provenance.repo.cwd, ["rev-parse", "HEAD"]);
     const committed = gitCommitSourceListing(provenance.repo.cwd, parentHead, provenance.repo.repo === null);
     if (!committed || theirs(committed) !== expectedBytes) {
-      const detail = committed ? describeSourceDifferences(provenance.repo.cwd, provenance.repo.repo, theirs(committed), expectedBytes) : "";
-      throw new Error(`Clean worktree needs approved parent source that is not committed.${detail} Commit the already-approved parent source, then retry; the worktree was preserved.`);
+      const named = committed ? describeSourceDifferences(provenance.repo.cwd, provenance.repo.repo, theirs(committed), expectedBytes) : null;
+      throw new Error(`Clean worktree needs approved parent source that is not committed${named ? `: ${named.files}` : ""}. ${named?.commit ?? "Commit the already-approved parent source"}, then retry; the worktree was preserved.`);
     }
     try {
       worktreeApprovalGit(provenance.child, ["merge-base", "--is-ancestor", childHead, parentHead]);
