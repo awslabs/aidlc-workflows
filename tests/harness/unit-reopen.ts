@@ -4,16 +4,20 @@
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
-  AIDLC_SRC, createTestProject, runOrchestrateNext, seedAidlcMemory, seedBoltDag, seededRecordDir,
-  seededStateFile,
+  AIDLC_SRC, cleanupTestProject, createTestProject, runOrchestrateNext, seedAidlcMemory, seedBoltDag, seededRecordDir,
+  seededStateFile, toPortablePath,
 } from "./fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   artifactFilename, auditBlockField, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
-  readAuditShardEvents, reviewArtifactFingerprint, unitGateStatus,
+  readAuditShardEvents, reviewArtifactFingerprint, sourceBaselineAuditFields, unitGateStatus,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 
@@ -37,7 +41,7 @@ export type Directive = {
 
 // A solo unit-major walk with Unit checkpoints on, where Code Generation is the
 // only Construction step, under the Guard Policy the report was seen with.
-export function fixture(): string {
+export function fixture(snapshot = false, current = CG, policy = "strict (set by you)"): string {
   const p = createTestProject();
   projects.push(p);
   seedAidlcMemory(p);
@@ -56,7 +60,7 @@ export function fixture(): string {
 - **Construction Checkpoints**: enabled
 - **Construction Execution**: serial
 - **Construction Autonomy Mode**: gated
-- **Guard Policy**: strict (set by you)
+- **Guard Policy**: ${policy}
 - **Plan Approval**: on (set by you)
 ## Scope Configuration
 - **Stages to Execute**: all
@@ -65,18 +69,18 @@ export function fixture(): string {
 - **Test Strategy**: Standard
 ## Stage Progress
 ### CONSTRUCTION PHASE
-${skipped.map((stage) => `- [S] ${stage} ${DASH} SKIP`).join("\n")}
-- [-] code-generation ${DASH} EXECUTE
+${skipped.map((stage) => stage === current ? `- [-] ${stage} ${DASH} EXECUTE` : `- [S] ${stage} ${DASH} SKIP`).join("\n")}
+- [${current === CG ? "-" : " "}] code-generation ${DASH} EXECUTE
 - [ ] build-and-test ${DASH} EXECUTE
 ## Current Status
 - **Lifecycle Phase**: CONSTRUCTION
-- **Current Stage**: code-generation
+- **Current Stage**: ${current}
 - **Status**: Running
 `);
   seedBoltDag(p, [UNIT, "beta"]);
   mkdirSync(join(p, "src"), { recursive: true });
   for (const unit of [UNIT, "beta"]) writeFileSync(join(p, "src", `${unit}.ts`), `export const ${unit} = 1;\n`);
-  appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, p);
+  appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic", ...(snapshot ? sourceBaselineAuditFields(p, CG) : {}) }, p);
   recordCommand(p);
   return p;
 }
@@ -140,20 +144,20 @@ export function next(p: string, args: string[] = []): Directive {
   return result.directive as Directive;
 }
 
-export const stageDir = (p: string): string => join(seededRecordDir(p), "construction", UNIT, CG);
+export const stageDir = (p: string, unit = UNIT): string => join(seededRecordDir(p), "construction", unit, CG);
 
 // The plan and test instructions, the same bytes every time it is written.
-export function writePlan(p: string, extra = ""): void {
-  mkdirSync(stageDir(p), { recursive: true });
+export function writePlan(p: string, extra = "", unit = UNIT): void {
+  mkdirSync(stageDir(p, unit), { recursive: true });
   writeFileSync(
-    join(stageDir(p), "code-generation-plan.md"),
-    "# Code Generation Plan\n\n## Summary\n\n- Builds: alpha\n- Touches: src/alpha.ts\n" +
-      `- Tests: 1 unit test\n\n## Steps\n\n- [ ] Step 1: write alpha\n${extra}\n` +
+    join(stageDir(p, unit), "code-generation-plan.md"),
+    `# Code Generation Plan\n\n## Summary\n\n- Builds: ${unit}\n- Touches: src/${unit}.ts\n` +
+      `- Tests: 1 unit test\n\n## Steps\n\n- [ ] Step 1: write ${unit}\n${extra}\n` +
       renderTestingContract(resolveTestingPosture(p)),
     "utf-8",
   );
-  writeFileSync(join(stageDir(p), "unit-test-instructions.md"),
-    "# Unit Test Instructions\n\nRun `bun test src/alpha.test.ts`.\n", "utf-8");
+  writeFileSync(join(stageDir(p, unit), "unit-test-instructions.md"),
+    `# Unit Test Instructions\n\nRun \`bun test src/${unit}.test.ts\`.\n`, "utf-8");
 }
 
 // The engine's own Plan Approval question, answered by the person.
@@ -165,13 +169,17 @@ export function approvePlan(p: string): void {
   expect(next(p).plan_approval, "plan approved").toEqual({ status: "approved" });
 }
 
-export function build(p: string): void {
+export function build(p: string, { ticked = false, finished = true } = {}): void {
   // The build starts on the approved plan before its review is requested.
   const begun = tool(p, "testing-posture", ["begin", "--unit", UNIT]);
   expect(begun.status, begun.out).toBe(0);
   const stage = findStageBySlug(CG)!;
   const output = stageDir(p);
   mkdirSync(output, { recursive: true });
+  if (ticked) {
+    const plan = join(output, "code-generation-plan.md");
+    writeFileSync(plan, readFileSync(plan, "utf-8").replaceAll("- [ ] Step", "- [x] Step"));
+  }
   // The plan and its test instructions stay as approved; the build writes the rest.
   for (const name of stage.produces ?? []) {
     const file = artifactFilename(name);
@@ -181,6 +189,7 @@ export function build(p: string): void {
   writeFileSync(join(output, "source-manifest.json"), JSON.stringify({
     stage: CG, unit: UNIT, version: 1, writes: [{ path: `src/${UNIT}.ts` }],
   }));
+  if (!finished) return;
   appendAuditEntry("UNIT_COMPLETED", {
     Stage: CG, Unit: UNIT, Mode: "wave",
     "Run floor": latestMainWorkflowStageRunFloorForProject(p, CG, true, UNIT),
@@ -272,3 +281,144 @@ export function approveAndFinish(p: string): void {
 
 export const summary = (d: Directive): string =>
   JSON.stringify({ kind: d.kind, stage: d.stage, unit: d.unit, ask_type: d.ask_type, plan_approval: d.plan_approval });
+
+// A Unit approved by mistake and looked at again.
+// Every scope but enterprise ships the plan check lowered: an approved plan that changes is built with no new question.
+export const SHIPPED = "off (from scope classic)";
+
+export const LOOK = "I did not mean to approve that, show me code generation again";
+
+// The Unit's code and its plan, ticks included: what a look at it must leave as it is.
+export const work = (p: string): string[] => [join(p, "src", `${UNIT}.ts`), join(stageDir(p), "code-generation-plan.md")]
+  .map((file) => createHash("sha256").update(readFileSync(file)).digest("hex"));
+
+// A project staged once in a test file and copied for each case that starts
+// there: the staging runs the engine's commands, the copy does not. The staged
+// one is kept until the file is done (removeStaged), since the approved check
+// command names its script there.
+const staged = new Map<string, string>();
+export function stagedCopy(key: string, stage: () => string): string {
+  let from = staged.get(key);
+  if (from === undefined) {
+    from = stage();
+    projects.splice(projects.indexOf(from), 1);
+    staged.set(key, from);
+  }
+  const copy = toPortablePath(realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-"))));
+  cpSync(from, copy, { recursive: true, preserveTimestamps: true });
+  projects.push(copy);
+  return copy;
+}
+
+export function removeStaged(): void {
+  for (const from of staged.values()) cleanupTestProject(from);
+  staged.clear();
+}
+
+// The Unit built, reviewed and approved at its checkpoint.
+export function approvedAtItsCheckpoint(plan: "on" | "off", units = [UNIT], policy?: string): string {
+  return stagedCopy(JSON.stringify([plan, units, policy]), () => {
+    const p = fixture(true, CG, policy);
+    seedBoltDag(p, units);
+    if (plan === "off") planApprovalOff(p);
+    writePlan(p);
+    if (plan === "on") approvePlan(p);
+    else expect(next(p).plan_approval?.status).toBe("approved");
+    build(p, { ticked: true });
+    reviewReady(p, 1);
+    checkpointApproved(p);
+    return p;
+  });
+}
+
+// That Unit reopened: its own step, or the stage from Build and Test.
+export function lookedAtAgain(
+  plan: "on" | "off", asked: "the Unit" | "the stage", units = [UNIT], policy?: string,
+): { p: string; before: string[] } {
+  const p = approvedAtItsCheckpoint(plan, units, policy);
+  const before = work(p);
+  // Records keep whole seconds: the reopen comes in a later one than the approval.
+  Bun.sleepSync(1100);
+  if (asked === "the stage") {
+    expect(next(p).stage).toBe("build-and-test");
+    says(p, LOOK);
+    expect(next(p, ["--stage", CG]).stage).toBe(CG);
+  } else {
+    says(p, LOOK);
+    expect(reopenFromStage(p)).toBeNull();
+  }
+  return { p, before };
+}
+
+export function checkpointApproved(p: string): void {
+  expect(checkpoint(p, "verify").json?.verified).toBe(true);
+  expect(checkpoint(p, "ask").status).toBe(0);
+  says(p, "Approve");
+  const approved = checkpoint(p, "approve", ["--user-input", "Approve"]);
+  expect(approved.status, approved.out).toBe(0);
+  expect(unitGateStatus(p, CG, UNIT, "unit-end")).toBe("approved");
+}
+
+export function planApprovedAgain(p: string): void {
+  const ask = next(p);
+  expect(ask.ask_type, JSON.stringify(ask).slice(0, 800)).toBe("plan-approval");
+  approves(p);
+  expect(next(p).plan_approval).toEqual({ status: "approved" });
+}
+
+export function reviewWaits(p: string, unit = UNIT): void {
+  const early = tool(p, "log", ["review", "--stage", CG, "--reviewer", REVIEWER, "--unit", unit, "--iteration", "1"]);
+  expect(early.status, early.out).not.toBe(0);
+  expect(early.out).toContain("Start the approved build");
+}
+
+export function reviewedAndApprovedAsItIs(p: string, before: string[]): void {
+  reviewReady(p, 1);
+  for (const action of ["start", "complete"]) {
+    const recorded = tool(p, "state", ["unit", action, "--stage", CG, "--unit", UNIT]);
+    expect(recorded.status, recorded.out).toBe(0);
+  }
+  checkpointApproved(p);
+  expect(work(p)).toEqual(before);
+}
+
+// The approved Unit whose plan has its Testing Contract rendered again before the look: the block moves, and with it
+// nothing else, a step, or the test instructions. With no copy of the approved plan here, as on a teammate's clone.
+export function lookAfterTheContractMoved(
+  policy: string, moved: "the test strategy" | "a testing rule", changed: "nothing" | "a step" | "the test instructions", copyHere = true,
+): { p: string; code: string } {
+  const p = approvedAtItsCheckpoint("on", [UNIT], policy);
+  const was = resolveTestingPosture(p).contract_sha256;
+  if (moved === "the test strategy") {
+    says(p, "/aidlc --test-strategy comprehensive");
+    const set = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "config", "set", "test-strategy", "comprehensive"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p,
+      env: { ...agentEnv(), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p },
+    });
+    expect(set.status, `${set.stdout}${set.stderr}`).toBe(0);
+  } else {
+    const team = join(p, "aidlc/spaces/default/memory/team.md");
+    const text = readFileSync(team, "utf-8");
+    const rule = "Every module has a test of its own.\n";
+    writeFileSync(team, text.includes("## Testing Posture\n")
+      ? text.replace("## Testing Posture\n", `## Testing Posture\n\n${rule}`) : `${text}\n## Testing Posture\n\n${rule}`);
+  }
+  expect(resolveTestingPosture(p).contract_sha256).not.toBe(was);
+  const code = work(p)[0];
+  Bun.sleepSync(1100);
+  says(p, LOOK);
+  expect(reopenFromStage(p)).toBeNull();
+  if (changed === "a step") writePlan(p, "- [ ] Step 2: add a null check to alpha\n");
+  if (changed === "the test instructions") {
+    const file = join(stageDir(p), "unit-test-instructions.md");
+    writeFileSync(file, `${readFileSync(file, "utf-8")}\nRun it twice.\n`);
+  }
+  if (!copyHere) {
+    const copies = readdirSync(p, { recursive: true, encoding: "utf-8" })
+      .filter((name) => /(?:^|[\\/])approved-[0-9a-f]{64}\.json$/.test(name));
+    expect(copies.length).toBeGreaterThan(0);
+    for (const name of copies) unlinkSync(join(p, name));
+  }
+  planApprovedAgain(p);
+  return { p, code };
+}

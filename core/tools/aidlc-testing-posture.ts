@@ -109,6 +109,9 @@ import {
   recordGuardStoodAside,
   recordHookDrop,
   rejectionAtRunFloor,
+  reviewArtifactSnapshot,
+  reviewRequestArtifactsCurrent,
+  reviewRequestBindingFromBlock,
   rejectionIsFreshAttempt,
   renderChangedPaths,
   renderSourcePathKeys,
@@ -2671,7 +2674,11 @@ function startClearsPlanTicks(
 /**
  * The routed solo Code Generation Unit has an approval its build has not
  * started on yet. That start clears the plan's ticks, so a review must not
- * bind the plan's bytes beforehand. The check stands aside where no hook can
+ * bind the plan's bytes beforehand. A review waits only where the record shows
+ * a build that was ordered and has not started: a first build, a send-back, a
+ * change or a redo of the Unit, a plan that changed since its code was built. Everywhere else
+ * whether to build is the agent's to read in what the person asked, and a build
+ * started after such a review makes it stale. The check stands aside where no hook can
  * record that start: the local hook-off switch, a work no hook ever ran for, a
  * command the person types at their own terminal. Changing only the work's plan
  * setting does not disable it, except at the stage gate (below).
@@ -2697,15 +2704,74 @@ export function approvedUnitBuildHasNotStarted(
     const earlier = earlierPlanApproval(projectDir, { unit });
     if (earlier === null ||
       !startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false)) return false;
+    const { authority, receipt } = earlier;
+    const rows = readAuditShardEvents(projectDir);
+    // What began this attempt, read once. Of the reopens only `jump` orders no
+    // build: a send-back carries no `Reopen`, `change` and `redo` say so.
+    const rejection = rejectionAtRunFloor(rows, CODE_GENERATION_STAGE, unit, authority.runFloor);
+    if (rejection !== undefined && auditBlockField(rejection.block, "Reopen") !== "jump") return true;
     // The stage gate is issued once routing finds every Unit covered. Under the
     // engine's plan-approval-off receipt no build is due there, so its review
-    // goes ahead; a plan the person approved still waits for its build, and so
-    // does a Unit they sent back (its attempt starts at their rejection).
-    return !(earlier.receipt.skipped !== undefined && !earlier.authority.runFloor.startsWith("GATE_REJECTED:") &&
-      signedGateStep(projectDir, marker));
+    // goes ahead; a plan the person approved is judged below.
+    if (rejection === undefined && receipt.skipped !== undefined && signedGateStep(projectDir, marker)) return false;
+    return !keptOnTheSamePlan(projectDir, rows, authority, receipt);
   } catch {
     return false;
   }
+}
+
+/**
+ * The Unit's code is there from before this approval and the plan it was built on
+ * has not changed since. Its documents say so first, where they are as its last
+ * review was asked on: that holds whatever was approved, since a lowered plan
+ * check builds a changed plan with no approval row. Else the approval rows say it:
+ * the plan last approved before that code was finished or reviewed, or before this
+ * approval when it was neither. A Unit finished before whose earlier approval
+ * cannot be read (an older release's record) counts as kept; one with no earlier
+ * approval and nothing finished is a first build. The plan's Testing Contract is
+ * the engine's block, rendered again once a testing rule or a setting it is made
+ * from moved, and that is no change of the plan: the copy of the approved plan
+ * says so, on the machine that kept it. Where the block moved and that copy is not
+ * there, or a changed plan was built with no approval row and a document moved after
+ * its last review was asked (or none was asked), the plan still reads as changed.
+ * The record does not say why a stage was reopened, so a change to the code with
+ * the plan left as it is, and a redo of the whole stage, count as kept too.
+ */
+function keptOnTheSamePlan(
+  projectDir: string,
+  rows: readonly AuditShardEvent[],
+  authority: CodeGenerationAuthority,
+  receipt: PlanApprovalRuntimeReceipt,
+): boolean {
+  const approval = approvalRowOf(rows, receipt);
+  const last = (...events: string[]) => sortAttemptEvents(rows.filter((row) =>
+    events.includes(row.event) &&
+    auditBlockField(row.block, "Stage") === CODE_GENERATION_STAGE && auditBlockField(row.block, "Unit") === authority.unit &&
+    (approval === undefined || attemptEventDefinitelyBefore(row, approval)))).at(-1);
+  const asked = last("REVIEW_REQUESTED");
+  const request = asked ? reviewRequestBindingFromBlock(asked.block) : null;
+  const node = loadStageGraph().find((stage) => stage.slug === CODE_GENERATION_STAGE);
+  const documents = request && node && authority.unit ? reviewArtifactSnapshot(projectDir, node, authority.unit) : null;
+  if (request && documents && reviewRequestArtifactsCurrent(request, documents)) return true;
+  const finished = last("UNIT_COMPLETED", "REVIEW_COMPLETED");
+  const before = planAnswersOnRecord(projectDir, authority.targetId).findLast((row) =>
+    row.event !== "QUESTION_ANSWERED" && auditBlockField(row.block, "Approval Fingerprint") !== receipt.fingerprint &&
+    (finished === undefined || attemptEventDefinitelyBefore(row, finished)));
+  const runFloor = before && auditBlockField(before.block, "Run floor");
+  const fingerprint = before && auditBlockField(before.block, "Approval Fingerprint");
+  if (!runFloor || !fingerprint || !approvalFingerprintIsCurrentFormat(fingerprint)) return finished !== undefined;
+  const plan = readFileSync(join(authority.stageDir, "code-generation-plan.md"), "utf-8");
+  const instructions = readFileSync(join(authority.stageDir, "unit-test-instructions.md"), "utf-8");
+  const contract = parseTestingContract(plan);
+  if (contract === null) return false;
+  if (planAsSentBack(plan, instructions, contract.contract_sha256, {
+    ...receipt, runFloor, fingerprint, startedFingerprint: undefined,
+  }, runFloor)) return true;
+  // The approved plan with the block of now: nothing else may differ. This answer depends on the machine, since the
+  // copy is kept beside the receipts and is not in the record.
+  const copy = readApprovedPlanCopy(projectDir, { targetId: authority.targetId, runFloor });
+  const rendered = copy?.fingerprint === fingerprint ? replaceTestingContractSection(copy.plan, contract) : null;
+  return copy !== null && rendered !== null && approvedPlanChange({ ...copy, plan: rendered }, plan, instructions) === null;
 }
 
 /** The marker's route says it is the stage gate, read only when its receipt verifies (as signedPartRoute reads it). */

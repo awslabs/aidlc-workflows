@@ -618,24 +618,33 @@ describe("a Unit's review waits only while its approved build is due", () => {
     });
   }
 
-  test("reopened to look at it again, Plan Approval off: the kept Unit is reviewed without being built again", () => {
-    const proj = atCodeGeneration(OFF);
-    planned(proj, "off");
-    built(proj);
-    reviewed(proj);
-    gateShown(proj);
-    approved(proj);
-    // Records keep whole seconds: the reopen comes in a later one than the approval.
-    Bun.sleepSync(1100);
-    say(proj, "I did not mean to approve that, show me code generation again");
-    expect(step(proj, ["--stage", "code-generation"])).toMatchObject({ kind: "run-stage", unit: UNIT, gate: true });
+  for (const planApproval of ["on", "off"] as const) {
+    test(`reopened at the stage gate to look at it again, Plan Approval ${planApproval}: the kept Unit is reviewed without being built again`, () => {
+      const proj = atCodeGeneration(planApproval === "off" ? OFF : "");
+      planned(proj, planApproval);
+      built(proj);
+      reviewed(proj);
+      gateShown(proj);
+      approved(proj);
+      const kept = readFileSync(planPath(proj), "utf-8");
+      // Records keep whole seconds: the reopen comes in a later one than the approval.
+      Bun.sleepSync(1100);
+      say(proj, "I did not mean to approve that, show me code generation again");
+      let reopened = step(proj, ["--stage", "code-generation"]);
+      if (planApproval === "on") {
+        expect(reopened.ask_type).toBe("plan-approval");
+        say(proj, "approve");
+        ran(proj, [LOG, "answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", "Approve Plan"]);
+        reopened = step(proj);
+      }
+      expect(reopened).toMatchObject({ kind: "run-stage", unit: UNIT, gate: true });
 
-    const kept = readFileSync(planPath(proj), "utf-8");
-    reviewed(proj);
-    expect(readFileSync(planPath(proj), "utf-8")).toBe(kept);
-    gateShown(proj);
-    approved(proj);
-  });
+      reviewed(proj);
+      expect(readFileSync(planPath(proj), "utf-8")).toBe(kept);
+      gateShown(proj);
+      approved(proj);
+    });
+  }
 
   /** Sent back at the stage gate and approved again: the build is due and has not started. */
   function buildDueAtTheGate(): string {
