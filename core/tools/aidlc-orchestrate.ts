@@ -14550,8 +14550,9 @@ function fitKeptReplies(directive: RunStageDirective): void {
     while (list.length > keep && bytes + size(note()) > limit) leaveOutOldest(list);
   };
   const others = bytes - size(cut.questions) - size(cut.answers) - size(cut.replies) + size(note());
-  const tooLong = cut.replies.findLastIndex((words, index) => others + size(words) > limit &&
-    (words.length > MESSAGE_TEXT_MAX_CHARS || whole?.cut.get(whole.messageIds[index]) === "part"));
+  // A second fit of the step starts from the list the first one left.
+  const tooLong = cut.replies.findLastIndex((words, index) => others + size(words) > limit && (words.length > MESSAGE_TEXT_MAX_CHARS ||
+    whole?.cut.get(whole.messageIds[index + whole.replies.length - kept.replies.length]) === "part"));
   for (let index = 0; index <= tooLong; index++) leaveOutOldest(cut.replies);
   const unit = directive.phase === "construction" ? directive.unit : undefined;
   leaveOut(cut.replies, Math.max(1, repliesSinceLastAnswer(projectDir, directive.stage, unit)));

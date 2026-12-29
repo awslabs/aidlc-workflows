@@ -31,6 +31,7 @@ import {
 } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { CUT_MESSAGE_PERSON_LINE } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
+import { writeSessionSelectionNotice } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -488,5 +489,39 @@ describe("a message that is whole nowhere on this computer rides as far as it wa
     const step = nextAs(TYPED_IN);
     expect(keptOf(step).replies).toHaveLength(2);
     expect(said(step)).toEqual([]);
+  });
+});
+
+// A line said after the step was cut can push it over again, and it is cut a second time: the list is then the one the
+// first cut left, and what is known of each message has to be asked by its place among all of them.
+describe("a step that is cut twice asks the right message whether it is whole", () => {
+  // About 20,000 bytes: alone beside the step it fits, and with the late line it does not.
+  const wide = `${note("Notes from the second call.", 2000)}${"\u6708".repeat(6000)}`;
+  const lateLine = `This chat now works on another piece of work. ${"It was moved here from the other chat. ".repeat(85)}`;
+
+  test("25. the reply left by the first cut is kept only in part: the second takes it out by its file, and no reply is asked for again", () => {
+    opened();
+    const short = types(note(BAKERY, 5800));
+    const part = types(`${wide}${"\u6708".repeat(1000)}`);
+    onlyTheStartIsKept(part);
+    // The late line is for a chat already on this work.
+    expect(keptOf(nextAs(LATER)).replies).toEqual([wide]);
+    writeSessionSelectionNotice(proj, LATER, lateLine);
+    const step = nextAs(LATER);
+    const kept = keptOf(step);
+    expect(step.directive?.change_notices).toContain(lateLine);
+    expect(kept.replies).toEqual([]);
+    expect(kept.note.endsWith(LEFT_OUT(MANY(2), `\`${short}.json\`, \`${part}.json\`${FIELDS}`))).toBe(true);
+  });
+
+  test("26. the message left out first was kept only in part, the reply left is whole: main's stop asks for it in shorter messages", () => {
+    opened();
+    onlyTheStartIsKept(types(note(BAKERY, 9000)));
+    types(wide);
+    expect(keptOf(nextAs(LATER)).replies).toEqual([wide]);
+    writeSessionSelectionNotice(proj, LATER, lateLine);
+    const step = nextAs(LATER);
+    expect(step.directive?.kind, step.out.slice(0, 600)).toBe("error");
+    expect(String(step.directive?.message)).toContain("Your last reply is too long for AI-DLC to pass on in one piece.");
   });
 });
