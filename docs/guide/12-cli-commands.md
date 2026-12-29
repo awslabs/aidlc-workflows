@@ -2638,7 +2638,10 @@ aidlc config flags --show
 ```
 
 Use `--project` instead of `--local` to share the recorded switch with the
-project. Real environment variables take precedence over recorded config flags.
+project. AI-DLC 2.12.0 and older do not know `AIDLC_DISABLE_COLLABORATORS` and
+stop at a settings file that names it, so share that one once every teammate has
+updated; the command says so when you record it. Real environment variables take
+precedence over recorded config flags.
 Where a switch's variable is set to anything but `1` (the editor or CLI the
 check runs in), the switch you record does not turn its check off there; when it
 is set where you run `config flags --bypass`, the command says so for each check
