@@ -13646,18 +13646,23 @@ export function recordFileTargetOrThrow(recordRoot: string, relativePath: string
   return assertNoSymlinkInChainOrThrow(realpathSync(recordRoot), relativePath);
 }
 
-/** Write a framework-owned record file under `recordRoot` through no symlink, creating parents. */
+/**
+ * Write a framework-owned record file under `recordRoot` through no symlink,
+ * creating parents. With `keepMode` the new file takes the permission bits of
+ * the one it replaces (writeBufferAtomic).
+ */
 export function writeRecordFileNoFollow(
   recordRoot: string,
   relativePath: string,
   data: string | Buffer,
+  options: { keepMode?: boolean } = {},
 ): string {
   const anchorReal = realpathSync(recordRoot);
   const target = assertNoSymlinkInChainOrThrow(anchorReal, relativePath);
   mkdirSync(dirname(target), { recursive: true });
   // The parents exist now; none of them, nor the leaf, may be a link.
   assertNoSymlinkInChainOrThrow(anchorReal, relativePath);
-  writeBufferAtomic(target, typeof data === "string" ? Buffer.from(data, "utf-8") : data);
+  writeBufferAtomic(target, typeof data === "string" ? Buffer.from(data, "utf-8") : data, options);
   return target;
 }
 
