@@ -15,13 +15,13 @@
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AIDLC_SRC, seedAnsweredUnitQuestions, seededRecordDir } from "../harness/fixtures.ts";
 import { atStage, changes, chatEnv, completes, CRITICAL, drop, FIRST, HERE, hook, humanTurn, kept, LOGGED, MAJOR, next, notices, OTHER, proj, project, reviewPass, reviewUnfinished, run, SECOND, SESSION, setting, shellHook, shows, SLUG, status, TERMINAL, tick, unitVerb, writeUnitArtifacts } from "../harness/review-points-run.ts";
 import { DOCUMENT_CHANGED, DOCUMENTS_CHANGED, lineSince, noListLine, noListRow, oneLine, type Place, pointRows, rowSince, severalLine, severalNoListLine, statusRow } from "../harness/review-points-words.ts";
-import { loadStageGraphAll } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { loadStageGraphAll, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 afterEach(drop);
@@ -76,12 +76,13 @@ function finished(stages: readonly Place[] = [HERE], noList = false): void {
 }
 
 describe("t-review-points-changed-since: the row in status", () => {
-  test("the agent changed one document: the row ends with its name, and nothing is written", () => {
+  test("the agent changed one document: the row ends with its name, and asking adds no audit row", () => {
     finished();
     expect(pointRows(status())).toEqual([rowOf(HERE)]);
     changes(HERE, ["rules.md"]);
+    const before = readAuditShardEvents(proj).length;
     expect(pointRows(status())).toEqual([rowSince(rowOf(HERE), "rules.md was")]);
-    expect(pointRows(status())).toEqual([rowSince(rowOf(HERE), "rules.md was")]);
+    expect(readAuditShardEvents(proj)).toHaveLength(before);
   });
 
   test("two documents and three by their names; more than three as its documents", () => {
@@ -103,6 +104,12 @@ describe("t-review-points-changed-since: the row in status", () => {
     changes(other, ["entities.md"]);
     expect(pointRows(status())).toEqual([rowOf(HERE)]);
     changes(HERE, ["rules.md"], true);
+    expect(pointRows(status())).toEqual([rowSince(rowOf(HERE), "its documents were")]);
+  });
+
+  test("a document taken away: its documents, as no write of it is on record", () => {
+    finished();
+    unlinkSync(join(seededRecordDir(proj), "construction", FIRST, SLUG, "rules.md"));
     expect(pointRows(status())).toEqual([rowSince(rowOf(HERE), "its documents were")]);
   });
 

@@ -2144,7 +2144,7 @@ interface StageLeftOpen extends LeftOpen {
   // What changed since that review, as the subject of "changed"; null with
   // nothing to say. It reads the documents, so it is asked as it is said: a chat
   // that has heard of the stage pays nothing for it at its steps.
-  since: () => string | null;
+  changed: () => string | null;
 }
 
 const isNotReady = (row: AuditShardEvent | undefined): boolean =>
@@ -2238,13 +2238,13 @@ function stagesLeftOpen(
     if (!isNotReady(own.at(-1))) return [];
     const left = openAfterLastReview(projectDir, stateContent, stage, unit);
     if (left === null) return [];
-    const since = (): string | null => {
+    const changed = (): string | null => {
       // The review the line names is the last that finished: one that did not saw
       // nothing and wrote no copy to read.
       const seen = isNew(row) ? own.findLast(({ block }) => !reviewCompletionDidNotFinish(projectDir, block)) : undefined;
       return seen === undefined ? null : changedSince(projectDir, stateContent, stage, unit, audit, seen);
     };
-    return [{ ...left, stage, unit, finished: row, at: Date.parse(row.timestamp), since }];
+    return [{ ...left, stage, unit, finished: row, at: Date.parse(row.timestamp), changed }];
   });
 }
 
@@ -2268,30 +2268,30 @@ const pointIds = (points: readonly ReviewFinding[]): string => listed(upTo(point
 // review that gave no list is said as that, and a change since a review with the
 // stage it is of: with several, a mark each, and one sentence on those marked.
 function leftOpenLine(stages: readonly StageLeftOpen[]): string {
-  const [{ stage, unit, points, review, since }] = stages;
+  const [{ stage, unit, points, review, changed }] = stages;
   if (stages.length > 1) {
     const noList = stages.every((left) => left.points.length === 0);
-    const changed = stages.slice(0, STAGES_NAMED_MAX).map((left) => left.since() !== null);
+    const marked = stages.slice(0, STAGES_NAMED_MAX).map((left) => left.changed() !== null);
     const named = listed(upTo(
       stages.map((left, index) => {
         const said = [
           ...(noList ? [] : [left.points.length === 0
             ? "not ready, no list of points"
             : `${counted(left.points).join(", ")}: ${pointIds(left.points)}`]),
-          ...(changed[index] ? [`${documentsOf(left.stage)} changed since its review`] : []),
+          ...(marked[index] ? [`${documentsOf(left.stage)} changed since its review`] : []),
         ];
         return `${left.stage.name} for ${left.unit}${said.length === 0 ? "" : ` (${said.join("; ")})`}`;
       }),
       STAGES_NAMED_MAX,
     ));
-    const marks = changed.filter(Boolean).length;
+    const marks = marked.filter(Boolean).length;
     const unseen = marks === 0 ? "" : `No review has seen ${marks === 1 ? "that change" : "those changes"}. `;
     return noList
       ? `I finished these and went on, though their last reviews say they are not ready: ${named}. They gave no list of points I can name. ${unseen}Ask for the status to see where each review is. ${FIX_ANY}`
       : `I finished these and went on, with points their reviews left open: ${named}. ${unseen}Ask for the status to see what each point is and where its review is. ${FIX_ANY}`;
   }
   const place = `${stage.name} for ${unit}`;
-  const what = since();
+  const what = changed();
   const unseen = what === null ? "" : `Since that review, ${what} changed, and no review has seen the change. `;
   if (points.length === 0) return `I finished ${place} and went on, though its last review says it is not ready. It gave no list of points I can name; read it in ${review}. ${unseen}${FIX_ONE}`;
   const count = `${listed(counted(points))} ${points.length === 1 ? "point" : "points"}`;
@@ -2357,9 +2357,9 @@ export function keepLeftOpenLineAtPickUp(projectDir: string, chat: string): void
 
 // The same points for status, a row a stage, each point with its title.
 export function leftOpenRows(projectDir: string, stateContent: string): string[] {
-  return stagesLeftOpen(projectDir, stateContent).map(({ stage, unit, points, review, since }) => {
+  return stagesLeftOpen(projectDir, stateContent).map(({ stage, unit, points, review, changed }) => {
     const place = `${stage.name} for ${unit}`;
-    const what = since();
+    const what = changed();
     const read = `review in ${review}${what === null ? "" : `; since that review, ${what} changed, and no review has seen the change`}`;
     if (points.length === 0) return `${place}, its last review says it is not ready and gave no list of points; ${read}`;
     const count = counted(points).join(", ");
