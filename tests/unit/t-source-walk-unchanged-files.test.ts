@@ -50,6 +50,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   truncateSync,
   unlinkSync,
@@ -888,8 +889,9 @@ describe("t-source-walk-unchanged-files: a walk does not read again a file that 
     const project = toPortablePath(realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-"))));
     created.push(project);
     seedAidlcMemory(project);
+    // The built tree this copies has one once another test file ran a command of the engine in it.
+    rmSync(join(project, "aidlc", ".aidlc-engine"), { recursive: true, force: true });
     seedFiles(project);
-    expect(existsSync(join(project, "aidlc", ".aidlc-engine"))).toBe(false);
     Bun.sleepSync(SETTLE_MS);
     const run = spawnSync(process.execPath, [
       join(AIDLC_SRC, "tools", "aidlc-utility.ts"), "intent-create", "--scope", "bugfix",
