@@ -4,21 +4,12 @@
 
 **Please do not report security vulnerabilities through public GitHub issues, pull requests, or public announcements.**
 
-AI-DLC is maintained by AWS. Report a suspected vulnerability through AWS's
-coordinated vulnerability disclosure process:
+Report a suspected vulnerability through AWS's coordinated vulnerability disclosure process:
 
 - email **<aws-security@amazon.com>**, or
 - use the form at **<https://aws.amazon.com/security/vulnerability-reporting/>**
 
-You will receive an acknowledgement. Please include:
-
-- the affected component (rule, stage, agent, hook, tool, harness, or release channel),
-- the version or commit you observed it on,
-- steps to reproduce, and
-- the impact you expect.
-
-Describe any credential or secret involved — **do not paste live secrets** into
-the report.
+You will receive an acknowledgement.
 
 ## Scope
 
