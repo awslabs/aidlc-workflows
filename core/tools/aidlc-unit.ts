@@ -18245,8 +18245,9 @@ export function leadChangeAskName(input: string, version: string, said: "" | "-s
 
 // The lead's changes that this build's own text of a shared input stands over, each at its newest version, in the
 // claim's order. `change` is null where the text the copy was made on is not to be read here; `missing` are its new
-// lines the copy does not have. None for a change the build has gone on over (the "-said" mark), one that is in the copy
-// already, one whose input the team has a change of its own waiting on, or a Unit that is done.
+// lines the copy does not have; `older` is whether the copy is the text taken last. None for a change the build has gone
+// on over (the "-said" mark), one that is in the copy already, one whose input the team has a change of its own waiting
+// on, or a Unit that is done.
 export function leadChangesOverKept(projectDir: string, stateContent: string) {
   const [build, record] = [unitBuildOf(stateContent), recordDir(projectDir)];
   const kept = record === null ? [] : inputsKeptOverNewer(record);
@@ -18272,7 +18273,8 @@ export function leadChangesOverKept(projectDir: string, stateContent: string) {
     const change = from === null ? null : linesChanged(from, text);
     if (changeIsIn(change, mine)) return [];
     const missing = change === null ? [] : change.added.filter((line) => !change.moved.includes(line) && !writtenLines(mine).includes(line));
-    return [{ input, version, text, change, missing, by: () => amendedBy(projectDir, build, amendment), copy, beside: besideOf(copy) }];
+    return [{ input, version, text, change, missing, older: textFingerprint(mine) === taken,
+      by: () => amendedBy(projectDir, build, amendment), copy, beside: besideOf(copy) }];
   });
 }
 
@@ -19045,6 +19047,8 @@ function proposeChange(args: string[], projectDir?: string): void {
   console.log(JSON.stringify({
     proposed: true,
     notice: `Your change to the ${name} is on ${build.unit}'s record in ${place.repo}.${noNotice} ${carryingOn}` +
+      // A no can take a text that was sent out of the copy again (settleTurnedDown), but not this one.
+      (madeOn === taken ? "" : " If the lead turns it down, your copy stays as it is.") +
       (sent.branch === undefined ? "" : ` ${recordOnBranchLine(place.repo, build.unit, sent.branch)}`),
   }));
 }

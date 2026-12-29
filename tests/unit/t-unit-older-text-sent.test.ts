@@ -36,6 +36,7 @@ import {
 import {
   besideOf,
   COMPARE,
+  compareOlder,
   compareQuestion,
   homeCopyOf,
   type KeptText,
@@ -71,6 +72,7 @@ const RECEIPTS = "# Requirements\n\nFR1 refunds.\n\nFR2 receipts.\n";
 const BY_MAIL = MONTHLY.replace("FR2 receipts.", "FR2 receipts by mail.");
 const BY_MAIL_ALONE = THREE_RULES.replace("FR2 receipts.", "FR2 receipts by mail.");
 const IN_A_WEEK = (text: string) => text.replace("FR1 refunds.", "FR1 refunds within a week.");
+const WITH_ALERTS = (text: string) => text.replace("FR1 refunds.", "FR4 alerts.\n\nFR1 refunds.");
 const PARTIAL = (text: string) => text.replace("FR1 refunds.", "FR1 refunds, partial amounts too.");
 
 const WORDS = "put the old line on the reports back";
@@ -80,6 +82,10 @@ const EARLIER_TEXT_NOT_HERE = "Their version is an earlier text of the requireme
 const AN_EARLIER_COPY = "version was made on an earlier copy of the requirements. Approving puts their change onto the requirements as it is " +
   "here now and keeps every change approved since.";
 const NOTHING_TO_SEND = "The requirements is as the lead approved it, so there is no change to send.";
+// What a send says, and what it says after that of the text her build took last, kept over a newer one.
+const ON_THE_RECORD = "Your change to the requirements is on refunds's record in checkout-api. AI-DLC sends no notice of it. " +
+  "I'm carrying on with your version here until the lead decides.";
+const STAYS_AFTER_A_NO = " If the lead turns it down, your copy stays as it is.";
 const LEAD_APPROVED = "The lead approved your change to the requirements.";
 const STAYS = "Your copy still has the text that was turned down, and I'm carrying on with it.";
 const changedFor = (units: string) => `The requirements are changed here and on the plan, for ${units}.`;
@@ -157,11 +163,7 @@ describe("the older text sent", () => {
       fetchRecords(bob);
       next(bob);
       expect(read(bobCopy)).toBe(newer);
-      expect(sends(row)).toMatchObject({
-        proposed: true,
-        notice: "Your change to the requirements is on refunds's record in checkout-api. AI-DLC sends no notice of it. " +
-          "I'm carrying on with your version here until the lead decides.",
-      });
+      expect(sends(row)).toEqual({ proposed: true, notice: ON_THE_RECORD + STAYS_AFTER_A_NO });
       expect(waiting(row).map((entry) => entry.taken)).toEqual([textFingerprint(newer)]);
       const ask = leadAsked(row);
       expect(ask.question).toBe(asksOf("alice", "refunds"));
@@ -263,10 +265,22 @@ describe("only what the newer text changed is taken back", () => {
       expect(read(homeCopyOf(row.home))).toBe(BY_MAIL_ALONE);
       const step = stepAfter(row.alice, "alice-later");
       expect(notices(step)).toContain(LEAD_APPROVED);
-      expect(step.question).toBe(compareQuestion(["FR2 receipts by mail."]));
+      expect(step.question).toBe(compareOlder("FR2 receipts by mail."));
       expect(read(row.copy)).toBe(THREE_RULES);
     });
   }
+
+  test("the text her Unit was taken with, and the lead adds a line before they approve it: the line stays, and she is asked about it alone", () => {
+    const row = keptFromTheTake();
+    sends(row);
+    leadChangesInput(row, WITH_ALERTS(RECEIPTS));
+    expect(approved(row)).toBe(changedFor("refunds"));
+    expect(planHolds(row.home)).toBe(WITH_ALERTS(TAKEN_WITH));
+    const step = stepAfter(row.alice, "alice-later");
+    expect(notices(step)).toContain(LEAD_APPROVED);
+    expect(step.question).toBe(compareOlder("FR4 alerts."));
+    expect(read(row.copy)).toBe(TAKEN_WITH);
+  });
 
   test("the lead changes the same line again: it does not fit, nothing is changed, and it waits", () => {
     const row = kept();
@@ -376,7 +390,7 @@ describe("what is a change to send, and to which text", () => {
   test("the text of the take put back by hand after a later one went in: a change to that later one", () => {
     const taken = withThreeRules(refundsTakenInClone());
     writeFileSync(join(taken.record, ...REQUIREMENTS.split("/")), TAKEN_WITH);
-    expect(sends(taken).proposed).toBe(true);
+    expect(sends(taken)).toEqual({ proposed: true, notice: ON_THE_RECORD });
     expect(waiting(taken).map((entry) => entry.taken)).toEqual([textFingerprint(THREE_RULES)]);
     expect(leadAsked(taken).question).toBe(asksOf("alice", "refunds"));
     approved(taken);
@@ -388,7 +402,7 @@ describe("what is a change to send, and to which text", () => {
     leadChangesInput(row, MONTHLY);
     expect(stepAfter(row.alice, CHAT).ask_type).toBe(COMPARE);
     stepAfter(row.alice, CHAT, "2");
-    sends(row);
+    expect(sends(row)).toEqual({ proposed: true, notice: ON_THE_RECORD });
     expect(waiting(row).map((entry) => entry.taken)).toEqual([textFingerprint(THREE_RULES)]);
     expect(leadAsked(row).question).toBe(asksOf("alice", "refunds", null));
     approved(row);

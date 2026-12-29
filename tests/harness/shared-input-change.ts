@@ -174,18 +174,25 @@ export const besideOf = (copy: string) => `${copy.replace(/\.md$/, "")}.from-lea
 
 export interface ChoiceShown { label: string; detail?: string; command?: string }
 
+// What the question says of her copy: that it has an edit of hers, or that it is the text her build took last.
+const OWN_CHANGE = "Your copy has a change of your own";
+const OLDER_KEPT = "Your copy is the lead's earlier text, which you kept";
+
 // The question as the maintainer worded it, for lines that are new in the lead's text.
-export function compareQuestion(lines: string[], by = "lead changed the requirements", unit = "refunds"): string {
+export function compareQuestion(lines: string[], by = "lead changed the requirements", unit = "refunds", copyIs = OWN_CHANGE): string {
   const one = lines.length === 1;
-  return `${by}. Your copy has a change of your own, so I left it alone. The new text is next to it, in requirements.from-lead.md, ` +
+  return `${by}. ${copyIs}, so I left it alone. The new text is next to it, in requirements.from-lead.md, ` +
     `and ${one ? "this line is" : "these lines are"} new there:\n\n${lines.map((line) => `"${line}"`).join("\n")}\n\n` +
     `Do you want to compare the two before I go on with ${unit}? I would: as it stands, ${unit} is built without ${one ? "that line" : "them"}.`;
 }
 
 // The same where no line is shown: what is told in place of it, or nothing.
 export const compareCounted = (told: string, by = "lead changed the requirements", unit = "refunds"): string =>
-  `${by}. Your copy has a change of your own, so I left it alone. The new text is next to it, in requirements.from-lead.md.${told}\n\n` +
+  `${by}. ${OWN_CHANGE}, so I left it alone. The new text is next to it, in requirements.from-lead.md.${told}\n\n` +
   `Do you want to compare the two before I go on with ${unit}? I would: as it stands, ${unit} is built without that change.`;
+
+// The question about lines that are new while her copy is the text her build took last.
+export const compareOlder = (...lines: string[]): string => compareQuestion(lines, undefined, undefined, OLDER_KEPT);
 
 // alice's own change, on the three rules, and the question whether to send it asked before: what is asked after this is
 // about the lead's change alone.

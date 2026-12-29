@@ -11787,7 +11787,7 @@ function unitLeadChangeAsk(projectDir: string, stateContent: string): AskDirecti
   const unit = unitBuildOf(stateContent)?.unit ?? "";
   const shown = (path: string): string => toPosix(relative(projectDir, path));
   const looksOnly = isReadOnlyEngineProbe();
-  for (const { input, version, text, change, missing, by: whoChanged, copy, beside } of changes) {
+  for (const { input, version, text, change, missing, older, by: whoChanged, copy, beside } of changes) {
     const askName = leadChangeAskName(input, version);
     const mark = engineAskMark(projectDir, askName);
     // A look that only reads puts no question, and gets one that was put until the step that goes on: the Stop hook
@@ -11823,7 +11823,8 @@ function unitLeadChangeAsk(projectDir: string, stateContent: string): AskDirecti
       ask_type: "unit-lead-change",
       response_route: "command",
       question: `${by === null ? `The ${inputName(input)} changed` : `${by} changed the ${inputName(input)}`}. ` +
-        `Your copy has a change of your own, so I left it alone. The new text is next to it, in ${basename(beside)}` +
+        `${older ? "Your copy is the lead's earlier text, which you kept" : "Your copy has a change of your own"}, so I left it alone. ` +
+        `The new text is next to it, in ${basename(beside)}` +
         `${lines.length === 0 ? `.${told}` : `, and ${lines.length === 1 ? "this line is" : "these lines are"} new there:\n\n${lines.join("\n")}`}\n\n` +
         `Do you want to compare the two before I go on with ${unit}? I would: as it stands, ${without}.`,
       choices: [

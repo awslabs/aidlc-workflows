@@ -19,6 +19,7 @@ import {
   changeTurnedDown,
   COMPARE,
   COMPARE_FIRST,
+  compareOlder,
   compareQuestion,
   type ChoiceShown,
   expectAsked,
@@ -224,10 +225,10 @@ describe("compared, and her copy put back to the text it was made from", () => {
     expect(notices(later)).toContain(goesOnLine(row));
   });
 
-  test("the lead changes it again: she is asked about that version, and her copy is as she left it", () => {
+  test("the lead changes it again: she is asked about that version, and reads that her copy is the earlier text she kept", () => {
     const { row } = putBack();
     leadChangesInput(row, BY_MAIL);
-    expectAsked(stepAfter(row.alice, "alice-later"), compareQuestion(["FR2 receipts by mail.", NEW_LINE]));
+    expectAsked(stepAfter(row.alice, "alice-later"), compareOlder("FR2 receipts by mail.", NEW_LINE));
     expect(read(row.copy)).toBe(THREE_RULES);
     expect(read(besideOf(row.copy))).toBe(BY_MAIL);
   });
@@ -239,6 +240,14 @@ describe("compared, and her copy put back to the text it was made from", () => {
     expectBuildGoesOn(alone);
     expect(said(alone)).toContain("so I kept yours as you left it and put the new version beside it");
     expect(read(row.copy)).toBe(THREE_RULES);
+    expectAsked(stepAfter(row.alice, "alice-later"), compareOlder("FR2 receipts by mail.", NEW_LINE));
+  });
+
+  test("she writes a change of her own into it again, and the lead changes it again: she reads that her copy has a change of her own", () => {
+    const { row } = putBack();
+    writeFileSync(row.copy, `${THREE_RULES}\nFR4 a rule of our own.\n`);
+    expect(next(row.alice, namedChat(CHAT)).ask_type).toBe("unit-propose");
+    leadChangesInput(row, BY_MAIL);
     expectAsked(stepAfter(row.alice, "alice-later"), compareQuestion(["FR2 receipts by mail.", NEW_LINE]));
   });
 
