@@ -35,7 +35,8 @@ const LEGACY_ACTIVE_DIRECTIVE_TRANSACTION_FILE = ".aidlc-active-directive.json.t
 //   - `aidlc/spaces/<space>/intents/active-intent`    → that space's active intent
 //
 // Resolution precedence (vision §5):
-//   space:  explicit arg > active-space pointer > "default" (NEVER errors).
+//   space:  explicit arg > active-space pointer > "default" (NEVER errors);
+//           a reading of the work here goes by spaceHoldingTheWork instead.
 //   intent: explicit arg > active-intent pointer > lone-intent > null.
 //
 // NULL RESOLUTION (P9 end state — no flat root). When NO intent record resolves
@@ -90,6 +91,11 @@ export function activeSpace(projectDir: string): string {
   return pinnedWork()?.space ?? namedActiveSpace(projectDir) ?? DEFAULT_SPACE;
 }
 
+// The space the work here is read in: the one a cursor names, else "default",
+// except in a clone nobody chose a space in (it carries no cursor) whose default
+// space holds no record and whose work is all in one other space: that space.
+// With work in several it picks none. The first chat writes it as the cursor
+// (ensureActiveSpaceCursor), so activeSpace then says the same.
 export function spaceHoldingTheWork(projectDir: string): string {
   const named = pinnedWork()?.space ?? namedActiveSpace(projectDir);
   if (named !== null) return named;

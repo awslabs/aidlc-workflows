@@ -325,6 +325,14 @@ Once identity is known, an explicit space or intent selector wins, followed by
 that session's binding, then the shared `active-space` and `active-intent`
 cursors with the existing lone-intent and empty-workspace fallbacks.
 
+A fresh clone has no `active-space` cursor yet. When its default space holds no
+work and exactly one other space does (finished and archived work count), AI-DLC
+works in that space, and the first chat writes the cursor. New work you start
+there goes into that space, and so does a Unit you take there, which then follows
+that space's rules as its own. It is the same when the work in that space is
+finished or archived; no question then names the space before your new work goes
+there.
+
 For headless automation, set `AIDLC_SESSION_OVERRIDE` on the harness process,
 not on individual tool commands. Every spawned tool then inherits the same
 identity. If that override disagrees with a session found through PID ancestry,

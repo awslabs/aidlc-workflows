@@ -178,6 +178,7 @@ import {
   workflowDisplayName,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
+import { namedActiveSpace, spaceHoldingTheWork } from "./aidlc-locks.ts";
 import {
   cutPluginFragment,
   editTomlInstructions,
@@ -10350,6 +10351,14 @@ function workspaceSeed(rel: string): boolean {
   return rel === "aidlc/active-space" || /^aidlc\/spaces\/[^/]+\/memory\//.test(rel);
 }
 
+// A fresh clone whose work is all in one named space: the shipped cursor names
+// "default" and would hide that work, so it stays out and the clone's first chat
+// writes the cursor. Not where a cursor is read already (a git worktree reads
+// its main checkout's).
+function clonesFirstChatPicksSpace(projectDir: string): boolean {
+  return namedActiveSpace(projectDir) === null && spaceHoldingTheWork(projectDir) !== DEFAULT_SPACE;
+}
+
 function workspaceState(rel: string): boolean {
   return rel.startsWith("aidlc/") && !workspaceSeed(rel);
 }
@@ -10454,7 +10463,7 @@ function planManagedFiles(
       if (workspaceSeed(rel)) {
         if (targetExists) {
           actions.push({ path: rel, action: "preserve", detail: "project-owned seed" });
-        } else {
+        } else if (rel !== "aidlc/active-space" || !clonesFirstChatPicksSpace(projectDir)) {
           operations.push({
             kind: "copy",
             path: rel,

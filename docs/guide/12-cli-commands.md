@@ -391,7 +391,8 @@ Bare `/aidlc intent` lists the in-flight and completed intents in the active
 space; add `--json` for structured output (every row, archived included) and
 `--all` to show archived intents in the human listing. `/aidlc intent <name>`
 switches the per-user active-intent cursor to an existing intent by unambiguous
-slug or full record-dir name. It never creates an intent or advances a workflow.
+slug or full record-dir name. An intent that only one other space has is found
+there, and the switch takes you to that space. It never creates an intent or advances a workflow.
 A name typed alone after `/aidlc` (`/aidlc auth`) selects that intent the same
 way when it is exactly one intent's name here, and the switch line names the
 intent you were on and the command that goes back.

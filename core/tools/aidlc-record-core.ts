@@ -97,14 +97,6 @@ function swarmUnitWorktreeRecord(projectDir: string, main: string, space: string
   return expected !== null && canonicalPathKey(expected) === canonicalPathKey(projectDir) ? name : null;
 }
 
-function workIntentDirs(projectDir: string, space: string): string[] {
-  const registry = readIntentRegistry(projectDir, space);
-  return listIntentDirs(projectDir, space).filter((dirName) => {
-    const row = registry.find((entry) => recordDirMatches(entry, dirName));
-    return row === undefined || !isArchivedIntent(row);
-  });
-}
-
 // The active intent's RECORD directory NAME (`<slug>-<id8>`) for a space, or
 // null when no record resolves (→ the path helpers resolve the bare space record
 // root). Precedence: explicit > active-intent cursor (if it names a real record)
@@ -130,7 +122,11 @@ export function activeIntent(
   // guessing. The registry is read ONCE and matched in memory: this is the
   // hot path of intent resolution, and an unregistered (orphan) record has no
   // status, so it stays live work.
-  const records = workIntentDirs(projectDir, sp);
+  const registry = readIntentRegistry(projectDir, sp);
+  const records = listIntentDirs(projectDir, sp).filter((dirName) => {
+    const row = registry.find((entry) => recordDirMatches(entry, dirName));
+    return row === undefined || !isArchivedIntent(row);
+  });
   if (records.length === 1) return records[0];
   // 0 records → null (bare space root); >1 with no cursor → null (the handler
   // layer prompts; a path helper cannot guess which intent the caller meant).
@@ -502,6 +498,17 @@ export function listIntents(
     });
   }
   return infos;
+}
+
+// The one other space whose work `target` names, by record dir or slug, when
+// `space` has no such work: what `intent <name>` switches to from a chat in
+// another space. Null when `space` has it, and with none or several others.
+export function otherSpaceWithWork(projectDir: string, target: string, space: string): string | null {
+  const has = (name: string): boolean =>
+    listIntents(projectDir, name, null).some((intent) => intent.dirName !== null && (intent.dirName === target || intent.slug === target));
+  if (has(space)) return null;
+  const others = listSpaces(projectDir).filter(({ name }) => name !== space && has(name));
+  return others.length === 1 ? others[0].name : null;
 }
 //
 // A conversation (one Claude Code `session_id`) works ONE intent at a time, but
@@ -1497,7 +1504,10 @@ export function resolveChat(
   const chatId = helperSessionRoot(projectDir, id) ?? id;
   const existing = readSessionBinding(projectDir, chatId);
   const bind = options.bind ?? false;
-  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, bind) ?? existing };
+  // A command that only reports answers as first contact settles the chat, and
+  // leaves the settling to the chat's next step: it writes no binding.
+  const write = bind && !isReadOnlyCommand();
+  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, write) ?? existing };
   // Read-only: the chat keeps whatever the shared selection names, as before.
   if (!bind) return { chatId, binding: null };
   // A worker's own worktree already names the work it was prepared for, and
@@ -1518,7 +1528,7 @@ export function resolveChat(
   const space = spaceHoldingTheWork(projectDir);
   const resolved: WorkflowSelection = { space, intent: activeIntent(projectDir, space), sessionId: chatId, binding: null };
   const contact = classifyFirstContact(projectDir, resolved);
-  writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
+  if (write) writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
   // A record the binding cannot carry, or a write that failed, still answers
   // what the chat is on for this process.
   const binding = readSessionBinding(projectDir, chatId) ??
@@ -1826,16 +1836,12 @@ export function resolveWorkflowSelection(
   const chat = rawSession
     ? resolveChat(projectDir, rawSession, {
         bind: options.bind !== false && named === null &&
-          process.env.AIDLC_SESSION_OVERRIDE_SOURCE !== "payload" && !isReadOnlyCommand(),
+          process.env.AIDLC_SESSION_OVERRIDE_SOURCE !== "payload",
       })
     : null;
   const sessionId = chat?.chatId ?? null;
   const binding = chat?.binding ?? null;
-  const bound = binding !== null &&
-    (binding.intent !== null || workIntentDirs(projectDir, binding.space).length > 0)
-    ? binding.space
-    : undefined;
-  const space = options.space ?? bound ?? spaceHoldingTheWork(projectDir);
+  const space = options.space ?? binding?.space ?? spaceHoldingTheWork(projectDir);
   let intent: string | null;
   if (options.intent !== undefined) {
     intent = options.intent;
@@ -1845,14 +1851,6 @@ export function resolveWorkflowSelection(
     intent = activeIntent(projectDir, space);
   }
   return { space, intent, sessionId, binding };
-}
-
-export function recordInferred(projectDir: string, selection: WorkflowSelection): boolean {
-  if (selection.intent === null) return false;
-  if (delegatedWorktreeIntent(projectDir) !== null) return false;
-  if (readActiveIntentCursor(projectDir, selection.space) === selection.intent) return false;
-  const bound = selection.binding;
-  return bound === null || bound.space !== selection.space || bound.intent !== selection.intent;
 }
 
 export type WorkflowParticipation = "participant" | "outsider" | "indeterminate";

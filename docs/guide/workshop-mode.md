@@ -731,7 +731,10 @@ each of those files where it is, read only, just before the team's own file of
 the same name, so the team's are on top. One more choice takes a Unit under the
 team's own rules only: **Start <unit> under your team's own rules only** when
 one Unit is offered, else **Start one under your team's own rules only**, which
-asks which Unit. In a clone where the team's own build is finished or pushed, its
+asks which Unit. A Unit built in the lead's own space (the space the lead's work
+is in, when you have chosen no space of your own) follows that space's rules as
+its own: the question then says nothing of the lead's rules and has no such
+choice. In a clone where the team's own build is finished or pushed, its
 `/aidlc` puts the Units it can start, once in a chat, never "everything is done"
 or a new piece of work. Over a pushed build, or one whose push was put off, a new
 chat's first words are read first: words that name a Unit (redo it, take
@@ -771,7 +774,8 @@ AI-DLC asks once whether to update it now and carry on.
 
 A take builds the Unit in the space you are working in: your team's space
 (made once with `/aidlc space-create <team>`, then `/aidlc space <team>`), or the
-default space; a space you ask for by name at the take is made then. Every Unit nobody has
+default space (in a fresh clone whose work is all in one other space, that
+space); a space you ask for by name at the take is made then. Every Unit nobody has
 taken is offered, once each. A Unit that waits on another is listed as waiting
 until that Unit is done at the lead's project, and a Unit already being built is
 listed with who took it and where (a build in a default space by who took it
