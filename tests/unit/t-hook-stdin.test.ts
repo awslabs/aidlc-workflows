@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { NATIVE_STARTUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 
-test("a hook process waits for delayed stdin and decodes split UTF-8 characters", async () => {
+test("readStdinText on its own waits for a late first write and decodes a character split across writes", async () => {
   const moduleUrl = pathToFileURL(join(import.meta.dir, "../../core/tools/aidlc-stdin.ts")).href;
   const child = Bun.spawn({
     cmd: [process.execPath, "--no-env-file", "-e", `
