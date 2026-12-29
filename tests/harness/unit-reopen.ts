@@ -1,0 +1,274 @@
+// A Unit whose Code Generation step is reopened: its project, and the steps the
+// person and the agent take around it, on the real tools. Shared by the unit
+// test files on a reopened Unit; each keeps its own cleanup and timeouts.
+import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
+import { expect } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  AIDLC_SRC, createTestProject, runOrchestrateNext, seedAidlcMemory, seedBoltDag, seededRecordDir,
+  seededStateFile,
+} from "./fixtures.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import {
+  artifactFilename, auditBlockField, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
+  readAuditShardEvents, reviewArtifactFingerprint, unitGateStatus,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+
+export const projects: string[] = [];
+
+export const CG = "code-generation";
+export const UNIT = "alpha";
+export const REVIEWER = findStageBySlug(CG)!.reviewer!;
+export const SESSION = "01995000-7a11-7000-8000-00000000b402";
+export const DASH = "\u2014"; // the state file's stage-line separator, an em dash
+
+export type Directive = {
+  kind: string;
+  stage?: string;
+  unit?: string;
+  ask_type?: string;
+  message?: string;
+  plan_approval?: { status?: string; feedback?: string };
+  construction_checkpoint?: { unit: string; ready: boolean; verified: boolean };
+};
+
+// A solo unit-major walk with Unit checkpoints on, where Code Generation is the
+// only Construction step, under the Guard Policy the report was seen with.
+export function fixture(): string {
+  const p = createTestProject();
+  projects.push(p);
+  seedAidlcMemory(p);
+  const skipped = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design"];
+  writeFileSync(seededStateFile(p), `# AI-DLC State Tracking
+## Project Information
+- **Project**: Reopen a built Unit
+- **Project Type**: Greenfield
+- **Project Type Source**: you
+- **Scope**: classic
+- **State Version**: 8
+## Runtime State
+- **Revision Count**: 0
+- **Skeleton Stance**: off
+- **Construction Iteration**: unit-major
+- **Construction Checkpoints**: enabled
+- **Construction Execution**: serial
+- **Construction Autonomy Mode**: gated
+- **Guard Policy**: strict (set by you)
+- **Plan Approval**: on (set by you)
+## Scope Configuration
+- **Stages to Execute**: all
+- **Stages to Skip**: none
+- **Depth**: Standard
+- **Test Strategy**: Standard
+## Stage Progress
+### CONSTRUCTION PHASE
+${skipped.map((stage) => `- [S] ${stage} ${DASH} SKIP`).join("\n")}
+- [-] code-generation ${DASH} EXECUTE
+- [ ] build-and-test ${DASH} EXECUTE
+## Current Status
+- **Lifecycle Phase**: CONSTRUCTION
+- **Current Stage**: code-generation
+- **Status**: Running
+`);
+  seedBoltDag(p, [UNIT, "beta"]);
+  mkdirSync(join(p, "src"), { recursive: true });
+  for (const unit of [UNIT, "beta"]) writeFileSync(join(p, "src", `${unit}.ts`), `export const ${unit} = 1;\n`);
+  appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, p);
+  recordCommand(p);
+  return p;
+}
+
+// The Unit verification command, approved by the person as the neighbouring
+// checkpoint tests record it.
+export function recordCommand(p: string): void {
+  const script = join(seededRecordDir(p), "check.cjs");
+  writeFileSync(script, "const fs=require('node:fs'); if(!fs.readFileSync('src/alpha.ts','utf8').includes('alpha'))process.exit(1);");
+  const quote = (value: string) => process.platform === "win32"
+    ? `"${value.replaceAll('"', '""')}"`
+    : `'${value.replaceAll("'", "'\\''")}'`;
+  const command = `${quote(process.execPath)} ${quote(script)}`;
+  const session = "stage-reopen-command";
+  const identity = ["--stage", CG, "--checkpoint", "verification-command", "--command", command, "--session", session];
+  expect(tool(p, "log", ["decision", ...identity, "--decision", "Use this command to verify each completed Unit?", "--options", "Approve,Request Changes"]).status).toBe(0);
+  says(p, "Approve", session);
+  for (const args of [["log", "answer", ...identity, "--details", "Approve"], ["state", "set-construction-verification-command", command]]) {
+    const recorded = tool(p, args[0], args.slice(1));
+    expect(recorded.status, recorded.out).toBe(0);
+  }
+}
+
+// The tools as the agent runs them: no test switch stands in for the person.
+export function agentEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_UNATTENDED: "0" };
+  delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+  delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+  return env;
+}
+
+export function tool(p: string, name: string, args: string[]) {
+  const result = spawnSync(process.execPath, [
+    join(AIDLC_SRC, `tools/aidlc-${name}.ts`), ...args, "--project-dir", p,
+  ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: agentEnv() });
+  const last = (result.stdout ?? "").trim().split(/\r?\n/).at(-1) ?? "";
+  let json: Record<string, unknown> | null = null;
+  try { json = JSON.parse(last); } catch { json = null; }
+  return { status: result.status, json, out: `${result.stdout}${result.stderr}` };
+}
+
+export function says(p: string, prompt: string, session = SESSION): void {
+  const env: NodeJS.ProcessEnv = { ...agentEnv(), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p };
+  const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "record-human-turn"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p, env,
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+}
+
+// The person answers "1" at the plan question; the agent records the choice it read.
+export function approves(p: string): void {
+  says(p, "1");
+  const recorded = tool(p, "log", ["answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", "Approve Plan"]);
+  expect(recorded.status, recorded.out).toBe(0);
+}
+
+export function next(p: string, args: string[] = []): Directive {
+  const result = runOrchestrateNext(join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, args, { env: agentEnv() });
+  expect(result.directive, result.out).not.toBeNull();
+  return result.directive as Directive;
+}
+
+export const stageDir = (p: string): string => join(seededRecordDir(p), "construction", UNIT, CG);
+
+// The plan and test instructions, the same bytes every time it is written.
+export function writePlan(p: string, extra = ""): void {
+  mkdirSync(stageDir(p), { recursive: true });
+  writeFileSync(
+    join(stageDir(p), "code-generation-plan.md"),
+    "# Code Generation Plan\n\n## Summary\n\n- Builds: alpha\n- Touches: src/alpha.ts\n" +
+      `- Tests: 1 unit test\n\n## Steps\n\n- [ ] Step 1: write alpha\n${extra}\n` +
+      renderTestingContract(resolveTestingPosture(p)),
+    "utf-8",
+  );
+  writeFileSync(join(stageDir(p), "unit-test-instructions.md"),
+    "# Unit Test Instructions\n\nRun `bun test src/alpha.test.ts`.\n", "utf-8");
+}
+
+// The engine's own Plan Approval question, answered by the person.
+export function approvePlan(p: string): void {
+  const ask = next(p);
+  expect(ask.kind, JSON.stringify(ask).slice(0, 800)).toBe("ask");
+  expect(ask.ask_type).toBe("plan-approval");
+  approves(p);
+  expect(next(p).plan_approval, "plan approved").toEqual({ status: "approved" });
+}
+
+export function build(p: string): void {
+  // The build starts on the approved plan before its review is requested.
+  const begun = tool(p, "testing-posture", ["begin", "--unit", UNIT]);
+  expect(begun.status, begun.out).toBe(0);
+  const stage = findStageBySlug(CG)!;
+  const output = stageDir(p);
+  mkdirSync(output, { recursive: true });
+  // The plan and its test instructions stay as approved; the build writes the rest.
+  for (const name of stage.produces ?? []) {
+    const file = artifactFilename(name);
+    if (file === "code-generation-plan.md" || file === "unit-test-instructions.md") continue;
+    writeFileSync(join(output, file), `# ${UNIT} ${name}\n`);
+  }
+  writeFileSync(join(output, "source-manifest.json"), JSON.stringify({
+    stage: CG, unit: UNIT, version: 1, writes: [{ path: `src/${UNIT}.ts` }],
+  }));
+  appendAuditEntry("UNIT_COMPLETED", {
+    Stage: CG, Unit: UNIT, Mode: "wave",
+    "Run floor": latestMainWorkflowStageRunFloorForProject(p, CG, true, UNIT),
+    "Artifact Fingerprint": reviewArtifactFingerprint(p, stage, UNIT, { requireRequiredArtifacts: true })!,
+  }, p);
+}
+
+export function reviewReady(p: string, iteration: number): void {
+  const args = ["review", "--stage", CG, "--reviewer", REVIEWER, "--unit", UNIT, "--iteration", String(iteration)];
+  const requested = tool(p, "log", args);
+  expect(requested.status, requested.out).toBe(0);
+  const file = String(requested.json?.reviewFile);
+  mkdirSync(dirname(join(p, file)), { recursive: true });
+  writeFileSync(join(p, file), `**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** ${iteration}\n\n` +
+    "### Findings\n\nNo blocking findings.\n");
+  const recorded = tool(p, "log", [...args, "--verdict", "READY"]);
+  expect(recorded.status, recorded.out).toBe(0);
+}
+
+export function checkpoint(p: string, action: string, extra: string[] = []) {
+  return tool(p, "bolt", ["checkpoint", "--unit", UNIT, "--kind", "unit", "--action", action, "--session", SESSION, ...extra]);
+}
+
+// The person turns Plan Approval off after approving the plan: the field the
+// switch writes.
+export function planApprovalOff(p: string): void {
+  writeFileSync(seededStateFile(p), readFileSync(seededStateFile(p), "utf-8")
+    .replace("- **Plan Approval**: on (set by you)", "- **Plan Approval**: off (set by you)"));
+}
+
+// The person asks to redo the step: the agent reports their Redo and runs the
+// reopen it prints, exactly as printed.
+export function redo(p: string): void {
+  says(p, "redo code generation for alpha");
+  const reported = tool(p, "orchestrate", ["report", "--result", "resumed", "--choice", "redo"]);
+  expect(reported.status, reported.out).toBe(0);
+  const message = String(reported.json?.message ?? reported.out);
+  const command = /reopen --target \S+ --stages \S+ --units \S+ --via redo --scope \S+/.exec(message)?.[0];
+  expect(command, message).toBeDefined();
+  const reopened = tool(p, "jump", command!.split(" "));
+  expect(reopened.status, reopened.out).toBe(0);
+  const row = readAuditShardEvents(p).filter((event) => event.event === "GATE_REJECTED").at(-1);
+  expect(auditBlockField(row?.block ?? "", "Reopen")).toBe("redo");
+}
+
+// `/aidlc --stage code-generation --unit alpha`: `next` prints the reopen it
+// wants run; run exactly that command's arguments. After a checkpoint Request
+// Changes the Unit's step is already open again, so `next` routes it instead
+// of printing a reopen; that routed step is returned.
+export function reopenFromStage(p: string): Directive | null {
+  const printed = next(p, ["--stage", CG, "--unit", UNIT]);
+  if (printed.kind !== "print") return printed;
+  const command = /reopen --target \S+ --stages \S+ --units \S+ --scope \S+/.exec(printed.message ?? "")?.[0];
+  expect(command, printed.message).toBeDefined();
+  const reopened = tool(p, "jump", command!.split(" "));
+  expect(reopened.status, reopened.out).toBe(0);
+  return null;
+}
+
+export const eventTrail = (p: string): string[] => readAuditShardEvents(p).map((row) => {
+  const unit = auditBlockField(row.block, "Unit");
+  const reopen = auditBlockField(row.block, "Reopen");
+  return `${row.event}${unit ? ` unit=${unit}` : ""}${reopen ? ` Reopen=${reopen}` : ""}`;
+});
+
+export function builtAndVerified(p: string): void {
+  writePlan(p);
+  approvePlan(p);
+  build(p);
+  reviewReady(p, 1);
+  const verified = checkpoint(p, "verify");
+  expect(verified.json?.verified, verified.out).toBe(true);
+}
+
+// The person approves the plan the engine asks about; the Unit is built,
+// reviewed and approved at its checkpoint, which closes its gate.
+export function approveAndFinish(p: string): void {
+  approves(p);
+  expect(next(p).plan_approval).toEqual({ status: "approved" });
+  build(p);
+  reviewReady(p, 1);
+  expect(checkpoint(p, "verify").json?.verified).toBe(true);
+  expect(checkpoint(p, "ask").status).toBe(0);
+  says(p, "Approve");
+  const approved = checkpoint(p, "approve", ["--user-input", "Approve"]);
+  expect(approved.status, approved.out).toBe(0);
+  expect(unitGateStatus(p, CG, UNIT, "unit-end")).toBe("approved");
+}
+
+export const summary = (d: Directive): string =>
+  JSON.stringify({ kind: d.kind, stage: d.stage, unit: d.unit, ask_type: d.ask_type, plan_approval: d.plan_approval });
