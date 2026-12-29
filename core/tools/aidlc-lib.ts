@@ -1,8 +1,10 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
-import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
-export { committedTextBytes } from "./aidlc-review-manifest.ts";
+import {
+  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
+} from "./aidlc-review-manifest.ts";
+export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { claimedCheckoutReopens } from "./aidlc-unit-landing.ts";
 import {
@@ -16085,31 +16087,6 @@ export function committedTextSha256(bytes: Buffer): string {
   const current = createHash("sha256").update(text).digest("hex");
   if (text !== bytes) rememberRawFingerprint(createHash("sha256").update(bytes).digest("hex"), current);
   return current;
-}
-
-// Fingerprints this process computed both in an older form (the raw bytes, as
-// recorded before line endings were read as LF; in the first map only, a
-// review's reviewManifestForms) and as read now. Only content this process
-// read, or found unchanged since an earlier walk read it
-// (aidlc-source-file-record.ts), is here, so a recorded older value maps to
-// the current form of the same content and nothing else.
-const RAW_FINGERPRINTS = new Map<string, string>();
-const CURRENT_FINGERPRINTS = new Map<string, string>();
-export function rememberRawFingerprint(raw: string, current: string): void {
-  if (raw === current) return;
-  RAW_FINGERPRINTS.set(raw, current);
-  CURRENT_FINGERPRINTS.set(current, raw);
-}
-// A recorded fingerprint in its current form: the value as recorded, or, when
-// it was taken over raw line endings of content read here, that content's
-// current fingerprint.
-export function currentFingerprintForm(value: string | null): string | null {
-  return value === null ? null : RAW_FINGERPRINTS.get(value) ?? value;
-}
-// The raw-bytes form of a current fingerprint this process computed, if it
-// differs.
-export function rawFingerprintForm(value: string | null): string | null {
-  return value === null ? null : CURRENT_FINGERPRINTS.get(value) ?? null;
 }
 
 function reviewArtifactContentsFingerprint(
