@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import corpus from "../fixtures/aidlc-input/corpus.json";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
-import { AIDLC_SRC, FIXTURES_DIR, REPO_ROOT, createOrchestrationTestProject, intentsDirOf, proposalFollowUp, recordArtifactWriteViaHook, seededRecordDir, seededStateFile } from "./fixtures.ts";
+import { AIDLC_SRC, FIXTURES_DIR, REPO_ROOT, createOrchestrationTestProject, intentsDirOf, proposalFollowUp, recordArtifactWriteViaHook, removeWorkspaceRecord, seededRecordDir, seededStateFile } from "./fixtures.ts";
 import { testGuardEnvironment } from "./runner-profile.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { splitKiroCommandArgs, writeSessionBinding, writeSessionPidEntry } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -104,7 +104,7 @@ export const LANDED: Record<string, () => boolean> = {
   WO5: () => !coreTool("aidlc-lib.ts").includes("CONTINUATION_PHRASES"),
   WO6: () => !coreTool("aidlc-orchestrate.ts").includes("This looks like"),
   pending: () => false,
-  "chat-identity": () => coreTool("aidlc-lib.ts").includes("rejoinedByThisMachine"),
+  "chat-identity": () => coreTool("aidlc-record-core.ts").includes("rejoinedByThisMachine"),
 };
 const landed = new Map<string, boolean>();
 /** The change an item still waits for, or null when its EXPECTED holds on this source. */
@@ -222,11 +222,86 @@ async function createIntent(proj: string, label: string, words: string): Promise
   if (created.status !== 0) throw new Error(`intent-create failed: ${created.stdout}${created.stderr}`);
 }
 
+/** A bugfix at Requirements Analysis as a run leaves it before the gate's report: files written, summary confirmed,
+ * the reviewer's READY review on record, raising `findings` (rows of its New findings table) when given. */
+export async function reviewedStage(proj: string, findings: readonly string[] = []): Promise<void> {
+  writeFileSync(seededStateFile(proj), midInception(), "utf-8");
+  appendAuditEntry("STAGE_STARTED", { Stage: STAGE }, proj);
+  writeStageFiles(proj, true);
+  // The stage's documents, written through the host's write hook so the record knows them.
+  const questions = join(stageDir(proj), `${STAGE}-questions.md`);
+  recordArtifactWriteViaHook(proj, questions);
+  // The consolidated summary, shown and confirmed by the person (a human turn backs the answer).
+  const summaryArgs = ["--checkpoint", "summary-confirmation", "--stage", STAGE, "--questions-file", questions, "--project-dir", proj];
+  const shown = await exec([process.execPath, LOG, "decision", ...summaryArgs, "--decision", "Does this all look correct?", "--options", "Looks correct,Request changes"], { cwd: proj, env: env(proj) });
+  if (shown.status !== 0) throw new Error(`summary confirmation ask failed: ${shown.stdout}${shown.stderr}`);
+  await say(proj, "Looks correct", "claude");
+  writeFileSync(questions, readFileSync(questions, "utf-8").replace(/\[Answer\]: \n$/, "[Answer]: Looks correct\n"), "utf-8");
+  recordArtifactWriteViaHook(proj, questions, "Edit");
+  const confirmed = await exec([process.execPath, LOG, "answer", ...summaryArgs, "--details", "Looks correct"], { cwd: proj, env: env(proj) });
+  if (confirmed.status !== 0) throw new Error(`summary confirmation answer failed: ${confirmed.stdout}${confirmed.stderr}`);
+  // The stage's document is saved from the confirmed answers, then reviewed.
+  const requirements = join(stageDir(proj), "requirements.md");
+  writeFileSync(requirements, readFileSync(requirements, "utf-8"), "utf-8");
+  recordArtifactWriteViaHook(proj, requirements);
+  const asked = await exec([process.execPath, LOG, "review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "1", "--project-dir", proj], { cwd: proj, env: env(proj) });
+  if (asked.status !== 0) throw new Error(`review request failed: ${asked.stdout}${asked.stderr}`);
+  const reviewFile = (JSON.parse(asked.stdout.split("\n").find((l) => l.startsWith("{")) ?? "{}") as { reviewFile?: string }).reviewFile;
+  if (!reviewFile) throw new Error(`no review file named: ${asked.stdout}`);
+  writeFileSync(join(proj, reviewFile),
+    `## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Date:** 2026-01-01T00:00:00Z\n**Iteration:** 1\n\n` +
+      "### Findings\n\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
+      findings.map((row) => `${row}\n`).join("") + "\n### Summary\n\nReady.\n", "utf-8");
+  const ready = await exec([process.execPath, LOG, "review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "1", "--verdict", "READY", "--project-dir", proj], { cwd: proj, env: env(proj) });
+  if (ready.status !== 0) throw new Error(`review verdict failed: ${ready.stdout}${ready.stderr}`);
+}
+
+export interface UnaskedStage {
+  /** The stage's files, by name, as the agent wrote them. */
+  files: Record<string, string>;
+  /** The state file, the stage and its phase; Requirements Analysis of a bugfix unless given. */
+  state?: string;
+  stage?: string;
+  phase?: string;
+  /** Rows on record before the stage starts, after the approval of the stage before it. */
+  before?: ReadonlyArray<[string, Record<string, string>]>;
+  /** More fields of the row that starts the stage. */
+  start?: Record<string, string>;
+  /** Rows on record once the files are written. */
+  since?: ReadonlyArray<[string, Record<string, string>]>;
+  /** False leaves out the rows of the agent's own writes. */
+  writesOnRecord?: boolean;
+  /** The host whose human-turn hook takes the person's Approve; Claude Code unless given. */
+  harness?: Harness;
+}
+/** A stage the agent worked through with nobody asked: the person's last message approved the stage before it, in this
+ * chat, and the agent then wrote the stage's files. Returns the stage's folder. */
+export async function unaskedStage(proj: string, given: UnaskedStage): Promise<string> {
+  const stage = given.stage ?? STAGE;
+  writeFileSync(seededStateFile(proj), given.state ?? midInception(), "utf-8");
+  const approved = await say(proj, "Approve", given.harness ?? "claude");
+  if (approved.status !== 0) throw new Error(`the person's Approve failed: ${approved.stdout}${approved.stderr}`);
+  appendAuditEntry("GATE_APPROVED", { Stage: "reverse-engineering", "User Input": "Approve" }, proj);
+  for (const [event, fields] of given.before ?? []) appendAuditEntry(event, fields, proj);
+  appendAuditEntry("STAGE_STARTED", { Stage: stage, ...given.start }, proj);
+  const dir = join(seededRecordDir(proj), given.phase ?? "inception", stage);
+  mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries(given.files)) {
+    writeFileSync(join(dir, name), text, "utf-8");
+    if (given.writesOnRecord === false) continue;
+    appendAuditEntry("ARTIFACT_CREATED", { Tool: "Write", File: join(dir, name).replaceAll("\\", "/"), Context: `${stage} > ${name}` }, proj);
+  }
+  for (const [event, fields] of given.since ?? []) appendAuditEntry(event, fields, proj);
+  return dir;
+}
+
 /** A project at one of the corpus states. `proj` already holds the shipped engine and the method tree. */
 export async function buildState(proj: string, state: State): Promise<void> {
   switch (state) {
     case "fresh":
     case "hooks-off":
+      // No work was ever created here: no record, no registry row.
+      removeWorkspaceRecord(proj);
       return;
     case "work-open":
     case "second-chat":
@@ -262,36 +337,8 @@ export async function buildState(proj: string, state: State): Promise<void> {
       return;
     }
     case "gate-open": {
-      // A bugfix at Requirements Analysis: files written, summary confirmed, the reviewer's READY review on record,
-      // the gate waiting for the person, so an approval goes through under production guards.
-      writeFileSync(seededStateFile(proj), midInception(), "utf-8");
-      appendAuditEntry("STAGE_STARTED", { Stage: STAGE }, proj);
-      writeStageFiles(proj, true);
-      // The stage's documents, written through the host's write hook so the record knows them.
-      const questions = join(stageDir(proj), `${STAGE}-questions.md`);
-      recordArtifactWriteViaHook(proj, questions);
-      // The consolidated summary, shown and confirmed by the person (a human turn backs the answer).
-      const summaryArgs = ["--checkpoint", "summary-confirmation", "--stage", STAGE, "--questions-file", questions, "--project-dir", proj];
-      const shown = await exec([process.execPath, LOG, "decision", ...summaryArgs, "--decision", "Does this all look correct?", "--options", "Looks correct,Request changes"], { cwd: proj, env: env(proj) });
-      if (shown.status !== 0) throw new Error(`summary confirmation ask failed: ${shown.stdout}${shown.stderr}`);
-      await say(proj, "Looks correct", "claude");
-      writeFileSync(questions, readFileSync(questions, "utf-8").replace(/\[Answer\]: \n$/, "[Answer]: Looks correct\n"), "utf-8");
-      recordArtifactWriteViaHook(proj, questions, "Edit");
-      const confirmed = await exec([process.execPath, LOG, "answer", ...summaryArgs, "--details", "Looks correct"], { cwd: proj, env: env(proj) });
-      if (confirmed.status !== 0) throw new Error(`summary confirmation answer failed: ${confirmed.stdout}${confirmed.stderr}`);
-      // The stage's document is saved from the confirmed answers, then reviewed.
-      const requirements = join(stageDir(proj), "requirements.md");
-      writeFileSync(requirements, readFileSync(requirements, "utf-8"), "utf-8");
-      recordArtifactWriteViaHook(proj, requirements);
-      const asked = await exec([process.execPath, LOG, "review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "1", "--project-dir", proj], { cwd: proj, env: env(proj) });
-      if (asked.status !== 0) throw new Error(`review request failed: ${asked.stdout}${asked.stderr}`);
-      const reviewFile = (JSON.parse(asked.stdout.split("\n").find((l) => l.startsWith("{")) ?? "{}") as { reviewFile?: string }).reviewFile;
-      if (!reviewFile) throw new Error(`no review file named: ${asked.stdout}`);
-      writeFileSync(join(proj, reviewFile),
-        `## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Date:** 2026-01-01T00:00:00Z\n**Iteration:** 1\n\n` +
-          "### Findings\n\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n\n### Summary\n\nReady.\n", "utf-8");
-      const ready = await exec([process.execPath, LOG, "review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "1", "--verdict", "READY", "--project-dir", proj], { cwd: proj, env: env(proj) });
-      if (ready.status !== 0) throw new Error(`review verdict failed: ${ready.stdout}${ready.stderr}`);
+      // The gate waiting for the person, so an approval goes through under production guards.
+      await reviewedStage(proj);
       const gate = await exec([process.execPath, ORCHESTRATE, "report", "--stage", STAGE, "--result", "awaiting-approval", "--project-dir", proj], { cwd: proj, env: env(proj) });
       if (gate.status !== 0) throw new Error(`gate did not open: ${gate.stdout}${gate.stderr}`);
       return;
@@ -421,7 +468,7 @@ export function copilotSkillPrompt(proj: string, args: string, skill = "aidlc", 
 export interface StoredRecord { text: string; words: string | null; settings: Array<{ key: string; value: string }>; applied: string[] }
 /** The message record the hook wrote for `prompt` (or the newest one). */
 export function messageRecord(proj: string, prompt: string): StoredRecord | null {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "messages");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "messages");
   if (!existsSync(dir)) return null;
   const records = readdirSync(dir).filter((f) => f.endsWith(".json"))
     .map((f) => JSON.parse(readFileSync(join(dir, f), "utf-8")) as StoredRecord & { at: string });

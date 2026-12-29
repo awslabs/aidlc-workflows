@@ -69,6 +69,19 @@ describe("§6 Error Recovery — session resume + context loading", () => {
     expect(recovery).toContain("INCEPTION");
   });
 
+  test("Practices Discovery resume counts the directive's support agents, not the authored roster", () => {
+    // With collaborators off the engine hands the stage an empty
+    // `support_agents` (effectiveSupportAgents); the resume rule must follow
+    // that list (stage-protocol-ensemble.md §5) rather than the frontmatter's three.
+    const start = recovery.indexOf("**INCEPTION — Practices Discovery (stage 2.2):**");
+    const end = recovery.indexOf("**INCEPTION — Requirements stages:**");
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const section = recovery.slice(start, end).replace(/\s+/g, " ");
+    expect(section).toContain("read `directive.support_agents`. When it is empty, the lead works alone");
+    expect(section).not.toMatch(/\bthree declared support agents\b|\bIf all three exist\b/);
+  });
+
   test("resume context covers CONSTRUCTION [.sh 9]", () => {
     expect(recovery).toContain("CONSTRUCTION");
   });
@@ -141,10 +154,6 @@ describe("§6 Error Recovery — context compaction", () => {
 
   test("references the PreCompact hook [.sh 25]", () => {
     expect(recovery).toContain("PreCompact hook");
-  });
-
-  test("references the .aidlc-engine/recovery.md breadcrumb [.sh 26]", () => {
-    expect(recovery).toContain(".aidlc-engine/recovery.md");
   });
 });
 

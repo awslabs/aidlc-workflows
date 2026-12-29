@@ -145,7 +145,7 @@
       "name": "Intent Capture & Framing",
       "phase": "ideation",
       "execution": "ALWAYS",
-      "condition": "First stage of every workflow — establishes the initiative's foundation",
+      "condition": "First stage of every scope that runs Ideation — establishes the initiative's foundation",
       "lead_agent": "aidlc-product-agent",
       "support_agents": [
         "aidlc-architect-agent"
@@ -951,6 +951,9 @@
         "requirements",
         "requirements-analysis-questions"
       ],
+      "optional_produces": [
+        "traceability"
+      ],
       "consumes": [
         {
           "artifact": "intent-statement",
@@ -1011,7 +1014,7 @@
       "review_class": "advisory",
       "summary_confirmation": "required",
       "inputs": "RE artifacts (if brownfield), authoritative project description (project-description utility)",
-      "outputs": "requirements.md, requirements-analysis-questions.md (under this stage's record dir, engine-resolved)",
+      "outputs": "requirements.md, requirements-analysis-questions.md, traceability.json (Step 10: an `ids` list with one entry per FR and NFR ID, spelled exactly as requirements.md spells it, each with `kind` functional or non-functional and, for a sub-requirement, `of` its requirement) (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
           "path": "aidlc/spaces/default/memory/org.md",
@@ -1149,10 +1152,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -1162,7 +1165,7 @@
       "name": "Refined Mockups",
       "phase": "inception",
       "execution": "CONDITIONAL",
-      "condition": "Execute when user-facing UI exists and rough mockups were produced in Ideation; for APIs, refine interaction diagrams",
+      "condition": "Execute when user-facing UI exists; for APIs, refine interaction diagrams",
       "lead_agent": "aidlc-design-agent",
       "support_agents": [
         "aidlc-product-agent"
@@ -1174,6 +1177,9 @@
         "design-system-mapping",
         "accessibility-checklist",
         "refined-mockups-questions"
+      ],
+      "optional_produces": [
+        "mockups-preview"
       ],
       "consumes": [
         {
@@ -1195,6 +1201,11 @@
         {
           "artifact": "team-practices",
           "required": false
+        },
+        {
+          "artifact": "component-inventory",
+          "required": false,
+          "conditional_on": "brownfield"
         }
       ],
       "requires_stage": [
@@ -1202,7 +1213,8 @@
       ],
       "sensors": [
         "required-sections",
-        "upstream-coverage"
+        "upstream-coverage",
+        "traceability"
       ],
       "scopes": [
         "enterprise",
@@ -1216,8 +1228,8 @@
       "reviewer_max_iterations": 2,
       "review_class": "advisory",
       "summary_confirmation": "required",
-      "inputs": "Rough mockups from rough-mockups stage, user stories from user-stories stage, requirements from requirements-analysis stage",
-      "outputs": "mockups.md, interaction-spec.md, design-system-mapping.md, accessibility-checklist.md, refined-mockups-questions.md (under this stage's record dir, engine-resolved)",
+      "inputs": "Rough mockups from rough-mockups stage, user stories from user-stories stage, requirements from requirements-analysis stage, RE component-inventory.md (if brownfield), the team's documents (the documents card)",
+      "outputs": "mockups.md, interaction-spec.md, design-system-mapping.md, accessibility-checklist.md, refined-mockups-questions.md, and mockups-preview.html when the work has screens to show (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
           "path": "aidlc/spaces/default/memory/org.md",
@@ -1252,6 +1264,14 @@
           "default_severity": "advisory",
           "category": "document-shape",
           "matches": "**/{aidlc-docs,intents,codekb}/**"
+        },
+        {
+          "id": "traceability",
+          "path": ".claude/sensors/aidlc-traceability.md",
+          "fire_on": "gate",
+          "default_severity": "advisory",
+          "category": "document-traceability",
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -1358,10 +1378,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -1389,6 +1409,16 @@
           "required": true
         },
         {
+          "artifact": "architecture",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
+          "artifact": "component-inventory",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
           "artifact": "decisions",
           "required": false
         },
@@ -1398,6 +1428,14 @@
         },
         {
           "artifact": "stories",
+          "required": false
+        },
+        {
+          "artifact": "mockups",
+          "required": false
+        },
+        {
+          "artifact": "interaction-spec",
           "required": false
         }
       ],
@@ -1421,7 +1459,7 @@
       "reviewer_max_iterations": 2,
       "review_class": "advisory",
       "summary_confirmation": "required",
-      "inputs": "<record>/inception/domain-design/components.md, <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced)",
+      "inputs": "<record>/inception/domain-design/components.md (if produced), brownfield code knowledge (architecture and component inventory), <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)",
       "outputs": "unit-of-work.md, unit-of-work-dependency.md, unit-of-work-story-map.md, traceability.json (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
@@ -1461,10 +1499,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -1596,6 +1634,16 @@
           "required": true
         },
         {
+          "artifact": "architecture",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
+          "artifact": "component-inventory",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
           "artifact": "unit-of-work",
           "required": true
         },
@@ -1631,7 +1679,7 @@
         "workshop"
       ],
       "summary_confirmation": "required",
-      "inputs": "All Inception artifacts (requirements, stories, mockups, architecture, units)",
+      "inputs": "All Inception artifacts (requirements, stories, mockups, architecture, units), brownfield code knowledge (architecture and component inventory)",
       "outputs": "bolt-plan.md, team-allocation.md, risk-and-sequencing-rationale.md, external-dependency-map.md, delivery-planning-questions.md (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
@@ -1743,6 +1791,26 @@
         {
           "artifact": "contract-summary",
           "required": false
+        },
+        {
+          "artifact": "mockups",
+          "required": false
+        },
+        {
+          "artifact": "mockups-preview",
+          "required": false
+        },
+        {
+          "artifact": "interaction-spec",
+          "required": false
+        },
+        {
+          "artifact": "design-system-mapping",
+          "required": false
+        },
+        {
+          "artifact": "accessibility-checklist",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -1769,7 +1837,7 @@
       "reviewer_max_iterations": 2,
       "review_class": "adversarial",
       "summary_confirmation": "required",
-      "inputs": "unit-of-work.md, unit-of-work-story-map.md, user-stories stories.md (if produced), requirements.md, domain-design components.md, contract-design contract-summary.md (if produced)",
+      "inputs": "unit-of-work.md, unit-of-work-story-map.md, user-stories stories.md (if produced), requirements.md, domain-design components.md, contract-design contract-summary.md (if produced), refined-mockups mockups.md, mockups-preview.html, interaction-spec.md, design-system-mapping.md and accessibility-checklist.md (if produced)",
       "outputs": "entities.md, rules.md, functional-spec.md, traceability.json, CONDITIONAL: frontend-components.md (under this stage's per-unit record dir, engine-resolved); per-kind applicability via produces_kinds (untagged unit: all). entities.md and rules.md each carry a fenced ```yaml source-of-truth block; functional-spec.md is the source of truth for workflows and state machines and carries derived ER-diagram and rules-summary views.",
       "rules_in_context": [
         {
@@ -1825,10 +1893,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -1975,10 +2043,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -2138,10 +2206,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -2307,10 +2375,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -2346,6 +2414,10 @@
           "required": false
         },
         {
+          "artifact": "frontend-components",
+          "required": false
+        },
+        {
           "artifact": "contract-summary",
           "required": false
         },
@@ -2368,6 +2440,22 @@
         {
           "artifact": "requirements",
           "required": true
+        },
+        {
+          "artifact": "mockups",
+          "required": false
+        },
+        {
+          "artifact": "interaction-spec",
+          "required": false
+        },
+        {
+          "artifact": "design-system-mapping",
+          "required": false
+        },
+        {
+          "artifact": "accessibility-checklist",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -2389,6 +2477,7 @@
         "bugfix",
         "refactor",
         "security-patch",
+        "infra",
         "classic",
         "workshop",
         "express"
@@ -2429,10 +2518,10 @@
         {
           "id": "traceability",
           "path": ".claude/sensors/aidlc-traceability.md",
-          "fire_on": "write",
+          "fire_on": "gate",
           "default_severity": "advisory",
           "category": "document-traceability",
-          "matches": "**/traceability.json"
+          "matches": "**/{traceability.json,interaction-spec.md}"
         }
       ]
     },
@@ -2450,12 +2539,14 @@
       "mode": "inline",
       "produces": [
         "build-instructions",
-        "integration-test-instructions",
-        "performance-test-instructions",
-        "security-test-instructions",
         "build-and-test-summary",
         "build-test-results",
         "cross-unit-traceability"
+      ],
+      "optional_produces": [
+        "integration-test-instructions",
+        "performance-test-instructions",
+        "security-test-instructions"
       ],
       "consumes": [
         {
@@ -2469,6 +2560,22 @@
         {
           "artifact": "code-summary",
           "required": true
+        },
+        {
+          "artifact": "mockups",
+          "required": false
+        },
+        {
+          "artifact": "interaction-spec",
+          "required": false
+        },
+        {
+          "artifact": "design-system-mapping",
+          "required": false
+        },
+        {
+          "artifact": "accessibility-checklist",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -2487,12 +2594,13 @@
         "bugfix",
         "refactor",
         "security-patch",
+        "infra",
         "classic",
         "workshop",
         "express"
       ],
       "inputs": "ALL code generation outputs across all units",
-      "outputs": "build-instructions.md, integration-test-instructions.md, performance-test-instructions.md, security-test-instructions.md, build-and-test-summary.md, test-results.md, cross-unit-traceability.md (under this stage's record dir, engine-resolved)",
+      "outputs": "build-instructions.md, build-and-test-summary.md, test-results.md, cross-unit-traceability.md, CONDITIONAL: integration-test-instructions.md (Standard and above), performance-test-instructions.md and security-test-instructions.md (Comprehensive, when that NFR kind exists) (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
           "path": "aidlc/spaces/default/memory/org.md",
@@ -3571,8 +3679,8 @@
         "nfr-requirements": "EXECUTE",
         "nfr-design": "EXECUTE",
         "infrastructure-design": "EXECUTE",
-        "code-generation": "SKIP",
-        "build-and-test": "SKIP",
+        "code-generation": "EXECUTE",
+        "build-and-test": "EXECUTE",
         "ci-pipeline": "EXECUTE",
         "deployment-pipeline": "EXECUTE",
         "environment-provisioning": "EXECUTE",
@@ -3940,6 +4048,7 @@
     "market-trends",
     "mob-composition",
     "mockups",
+    "mockups-preview",
     "monitoring-design",
     "nfr-validation-matrix",
     "observability-design",

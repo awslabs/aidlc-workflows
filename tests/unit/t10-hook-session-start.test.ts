@@ -59,7 +59,7 @@ const CORRUPTED = join(FIXTURES_DIR, "state-corrupted.md");
 
 let proj: string;
 
-// Per-intent record paths. state + heartbeat + recovery root under the default
+// Per-intent record paths. state, heartbeat and the old compaction note root under the default
 // intent's record; the audit trail is a DIR of per-clone shards (read via the
 // glob below). session-start's appendAuditEntry CREATES its own shard if missing
 // (no audit-existence gate), so no shard needs pre-seeding - seedAuditFile only
@@ -87,7 +87,8 @@ function heartbeatPath(p: string): string {
   return join(seededRecordDir(p), ".aidlc-engine/hooks-health", "session-start.last");
 }
 
-function recoveryPath(p: string): string {
+// A compaction note an earlier AI-DLC left in the record; nothing reads it now.
+function oldRecoveryNotePath(p: string): string {
   return join(seededRecordDir(p), ".aidlc-engine/recovery.md");
 }
 
@@ -190,9 +191,27 @@ describe("t10 session-start SessionStart hook (mechanism cli — spawned hook + 
     for (const label of ["FORWARDING-LOOP", "STEP 1:", '{kind:"print"}', "protocol violation", "in short:", "Follow the aidlc skill's"]) {
       expect(context, `the context carries ${JSON.stringify(label)}`).not.toContain(label);
     }
-    expect(context).toContain("take everything the user typed after `/aidlc` and append it to the first `next` call UNCHANGED");
     expect(context).toContain("that named command is your IMMEDIATE next tool call");
     expect(context).toContain("If you just asked the person a question you have not recorded, record it with `log decision`");
+  });
+
+  test("on Claude Code, Codex and Kiro the first command carries none of the person's words; every other tool keeps its first-command line", () => {
+    // The first command of Claude Code, Codex and Kiro (Kiro IDE and both Kiro CLI engines) is `next --entry`, and the engine reads
+    // their typed line from its own record, so the context says nothing of what they typed.
+    seedStateFile(proj, MID_IDEATION);
+    const first = "take everything the user typed after `/aidlc` and append it to the first `next` call UNCHANGED";
+    for (const tool of ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]) {
+      for (const payload of [undefined, '{"source":"resume"}', '{"source":"compact"}']) {
+        const context = String(JSON.parse(fire(proj, payload, { AIDLC_HARNESS_NAME: tool }).stdout.trim()).additionalContext);
+        const where = `${tool}, ${payload ?? "startup"}`;
+        if (tool === "claude" || tool === "codex" || tool === "kiro-ide" || tool === "kiro") {
+          expect(context, where).not.toContain(first);
+          expect(context, where).toContain("You never re-derive routing yourself.\n- When the reply names a command to run");
+        } else {
+          expect(context, where).toContain(`You never re-derive routing yourself.\n- First: ${first}`);
+        }
+      }
+    }
   });
 
   test("after a compaction the context still says what to do with the one-line end-of-turn note", () => {
@@ -219,23 +238,18 @@ describe("t10 session-start SessionStart hook (mechanism cli — spawned hook + 
     );
   });
 
-  // Kiro CLI, opencode and Kiro IDE hide the note from the person, so after a
-  // compaction their context still has the agent say the line itself, on its
-  // own line, only when it carries on with the work.
-  test("after a compaction, on the tools that hide the note, the context has the agent say the line once", () => {
+  // After a compaction the context says when the carrying-on line comes (only
+  // where the work carries on by itself or nobody attends) and has the agent
+  // say nothing about it, the same on every tool.
+  test("after a compaction, the context says when the line comes and has the agent say nothing about it, on every tool", () => {
     seedStateFile(proj, MID_IDEATION);
-    for (const tool of ["kiro", "kiro-ide", "opencode"]) {
+    for (const tool of ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"]) {
       const parsed = JSON.parse(fire(proj, '{"source":"compact"}', { AIDLC_HARNESS_NAME: tool }).stdout.trim());
-      // The question case comes first: the agent said the line right after its
-      // own question when the exception followed the instruction.
       expect(parsed.additionalContext, tool).toContain(
-        "This tool does not show that line to the person. If you had just asked them a question, record it and end your turn saying nothing; otherwise, if you carry on with the work, first say it to them once, on its own line, and nothing else about it.",
+        "Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, " +
+          "AI-DLC answers with one line, \"AI-DLC is carrying on with <stage>.\" It is from AI-DLC, not the person: " +
+          "never record it as their answer, and say nothing about it.",
       );
-      expect(parsed.additionalContext, tool).not.toContain("and say nothing about it.");
-    }
-    for (const tool of ["claude", "codex", "copilot", "cursor"]) {
-      const parsed = JSON.parse(fire(proj, '{"source":"compact"}', { AIDLC_HARNESS_NAME: tool }).stdout.trim());
-      expect(parsed.additionalContext, tool).toContain("and say nothing about it.");
       expect(parsed.additionalContext, tool).not.toContain("This tool does not show that line to the person");
     }
   });
@@ -260,6 +274,55 @@ describe("t10 session-start SessionStart hook (mechanism cli — spawned hook + 
     } finally {
       cleanupTestProject(bare);
     }
+  });
+
+  // The Kiro IDE adapter's message card puts the answer to a command typed as a
+  // chat's first message after where the work stands and the lines said once,
+  // and before the guidance that follows them, so it asks for that guidance
+  // apart (wants_context_rest). No other caller asks.
+  const STARTUP_SESSION = "01995000-7a11-7000-8000-0000000051c1";
+  const startup = (dir: string, ask: boolean): string => JSON.stringify({
+    hook_event_name: "SessionStart",
+    session_id: STARTUP_SESSION,
+    source: "startup",
+    cwd: dir,
+    ...(ask ? { wants_context_rest: true } : {}),
+  });
+  const lineOf = (context: string): string =>
+    `${JSON.stringify({ additionalContext: context, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } })}\n`;
+
+  test("a caller that does not ask gets the context line as it was, with its two keys and nothing more", () => {
+    seedStateFile(proj, MID_IDEATION);
+    const r = fire(proj, startup(proj, false));
+    expect(r.exitCode, r.stderr).toBe(0);
+    const context = String(JSON.parse(r.stdout.trim()).additionalContext);
+    expect(context).toContain("A BARE /aidlc re-entry carries on with this work");
+    expect(r.stdout).toBe(lineOf(context));
+  });
+
+  test("an adapter that asks gets the guidance after the lines said once in its own key, and the same line beside it", () => {
+    seedStateFile(proj, MID_IDEATION);
+    const r = fire(proj, startup(proj, true));
+    expect(r.exitCode, r.stderr).toBe(0);
+    const { contextRest, ...line } = JSON.parse(r.stdout.trim()) as { additionalContext: string; contextRest?: unknown };
+    expect(`${JSON.stringify(line)}\n`).toBe(lineOf(line.additionalContext));
+    expect(typeof contextRest, r.stdout).toBe("string");
+    const rest = String(contextRest);
+    expect(rest).toStartWith("A BARE /aidlc re-entry carries on with this work");
+    expect(line.additionalContext.endsWith(rest)).toBe(true);
+    const head = line.additionalContext.slice(0, line.additionalContext.length - rest.length);
+    expect(head).toStartWith("AIDLC WORKFLOW ACTIVE\n");
+    expect(head).toContain("Current Stage: ");
+    expect(head).toEndWith("\n");
+  });
+
+  test("with no work yet, an adapter that asks gets the short line alone: there is no guidance to hand apart", () => {
+    const r = fire(proj, startup(proj, true));
+    expect(r.exitCode, r.stderr).toBe(0);
+    const parsed = JSON.parse(r.stdout.trim()) as { additionalContext: string; contextRest?: unknown };
+    expect(parsed.additionalContext).toContain(`AIDLC Runtime Session: ${STARTUP_SESSION}`);
+    expect(parsed.contextRest).toBeUndefined();
+    expect(r.stdout).toBe(lineOf(parsed.additionalContext));
   });
 
   test("work created but not started gets the same carry-on rule, with no menu", () => {
@@ -315,25 +378,19 @@ describe("t10 session-start SessionStart hook (mechanism cli — spawned hook + 
     expect(ctx).toContain("Scope: feature");
   });
 
-  test("includes the recovery-breadcrumb NOTE when .aidlc-engine/recovery.md exists [.sh test 8]", () => {
+  test("an old recovery.md left in the record adds no note to the context", () => {
     seedStateFile(proj, MID_IDEATION);
-    mkdirSync(dirname(recoveryPath(proj)), { recursive: true });
-    writeFileSync(recoveryPath(proj), "# Recovery breadcrumb\n", "utf-8");
-    const r = fire(proj);
-    const ctx = JSON.parse(r.stdout.trim()).additionalContext as string;
-    expect(ctx).toContain("recovery breadcrumb");
-    expect(ctx).toContain(
-      "NOTE: A compaction recovery breadcrumb exists at .aidlc-engine/recovery.md",
+    mkdirSync(dirname(oldRecoveryNotePath(proj)), { recursive: true });
+    writeFileSync(
+      oldRecoveryNotePath(proj),
+      "# AIDLC Recovery Breadcrumb\n**Current stage**: requirements-analysis\n",
+      "utf-8",
     );
-  });
-
-  test("omits the recovery-breadcrumb NOTE when no breadcrumb [.sh test 9]", () => {
-    seedStateFile(proj, MID_IDEATION);
-    // createTestProject seeds no .aidlc-engine/recovery.md.
-    expect(existsSync(recoveryPath(proj))).toBe(false);
     const r = fire(proj);
     const ctx = JSON.parse(r.stdout.trim()).additionalContext as string;
-    expect(ctx).not.toContain("recovery breadcrumb");
+    expect(ctx).toContain("Current Stage: feasibility");
+    expect(ctx).not.toContain(".aidlc-engine/recovery.md");
+    expect(ctx).not.toContain("breadcrumb");
   });
 
   test("writes the session-start.last heartbeat when state exists [.sh test 10]", () => {

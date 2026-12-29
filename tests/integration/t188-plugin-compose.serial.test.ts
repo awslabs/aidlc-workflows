@@ -54,8 +54,10 @@ import {
   pluginRootIn,
 } from "../harness/plugin-kit.ts";
 import { writeWindowsBunLauncher } from "../harness/windows-native-executable.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "../../core/tools/aidlc-runtime-budget.ts";
 import { readPluginTargets } from "../../core/tools/aidlc-plugin-emit.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 const PACKAGE_TS = join(REPO_ROOT, "scripts", "package.ts");
 const BUN = process.execPath; // the bun running this test — robust for hooks
@@ -72,7 +74,7 @@ const CODEX_DIST = join(REPO_ROOT, "dist", "codex", ".codex");
 const CURSOR_DIST = join(REPO_ROOT, "dist", "cursor");
 const CURSOR_INSTALLER_SOURCE = join(REPO_ROOT, "harness", "cursor", "install.ts");
 const STAGE_TABLE_BEGIN =
-  "<!-- BEGIN: compiled stage graph via `bun .claude/tools/aidlc.ts engine gen stage-table` - do NOT hand-edit -->";
+  `<!-- BEGIN: compiled stage graph via \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine gen stage-table")}\` - do NOT hand-edit -->`;
 const STAGE_TABLE_END = "<!-- END: compiled stage graph -->";
 
 function fileInventory(root: string, relative = ""): string[] {
@@ -91,6 +93,7 @@ interface GraphStage {
   ars?: { targets: string[]; cost: number | null; role?: string; project_types?: string[] };
   scopes?: string[];
   produces?: string[];
+  produces_kinds?: Record<string, string[]>;
   requires_stage?: string[];
   consumes?: Array<{ artifact?: string; required?: boolean }>;
   sensors_applicable?: Array<{ id?: string }>;
@@ -391,6 +394,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
               name?: string;
               trigger?: string;
               action?: { type?: string; command?: string };
+              timeout?: number;
             }>;
           };
           expect(registration.version).toBe("v1");
@@ -399,9 +403,11 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
           expect(hook?.name).toBe(`aidlc-${PLUGIN}-compose`);
           expect(hook?.trigger).toBe("SessionStart");
           expect(hook?.action?.type).toBe("command");
+          // Kiro stops a hook with no timeout after 60 seconds.
+          expect(hook?.timeout).toBe(1800);
           const command = hook?.action?.command ?? "";
           expect(command).toBe(
-            `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-${PLUGIN} || bun ./.kiro/aidlc-plugins/aidlc-${PLUGIN}/hooks/aidlc-plugin-compose.ts .kiro kiro-ide`,
+            `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/aidlc-${PLUGIN} || (cd ".kiro/aidlc-plugins/aidlc-${PLUGIN}" && bun ./hooks/aidlc-plugin-compose.ts .kiro kiro-ide)`,
           );
           expect(command).not.toContain("sh -c");
           expect(existsSync(join(root, "hooks", "aidlc-plugin-compose.ts"))).toBe(true);
@@ -536,14 +542,20 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
         readFileSync(join(kiroProject, ".kiro", "hooks", `aidlc-${plugin}-compose.json`), "utf-8"),
       ) as { hooks?: Array<{ action?: { command?: string } }> };
       const command = registration.hooks?.[0]?.action?.command ?? "";
-      const [runtime, script, ...args] = (command.split(" || ")[1] ?? "").split(" ");
-      expect(runtime, plugin).toBe("bun");
-      const compose = spawnSync(BUN, [script, ...args], {
-        cwd: kiroProject,
-        encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
-        env,
-      });
+      // Where aidlc is missing, the Bun launcher, started from the plugin's own folder, through the shell Kiro
+      // runs a hook in.
+      const launcher = command.split(" || ")[1] ?? "";
+      expect(launcher, plugin).toStartWith('(cd ".kiro/aidlc-plugins/');
+      const pathKey = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+      const shellEnv = { ...env, [pathKey]: dirname(BUN) };
+      const compose = process.platform === "win32"
+        ? spawnSync(launcher, {
+          cwd: kiroProject, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe",
+          timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS), env: shellEnv,
+        })
+        : spawnSync("/bin/sh", ["-c", launcher], {
+          cwd: kiroProject, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS), env: shellEnv,
+        });
       expect(compose.status, `${plugin}: ${compose.stderr}`).toBe(0);
     }
 
@@ -818,7 +830,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
 
     // In a non-default space the composed persona reinstalls with its
     // fragment instead of colliding. A space switch leaves the persona as it
-    // is: it reads the method from the fixed aidlc/active-memory/ copy.
+    // is: it reads the method from the fixed aidlc/.aidlc-engine/active-memory/ copy.
     const utilityEnv = { ...process.env, AIDLC_PROJECT_DIR: cursorProject, AIDLC_HARNESS_DIR: ".cursor", AIDLC_HARNESS_NAME: "cursor" };
     const utility = join(cursorProject, ".cursor", "tools", "aidlc-utility.ts");
     const composedPersona = join(cursorProject, ".cursor", "agents", "aidlc-quality-agent.md");
@@ -828,7 +840,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
       expect(step.status, step.stderr).toBe(0);
     }
     expect(readFileSync(composedPersona, "utf-8")).toBe(personaBeforeSwitch);
-    expect(personaBeforeSwitch).toContain("aidlc/active-memory/");
+    expect(personaBeforeSwitch).toContain("aidlc/.aidlc-engine/active-memory/");
     const spaceReinstall = spawnSync(
       BUN,
       [join(upgradedDist, "install.ts"), cursorProject],
@@ -836,7 +848,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     );
     expect(spaceReinstall.status, spaceReinstall.stderr).toBe(0);
     const personaAfter = readFileSync(composedPersona, "utf-8");
-    expect(personaAfter).toContain("aidlc/active-memory/");
+    expect(personaAfter).toContain("aidlc/.aidlc-engine/active-memory/");
     expect(personaAfter).not.toContain("aidlc/spaces/engineering/memory/");
     expect(personaAfter).toContain("<!-- plugin:test-pro:after-preflight:90:");
   });
@@ -987,7 +999,14 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(invocation.argv).toEqual(["engine", "plugin", "sync"]);
     expect(invocation.status).toBe(0);
     expect(invocation.signal).toBeNull();
-    expect(invocation.stdout).toBe("plugin sync complete: 1 plugin(s)\n");
+    // test-pro ships rules and a template, so the sync says once where each went.
+    expect(invocation.stdout).toBe(
+      "plugin sync complete: 1 plugin(s)\n" +
+        "test-pro's rules are in team.md (and phases/inception.md), in a section of their own at the end. " +
+        "To keep them in org.md or project.md instead: /aidlc plugin select --rules-level test-pro=org\n" +
+        "test-pro's templates are in each space's memory/templates: test-pro-integration-test-plan.md. " +
+        "The required-sections sensor checks their ## headings at the gate; a file of your own at the same path is kept as yours (the plugin owns only the unedited copies it placed).\n",
+    );
     expect(invocation.stderr).toBe("");
     expect(invocation.error).toBeNull();
     expect(invocation.env?.AIDLC_HARNESS_DIR).toBe(".cursor");
@@ -1135,7 +1154,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
       const config = (...extra: string[]) =>
         spawnSync(BUN, [
           join(REPO_ROOT, "core", "tools", "aidlc-init.ts"),
-          "config", "--project-dir", project, "--from", release, "--harness", harness, "--mcp", "none", ...extra,
+          "config", "--project-dir", project, "--from", release, "--harness", typedHarnessName(harness), "--mcp", "none", ...extra,
         ], { cwd: project, encoding: "utf-8", env, timeout: remainingOperationTimeoutMs(NATIVE_FIXTURE_SETUP_TIMEOUT_MS) });
       const installed = config("--yes");
       expect(installed.status, `${installed.stdout}${installed.stderr}`).toBe(0);
@@ -1190,7 +1209,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(body).not.toMatch(/^disallowedTools:/m);
     expect(body).not.toMatch(/^model: sonnet$/m);
     expect(body).not.toContain(".aidlc/rules/");
-    expect(body).toContain("aidlc/active-memory/");
+    expect(body).toContain("aidlc/.aidlc-engine/active-memory/");
   });
 
   test("Copilot compose and selection use .github agent and skill surfaces", () => {
@@ -1221,7 +1240,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     const body = readFileSync(native, "utf-8");
     expect(body).toMatch(/^tools: \["read", "edit", "search", "execute", "web", "todo"\]$/m);
     expect(body).not.toMatch(/^(model|tier|effort|disallowedTools):/m);
-    expect(body).toContain("aidlc/active-memory/");
+    expect(body).toContain("aidlc/.aidlc-engine/active-memory/");
 
     const unsafePlugin = join(tmp, "plugin", "copilot-missing-disallowed-tools");
     cpSync(pluginCopilot, unsafePlugin, { recursive: true });
@@ -1265,6 +1284,64 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(existsSync(join(copilotProject, ".aidlc", "skills"))).toBe(false);
     expect(existsSync(join(copilotProject, ".github", "skills", "aidlc", "SKILL.md"))).toBe(true);
     expect(existsSync(runner)).toBe(false);
+  });
+
+  // --- Plugin prose gets core's invocation tokens, per install channel ---
+  test("composed plugin stages project {{INVOKE}} for the copy channel", () => {
+    const body = stageBody(project, "construction", "test-pro-integration");
+    expect(body).not.toContain("{{INVOKE}}");
+    expect(body).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate report"));
+  });
+
+  test("composed plugin stages project {{INVOKE}} for the native channel without bun", () => {
+    const nativeProject = join(tmp, "proj-native");
+    cpSync(join(REPO_ROOT, "dist-release", "claude"), nativeProject, { recursive: true });
+    const result = spawnSync(BUN, [join(pluginBuilt, "hooks", "compose.ts")], {
+      cwd: nativeProject,
+      encoding: "utf-8",
+      env: {
+        ...process.env,
+        CLAUDE_PLUGIN_ROOT: pluginBuilt,
+        CLAUDE_PROJECT_DIR: nativeProject,
+        AIDLC_HARNESS_DIR: ".claude",
+      },
+    });
+    expect(result.status).toBe(0);
+    const body = stageBody(nativeProject, "construction", "test-pro-integration");
+    expect(body).toContain("`aidlc engine orchestrate report --stage test-pro-integration");
+    expect(body).not.toContain("bun ");
+    expect(body).not.toContain("{{INVOKE}}");
+  });
+
+  test("a project whose installed tree predates projectInvocationTokens still composes the plugin's stages", () => {
+    // The plugin is rebuilt on a new release before the project runs `aidlc config`:
+    // the project's aidlc-command.ts loads but has no projectInvocationTokens. The
+    // tree's own callers are renamed with it, so the rest of the tree still loads.
+    const oldTree = join(tmp, "proj-old-tree");
+    cpSync(join(REPO_ROOT, "dist", "claude"), oldTree, { recursive: true });
+    const toolsDir = join(oldTree, ".claude", "tools");
+    expect(readFileSync(join(toolsDir, "aidlc-command.ts"), "utf-8")).toContain("export function projectInvocationTokens(");
+    for (const name of readdirSync(toolsDir).filter((file) => file.endsWith(".ts"))) {
+      const text = readFileSync(join(toolsDir, name), "utf-8");
+      if (text.includes("projectInvocationTokens")) {
+        writeFileSync(join(toolsDir, name), text.replaceAll("projectInvocationTokens", "retiredProjectInvocationTokens"));
+      }
+    }
+    const result = spawnSync(BUN, [join(pluginBuilt, "hooks", "compose.ts")], {
+      cwd: oldTree,
+      encoding: "utf-8",
+      env: {
+        ...process.env,
+        CLAUDE_PLUGIN_ROOT: pluginBuilt,
+        CLAUDE_PROJECT_DIR: oldTree,
+        AIDLC_HARNESS_DIR: ".claude",
+      },
+    });
+    expect(result.status).toBe(0);
+    expect(hookDrops(oldTree)).toBe("");
+    const body = stageBody(oldTree, "construction", "test-pro-integration");
+    expect(body).toContain("bun .claude/tools/aidlc.ts engine orchestrate report");
+    expect(body).not.toContain("{{INVOKE}}");
   });
 
   // --- New stages compose + route ---
@@ -1577,6 +1654,195 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(fm).toMatch(/^required_sections:/m);
     for (const s of ["Branch Coverage", "Edge Cases", "API Positive and Negative", "Requirement Traceability"]) {
       expect(fm).toContain(`- "${s}"`);
+    }
+  });
+
+  test("adds.produces on a stage that maps every output to Unit kinds gets an entry for the kinds the stage covers, and strips on disable", () => {
+    // functional-design maps every required output to Unit kinds and none
+    // covers packaging (on infrastructure-design none covers spec). With no
+    // entry the added output would make the stage apply to Units its review
+    // target does not cover, the compile would refuse the stage, and compose
+    // would roll back the whole plugin, its nfr-design addition included.
+    // nfr-design has unmapped required outputs, so it already applies to
+    // every kind.
+    const contrib = (target: string) => [
+      "---", `target: ${target}`, "plugin: syn-kinds",
+      "adds:", "  produces:", "    - syn-kinds-notes",
+      "---", "",
+    ].join("\n");
+    const scope = [
+      "---", "name: syn-kinds", "plugin: syn-kinds",
+      "depth: Standard", "keywords:", "  - synthetic",
+      "description: synthetic scope carrying the produces plugin identity", "skeleton: off", "---", "",
+      "# syn-kinds", "",
+    ].join("\n");
+    const targets = ["functional-design", "nfr-design", "infrastructure-design"];
+    const shipped = new Map(targets.map((slug) => [
+      slug,
+      readFileSync(join(CLAUDE_DIST, "aidlc-common", "stages", "construction", `${slug}.md`), "utf-8"),
+    ]));
+    const { drops, proj } = composeSynthetic("syn-kinds", {
+      "scopes/syn-kinds.md": scope,
+      ...Object.fromEntries(targets.map((slug) => [`contributions/construction/${slug}.md`, contrib(slug)])),
+    });
+    expect(drops).toBe("");
+    expect(stage(proj, "functional-design")?.produces_kinds?.["syn-kinds-notes"])
+      .toEqual(["service", "spec", "ui", "library"]);
+    expect(stage(proj, "infrastructure-design")?.produces_kinds?.["syn-kinds-notes"])
+      .toEqual(["service", "ui", "packaging", "library"]);
+    expect(stage(proj, "nfr-design")?.produces).toContain("syn-kinds-notes");
+    expect(stage(proj, "nfr-design")?.produces_kinds?.["syn-kinds-notes"]).toBeUndefined();
+    // The entry travels with the output, so the sidecar records the output only.
+    const sidecarPath = join(proj, ".claude", "tools", "data", "plugin-contrib-syn-kinds.json");
+    const sidecar = JSON.parse(readFileSync(sidecarPath, "utf-8"));
+    for (const slug of targets) expect(sidecar[slug]).toEqual({ produces: ["syn-kinds-notes"] });
+
+    // The next session's compose finds it all in place and writes nothing.
+    const composed = new Map(targets.map((slug) => [slug, readFileSync(stageSourcePath(proj, "construction", slug), "utf-8")]));
+    const root = join(proj, "_plugin-syn-kinds");
+    const again = spawnSync(BUN, [join(root, "hooks", "compose.ts")], {
+      cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".claude" },
+    });
+    expect(again.status).toBe(0);
+    expect(hookDrops(proj)).toBe("");
+    for (const slug of targets) {
+      expect(readFileSync(stageSourcePath(proj, "construction", slug), "utf-8"), slug).toBe(composed.get(slug)!);
+    }
+
+    const strip = spawnSync(BUN, [join(proj, ".claude", "tools", "aidlc-utility.ts"), "select-plugins", "aidlc"], {
+      cwd: proj, encoding: "utf-8", timeout: TIMEOUT_MS - 5_000,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".claude" },
+    });
+    expect(strip.status, strip.stderr).toBe(0);
+    for (const slug of targets) {
+      expect(readFileSync(stageSourcePath(proj, "construction", slug), "utf-8"), slug).toBe(shipped.get(slug)!);
+    }
+    expect(existsSync(sidecarPath)).toBe(false);
+  });
+
+  test("adds.produces on an engine without the produces_kinds rule skips the output it cannot give an entry, and composes the rest", () => {
+    // Only the engine that strips the entry writes it. On an older one the
+    // functional-design output would fail the compile and roll the whole plugin
+    // back, so compose skips it with a drop. frontend-components, which the
+    // stage maps itself, and the nfr-design output, which needs no entry, land.
+    const contrib = (target: string, outputs: string[]) => [
+      "---", `target: ${target}`, "plugin: syn-kinds-old",
+      "adds:", "  produces:", ...outputs.map((name) => `    - ${name}`),
+      "---", "",
+    ].join("\n");
+    const { drops, proj } = composeSynthetic(
+      "syn-kinds-old",
+      {
+        "contributions/construction/functional-design.md":
+          contrib("functional-design", ["syn-kinds-old-notes", "frontend-components"]),
+        "contributions/construction/nfr-design.md": contrib("nfr-design", ["syn-kinds-old-notes"]),
+      },
+      ".claude",
+      (_proj, harnessDir) => {
+        // An older engine has no addPluginProducesKinds. The module stays, as
+        // the installed aidlc-plugin.ts imports its strip half.
+        const tools = join(harnessDir, "tools");
+        cpSync(join(tools, "aidlc-plugin-produces-kinds.ts"), join(tools, "aidlc-plugin-produces-kinds-real.ts"));
+        writeFileSync(
+          join(tools, "aidlc-plugin-produces-kinds.ts"),
+          'export { removeOrphanProducesKinds } from "./aidlc-plugin-produces-kinds-real.ts";\n',
+        );
+      },
+    );
+    // The drop names the stage, the output, the uncovered kind and what to do.
+    expect(drops).toContain(
+      'contribution to functional-design: adds.produces syn-kinds-old-notes would make the stage apply to Unit kinds its review target does not cover (review_artifact "functional-spec" is pruned for applicable unit kinds: packaging), and the installed engine cannot write produces_kinds entries; skipped — upgrade the engine, then re-run compose',
+    );
+    expect(drops).not.toContain("aidlc-graph compile failed");
+    expect(stage(proj, "functional-design")?.produces).not.toContain("syn-kinds-old-notes");
+    expect(stage(proj, "functional-design")?.produces).toContain("frontend-components");
+    expect(stage(proj, "nfr-design")?.produces).toContain("syn-kinds-old-notes");
+    // The sidecar records what landed, so a disable strips exactly that.
+    const sidecar = JSON.parse(readFileSync(join(proj, ".claude", "tools", "data", "plugin-contrib-syn-kinds-old.json"), "utf-8"));
+    expect(sidecar["functional-design"]).toEqual({ produces: ["frontend-components"] });
+    expect(sidecar["nfr-design"]).toEqual({ produces: ["syn-kinds-old-notes"] });
+  });
+
+  test("adds.produces is skipped by the installed schema's verdict, however that engine words its error", () => {
+    // An engine with neither the entry writer nor today's wording of the
+    // review_artifact error: compose still sees that the output breaks the
+    // stage, skips it in that engine's words, and composes the rest.
+    const contrib = (target: string, outputs: string[]) => [
+      "---", `target: ${target}`, "plugin: syn-kinds-worded",
+      "adds:", "  produces:", ...outputs.map((name) => `    - ${name}`),
+      "---", "",
+    ].join("\n");
+    const { drops, proj } = composeSynthetic(
+      "syn-kinds-worded",
+      {
+        "contributions/construction/functional-design.md": contrib("functional-design", ["syn-kinds-worded-notes"]),
+        "contributions/construction/nfr-design.md": contrib("nfr-design", ["syn-kinds-worded-notes"]),
+      },
+      ".claude",
+      (_proj, harnessDir) => {
+        const tools = join(harnessDir, "tools");
+        cpSync(join(tools, "aidlc-plugin-produces-kinds.ts"), join(tools, "aidlc-plugin-produces-kinds-real.ts"));
+        writeFileSync(
+          join(tools, "aidlc-plugin-produces-kinds.ts"),
+          'export { removeOrphanProducesKinds } from "./aidlc-plugin-produces-kinds-real.ts";\n',
+        );
+        const schema = join(tools, "aidlc-stage-schema.ts");
+        const source = readFileSync(schema, "utf-8");
+        expect(source).toContain("is pruned for applicable unit kinds: ");
+        writeFileSync(schema, source.replace("is pruned for applicable unit kinds: ", "leaves these Unit kinds without a review: "));
+      },
+    );
+    expect(drops).toContain(
+      'contribution to functional-design: adds.produces syn-kinds-worded-notes would make the stage apply to Unit kinds its review target does not cover (review_artifact "functional-spec" leaves these Unit kinds without a review: packaging)',
+    );
+    expect(drops).not.toContain("aidlc-graph compile failed");
+    expect(stage(proj, "functional-design")?.produces).not.toContain("syn-kinds-worded-notes");
+    expect(stage(proj, "nfr-design")?.produces).toContain("syn-kinds-worded-notes");
+  });
+
+  test("adds.produces skips an output the stage would still refuse with its entries, and composes the rest", () => {
+    // An installed functional-design with optional outputs of its own: one with
+    // no entry, which a plugin output gets none for, and one whose entry
+    // reaches past functional-spec, which widens the stage however it lands.
+    // A plugin output that fits still lands beside them, and the drop names
+    // only the outputs that widen the stage.
+    const contrib = (target: string, outputs: string[]) => [
+      "---", `target: ${target}`, "plugin: syn-kinds-refused",
+      "adds:", "  produces:", ...outputs.map((name) => `    - ${name}`),
+      "---", "",
+    ].join("\n");
+    const cases: Array<[string[], string]> = [
+      [["syn-kinds-local", "syn-kinds-refused-notes"], "syn-kinds-local"],
+      [["syn-kinds-refused-notes", "syn-kinds-wide"], "syn-kinds-wide"],
+      [["syn-kinds-local", "syn-kinds-wide", "syn-kinds-refused-notes"], "syn-kinds-local, syn-kinds-wide"],
+    ];
+    for (const [outputs, skipped] of cases) {
+      const { drops, proj } = composeSynthetic(
+        "syn-kinds-refused",
+        {
+          "contributions/construction/functional-design.md": contrib("functional-design", outputs),
+          "contributions/construction/nfr-design.md": contrib("nfr-design", ["syn-kinds-refused-notes"]),
+        },
+        ".claude",
+        (_proj, harnessDir) => {
+          const path = join(harnessDir, "aidlc-common", "stages", "construction", "functional-design.md");
+          writeFileSync(path, readFileSync(path, "utf-8")
+            .replace("  - frontend-components\n", "  - frontend-components\n  - syn-kinds-local\n  - syn-kinds-wide\n")
+            .replace("  frontend-components: [ui]\n", "  frontend-components: [ui]\n  syn-kinds-wide: [packaging]\n"));
+        },
+      );
+      const them = skipped.includes(", ") ? "them" : "it";
+      expect(drops, skipped).toContain(
+        `contribution to functional-design: adds.produces ${skipped} would make the stage apply to Unit kinds its review target does not cover (review_artifact "functional-spec" is pruned for applicable unit kinds: packaging); skipped — take ${them} out of this contribution's adds.produces`,
+      );
+      expect(drops, skipped).not.toContain("aidlc-graph compile failed");
+      const landed = outputs.filter((name) => !skipped.split(", ").includes(name));
+      const produces = stage(proj, "functional-design")?.produces ?? [];
+      for (const name of outputs) expect(produces.includes(name), `${skipped}: ${name}`).toBe(landed.includes(name));
+      expect(stage(proj, "nfr-design")?.produces, skipped).toContain("syn-kinds-refused-notes");
+      const sidecar = JSON.parse(readFileSync(join(proj, ".claude", "tools", "data", "plugin-contrib-syn-kinds-refused.json"), "utf-8"));
+      expect(sidecar["functional-design"]?.produces, skipped).toEqual(landed.length > 0 ? landed : undefined);
     }
   });
 
@@ -2793,7 +3059,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   test("{{HARNESS_DIR}} is substituted in composed stage prose", () => {
     const body = stageBody(project, "construction", "test-pro-integration");
     expect(body).not.toContain("{{HARNESS_DIR}}");
-    expect(body).toContain(".claude/tools/aidlc-orchestrate.ts");
+    expect(body).toContain(".claude/tools/aidlc.ts engine orchestrate report");
   });
 
   // --- Idempotency ---
@@ -4425,6 +4691,257 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     }
   });
 
+  // A plugin's own agent on Kiro gets the lines the install gives its personas
+  // (tools/data/plugin-agent.md): on Kiro IDE and Kiro CLI v3 its shell, file
+  // and MCP tools with the personas' rules, the deny included (#2892).
+  const kiroFrontmatter = (text: string): string => text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)?.[1] ?? "";
+  const kiroBody = (text: string): string => text.slice(text.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/)?.[0].length ?? 0);
+  const pluginAgentLines = (proj: string): string[] =>
+    kiroFrontmatter(readFileSync(join(proj, ".kiro", "tools", "data", "plugin-agent.md"), "utf-8")).split("\n");
+  const subagentStage = (plugin: string, agent: string): string => [
+    "---",
+    `slug: ${plugin}-stage`,
+    `plugin: ${plugin}`,
+    "phase: inception",
+    "execution: ALWAYS",
+    "condition: always",
+    `lead_agent: ${agent}`,
+    "support_agents: []",
+    "mode: subagent",
+    "produces: []",
+    "consumes: []",
+    "requires_stage: []",
+    "inputs: x",
+    "outputs: y",
+    "---",
+    "",
+    `# ${plugin}`,
+    "",
+  ].join("\n");
+  const pluginAgent = (plugin: string, agent: string, own: string[] = []): string => [
+    "---",
+    `name: ${agent}`,
+    "display_name: Synthetic Worker",
+    `plugin: ${plugin}`,
+    ...own,
+    "disallowedTools: Task",
+    "model: sonnet",
+    "---",
+    "",
+    "# Synthetic Worker",
+    "",
+  ].join("\n");
+  const sha256OfText = (text: string): string => `sha256:${createHash("sha256").update(text).digest("hex")}`;
+
+  test("Kiro IDE gives a plugin's own agent its personas' dispatch lines, and a stage that hands it work composes", () => {
+    for (const surface of ["kiro-ide", "kas-as-kiro"] as const) {
+      const plugin = `syn-own-${surface}`;
+      const agent = `${plugin}-agent`;
+      const { drops, proj } = composeSynthetic(
+        plugin,
+        {
+          [`stages/inception/${plugin}-stage.md`]: subagentStage(plugin, agent),
+          [`agents/${agent}.md`]: pluginAgent(plugin, agent),
+        },
+        surface,
+      );
+      expect(existsSync(join(proj, ".kiro", "aidlc-common", "stages", "inception", `${plugin}-stage.md`)), surface).toBe(true);
+      expect(drops, surface).not.toContain(`agent "${agent}"`);
+      const lines = pluginAgentLines(proj);
+      expect(lines.join("\n"), surface).toContain("      effect: deny");
+      const own = [`name: ${agent}`, "display_name: Synthetic Worker", `plugin: ${plugin}`, "model: sonnet"];
+      const composed = readFileSync(join(proj, ".kiro", "agents", `${agent}.md`), "utf-8");
+      expect(kiroFrontmatter(composed), surface).toBe([...own, ...lines].join("\n"));
+      // The lead reading the persona in its own chat reads it without them.
+      const copy = readFileSync(join(proj, ".kiro", "aidlc-common", "personas", `${agent}.md`), "utf-8");
+      expect(kiroFrontmatter(copy), surface).toBe(own.join("\n"));
+      expect(kiroBody(copy), surface).toBe(kiroBody(composed));
+      const record = JSON.parse(
+        readFileSync(join(proj, ".kiro", "tools", "data", `plugin-owned-${plugin}.json`), "utf-8"),
+      ) as { files: Array<{ path: string }> };
+      expect(record.files.map((file) => file.path), surface).toEqual(expect.arrayContaining([
+        `.kiro/agents/${agent}.md`,
+        `.kiro/aidlc-common/personas/${agent}.md`,
+      ]));
+    }
+
+    // A copy already in the persona folder that this plugin never wrote stays.
+    const plugin = "syn-own-copy-kept";
+    const agent = `${plugin}-agent`;
+    const theirs = "---\nname: someone-else\n---\n\n# Theirs\n";
+    const kept = composeSynthetic(
+      plugin,
+      { [`agents/${agent}.md`]: pluginAgent(plugin, agent) },
+      "kiro-ide",
+      (_proj, harnessDir) => {
+        mkdirSync(join(harnessDir, "aidlc-common", "personas"), { recursive: true });
+        writeFileSync(join(harnessDir, "aidlc-common", "personas", `${agent}.md`), theirs);
+      },
+    );
+    expect(readFileSync(join(kept.proj, ".kiro", "aidlc-common", "personas", `${agent}.md`), "utf-8")).toBe(theirs);
+    expect(kept.drops).toContain("collides with an existing file this plugin has no record of installing");
+  });
+
+  test("a plugin agent's own frontmatter keys stay its own on Kiro IDE, and shell never comes without the deny", () => {
+    const cases = [
+      { label: "own-tools", own: ['tools: ["read"]'], tools: 'tools: ["read"]', permissions: "install" },
+      {
+        label: "own-permissions",
+        own: ["permissions:", "  rules:", "    - capability: shell", "      effect: allow", "      match:", '        - "echo *"'],
+        tools: undefined,
+        permissions: "own",
+      },
+    ] as const;
+    for (const variant of cases) {
+      const plugin = `syn-keys-${variant.label}`;
+      const agent = `${plugin}-agent`;
+      const { proj } = composeSynthetic(
+        plugin,
+        { [`agents/${agent}.md`]: pluginAgent(plugin, agent, [...variant.own]) },
+        "kiro-ide",
+      );
+      const lines = pluginAgentLines(proj);
+      const fm = kiroFrontmatter(readFileSync(join(proj, ".kiro", "agents", `${agent}.md`), "utf-8"));
+      const keys = fm.split("\n").filter((line) => /^[A-Za-z_][\w-]*:/.test(line)).map((line) => line.split(":")[0]);
+      expect(new Set(keys).size, variant.label).toBe(keys.length);
+      expect(fm.match(/^tools:.*$/m)?.[0], variant.label).toBe(variant.tools);
+      expect(fm, variant.label).toContain("includeMcpJson: true");
+      const installPermissions = lines.slice(lines.indexOf("permissions:")).join("\n");
+      if (variant.permissions === "install") expect(fm, variant.label).toContain(installPermissions);
+      else expect(fm, variant.label).not.toContain("      effect: deny");
+    }
+
+    // An agent that declares all four keys gets nothing added, and a later
+    // compose leaves its copy as it is.
+    const plugin = "syn-keys-all";
+    const agent = `${plugin}-agent`;
+    const own = [
+      'tools: ["read"]',
+      "includeMcpJson: false",
+      "resources:",
+      '  - "file://.kiro/knowledge/aidlc-shared/rules-reading.md"',
+      ...cases[1].own,
+    ];
+    const { proj } = composeSynthetic(plugin, { [`agents/${agent}.md`]: pluginAgent(plugin, agent, own) }, "kiro-ide");
+    const installed = join(proj, ".kiro", "agents", `${agent}.md`);
+    expect(kiroFrontmatter(readFileSync(installed, "utf-8"))).toBe(
+      [`name: ${agent}`, "display_name: Synthetic Worker", `plugin: ${plugin}`, ...own, "model: sonnet"].join("\n"),
+    );
+    const before = statSync(installed).mtimeMs;
+    Bun.sleepSync(50);
+    const root = join(proj, `_plugin-${plugin}`);
+    const again = spawnSync(BUN, [join(root, "hooks", "compose.ts")], {
+      cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".kiro", AIDLC_HARNESS_NAME: "kiro-ide" },
+    });
+    expect(again.status, again.stderr).toBe(0);
+    expect(statSync(installed).mtimeMs).toBe(before);
+  });
+
+  test("Kiro IDE re-compose takes the dispatch lines into a plugin agent an older build composed without them", () => {
+    const plugin = "syn-own-older";
+    const agent = `${plugin}-agent`;
+    const files = { [`agents/${agent}.md`]: pluginAgent(plugin, agent) };
+    const older = `---\nname: ${agent}\ndisplay_name: Synthetic Worker\nplugin: ${plugin}\nmodel: sonnet\n---\n\n# Synthetic Worker\n`;
+    const agentRel = join("agents", `${agent}.md`);
+
+    // Recorded: an older build's compose wrote and recorded it.
+    const recorded = composeSynthetic(plugin, files, "kiro-ide");
+    const recordPath = join(recorded.proj, ".kiro", "tools", "data", `plugin-owned-${plugin}.json`);
+    const record = JSON.parse(readFileSync(recordPath, "utf-8")) as { files: Array<{ path: string; sha256: string }> };
+    writeFileSync(join(recorded.proj, ".kiro", agentRel), older);
+    for (const file of record.files) if (file.path === `.kiro/agents/${agent}.md`) file.sha256 = sha256OfText(older);
+    writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
+    const root = join(recorded.proj, `_plugin-${plugin}`);
+    const again = spawnSync(BUN, [join(root, "hooks", "compose.ts")], {
+      cwd: recorded.proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: {
+        ...process.env,
+        CLAUDE_PLUGIN_ROOT: root,
+        CLAUDE_PROJECT_DIR: recorded.proj,
+        AIDLC_HARNESS_DIR: ".kiro",
+        AIDLC_HARNESS_NAME: "kiro-ide",
+      },
+    });
+    expect(again.status, again.stderr).toBe(0);
+    expect(kiroFrontmatter(readFileSync(join(recorded.proj, ".kiro", agentRel), "utf-8")))
+      .toContain(pluginAgentLines(recorded.proj).join("\n"));
+
+    // Unrecorded (composed before the record existed): the same older copy is
+    // the plugin's own; one with the person's change in it stays theirs.
+    const unrecorded = composeSynthetic(plugin, files, "kiro-ide", (_proj, harnessDir) => {
+      writeFileSync(join(harnessDir, agentRel), older);
+    });
+    expect(unrecorded.drops).not.toContain("collides with an existing file");
+    expect(kiroFrontmatter(readFileSync(join(unrecorded.proj, ".kiro", agentRel), "utf-8")))
+      .toContain(pluginAgentLines(unrecorded.proj).join("\n"));
+    const changed = `${older}\nOur team's note.\n`;
+    const edited = composeSynthetic(plugin, files, "kiro-ide", (_proj, harnessDir) => {
+      writeFileSync(join(harnessDir, agentRel), changed);
+    });
+    expect(readFileSync(join(edited.proj, ".kiro", agentRel), "utf-8")).toBe(changed);
+    expect(edited.drops).toContain("collides with an existing file");
+
+    // A source with no disallowedTools: its unrecorded copy is the source itself.
+    const plain = pluginAgent(plugin, agent).replace("disallowedTools: Task\n", "");
+    const unprojected = composeSynthetic(plugin, { [`agents/${agent}.md`]: plain }, "kiro-ide", (_proj, harnessDir) => {
+      writeFileSync(join(harnessDir, agentRel), plain);
+    });
+    expect(unprojected.drops).not.toContain("collides with an existing file");
+    expect(kiroFrontmatter(readFileSync(join(unprojected.proj, ".kiro", agentRel), "utf-8")))
+      .toContain(pluginAgentLines(unprojected.proj).join("\n"));
+  });
+
+  test("a CRLF Kiro IDE checkout composes a plugin agent with each dispatch line once", () => {
+    const plugin = "syn-own-crlf";
+    const agent = `${plugin}-agent`;
+    const lf = composeSynthetic(plugin, { [`agents/${agent}.md`]: pluginAgent(plugin, agent) }, "kiro-ide");
+    const crlf = composeSynthetic(
+      plugin,
+      { [`agents/${agent}.md`]: pluginAgent(plugin, agent).replace(/\n/g, "\r\n") },
+      "kiro-ide",
+      (_proj, harnessDir) => {
+        const template = join(harnessDir, "tools", "data", "plugin-agent.md");
+        writeFileSync(template, `\uFEFF${readFileSync(template, "utf-8").replace(/\n/g, "\r\n")}`);
+      },
+    );
+    const fmOf = (proj: string): string => kiroFrontmatter(readFileSync(join(proj, ".kiro", "agents", `${agent}.md`), "utf-8"));
+    expect(fmOf(crlf.proj)).not.toContain("\r");
+    expect(fmOf(crlf.proj)).toBe(fmOf(lf.proj));
+  });
+
+  test("Kiro IDE still drops a stage whose plugin agent compose cannot install", () => {
+    const unsupported = "syn-own-unsupported";
+    const unsupportedAgent = `${unsupported}-agent`;
+    const refused = composeSynthetic(
+      unsupported,
+      {
+        [`stages/inception/${unsupported}-stage.md`]: subagentStage(unsupported, unsupportedAgent),
+        [`agents/${unsupportedAgent}.md`]: pluginAgent(unsupported, unsupportedAgent).replace("disallowedTools: Task", "disallowedTools: WebSearch"),
+      },
+      "kiro-ide",
+    );
+    expect(existsSync(join(refused.proj, ".kiro", "aidlc-common", "stages", "inception", `${unsupported}-stage.md`))).toBe(false);
+    expect(refused.drops).toContain(`agent "${unsupportedAgent}"`);
+
+    const colliding = "syn-own-colliding";
+    const collidingAgent = `${colliding}-agent`;
+    const collided = composeSynthetic(
+      colliding,
+      {
+        [`stages/inception/${colliding}-stage.md`]: subagentStage(colliding, collidingAgent),
+        [`agents/${collidingAgent}.md`]: pluginAgent(colliding, collidingAgent),
+      },
+      "kiro-ide",
+      (_proj, harnessDir) => {
+        writeFileSync(join(harnessDir, "agents", "someone-elses-agent.md"), `---\nname: ${collidingAgent}\n---\n\n# Theirs\n`);
+      },
+    );
+    expect(existsSync(join(collided.proj, ".kiro", "agents", `${collidingAgent}.md`))).toBe(false);
+    expect(existsSync(join(collided.proj, ".kiro", "aidlc-common", "stages", "inception", `${colliding}-stage.md`))).toBe(false);
+    expect(collided.drops).toContain(`agent "${collidingAgent}"`);
+  });
+
   // A core reviewer is the dispatch target every harness ships. Core's own
   // Kiro IDE personas carry an ask rule (the engine commands that change a
   // setting keep asking the person), so the dispatch check must read their
@@ -4914,6 +5431,11 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(drops).toContain('mode "subagent"');
     expect(drops).toContain("agent-v1 JSON");
     expect(drops).toContain("toolsSettings.subagent.trustedAgents");
+    // Its prompt carries the two lines Kiro CLI's personas carry (#2892); no
+    // persona copy, as a tools line is no weight to keep from the lead.
+    const composed = readFileSync(join(proj, ".kiro", "agents", "syn-kiro-subagent-agent.md"), "utf-8");
+    expect(composed).toContain('---\nname: syn-kiro-subagent-agent\ndisplay_name: Synthetic Kiro Subagent\nplugin: syn-kiro-subagent\ntools: ["read", "write", "shell"]\nincludeMcpJson: true\n---\n');
+    expect(existsSync(join(proj, ".kiro", "aidlc-common", "personas", "syn-kiro-subagent-agent.md"))).toBe(false);
   });
 
   test("Kiro keeps a plugin persona shared by a rejected mob and accepted inline stage", () => {

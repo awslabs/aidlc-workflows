@@ -107,7 +107,7 @@ function humanTurns(proj: string) {
 
 /** The texts of this chat's message records, in the order written. */
 function messages(proj: string, session?: string): string[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "messages");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "messages");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(readFileSync(join(dir, name), "utf-8")) as { at: string; text: string; session: string | null })
@@ -198,8 +198,8 @@ describe("a fresh clone with no choice made on this machine stays as today", () 
     said(proj, "approve", FIRST);
     const approve = messages(proj, FIRST);
     expect(approve).toEqual(["approve"]);
-    const id = readdirSync(join(proj, "aidlc", ".aidlc-sessions", "messages")).filter((name) => name.endsWith(".json"))
-      .map((name) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-sessions", "messages", name), "utf-8")) as { id: string; session: string | null })
+    const id = readdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages")).filter((name) => name.endsWith(".json"))
+      .map((name) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages", name), "utf-8")) as { id: string; session: string | null })
       .find((message) => message.session === FIRST)!.id;
     // The agent's shell carries no chat identity (opencode, Copilot): the engine proves the message by the one chat
     // that has spoken on this work since the last decision. Chat B is bound to no record, so it is not that chat.
@@ -213,18 +213,18 @@ describe("a fresh clone with no choice made on this machine stays as today", () 
     expect(logged.stderr).not.toContain("more than one chat has sent messages");
   });
 
-  test("two chats that joined through their turns alone still make the work's chat ambiguous", () => {
+  test("two chats that joined through their turns alone: the message the agent names is theirs on this work", () => {
     // Both met the workspace before the choice; the choice is made here; both speak. Each hook turn joins its chat
-    // read-only (the binding file still says no record until the chat's own next command writes it), so the one-chat
-    // rule must read the chats the way the door does, not the file on disk.
+    // read-only (the binding file still says no record until the chat's own next command writes it), and a turn of
+    // this work names each message, so the one the agent names proves whichever of the two chats it came through.
     const proj = openWork();
     writeSessionBinding(proj, FIRST, "default", null, "unjoined");
     said(proj, "approve", FIRST);
     said(proj, "no, hold on");
     expect(humanTurns(proj)).toHaveLength(2);
     expect(readSessionBinding(proj, FIRST)).toMatchObject({ intent: null, source: "unjoined" });
-    const id = readdirSync(join(proj, "aidlc", ".aidlc-sessions", "messages")).filter((name) => name.endsWith(".json"))
-      .map((name) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-sessions", "messages", name), "utf-8")) as { id: string; session: string | null })
+    const id = readdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages")).filter((name) => name.endsWith(".json"))
+      .map((name) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages", name), "utf-8")) as { id: string; session: string | null })
       .find((message) => message.session === FIRST)!.id;
     const logged = spawnSync(BUN, [LOG, "decision", "--stage", "requirements-analysis", "--decision", "Approve the draft", "--message", id, "--project-dir", proj], {
       cwd: proj,
@@ -232,8 +232,9 @@ describe("a fresh clone with no choice made on this machine stays as today", () 
       encoding: "utf-8",
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
-    expect(logged.status, `${logged.stdout}${logged.stderr}`).not.toBe(0);
-    expect(`${logged.stdout}${logged.stderr}`).toContain("more than one chat has sent messages");
+    expect(logged.status, `${logged.stdout}${logged.stderr}`).toBe(0);
+    const decided = readAuditShardEvents(proj).filter((row) => row.event === "DECISION_RECORDED");
+    expect(decided.map((row) => auditBlockField(row.block, "Message Id"))).toEqual([id]);
   });
 
   test("words typed in a chat before the work was chosen here do not make the work's chat ambiguous afterwards", () => {
@@ -246,8 +247,8 @@ describe("a fresh clone with no choice made on this machine stays as today", () 
     writeSessionBinding(proj, FIRST, "default", DEFAULT_RECORD_DIR, "switch");
     said(proj, "approve", FIRST);
     expect(humanTurns(proj)).toHaveLength(1);
-    const id = readdirSync(join(proj, "aidlc", ".aidlc-sessions", "messages")).filter((name) => name.endsWith(".json"))
-      .map((name) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-sessions", "messages", name), "utf-8")) as { id: string; session: string | null })
+    const id = readdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages")).filter((name) => name.endsWith(".json"))
+      .map((name) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages", name), "utf-8")) as { id: string; session: string | null })
       .find((message) => message.session === FIRST)!.id;
     const logged = spawnSync(BUN, [LOG, "decision", "--stage", "requirements-analysis", "--decision", "Approve the draft", "--message", id, "--project-dir", proj], {
       cwd: proj,

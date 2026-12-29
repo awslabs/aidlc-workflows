@@ -33,7 +33,7 @@
 //     outcome (STATE_MERGED->approved, else BOLT_FAILED->failed, else pending),
 //     parent rollup (anyFailed->failed), per-instance sensor_firings:[]
 //     forward-noted gap.
-//   - aidlc-lib.ts auditLockDir - md5(auditLockIdentity(projectDir, intent,
+//   - aidlc-locks.ts auditLockDir - md5(auditLockIdentity(projectDir, intent,
 //     space)).slice(0,8) prefixed `.aidlc-audit-` + `.lock` under tmpdir; the
 //     directory whose presence case 6 plants to force a lock-acquire failure.
 //
@@ -237,7 +237,7 @@ function makeProj(): string {
     join(proj, ".gitignore"),
     [
       "aidlc/active-space",
-      "aidlc/.aidlc-clone-id",
+      "aidlc/.aidlc-engine/clone-id",
       "aidlc/spaces/*/intents/active-intent",
       "aidlc/spaces/*/intents/*/runtime-graph.json",
       "aidlc/spaces/*/intents/*/.aidlc-*",
@@ -304,17 +304,18 @@ describe("t49 Bolt fork/merge runtime-graph + failure modes (migrated from t49-b
     const payWt = worktreePath(batchProj, fixtureIntentId8(batchProj), "pay");
     // Pin the worktree append to the SAME per-clone shard audit-fork wrote (and
     // audit-merge later reads): copy the MAIN clone-id token into the worktree's
-    // gitignored aidlc/.aidlc-clone-id so auditShardName(payWt) resolves the
+    // gitignored aidlc/.aidlc-engine/clone-id so auditShardName(payWt) resolves the
     // main-token shard. Without this the worktree mints its OWN clone-id → the
     // SENSOR rows land in a sibling shard audit-merge never reads, and the rows
     // never reach main (audit-merge merges only the single main-token shard's
     // post-fork delta).
     const mainCloneId = readFileSync(
-      join(batchProj, "aidlc", ".aidlc-clone-id"),
+      join(batchProj, "aidlc", ".aidlc-engine", "clone-id"),
       "utf-8",
     );
     mkdirSync(join(payWt, "aidlc"), { recursive: true });
-    writeFileSync(join(payWt, "aidlc", ".aidlc-clone-id"), mainCloneId, "utf-8");
+    mkdirSync(join(payWt, "aidlc", ".aidlc-engine"), { recursive: true });
+    writeFileSync(join(payWt, "aidlc", ".aidlc-engine", "clone-id"), mainCloneId, "utf-8");
     auditAppend(payWt, "SENSOR_FIRED", [
       ["Sensor", "required-sections"],
       ["Stage", "code-generation"],
@@ -414,7 +415,7 @@ describe("t49 Bolt fork/merge runtime-graph + failure modes (migrated from t49-b
     expect(wtCreate(proj, "solo").status).toBe(0);
     expect(boltStart(proj, "solo").status).toBe(0);
 
-    // Plant the exact lock-dir path aidlc-lib.ts auditLockDir() computes. The
+    // Plant the exact lock-dir path aidlc-locks.ts auditLockDir() computes. The
     // merge keys the PER-INTENT bucket (the active-intent cursor resolves the lone
     // seeded record), NOT the workspace sentinel — they hash to distinct dirs, so
     // a sentinel lock would not block the per-intent state-merge. Call the real

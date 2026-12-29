@@ -66,7 +66,7 @@ outputs: "infrastructure-specification.md (deployment + services + shared, tabul
 
 ## Constraints
 
-This is a design stage — artifacts describe what infrastructure is needed and why, not implementation-ready code. Complete IaC (CDK constructs, Terraform modules, CloudFormation), full Lambda handlers, and IAM policy documents belong in code-generation. Limit code to short illustrative snippets (pseudocode or interface-level, ≤15 lines) that clarify a design decision.
+This is a design stage — artifacts describe what infrastructure is needed and why, not implementation-ready code. Complete IaC (CDK constructs, Terraform modules, CloudFormation), full Lambda handlers, and IAM policy documents belong in code-generation, which runs after this stage in every scope that runs it (including `infra`) and writes them under Plan Approval. Limit code to short illustrative snippets (pseudocode or interface-level, ≤15 lines) that clarify a design decision.
 
 ## Steps
 
@@ -111,7 +111,7 @@ Focus areas:
 
 ### Step 3: Collect and Analyze Answers
 
-Collect answers following stage-protocol.md §3 question flow (offer interaction mode choice, collect answers, write back to file). After collecting answers, perform MANDATORY ambiguity analysis:
+Collect answers following stage-protocol.md §3 question flow (collect answers, write back to file). After collecting answers, perform MANDATORY ambiguity analysis:
 - Identify vague answers ("cloud-based", "auto-scale", "standard monitoring")
 - Check for contradictions between answers
 - Flag missing details needed for artifact generation
@@ -152,11 +152,13 @@ Generate the following in `<record>/construction/{unit-name}/infrastructure-desi
 **3. `cicd-pipeline.md`** — the delivery pipeline: build stages, test-automation integration, deployment strategy (blue-green / canary / rolling), rollback procedures, environment promotion, and secrets management in CI/CD. Steps are inherently sequential, so prose or an ordered list is fine here; use a table for the stage→gate mapping where it helps.
 
 Create
-`<record>/construction/{unit-name}/infrastructure-design/traceability.json`.
-Enumerate every `NFRx.y` design decision that requires infrastructure and map
-it to the concrete resource or configuration (if NFR Design did not run, take
-the `NFRx.y` IDs from NFR Requirements; if NFR Requirements did not run,
-enumerate every `NFRn` in `requirements.md` instead):
+`<record>/construction/{unit-name}/infrastructure-design/traceability.json` by running
+`{{INVOKE}} engine sensor-traceability --stage infrastructure-design --output-path <that path> --write-upstream`:
+it lists every `NFRx.y` of this Unit's NFR design (if NFR Design did not run,
+of NFR Requirements; if NFR Requirements did not run, every `NFRn`
+Requirements Analysis recorded), each with a `GAP` row. Map each design decision
+that requires infrastructure to the concrete resource or configuration, and
+mark one that needs none `N/A` with the reason:
 
 ```json
 {
@@ -208,6 +210,6 @@ decision is declared and covered.
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

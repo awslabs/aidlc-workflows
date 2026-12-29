@@ -79,7 +79,7 @@ rebuilds twice in temporary roots to check generator determinism.
 
 ---
 
-## Field reference — when to use
+## Field reference — when to use<a id="field-reference-when-to-use"></a>
 
 The authoritative spec has a complete field table with types and constraints.
 This section adds narrative on the fields that need judgment calls.
@@ -120,6 +120,18 @@ it runs once after all five Construction `for_each` stages have iterated
 across Units, consuming their aggregated outputs. No explicit `fan_in` or
 aggregation field — graph traversal figures it out.
 
+**Per-Unit stages run as one block.** The engine walks the stages in run
+order: number order, except that a phase's per-Unit stages run together where
+its first per-Unit stage stands. Each Unit walks the whole block, every block
+approval comes before the first once-per-intent stage after it, and the next
+stage, the team's move on after the last Unit and the gate's "Continue to"
+all follow that order. Compile writes `stage-graph.json` in run order. A
+plugin's new stage is numbered past its phase's highest number, so a plugin
+stage that runs per Unit after Code Generation is numbered after Build and Test
+and CI Pipeline, and still runs with its Unit. A per-Unit stage cannot require
+a stage that runs once per intent after the block starts; the compile refuses
+that edge.
+
 ### `summary_confirmation`
 
 Optional enum controlling the deterministic pre-generation checkpoint for a
@@ -135,8 +147,17 @@ stage's question flow:
 
 The receipt is not inferred from markdown alone. `aidlc-log.ts` records the
 reserved `SUMMARY_CONFIRMATION_RECORDED` event after a matching prompt record
-and a reply of the person's since their last answer (before or after that
-record), with their words as `Person Reply`, binding it to the questions-file digest and its recorded
+and a reply of the person's after that record. When the agent showed the
+summary before recording the prompt, their latest reply in that chat before the
+record counts the same way, with no `--message`, when the questions file was
+written after the stage's last question or answer and before that reply, and no
+other question was recorded between the reply and the prompt (the agent writing
+their pick into `[Answer]:` after their reply is not a write of the summary).
+The agent can also name the message with `--message <id>` (a message sent
+before the last write of the questions file this clone's audit records ahead of
+that prompt, or ahead of that reply, cannot be named: the summary was not there
+to see; a stage gate's approval reads the same rule against the stage's
+outputs). The receipt keeps their words as `Person Reply`, binding it to the questions-file digest and its recorded
 `Hash Scope`. New receipts use `confirmed-content-v2`: the unchanged raw-content
 SHA-256 algorithm normalizes CRLF/lone CR to LF, retains sections in file order,
 and trims trailing whitespace once from the resulting content. All visible
@@ -329,6 +350,14 @@ restores the full matrix for that artifact.
 The stock NFR stages map both `observability-requirements` and
 `observability-design` to service units.
 
+When a plugin adds an output with `adds.produces` to a per-Unit stage that
+maps every required output, the output gets an entry for the kinds those
+outputs cover, so the stage applies to the same Units as before and its review
+target still covers them (see `review_artifact` below). On a stage with an
+unmapped required output, such as the NFR stages, the stage already applies to
+every kind, so the added output gets no entry
+([Plugin Mechanism §6](18-plugin-mechanism.md)).
+
 One trust note: the `kind:` value is enum-checked at the units-generation gate
 (the `required-sections` sensor fails loud on a typo), but the compiled
 runtime graph is trusted afterwards - the engine only shape-checks the kind
@@ -410,10 +439,10 @@ consumes:
 ### `optional_produces`
 
 A plain kebab-case string list, parallel to `produces:`. It names artifacts
-the stage **may** write per unit but is **not required** to. Absent means
-none; only the one stage that needs it (`functional-design`, for
-`frontend-components`) declares it, so the compiled `stage-graph.json` stays
-minimal.
+the stage **may** write (per unit, for a per-unit stage) but is **not
+required** to. Absent means none. `functional-design` declares
+`frontend-components`, written only for a Unit with a UI, and Requirements
+Analysis and Build and Test declare outputs a run may not need.
 
 Why it exists: a per-unit Construction stage (`for_each: unit-of-work`) is
 COVERED for a unit only when every `produces[]` artifact exists on disk under
@@ -490,8 +519,9 @@ artifacts; pipeline links advance the artifacts directly instead. On mob and
 subagent-with-supports stages the contribution files are the completion
 evidence — the engine refuses approval while one is missing. The review loop
 is NOT a mode: `reviewer` + `reviewer_max_iterations` deliver the two-party
-critique topology on top of any mode, and a NOT-READY re-invokes the lead
-alone.
+critique topology on top of any mode. On an `adversarial` review a finished
+NOT-READY that calls for repairs re-invokes the lead alone; an `advisory` review's
+verdict is terminal.
 
 **Consumer contract.** Orchestrator code reading the `mode` field must
 handle `agent-team` explicitly — at minimum throw "mode agent-team not yet
@@ -538,7 +568,7 @@ compile validates the value against the discovered agent roster the same way
 Every reviewer-bearing stage must also declare `review_artifact`, naming one
 required Markdown entry from `produces[]`: the artifact the review is about.
 The review record is keyed to it, the gate names it, and
-`--reject-finding` / `--reopen-finding <artifact>#R-NN` address its findings; the reviewer never
+`--reject-finding` / `--reopen-finding` / `--fix-finding` / `--accept-finding <artifact>#R-NN` address its findings; the reviewer never
 writes to it. List ordering and plugin-added outputs cannot change it. On a per-Unit stage the target must remain applicable for every Unit
 kind on which any required output is applicable, otherwise graph compilation
 fails. Structured outputs such as `traceability.json` cannot be review targets.
@@ -568,7 +598,7 @@ class at runtime is the stage declaration lowered by one ceiling: the per-work
 `advisory`, while `express` caps to `none`). A ceiling can lower a class but
 never raise one past the stage's declaration; an override set for a piece of
 work replaces the scope's ceiling, so `--review adversarial` on a capped scope
-runs each stage's own class. Autonomous swarm reviews are exempt from caps and overrides:
+runs each stage's own class. Swarm reviews are exempt from caps and overrides:
 inside a Bolt the reviewer is the only pre-merge verification, so the declared
 class always applies there. Like the cap, `review_class` requires a `reviewer`
 (schema error `review_class requires a reviewer`).
@@ -616,7 +646,10 @@ priors-file entry, `aidlc-graph compile` copies it onto the node, and the `ars`
 subcommand screens it exactly like a file entry: `role: core` always executes,
 `structural` and a `null` cost are left to judgment at the gate,
 `project_types` screens the stage out on the other project kind, and a
-`--completed` stage outranks everything.
+`--completed` stage outranks everything. The priors file has one role a stage
+block cannot declare, `project-type` (Reverse Engineering): it runs the stage
+on its own project kind whatever it scores, so on that kind a plugin stage's
+`project_types` still goes by its components.
 
 Three rules keep the screen predictable:
 

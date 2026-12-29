@@ -53,11 +53,18 @@ import {
   REPO_ROOT,
   runOrchestrateNext,
   seedAidlcMemory,
+  seedAnsweredUnitQuestions,
   seedBoltDag,
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
+
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -630,7 +637,7 @@ function writeDependencyArtifact(
 }
 
 describe("t278 engine-emitted wave contract", () => {
-  test("mixed-kind entries are independently resolved and keep parent versus unit memory distinct", () => {
+  test("mixed-kind entries are independently resolved and the parent keeps the diary of the Unit it names", () => {
     const proj = project("infrastructure-design");
     const knowledgeDir = join(
       proj,
@@ -650,6 +657,7 @@ describe("t278 engine-emitted wave contract", () => {
       { name: "web", kind: "ui" },
       { name: "contract", kind: "spec" },
     ]);
+    seedAnsweredUnitQuestions(proj, "infrastructure-design", ["api", "web", "contract"]);
 
     const result = next(proj);
     const directive = result.directive;
@@ -681,9 +689,8 @@ describe("t278 engine-emitted wave contract", () => {
     ]);
     expect(api.consumes_absent).toBeArray();
     expect(web.consumes_absent).toBeArray();
-    expect(directive.memory_path).toBe(
-      `${RP}/construction/infrastructure-design/memory.md`,
-    );
+    expect(directive.unit).toBe("api");
+    expect(directive.memory_path).toBe(api.unit_memory_path);
     expect(api.unit_memory_path).toBe(
       `${RP}/construction/api/infrastructure-design/memory.md`,
     );
@@ -715,6 +722,7 @@ describe("t278 engine-emitted wave contract", () => {
   test("downstream consumes omit artifacts pruned by the producer for this unit kind", () => {
     const proj = project("nfr-design");
     seedBoltDag(proj, [{ name: "contract", kind: "spec" }]);
+    seedAnsweredUnitQuestions(proj, "nfr-design", ["contract"]);
 
     const entry = next(proj).directive.wave?.entries[0] as WaveEntry;
     const consumePaths = [
@@ -754,8 +762,9 @@ describe("t278 engine-emitted wave contract", () => {
         { name: "alpha", kind: "service" },
         { name: "beta", kind: "service" },
       ],
-      [["alpha", "beta"]],
+      [["beta", "alpha"]],
     );
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
     writeDependencyArtifact(proj, [
       { name: "alpha", kind: "service", depends_on: [] },
       { name: "beta", kind: "service", depends_on: ["alpha"] },
@@ -765,20 +774,23 @@ describe("t278 engine-emitted wave contract", () => {
     expect(result.directive.wave?.batch_index).toBe(0);
     expect(result.directive.wave?.entries.map((entry) => entry.unit)).toEqual([
       "alpha",
+      "beta",
     ]);
     expect(result.stderr).not.toContain("bolt_dag");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("dependent batches wait for fresh terminal receipts, including NOT-READY at cap", () => {
+  test("designs across implementation batches share a wave and each needs its own terminal receipt", () => {
     const proj = project();
     seedBoltDag(
       proj,
       ["alpha", "beta"],
       [["alpha"], ["beta"]],
     );
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
     cover(proj, "alpha", "functional-design", REQUIRED_FD);
 
     const alphaReview = next(proj).directive;
+    expect(alphaReview.wave?.entries.map(entry => entry.unit)).toEqual(["alpha", "beta"]);
     expect(alphaReview.unit).toBe("alpha");
     expect(alphaReview.gate).toBe(false);
     expect(alphaReview.wave?.entries[0]).toMatchObject({
@@ -797,7 +809,7 @@ describe("t278 engine-emitted wave contract", () => {
     completeWave(proj, "alpha");
     const betaBuild = next(proj).directive;
     expect(betaBuild.unit).toBe("beta");
-    expect(betaBuild.wave?.batch_index).toBe(1);
+    expect(betaBuild.wave?.batch_index).toBe(0);
     expect(betaBuild.wave?.entries[0].build_required).toBe(true);
 
     cover(proj, "beta", "functional-design", REQUIRED_FD);
@@ -979,10 +991,11 @@ describe("t278 engine-emitted wave contract", () => {
 
   // A hook refused the agent's write mid-revision and left its own way on
   // (finish the revision) for `next` to hand on. The agent stopped instead.
-  // The Stop hook's probe sees that same own-work ask and hands the work back:
-  // the person is neither left with a quiet agent nor asked to decide about
-  // work the agent never tried.
-  test("an own-work ask a hook refusal left: the Stop hook hands it back, on Claude Code and Codex", () => {
+  // Where nobody attends, the Stop hook's probe sees that same own-work ask and
+  // hands the work back. In an attended run the turn ends, and the person's next
+  // message gets the same own-work ask from `next`: they are never asked to
+  // decide about work the agent never tried.
+  test("an own-work ask a hook refusal left: the Stop hook hands it back where nobody attends, on Claude Code and Codex", () => {
     const proj = project("functional-design", "stage-major", undefined, undefined, "team");
     seedBoltDag(proj, ["alpha"]);
     cover(proj, "alpha", "functional-design", REQUIRED_FD);
@@ -1010,7 +1023,7 @@ describe("t278 engine-emitted wave contract", () => {
       if (!existsSync(join(proj, dir))) cpSync(join(REPO_ROOT, "dist", tree, dir), join(proj, dir), { recursive: true });
     }
     let stops = 0;
-    const stop = (tree: "claude" | "codex") => spawnSync(BUN, tree === "claude"
+    const stop = (tree: "claude" | "codex", unattended: "0" | "1") => spawnSync(BUN, tree === "claude"
       ? [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "continue-workflow"]
       : [join(proj, ".codex", "hooks", "aidlc-codex-adapter.ts"), "continue-workflow"], {
       cwd: proj,
@@ -1018,7 +1031,10 @@ describe("t278 engine-emitted wave contract", () => {
         hook_event_name: "Stop", stop_hook_active: false, session_id: "t278-agent-work", cwd: proj, turn_id: `t${++stops}`,
       }),
       encoding: "utf-8",
-      env: { ...env, CLAUDE_PROJECT_DIR: tree === "claude" ? proj : undefined, CODEX_THREAD_ID: undefined, CODEX_SESSION_ID: undefined },
+      env: {
+        ...env, CLAUDE_PROJECT_DIR: tree === "claude" ? proj : undefined, CODEX_THREAD_ID: undefined, CODEX_SESSION_ID: undefined,
+        AIDLC_UNATTENDED: unattended,
+      },
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
     const traces = () => {
@@ -1031,7 +1047,9 @@ describe("t278 engine-emitted wave contract", () => {
       // Each tree is one agent's stop: the hook's no-progress block count is
       // per project, so the second tree starts it afresh.
       rmSync(join(seededRecordDir(proj), ".aidlc-engine", "stop-hook", "block-count.json"), { force: true });
-      const handedBack = stop(tree);
+      const attended = stop(tree, "0");
+      expect(attended.stdout.trim(), `${tree}: ${attended.stderr}\n${traces()}`).toBe("");
+      const handedBack = stop(tree, "1");
       expect(handedBack.stdout, `${tree}: ${handedBack.stderr}\n${traces()}`).toContain('"decision":"block"');
       expect(handedBack.stdout).toContain("AI-DLC is carrying on with Functional Design for alpha.");
     }
@@ -1343,9 +1361,10 @@ describe("t278 engine-emitted wave contract", () => {
     expect(restarted.out).not.toContain('"recovery"');
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("fully settled siblings are omitted from a repeated same-batch wave", () => {
+  test("fully settled siblings are omitted when a design wave resumes", () => {
     const proj = project();
     seedBoltDag(proj, ["alpha", "beta"]);
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
     cover(proj, "alpha", "functional-design", REQUIRED_FD);
     review(proj, "alpha");
     completeWave(proj, "alpha");
@@ -1355,7 +1374,7 @@ describe("t278 engine-emitted wave contract", () => {
     expect(wave?.entries.map((entry) => entry.unit)).toEqual(["beta"]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("large independent batches emit deterministic same-batch prefixes below the transport cap", () => {
+  test("large design waves emit deterministic prefixes below the transport cap", () => {
     const proj = project();
     const installedTemplate = join(
       proj,
@@ -1374,6 +1393,7 @@ describe("t278 engine-emitted wave contract", () => {
       kind: "service",
     }));
     seedBoltDag(proj, units);
+    seedAnsweredUnitQuestions(proj, "functional-design", units.map((unit) => unit.name));
     const result = next(proj);
     const entries = result.directive.wave?.entries ?? [];
     expect(entries.length).toBeGreaterThan(0);
@@ -1433,7 +1453,7 @@ describe("t278 engine-emitted wave contract", () => {
     expect(next(none).directive.gate).toBe(true);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("wave completion fans Unit memory into the parent diary before settlement", () => {
+  test("wave completion leaves a Unit's notes in its own diary and makes no stage diary", () => {
     const proj = project();
     seedBoltDag(proj, ["alpha"]);
     cover(proj, "alpha", "functional-design", REQUIRED_FD);
@@ -1455,19 +1475,10 @@ describe("t278 engine-emitted wave contract", () => {
     });
 
     completeWave(proj, "alpha");
-    const parentMemory = readFileSync(
-      join(
-        seededRecordDir(proj),
-        "construction",
-        "functional-design",
-        "memory.md",
-      ),
-      "utf-8",
-    );
-    expect(parentMemory).toContain(
+    expect(readFileSync(unitMemory, "utf-8")).toContain(
       "- 2026-08-12T00:00:00Z \u2014 preserve this note; verbatim context",
     );
-    expect(parentMemory.match(/aidlc-wave-memory:alpha:/g)?.length).toBe(1);
+    expect(existsSync(join(seededRecordDir(proj), "construction", "functional-design"))).toBe(false);
     expect(next(proj).directive.gate).toBe(true);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -1511,6 +1522,7 @@ describe("t278 engine-emitted wave contract", () => {
       const proj = project("functional-design", "stage-major", "none");
       addRuntimeState(proj);
       seedBoltDag(proj, ["alpha", "beta"], [["alpha"], ["beta"]]);
+      seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
       if (priorCompletion) {
         cover(proj, "alpha", "functional-design", REQUIRED_FD);
         completeWave(proj, "alpha");
@@ -1525,7 +1537,7 @@ describe("t278 engine-emitted wave contract", () => {
         stage: "functional-design",
         unit,
       });
-      expect(routed.wave?.entries.map((entry) => entry.unit)).toEqual([unit]);
+      expect(routed.wave?.entries.map((entry) => entry.unit)).toEqual(priorCompletion ? ["beta"] : ["alpha", "beta"]);
 
       for (const [action, extra] of [
         ["start", []],
@@ -1574,6 +1586,7 @@ describe("t278 engine-emitted wave contract", () => {
         readFileSync(file, "utf-8").replaceAll("- [ ]", "- [S]"),
       );
       seedBoltDag(proj, ["alpha", "beta"]);
+      seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
       appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
       if (rejectedWave) {
         appendAuditEntry("STAGE_STARTED", { Stage: "functional-design" }, proj);
@@ -1641,6 +1654,7 @@ describe("t278 engine-emitted wave contract", () => {
     const proj = project("nfr-requirements", "unit-major", "none");
     addRuntimeState(proj);
     seedBoltDag(proj, ["alpha"]);
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha"]);
     appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
     const file = seededStateFile(proj);
     writeFileSync(
@@ -1744,7 +1758,7 @@ describe("t278 wave protocol parity", () => {
         join(harness.authoredRoot, "skills", "aidlc", "SKILL.md"),
         join(harness.skillsRoot, "aidlc", "SKILL.md"),
       ]) {
-        const body = readFileSync(skill, "utf-8");
+        const body = readConductorSurface(skill);
         expect(body, skill).not.toContain("**Per-unit batch waves (optional).**");
         if (harness.name === "kiro" || harness.name === "kiro-ide") {
           expect(body, skill).toContain("Every `entry.unit_memory_path` is engine-created and output-only.");

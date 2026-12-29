@@ -6,12 +6,14 @@ import {
   currentFingerprintForm,
   entrySkillInvocation,
   getField,
+  MESSAGE_SPENDING_EVENTS,
   parseCheckboxes,
   readAllAuditShards,
   rememberRawFingerprint,
   staleStageLine,
 } from "./aidlc-lib.js";
 import { loadGraph } from "./aidlc-graph.ts";
+import { withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { SLUG_RE as STAGE_SLUG_RE } from "./aidlc-stage-schema.ts";
 import { artifactFilename } from "./aidlc-artifact-vocabulary.ts";
 import {
@@ -86,6 +88,14 @@ export interface StageValidityInspection {
   redefined: Array<{ stage: string; basis: StageValidationBasis; said: boolean }>;
   /** Finished stages whose receipt is one recorded for a new definition. */
   renewed: string[];
+  /**
+   * Finished stages whose only change is to their own documents' content,
+   * made before the person's next message after the one that approved them,
+   * in graph order, each with its receipt for the files as they are and that
+   * message. They are no issue under any Guard Policy: the change stands with
+   * the approval.
+   */
+  amended: Array<{ stage: string; basis: StageValidationBasis; message: string }>;
 }
 
 /** Structural subset shared by StageEntry, GraphStage, and focused fixtures. */
@@ -121,6 +131,14 @@ interface CompletionReceipts {
   latestKnown: Map<string, StageValidationBasis>;
   /** Stages whose current receipt is one recorded for a new definition. */
   renewed: Set<string>;
+  /**
+   * Stages whose current completion came with an approval naming the person's
+   * latest message, with no decision since that names another or none: that
+   * message's id.
+   */
+  approvedIn: Map<string, string>;
+  /** When the person last approved each stage at its gate. */
+  approvedAt: Map<string, string>;
 }
 
 interface ObservedDependency {
@@ -181,9 +199,42 @@ function graphContractFingerprint(stage: StageValidityNode): string {
 interface InstanceFingerprint {
   instance: ArtifactInstance;
   sha256: string;
-  /** The raw bytes' digest, when line endings made it differ. */
+  /** The raw bytes' digest, when reading made it differ. */
   rawSha256?: string;
+  /** The text's digest with CRLF read as LF but its tables as written, when lining them up made it differ. */
+  committedSha256?: string;
   present: boolean;
+}
+
+// Lining up a Markdown table's columns is no change: outside a code block, a
+// table (a run of `|` lines whose second line is its delimiter row) is read
+// with its cells' edge spaces and tabs trimmed, as GitHub Flavored Markdown
+// trims them, and its delimiter dashes as `---`. Other pipe lines are read as
+// written.
+function markdownTableText(path: string, text: Buffer): Buffer {
+  if (!/\.(md|markdown)$/i.test(path) || !text.includes(0x7c) || text.includes(13)) return text;
+  const source = text.toString("utf-8");
+  const lines = source.split("\n");
+  const cellsOf = (line: string): string[] =>
+    line.split(/(?<!\\)\|/).slice(1, /\|[ \t]*$/.test(line) ? -1 : undefined).map((cell) => cell.replace(/^[ \t]+|[ \t]+$/g, ""));
+  const delimiterFor = (header: string, next: string | undefined): boolean => {
+    if (next === undefined || !next.startsWith("|")) return false;
+    const cells = cellsOf(next);
+    return cells.length === cellsOf(header).length && cells.every((cell) => /^:?-+:?$/.test(cell));
+  };
+  let fence = "";
+  let row = 0;
+  const read = lines.map((line, at) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!fence && marker) fence = marker;
+    else if (fence && marker?.[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = "";
+    const piped = !fence && !marker && line.startsWith("|");
+    row = !piped ? 0 : row > 0 ? row + 1 : delimiterFor(line, lines[at + 1]) ? 1 : 0;
+    if (row === 0) return line;
+    const cells = cellsOf(line);
+    return row === 2 ? `|${cells.map((cell) => cell.replace(/-+/, "---")).join("|")}|` : `| ${cells.join(" | ")} |`;
+  }).join("\n");
+  return read === source ? text : Buffer.from(read, "utf-8");
 }
 
 function fingerprintInstance(instance: ArtifactInstance): InstanceFingerprint {
@@ -198,11 +249,13 @@ function fingerprintInstance(instance: ArtifactInstance): InstanceFingerprint {
     // A CRLF line ending is no change: text is read with CRLF as LF; a file Git
     // would take as binary (a lone CR, a NUL) is read as it is.
     const bytes = readFileSync(path);
-    const text = committedTextBytes(bytes);
+    const committed = committedTextBytes(bytes);
+    const text = markdownTableText(path, committed);
     return {
       instance,
       sha256: `sha256:${sha256(text)}`,
       ...(text !== bytes ? { rawSha256: `sha256:${sha256(bytes)}` } : {}),
+      ...(text !== committed ? { committedSha256: `sha256:${sha256(committed)}` } : {}),
       present: true,
     };
   } catch (error) {
@@ -268,14 +321,17 @@ function aggregateArtifactBasis(
     present,
   }));
   const contentHash = `sha256:${sha256(canonicalJson(content))}`;
-  // As it was recorded before line endings were read as LF.
-  if (fingerprints.some((fingerprint) => fingerprint.rawSha256 !== undefined)) {
-    const raw = fingerprints.map(({ instance, sha256: digest, rawSha256, present }) => ({
-      path: instance.relativePath,
-      sha256: rawSha256 ?? digest,
-      present,
+  // As it was recorded before tables were read lined up (CRLF read as LF), and
+  // before line endings were read as LF (the raw bytes); the raw form last, so
+  // it stays the one rawFingerprintForm names.
+  for (const older of ["committedSha256", "rawSha256"] as const) {
+    if (fingerprints.every((fingerprint) => fingerprint[older] === undefined)) continue;
+    const form = fingerprints.map((fingerprint) => ({
+      path: fingerprint.instance.relativePath,
+      sha256: fingerprint[older] ?? fingerprint.sha256,
+      present: fingerprint.present,
     }));
-    rememberRawFingerprint(`sha256:${sha256(canonicalJson(raw))}`, contentHash);
+    rememberRawFingerprint(`sha256:${sha256(canonicalJson(form))}`, contentHash);
   }
 
   return {
@@ -349,16 +405,19 @@ function consumeIsApplicable(
   return !conditionalOn || !projectType || conditionalOn === projectType;
 }
 
-function captureInputBasis(
+// The concrete files each applicable input of `stage` resolves to, with the
+// stage that produces it: what the stage's Validation Basis records
+// (captureInputBasis), and what its gate reads for the Units with none
+// (unitInputGaps).
+function resolvedInputs(
   projectDir: string,
   stage: StageValidityNode,
   stages: readonly StageValidityNode[],
   projectType: "brownfield" | "greenfield" | null,
-  options: CaptureStageValidationOptions,
-): ArtifactBasis[] {
+  resolution: CaptureStageValidationOptions["resolution"],
+): { artifact: string; owner: StageValidityNode; required: boolean; instances: ArtifactInstance[] }[] {
   const producers = producersByArtifact(stages);
-  const inputs: ArtifactBasis[] = [];
-
+  const inputs: { artifact: string; owner: StageValidityNode; required: boolean; instances: ArtifactInstance[] }[] = [];
   for (const consume of stage.consumes ?? []) {
     if (!consumeIsApplicable(consume.conditional_on, projectType)) continue;
     const required = consume.required !== false;
@@ -367,21 +426,56 @@ function captureInputBasis(
     // producer. With no producer there is no observed edge to record.
     if (!required && owners.length === 0) continue;
     const owner = uniqueProducer(consume.artifact, producers);
-    const instances = resolveArtifactInstances(
-      projectDir,
-      consume.artifact,
-      owner,
-      options.resolution,
-    );
-    const basis = aggregateArtifactBasis(
-      consume.artifact,
-      owner.slug,
-      required,
-      instances,
-    );
+    const instances = resolveArtifactInstances(projectDir, consume.artifact, owner, resolution);
+    inputs.push({ artifact: consume.artifact, owner, required, instances });
+  }
+  return inputs;
+}
+
+function captureInputBasis(
+  projectDir: string,
+  stage: StageValidityNode,
+  stages: readonly StageValidityNode[],
+  projectType: "brownfield" | "greenfield" | null,
+  options: CaptureStageValidationOptions,
+): ArtifactBasis[] {
+  const inputs: ArtifactBasis[] = [];
+  for (const input of resolvedInputs(projectDir, stage, stages, projectType, options.resolution)) {
+    const basis = aggregateArtifactBasis(input.artifact, input.owner.slug, input.required, input.instances);
     if (basis) inputs.push(basis);
   }
   return sortedArtifactBases(inputs);
+}
+
+/**
+ * For each per-Unit stage that produces a required input of `stage`, the Units
+ * its files are expected for and the ones missing any of them, read the way
+ * captureStageValidationBasis reads them (a Unit whose kind needs none is not
+ * expected). Units in the order of their files.
+ */
+export function unitInputGaps(
+  projectDir: string,
+  stage: StageValidityNode,
+  stateContent: string,
+  stages: readonly StageValidityNode[] = loadGraph(),
+): { producer: string; units: string[]; missing: string[] }[] {
+  const gaps = new Map<string, { units: Set<string>; missing: Set<string> }>();
+  const inputs = resolvedInputs(projectDir, stage, stages, projectTypeFrom(stateContent), { stateContent });
+  for (const input of inputs) {
+    if (!input.required) continue;
+    for (const instance of input.instances) {
+      if (instance.unit === null) continue;
+      const gap = gaps.get(input.owner.slug) ?? { units: new Set<string>(), missing: new Set<string>() };
+      gap.units.add(instance.unit);
+      if (!fingerprintInstance(instance).present) gap.missing.add(instance.unit);
+      gaps.set(input.owner.slug, gap);
+    }
+  }
+  return [...gaps].map(([producer, gap]) => ({
+    producer,
+    units: [...gap.units],
+    missing: [...gap.units].filter((unit) => gap.missing.has(unit)),
+  }));
 }
 
 function captureOutputBasis(
@@ -532,10 +626,11 @@ export function parseStageValidationBasis(
 
 function orderedMainWorkflowEvents(audit: string): OrderedAuditEvent[] {
   if (audit.length === 0) return [];
-  const events = audit
-    .replaceAll("\r\n", "\n")
-    .split(/\n---\n/)
+  const blocks = audit.replaceAll("\r\n", "\n").split(/\n---\n/);
+  const withdrawn = withdrawnTurnPositions(blocks);
+  const events = blocks
     .map((block, position): OrderedAuditEvent | null => {
+      if (withdrawn.has(position)) return null;
       const event = auditBlockField(block, "Event");
       if (!event) return null;
       if (auditBlockField(block, "Workflow")?.startsWith("single-stage:")) {
@@ -566,33 +661,69 @@ function completionReceiptsFromAudit(audit: string): CompletionReceipts {
   const current = new Map<string, StageValidationBasis>();
   const latestKnown = new Map<string, StageValidationBasis>();
   const renewed = new Set<string>();
+  // The message the approval in each stage's current attempt named, before and
+  // after its completion. A decision that names another message, or none (the
+  // run's own approval), ends both.
+  const approvals = new Map<string, string>();
+  const approvedWith = new Map<string, string>();
+  const approvedAt = new Map<string, string>();
+  let latestMessage: string | null = null;
 
   for (const event of orderedMainWorkflowEvents(audit)) {
+    if (event.event === "HUMAN_TURN") {
+      latestMessage = auditBlockField(event.block, "Message Id");
+      continue;
+    }
+    if (MESSAGE_SPENDING_EVENTS.has(event.event)) {
+      const message = auditBlockField(event.block, "Message Id");
+      for (const named of [approvals, approvedWith]) {
+        for (const [slug, id] of named) if (id !== message) named.delete(slug);
+      }
+    }
     const stage = auditBlockField(event.block, "Stage");
     if (!stage) continue;
+    if (event.event === "GATE_APPROVED") {
+      const message = auditBlockField(event.block, "Message Id");
+      if (message) approvals.set(stage, message);
+      else approvals.delete(stage);
+      approvedAt.set(stage, event.timestamp);
+      continue;
+    }
     if (event.event === "STAGE_STARTED") {
       // The previous receipt still describes the dependency graph that may have
       // fed later completed stages, but it is no longer current evidence for
       // this stage's execution attempt.
       current.delete(stage);
       renewed.delete(stage);
+      approvals.delete(stage);
+      approvedWith.delete(stage);
       continue;
     }
-    if (event.event === "STAGE_DEFINITION_CHANGED") {
-      // The stage itself changed after it finished: its receipt for the new
-      // definition stands in for the one it finished with.
+    if (
+      event.event === "STAGE_DEFINITION_CHANGED" || event.event === "STAGE_OUTPUT_AMENDED" ||
+      event.event === "SHARED_INPUT_AMENDED"
+    ) {
+      // The stage itself changed after it finished, or its own documents did
+      // before the person's next message after its approval, or an input it
+      // used was amended by the person who owns it: this receipt stands in for
+      // the one it finished with. Only a change to the stage itself is
+      // AI-DLC's, the one status names.
       const basis = parseStageValidationBasis(auditBlockField(event.block, VALIDATION_BASIS_FIELD));
       if (basis && latestKnown.has(stage)) {
         latestKnown.set(stage, basis);
         if (current.has(stage)) {
           current.set(stage, basis);
-          renewed.add(stage);
+          if (event.event === "STAGE_DEFINITION_CHANGED") renewed.add(stage);
         }
       }
       continue;
     }
     if (event.event !== "STAGE_COMPLETED") continue;
     renewed.delete(stage);
+    const approved = approvals.get(stage);
+    approvals.delete(stage);
+    if (approved) approvedWith.set(stage, approved);
+    else approvedWith.delete(stage);
     const basis = parseStageValidationBasis(
       auditBlockField(event.block, VALIDATION_BASIS_FIELD),
     );
@@ -605,7 +736,39 @@ function completionReceiptsFromAudit(audit: string): CompletionReceipts {
       latestKnown.delete(stage);
     }
   }
-  return { current, latestKnown, renewed };
+  const approvedIn = new Map([...approvedWith].filter(([, message]) => message === latestMessage));
+  return { current, latestKnown, renewed, approvedIn, approvedAt };
+}
+
+/**
+ * Which version of each of `slugs`'s documents the person approved, and when,
+ * as its receipt says: the time its gate last approved it, and its outputs not
+ * as its last receipt holds them now, read as the validity check reads them
+ * (null with no receipt to compare, or none that could be read).
+ */
+export function approvedStageVersions(
+  projectDir: string, stateContent: string, slugs: Iterable<string>, audit: string,
+): Map<string, { at: string | undefined; changed: ReadonlySet<string> | null }> {
+  const { latestKnown, approvedAt } = completionReceiptsFromAudit(audit);
+  const stages = loadGraph();
+  const versions = new Map<string, { at: string | undefined; changed: ReadonlySet<string> | null }>();
+  for (const slug of slugs) {
+    const receipt = latestKnown.get(slug);
+    const stage = stages.find((node) => node.slug === slug);
+    let changed: Set<string> | null = null;
+    try {
+      if (receipt !== undefined && stage !== undefined) {
+        // Captured first: a receipt's older forms are known once its files are read.
+        const current = captureStageValidationBasis(projectDir, stage, stateContent, stages);
+        changed = new Set(diffStageValidationBasis(basisInCurrentForm(receipt), current)
+          .flatMap((change) => change.startsWith("output:") ? [change.slice("output:".length)] : []));
+      }
+    } catch {
+      // Not read: the stage keeps its approval time.
+    }
+    versions.set(slug, { at: approvedAt.get(slug), changed });
+  }
+  return versions;
 }
 
 /** Return schema-3 receipts for each stage's current attempt. */
@@ -877,6 +1040,23 @@ export function stageDefinitionChangedFields(
   };
 }
 
+/** The record of a stage's receipt for its own documents as they were changed before the person's next message. */
+export function stageOutputAmendedFields(
+  stage: string, basis: StageValidationBasis, message: string,
+): Record<string, string> {
+  return {
+    Stage: stage,
+    [VALIDATION_BASIS_FIELD]: canonicalJson(basis),
+    "Message Id": message,
+    Details: `changed before the person's next message after ${message}; receipt renewed`,
+  };
+}
+
+/** The record of a stage's receipt renewed for an amended shared input. */
+export function sharedInputAmendedFields(stage: string, basis: StageValidationBasis, input: string): Record<string, string> {
+  return { Stage: stage, [VALIDATION_BASIS_FIELD]: canonicalJson(basis), Input: input };
+}
+
 export function codeArrivedStageLine(name: string): string {
   return `${name} ran before the code was here. I'm carrying on with it as it is. ` +
     `Do you want me to redo ${name} with the code?`;
@@ -913,6 +1093,7 @@ export function inspectStageValidity(
   const directReasons = new Map<string, string[]>();
   const edits = new Map<string, Set<string>>();
   const redefined = new Map<string, { basis: StageValidationBasis; said: boolean }>();
+  const amended = new Map<string, { basis: StageValidationBasis; message: string }>();
   const warnings: string[] = [];
   const unavailable = new Set<string>();
 
@@ -935,11 +1116,24 @@ export function inspectStageValidity(
     // Content recorded over raw line endings reads as the same content now.
     const recorded = basisInCurrentForm(previous);
     const edited = changesExplainedBy(recorded, current, contentOnly);
-    const accepted = options.acceptContentChanges === true ? edited : new Set<string>();
-    const changes = diffStageValidationBasis(recorded, current).filter(
-      (change) => (change !== "project-type" || workDependsOnProjectType(stage)) && !accepted.has(change),
+    const found = diffStageValidationBasis(recorded, current).filter(
+      (change) => change !== "project-type" || workDependsOnProjectType(stage),
     );
     edits.set(slug, edited);
+    // Only its own documents were edited, before the person's next message
+    // after the one that approved it: the approval stands with the change, one
+    // rule under every Guard Policy, and the stage hands back its receipt for
+    // the files as they are.
+    const approvedIn = receipts.approvedIn.get(slug);
+    if (
+      approvedIn !== undefined && completedSlugs.has(slug) && found.length > 0 &&
+      found.every((change) => change.startsWith("output:") && edited.has(change))
+    ) {
+      amended.set(slug, { basis: current, message: approvedIn });
+      continue;
+    }
+    const accepted = options.acceptContentChanges === true ? edited : new Set<string>();
+    const changes = found.filter((change) => !accepted.has(change));
     // Only the stage itself changed: its work stands, so it roots nothing, and a
     // finished one hands back its new receipt. An optional document that came
     // or went in the same window reads as the definition's.
@@ -978,5 +1172,7 @@ export function inspectStageValidity(
     renewed: stages
       .filter((stage) => completedSlugs.has(stage.slug) && receipts.renewed.has(stage.slug))
       .map((stage) => stage.slug),
+    amended: stages.filter((stage) => amended.has(stage.slug))
+      .map((stage) => ({ stage: stage.slug, ...amended.get(stage.slug)! })),
   };
 }

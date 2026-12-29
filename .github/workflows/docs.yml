@@ -11,6 +11,10 @@ on:
       - 'docs/**'
       - 'zensical.toml'
       - 'scripts/docs-rewrite-links.ts'
+      - 'scripts/docs-composer-data.ts'
+      - 'core/scopes/**'
+      - 'core/aidlc-common/stages/**'
+      - 'core/tools/aidlc-lib.ts'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/docs.yml'
@@ -21,6 +25,10 @@ on:
       - 'docs/**'
       - 'zensical.toml'
       - 'scripts/docs-rewrite-links.ts'
+      - 'scripts/docs-composer-data.ts'
+      - 'core/scopes/**'
+      - 'core/aidlc-common/stages/**'
+      - 'core/tools/aidlc-lib.ts'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.github/workflows/docs.yml'
@@ -49,7 +57,7 @@ jobs:
         with:
           version: '0.11.28'
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -66,6 +74,12 @@ jobs:
       - name: Rewrite out-of-tree links to GitHub URLs
         run: bun scripts/docs-rewrite-links.ts
 
+      # The Interactive composer page reads its scopes, stages and flag values
+      # from a JSON file generated from core/ here, so the published page
+      # always matches the source it was built from.
+      - name: Generate Interactive composer data
+        run: bun scripts/docs-composer-data.ts
+
       - name: Build documentation
         run: uv run zensical build --strict
 
@@ -75,7 +89,7 @@ jobs:
       - name: Emit legacy /roadmap.html redirect
         run: printf '%s\n' '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=roadmap/"><title>Roadmap moved</title><a href="roadmap/">The roadmap has moved.</a>' > site/roadmap.html
 
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: github.event_name != 'pull_request'
         with:
           path: site

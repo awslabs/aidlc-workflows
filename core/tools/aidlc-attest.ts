@@ -67,7 +67,10 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { appendAuditEntry } from "./aidlc-audit.ts";
+import { markedPart, mergeBlock } from "./aidlc-distribution.ts";
+import { aidlcRootParts } from "./aidlc-includes.ts";
 import {
+  agentFileText,
   type AuditShardEvent,
   auditBlockField,
   copiedAuditBlocks,
@@ -348,7 +351,7 @@ function shallowBoundaryError(sha: string): Error {
   return new Error(
     `${sha} is a shallow-clone boundary: its parent commit is absent, so its ` +
       `delta cannot be computed (a root-tree diff would classify every file in ` +
-      `the tree). Deepen the clone first — git fetch --deepen 1, or check out ` +
+      `the tree). Deepen the clone first - git fetch --deepen 1, or check out ` +
       `with fetch-depth: 0.`,
   );
 }
@@ -826,7 +829,7 @@ function parseManifestClaims(
 ): SourceClaimModel | null {
   let value: unknown;
   try {
-    value = JSON.parse(bytes.toString("utf-8"));
+    value = JSON.parse(agentFileText(bytes));
   } catch {
     return null;
   }
@@ -1015,7 +1018,7 @@ function buildOwnershipIndex(
               problem =
                 `reviewed-source evidence not found at ` +
                 `${view.label(space, info.dirName, candidates[0].rel)}; the record may predate ` +
-                `committed evidence, or the evidence may not be committed at the record source — ` +
+                `committed evidence, or the evidence may not be committed at the record source - ` +
                 `re-review the unit to write it into the record`;
             }
           }
@@ -1220,10 +1223,17 @@ function unitFullyLanded(
  *  bytes with checkout filters deliberately off. Both read CRLF text as LF, so
  *  core.autocrlf is no change; where .gitattributes converts otherwise (LFS
  *  pointers, encodings), unchanged content can report `drifted`, so say so up
- *  front. */
+ *  front. AI-DLC's own part of that file, as a release shipped it, converts
+ *  nothing, so a file that holds nothing else says nothing. */
 function byteFormWarning(query: RepoQuery, head: string): string | null {
-  const attributes = git(query.dir, ["cat-file", "-e", `${head}:.gitattributes`]).status === 0;
-  if (!attributes) return null;
+  const attributes = git(query.dir, ["cat-file", "blob", `${head}:.gitattributes`]);
+  if (attributes.status !== 0) return null;
+  const part = aidlcRootParts(query.dir).blocks.get(".gitattributes");
+  const text = attributes.stdout;
+  if (
+    part && markedPart(".gitattributes", text, part.marker)?.person === "" &&
+    mergeBlock(".gitattributes", text, part.shipped, part.marker, part.legacy).currentBlockShipped === true
+  ) return null;
   return (
     ".gitattributes may convert bytes between the working tree and the repository; " +
     "reviewed evidence records working-tree bytes while this report reads repository " +
@@ -1728,7 +1738,7 @@ resolve <commit> (or --commit <rev>) resolves that commit's first-parent delta
                           relied-upon receipt shard and the evidence file its
                           fingerprint selects) arrived in a signed commit
          This bounds how much the report can be trusted, not how much of the
-         change is attested — pair it with --fail-on for coverage.
+         change is attested - pair it with --fail-on for coverage.
 anchor   Append SOURCE_COMMITTED enrichment events for commits that landed
          reviewed claims (deduplicated; --reconcile walks first-parent
          history, bounded by --max-commits, default 100). resolve never reads

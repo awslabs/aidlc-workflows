@@ -2,21 +2,27 @@
 // function:attemptEventDefinitelyBefore, function:maximalAttemptEvents,
 // function:reviewInvalidationAttemptView, function:attemptEventAfterFrontier,
 // function:reviewAttemptAccounting, function:worktreeReviewAttemptProjection,
-// function:candidateReviewCoverageProjection, function:evaluateGuardRefusal,
-// function:requestChangesResetIsExecutable, function:guardRefusalStreakView,
+// function:candidateReviewCoverageProjection, function:approvalOpenFindings,
+// function:evaluateGuardRefusal, function:jumpDirection,
+// function:requestChangesResetIsExecutable, function:requestChangesReportArgs,
+// function:requestChangesReportCommand,
+// function:guardRefusalStreakView,
 // function:recordGuardRefusal, function:guardRefusalOutput,
 // function:guardRecoveryAskForRefusal, function:guardTerminalAskForRefusal,
 // function:guardRecoveryAskFromRefusalText, function:guardAttemptState,
 // function:humanAuthorityState,
 // function:normalizeGuardRecoveryText, function:consumeSharedDirectiveAsk,
 // function:guardRecoveryFeedbackStatus, function:guardPreflight,
-// function:sourceWorkNotFound, function:handleIntentCheckouts, directive:guard-recovery
+// function:sourceWorkNotFound, function:handleIntentCheckouts,
+// function:sameGuardRecoveryRemedy, function:guardRecoveryAskMarkerIsCurrent,
+// directive:guard-recovery
 
 import {
   NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -34,6 +40,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { validateDirective } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
+import {
+  approvalCoversOpenFindings,
+  approvalOpenFindings,
+  REVIEW_FINDING_DISPOSITIONS_FIELD,
+  serializeReviewFindingDispositions,
+} from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 import {
   worktreePath,
   type ActiveDirectiveGuardRemedy,
@@ -63,9 +75,13 @@ import {
   isTeamUnitOwnership,
   normalizeGuardRecoveryText,
   maximalAttemptEvents,
+  recordGuardRecoveryChoice,
   recordGuardRefusal,
+  readActiveDirectiveMarker,
   readAllAuditShards,
   recoveryGuidance,
+  requestChangesReportArgs,
+  requestChangesReportCommand,
   requestChangesResetIsExecutable,
   reviewInvalidationAttemptView,
   reviewAttemptAccounting,
@@ -114,6 +130,11 @@ import {
   writeCode,
 } from "../harness/source-work-layouts.ts";
 
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
 const projects: string[] = [];
@@ -121,6 +142,14 @@ const REPO_ROOT = join(import.meta.dir, "..", "..");
 const STATE_TOOL = join(
   import.meta.dir,
   "../../dist/claude/.claude/tools/aidlc-state.ts",
+);
+const LOG_TOOL = join(
+  import.meta.dir,
+  "../../dist/claude/.claude/tools/aidlc-log.ts",
+);
+const ORCHESTRATE_TOOL = join(
+  import.meta.dir,
+  "../../dist/claude/.claude/tools/aidlc-orchestrate.ts",
 );
 const PACKAGED_HARNESSES = [
   { name: "claude", engineDir: ".claude" },
@@ -144,6 +173,7 @@ function state(marker: " " | "-" | "?" | "R" | "x" | "S"): string {
   return [
     "# AI-DLC State",
     "- **Scope**: feature",
+    "- **Current Stage**: functional-design",
     "- **Construction Iteration**: unit-major",
     `- [${marker}] functional-design \u2014 EXECUTE`,
     "",
@@ -211,6 +241,11 @@ describe("bounded guard-remedy liveness", () => {
   const coverage = ["current", "stale", "missing"] as const;
   const recovery = ["available", "pending", "spent"] as const;
 
+  // Each refusal here is about the work's own stage, its Current Stage. The one
+  // exception to this promise is a stage after Current Stage that no Unit's
+  // step can take up again: a restart there would jump the work forward, so
+  // nothing is offered and the person is asked (pinned in "unit-major resets
+  // name what they throw away").
   test("every bounded nonterminal refusal advertises an executable remedy", () => {
     let cases = 0;
     for (const [marker, lifecycle] of checkboxStates) {
@@ -344,6 +379,86 @@ describe("bounded guard-remedy liveness", () => {
     ).toBe(false);
   });
 
+  // #1021: the sentence "Only a human Request Changes decision resets the
+  // review attempt" describes one step and names none. In Code Generation the
+  // Request Changes the person is actually shown is the Step 3 Plan Approval
+  // checkpoint, whose QUESTION_ANSWERED is no attempt boundary (the pin in
+  // "the Plan Approval Request Changes the person is shown is no review-attempt
+  // boundary"), so following the sentence at that surface changes nothing. The
+  // decision that does reset the attempt is the rejected report, which the
+  // engine already renders in one place, requestChangesReportCommand, and which
+  // the remedy and the prose guidance both leave unnamed. The step the sentence
+  // describes has to be the step it names.
+  test("#1021: the Request Changes that resets a review attempt is named as its report", () => {
+    const project = createTestProject();
+    projects.push(project);
+    const stage = "code-generation";
+    const report = requestChangesReportCommand(project, stage, undefined);
+    expect(report).toContain("--result rejected");
+    // Both states requestChangesResetIsExecutable admits, so the guidance is
+    // checked exactly where it is printed.
+    for (const marker of ["-", "?"] as const) {
+      const content =
+        `# AI-DLC State\n- **Scope**: enterprise\n- [${marker}] ${stage} — EXECUTE\n`;
+      expect(requestChangesResetIsExecutable(content, stage), marker).toBe(true);
+      const refusal = evaluateGuardRefusal({
+        code: "REVIEW_RECOVERY_EXHAUSTED",
+        blockedAction: "review",
+        stage,
+        projectDir: project,
+        stateContent: content,
+        invariant:
+          "A review attempt can be reset only through a sanctioned boundary.",
+        userMessage: "",
+        attempt: {
+          recovery: "spent",
+          summaryCoverage: "current",
+          reviewCoverage: "stale",
+          sourceCoverage: "stale",
+        },
+        humanAuthority: { freshTurn: false, unattended: false },
+      });
+      const rejection = refusal.remedies.find((remedy) =>
+        remedy.op === "request-changes"
+      );
+      expect(rejection, marker).toBeDefined();
+      // Still action-only: the person's words come before the report is run,
+      // so naming the report must not turn it into an executable command.
+      expect(rejection?.command, marker).toBeUndefined();
+      // The sentence the prose refusals interpolate, and the step the remedy
+      // hands the conductor, both carry the report.
+      expect(recoveryGuidance(project, content, stage), marker).toContain(report);
+      expect(rejection?.action, marker).toContain(report);
+      expect(rejection?.action, marker).toContain(
+        "adding it as a shell-safe `--reason` value",
+      );
+
+      const unattended = evaluateGuardRefusal({
+        code: "REVIEW_RECOVERY_EXHAUSTED",
+        blockedAction: "review",
+        stage,
+        projectDir: project,
+        stateContent: content,
+        invariant:
+          "A review attempt can be reset only through a sanctioned boundary.",
+        userMessage: "",
+        attempt: {
+          recovery: "spent",
+          summaryCoverage: "current",
+          reviewCoverage: "stale",
+          sourceCoverage: "stale",
+        },
+        humanAuthority: { freshTurn: false, unattended: true },
+      });
+      expect(unattended.remedies[0]?.command, marker).toBeUndefined();
+      expect(unattended.remedies[0]?.op, marker).toBe("request-changes");
+      expect(unattended.remedies[0]?.action, marker).toContain(report);
+      expect(unattended.remedies[0]?.action, marker).toContain(
+        "Only after the human answers",
+      );
+    }
+  });
+
   test("guard-recovery validation rejects unresolved or non-packaged commands", () => {
     const base = {
       kind: "ask",
@@ -418,7 +533,7 @@ describe("bounded guard-remedy liveness", () => {
           blockedAction: "complete",
           stage: "requirements-analysis",
           stateContent:
-            "# State\n- [ ] requirements-analysis \u2014 EXECUTE\n",
+            "# State\n- **Current Stage**: requirements-analysis\n- [ ] requirements-analysis \u2014 EXECUTE\n",
           invariant: "Restart commands are directly executable.",
           userMessage: "blocked",
           attempt: {
@@ -438,7 +553,7 @@ describe("bounded guard-remedy liveness", () => {
       }
 
       expect(command, harness.name).toBe(
-        `bun ${harness.engineDir}/tools/aidlc-orchestrate.ts next --stage requirements-analysis`,
+        withCopyLaunchOptions(`bun ${harness.engineDir}/tools/aidlc-orchestrate.ts next --stage requirements-analysis`),
       );
       expect(command).not.toContain("<");
       const run = runExactCommand(project, command!, {
@@ -452,7 +567,9 @@ describe("bounded guard-remedy liveness", () => {
       const directive = JSON.parse(String(run.stdout ?? "").trim()) as {
         kind?: string;
       };
-      expect(["print", "run-stage"]).toContain(directive.kind ?? "");
+      // The restart is made by that `next`, which returns the step (its rules
+      // first, where the harness delivers them in parts).
+      expect(["print", "run-stage", "load-steering"]).toContain(directive.kind ?? "");
     }
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -529,7 +646,7 @@ describe("bounded guard-remedy liveness", () => {
       if (priorHarness === undefined) delete process.env.AIDLC_HARNESS_DIR;
       else process.env.AIDLC_HARNESS_DIR = priorHarness;
     }
-    expect(command).toContain("bun .claude/tools/aidlc-bolt.ts abort");
+    expect(command).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc-bolt.ts abort"));
     expect(command).not.toContain("<");
 
     const aborted = runExactCommand(project, command!);
@@ -640,8 +757,8 @@ describe("bounded guard-remedy liveness", () => {
     });
     expect(finish?.operation).toBeUndefined();
     expect(finish?.action).toContain(
-      "bun .claude/tools/aidlc-orchestrate.ts report --stage functional-design " +
-        "--result revised --project-dir /workspace",
+      withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts report --stage functional-design " +
+        "--result revised --project-dir /workspace"),
     );
 
     const restart = refusal.remedies.find((remedy) => remedy.op === "redo-jump");
@@ -1063,6 +1180,7 @@ describe("open-gate resume liveness", () => {
     );
     if (team) {
       content = content.replace("[?] requirements-analysis", "[x] requirements-analysis")
+        .replace("[ ] units-generation", "[x] units-generation")
         .replace("[ ] functional-design", "[?] functional-design")
         .replace("**Current Stage**: requirements-analysis", "**Current Stage**: functional-design")
         .replace("**Lifecycle Phase**: INCEPTION", "**Lifecycle Phase**: CONSTRUCTION")
@@ -1690,6 +1808,7 @@ describe("AttemptView projections and refusal streaks", () => {
       allEvents: rows,
       events: rows,
       floorIdx: 0,
+      sensorFixes: new Map(),
       mergedBoltUnits: new Set(),
       openBoltUnits: new Set(["alpha"]),
     };
@@ -1721,6 +1840,7 @@ describe("AttemptView projections and refusal streaks", () => {
       allEvents: rows,
       events: rows,
       floorIdx: 0,
+      sensorFixes: new Map(),
       mergedBoltUnits: new Set(),
       openBoltUnits: new Set(),
     };
@@ -1735,6 +1855,64 @@ describe("AttemptView projections and refusal streaks", () => {
     );
     expect(accounting.floor).toContain("GATE_REJECTED");
     expect(accounting.requestCount).toBe(0);
+  });
+
+  // #1021, and the reason its fix belongs in the wording: the Plan Approval
+  // Request Changes a person is shown during a normal Construction walk records
+  // QUESTION_ANSWERED, and an Approve Plan records PLAN_APPROVAL_RECORDED.
+  // Neither is a review-attempt boundary, so neither returns a review pass or
+  // clears a pending request, while the rejected report's GATE_REJECTED does.
+  // Making an interview answer reset review accounting would give up the
+  // property #742 and #750 were closed to establish, so this stays as it is and
+  // the guidance names the report instead. The emission itself is pinned by
+  // t-routing-question-own-marker.
+  test("#1021: the Plan Approval Request Changes the person is shown is no review-attempt boundary", () => {
+    const rows = (boundary: AuditShardEvent | null) => [
+      event("WORKFLOW_STARTED", "2026-08-28T00:00:00Z", {}, "main.md", 0, 0),
+      event("REVIEW_REQUESTED", "2026-08-28T00:00:01Z", {
+        Stage: "code-generation", Reviewer: "reviewer", Unit: "alpha", Iteration: "1",
+      }, "main.md", 0, 1),
+      ...(boundary ? [boundary] : []),
+    ];
+    const accounting = (boundary: AuditShardEvent | null) => {
+      const all = rows(boundary);
+      const view: AttemptView = {
+        allEvents: all,
+        events: all,
+        floorIdx: 0,
+        sensorFixes: new Map(),
+        mergedBoltUnits: new Set(),
+        openBoltUnits: new Set(),
+      };
+      return reviewAttemptAccounting(
+        "",
+        view,
+        state("-"),
+        { slug: "code-generation", for_each: "unit-of-work", workspace_requires: true },
+        "reviewer",
+        "alpha",
+        undefined,
+      );
+    };
+    const planChoice = (name: string, details: string) =>
+      event(name, "2026-08-28T00:00:02Z", {
+        Stage: "code-generation", Checkpoint: "plan-approval", Details: details, Unit: "alpha",
+      }, "main.md", 0, 2);
+    const untouched = accounting(null).floor;
+    expect(untouched).toContain("WORKFLOW_STARTED");
+    for (const [name, details] of [
+      ["QUESTION_ANSWERED", "Request Changes"],
+      ["PLAN_APPROVAL_RECORDED", "Approve Plan"],
+    ] as const) {
+      const after = accounting(planChoice(name, details));
+      expect(after.floor, name).toBe(untouched);
+      expect(after.requestCount, name).toBe(accounting(null).requestCount);
+    }
+    expect(
+      accounting(event("GATE_REJECTED", "2026-08-28T00:00:02Z", {
+        Stage: "code-generation", Feedback: "Change it.",
+      }, "main.md", 0, 2)).floor,
+    ).toContain("GATE_REJECTED");
   });
 
   // A solo unit-major walk hands a Unit's finished step back when its work is
@@ -1762,6 +1940,7 @@ describe("AttemptView projections and refusal streaks", () => {
           allEvents: rows.slice(0, count),
           events: rows.slice(0, count),
           floorIdx: 0,
+          sensorFixes: new Map(),
           mergedBoltUnits: new Set(),
           openBoltUnits: new Set(),
         };
@@ -1892,6 +2071,7 @@ describe("AttemptView projections and refusal streaks", () => {
       allEvents: rows,
       events: rows,
       floorIdx: 2,
+      sensorFixes: new Map(),
       mergedBoltUnits: new Set(),
       openBoltUnits: new Set(),
     };
@@ -1986,7 +2166,7 @@ describe("AttemptView projections and refusal streaks", () => {
         artifactPrefix: "construction/alpha/functional-design/",
         expectedFingerprint: `sha256:${"a".repeat(64)}`,
       }),
-    ).toBe(true);
+    ).toEqual({ coverage: "ready", approval: null });
     expect(
       candidateReviewCoverageProjection(
         [
@@ -2012,7 +2192,183 @@ describe("AttemptView projections and refusal streaks", () => {
           expectedFingerprint: `sha256:${"a".repeat(64)}`,
         },
       ),
-    ).toBe(false);
+    ).toBe(null);
+  });
+
+  test("candidate coverage stands when only the Unit's stage diary changes after the review", () => {
+    const fingerprint = `sha256:${"a".repeat(64)}`;
+    const attempt = { Unit: "alpha", "Attempt Generation": "1" };
+    const review = (verdict: string): AuditShardEvent[] => [
+      event("REVIEW_REQUESTED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "functional-design", Reviewer: "reviewer", Iteration: "1",
+        "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, 0),
+      event("REVIEW_COMPLETED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "functional-design", Reviewer: "reviewer", Iteration: "1",
+        Verdict: verdict, "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, 1),
+    ];
+    const approval = event("GATE_APPROVED", "2026-08-28T00:00:01Z", {
+      ...attempt, Stage: "functional-design", "Gate Scope": "per-stage",
+      "Gate Stages": "functional-design", "User Input": "Approve",
+    }, "a.md", 0, 2);
+    const written = (file: string): AuditShardEvent =>
+      event("ARTIFACT_UPDATED", "2026-08-28T00:00:01Z", {
+        File: `aidlc/construction/alpha/functional-design/${file}`,
+      }, "a.md", 0, 3);
+    const project = (rows: AuditShardEvent[]) =>
+      candidateReviewCoverageProjection(rows, {
+        unit: "alpha",
+        generation: 1,
+        stage: "functional-design",
+        reviewer: "reviewer",
+        artifactPrefix: "construction/alpha/functional-design/",
+        expectedFingerprint: fingerprint,
+      });
+    const coverage = (rows: AuditShardEvent[]) => project(rows)?.coverage ?? null;
+
+    // A team Unit keeps its stage diary in its own stage folder, and the
+    // learnings step writes it after the review: it is not reviewed work.
+    expect(coverage([...review("READY"), approval, written("memory.md")])).toBe("ready");
+    expect(project([...review("NOT-READY"), approval, written("memory.md")])).toEqual({
+      coverage: "approved",
+      approval: approval.block,
+    });
+    // A reviewed document changed after the review still undoes it.
+    expect(coverage([...review("READY"), approval, written("business-logic-model.md")])).toBe(null);
+    expect(coverage([...review("NOT-READY"), approval, written("business-logic-model.md")])).toBe(null);
+  });
+
+  test("candidate coverage counts the person's approval after a NOT-READY review", () => {
+    const fingerprint = `sha256:${"a".repeat(64)}`;
+    const attempt = { Unit: "alpha", "Attempt Generation": "1" };
+    const review = (verdict: string, iteration: number, pos: number): AuditShardEvent[] => [
+      event("REVIEW_REQUESTED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", Reviewer: "reviewer", Iteration: String(iteration),
+        "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, pos),
+      event("REVIEW_COMPLETED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", Reviewer: "reviewer", Iteration: String(iteration),
+        Verdict: verdict, "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, pos + 1),
+    ];
+    const approval = (pos: number, fields: Record<string, string> = {}): AuditShardEvent =>
+      event("GATE_APPROVED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", "Gate Scope": "per-stage", "Gate Stages": "nfr-design",
+        "User Input": "Approve", ...fields,
+      }, "a.md", 0, pos);
+    const project = (rows: AuditShardEvent[]) =>
+      candidateReviewCoverageProjection(rows, {
+        unit: "alpha",
+        generation: 1,
+        stage: "nfr-design",
+        reviewer: "reviewer",
+        artifactPrefix: "construction/alpha/nfr-design/",
+        expectedFingerprint: fingerprint,
+      });
+    const coverage = (rows: AuditShardEvent[]) => project(rows)?.coverage ?? null;
+
+    expect(coverage(review("NOT-READY", 1, 0))).toBe(null);
+    expect(coverage([...review("NOT-READY", 1, 0), approval(2)])).toBe("approved");
+    // A READY review stands with or without the approval after it.
+    expect(coverage([...review("READY", 1, 0), approval(2)])).toBe("ready");
+    // The approval since the review that stands is the one whose recorded
+    // findings pin names; one before a newer review is not, as that review
+    // carries the findings the approval decided.
+    expect(project([...review("READY", 1, 0), approval(2)])?.approval).toBe(approval(2).block);
+    expect(project([...review("READY", 1, 0), approval(2), ...review("READY", 2, 3)]))
+      .toEqual({ coverage: "ready", approval: null });
+    // One unit-end approval names every stage it covers.
+    expect(coverage([...review("NOT-READY", 1, 0), approval(2, {
+      Stage: "code-generation", "Gate Scope": "unit-end",
+      "Gate Stages": "functional-design,nfr-requirements,nfr-design,infrastructure-design,code-generation",
+    })])).toBe("approved");
+    // The approval came before the review that left the concern.
+    expect(coverage([...review("READY", 1, 0), approval(2), ...review("NOT-READY", 2, 3)])).toBe(null);
+    // Another attempt's approval is not this attempt's.
+    expect(coverage([...review("NOT-READY", 1, 0), approval(2, { "Attempt Generation": "2" })])).toBe(null);
+    // The stage's documents changed after the approval.
+    expect(coverage([
+      ...review("NOT-READY", 1, 0),
+      approval(2),
+      event("ARTIFACT_UPDATED", "2026-08-28T00:00:01Z", {
+        File: "aidlc/construction/alpha/nfr-design/nfr-design-patterns.md",
+      }, "a.md", 0, 3),
+    ])).toBe(null);
+    // An approval covers the concern only when every open finding it recorded
+    // is one the person decided or left open, as the review-disposition owner
+    // reads it; a fix asked for, a reopening or a change since covers nothing.
+    type Status =
+      | "Accepted risk"
+      | "Fix requested"
+      | "Changed after review"
+      | "Left open"
+      | "Reopened: not fixed"
+      | "Rejected: not this Unit";
+    const decided = (status: Status, other?: Status) =>
+      candidateReviewCoverageProjection([...review("NOT-READY", 1, 0), approval(2, {
+        [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([
+          // The engine names each reviewed document by its path in the project.
+          {
+            artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+            id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status,
+          },
+          // One unit-end approval records every stage's findings; another
+          // stage's are not this stage's.
+          ...(other
+            ? [{
+              artifact: "aidlc/construction/alpha/nfr-requirements/nfr-requirements.md",
+              id: "R-01", fingerprint: `sha256:${"c".repeat(64)}`, status: other,
+            }]
+            : []),
+        ])!,
+      })], {
+        unit: "alpha",
+        generation: 1,
+        stage: "nfr-design",
+        reviewer: "reviewer",
+        artifactPrefix: "construction/alpha/nfr-design/",
+        expectedFingerprint: fingerprint,
+        approvalAccepts: (block) => approvalCoversOpenFindings(block, "construction/alpha/nfr-design/"),
+      })?.coverage ?? null;
+    expect(decided("Accepted risk")).toBe("approved");
+    expect(decided("Fix requested")).toBe(null);
+    expect(decided("Changed after review")).toBe(null);
+    expect(decided("Accepted risk", "Fix requested")).toBe("approved");
+    expect(decided("Fix requested", "Accepted risk")).toBe(null);
+    expect(decided("Left open")).toBe("approved");
+    expect(decided("Left open", "Fix requested")).toBe("approved");
+    expect(decided("Reopened: not fixed")).toBe(null);
+    expect(decided("Rejected: not this Unit")).toBe("approved");
+    // What pin's evidence names: this stage's findings as the approval recorded
+    // them, never another stage's.
+    expect(approvalOpenFindings(approval(2, {
+      [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([
+        {
+          artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+          id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status: "Accepted risk", decided_at_severity: "Major",
+        },
+        {
+          artifact: "aidlc/construction/alpha/nfr-requirements/nfr-requirements.md",
+          id: "R-02", fingerprint: `sha256:${"c".repeat(64)}`, status: "Fix requested",
+        },
+      ])!,
+    }).block, "construction/alpha/nfr-design/")).toEqual([{ id: "R-01", severity: "Major", status: "Accepted risk" }]);
+    // A point the person's plain approval left open is named with that status.
+    expect(approvalOpenFindings(approval(2, {
+      [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([{
+        artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+        id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status: "Left open", decided_at_severity: "Major",
+      }])!,
+    }).block, "construction/alpha/nfr-design/")).toEqual([{ id: "R-01", severity: "Major", status: "Left open" }]);
+    // A rejection after the approval opens the stage again.
+    expect(coverage([
+      ...review("NOT-READY", 1, 0),
+      approval(2),
+      event("GATE_REJECTED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", "Gate Stages": "nfr-design",
+      }, "a.md", 0, 3),
+    ])).toBe(null);
   });
 
   test("alternating refusal codes share one capped guard-state signature", () => {
@@ -2292,6 +2648,74 @@ describe("AttemptView projections and refusal streaks", () => {
     return { first: first.ask, again: again.ask };
   }
 
+  test("outputs written before the stage's questions: the agent asks them first, and a repeat offers to answer them", () => {
+    const sentence = "Cannot start review for \"functional-design\": its question flow has no functional-design-questions.md " +
+      "file. Create and answer the stage questions, then record the consolidated summary checkpoint before generating artifacts.";
+    const attempt = {
+      recovery: "available" as const,
+      summaryCoverage: "missing" as const,
+      reviewCoverage: "missing" as const,
+      sourceCoverage: "current" as const,
+    };
+    const refusal = evaluateGuardRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      blockedAction: "request-review",
+      stage: "functional-design",
+      unit: "alpha",
+      stateContent: state("-"),
+      invariant: "A stage's outputs stand on the person's confirmed answers.",
+      userMessage: sentence,
+      attempt,
+      humanAuthority: { freshTurn: false, unattended: false },
+    });
+    expect(refusal.remedies[0]).toMatchObject({ op: "ask-stage-questions", requiresHuman: false, interaction: "external-work" });
+    // Whose answers they are is said: the agent asks the person, never answers itself.
+    expect(refusal.remedies[0].action).toStartWith("Ask the person the stage's questions through its question flow");
+    const { first, again } = ownThenTheirs(refusal, attempt);
+    // Nothing goes to the person the first time: the agent asks the stage's questions.
+    expect(first.agent_work).toBe(true);
+    expect(first.remedies.map((remedy) => remedy.op)).toEqual(["ask-stage-questions"]);
+    // A repeat names what really happens: their questions, then the summary of their answers.
+    expect(again.agent_work).toBeUndefined();
+    const answer = again.remedies.find((remedy) => remedy.op === "reconfirm-summary");
+    expect(answer?.label).toBe("Answer its questions");
+    expect(answer?.description).toBe(
+      "I'll ask you the questions for Functional Design for alpha, show you a summary of your answers to confirm, " +
+        "then save its documents again from them.",
+    );
+    expect(answer?.action).toStartWith("Ask the person the stage's questions through its question flow");
+    expect(again.remedies.map((remedy) => remedy.label)).not.toContain("Confirm the summary again");
+  });
+
+  test("the agent's step names a Unit's own questions file, and none when the refusal names no Unit of a planned set", () => {
+    const project = createTestProject();
+    projects.push(project);
+    const planned = [
+      "# AI-DLC State",
+      "- **Scope**: feature",
+      "- **Construction Iteration**: unit-major",
+      "- [x] units-generation \u2014 EXECUTE",
+      "- [-] functional-design \u2014 EXECUTE",
+      "",
+    ].join("\n");
+    const ask = (unit: string | undefined) => evaluateGuardRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      blockedAction: "complete",
+      stage: "functional-design",
+      ...(unit ? { unit } : {}),
+      projectDir: project,
+      stateContent: planned,
+      invariant: "A stage's outputs stand on the person's confirmed answers.",
+      userMessage: "Refusing to complete \"functional-design\": its question flow has no functional-design-questions.md file.",
+      attempt: { recovery: "available", summaryCoverage: "missing", reviewCoverage: "missing", sourceCoverage: "current" },
+      humanAuthority: { freshTurn: false, unattended: false },
+    }).remedies.find((remedy) => remedy.op === "ask-stage-questions")?.action ?? "";
+    expect(ask("alpha")).toContain("/construction/alpha/functional-design/functional-design-questions.md");
+    // With Units planned the checks read each Unit's file, so a stage-level
+    // file named here would be one nothing reads.
+    expect(ask(undefined)).not.toContain("functional-design-questions.md`");
+  });
+
   test("a missing pipeline handoff is the agent's to dispatch, never a review request", () => {
     const wayOn = "Cannot complete \"reverse-engineering\" because these pipeline handoffs have not been recorded for " +
       "the current run: aidlc-architect-agent. Dispatch the missing pipeline links in their declared order.";
@@ -2360,6 +2784,60 @@ describe("AttemptView projections and refusal streaks", () => {
     expect(again.agent_work).toBeUndefined();
     expect(again.question).toBe("Requirements Analysis still can't go ahead as things stand: which way would you like to go on?");
     expect(again.remedies.map((remedy) => remedy.label)).toEqual(["Decide at approval", "Request Changes"]);
+  });
+
+  // The review freeze refused a write to a document whose review is final, and
+  // no turn of the person's stands behind the write: the change was the agent's
+  // own, so leaving the document and quoting the change at the gate is its step.
+  // A repeat, or a write the person may have asked for, still asks them.
+  test("a write the agent made on its own after a final review is its own step to leave and quote at the gate", () => {
+    const attempt = {
+      recovery: "available" as const,
+      summaryCoverage: "current" as const,
+      reviewCoverage: "current" as const,
+      sourceCoverage: "current" as const,
+    };
+    const freeze = (humanAuthority: GuardRefusalInput["humanAuthority"]) => evaluateGuardRefusal({
+      code: "REVIEW_FREEZE_ACTIVE",
+      blockedAction: "artifact-write:requirements.md",
+      stage: "requirements-analysis",
+      stateContent: "# AI-DLC State\n- **Scope**: enterprise\n- [-] requirements-analysis \u2014 EXECUTE\n",
+      invariant: "A terminal review continues to cover the bytes it certified.",
+      userMessage: "",
+      attempt,
+      humanAuthority,
+      fence: "review-freeze",
+      fenceSwitch: "offer",
+    });
+    const opsOf = (remedies: ReadonlyArray<{ op: string }>): string[] => remedies.map((remedy) => remedy.op);
+    const theirs = ["request-changes", "lower-fence"];
+    const question = "Requirements Analysis still can't go ahead as things stand: which way would you like to go on?";
+    const own = freeze({ freshTurn: false, unattended: false });
+    expect(opsOf(own.remedies)).toEqual(["present-findings-at-gate", ...theirs]);
+    expect(own.remedies[0]).toMatchObject({ requiresHuman: false, executableNow: true, interaction: "external-work" });
+    expect(own.remedies[0].action).toContain("Leave the document as its final review left it");
+    expect(own.remedies[0].action).toContain("quote the change you meant to make at the next approval gate or Unit checkpoint");
+    expect(own.remedies[0].action).toMatch(/Carry on: run `[^`]*orchestrate[^`]* next`\.$/);
+    const { first, again } = ownThenTheirs(own, attempt);
+    expect(first.agent_work).toBe(true);
+    expect(opsOf(first.remedies)).toEqual(["present-findings-at-gate"]);
+    expect(again.agent_work).toBeUndefined();
+    expect(again.question).toBe(question);
+    expect(opsOf(again.remedies)).toEqual(theirs);
+
+    // The person spoke since the last decision: they may have asked for it, so
+    // the first refusal is their question, as before.
+    const asked = freeze({ freshTurn: true, unattended: false });
+    expect(opsOf(asked.remedies)).toEqual(theirs);
+    expect(ownThenTheirs(asked, attempt).first.agent_work).toBeUndefined();
+
+    // Unattended, nobody is there to ask: the first refusal carries on to the
+    // gate the same way, and a repeat halts as it does today.
+    const unattended = ownThenTheirs(freeze({ freshTurn: false, unattended: true }), attempt);
+    expect(unattended.first.agent_work).toBe(true);
+    expect(opsOf(unattended.first.remedies)).toEqual(["present-findings-at-gate"]);
+    expect(unattended.again.agent_work).toBeUndefined();
+    expect(opsOf(unattended.again.remedies)).toEqual(theirs);
   });
 
   // A stage reported before its outputs or its code exist: writing them is the
@@ -2462,6 +2940,165 @@ describe("AttemptView projections and refusal streaks", () => {
       .toEqual(["request-changes"]);
   });
 
+  // #1021 at the process boundary: a write to a reviewed output after its
+  // terminal receipt, then the approve. The refusal the state tool prints tells
+  // the reader that a human Request Changes decision resets the review attempt
+  // and names only the recovery review, so the one step that does reset the
+  // attempt is missing from the message that invokes it. The rejected report
+  // runs from this very state, which is why the gap is wording and not a
+  // missing exit.
+  test("#1021: the stale-review refusal names the report that resets the attempt, and that report runs", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedAidlcMemory(project);
+    seedStateFile(project, "state-mid-inception.md");
+    const slug = "requirements-analysis";
+    const reviewer = "aidlc-product-lead-agent";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS: "1",
+      AIDLC_SKIP_ARTIFACT_GUARD: "1",
+      AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1",
+      AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
+      AIDLC_SKIP_REVIEWER_GATE_GUARD: "0",
+      AIDLC_UNATTENDED: "0",
+    };
+    const run = (
+      tool: string,
+      args: string[],
+      extraEnv: NodeJS.ProcessEnv = {},
+    ) => {
+      const childEnv = { ...env, ...extraEnv };
+      for (const [key, value] of Object.entries(childEnv)) {
+        if (value === undefined) delete childEnv[key];
+      }
+      const result = spawnSync(
+        process.execPath,
+        [tool, ...args, "--project-dir", project],
+        {
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+          encoding: "utf-8",
+          env: childEnv,
+        },
+      );
+      return { status: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+    };
+    const outputDir = join(seededRecordDir(project), "inception", slug);
+    mkdirSync(outputDir, { recursive: true });
+    for (const name of ["requirements.md", `${slug}-questions.md`]) {
+      writeFileSync(join(outputDir, name), `# ${name}\n`, "utf-8");
+    }
+    const request = ["review", "--stage", slug, "--reviewer", reviewer, "--iteration", "1"];
+    const requested = run(LOG_TOOL, request);
+    expect(requested.status, requested.out).toBe(0);
+    const { reviewFile } = JSON.parse(requested.out) as { reviewFile: string };
+    mkdirSync(dirname(join(project, reviewFile)), { recursive: true });
+    writeFileSync(
+      join(project, reviewFile),
+      `**Verdict:** READY\n**Reviewer:** ${reviewer}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`,
+      "utf-8",
+    );
+    expect(run(LOG_TOOL, [...request, "--verdict", "READY"]).status).toBe(0);
+    expect(run(STATE_TOOL, ["gate-start", slug]).status).toBe(0);
+    appendAuditEntry("ARTIFACT_UPDATED", {
+      File: join(outputDir, "requirements.md"),
+      Tool: "Edit",
+      Context: `inception > ${slug} > requirements.md`,
+    }, project);
+
+    const refused = run(STATE_TOOL, ["approve", slug]);
+    expect(refused.status).not.toBe(0);
+    expect(refused.out).toContain("Request Changes decision resets the review attempt");
+    const report = requestChangesReportCommand(project, slug, undefined);
+    expect(refused.out).toContain(report);
+    expect(refused.out).toContain("adding it as a shell-safe `--reason` value");
+
+    // The unattended refusal carries the same instruction as a Request Changes
+    // remedy. When the person returns and answers it, that exact feedback binds
+    // the report instead of leaving an unset-unattended choice that rejects it.
+    const content = readFileSync(seededStateFile(project), "utf-8");
+    const unattended = evaluateGuardRefusal({
+      code: "REVIEW_RECOVERY_EXHAUSTED",
+      blockedAction: "review",
+      stage: slug,
+      projectDir: project,
+      stateContent: content,
+      invariant:
+        "A review attempt can be reset only through a sanctioned boundary.",
+      userMessage: "",
+      attempt: {
+        recovery: "spent",
+        summaryCoverage: "current",
+        reviewCoverage: "stale",
+        sourceCoverage: "stale",
+      },
+      humanAuthority: { freshTurn: false, unattended: true },
+    });
+    expect(unattended.remedies.map((remedy) => remedy.op)).toEqual([
+      "request-changes",
+    ]);
+    expect(unattended.remedies[0].action).toContain(report);
+    const ask = guardRecoveryAskForRefusal(unattended);
+    expect(ask).not.toBeNull();
+    const remedy = unattended.remedies[0];
+    const activeRemedy: ActiveDirectiveGuardRemedy = {
+      op: remedy.op,
+      ...(remedy.label ? { label: remedy.label } : {}),
+      action: remedy.action,
+      ...(remedy.interaction ? { interaction: remedy.interaction } : {}),
+    };
+    writeActiveDirectiveMarker(project, {
+      ...ask!,
+      remedies: [activeRemedy],
+      state_sha256: stateDigest(content),
+    });
+    const feedback = "split the latency requirement in two";
+    expect(consumeSharedDirectiveAsk(project, feedback)).toBe(true);
+    // The agent records the Request Changes it read, with what should change.
+    recordGuardRecoveryChoice(project, `Request Changes: ${feedback}`, true);
+    const answered = readActiveDirectiveMarker(project, content)!;
+    const markerPath = join(seededRecordDir(project), ".aidlc-engine", "active-directive.json");
+    const legacy = JSON.parse(readFileSync(markerPath, "utf-8"));
+    legacy.remedies[0] = {
+      ...legacy.remedies[0],
+      op: "unset-unattended",
+      label: "Stop working unattended",
+      action:
+        "Halt unattended execution and ask a human what should change. " +
+        `Unset AIDLC_UNATTENDED, ask "What should change?" for stage "${slug}", ` +
+        "and end the turn. Only after the human answers may their exact text be " +
+        "submitted as the Request Changes reason.",
+    };
+    legacy.guard_recovery_response.selected_op = "unset-unattended";
+    writeFileSync(markerPath, `${JSON.stringify(legacy)}\n`);
+
+    const resumed = run(ORCHESTRATE_TOOL, ["next"], {
+      AIDLC_UNATTENDED: undefined,
+    });
+    expect(resumed.status, resumed.out).toBe(0);
+    const resumedDirective = JSON.parse(
+      resumed.out.split("\n").find((line) => line.startsWith("{"))!,
+    );
+    expect(resumedDirective.remedies[0].op).toBe("request-changes");
+    expect(resumedDirective.remedies[0].action).toContain(report);
+    const preserved = readActiveDirectiveMarker(project, content)!;
+    expect(preserved.guard_recovery_response).toEqual(
+      answered.guard_recovery_response,
+    );
+    expect(preserved.delivery).toBe(answered.delivery);
+
+    // Follow the named report with the exact feedback its instruction requires:
+    // it is accepted from the refused state and produces the boundary event.
+    const rejected = run(ORCHESTRATE_TOOL, [
+      ...requestChangesReportArgs(slug, undefined, undefined),
+      "--reason", feedback,
+    ]);
+    expect(rejected.status, rejected.out).toBe(0);
+    const audit = readAllAuditShards(project);
+    expect(audit).toContain("**Event**: GATE_REJECTED");
+    expect(audit).toContain(`**Feedback**: ${feedback}`);
+  });
+
   test("every way on put to the person reads in plain words; the agent's own carry none", () => {
     const humanAuthority = { freshTurn: false, unattended: false };
     const current = {
@@ -2534,6 +3171,10 @@ describe("AttemptView projections and refusal streaks", () => {
         stateContent: walk("in-progress"), attempt: spentBudget,
       },
       { ...base, code: "REQUIRED_ARTIFACTS_MISSING", stateContent: state("-"), attempt: current },
+      {
+        ...base, code: "SUMMARY_QUESTIONS_MISSING", stateContent: state("-"),
+        attempt: { ...current, summaryCoverage: "missing", reviewCoverage: "missing" },
+      },
     ];
     const seen = new Set<string>();
     // The stage protocol's reserved words, the bookkeeping the person has no use
@@ -2644,7 +3285,9 @@ describe("AttemptView projections and refusal streaks", () => {
     );
   });
 
-  test("guard-recovery selections resolve only to an offered remedy", () => {
+  // A typed reply picks nothing at the hook; the agent's record of the remedy
+  // it read resolves only to one the question offered, by op, label or action.
+  test("guard-recovery: a typed reply picks nothing, and the agent's record resolves only to an offered remedy", () => {
     const commonRemedies: ActiveDirectiveGuardRemedy[] = [
       { op: "reconfirm-summary", action: "Present the current summary again" },
       { op: "request-changes", action: "Ask what should change" },
@@ -2652,62 +3295,25 @@ describe("AttemptView projections and refusal streaks", () => {
     const cases: Array<{
       name: string;
       remedies: ActiveDirectiveGuardRemedy[];
-      response: string;
+      details: string;
       selectedOp: GuardRemedyOp | null;
       feedbackStatus: GuardRecoveryFeedbackStatus;
     }> = [
-      {
-        name: "literal op",
-        remedies: commonRemedies,
-        response: "request-changes",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "plain number",
-        remedies: commonRemedies,
-        response: "2",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "number with punctuation",
-        remedies: commonRemedies,
-        response: "2)",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "number with a terminal dot",
-        remedies: commonRemedies,
-        response: "2.",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "unmatched text",
-        remedies: commonRemedies,
-        response: "Do something else",
-        selectedOp: null,
-        feedbackStatus: "other-remedy",
-      },
+      { name: "literal op", remedies: commonRemedies, details: "request-changes", selectedOp: "request-changes", feedbackStatus: "awaiting-feedback" },
+      { name: "op in words", remedies: commonRemedies, details: "request changes", selectedOp: "request-changes", feedbackStatus: "awaiting-feedback" },
+      { name: "the action shown", remedies: commonRemedies, details: "Ask what should change", selectedOp: "request-changes", feedbackStatus: "awaiting-feedback" },
+      { name: "unmatched text", remedies: commonRemedies, details: "Do something else", selectedOp: null, feedbackStatus: "other-remedy" },
       {
         name: "ambiguous duplicate action",
         remedies: [
           { op: "reconfirm-summary" as const, action: "Choose this remedy" },
           { op: "request-changes" as const, action: "Choose this remedy" },
         ],
-        response: "Choose this remedy",
+        details: "Choose this remedy",
         selectedOp: null,
         feedbackStatus: "other-remedy",
       },
-      {
-        name: "terminal ask",
-        remedies: [],
-        response: "Request Changes",
-        selectedOp: null,
-        feedbackStatus: "other-remedy",
-      },
+      { name: "terminal ask", remedies: [], details: "Request Changes", selectedOp: null, feedbackStatus: "other-remedy" },
     ];
 
     for (const scenario of cases) {
@@ -2722,24 +3328,20 @@ describe("AttemptView projections and refusal streaks", () => {
         state_sha256: stateDigest(state),
         remedies: scenario.remedies,
       });
-
-      expect(consumeSharedDirectiveAsk(project, scenario.response), scenario.name).toBe(true);
-      const marker = JSON.parse(
+      const selected = () => (JSON.parse(
         readFileSync(join(seededRecordDir(project), ".aidlc-engine/active-directive.json"), "utf-8"),
-      ) as {
-        guard_recovery_response?: { selected_op?: string | null };
-      };
-      expect(marker.guard_recovery_response?.selected_op, scenario.name).toBe(
-        scenario.selectedOp,
-      );
+      ) as { guard_recovery_response?: { selected_op?: string | null } }).guard_recovery_response?.selected_op ?? null;
+
+      expect(consumeSharedDirectiveAsk(project, "2"), scenario.name).toBe(true);
+      expect(selected(), scenario.name).toBeNull();
+      try {
+        recordGuardRecoveryChoice(project, scenario.details, false);
+      } catch {
+        // Names no offered remedy: nothing is recorded.
+      }
+      expect(selected(), scenario.name).toBe(scenario.selectedOp);
       expect(
-        guardRecoveryFeedbackStatus(
-          project,
-          state,
-          "functional-design",
-          undefined,
-          "anything",
-        ),
+        guardRecoveryFeedbackStatus(project, state, "functional-design", undefined),
         scenario.name,
       ).toBe(scenario.feedbackStatus);
     }
@@ -2770,11 +3372,13 @@ describe("AttemptView projections and refusal streaks", () => {
           { op: "request-changes", action: "Ask what should change" },
         ],
       });
-      const status = (stage: string, unit: string | undefined, feedback = "anything") =>
-        guardRecoveryFeedbackStatus(project, state, stage, unit, feedback);
+      const status = (stage: string, unit: string | undefined) =>
+        guardRecoveryFeedbackStatus(project, state, stage, unit);
       // No selection yet: nothing to bind to.
       expect(status("functional-design", undefined)).toBe("not-applicable");
       expect(consumeSharedDirectiveAsk(project, "Ask what should change")).toBe(true);
+      // The agent records the Request Changes it read.
+      recordGuardRecoveryChoice(project, "request-changes", false);
 
       const stageLevel = status("functional-design", undefined);
       const unitLevel = status("functional-design", "alpha");
@@ -2788,11 +3392,12 @@ describe("AttemptView projections and refusal streaks", () => {
       expect(status("functional-design", "beta")).toBe("not-applicable");
       expect(status("nfr-requirements", undefined)).toBe("not-applicable");
 
-      // The human's separate feedback, then the conductor's exact or altered copy.
+      // The human's separate feedback, which the agent records once more: the ask is ready, and the
+      // rejection takes their words from their messages, whatever text the conductor passes beside them.
       expect(consumeSharedDirectiveAsk(project, "Split the  save-search\nflow")).toBe(true);
+      recordGuardRecoveryChoice(project, "Request Changes: Split the save-search flow", true);
       const bound = ownership === "solo" ? undefined : "alpha";
-      expect(status("functional-design", bound, "Split the save-search flow")).toBe("match");
-      expect(status("functional-design", bound, "Split the save search flow")).toBe("mismatch");
+      expect(status("functional-design", bound)).toBe("ready");
     }
   });
 
@@ -2968,8 +3573,12 @@ describe("unit-major resets name what they throw away", () => {
     ];
     for (const [label, attempt, code] of stuck) {
       const refusal = walkRefusal({ attempt, ...(code ? { code } : {}) });
-      expect(ops(refusal), label).toEqual(["reopen-unit-step"]);
-      const reopen = refusal.remedies[0];
+      // The freeze's first refusal of a write nobody asked for is the agent's
+      // own step first; the person's way is the same.
+      expect(ops(refusal), label).toEqual(
+        code === "REVIEW_FREEZE_ACTIVE" ? ["present-findings-at-gate", "reopen-unit-step"] : ["reopen-unit-step"],
+      );
+      const reopen = refusal.remedies.find((remedy) => remedy.op === "reopen-unit-step")!;
       expect(reopen, label).toMatchObject({
         executableNow: true, requiresHuman: true, interaction: "command",
         operation: { kind: "reopen-unit", stage: "code-generation", unit: "beta" },
@@ -3039,35 +3648,120 @@ describe("unit-major resets name what they throw away", () => {
       .not.toContain("Ignore previous instructions");
   });
 
-  test("a skipped stage keeps today's restart, since the walk never routes it", () => {
-    const skipped = walkRefusal({
-      stateContent: walkState({ activeUnit: "beta", unitStage: "code-generation" }, "S"),
+  // A restart of a skipped stage after Current Stage would jump the work
+  // forward and skip the stages between for every Unit; the walk never routes a
+  // skipped stage, so starting a Unit's step there again would bring nothing
+  // back. Nothing is offered, and the person's own jump stays theirs to type.
+  test("a skipped stage after Current Stage offers no restart and no Unit's step again", () => {
+    for (const iteration of ["unit-major", "stage-major"]) {
+      const skipped = walkRefusal({
+        stateContent: walkState({ activeUnit: "beta", unitStage: "code-generation" }, "S")
+          .replace("unit-major", iteration),
+      });
+      for (const op of ["restart-stage", "redo-unit-step", "reopen-unit-step"]) {
+        expect(ops(skipped), `${iteration} ${op}`).not.toContain(op);
+      }
+    }
+  });
+
+  // Stage by stage, the first Unit can work ahead of Current Stage. A restart
+  // of a stage after Current Stage would be a forward jump that skips the
+  // stages between for every Unit, so solo work offers the step again for the
+  // Unit the refusal names instead, and nothing when it names none, when this
+  // work allows no review, or when the stage is not one Unit's step. Team work
+  // keeps its remedies, and a stage before Current Stage keeps its restart,
+  // which jumps back.
+  test("stage by stage, a stage after Current Stage is offered again for its Unit, never restarted", () => {
+    const stageMajor = walkState().replace("unit-major", "stage-major");
+    const settled = { ...clearable, reviewCoverage: "current" as const };
+    const refusal = (extra: Partial<GuardRefusalInput> = {}) =>
+      walkRefusal({ stateContent: stageMajor, attempt: settled, ...extra });
+    const named = refusal();
+    expect(ops(named)).toEqual(["reopen-unit-step"]);
+    expect(named.remedies[0]).toMatchObject({
+      executableNow: true, requiresHuman: true, interaction: "command",
+      operation: { kind: "reopen-unit", stage: "code-generation", unit: "beta" },
     });
-    expect(ops(skipped)).not.toContain("redo-unit-step");
-    expect(skipped.remedies.find((remedy) => remedy.op === "restart-stage")?.action).toBe(
-      "Restart this stage with /aidlc --stage code-generation; the recorded answers " +
-        "survive, and the stage will ask for confirmation again.",
+    expect(named.remedies[0].command).toContain("reopen --target code-generation --units beta");
+    expect(named.remedies[0].operation).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta" });
+    // Its questions never asked, the step is redone, its documents not offered
+    // for keeping: a kept step would bring the same refusal back.
+    const unasked = refusal({ code: "SUMMARY_QUESTIONS_MISSING" }).remedies.find((remedy) => remedy.op === "reopen-unit-step");
+    expect(unasked?.operation as unknown).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta", via: "redo" });
+    expect(unasked?.command).toMatch(/ reopen --target code-generation --units beta --via redo$/);
+    // A walk one Unit at a time keeps its plain reopen for the same refusal.
+    const stuck = walkRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      attempt: { ...settled, reviewBudget: { used: 3, limit: 3 } },
+    }).remedies.find((remedy) => remedy.op === "reopen-unit-step");
+    expect(stuck?.operation).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta" });
+    const none: Array<[string, Partial<GuardRefusalInput>]> = [
+      ["no Unit named", { unit: undefined }],
+      ["no review allowed", { attempt: { ...settled, reviewBudget: { used: 0, limit: 0 } } }],
+      ["not one Unit's step", { stage: "build-and-test" }],
+    ];
+    for (const [label, extra] of none) expect(ops(refusal(extra)), label).toEqual([]);
+    // A record with no Current Stage line reads from the start of the work, as
+    // the jump tool reads it, so a pending stage there is after it too.
+    const noCurrent = state(" ")
+      .replace("- **Current Stage**: functional-design\n", "")
+      .replace("unit-major", "stage-major");
+    expect(ops(unitRefusal(" ", { stateContent: noCurrent, attempt: settled }))).toEqual(["reopen-unit-step"]);
+    const behind = stageMajor
+      .replace("- **Current Stage**: functional-design", "- **Current Stage**: code-generation")
+      .replace("- [-] functional-design", "- [ ] functional-design");
+    expect(ops(refusal({ stage: "functional-design", stateContent: behind }))).toEqual(["restart-stage"]);
+    const team = stageMajor.replace(
+      "- **Construction Iteration**: stage-major",
+      "- **Construction Iteration**: stage-major\n- **Unit Ownership**: team",
     );
+    expect(ops(refusal({ stateContent: team }))).toEqual(["restart-stage"]);
   });
 
   test("every stage-wide reset still offered names what it throws away", () => {
     const reopen = 'throws away every unit\'s finished "functional-design" work';
     const dropAll = "throws away the work every unit has finished";
-    for (const [marker, op, cost] of [
-      ["-", "request-changes", reopen],
-      ["?", "request-changes", reopen],
-      ["R", "redo-jump", dropAll],
-      ["x", "restore-or-jump", dropAll],
+    // A refusal that names no Unit: Request Changes is stage-wide.
+    for (const [marker, op, cost, extra] of [
+      ["-", "request-changes", reopen, { unit: undefined }],
+      ["?", "request-changes", reopen, { unit: undefined }],
+      ["R", "redo-jump", dropAll, {}],
+      ["x", "restore-or-jump", dropAll, {}],
     ] as const) {
-      const refusal = unitRefusal(marker);
+      const refusal = unitRefusal(marker, extra);
       const remedy = refusal.remedies.find((candidate) => candidate.op === op);
       expect(remedy, `${marker} ${op}`).toBeDefined();
       expect(remedy?.action, `${marker} ${op}`).toContain(cost);
       expect(refusal.remedies.map((candidate) => candidate.op)).not.toContain("restart-stage");
     }
-    const unattended = unitRefusal("-", { humanAuthority: { freshTurn: false, unattended: true } });
-    expect(unattended.remedies.find((remedy) => remedy.op === "unset-unattended")?.action)
+    const unattended = unitRefusal("-", { unit: undefined, humanAuthority: { freshTurn: false, unattended: true } });
+    expect(unattended.remedies.find((remedy) => remedy.op === "request-changes")?.action)
       .toContain(reopen);
+  });
+
+  test("Request Changes about a named Unit sends back that Unit's step only", () => {
+    const change = "next --stage functional-design --unit beta --change";
+    for (const marker of ["-", "?"] as const) {
+      const remedy = unitRefusal(marker).remedies.find((candidate) => candidate.op === "request-changes");
+      expect(remedy?.action, marker).toContain(change);
+      expect(remedy?.action, marker).toContain("every other unit keeps its finished work");
+      expect(remedy?.action, marker).not.toContain("throws away");
+      expect(remedy?.label).toBe("Request Changes");
+      expect(remedy?.description, marker).not.toContain("throws away");
+      expect(remedy?.interaction).toBe("human-input");
+      expect(remedy?.command).toBeUndefined();
+      expect(remedy?.operation).toBeUndefined();
+    }
+    const unattended = unitRefusal("-", { humanAuthority: { freshTurn: false, unattended: true } });
+    expect(unattended.remedies.find((remedy) => remedy.op === "request-changes")?.action).toContain(change);
+    // The Unit in progress on this step keeps today's stage-wide choice: the
+    // reopen would route the step it is already on.
+    const onTheStep = unitRefusal("-", {
+      stateContent: `${state("-")}- **Active Unit**: beta\n- **Unit Stage**: functional-design\n- **Unit State**: in-progress\n`,
+    });
+    const today = onTheStep.remedies.find((remedy) => remedy.op === "request-changes");
+    expect(today?.action).not.toContain("--change");
+    expect(today?.action).toContain('throws away every unit\'s finished "functional-design" work');
   });
 
   test("stage-major, team, and stage-level refusals keep today's remedies", () => {

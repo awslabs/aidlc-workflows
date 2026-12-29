@@ -1,7 +1,7 @@
-// covers: function:refreshActiveMemory, function:refreshActiveMemoryCopy, function:activeMemoryCopyDrift, function:addRootBlocks, function:kiroIdeSteering
+// covers: function:refreshActiveMemory, function:refreshActiveMemoryCopy, function:activeMemoryCopyDrift, function:addRootBlocks, function:kiroIdeSteering, hook:aidlc-session-start
 //
 // t-active-space-includes: every harness's native rule include reads ONE fixed,
-// git-ignored location, aidlc/active-memory/ (ACTIVE_MEMORY_DIR), and
+// git-ignored location, aidlc/.aidlc-engine/active-memory/ (ACTIVE_MEMORY_DIR), and
 // the engine writes the active space's memory files into it. So a space switch
 // changes no tracked file: the includes are the same for every teammate, and
 // each person's copy follows their own gitignored active-space cursor.
@@ -14,16 +14,28 @@
 //      ships no AIDLC_RULES_DIR seam.
 //   2. Every harness's shipped .gitignore ignores the copy.
 //   3. refreshActiveMemory writes the requested space's files into the copy,
-//      removes files that space no longer has, is a no-op when current, and
-//      never writes through a link.
+//      removes files that space no longer has, is a no-op when current,
+//      never writes through a link, and makes nothing where there is no
+//      aidlc/ folder.
 //   4. Through the real CLI: `space switch` in a git repo leaves `git status`
 //      clean while the copy holds the switched space's text, and the
 //      session-start hook brings an edit of a memory file into the copy.
 //   5. Kiro IDE's steering file keeps carrying the memory text (it does not
 //      expand file references), written by the same refresh.
+//   6. The first chat in a clone (the copy is git-ignored, so Claude Code and
+//      Copilot read empty imports and the session start writes the copy after
+//      them) is told which files were written and that a stage step hands it
+//      the rules in full, never sent to read them before AI-DLC work: the
+//      shipped memory is too large to inline, and a shell read of seven files
+//      stops for the person. What only this team decided (a saved conversation
+//      language, scope overrides) is in team.md and project.md, so the note
+//      still carries their text when it was written just now: team.md first,
+//      as the rule chain reads them, project.md alone when the two do not fit.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
+  appendFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -37,6 +49,17 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
+import {
+  AGENT_RULES_HEADING,
+  agentRulesLabel,
+  agentRulesText,
+  carriedAgentRulesText,
+  createTestProject,
+  FIXTURES_DIR,
+  memoryCopyText,
+  seededStateFile,
+  STAGE_PROTOCOL_SRC,
+} from "../harness/fixtures.ts";
 import { sha256Bytes, unionBlocks } from "../../core/tools/aidlc-distribution.ts";
 import {
   ACTIVE_MEMORY_DIR,
@@ -51,7 +74,9 @@ const distSurface = (h: string, ...parts: string[]): string =>
   join(REPO_ROOT, "dist", h, ...parts);
 const portablePaths = (paths: string[]): string[] =>
   paths.map((path) => path.replaceAll("\\", "/"));
-const COPY = "aidlc/active-memory";
+const COPY = "aidlc/.aidlc-engine/active-memory";
+// Where an earlier release's includes read the copy.
+const EARLIER_COPY = "aidlc/active-memory";
 const MEMORY_FILES = [
   "org.md",
   "team.md",
@@ -99,10 +124,21 @@ function seedSpaces(root: string, cursor?: string): void {
   }
 }
 
+// AI-DLC's own rules for every agent: the stage protocol's section, which the
+// copy of org.md and Kiro IDE's steering carry first.
+const AGENT_RULES = AGENT_RULES_HEADING;
+const SECTION_LABEL = agentRulesLabel;
+const agentRules = (): string => agentRulesText();
+// A project's own install tree holding the stage protocol, as config writes it.
+function installProtocol(root: string, dir: string): void {
+  mkdirSync(join(root, dir, "aidlc-common", "protocols"), { recursive: true });
+  cpSync(STAGE_PROTOCOL_SRC, join(root, dir, "aidlc-common", "protocols", "stage-protocol.md"));
+}
+
 const copyFile = (root: string, rel: string): string => readFileSync(join(root, ...COPY.split("/"), ...rel.split("/")), "utf-8");
-const header = (space: string, rel: string): string =>
-  `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/${rel}. Edit that file; this copy is replaced. -->\n`;
-const copied = (space: string, rel: string, text: string): string => `${header(space, rel)}${text}`;
+// Each copied file's first line, which says so.
+const header = (space: string, rel: string): string => `${memoryCopyText(space, rel, "").split("\n")[0]}\n`;
+const copied = memoryCopyText;
 
 describe("t-active-space-includes: every shipped include reads the copy", () => {
   test("ACTIVE_MEMORY_DIR is the fixed path the includes name", () => {
@@ -125,6 +161,11 @@ describe("t-active-space-includes: every shipped include reads the copy", () => 
       return config.resources.includes(`file://${COPY}/**/*.md`);
     });
     expect(withMemory.length).toBeGreaterThanOrEqual(15);
+    // The orchestrator skill names the same include, so an agent checking a
+    // worker's file against it finds no mismatch on a correct install.
+    const skill = readFileSync(distSurface("kiro", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+    expect(skill).toContain(`must include \`file://${COPY}/**/*.md\` in \`resources\``);
+    expect(skill).not.toContain("file://aidlc/spaces/");
   });
 
   test("Cursor: the standing and phase rules and the persona bodies read the copy", () => {
@@ -218,6 +259,28 @@ describe("t-active-space-includes: refreshActiveMemory writes the space's memory
     expect(activeMemoryCopyDrift(root, "teamB").sort()).toEqual(["notes.md", "org.md", "phases/ideation.md", "team.md"]);
   });
 
+  // Right after `aidlc update` a chat already open runs this release on the
+  // earlier release's harness files: the copy goes where their include reads
+  // it until the refresh re-points it, and then the earlier copy goes (only
+  // what AI-DLC wrote there).
+  test("an earlier release's include gets the copy where it reads it; once none names it, that copy goes", () => {
+    const root = setup();
+    const stub = join(root, ".claude", "rules", "aidlc.md");
+    mkdirSync(join(root, ".claude", "rules"), { recursive: true });
+    writeFileSync(stub, `@../../${EARLIER_COPY}/org.md\n`);
+    expect(portablePaths(refreshActiveMemory(root, "teamB"))).toEqual([EARLIER_COPY]);
+    expect(readFileSync(join(root, ...EARLIER_COPY.split("/"), "org.md"), "utf-8")).toBe(copied("teamB", "org.md", "# org teamB\n"));
+    expect(existsSync(join(root, ...COPY.split("/")))).toBe(false);
+
+    writeFileSync(join(root, ...EARLIER_COPY.split("/"), "mine.md"), "a file of mine\n");
+    writeFileSync(stub, `@../../${COPY}/org.md\n`);
+    expect(portablePaths(refreshActiveMemory(root, "teamB"))).toEqual([COPY]);
+    expect(copyFile(root, "org.md")).toBe(copied("teamB", "org.md", "# org teamB\n"));
+    expect(existsSync(join(root, ...EARLIER_COPY.split("/"), "org.md"))).toBe(false);
+    expect(readFileSync(join(root, ...EARLIER_COPY.split("/"), "mine.md"), "utf-8")).toBe("a file of mine\n");
+    expect(readFileSync(join(root, "aidlc", ".aidlc-engine", ".gitignore"), "utf-8")).toBe("*\n");
+  });
+
   test("an edit of a memory file reaches the copy at the next refresh, and the source is never touched", () => {
     const root = setup();
     refreshActiveMemory(root, "teamB");
@@ -258,13 +321,35 @@ describe("t-active-space-includes: refreshActiveMemory writes the space's memory
     expect(activeMemoryCopyDrift(root, "teamB")).toEqual(["org.md"]);
   });
 
+  test("a new project's org.md copy holds AI-DLC's own rules once, first, and org.md without the copy it carries", () => {
+    const root = setup();
+    const authored = readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8");
+    const shipped = readFileSync(distSurface("claude", "aidlc", "spaces", "default", "memory", "org.md"), "utf-8");
+    writeFileSync(join(root, "aidlc", "spaces", "default", "memory", "org.md"), shipped);
+    expect(portablePaths(refreshActiveMemory(root, "default"))).toEqual([COPY]);
+    const copy = copyFile(root, "org.md");
+    expect(copy).toBe(copied("default", "org.md", authored));
+    expect(copy.split(AGENT_RULES).length - 1).toBe(1);
+    expect(activeMemoryCopyDrift(root, "default")).toEqual([]);
+    expect(readFileSync(join(root, "aidlc", "spaces", "default", "memory", "org.md"), "utf-8")).toBe(shipped);
+  });
+
   test("a copy folder that leads out of the project is not written through", () => {
     const root = setup();
     const outside = freshRoot();
-    mkdirSync(join(root, "aidlc"), { recursive: true });
-    symlinkSync(outside, join(root, "aidlc", "active-memory"), process.platform === "win32" ? "junction" : "dir");
+    mkdirSync(join(root, "aidlc", ".aidlc-engine"), { recursive: true });
+    symlinkSync(outside, join(root, ...COPY.split("/")), process.platform === "win32" ? "junction" : "dir");
     expect(refreshActiveMemory(root, "teamB")).toEqual([]);
     expect(readdirSync(outside)).toEqual([]);
+  });
+
+  // The doctor and a session start refresh wherever they run; a folder with
+  // no project in it (a home folder, a repository without AI-DLC) is the
+  // person's own.
+  test("where there is no aidlc/ folder, a refresh makes nothing", () => {
+    const bare = freshRoot();
+    expect(refreshActiveMemory(bare, "default")).toEqual([]);
+    expect(readdirSync(bare)).toEqual([]);
   });
 });
 
@@ -316,11 +401,14 @@ describe("t-active-space-includes: a space switch changes no tracked file", () =
     // The first chat of a copied install adds AI-DLC's part of the root files
     // and writes the copy; the team commits that state.
     sessionStart(root, env);
-    expect(copyFile(root, "org.md")).toBe(copied("default", "org.md", readFileSync(join(root, "aidlc", "spaces", "default", "memory", "org.md"), "utf-8")));
+    // The copy of the shipped org.md leaves out the copy of AI-DLC's own rules it carries.
+    const ownOrg = (space: string): string =>
+      readFileSync(join(root, "aidlc", "spaces", space, "memory", "org.md"), "utf-8").replace(carriedAgentRulesText(), "");
+    expect(copyFile(root, "org.md")).toBe(copied("default", "org.md", ownOrg("default")));
     git(root, "init", "-q");
     git(root, "add", "-A");
     git(root, "commit", "-q", "-m", "install");
-    expect(git(root, "ls-files", "--", "aidlc/active-memory")).toBe("");
+    expect(git(root, "ls-files", "--", COPY)).toBe("");
     const created = engine(root, ["space", "create", "teamb"], env);
     expect(created.status, created.out).toBe(0);
     writeFileSync(join(root, "aidlc", "spaces", "teamb", "memory", "team.md"), "# Team\n\nEvery queue has a dead-letter alarm.\n");
@@ -333,7 +421,7 @@ describe("t-active-space-includes: a space switch changes no tracked file", () =
     expect(switched.out).not.toContain("repointed");
     expect(git(root, "status", "--porcelain")).toBe("");
     expect(copyFile(root, "team.md")).toContain("dead-letter alarm");
-    expect(copyFile(root, "org.md")).toBe(copied("teamb", "org.md", readFileSync(join(root, "aidlc", "spaces", "teamb", "memory", "org.md"), "utf-8")));
+    expect(copyFile(root, "org.md")).toBe(copied("teamb", "org.md", ownOrg("teamb")));
     expect(JSON.parse(readFileSync(join(root, ".kiro", "agents", "aidlc-developer-agent.json"), "utf-8")).resources)
       .toContain(`file://${COPY}/**/*.md`);
 
@@ -394,6 +482,24 @@ describe("t-active-space-includes: Kiro IDE steering carries the active space's 
     const shipped = kiroIdeSteering(distSurface("kiro-ide"), "default");
     expect(readFileSync(distSurface("kiro-ide", ".kiro", "steering", "aidlc-active-memory.md"), "utf-8")).toBe(shipped.text);
     expect(shipped.inlined).toContain("aidlc/spaces/default/memory/team.md");
+    expect(shipped.inlined.slice(0, 2)).toEqual([SECTION_LABEL(".kiro"), "aidlc/spaces/default/memory/org.md"]);
+    expect(shipped.text.split(AGENT_RULES).length - 1).toBe(1);
+  });
+
+  test("AI-DLC's own rules come first, in a block of their own, and org.md's block leaves out the copy it carries", () => {
+    const { root, steeringPath } = setup();
+    installProtocol(root, ".kiro");
+    const authored = readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8");
+    writeFileSync(join(root, "aidlc", "spaces", "default", "memory", "org.md"),
+      readFileSync(distSurface("kiro-ide", "aidlc", "spaces", "default", "memory", "org.md"), "utf-8"));
+    refreshActiveMemory(root, "default");
+    const after = readFileSync(steeringPath, "utf-8");
+    expect(after).toContain(
+      `<memory-file path="${SECTION_LABEL(".kiro")}">\n${agentRules()}</memory-file>\n\n` +
+        `<memory-file path="aidlc/spaces/default/memory/org.md">\n${authored}</memory-file>`,
+    );
+    expect(after.split(AGENT_RULES).length - 1).toBe(1);
+    expect(kiroIdeSteering(root, "default").inlined.slice(0, 2)).toEqual([SECTION_LABEL(".kiro"), "aidlc/spaces/default/memory/org.md"]);
   });
 
   test("a steering folder that leads out of the project is not written through", () => {
@@ -407,9 +513,10 @@ describe("t-active-space-includes: Kiro IDE steering carries the active space's 
   });
 });
 
-// A copy runtime leaves the team's .gitignore and AGENTS.md out and ships
-// AI-DLC's part of each in the harness folder (root-blocks). Where config never
-// ran, the engine adds that part after the team's content, once.
+// A copy runtime leaves the team's .gitignore, .gitattributes and AGENTS.md out
+// and ships AI-DLC's part of each in the harness folder (root-blocks). Where
+// config never ran, the engine adds that part once, where config's own rule
+// puts it: after the team's content, and first in .gitattributes.
 describe("t-active-space-includes: AI-DLC's part of the team's root files", () => {
   const blocks = join(distSurface("copilot", ".aidlc"), "tools", "data", "root-blocks");
   const gitignorePart = (): string =>
@@ -426,11 +533,22 @@ describe("t-active-space-includes: AI-DLC's part of the team's root files", () =
     const root = copiedProject();
     writeFileSync(join(root, ".gitignore"), "node_modules\n.env.local\n");
     writeFileSync(join(root, "AGENTS.md"), "# Shop\n\nOur own notes for agents.\n");
-    expect(addRootBlocks(root).sort()).toEqual([".gitignore", "AGENTS.md"]);
+    expect(addRootBlocks(root).sort()).toEqual([".gitattributes", ".gitignore", "AGENTS.md"]);
     expect(readFileSync(join(root, ".gitignore"), "utf-8")).toBe(`node_modules\n.env.local\n\n${gitignorePart()}`);
     expect(readFileSync(join(root, "AGENTS.md"), "utf-8")).toBe(`# Shop\n\nOur own notes for agents.\n\n${agentsPart()}`);
     expect(addRootBlocks(root)).toEqual([]);
     expect(readFileSync(join(root, ".gitignore"), "utf-8")).toBe(`node_modules\n.env.local\n\n${gitignorePart()}`);
+  });
+
+  // In .gitattributes git takes the last line that matches a path, so AI-DLC's part goes first and the team's lines,
+  // byte for byte, after it; a byte order mark stays the file's first bytes.
+  test("puts AI-DLC's .gitattributes part first in the team's file, after its byte order mark, and adds it once", () => {
+    const root = copiedProject();
+    const attributesPart = `# BEGIN AI-DLC:gitattributes\n${readFileSync(join(blocks, "gitattributes"), "utf-8").trim()}\n# END AI-DLC:gitattributes\n`;
+    writeFileSync(join(root, ".gitattributes"), "\uFEFF*.png binary\n");
+    expect(addRootBlocks(root)).toContain(".gitattributes");
+    expect(readFileSync(join(root, ".gitattributes"), "utf-8")).toBe(`\uFEFF${attributesPart}\n*.png binary\n`);
+    expect(addRootBlocks(root)).toEqual([]);
   });
 
   test("a project without the files gets only AI-DLC's part", () => {
@@ -498,7 +616,7 @@ describe("t-active-space-includes: AI-DLC's part of the team's root files", () =
     const edited = gitignorePart().replace("# END AI-DLC:gitignore", "our-own-line\n# END AI-DLC:gitignore");
     writeFileSync(join(changed, ".gitignore"), edited);
     writeFileSync(join(changed, "AGENTS.md"), "# Shop\n");
-    expect(addRootBlocks(changed)).toEqual(["AGENTS.md"]);
+    expect(addRootBlocks(changed).sort()).toEqual([".gitattributes", "AGENTS.md"]);
     expect(readFileSync(join(changed, ".gitignore"), "utf-8")).toBe(edited);
 
     const configured = copiedProject();
@@ -514,7 +632,8 @@ describe("t-active-space-includes: AI-DLC's part of the team's root files", () =
     const installed = "node_modules\n\n# BEGIN AIDLC CURSOR\naidlc/active-space\n# END AIDLC CURSOR\n";
     writeFileSync(join(root, ".gitignore"), installed);
     writeFileSync(join(root, "AGENTS.md"), "<!-- BEGIN AIDLC CURSOR -->\n# AI-DLC\n<!-- END AIDLC CURSOR -->\n");
-    expect(addRootBlocks(root)).toEqual([]);
+    // The installer writes no .gitattributes, so AI-DLC's part goes there.
+    expect(addRootBlocks(root)).toEqual([".gitattributes"]);
     expect(readFileSync(join(root, ".gitignore"), "utf-8")).toBe(installed);
   });
 
@@ -536,7 +655,7 @@ describe("t-active-space-includes: AI-DLC's part of the team's root files", () =
     symlinkSync(outside, join(root, "linked"), "dir");
     writeFileSync(join(outside, "AGENTS.md"), "# elsewhere\n");
     symlinkSync(join(outside, "AGENTS.md"), join(root, "AGENTS.md"));
-    expect(addRootBlocks(root)).toEqual([".gitignore"]);
+    expect(addRootBlocks(root).sort()).toEqual([".gitattributes", ".gitignore"]);
     expect(existsSync(join(outside, "escaped"))).toBe(false);
     expect(readdirSync(outside).sort()).toEqual(["AGENTS.md"]);
     expect(readFileSync(join(outside, "AGENTS.md"), "utf-8")).toBe("# elsewhere\n");
@@ -561,5 +680,130 @@ describe("t-active-space-includes: AI-DLC's part of the team's root files", () =
     expect(agents).toContain(`@${COPY}/org.md`);
     expect(agents).not.toContain("@aidlc/spaces/");
     expect(copyFile(root, "org.md")).toBe(copied("team-b", "org.md", "# org team-b\n"));
+  });
+});
+
+describe("t-active-space-includes: the first chat in a clone is told where the method is, not sent to read it first", () => {
+  const SURFACE: Record<string, string> = { claude: ".claude", copilot: ".aidlc" };
+  // Host identity variables a test inherits from the shell that runs it.
+  const HOST_ENV = [
+    "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PROJECT_DIR", "KIRO_SESSION_ID", "OPENCODE",
+    "CODEX_THREAD_ID", "CODEX_SESSION_ID", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE",
+    "AIDLC_PROJECT_DIR", "AIDLC_RUNTIME_ROOT", "AIDLC_RUNTIME_HARNESS_ROOT",
+  ];
+
+  // A clone of a project whose aidlc/ is committed: the install and the
+  // method, no copy. With work, this machine has a workflow selected (the
+  // chat's other exit, as after an edit of a memory file too large to inline).
+  function clone(harness: string, withWork: boolean): string {
+    const root = withWork ? createTestProject() : freshRoot();
+    if (withWork) scratch.push(root);
+    cpSync(distSurface(harness, SURFACE[harness]), join(root, SURFACE[harness]), { recursive: true });
+    cpSync(distSurface(harness, "aidlc"), join(root, "aidlc"), { recursive: true });
+    if (withWork) writeFileSync(seededStateFile(root), readFileSync(join(FIXTURES_DIR, "state-brownfield-feature.md"), "utf-8"));
+    expect(existsSync(join(root, ...COPY.split("/")))).toBe(false);
+    return root;
+  }
+
+  const MEMORY = "aidlc/spaces/default/memory";
+
+  // A conversation-language switch the learnings step saved, as it saves one.
+  function saveLanguage(root: string, language: string): string {
+    const rule = `Conversation language: ${language}.`;
+    const path = join(root, MEMORY, "project.md");
+    writeFileSync(path, readFileSync(path, "utf-8").replace("## Corrections", `## Corrections\n\n- ${rule}`));
+    return rule;
+  }
+
+  function startContext(root: string, harness: string): string {
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const key of HOST_ENV) delete env[key];
+    const started = spawnSync(process.execPath, [join(root, SURFACE[harness], "hooks", "aidlc-session-start.ts")], {
+      cwd: root,
+      input: JSON.stringify({ hook_event_name: "SessionStart", session_id: randomUUID(), source: "startup", cwd: root }),
+      encoding: "utf-8",
+      env: {
+        ...env,
+        AIDLC_HARNESS_DIR: SURFACE[harness],
+        AIDLC_HARNESS_NAME: harness,
+        ...(harness === "claude" ? { CLAUDE_PROJECT_DIR: root } : {}),
+      },
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(started.status, `${started.stdout}${started.stderr}`).toBe(0);
+    const line = started.stdout.split("\n").find((entry) => entry.startsWith("{"));
+    expect(line, started.stdout).toBeDefined();
+    return String((JSON.parse(line as string) as { additionalContext?: unknown }).additionalContext ?? "");
+  }
+
+  for (const harness of ["claude", "copilot"]) {
+    for (const withWork of [false, true]) {
+      test(`${harness}, ${withWork ? "with this machine's work selected" : "no work yet"}: the files are named and the stage steps carry the rules`, () => {
+        const root = clone(harness, withWork);
+        const context = startContext(root, harness);
+        expect(context).toContain("were written for space `default` just now, after the instructions were read: ");
+        for (const rel of MEMORY_FILES) expect(context).toContain(rel);
+        expect(context).toContain("a stage step hands you the rules it needs in full.");
+        expect(context).not.toContain("before acting on AI-DLC work");
+        // The next chat finds the copy current: nothing is said of the method files.
+        expect(startContext(root, harness)).not.toContain("were written for space");
+      });
+
+      test(`${harness}, ${withWork ? "with this machine's work selected" : "no work yet"}: a saved conversation language reaches the first chat in the note`, () => {
+        const root = clone(harness, withWork);
+        const rule = saveLanguage(root, "Japanese");
+        const context = startContext(root, harness);
+        expect(context).toContain(`- ${rule}`);
+        const team = context.indexOf(`<memory-file path="${MEMORY}/team.md">`);
+        const project = context.indexOf(`<memory-file path="${MEMORY}/project.md">`);
+        expect(team).toBeGreaterThan(-1);
+        expect(project).toBeGreaterThan(team);
+        expect(context).not.toContain(`<memory-file path="${MEMORY}/org.md">`);
+        expect(context).not.toContain(AGENT_RULES);
+        expect(context).toContain("The text of team.md and project.md is below; the others are there for a question about the team's practices, and a stage step hands you the rules it needs in full.");
+        // The sentence says what the blocks are before them.
+        expect(context.indexOf("a stage step hands you the rules it needs in full")).toBeLessThan(team);
+        expect(context).not.toContain("before acting on AI-DLC work");
+      });
+    }
+  }
+
+  test("a grown team.md: the note carries project.md alone; both grown: the files are only named", () => {
+    const root = clone("claude", false);
+    const rule = saveLanguage(root, "Japanese");
+    appendFileSync(join(root, MEMORY, "team.md"), "\n- Every queue has a dead-letter alarm.\n".repeat(250));
+    const context = startContext(root, "claude");
+    expect(context).toContain(`- ${rule}`);
+    expect(context).toContain(`<memory-file path="${MEMORY}/project.md">`);
+    expect(context).not.toContain(`<memory-file path="${MEMORY}/team.md">`);
+    expect(context).toContain("The text of project.md is below; the others are there for a question about the team's practices, and a stage step hands you the rules it needs in full.");
+
+    const grown = clone("claude", false);
+    appendFileSync(join(grown, MEMORY, "team.md"), "\n- Every queue has a dead-letter alarm.\n".repeat(250));
+    appendFileSync(join(grown, MEMORY, "project.md"), "\n- Every endpoint has a contract test.\n".repeat(250));
+    const named = startContext(grown, "claude");
+    expect(named).not.toContain("<memory-file");
+    expect(named).toContain("They are there for a question about the team's practices; a stage step hands you the rules it needs in full.");
+  });
+
+  test("a file the chat already holds is not handed over again: only org.md was written", () => {
+    const root = clone("claude", false);
+    startContext(root, "claude");
+    appendFileSync(join(root, MEMORY, "org.md"), "\n- Every release names its owner.\n");
+    const context = startContext(root, "claude");
+    expect(context).toContain("just now, after the instructions were read: org.md.");
+    expect(context).not.toContain("<memory-file");
+  });
+
+  test("org.md written just now: the note carries AI-DLC's own rules once, before org.md", () => {
+    const root = clone("claude", false);
+    startContext(root, "claude");
+    writeFileSync(join(root, MEMORY, "org.md"), "# Org-Level Rules\n\n## Way of Working\n\nKeep each change small.\n");
+    const context = startContext(root, "claude");
+    const rules = context.indexOf(`<memory-file path="${SECTION_LABEL(".claude")}">\n${agentRules()}</memory-file>`);
+    const org = context.indexOf(`<memory-file path="${MEMORY}/org.md">`);
+    expect(rules).toBeGreaterThan(-1);
+    expect(org).toBeGreaterThan(rules);
+    expect(context.split(AGENT_RULES).length - 1).toBe(1);
   });
 });

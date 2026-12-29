@@ -23,27 +23,32 @@ and gate counts; named alone, it first asks what the work is for.
 
 | Workflow profile | Best for | Stages | Depth | Test strategy | Start with |
 |------------------|----------|--------|-------|---------------|------------|
-| **Classic** | V1-style ceremony through Inception and Construction, ending at Build and Test | 18 / 33 | Standard | Standard | `/aidlc classic` |
-| **Express** | The lightest requirements-to-code-and-test path | 10 / 33 | Minimal | Minimal | `/aidlc express` |
-| **Feature** | A production feature using the complete lifecycle | 33 / 33 | Standard | Standard | `/aidlc feature` |
-| **Enterprise** | Regulated or high-assurance work with full traceability | 33 / 33 | Comprehensive | Comprehensive | `/aidlc enterprise` |
-| **MVP** | A real first product increment without the Operation phase | 23 / 33 | Standard | Standard | `/aidlc mvp` |
-| **Proof of concept** | Testing feasibility with the smallest useful implementation path | 8 / 33 | Minimal | Minimal | `/aidlc poc` |
-| **Bugfix** | A known defect that needs a focused fix and regression test | 9 / 33 | Minimal | Minimal | `/aidlc bugfix` |
-| **Refactor** | Improving existing code without changing product behavior | 10 / 33 | Minimal | Minimal | `/aidlc refactor` |
-| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 13 / 33 | Standard | Standard | `/aidlc infra` |
-| **Security patch** | A CVE or focused vulnerability response | 10 / 33 | Minimal | Minimal | `/aidlc security-patch` |
-| **Workshop** | A facilitated training or group delivery session | 26 / 33 | Standard | Minimal | `/aidlc workshop` |
+| **Classic** | V1-style ceremony through Inception and Construction, ending at Build and Test | 15 / 30 | Standard | Standard | `/aidlc classic` |
+| **Express** | The lightest requirements-to-code-and-test path | 7 / 30 | Minimal | Minimal | `/aidlc express` |
+| **Feature** | A production feature using the complete lifecycle | 30 / 30 | Standard | Standard | `/aidlc feature` |
+| **Enterprise** | Regulated or high-assurance work with full traceability | 30 / 30 | Comprehensive | Comprehensive | `/aidlc enterprise` |
+| **MVP** | A real first product increment without the Operation phase | 20 / 30 | Standard | Standard | `/aidlc mvp` |
+| **Proof of concept** | Testing feasibility with the smallest useful implementation path | 5 / 30 | Minimal | Minimal | `/aidlc poc` |
+| **Bugfix** | A known defect that needs a focused fix and regression test | 6 / 30 | Minimal | Minimal | `/aidlc bugfix` |
+| **Refactor** | Improving existing code without changing product behavior | 7 / 30 | Minimal | Minimal | `/aidlc refactor` |
+| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 12 / 30 | Standard | Standard | `/aidlc infra` |
+| **Security patch** | A CVE or focused vulnerability response | 7 / 30 | Minimal | Minimal | `/aidlc security-patch` |
+| **Workshop** | A facilitated training or group delivery session | 23 / 30 | Standard | Minimal | `/aidlc workshop` |
 
-Stage counts describe the static route. A stage marked conditional can still
+Stage counts describe the static route. They count the stages after
+Initialization's three setup stages, which every profile runs first: the count
+the plan offer gives. A stage marked conditional can still
 self-skip when its condition does not apply, such as Reverse Engineering in a
 greenfield project. For the exact stage-by-profile matrix, see
 [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md#stage-by-scope-matrix).
 
 ## `classic`
 
-**Choose Classic when:** you want v1-style ceremony: Inception and Construction
-with one human approval per stage. It skips Ideation and leaves Operation as a
+**Choose Classic when:** you want v1-style ceremony: Inception with one human
+approval per stage, and Construction built Unit by Unit, where you approve each
+Unit's code plan and, if you chose **Review each checkpoint**, its checkpoint (a
+Unit's design stages have no stop of their own; team-owned Units keep their own
+per-stage or end-of-Unit gates). It skips Ideation and leaves Operation as a
 placeholder. Stage-declared execution modes and support agents are unchanged.
 
 Classic is the implicit engine default when neither you nor
@@ -51,8 +56,8 @@ Classic is the implicit engine default when neither you nor
 flow, a rich task description may still receive an adaptive compose offer before
 anything is created. Classic uses Standard artifacts and tests. Walking-skeleton
 ceremony and summary confirmation are off. Sensors run and the learnings ritual runs.
-Reviews are advisory (one pass per stage, findings at the approval gate);
-explicit autonomy keeps the single pre-merge review. Guard Policy defaults to off:
+Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once);
+reviews of Units a swarm builds keep the stage's own class. Guard Policy defaults to off:
 plan re-approval, review freeze, state transition, and reviewer read scope stand aside
 for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approval is
 still asked, by the engine. Human-turn authority and audit remain in force.
@@ -97,7 +102,7 @@ work. Its speed comes from intentionally removing those decision surfaces.
 **Choose Feature when:** you are building a production feature and want the
 complete lifecycle at practical depth.
 
-Feature runs all 33 stages at Standard depth, from intent discovery through
+Feature runs all 30 stages after setup at Standard depth, from intent discovery through
 design, implementation, deployment, and feedback. It gives the workflow the
 widest opportunity to surface unknowns without the heavier documentation floor
 of Enterprise.
@@ -107,7 +112,7 @@ of Enterprise.
 **Choose Enterprise when:** the work is regulated, high risk, audit-sensitive,
 or requires formal compliance and operational evidence.
 
-Enterprise runs all 33 stages at Comprehensive depth. It retains market,
+Enterprise runs all 30 stages after setup at Comprehensive depth. It retains market,
 compliance, security, design, observability, incident-response, and performance
 work because the cost of an undocumented decision is higher than the cost of
 the additional ceremony.
@@ -127,7 +132,7 @@ full feedback lifecycle.
 **Choose Proof of Concept when:** the primary question is whether an approach can
 work.
 
-PoC uses 8 stages at Minimal depth. It gets to requirements, code, and tests
+PoC uses 5 stages at Minimal depth. It gets to requirements, code, and tests
 quickly while omitting most product, design, and operational ceremony. A PoC is
 evidence for a later decision; it is not the production-readiness profile.
 
@@ -136,12 +141,12 @@ evidence for a later decision; it is not the production-readiness profile.
 **Choose Bugfix when:** the defect is known and the desired outcome is a focused
 repair with verification.
 
-Bugfix uses 9 stages at Minimal depth. It preserves workspace understanding,
+Bugfix uses 6 stages at Minimal depth. It preserves workspace understanding,
 requirements, Code Generation, Build and Test, and the deployment path while
 dropping discovery, broad design, and unrelated Operation work.
 
-Bugfix also turns learnings and summary confirmation off, so no stage ends
-with "Anything to add for next time?". Sensors, stage approvals, and plan
+Bugfix also turns learnings and summary confirmation off, so no stage keeps a
+diary or asks "Keep that for next time?" after a correction. Sensors, stage approvals, and plan
 approval stay on.
 
 ## `refactor`
@@ -149,7 +154,7 @@ approval stay on.
 **Choose Refactor when:** behavior should stay stable while internal structure,
 maintainability, or technical debt improves.
 
-Refactor uses 10 stages at Minimal depth. It emphasizes understanding the
+Refactor uses 7 stages at Minimal depth. It emphasizes understanding the
 existing code, defining the internal change, implementing it, proving behavior
 did not regress, and carrying the verified result through deployment. Use
 Feature instead if the work changes user-visible behavior.
@@ -159,16 +164,18 @@ Feature instead if the work changes user-visible behavior.
 **Choose Infrastructure when:** the outcome is an environment, IaC change,
 deployment foundation, platform capability, or cost optimization.
 
-Infrastructure uses 13 stages at Standard depth. It removes user-facing product
+Infrastructure uses 12 stages at Standard depth. It removes user-facing product
 ceremony and concentrates on requirements, NFRs, infrastructure design, CI/CD,
-deployment, and observability.
+deployment, and observability. Code Generation writes the IaC under Plan
+Approval, and Build and Test runs its checks (for example `terraform validate`
+or `cdk synth`) before Environment Provisioning applies it.
 
 ## `security-patch`
 
 **Choose Security Patch when:** you are responding to a known CVE, vulnerability,
 or narrowly scoped security defect.
 
-Security Patch uses 10 stages at Minimal depth. It keeps the security-relevant
+Security Patch uses 7 stages at Minimal depth. It keeps the security-relevant
 requirements, verification, implementation, and deployment path while avoiding
 unrelated product ceremony. Use Enterprise for a broader security or compliance
 program rather than a focused patch.
@@ -216,7 +223,9 @@ and explicit iteration choices are not converted by the new defaults.
 
 With skeleton-on, the first Unit is planned as the smallest working integrated
 slice. Its applicable design work and Code Generation finish, a real integrated
-check passes, and you approve the skeleton before later Units start. A first
+check runs, and you approve the skeleton before later Units start (also over a
+check that ran to its end and did not pass, unless your team has locked Guard
+Policy to strict). A first
 design document is not a working skeleton. Skeleton-off offers **Continue
 automatically** / **Review each checkpoint** at Construction entry; skeleton-on
 offers it after the skeleton checkpoint. A recorded choice is not repeated,
@@ -225,11 +234,12 @@ and you can explicitly grant or revoke autonomy during Construction.
 Approval policy and execution are separate. To fan out eligible Code Generation
 batches, explicitly choose stage-major order and swarm execution; guided and
 automatic batch completion are both supported. Unit-major stays serial.
-Plan Approval for every Unit, verification command selection, and pre-generation
-summary confirmation still need your answer; eligible swarm plans can share one
-**Approve Plans** presentation with individual receipts. The recorded,
+Verification command selection and, when it is on, pre-generation summary
+confirmation still need your answer, and so does Plan Approval for every Unit
+while [plan approval](13-customization.md#plan-approval) is on; eligible swarm plans can share one question with
+**Approve all**, with individual receipts. The recorded,
 human-authorized verification command is reused at every Unit/batch checkpoint;
-changing it requires a new human receipt. Failures still halt. Existing workflows retain their
+changing it requires a new human receipt. The failures Construction stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still halt. Existing workflows retain their
 recorded iteration and legacy behavior when the new checkpoint/execution fields
 are absent. See [Construction commands](12-cli-commands.md#construction-order-and-execution).
 
@@ -242,7 +252,8 @@ The workflow profile chooses the route and defaults. You can independently tune:
 - **Review cap** with `--review adversarial|advisory|none`. The effective class
   is the stage's own declared class, lowered by this per-run cap when set,
   otherwise by the profile cap; neither ceiling can raise a stage past what it
-  declares, and a set per-run cap replaces the profile cap.
+  declares, and a set per-run cap replaces the profile cap. Reviews of Units a
+  swarm builds keep the stage's own class.
 
 These overrides do not turn one profile into another; they adjust the selected
 profile. See [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) for the

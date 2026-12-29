@@ -30,6 +30,8 @@ import {
 } from "../../scripts/plan-preview-release.ts";
 import {
   parsePreviewTagSource,
+  type PreviewPlan,
+  previewPlanJson,
   previewReleaseName,
   previewTagMessage,
   readPreviewPlan,
@@ -328,6 +330,7 @@ function sourceHistory(): { cwd: string; first: string; second: string; third: s
     "Current section summary.",
     "",
     "* Current bullet.",
+    "* A typed key is kept as `password=[masked]` in the record.",
     "",
   ].join("\n");
   writeFileSync(join(cwd, "CHANGELOG.md"), `# Changelog\n\n${older}`);
@@ -494,13 +497,13 @@ describe("t332 preview publication pipeline", () => {
     const warning = "> **Warning:** Full Suite failed for this source. A Full Suite failure report ends these notes.\n\n";
     const stageNotes = async (fullSuite: string, body: string, report: string, update = "success"): Promise<string> => {
       writeFileSync(reportPath, report);
-      const plan = {
+      const plan: PreviewPlan = {
         schemaVersion: 1, version: PREVIEW_ID, tag: `v${PREVIEW_ID}`, sourceRepository: "owner/repo",
         sourceDigest: SOURCE_A, previousSourceDigest: null,
         notes: { name: previewReleaseName(PREVIEW_ID), body },
       };
       const staged = await runWorkflowStep(step("release", "Stage preview notes"), REPO_ROOT, {
-        RUNNER_TEMP: temp, FULL_SUITE_RESULT: fullSuite, PREVIEW_PLAN: JSON.stringify(plan), UPDATE_RESULT: update,
+        RUNNER_TEMP: temp, FULL_SUITE_RESULT: fullSuite, PREVIEW_PLAN: previewPlanJson(plan), UPDATE_RESULT: update,
         GITHUB_SERVER_URL: "https://github.com", GITHUB_REPOSITORY: "owner/repo", GITHUB_RUN_ID: "77",
       });
       expect(staged.status, staged.stdout + staged.stderr).toBe(0);
@@ -610,6 +613,71 @@ describe("t332 preview publication pipeline", () => {
         expect(commands).toContain("run watch 12345");
         expect(commands).toContain("run view 12345");
       }
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("preview reports a Full Suite result only for a run that has completed", async () => {
+    const workflow = Bun.YAML.parse(readFileSync(PREVIEW_RELEASE_WORKFLOW, "utf8")) as {
+      jobs: Record<string, { steps: Array<{ run?: string }> }>;
+    };
+    const script = workflow.jobs.full_suite.steps[0].run!;
+    const root = mkdtempSync(join(tmpdir(), "aidlc-preview-wait-"));
+    roots.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    // A run GitHub has just dispatched answers 404 to its first SUITE_UNREADABLE
+    // reads, is still going for the next SUITE_RUNNING (a watch ends on an API
+    // error, a view finds no conclusion yet) and has completed after that. A view
+    // answers a plain conclusion read, an empty line while the run goes on as gh
+    // prints it, and the step's own read; any other query exits 2.
+    writeFileSync(join(bin, "gh"), [
+      "#!/usr/bin/env bash", 'printf "%s\\n" "$*" >>"$GH_CALLS"',
+      'case "$1 $2" in',
+      '  "api --method") echo 12345; exit 0 ;;',
+      '  "run watch" | "run view") ;;',
+      "  *) exit 2 ;;", "esac",
+      'reads=$(($(cat "$GH_READS" 2>/dev/null || echo 0) + 1))',
+      'echo "$reads" >"$GH_READS"',
+      'if [ "$reads" -le "$SUITE_UNREADABLE" ]; then echo "failed to get run: HTTP 404: Not Found" >&2; exit 1; fi',
+      "completed=$((reads > SUITE_UNREADABLE + SUITE_RUNNING))",
+      'if [ "$2" = watch ]; then',
+      '  if [ "$completed" = 1 ]; then test "$SUITE_CONCLUSION" = success; exit; fi',
+      '  echo "failed to get run: HTTP 502: Bad Gateway" >&2; exit 1', "fi",
+      'case "$*" in',
+      '  *"--json conclusion --jq .conclusion") if [ "$completed" = 1 ]; then echo "$SUITE_CONCLUSION"; else echo; fi ;;',
+      `  *'--json status,conclusion --jq select(.status == "completed") | .conclusion')`,
+      '    if [ "$completed" = 1 ]; then echo "$SUITE_CONCLUSION"; fi ;;',
+      "  *) exit 2 ;;", "esac",
+    ].join("\n"));
+    // The step waits a minute between reads; this records the wait and returns at once.
+    writeFileSync(join(bin, "sleep"), ["#!/usr/bin/env bash", 'printf "sleep %s\\n" "$*" >>"$GH_CALLS"'].join("\n"));
+    for (const name of ["gh", "sleep"]) chmodSync(join(bin, name), 0o755);
+    for (const [name, unreadable, running, conclusion, waits] of [
+      ["the watch answers 404, then the run passes", 1, 1, "success", 1],
+      ["the watch and the view answer 404, then the run passes", 2, 0, "success", 1],
+      ["the watch ends on an API error twice while the run goes on, then the run fails", 0, 4, "failure", 2],
+    ] as const) {
+      const id = `${unreadable}-${running}-${conclusion}`;
+      const output = join(root, `output-${id}`);
+      const calls = join(root, `calls-${id}`);
+      const result = await runWorkflowStep(script, root, {
+        PATH: `${bin}${delimiter}${dirname(process.execPath)}${delimiter}${process.env.PATH ?? ""}`,
+        GITHUB_REPOSITORY: "owner/repo", SOURCE_SHA: SOURCE_A, GITHUB_OUTPUT: output, GH_CALLS: calls,
+        GH_READS: join(root, `reads-${id}`), SUITE_UNREADABLE: String(unreadable), SUITE_RUNNING: String(running),
+        SUITE_CONCLUSION: conclusion,
+      });
+      expect(result.status, `${name}: ${result.stdout}${result.stderr}`).toBe(0);
+      // A run still going is never reported, so no conclusion is ever empty.
+      expect(result.stdout, name).not.toContain("concluded ;");
+      expect(result.stdout, name).toBe(conclusion === "success" ? ""
+        : `::warning::Full Suite run 12345 concluded ${conclusion}; preview publication remains allowed\n`);
+      expect(readFileSync(output, "utf8"), name)
+        .toBe(`result=failure\nrun_id=12345\n${conclusion === "success" ? "result=success\n" : ""}`);
+      // One wait for each read that did not find the run completed, through the stand-in,
+      // so a real sleep would fail here instead of slowing the test down.
+      const commands = readFileSync(calls, "utf8").split("\n");
+      expect(commands.filter((line) => line === "sleep 60").length, name).toBe(waits);
+      expect(commands.filter((line) => line.startsWith("run watch 12345 ")).length, name).toBe(waits + 1);
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -804,10 +872,13 @@ describe("t332 preview publication pipeline", () => {
 
     // A plan round-trips through the JSON record the promote job consumes.
     const planPath = join(history.cwd, "plan.json");
-    writeFileSync(planPath, `${JSON.stringify(planned.plan, null, 2)}\n`);
-    expect(planned.plan).not.toBeNull();
-    expect(readPreviewPlan(planPath)).toEqual(planned.plan as NonNullable<typeof planned.plan>);
-    writeFileSync(planPath, JSON.stringify({ ...planned.plan, tag: "v1.2.3" }));
+    const record = planned.plan as NonNullable<typeof planned.plan>;
+    writeFileSync(planPath, previewPlanJson(record));
+    expect(readPreviewPlan(planPath)).toEqual(record);
+    writeFileSync(planPath, previewPlanJson({ ...record, tag: "v1.2.3" }));
+    expect(() => readPreviewPlan(planPath)).toThrow("invalid fields");
+    // The notes body written out as text is not the record.
+    writeFileSync(planPath, JSON.stringify(record));
     expect(() => readPreviewPlan(planPath)).toThrow("invalid fields");
     writeFileSync(planPath, "null\n");
     expect(() => readPreviewPlan(planPath)).toThrow("must be an object");
@@ -1206,11 +1277,14 @@ describe("t332 preview publication pipeline", () => {
     // Preview Release 36485041152 waited 22 minutes for a runner, main moved,
     // and the run refused to test anything. It now plans its own commit.
     const workflow = Bun.YAML.parse(readFileSync(PREVIEW_RELEASE_WORKFLOW, "utf-8")) as {
-      jobs: { validate: { steps: Array<{ id?: string; run?: string }> } };
+      jobs: Record<"validate" | "release", { steps: Array<{ id?: string; name?: string; run?: string }> }>;
     };
     const validateScript = workflow.jobs.validate.steps.find((step) => step.id === "validate")?.run;
     const planScript = workflow.jobs.validate.steps.find((step) => step.id === "plan")?.run;
-    if (!validateScript || !planScript) throw new Error("release validation and planning steps must exist");
+    const stageScript = workflow.jobs.release.steps.find((step) => step.name === "Stage preview notes")?.run;
+    if (!validateScript || !planScript || !stageScript) {
+      throw new Error("release validation, planning and notes staging steps must exist");
+    }
 
     const history = sourceHistory();
     const origin = join(history.cwd, "origin.git");
@@ -1296,6 +1370,23 @@ describe("t332 preview publication pipeline", () => {
           sourceDigest: history.first,
           previousSourceDigest: null,
         });
+        // The runner drops a job output in which it finds anything shaped like a
+        // secret: Preview Release 40777302486 lost its plan to the 2.11.2 entry's
+        // `password=[masked]`. No notes text crosses to the release job as written,
+        // and the release job still stages the whole notes from that row.
+        const row = /^preview_plan=(.*)$/m.exec(planningRows)?.[1] ?? "";
+        expect(row).not.toContain("password=");
+        expect(row).not.toContain("Current bullet");
+        const releaseTemp = join(runnerTemp, "release");
+        mkdirSync(join(releaseTemp, "preview-test-report"), { recursive: true });
+        writeFileSync(join(releaseTemp, "preview-test-report", "preview-test-report.md"), "## Nightly test report\n");
+        const staged = await runWorkflowStep(stageScript, history.cwd, {
+          RUNNER_TEMP: releaseTemp, FULL_SUITE_RESULT: "failure", PREVIEW_PLAN: row, UPDATE_RESULT: "success",
+        });
+        expect(staged.status, staged.stdout + staged.stderr).toBe(0);
+        const notes = readPreviewPlan(join(releaseTemp, "aidlc-preview-plan.json")).notes.body;
+        expect(notes).toContain("* A typed key is kept as `password=[masked]` in the record.");
+        expect(notes).toEndWith("## Nightly test report\n");
       }
     }
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);

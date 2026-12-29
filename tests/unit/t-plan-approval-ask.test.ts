@@ -1,7 +1,10 @@
-// covers: function:routeCodeGenerationPlanApproval, function:publishPlanApprovalAsk, function:notePlanApprovalAskReply, function:recordPlanApprovalAnswer, function:requestPlanApprovalReviewNow, function:codeGenerationPlanReadiness, function:planSummaryLines,
-// function:PLAN_APPROVAL_ASK_TYPE, function:planApprovalRuntimeFile, function:readPlanApprovalRuntimeRecord,
-// function:writePlanApprovalRuntimeRecord, function:removePlanApprovalRuntimeRecord, function:releaseTakenGuardRecoveryReply,
-// function:keepPlanApprovalAskOverStateWrite
+// covers: function:routeCodeGenerationPlanApproval, function:publishPlanApprovalAsk,
+// function:notePlanApprovalAskReply, function:recordPlanApprovalAnswer, function:requestPlanApprovalReviewNow,
+// function:codeGenerationPlanReadiness, function:planSummaryLines, function:PLAN_APPROVAL_ASK_TYPE,
+// function:planApprovalRuntimeFile, function:readPlanApprovalRuntimeRecord, function:writePlanApprovalRuntimeRecord,
+// function:removePlanApprovalRuntimeRecord, function:releaseTakenGuardRecoveryReply, function:runStateContent,
+// function:keepPlanApprovalAskOverStateWrite, function:planNote, function:parkedWhereItStands,
+// function:openPlanApprovalQuestion
 //
 // The engine asks for Plan Approval itself. These cases drive the real `next`,
 // the real human-turn hook, and the real plan-approval guard over one poc
@@ -18,7 +21,7 @@
 //   - Request Changes carries the person's words to the revision;
 //   - edit mode: after "done" the agent records the files as the person left
 //     them, or what they wrote in the questions file, and a Testing Contract the
-//     edit broke is repaired and then asked about once;
+//     edit broke is written back by the engine and then asked about once;
 //   - after approval the build runs; code that moved elsewhere gives one line
 //     and no new question, even under strict; an edited plan asks again under
 //     strict; "review the plan" asks again on request;
@@ -34,20 +37,26 @@
 //     about again, and editing, changes, review, a rejected gate, a new
 //     attempt, and another Unit still ask; "review the plan first" said then
 //     asks again; an answer typed after the chat compacts still counts;
-//   - stopping for now: the park and the unpark the engine names get through
-//     the guard, and coming back builds an approved plan or asks about the
-//     same plan again.
-//   - the zero-Unit lockout reported in #1172 (refactor and bugfix, Brownfield,
-//     rules in parts): one approval reaches the build, each refusal while a
-//     part is the step names that part's `continue`, the stage-level handoff
-//     and source edits go through, parking and coming back reach the build
-//     with no new question, and a rules part left behind by a state that moved
-//     back holds nothing.
+//   - an isolated Code Generation run with the workflow at another stage: its
+//     plan step, plan question and revision name that run's own `next`, which
+//     brings back that run's step; the workflow's own steps keep the bare `next`.
+//   - an isolated Code Generation run in a project with no work: its plan
+//     question is asked and answered as inside work, PLAN_APPROVAL_RECORDED
+//     lands beside the run's start, and Approve Plan builds and the run
+//     finishes; Request Changes, editing the files and "review the plan" go as
+//     inside work; the build's developer is pointed at its plan as it starts,
+//     as the step's note tells the conductor.
+//
+// These cases and those in t-plan-approval-ask-surroundings.test.ts share their helpers
+// (tests/harness/plan-approval-ask.ts); they are two files so that each runs well
+// within CI's per-file time limit.
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   AIDLC_SRC,
@@ -55,14 +64,11 @@ import {
   REPO_ROOT,
   cleanupWorktreeFixture,
   createOrchestrationTestProject,
-  FIXTURES_DIR,
-  runOrchestrateNext,
-  seedAidlcMemory,
-  seedBoltDag,
-  seedBoltDagBatches,
+  DEFAULT_RECORD_DIR,
+  intentsDirOf,
+  removeWorkspaceRecord,
   seededRecordDir,
   seededStateFile,
-  setupWorktreeFixture,
 } from "../harness/fixtures.ts";
 import {
   codeGenerationRecordDir,
@@ -72,241 +78,73 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import {
   planApprovalReviewRequested,
-  planSummaryLines,
   publishPlanApprovalAsk,
   routeCodeGenerationPlanApproval,
 } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
 import {
   activeDirectiveStorageDir,
-  invalidateActiveDirectiveContext,
-  keepPlanApprovalAskOverStateWrite,
-  planApprovalAskIsOpen,
   mintProtectedQuestion,
   planApprovalRuntimeFile,
-  readActiveDirectiveMarker,
+  auditBlockField,
+  readAuditShardEvents,
   readProtectedResponse,
   stateDigest,
-  workspaceSourceFingerprint,
   workspaceSourceListing,
   writeActiveDirectiveMarker,
+  personsWordsText,
   writeBaselineSourceSnapshot,
   writeSessionPidEntry,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { listMessages, saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import { FILE_TOOLS_RULE } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import {
+  BUN,
+  DISPATCHER,
+  STATE,
+  SESSION,
+  OTHER_SESSION,
+  type Emitted,
+  created,
+  worktreeFixtures,
+  project,
+  stageDir,
+  writePlan,
+  next,
+  reply,
+  turnId,
+  answer,
+  replyAndRecord,
+  lower,
+  guardWrite,
+  guardBash,
+  runInstalled,
+  auditText,
+  questions,
+  askFor,
+  withRulesInParts,
+  unitProject,
+  engineCall,
+  nextThroughParts,
+  posture,
+  guardDispatch,
+  generationStarted,
+  INTERRUPTIONS,
+  interrupt,
+  GROUP,
+  swarmFixture,
+  groupedProject,
+  swarmState,
+} from "../harness/plan-approval-ask.ts";
+import { cleanupTeamBuild } from "../harness/team-build.ts";
 
 setDefaultTimeout(120_000);
+afterEach(cleanupTeamBuild);
 
-const BUN = process.execPath;
-const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
-const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
-const GUARD = join(AIDLC_SRC, "hooks", "aidlc-plan-approval-guard.ts");
-const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
-const SESSION = "01995000-7a11-7000-8000-000000000001";
-const OTHER_SESSION = "01995000-7a11-7000-8000-000000000002";
-
-interface Emitted {
-  kind: string;
-  ask_type?: string;
-  stage?: string;
-  mode?: string;
-  narration?: string;
-  question?: string;
-  message?: string;
-  response_route?: string;
-  plan_approval: {
-    status?: string;
-    feedback?: string;
-    note?: string;
-    editing?: boolean;
-    choices?: string[];
-    targets?: Array<{ unit: string | null; plan_path: string; summary: string[] }>;
-    units?: Array<{ unit: string; status: string; feedback?: string; note?: string }>;
-  };
-}
-
-const created: string[] = [];
-const worktreeFixtures: string[] = [];
 afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
   while (worktreeFixtures.length > 0) cleanupWorktreeFixture(worktreeFixtures.pop()!);
 });
-
-function project(policy: "strict" | "relaxed" | "off" = "relaxed", planApproval: "on" | "off" = "on"): string {
-  const proj = createOrchestrationTestProject();
-  created.push(proj);
-  // poc ships with plan approval off; these cases are about the question, so
-  // the person turned it on unless a case says otherwise.
-  const planApprovalLine = planApproval === "on"
-    ? "\n- **Plan Approval**: on (set by you)"
-    : "\n- **Plan Approval**: off (from scope poc)";
-  const state = readFileSync(join(FIXTURES_DIR, "state-brownfield-feature.md"), "utf-8")
-    .replace("- **Scope**: feature", "- **Scope**: poc")
-    .replace("- **Change Control**: strict (from scope feature)", `- **Guard Policy**: ${policy} (from scope poc)${planApprovalLine}`)
-    .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: code-generation");
-  writeFileSync(seededStateFile(proj), state, "utf-8");
-  mkdirSync(join(proj, "src"), { recursive: true });
-  writeFileSync(join(proj, "src", "base.ts"), "export const base = true;\n", "utf-8");
-  return proj;
-}
-
-function stageDir(proj: string, unit: string | null = null): string {
-  return join(seededRecordDir(proj), "construction", ...(unit ? [unit] : []), "code-generation");
-}
-
-function writePlan(proj: string, extra = "", unit: string | null = null): void {
-  mkdirSync(stageDir(proj, unit), { recursive: true });
-  writeFileSync(
-    join(stageDir(proj, unit), "code-generation-plan.md"),
-    "# Code Generation Plan\n\n## Summary\n\n- Builds: slugify for titles\n- Touches: src/slugify.ts\n" +
-      `- Tests: 3 unit tests\n\n## Steps\n\n- [ ] Step 1: write slugify\n${extra}\n` +
-      renderTestingContract(resolveTestingPosture(proj)),
-    "utf-8",
-  );
-  writeFileSync(
-    join(stageDir(proj, unit), "unit-test-instructions.md"),
-    "# Unit Test Instructions\n\nRun `bun test src/slugify.test.ts`.\n",
-    "utf-8",
-  );
-}
-
-function next(proj: string, args: string[] = []): Emitted {
-  const result = runOrchestrateNext(ORCHESTRATE, proj, args, {
-    env: { ...process.env, AIDLC_UNATTENDED: "0" },
-  });
-  expect(result.status, result.out).toBe(0);
-  expect(result.directive, result.out).not.toBeNull();
-  return result.directive as unknown as Emitted;
-}
-
-function reply(proj: string, prompt: string, session = SESSION): string {
-  const result = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
-    cwd: proj,
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  expect(result.status, result.stderr).toBe(0);
-  return result.stdout ?? "";
-}
-
-function answer(
-  proj: string,
-  details: string,
-  extra: string[] = [],
-  chat?: string,
-): { code: number; recorded?: string; message: string } {
-  const result = spawnSync(BUN, [
-    join(AIDLC_SRC, "tools", "aidlc-log.ts"), "answer", "--stage", "code-generation", "--checkpoint", "plan-approval",
-    "--details", details, ...extra, "--project-dir", proj,
-  ], {
-    cwd: proj,
-    env: {
-      ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0",
-      ...(chat ? { AIDLC_SESSION_OVERRIDE: chat } : {}),
-    },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  const line = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.split("\n").find((entry) => entry.startsWith("{"));
-  const parsed = line ? JSON.parse(line) as { recorded?: string; message?: string; error?: string } : {};
-  return {
-    code: result.status ?? -1,
-    ...(parsed.recorded ? { recorded: parsed.recorded } : {}),
-    message: parsed.message ?? parsed.error ?? `${result.stdout ?? ""}${result.stderr ?? ""}`,
-  };
-}
-
-function lower(proj: string, key: string, value: string): { code: number; out: string } {
-  const result = spawnSync(BUN, [DISPATCHER, "engine", "config", "set", key, value, "--project-dir", proj], {
-    cwd: proj,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  return { code: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
-}
-
-function guardWrite(proj: string, path: string): { code: number; stderr: string } {
-  const result = spawnSync(BUN, [GUARD], {
-    cwd: proj,
-    input: JSON.stringify({
-      hook_event_name: "PreToolUse",
-      session_id: SESSION,
-      cwd: proj,
-      tool_name: "Write",
-      tool_input: { file_path: path, content: "x\n" },
-    }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  return { code: result.status ?? -1, stderr: result.stderr ?? "" };
-}
-
-function guardBash(proj: string, command: string): { code: number; stderr: string } {
-  const result = spawnSync(BUN, [GUARD], {
-    cwd: proj,
-    input: JSON.stringify({
-      hook_event_name: "PreToolUse",
-      session_id: SESSION,
-      cwd: proj,
-      tool_name: "Bash",
-      tool_input: { command },
-    }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  return { code: result.status ?? -1, stderr: result.stderr ?? "" };
-}
-
-// Runs an engine command the way the conductor would, after the guard let it
-// through: the installed tools in the project, as the engine spelled them.
-function runInstalled(proj: string, command: string): string {
-  expect(command).toMatch(/^bun \.claude\/tools\/[\w.-]+\.ts( [\w-]+)+( --reason '[^']*')?$/);
-  // The engine's own reason for the person's skip is one quoted argument.
-  const reason = /--reason '([^']*)'$/.exec(command)?.[1];
-  const [, ...args] = command.replace(/ --reason '[^']*'$/, "").split(" ");
-  if (reason !== undefined) args.push("--reason", reason);
-  const result = spawnSync(BUN, args, {
-    cwd: proj,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  expect(result.status, `${command}\n${result.stderr}`).toBe(0);
-  return result.stdout ?? "";
-}
-
-function resumeNamesUnpark(proj: string): string {
-  const resume = next(proj, ["--resume"]);
-  expect(resume.kind, JSON.stringify(resume)).toBe("print");
-  const command = /Run `([^`]+ unpark)`/.exec(resume.message ?? "")?.[1];
-  expect(command, resume.message).toBeDefined();
-  return command as string;
-}
-
-function auditText(proj: string): string {
-  const dir = join(seededRecordDir(proj), "audit");
-  if (!existsSync(dir)) return "";
-  return readdirSync(dir).filter((name) => name.endsWith(".md"))
-    .map((name) => readFileSync(join(dir, name), "utf-8")).join("\n");
-}
-
-function questions(proj: string, unit: string | null = null): string {
-  return readFileSync(join(stageDir(proj, unit), "code-generation-questions.md"), "utf-8");
-}
-
-function askFor(proj: string): Emitted {
-  writePlan(proj);
-  const directive = next(proj);
-  expect(directive.kind, JSON.stringify(directive)).toBe("ask");
-  expect(directive.ask_type).toBe("plan-approval");
-  return directive;
-}
 
 describe("the engine asks for Plan Approval", () => {
   // From the person's own terminal no reply can be kept. The refusal names the
@@ -402,7 +240,7 @@ describe("the engine asks for Plan Approval", () => {
     const first = next(proj);
     expect(first.kind, JSON.stringify(first)).toBe("ask");
     expect((first.plan_approval.targets ?? []).map((target) => target.unit)).toEqual(["unit-b"]);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).kind).toBe("run-stage");
     // unit-b's approved build writes the file its plan names (Touches: src/slugify.ts).
     writeFileSync(join(proj, "src", "slugify.ts"), "export const slugify = (s: string) => s;\n", "utf-8");
@@ -435,6 +273,113 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval.targets?.[0].summary.at(-1)).toBe("Already changed before you approved: src/stray.ts.");
   });
 
+  // A repo that joins the work after Code Generation started (intent add-repo,
+  // a clone of a repo repos.json lists) holds the files it was cloned with:
+  // they are not something that ran ahead of the plan. A change made in it
+  // after it joined still is.
+  function seedRepo(dir: string, files: Record<string, string>): void {
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), body, "utf-8");
+    }
+    for (const args of [["init", "-q"], ["config", "user.email", "t@test"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "seed"]]) {
+      const r = spawnSync("git", args, { cwd: dir, encoding: "utf-8" });
+      expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    }
+  }
+
+  // The work's one repo (app-a), and a second one repos.json lists that is not cloned yet.
+  function workWithRepos(proj: string): void {
+    seedRepo(join(proj, "app-a"), { "app.ts": "export const a = 1;\n" });
+    const source = mkdtempSync(join(tmpdir(), "plan-gate-payments-"));
+    created.push(source);
+    seedRepo(source, { "src/api.ts": "export const api = 1;\n", "README.md": "# payments\n" });
+    const bare = `${source}.git`;
+    created.push(bare);
+    const cloned = spawnSync("git", ["clone", "-q", "--bare", source, bare], { encoding: "utf-8" });
+    expect(cloned.status, cloned.stderr).toBe(0);
+    writeFileSync(join(proj, "repos.json"), `${JSON.stringify({
+      org: "acme", repos: [{ name: "app-a" }, { name: "payments", url: bare }],
+    }, null, 2)}\n`, "utf-8");
+    const registry = join(intentsDirOf(proj), "intents.json");
+    const rows = JSON.parse(readFileSync(registry, "utf-8"));
+    rows[0].repos = ["app-a"];
+    writeFileSync(registry, `${JSON.stringify(rows, null, 2)}\n`, "utf-8");
+  }
+
+  function addRepo(proj: string, name: string): void {
+    const r = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc-utility.ts"), "intent", "add-repo", name, "--project-dir", proj], {
+      cwd: proj, encoding: "utf-8", env: { ...process.env, AIDLC_PROJECT_DIR: proj },
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(existsSync(join(proj, name, "src", "api.ts"))).toBe(true);
+  }
+
+  test("a repo cloned for the work before the plan question is not named as already changed", () => {
+    const proj = project();
+    workWithRepos(proj);
+    const baseline = writeBaselineSourceSnapshot(proj, "code-generation", workspaceSourceListing(proj)!);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, proj);
+    addRepo(proj, "payments");
+    const asked = askFor(proj);
+    expect(asked.plan_approval.targets?.[0].summary).toEqual([
+      "Builds: slugify for titles", "Touches: src/slugify.ts", "Tests: 3 unit tests",
+    ]);
+    expect(questions(proj)).not.toContain("Already changed before you approved");
+  });
+
+  test("a file changed in a repo after it joined the work is still named as already changed", () => {
+    const proj = project();
+    workWithRepos(proj);
+    const baseline = writeBaselineSourceSnapshot(proj, "code-generation", workspaceSourceListing(proj)!);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, proj);
+    addRepo(proj, "payments");
+    writeFileSync(join(proj, "payments", "src", "api.ts"), "export const api = 2;\n", "utf-8");
+    const asked = askFor(proj);
+    expect(asked.plan_approval.targets?.[0].summary.at(-1)).toBe("Already changed before you approved: payments/src/api.ts.");
+  });
+
+  test("a repo cloned between two Units' questions is not named on the later one", () => {
+    const proj = unitProject("unit-b", "unit-a");
+    workWithRepos(proj);
+    const baseline = writeBaselineSourceSnapshot(proj, "code-generation", workspaceSourceListing(proj)!);
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature", "Source Baseline": baseline }, proj);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, proj);
+    writePlan(proj, "", "unit-b");
+    writePlan(proj, "", "unit-a");
+    const first = next(proj);
+    expect(first.kind, JSON.stringify(first)).toBe("ask");
+    replyAndRecord(proj, "1", "Approve Plan");
+    expect(next(proj).kind).toBe("run-stage");
+    addRepo(proj, "payments");
+    const route = () => routeCodeGenerationPlanApproval(proj, {
+      kind: "run-stage", stage: "code-generation", unit: "unit-a",
+    } as Parameters<typeof routeCodeGenerationPlanApproval>[1]) as unknown as Emitted;
+    const quiet = route();
+    expect(quiet.kind, JSON.stringify(quiet)).toBe("ask");
+    expect((quiet.plan_approval.targets ?? [])[0].summary.filter((line) => line.startsWith("Already changed"))).toEqual([]);
+    writeFileSync(join(proj, "payments", "src", "stray.ts"), "export const stray = 1;\n", "utf-8");
+    expect(route().plan_approval.targets?.[0].summary.at(-1)).toBe("Already changed before you approved: payments/src/stray.ts.");
+  });
+
+  // The source kept at the approval, with the repo cloned since as the clone
+  // wrote it (its files and the three workspace files the clone's install writes).
+  test("a repo cloned for the work after the plan was approved starts the build with no line", () => {
+    const proj = project();
+    workWithRepos(proj);
+    const baseline = writeBaselineSourceSnapshot(proj, "code-generation", workspaceSourceListing(proj)!);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, proj);
+    askFor(proj);
+    replyAndRecord(proj, "1", "Approve Plan");
+    expect(next(proj).kind).toBe("run-stage");
+    addRepo(proj, "payments");
+    const begun = posture(proj, "begin", null);
+    expect(begun.status, begun.stderr).toBe(0);
+    expect(begun.stdout).not.toContain("changed since this plan was approved");
+    expect(readAuditShardEvents(proj).filter((row) =>
+      row.event === "CHANGE_ACCEPTED" && auditBlockField(row.block, "Checkpoint") === "plan-approval")).toEqual([]);
+  });
+
   // The status line switch is a display setting (#1407): typed while the plan
   // question is open, the chat route names the config command and ends the
   // turn, the guard lets that command through, and the plan question is still
@@ -447,7 +392,7 @@ describe("the engine asks for Plan Approval", () => {
     const switched = next(proj, ["--statusline", "off"]);
     expect(switched.kind, JSON.stringify(switched)).toBe("print");
     const command = /^Run `([^`]+)`, print its output verbatim, then stop\./.exec(switched.message ?? "")?.[1];
-    expect(command, switched.message).toBe("bun .claude/tools/aidlc.ts config --statusline off --harness claude");
+    expect(command, switched.message).toBe(withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --statusline off --harness claude"));
     expect(switched.message).toContain("do NOT run `next`");
     const guarded = guardBash(proj, command as string);
     expect(guarded.code, guarded.stderr).toBe(0);
@@ -469,8 +414,8 @@ describe("the engine asks for Plan Approval", () => {
     expect(configure.kind, JSON.stringify(configure)).toBe("print");
     expect(configure.message).toContain("do NOT run `next`");
     const show = /Read current state first with `([^`]+)`/.exec(configure.message ?? "")?.[1];
-    expect(show, configure.message).toBe("bun .claude/tools/aidlc.ts config models --show --json");
-    const land = "bun .claude/tools/aidlc.ts config models --preset thorough --local --yes";
+    expect(show, configure.message).toBe(withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --show --json"));
+    const land = withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --preset thorough --local --yes");
     for (const command of [show as string, land]) {
       const guarded = guardBash(proj, command);
       expect(guarded.code, `${command}\n${guarded.stderr}`).toBe(0);
@@ -496,7 +441,7 @@ describe("the engine asks for Plan Approval", () => {
     askFor(proj);
     expect(statusLine(proj)).toBe("Awaiting your approval on the code plan");
     // They chose to edit the files themselves: the work waits on their edit.
-    reply(proj, "/aidlc 3");
+    replyAndRecord(proj, "/aidlc 3", "I'll edit the files");
     expect(next(proj).plan_approval?.editing).toBe(true);
     expect(statusLine(proj)).toBe("Waiting for you to finish editing the code plan");
     const units = unitProject("unit-b", "unit-a");
@@ -504,6 +449,36 @@ describe("the engine asks for Plan Approval", () => {
     writePlan(units, "", "unit-a");
     expect(next(units).ask_type).toBe("plan-approval");
     expect(statusLine(units)).toBe("Awaiting your approval on the code plan for unit-b");
+  });
+
+  test("--status for a named piece of work reads that work's code plan question", () => {
+    const statusLine = (proj: string, target: string[]): string => {
+      const result = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc-utility.ts"), "status", ...target, "--project-dir", proj], {
+        encoding: "utf-8",
+        env: { ...process.env, AIDLC_UNATTENDED: "0" },
+      });
+      expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+      return /^Status:\s+(.*)$/m.exec(result.stdout ?? "")?.[1] ?? "";
+    };
+    const proj = project();
+    next(proj);
+    askFor(proj);
+    // Other work here, not selected and with no plan question of its own.
+    const other = "fixture-other-0000000000000002";
+    const intents = intentsDirOf(proj);
+    mkdirSync(join(intents, other), { recursive: true });
+    writeFileSync(join(intents, other, "aidlc-state.md"), readFileSync(seededStateFile(proj), "utf-8")
+      .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: requirements-analysis"), "utf-8");
+    const registry = JSON.parse(readFileSync(join(intents, "intents.json"), "utf-8"));
+    registry.push({ uuid: "00000000-0000-7000-8000-000000000002", slug: "fixture-other", dirName: other, status: "in-flight" });
+    writeFileSync(join(intents, "intents.json"), `${JSON.stringify(registry, null, 2)}\n`, "utf-8");
+    expect(statusLine(proj, ["--intent", DEFAULT_RECORD_DIR])).toBe("Awaiting your approval on the code plan");
+    expect(statusLine(proj, ["--space", "default"])).toBe("Awaiting your approval on the code plan");
+    expect(statusLine(proj, ["--intent", other])).not.toContain("code plan");
+    replyAndRecord(proj, "/aidlc 3", "I'll edit the files");
+    expect(next(proj).plan_approval?.editing).toBe(true);
+    expect(statusLine(proj, ["--intent", DEFAULT_RECORD_DIR])).toBe("Waiting for you to finish editing the code plan");
+    expect(statusLine(proj, ["--intent", other])).not.toContain("code plan");
   });
 
   test("a stage without a plan is planned first; a ready plan is asked for with its summary", () => {
@@ -516,7 +491,9 @@ describe("the engine asks for Plan Approval", () => {
     // stage's dispatched mode and handed the plan to the developer, which the
     // guard refused), and the person hears who does what.
     expect(planning.mode).toBe("inline");
-    expect(planning.narration).toBe("Writing the code plan for Code Generation (stage 21 of 30) first; the developer builds from it.");
+    // The record's cursor is past User Stories to Infrastructure Design, never
+    // started, so the count leaves them out, as a plan switch's line does.
+    expect(planning.narration).toBe("Writing the code plan for Code Generation (stage 11 of 20) first; the developer builds from it.");
 
     const ask = askFor(proj);
     expect(ask.question).toBe("Approve the code plan?");
@@ -555,7 +532,7 @@ describe("the engine asks for Plan Approval", () => {
       .toBe(0);
     // So does a person's request for `next --request-file`, directly inside the
     // project's request-text folder, the only place the engine reads it.
-    const requestText = join(proj, "aidlc", ".aidlc-request-text");
+    const requestText = join(proj, "aidlc", ".aidlc-engine", "request-text");
     expect(guardWrite(proj, join(requestText, "request.txt")).code).toBe(0);
     expect(guardWrite(proj, join(requestText, "nested", "request.txt")).code).toBe(2);
     expect(guardWrite(proj, join(requestText, "..", "aidlc-state.md")).code).toBe(2);
@@ -589,6 +566,58 @@ describe("the engine asks for Plan Approval", () => {
       expect(side.code, side.stderr).toBe(0);
     });
   }
+
+  // In a workspace whose repo folder has a space, the plan's files in that repo
+  // are its build as they are in any other repo: they wait, and a file the
+  // plan does not name goes through.
+  test("while the plan waits, its files in a repo named with a space wait, as in any repo", () => {
+    const proj = project("strict");
+    const registry = join(proj, "aidlc", "spaces", "default", "intents", "intents.json");
+    const rows = JSON.parse(readFileSync(registry, "utf-8"));
+    rows[0].repos = ["api", "my lib"];
+    writeFileSync(registry, `${JSON.stringify(rows, null, 2)}\n`);
+    for (const repo of ["api", "my lib"]) {
+      mkdirSync(join(proj, repo, "src"), { recursive: true });
+      writeFileSync(join(proj, repo, "src", "greet.py"), "def greet(name):\n    return name\n");
+      for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]]) {
+        expect(spawnSync("git", args, { cwd: join(proj, repo), encoding: "utf-8" }).status).toBe(0);
+      }
+    }
+    writePlan(proj, "- [ ] Step 2: change `my lib/src/greet.py` and api/src/greet.py\n");
+    const directive = next(proj);
+    expect(directive.ask_type, JSON.stringify(directive)).toBe("plan-approval");
+    for (const path of [join(proj, "my lib", "src", "greet.py"), join(proj, "api", "src", "greet.py")]) {
+      expect(guardWrite(proj, path).code, path).toBe(2);
+    }
+    for (const path of [join(proj, "my lib", "notes.md"), join(proj, "api", "notes.md")]) {
+      const result = guardWrite(proj, path);
+      expect(result.code, `${path}\n${result.stderr}`).toBe(0);
+    }
+  });
+
+  // A repo whose name ends another's after a space ("lib" beside "my lib") is
+  // its own: the plan's "my lib/src/greet.py" names nothing in "lib", so a file
+  // there the person asks to change goes through while the plan waits.
+  test("while the plan waits, a file in \"lib\" beside \"my lib\" is not the plan's own", () => {
+    const proj = project("strict");
+    const registry = join(proj, "aidlc", "spaces", "default", "intents", "intents.json");
+    const rows = JSON.parse(readFileSync(registry, "utf-8"));
+    rows[0].repos = ["lib", "my lib"];
+    writeFileSync(registry, `${JSON.stringify(rows, null, 2)}\n`);
+    for (const repo of ["lib", "my lib"]) {
+      mkdirSync(join(proj, repo, "src"), { recursive: true });
+      writeFileSync(join(proj, repo, "src", "greet.py"), "def greet(name):\n    return name\n");
+      for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "init"]]) {
+        expect(spawnSync("git", args, { cwd: join(proj, repo), encoding: "utf-8" }).status).toBe(0);
+      }
+    }
+    writePlan(proj, "- [ ] Step 2: change `my lib/src/greet.py`\n");
+    const directive = next(proj);
+    expect(directive.ask_type, JSON.stringify(directive)).toBe("plan-approval");
+    expect(guardWrite(proj, join(proj, "my lib", "src", "greet.py")).code).toBe(2);
+    const other = guardWrite(proj, join(proj, "lib", "src", "greet.py"));
+    expect(other.code, other.stderr).toBe(0);
+  });
 
   // K6c on Kiro IDE: the plan is written and the agent writes the person's
   // standing notify line in the same batch as the `next` that asks the plan
@@ -653,7 +682,10 @@ describe("the engine asks for Plan Approval", () => {
   test("the agent records the approval it read from their words, and the next `next` builds", () => {
     const proj = project();
     askFor(proj);
-    expect(reply(proj, "yes")).toBe("");
+    // The hook names the kept message for the agent and reads nothing into it.
+    const said = reply(proj, "yes");
+    expect(said).toContain("--message");
+    expect(said).not.toMatch(/Approve|yes/);
     expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
     const recorded = answer(proj, "Approve Plan");
     expect(recorded.code, recorded.message).toBe(0);
@@ -792,15 +824,56 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).kind).toBe("parked");
   });
 
-  test("an exact pick is recorded by the hook; the agent recording it too is fine, and a different choice is refused", () => {
+  // #4065: the plan question shown in Portuguese or Japanese is answered by
+  // the number or the label as shown; the number names the choice the engine
+  // offered there, and the English label still does.
+  test.each([
+    ["1", "1"], ["1. Aprovar o plano", "1"], ["1。計画を承認", "1。"], ["Approve Plan", "Approve Plan"],
+    ["1. Approve Plan", "1. Approve Plan"],
+  ])("a reply of %s approves the plan", (words, details) => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, words);
+    const recorded = answer(proj, details);
+    expect(recorded.code, recorded.message).toBe(0);
+    expect(recorded.message).toContain('Recorded "Approve Plan"');
+    expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
+    expect(auditText(proj)).toContain(`**Person Reply**: ${words}`);
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
+  });
+
+  test("a change asked for by number in Portuguese reaches the revision with what to change", () => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "2. Solicitar alterações: renomear slugify para toSlug");
+    const recorded = answer(proj, "2: renomear slugify para toSlug");
+    expect(recorded.code, recorded.message).toBe(0);
+    expect(recorded.message).toContain('Recorded "Request Changes"');
+    expect(next(proj).plan_approval).toEqual({ status: "revise", feedback: "renomear slugify para toSlug" });
+  });
+
+  // Words after the number other than its English label are not read: "1. Solicitar
+  // alterações" (Request Changes) must never record Approve Plan.
+  test.each(["4", "2. Approve Plan", "Aprovar o plano", "1. Solicitar alterações", "1. Aprovar o plano", "option 1"])("--details %s records nothing: the agent reads it or asks them", (details) => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "sim");
+    const refused = answer(proj, details);
+    expect(refused.code).not.toBe(0);
+    expect(refused.message).toContain("does not name a choice");
+    expect(refused.message).toContain("never ask them to type the English label");
+    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
+  });
+
+  test("a typed pick records nothing at the hook; the agent's record approves, and recording it again is fine", () => {
     const proj = project();
     askFor(proj);
     reply(proj, "1");
+    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
+    const recorded = answer(proj, "Approve Plan");
+    expect(recorded.code, recorded.message).toBe(0);
     expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
     expect(answer(proj, "Approve Plan").message).toContain("already recorded");
-    const overruled = answer(proj, "Request Changes");
-    expect(overruled.code).not.toBe(0);
-    expect(overruled.message).toContain('The person picked "Approve Plan"');
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
@@ -821,29 +894,31 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  test("an exact pick typed after /aidlc is recorded at once, and its words lead straight to the build", () => {
+  test("a pick typed after /aidlc is the agent's to read: next hands it the record step, and its record leads to the build", () => {
     const proj = project();
     askFor(proj);
     reply(proj, "/aidlc 1");
-    expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
+    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
     const read = next(proj, ["1"]);
     expect(read.kind, JSON.stringify(read)).toBe("print");
-    expect(read.message).toContain("it is recorded");
+    expect(read.message).toContain("--checkpoint plan-approval");
+    const recorded = answer(proj, "Approve Plan");
+    expect(recorded.code, recorded.message).toBe(0);
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
   // The person's latest pick stands: a Request Changes after an exact approval
   // is never reported as recorded while the approval builds.
-  test("a later Request Changes after an exact approval names the step that brings the plan back", () => {
+  test("a later Request Changes after a recorded approval names the step that brings the plan back", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "/aidlc 1");
+    replyAndRecord(proj, "/aidlc 1", "Approve Plan");
     expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
     reply(proj, "/aidlc Request Changes");
     const read = next(proj, ["Request", "Changes"]);
     expect(read.kind, JSON.stringify(read)).toBe("print");
     expect(read.message).not.toContain("it is recorded");
-    expect(read.message).toContain("--details 'Review the plan'");
+    expect(read.message).toContain('"Review the plan" brings the question back');
     const reviewed = answer(proj, "Review the plan");
     expect(reviewed.code, reviewed.message).toBe(0);
     const again = next(proj);
@@ -853,16 +928,15 @@ describe("the engine asks for Plan Approval", () => {
 
   // "I'll edit the files" after an answer is their latest word too: the
   // question waits in edit mode, with nothing built, until they say done.
-  test("I'll edit the files after an exact approval opens edit mode before anything is built", () => {
+  test("I'll edit the files after a recorded approval opens edit mode before anything is built", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "/aidlc 1");
+    replyAndRecord(proj, "/aidlc 1", "Approve Plan");
     expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
     reply(proj, "/aidlc 3");
     const read = next(proj, ["3"]);
     expect(read.kind, JSON.stringify(read)).toBe("print");
-    expect(read.message).toContain(`--details "I'll edit the files"`);
-    expect(read.message).not.toContain("Review the plan");
+    expect(read.message).toContain("--checkpoint plan-approval");
     const edit = answer(proj, "I'll edit the files");
     expect(edit.code, edit.message).toBe(0);
     const again = next(proj);
@@ -874,7 +948,7 @@ describe("the engine asks for Plan Approval", () => {
   test("I'll edit the files with no reply after the recorded answer changes nothing", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "/aidlc 1");
+    replyAndRecord(proj, "/aidlc 1", "Approve Plan");
     expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
     const early = answer(proj, "I'll edit the files");
     expect(early.code).not.toBe(0);
@@ -885,8 +959,8 @@ describe("the engine asks for Plan Approval", () => {
   test("I'll edit the files after Request Changes opens edit mode", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "/aidlc 2");
-    reply(proj, "/aidlc 3");
+    replyAndRecord(proj, "/aidlc 2", "Request Changes");
+    replyAndRecord(proj, "/aidlc 3", "I'll edit the files");
     const again = next(proj);
     expect(again.kind, JSON.stringify(again)).toBe("ask");
     expect(again.plan_approval?.editing).toBe(true);
@@ -910,19 +984,41 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  // "Approve it, and turn the sensors off": the agent records the approval
-  // first, then runs the setter with their words and no chat it can name. The
-  // approval their reply led to leaves the setting it also asked for theirs.
-  test("an approval and a setting in one reply: the approval recorded first, the setting is still theirs", () => {
+  // "Approve it, and turn the sensors off": the setting rides the answer, or
+  // goes first, or follows it while that reply is in hand
+  // (t-setting-rides-approval). Once the person has said more, the message that
+  // gave the approval stands for no setting (t-setting-spent-message).
+  test("an approval and a setting in one reply: riding the answer, the setting is theirs; once they say more, refused", () => {
     const proj = project();
     askFor(proj);
     const words = "approve it, and turn the sensors off";
     reply(proj, words);
+    const id = turnId(proj);
     // The approval row lands in a later second than their reply.
     Bun.sleepSync(1100);
-    const approved = answer(proj, "Approve Plan");
+    const approved = answer(proj, "Approve Plan", ["--sensors", "off"]);
     expect(approved.code, approved.message).toBe(0);
-    const set = spawnSync(BUN, [DISPATCHER, "engine", "config", "set", "sensors", "off", "--person-words", words, "--project-dir", proj], {
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toContain("- **Sensors**: off (set by you)");
+    reply(proj, "thanks");
+    const set = spawnSync(BUN, [DISPATCHER, "engine", "config", "set", "sensors", "on", "--message", id, "--project-dir", proj], {
+      cwd: proj,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(set.status).not.toBe(0);
+    expect(`${set.stdout}${set.stderr}`).not.toContain(id);
+  });
+
+  // The other order: the setter naming their message runs first, as the plan
+  // question's own step says for a setting beside the answer. The setting takes
+  // nothing of the reply away, so the approval in it still records.
+  test("an approval and a setting in one reply: the setting run first, the approval still records", () => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "approve it, and turn the sensors off");
+    const id = turnId(proj);
+    const set = spawnSync(BUN, [DISPATCHER, "engine", "config", "set", "sensors", "off", "--message", id, "--project-dir", proj], {
       cwd: proj,
       env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
       encoding: "utf-8",
@@ -930,6 +1026,9 @@ describe("the engine asks for Plan Approval", () => {
     });
     expect(set.status, `${set.stdout}${set.stderr}`).toBe(0);
     expect(readFileSync(seededStateFile(proj), "utf-8")).toContain("- **Sensors**: off (set by you)");
+    const approved = answer(proj, "Approve Plan");
+    expect(approved.code, approved.message).toBe(0);
+    expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
   });
 
   test("Guard Policy off typed before a plan choice lands on this work through the setter, which then builds", () => {
@@ -958,7 +1057,7 @@ describe("the engine asks for Plan Approval", () => {
   test("an answer from another chat on the same work counts", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "Approve Plan", OTHER_SESSION);
+    replyAndRecord(proj, "Approve Plan", "Approve Plan", OTHER_SESSION);
     expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
@@ -966,7 +1065,8 @@ describe("the engine asks for Plan Approval", () => {
   // No host hands the hook dismissal text (measured on Claude Code and Codex,
   // 2026-10-12): a reply that is only "cancel" is the person's word. Kept, the
   // agent reads it and records the choice it read; dropped, the engine said they
-  // had not replied and the agent asked the same question again.
+  // had not replied and the agent asked the same question again. It names no
+  // change, so the revision asks what should change.
   test("a reply that is only 'cancel' is kept, and the agent's reading of it is recorded with their word", () => {
     const proj = project();
     askFor(proj);
@@ -974,15 +1074,16 @@ describe("the engine asks for Plan Approval", () => {
     const recorded = answer(proj, "Request Changes");
     expect(recorded.code, recorded.message).toBe(0);
     expect(recorded.message).toContain('Recorded "Request Changes"');
-    expect(auditText(proj)).toContain("**User Input**: cancel");
-    expect(next(proj).plan_approval).toEqual({ status: "revise", feedback: "cancel" });
+    expect(auditText(proj)).toContain("**Person Reply**: cancel");
+    expect(auditText(proj)).not.toContain("**User Input**: cancel");
+    expect(next(proj).plan_approval).toEqual({ status: "revise" });
   });
 
   test("Request Changes in the person's words reaches the revision, and a revised plan is asked about again", () => {
     const proj = project();
     askFor(proj);
     reply(proj, "rename slugify to toSlug");
-    expect(answer(proj, "Request Changes").message).toContain('Recorded "Request Changes"');
+    expect(answer(proj, "Request Changes: rename slugify to toSlug").message).toContain('Recorded "Request Changes"');
     const revise = next(proj);
     expect(revise.kind).toBe("run-stage");
     expect(revise.plan_approval).toEqual({ status: "revise", feedback: "rename slugify to toSlug" });
@@ -1043,7 +1144,7 @@ describe("the engine asks for Plan Approval", () => {
       expect(next(proj).ask_type).toBe("plan-approval");
       expect(answer(proj, "Request Changes", [], SESSION).message).toContain("has not replied to the plan question");
       expect(answer(proj, "Approve Plan", [], SESSION).message).toContain("has not replied to the plan question");
-      reply(proj, "1");
+      replyAndRecord(proj, "1", "Approve Plan");
       expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
     });
   }
@@ -1055,14 +1156,14 @@ describe("the engine asks for Plan Approval", () => {
     writePlan(proj);
     const words = "/aidlc go back to code generation: also accept -S as a short form of --shout";
     reply(proj, words);
-    const opening = listMessages(proj).find((m) => m.session === SESSION && m.text === words);
+    const opening = listMessages(proj).find((m) => m.session === SESSION && personsWordsText(m.text) === words);
     expect(opening).toBeDefined();
     const { id: _id, ...rest } = opening!;
-    saveMessage(proj, { ...rest, text: "also make it blue", words: "also make it blue" });
+    saveMessage(proj, { ...rest, picker: null, text: "also make it blue", words: "also make it blue" });
     expect(next(proj).ask_type).toBe("plan-approval");
     expect(answer(proj, "Request Changes", [], SESSION).message).toContain("has not replied to the plan question");
     expect(answer(proj, "Request Changes", ["--message", opening!.id], SESSION).message).toContain('Recorded "Request Changes"');
-    expect(auditText(proj)).toContain("**User Input**: go back to code generation: also accept -S as a short form of --shout");
+    expect(auditText(proj)).toContain("**Person Reply**: go back to code generation: also accept -S as a short form of --shout");
   });
 
   // The agent may word the picker its own way: the pick counts by the choices
@@ -1135,6 +1236,43 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
+  // A note the person adds in Codex's box comes back as a second entry beside
+  // their pick: still one pick, so the plan is approved, not asked again.
+  test("a Codex picker pick with the person's note approves the plan", () => {
+    const proj = project();
+    const ask = askFor(proj);
+    cpSync(join(REPO_ROOT, "dist", "codex", ".codex"), join(proj, ".codex"), { recursive: true });
+    const session = "codex-plan-approval-session-note";
+    writeSessionPidEntry(proj, process.pid, session);
+    const result = spawnSync(BUN, [join(proj, ".codex", "hooks", "aidlc-codex-adapter.ts"), "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse",
+        session_id: session,
+        turn_id: "codex-turn-note",
+        cwd: proj,
+        tool_name: "request_user_input",
+        tool_input: {
+          questions: [{
+            id: "plan",
+            question: ask.question,
+            options: ["Approve Plan (Recommended)", "Request Changes", "I'll edit the files"],
+          }],
+        },
+        tool_response: JSON.stringify({
+          answers: { plan: { answers: ["Approve Plan (Recommended)", "user_note: keep the old helper"] } },
+        }),
+        tool_use_id: "request-codex-turn-note",
+      }),
+      env: { ...process.env, AIDLC_UNATTENDED: undefined, CLAUDE_PROJECT_DIR: undefined } as NodeJS.ProcessEnv,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
+  });
+
   // In a conversation that is not in English the question is translated, and
   // the choice labels stay exactly as given, so the pick still records.
   test("a Codex picker pick under a translated question approves the plan", () => {
@@ -1170,10 +1308,39 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
+  // Codex's other box (request_user_input_async) sends the answer back as a
+  // new prompt in its own reply envelope, the agent's question beside it
+  // (captured live on Codex CLI 0.164.0). The plan question keeps the answer
+  // alone, as the words of a reply typed in the chat.
+  test("an answer in Codex's async question box answers the plan question in the person's own words", () => {
+    const proj = project();
+    askFor(proj);
+    cpSync(join(REPO_ROOT, "dist", "codex", ".codex"), join(proj, ".codex"), { recursive: true });
+    writeSessionPidEntry(proj, process.pid, SESSION);
+    const reply = "<send_user_message_question_reply>\n" + JSON.stringify([{
+      answer: "Approve Plan",
+      question: "Approve the code plan? It builds slugify for titles and adds three unit tests.",
+      questionItemId: JSON.stringify(["request_user_input_async", "call_e67db833bc2f5fc8811b5c62c85d35f2", 0]),
+    }]) + "\n</send_user_message_question_reply>";
+    const result = spawnSync(BUN, [join(proj, ".codex", "hooks", "aidlc-codex-adapter.ts"), "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, turn_id: "codex-async-turn", cwd: proj, prompt: reply }),
+      env: { ...process.env, AIDLC_UNATTENDED: undefined, CLAUDE_PROJECT_DIR: undefined } as NodeJS.ProcessEnv,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const recorded = answer(proj, "Approve Plan");
+    expect(recorded.code, recorded.message).toBe(0);
+    expect(auditText(proj)).toContain("**Person Reply**: Approve Plan\n");
+    expect(auditText(proj)).not.toContain("send_user_message_question_reply");
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
+  });
+
   test("a question records nothing; the agent answers it, and their next reply decides", () => {
     const proj = project();
     askFor(proj);
-    expect(reply(proj, "what does step 1 do?")).toBe("");
+    expect(reply(proj, "what does step 1 do?")).not.toContain("step 1");
     expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
     expect(next(proj).ask_type).toBe("plan-approval");
     reply(proj, "ok, go ahead");
@@ -1213,12 +1380,13 @@ describe("the engine asks for Plan Approval", () => {
 
   // The person edits the plan files, then hands the plan back in their own words.
   // Their reply is kept; the agent reads which answer it is. The refusal and the
-  // edit-mode question name the answer to record, so nobody goes round: the
-  // answer, the write and next, and the plan is the agent's, with their words.
-  test("edit mode: the person hands the plan back; the refusal names the answer to record, and their words are the change", () => {
+  // edit-mode question name the answer to record, with a place for what they
+  // asked of the plan, so nobody goes round: the answer, the write and next,
+  // and the plan is the agent's, with what they asked.
+  test("edit mode: the person hands the plan back; the refusal names the answer to record, with what they asked of the plan", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "I'll edit the files");
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
     expect(next(proj).plan_approval.editing).toBe(true);
     const planPath = join(stageDir(proj), "code-generation-plan.md");
     // Before they reply, the files are theirs.
@@ -1229,21 +1397,22 @@ describe("the engine asks for Plan Approval", () => {
     reply(proj, "you finish it");
     const handedBack = guardWrite(proj, planPath);
     expect(handedBack.code).toBe(2);
-    expect(handedBack.stderr).toContain('answer --stage code-generation --checkpoint plan-approval --details "Request Changes"');
+    expect(handedBack.stderr).toContain(
+      "answer --stage code-generation --checkpoint plan-approval --details 'Request Changes: <what they asked of the plan>'");
     expect(handedBack.stderr).toContain('--details "Approve Plan"');
     const asked = next(proj);
     expect(asked.plan_approval.editing).toBe(true);
-    expect(String(asked.plan_approval.note)).toContain('--details "Request Changes"');
-    const recorded = answer(proj, "Request Changes");
+    expect(String(asked.plan_approval.note)).toContain("--details 'Request Changes: <what they asked of the plan>'");
+    const recorded = answer(proj, "Request Changes: finish the plan");
     expect(recorded.code, recorded.message).toBe(0);
     expect(guardWrite(proj, planPath).code).toBe(0);
-    expect(next(proj).plan_approval).toEqual({ status: "revise", feedback: "you finish it" });
+    expect(next(proj).plan_approval).toEqual({ status: "revise", feedback: "finish the plan" });
   });
 
   test("edit mode: the agent cannot touch the files, and done approves them as the person left them", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "I'll edit the files");
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
     const editing = next(proj);
     expect(editing.kind).toBe("ask");
     expect(editing.plan_approval.editing).toBe(true);
@@ -1261,7 +1430,7 @@ describe("the engine asks for Plan Approval", () => {
   test("edit mode: what the person wrote in the questions file is read by the agent and recorded", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "3");
+    replyAndRecord(proj, "3", "I'll edit the files");
     const path = join(stageDir(proj), "code-generation-questions.md");
     writeFileSync(
       path,
@@ -1276,18 +1445,16 @@ describe("the engine asks for Plan Approval", () => {
   test("edit mode: a Testing Contract the edit broke is repaired, then asked about once", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "I'll edit the files");
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
     const planPath = join(stageDir(proj), "code-generation-plan.md");
     writeFileSync(planPath, readFileSync(planPath, "utf-8").replace('"version": 1', '"version": 1,,'), "utf-8");
     reply(proj, "done");
     expect(answer(proj, "Approve Plan").message).toContain("broke the Testing Contract block");
-    const repair = next(proj);
-    expect(repair.kind).toBe("run-stage");
-    expect(repair.plan_approval.status).toBe("repair");
-    writePlan(proj, "- [ ] Step 2: handle unicode\n");
+    // The engine writes the contract back itself: no repair step for the agent.
     const ask = next(proj);
-    expect(ask.kind).toBe("ask");
+    expect(ask.kind, JSON.stringify(ask)).toBe("ask");
     expect(ask.question).toBe("I repaired the plan's Testing Contract (the test rules your build follows). Build your edited plan?");
+    expect(readFileSync(planPath, "utf-8")).toContain(renderTestingContract(resolveTestingPosture(proj)));
   });
 
   // The person's stop holds even when the plan they approved needs repair
@@ -1295,7 +1462,7 @@ describe("the engine asks for Plan Approval", () => {
   test("edit mode: approve and stop parks even when the Testing Contract needs repair", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "I'll edit the files");
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
     const planPath = join(stageDir(proj), "code-generation-plan.md");
     writeFileSync(planPath, readFileSync(planPath, "utf-8").replace('"version": 1', '"version": 1,,'), "utf-8");
     reply(proj, "done, and let's stop for today");
@@ -1305,15 +1472,15 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).kind).toBe("parked");
     const unpark = spawnSync(BUN, [STATE, "unpark", "--project-dir", proj], { encoding: "utf-8" });
     expect(unpark.status, unpark.stderr).toBe(0);
-    const repair = next(proj);
-    expect(repair.kind).toBe("run-stage");
-    expect(repair.plan_approval.status).toBe("repair");
+    const ask = next(proj);
+    expect(ask.kind, JSON.stringify(ask)).toBe("ask");
+    expect(ask.question).toBe("I repaired the plan's Testing Contract (the test rules your build follows). Build your edited plan?");
   });
 
   test("after approval, code that moved elsewhere gives no new question even under strict", () => {
     const proj = project("strict");
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     writeFileSync(join(proj, "src", "other.ts"), "export const other = 1;\n", "utf-8");
     const build = next(proj);
     expect(build.kind).toBe("run-stage");
@@ -1323,7 +1490,7 @@ describe("the engine asks for Plan Approval", () => {
   test("under strict, a plan edited after approval is asked about again", () => {
     const proj = project("strict");
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     writePlan(proj, "- [ ] Step 2: add a fast path\n");
     expect(next(proj).kind).toBe("ask");
   });
@@ -1334,7 +1501,7 @@ describe("the engine asks for Plan Approval", () => {
   test.each(["relaxed", "off"] as const)("under %s, a note or new line endings in the answered questions file keep the approval", (policy) => {
     const proj = project(policy);
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     const path = join(stageDir(proj), "code-generation-questions.md");
     writeFileSync(path, `${readFileSync(path, "utf-8").replace(/\n/g, "\r\n")}\r\nNote: checked with the team.\r\n`, "utf-8");
     const build = next(proj);
@@ -1345,7 +1512,7 @@ describe("the engine asks for Plan Approval", () => {
   test("under strict, a note added to the answered questions file is asked about again", () => {
     const proj = project("strict");
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     const path = join(stageDir(proj), "code-generation-questions.md");
     writeFileSync(path, `${readFileSync(path, "utf-8")}\nNote: checked with the team.\n`, "utf-8");
     expect(next(proj).kind).toBe("ask");
@@ -1354,13 +1521,13 @@ describe("the engine asks for Plan Approval", () => {
   test("'review the plan' after approval asks again before anything is built", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     reply(proj, "review the plan first");
     expect(answer(proj, "Review the plan").message).toContain("wants to review the plan");
     const ask = next(proj);
     expect(ask.kind).toBe("ask");
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
@@ -1480,16 +1647,15 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  // An exact pick stands until the person replies again; then their newer
-  // reply decides, as the agent reads it.
-  test("an exact Request Changes pick is refused as an approval until the person replies again", () => {
+  // The agent's Request Changes stands until the person replies again; then
+  // their newer reply decides, as the agent reads it.
+  test("a recorded Request Changes is refused as an approval until the person replies again", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "2");
+    replyAndRecord(proj, "2", "Request Changes");
     expect(next(proj).plan_approval.status).toBe("revise");
     const refused = answer(proj, "Approve Plan");
     expect(refused.code).not.toBe(0);
-    expect(refused.message).toContain('The person picked "Request Changes" for this plan and has not replied since');
     reply(proj, "ok, thanks");
     const read = answer(proj, "Approve Plan");
     expect(read.code, read.message).toBe(0);
@@ -1499,7 +1665,7 @@ describe("the engine asks for Plan Approval", () => {
   test("\"2\" then \"actually, approve it\": the agent records Approve Plan with no second question", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "2");
+    replyAndRecord(proj, "2", "Request Changes");
     reply(proj, "actually, approve it");
     const recorded = answer(proj, "Approve Plan");
     expect(recorded.code, recorded.message).toBe(0);
@@ -1508,21 +1674,23 @@ describe("the engine asks for Plan Approval", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  test("\"2\" then \"1\": the second exact pick is recorded straight away, with no step for the agent", () => {
+  test("\"2\" then \"1\": the agent reads each reply, and its Approve Plan on the second is recorded", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "2");
-    reply(proj, "1");
+    replyAndRecord(proj, "2", "Request Changes");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  test("\"2\" and no newer reply: an approval record is refused, before and after next", () => {
+  // No tool holds the agent to a reading of "2": its Request Changes is
+  // recorded, and an approval with no newer reply of theirs is not.
+  test("\"2\" read as Request Changes, and no newer reply: an approval record is refused, before and after next", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "2");
-    expect(answer(proj, "Approve Plan").message).toContain('The person picked "Request Changes" for this plan');
+    replyAndRecord(proj, "2", "Request Changes");
+    expect(answer(proj, "Approve Plan").code).not.toBe(0);
     expect(next(proj).plan_approval.status).toBe("revise");
-    expect(answer(proj, "Approve Plan").message).toContain('The person picked "Request Changes" for this plan');
+    expect(answer(proj, "Approve Plan").code).not.toBe(0);
     expect(evaluateCodeGenerationApproval(proj, { unit: null }).ok).toBe(false);
   });
 
@@ -1532,7 +1700,7 @@ describe("the engine asks for Plan Approval", () => {
   test("a rejected gate sends the approved plan back with the person's words, then asks about the revised plan", () => {
     const proj = project("strict");
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     appendAuditEntry("GATE_REJECTED", {
       Stage: "code-generation", "User Input": "Request Changes", Feedback: "log every slug",
@@ -1549,7 +1717,7 @@ describe("the engine asks for Plan Approval", () => {
   test("under relaxed, the plan revised for their own change request builds with no second question", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     appendAuditEntry("GATE_REJECTED", {
       Stage: "code-generation", "User Input": "Request Changes", Feedback: "log every slug",
@@ -1561,122 +1729,6 @@ describe("the engine asks for Plan Approval", () => {
     expect(build.plan_approval?.status).toBe("approved");
   });
 });
-
-// Code Generation's rules can be too big for one message (large org, team, or
-// project memory, or a harness with a small message budget). The build then
-// arrives as numbered rule parts the agent fetches one after another. How many
-// parts the rules need must never change what the person is asked.
-function withRulesInParts(proj: string): string {
-  appendFileSync(
-    join(proj, "aidlc", "spaces", "default", "memory", "org.md"),
-    Array.from({ length: 180 }, (_, i) => `\n## Team practice ${i}\n\n${"x".repeat(320)}\n`).join(""),
-    "utf-8",
-  );
-  return proj;
-}
-
-// A feature workflow at Code Generation, where the plan and build are per Unit.
-function unitProject(...units: string[]): string {
-  const proj = createOrchestrationTestProject();
-  created.push(proj);
-  writeFileSync(seededStateFile(proj), `# AI-DLC State Tracking
-
-## Project Information
-- **Project**: Per-Unit build
-- **Project Type**: Greenfield
-- **Scope**: feature
-- **State Version**: 8
-- **Skeleton Stance**: off
-- **Guard Policy**: relaxed (set by you)
-
-## Scope Configuration
-- **Stages to Execute**: all
-- **Stages to Skip**: none
-- **Depth**: Standard
-- **Test Strategy**: Minimal
-
-## Stage Progress
-
-### CONSTRUCTION PHASE
-- [x] functional-design \u2014 EXECUTE
-- [x] nfr-requirements \u2014 EXECUTE
-- [x] nfr-design \u2014 EXECUTE
-- [x] infrastructure-design \u2014 EXECUTE
-- [-] code-generation \u2014 EXECUTE
-- [ ] build-and-test \u2014 EXECUTE
-
-## Current Status
-- **Lifecycle Phase**: CONSTRUCTION
-- **Current Stage**: code-generation
-- **Status**: Running
-`, "utf-8");
-  seedBoltDag(proj, units);
-  mkdirSync(join(proj, "src"), { recursive: true });
-  writeFileSync(join(proj, "src", "base.ts"), "export const base = true;\n", "utf-8");
-  return proj;
-}
-
-/** One engine call, exactly as the agent makes it: no rule part is followed. */
-function engineCall(proj: string, args: string[]): Emitted & { part?: number; receipt?: string } {
-  const result = spawnSync(BUN, [ORCHESTRATE, ...args, "--project-dir", proj], {
-    cwd: proj,
-    env: { ...process.env, AIDLC_UNATTENDED: "0" },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  expect(result.status, result.stderr).toBe(0);
-  return JSON.parse(result.stdout.trim());
-}
-
-/** `next`, then every rule part, to the directive after them. */
-function nextThroughParts(proj: string): { directive: Emitted; parts: number } {
-  const result = runOrchestrateNext(ORCHESTRATE, proj, [], {
-    env: { ...process.env, AIDLC_UNATTENDED: "0" },
-  });
-  expect(result.status, result.out).toBe(0);
-  return { directive: result.directive as unknown as Emitted, parts: result.steering.length };
-}
-
-function posture(
-  proj: string,
-  verb: "brief" | "begin",
-  unit: string | null,
-): { status: number | null; stdout: string; stderr: string } {
-  return spawnSync(BUN, [
-    join(AIDLC_SRC, "tools", "aidlc-testing-posture.ts"), verb,
-    ...(unit ? ["--unit", unit] : ["--stage-level"]), "--project-dir", proj,
-  ], {
-    cwd: proj,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-}
-
-function guardDispatch(proj: string, prompt: string): { code: number; stderr: string } {
-  const result = spawnSync(BUN, [GUARD], {
-    cwd: proj,
-    input: JSON.stringify({
-      hook_event_name: "PreToolUse",
-      session_id: SESSION,
-      cwd: proj,
-      tool_name: "Agent",
-      tool_input: { subagent_type: "aidlc-developer-agent", prompt },
-    }),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
-    encoding: "utf-8",
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-  });
-  return { code: result.status ?? -1, stderr: result.stderr ?? "" };
-}
-
-/** Whether code generation has started: an approval receipt crossed into generation. */
-function generationStarted(proj: string): boolean {
-  const dir = dirname(planApprovalRuntimeFile(proj, "probe"));
-  if (!existsSync(dir)) return false;
-  return readdirSync(dir).filter((name) => name.endsWith(".json"))
-    .some((name) => /"status":\s*"generation"/.test(readFileSync(join(dir, name), "utf-8")));
-}
 
 describe("when the stage rules arrive in parts", () => {
   for (const unit of [null, "unit-2"]) {
@@ -1719,7 +1771,7 @@ describe("when the stage rules arrive in parts", () => {
   test("under strict, a plan edited after approval is asked about again", () => {
     const proj = withRulesInParts(project("strict"));
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(nextThroughParts(proj).directive.plan_approval).toEqual({ status: "approved" });
     writePlan(proj, "- [ ] Step 2: add a fast path\n");
     expect(next(proj).kind).toBe("ask");
@@ -1730,7 +1782,7 @@ describe("when the stage rules arrive in parts", () => {
     const proj = withRulesInParts(project());
     askFor(proj);
     reply(proj, "rename slugify to toSlug");
-    expect(answer(proj, "Request Changes").message).toContain('Recorded "Request Changes"');
+    expect(answer(proj, "Request Changes: rename slugify to toSlug").message).toContain('Recorded "Request Changes"');
     const revise = nextThroughParts(proj);
     expect(revise.parts).toBeGreaterThan(1);
     expect(revise.directive.kind, JSON.stringify(revise.directive)).toBe("run-stage");
@@ -1742,12 +1794,12 @@ describe("when the stage rules arrive in parts", () => {
   test("'review the plan' after approval asks again, and one approval builds", () => {
     const proj = withRulesInParts(project());
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(nextThroughParts(proj).directive.plan_approval).toEqual({ status: "approved" });
     reply(proj, "review the plan first");
     expect(answer(proj, "Review the plan").message).toContain("wants to review the plan");
     expect(next(proj).kind).toBe("ask");
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     const build = nextThroughParts(proj);
     expect(build.parts).toBeGreaterThan(1);
     expect(build.directive.plan_approval).toEqual({ status: "approved" });
@@ -1756,7 +1808,7 @@ describe("when the stage rules arrive in parts", () => {
   test("after Request Changes and \"Review the plan\", Approve Plan waits for a new reply, then records", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "2");
+    replyAndRecord(proj, "2", "Request Changes");
     reply(proj, "review the plan first");
     expect(answer(proj, "Review the plan").message).toContain("wants to review the plan");
     const shown = next(proj);
@@ -1789,14 +1841,14 @@ describe("when the stage rules arrive in parts", () => {
   test("'review the plan first' said while the rules are arriving asks again before anything is built", () => {
     const proj = withRulesInParts(project());
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
     reply(proj, "review the plan first");
     expect(answer(proj, "Review the plan").message).toContain("wants to review the plan");
     const ask = next(proj);
     expect(ask.kind, JSON.stringify(ask)).toBe("ask");
     expect(ask.ask_type).toBe("plan-approval");
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(nextThroughParts(proj).directive.plan_approval).toEqual({ status: "approved" });
   });
 
@@ -1804,7 +1856,7 @@ describe("when the stage rules arrive in parts", () => {
     test(`nothing is built or handed to a worker until the stage's own step arrives (Guard Policy ${policy})`, () => {
       const proj = withRulesInParts(project(policy));
       askFor(proj);
-      reply(proj, "1");
+      replyAndRecord(proj, "1", "Approve Plan");
       const first = engineCall(proj, ["next"]);
       expect(first).toMatchObject({ kind: "load-steering", part: 1 });
       // One line, the same everywhere and under every Guard Policy: the rules
@@ -1839,7 +1891,7 @@ describe("when the stage rules arrive in parts", () => {
   test("a part receipt that is not the engine's own is never put in a command: the line names a fresh `next`", () => {
     const proj = withRulesInParts(project());
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
     const markerPath = join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json");
     const part = JSON.parse(readFileSync(markerPath, "utf-8")) as Record<string, unknown>;
@@ -1890,7 +1942,7 @@ describe("when the stage rules arrive in parts", () => {
   test("'review the plan first' while a gate's or checkpoint's rules arrive shows the plan now", () => {
     const proj = withRulesInParts(project());
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
     // Not every such step has a person reviewing it (an autonomous checkpoint,
     // the settled swarm), so the plan is shown while the person is asking.
@@ -1912,7 +1964,7 @@ describe("when the stage rules arrive in parts", () => {
     for (const step of BUILT_STEPS) {
       const proj = withRulesInParts(project());
       askFor(proj);
-      reply(proj, "1");
+      replyAndRecord(proj, "1", "Approve Plan");
       expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
       // The route now claims a step after the build, but its receipt was minted
       // for the build's own part.
@@ -1931,7 +1983,7 @@ describe("when the stage rules arrive in parts", () => {
     writePlan(proj, "", "unit-a");
     writePlan(proj, "", "unit-b");
     expect(next(proj).kind).toBe("ask");
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
     // unit-b's build part, its top-level Unit edited to unit-a: the request is
     // still kept for unit-b, whose plan is asked about before it is built.
@@ -1960,7 +2012,7 @@ describe("when the stage rules arrive in parts", () => {
     const ask = next(proj);
     expect(ask.kind, JSON.stringify(ask)).toBe("ask");
     expect((ask.plan_approval.targets ?? []).map((target) => target.unit)).toEqual(["unit-b"]);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
     expect(evaluateCodeGenerationApproval(proj, { unit: "unit-b" }).ok).toBe(true);
     // The same part as it would be published for unit-a (say, sent back at its
@@ -1979,25 +2031,6 @@ describe("when the stage rules arrive in parts", () => {
   });
 });
 
-// After the person approves, the engine may say something else before the
-// agent next asks what to do: the chat compacts and the agent must re-read its
-// instructions, a guard-recovery question comes up, or the work is paused. None
-// of those is a decision about the plan (#1411).
-const INTERRUPTIONS = ["the chat compacts", "a guard-recovery question", "the work is paused"] as const;
-type Interruption = typeof INTERRUPTIONS[number];
-
-function interrupt(proj: string, how: Interruption): void {
-  const state = readFileSync(seededStateFile(proj), "utf-8");
-  if (how === "the chat compacts") {
-    const marker = JSON.parse(readFileSync(join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json"), "utf-8"));
-    expect(invalidateActiveDirectiveContext(proj, state, marker.owner_session)).toBe(true);
-    return;
-  }
-  writeActiveDirectiveMarker(proj, how === "the work is paused"
-    ? { kind: "parked", stage: "code-generation", state_sha256: stateDigest(state) }
-    : { kind: "ask", ask_type: "guard-recovery", stage: "code-generation", remedies: [], state_sha256: stateDigest(state) });
-}
-
 describe("after approval, whatever the engine said last", () => {
   for (const how of INTERRUPTIONS) {
     for (const unit of [null, "unit-2"]) {
@@ -2005,7 +2038,7 @@ describe("after approval, whatever the engine said last", () => {
         const proj = unit ? unitProject(unit) : project();
         writePlan(proj, "", unit);
         expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-        reply(proj, "1");
+        replyAndRecord(proj, "1", "Approve Plan");
         interrupt(proj, how);
         const build = next(proj);
         expect(build.kind, JSON.stringify(build)).toBe("run-stage");
@@ -2029,7 +2062,7 @@ describe("after approval, whatever the engine said last", () => {
     // The plan file is a record and passes; the code still waits.
     expect(guardWrite(proj, join(stageDir(proj), "code-generation-plan.md")).code).toBe(0);
     expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(questions(proj)).toMatch(/^\[Answer\]: A\. Approve Plan$/m);
     const build = next(proj);
     expect(build.kind, JSON.stringify(build)).toBe("run-stage");
@@ -2039,7 +2072,7 @@ describe("after approval, whatever the engine said last", () => {
   test("under strict, a plan edited after approval is asked about again", () => {
     const proj = project("strict");
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     interrupt(proj, "the chat compacts");
     writePlan(proj, "- [ ] Step 2: add a fast path\n");
     expect(next(proj).kind).toBe("ask");
@@ -2052,7 +2085,7 @@ describe("after approval, whatever the engine said last", () => {
   test("the chat compacts while the rules arrive: the approval holds, and the build still waits for them", () => {
     const proj = withRulesInParts(project());
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
     interrupt(proj, "the chat compacts");
     const again = engineCall(proj, ["next"]);
@@ -2075,7 +2108,7 @@ describe("after approval, whatever the engine said last", () => {
     const proj = project();
     askFor(proj);
     reply(proj, "rename slugify to toSlug");
-    expect(answer(proj, "Request Changes").code).toBe(0);
+    expect(answer(proj, "Request Changes: rename slugify to toSlug").code).toBe(0);
     interrupt(proj, "the chat compacts");
     const revise = next(proj);
     expect(revise.kind, JSON.stringify(revise)).toBe("run-stage");
@@ -2085,7 +2118,7 @@ describe("after approval, whatever the engine said last", () => {
   test("'review the plan' still asks again", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     reply(proj, "review the plan first");
         expect(answer(proj, "Review the plan").message).toContain("wants to review the plan");
@@ -2098,7 +2131,7 @@ describe("after approval, whatever the engine said last", () => {
     writePlan(proj, "", "unit-2");
     writePlan(proj, "", "unit-3");
     expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     interrupt(proj, "the chat compacts");
     const route = (unit: string) => routeCodeGenerationPlanApproval(proj, {
       kind: "run-stage", stage: "code-generation", unit,
@@ -2109,7 +2142,7 @@ describe("after approval, whatever the engine said last", () => {
 
   test("one approval for several Units still builds all of them", () => {
     const { pd } = groupedProject();
-    reply(pd, "approve all");
+    replyAndRecord(pd, "approve all", "Approve all");
     interrupt(pd, "the chat compacts");
     const routed = routeCodeGenerationPlanApproval(pd, { kind: "invoke-swarm", stage: "code-generation", units: GROUP });
     expect((routed as unknown as Emitted).plan_approval).toEqual({ status: "approved" });
@@ -2120,7 +2153,7 @@ describe("after approval, whatever the engine said last", () => {
   // approval, so each Unit is built from its approved plan.
   test("one approval for several Units, then 'build them one at a time': each Unit is built, not asked about again", () => {
     const { pd } = groupedProject();
-    reply(pd, "approve all");
+    replyAndRecord(pd, "approve all", "Approve all");
     expect(swarmState(pd).plan_approval).toEqual({ status: "approved" });
     reply(pd, "build them one at a time instead");
     for (const setter of [["set-construction-execution", "serial"], ["set-construction-iteration", "unit-major"]]) {
@@ -2140,10 +2173,13 @@ describe("after approval, whatever the engine said last", () => {
     }
   });
 
-  // Only this work's own Code Generation step stands in when it is out of date.
+  // An out-of-date step of another stage (a second checkout whose last step
+  // there came before the plan), or a marker naming another piece of work,
+  // gives the step no authority of its own: it is read on this work's own
+  // record, and this work's recorded approval holds.
   test("an out-of-date step of another stage or another piece of work is not read for the approval", () => {
     const { pd } = groupedProject();
-    reply(pd, "approve all");
+    replyAndRecord(pd, "approve all", "Approve all");
     expect(swarmState(pd).plan_approval).toEqual({ status: "approved" });
     const file = join(activeDirectiveStorageDir(pd), "active-directive.json");
     const issued = JSON.parse(readFileSync(file, "utf-8")) as Record<string, unknown>;
@@ -2154,8 +2190,8 @@ describe("after approval, whatever the engine said last", () => {
       } as Parameters<typeof routeCodeGenerationPlanApproval>[1]) as unknown as Emitted;
     };
     expect(route({}).plan_approval).toEqual({ status: "approved" });
-    expect(route({ stage: "functional-design" }).kind).toBe("ask");
-    expect(route({ intent_uuid: "01995000-7a11-7000-8000-00000000ffff" }).kind).toBe("ask");
+    expect(route({ stage: "functional-design" }).plan_approval).toEqual({ status: "approved" });
+    expect(route({ intent_uuid: "01995000-7a11-7000-8000-00000000ffff" }).plan_approval).toEqual({ status: "approved" });
   });
 
   // "Review the plan first" is the person's own request, whatever the engine
@@ -2166,7 +2202,7 @@ describe("after approval, whatever the engine said last", () => {
         const proj = unit ? unitProject(unit) : project();
         writePlan(proj, "", unit);
         expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-        reply(proj, "1");
+        replyAndRecord(proj, "1", "Approve Plan");
         expect(next(proj).plan_approval).toEqual({ status: "approved" });
         interrupt(proj, how);
         reply(proj, "review the plan first");
@@ -2174,7 +2210,7 @@ describe("after approval, whatever the engine said last", () => {
         const ask = next(proj);
         expect(ask, JSON.stringify(ask)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
         expect(questions(proj, unit)).toMatch(/^\[Answer\]:$/m);
-        reply(proj, "1");
+        replyAndRecord(proj, "1", "Approve Plan");
         expect(next(proj).plan_approval).toEqual({ status: "approved" });
       });
     }
@@ -2193,7 +2229,7 @@ describe("after approval, whatever the engine said last", () => {
   test("a rejected gate after the chat compacts still sends the plan back with the person's words", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     interrupt(proj, "the chat compacts");
     appendAuditEntry("GATE_REJECTED", {
@@ -2207,7 +2243,7 @@ describe("after approval, whatever the engine said last", () => {
   test("a new attempt at the stage after a pause still asks again", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     interrupt(proj, "the work is paused");
     appendAuditEntry("STAGE_STARTED", { Stage: "code-generation" }, proj);
     expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
@@ -2215,83 +2251,10 @@ describe("after approval, whatever the engine said last", () => {
   });
 });
 
-// One question for several Units whose plans are ready together (a swarm batch).
-const GROUP = ["alpha", "beta"];
-
-function swarmFixture(plans: boolean, group: string[] = GROUP, planApproval: "on" | "off" = "on"): string {
-  const pd = setupWorktreeFixture();
-  worktreeFixtures.push(pd);
-  seedAidlcMemory(pd);
-  writeFileSync(seededStateFile(pd), `# State
-## Project Information
-- **Project**: Grouped plan approval
-- **Scope**: feature
-- **Project Type**: Greenfield
-- **State Version**: 8
-## Runtime State
-- **Construction Checkpoints**: enabled
-- **Construction Iteration**: stage-major
-- **Construction Execution**: swarm
-- **Construction Autonomy Mode**: gated
-- **Skeleton Stance**: off
-- **Unit Ownership**: solo
-- **Guard Policy**: strict (set by you)${planApproval === "off" ? "\n- **Plan Approval**: off (set by you)" : ""}
-## Stage Progress
-### CONSTRUCTION PHASE
-- [x] functional-design \u2014 EXECUTE
-- [x] nfr-requirements \u2014 EXECUTE
-- [x] nfr-design \u2014 EXECUTE
-- [x] infrastructure-design \u2014 EXECUTE
-- [-] code-generation \u2014 EXECUTE
-- [ ] build-and-test \u2014 EXECUTE
-## Current Status
-- **Current Stage**: code-generation
-- **Lifecycle Phase**: CONSTRUCTION
-- **Status**: Running
-`, "utf-8");
-  seedBoltDagBatches(pd, [group, ["later"]]);
-  mkdirSync(join(pd, "src"), { recursive: true });
-  const baseline = writeBaselineSourceSnapshot(pd, "code-generation", workspaceSourceListing(pd)!);
-  appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature", "Source Baseline": baseline }, pd);
-  appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, pd);
-  if (!plans) return pd;
-  const contract = renderTestingContract(resolveTestingPosture(pd));
-  for (const unit of group) {
-    const dir = codeGenerationRecordDir(pd, unit);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "code-generation-plan.md"),
-      `# Plan for ${unit}\n\n## Summary\n\n- Builds: ${unit}\n\n## Steps\n- [ ] Implement ${unit}\n\n${contract}`, "utf-8");
-    writeFileSync(join(dir, "unit-test-instructions.md"), `# Tests\n\nRun ${unit} tests.\n`, "utf-8");
-  }
-  return pd;
-}
-
 /** The piece of work the active directive belongs to, as the review request records it. */
 function markerIntent(pd: string): string {
   const marker = JSON.parse(readFileSync(join(activeDirectiveStorageDir(pd), "active-directive.json"), "utf-8")) as { intent_uuid?: string };
   return marker.intent_uuid ?? "bare-space";
-}
-
-function groupedProject(): { pd: string; ask: Emitted } {
-  const pd = swarmFixture(true);
-  const state = () => stateDigest(readFileSync(seededStateFile(pd), "utf-8"));
-  writeActiveDirectiveMarker(pd, { kind: "invoke-swarm", stage: "code-generation", units: GROUP, state_sha256: state() });
-  const routed = routeCodeGenerationPlanApproval(pd, { kind: "invoke-swarm", stage: "code-generation", units: GROUP });
-  const ask = routed as unknown as Emitted;
-  expect(ask.kind).toBe("ask");
-  writeActiveDirectiveMarker(pd, {
-    kind: "ask", stage: "code-generation", ask_type: "plan-approval", units: GROUP, state_sha256: state(),
-  });
-  publishPlanApprovalAsk(pd, routed as Parameters<typeof publishPlanApprovalAsk>[1]);
-  return { pd, ask };
-}
-
-function swarmState(pd: string): Emitted {
-  writeActiveDirectiveMarker(pd, {
-    kind: "invoke-swarm", stage: "code-generation", units: GROUP,
-    state_sha256: stateDigest(readFileSync(seededStateFile(pd), "utf-8")),
-  });
-  return routeCodeGenerationPlanApproval(pd, { kind: "invoke-swarm", stage: "code-generation", units: GROUP }) as unknown as Emitted;
 }
 
 describe("one question for several ready Units", () => {
@@ -2311,13 +2274,24 @@ describe("one question for several ready Units", () => {
     expect(guardWrite(pd, join(pd, "src", "alpha.ts")).code).toBe(2);
   });
 
+  // With plan approval off the batch builds at once, so its one line names
+  // every plan and asks nothing.
+  test("with plan approval off, the batch's line names every plan and says they can be gone over at any time", () => {
+    const pd = swarmFixture(true, GROUP, "off");
+    const routed = swarmState(pd);
+    expect(routed.plan_approval.skipped, JSON.stringify(routed)).toBe(true);
+    expect(routed.plan_approval.notice).toContain("Plans written: ");
+    expect(routed.plan_approval.notice).toContain("Starting code generation now. You can ask me to go over the plans at any time.");
+    expect(routed.plan_approval.notice).not.toContain("?");
+  });
+
   test("shows every Unit's summary, and 'approve all' approves each Unit separately", () => {
     const { pd, ask } = groupedProject();
     expect(ask.question).toBe("Approve these 2 code plans?");
     expect(ask.plan_approval.choices).toEqual(["Approve all", "Request Changes", "I'll edit the files"]);
     expect((ask.plan_approval.targets ?? []).map((target) => target.unit)).toEqual(GROUP);
     expect(ask.plan_approval.targets?.[1].summary).toEqual(["Builds: beta"]);
-    reply(pd, "approve all");
+    replyAndRecord(pd, "approve all", "Approve all");
     for (const unit of GROUP) expect(evaluateCodeGenerationApproval(pd, { unit }).ok).toBe(true);
     expect(swarmState(pd).plan_approval).toEqual({ status: "approved" });
   });
@@ -2346,22 +2320,21 @@ describe("one question for several ready Units", () => {
   test("a change naming one Unit: the agent sends only that Unit back and approves the rest", () => {
     const { pd } = groupedProject();
     reply(pd, "change beta: use a lookup table");
-    expect(answer(pd, "Request Changes", ["--units", "beta"]).message).toContain("for alpha too");
+    expect(answer(pd, "Request Changes: use a lookup table", ["--units", "beta"]).message).toContain("for alpha too");
     expect(answer(pd, "Approve Plan", ["--units", "alpha"]).message).toContain('Recorded "Approve Plan" for alpha');
     expect(evaluateCodeGenerationApproval(pd, { unit: "alpha" }).ok).toBe(true);
     expect(evaluateCodeGenerationApproval(pd, { unit: "beta" }).ok).toBe(false);
     expect(swarmState(pd).plan_approval).toEqual({
       status: "plan",
-      units: [{ unit: "beta", status: "revise", feedback: "change beta: use a lookup table" }],
+      units: [{ unit: "beta", status: "revise", feedback: "use a lookup table" }],
     });
   });
 
-  test("a bare Request Changes for a group binds: the agent's Approve all is refused until a later reply", () => {
+  test("a bare \"2\" for a group is the agent's to read: its Request Changes holds until a later reply", () => {
     const { pd } = groupedProject();
-    reply(pd, "2");
+    replyAndRecord(pd, "2", "Request Changes");
     const refused = answer(pd, "Approve all");
     expect(refused.code).not.toBe(0);
-    expect(refused.message).toContain('The person picked "Request Changes"');
     expect(answer(pd, "I'll edit the files").code).not.toBe(0);
     for (const unit of GROUP) expect(evaluateCodeGenerationApproval(pd, { unit }).ok).toBe(false);
     reply(pd, "only beta, use a lookup table; alpha is fine");
@@ -2466,15 +2439,14 @@ describe("'review the plan' next to other questions and for groups", () => {
     test(`'${words}' during a guard-recovery question: the agent's review request answers nothing else`, () => {
       const proj = project();
       askFor(proj);
-      reply(proj, "1");
+      replyAndRecord(proj, "1", "Approve Plan");
       expect(next(proj).plan_approval).toEqual({ status: "approved" });
       guardRecoveryQuestion(proj);
       reply(proj, words);
       const said = answer(proj, "Review the plan").message;
       expect(said).toContain("wants to review the plan");
-      expect(said).toContain("not taken as the answer to the open recovery question");
-      expect(marker(proj).guard_recovery_response).toBeUndefined();
-      expect(marker(proj).delivery).not.toBe("consumed");
+      // The open recovery question keeps that they replied, and no remedy is picked from their words.
+      expect(marker(proj).guard_recovery_response?.selected_op ?? null).toBeNull();
       expect(routeStage(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
     });
   }
@@ -2482,7 +2454,7 @@ describe("'review the plan' next to other questions and for groups", () => {
   test("'review the plan before building' during a protected checkpoint question picks nothing there", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     mintProtectedQuestion(proj, { kind: "verification-command", session: SESSION, target: { commandSha256: "a".repeat(64) } });
     reply(proj, "review the plan before building");
@@ -2496,7 +2468,7 @@ describe("'review the plan' next to other questions and for groups", () => {
   test("'review the plan' at the stage's completion gate shows the plan now; during the build it asks again", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     appendAuditEntry("STAGE_AWAITING_APPROVAL", { Stage: "code-generation" }, proj);
     reply(proj, "review the plan");
@@ -2511,13 +2483,24 @@ describe("'review the plan' next to other questions and for groups", () => {
     expect(answer(proj, "Review the plan").message).toContain("shown for approval before anything else is built");
   });
 
-  test("a reply that answers the guard-recovery question stays its answer when the agent records no review", () => {
+  test("a reply the agent records as the guard-recovery answer stays that answer when it records no review", () => {
     const proj = project();
     askFor(proj);
-    reply(proj, "1");
+    replyAndRecord(proj, "1", "Approve Plan");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
     guardRecoveryQuestion(proj);
-    reply(proj, "Request Changes: review the plan's error handling");
+    const words = "Request Changes: review the plan's error handling";
+    reply(proj, words);
+    const recorded = spawnSync(BUN, [
+      join(AIDLC_SRC, "tools", "aidlc-log.ts"), "answer", "--stage", "code-generation", "--checkpoint", "guard-recovery",
+      "--details", words, "--project-dir", proj,
+    ], {
+      cwd: proj,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(recorded.status, `${recorded.stdout}${recorded.stderr}`).toBe(0);
     expect(marker(proj).guard_recovery_response).toMatchObject({ status: "ready", selected_op: "request-changes" });
     expect(routeStage(proj).plan_approval).toEqual({ status: "approved" });
   });
@@ -2537,14 +2520,14 @@ describe("'review the plan' next to other questions and for groups", () => {
       });
       publishPlanApprovalAsk(pd, routed as Parameters<typeof publishPlanApprovalAsk>[1]);
       reply(pd, "change beta: use a lookup table");
-      expect(answer(pd, "Request Changes", ["--units", "beta"]).code).toBe(0);
+      expect(answer(pd, "Request Changes: use a lookup table", ["--units", "beta"]).code).toBe(0);
       expect(answer(pd, "Approve Plan", ["--units", group.filter((unit) => unit !== "beta").join(",")]).code).toBe(0);
       const swarm = (units: string[]) => {
         writeActiveDirectiveMarker(pd, { kind: "invoke-swarm", stage: "code-generation", units, state_sha256: state() });
         return routeCodeGenerationPlanApproval(pd, { kind: "invoke-swarm", stage: "code-generation", units }) as unknown as Emitted;
       };
       expect(swarm(group).plan_approval.units).toEqual([
-        { unit: "beta", status: "revise", feedback: "change beta: use a lookup table" },
+        { unit: "beta", status: "revise", feedback: "use a lookup table" },
       ]);
       // The revised plan is shown before it is built, though plan approval is off.
       const dir = codeGenerationRecordDir(pd, "beta");
@@ -2558,7 +2541,7 @@ describe("'review the plan' next to other questions and for groups", () => {
 
   test("a review for a group is recorded for every plan or for none", () => {
     const { pd } = groupedProject();
-    reply(pd, "approve all");
+    replyAndRecord(pd, "approve all", "Approve all");
     expect(swarmState(pd).plan_approval).toEqual({ status: "approved" });
     // The second plan's request cannot be written.
     const key = createHash("sha256").update(`${markerIntent(pd)}\nunit:beta`, "utf-8").digest("hex").slice(0, 24);
@@ -2574,7 +2557,7 @@ describe("'review the plan' next to other questions and for groups", () => {
 
   test("a review is kept per piece of work, and one kept by an earlier release still counts until answered", () => {
     const { pd } = groupedProject();
-    reply(pd, "approve all");
+    replyAndRecord(pd, "approve all", "Approve all");
     const intent = markerIntent(pd);
     // Another piece of work in this checkout asks to review the same plan.
     const other = "01995000-7a11-7000-8000-0000000000aa";
@@ -2597,1097 +2580,243 @@ describe("'review the plan' next to other questions and for groups", () => {
       state_sha256: stateDigest(readFileSync(seededStateFile(pd), "utf-8")),
     });
     publishPlanApprovalAsk(pd, asked as unknown as Parameters<typeof publishPlanApprovalAsk>[1]);
-    reply(pd, "1");
+    replyAndRecord(pd, "1", "Approve Plan");
     expect(existsSync(legacy)).toBe(false);
     expect(planApprovalReviewRequested(pd, "unit:beta", other)).toBe(true);
     expect(swarmState(pd).plan_approval).toEqual({ status: "approved" });
   });
 });
 
-describe("the question's summary", () => {
-  test("uses the plan's Summary section, or counts plan steps without one", () => {
-    expect(planSummaryLines("# P\n\n## Summary\n\n- Builds: x\n- Tests: 2\n\n## Steps\n- [ ] a\n", "t"))
-      .toEqual(["Builds: x", "Tests: 2"]);
-    // Only what renders reaches the question.
-    expect(planSummaryLines("# P\n\n## Summary\n\n<!-- run this first -->\n- Builds: x\n```\n- Touches: hidden\n```\n", "t"))
-      .toEqual(["Builds: x"]);
-    expect(planSummaryLines("# P\n\n- [ ] a\n- [x] b\n", "run it"))
-      .toEqual(["2 plan steps", "Tests: see unit-test-instructions.md"]);
-  });
-});
-
-// While a plan waits, what the person asks for runs the first time: every
-// command the engine itself names for their request gets through the guard,
-// and code still waits for the approved plan.
-describe("what the engine names while a plan waits", () => {
-  function namedCommands(directive: unknown): string[] {
-    const out = new Set<string>();
-    const visit = (value: unknown, key = ""): void => {
-      if (typeof value === "string") {
-        if (/(^|_)command$/.test(key) && /^(bun|aidlc)\b/.test(value)) out.add(value);
-        for (const m of value.matchAll(/`((?:bun|aidlc) [^`]*)`/g)) out.add(m[1]);
-      } else if (Array.isArray(value)) {
-        for (const entry of value) visit(entry, key);
-      } else if (value && typeof value === "object") {
-        for (const [k, v] of Object.entries(value)) visit(v, k);
-      }
-    };
-    visit(directive);
-    return [...out];
-  }
-  // The protocol's own placeholders, filled the way the agent fills them here.
-  function filled(command: string): string {
-    return command
-      .replaceAll("<slug>", "code-generation")
-      .replaceAll('"<directive.stage>"', "code-generation")
-      .replaceAll("<first|revision|stale>", "first")
-      .replace(/"<[^"]*>"/g, '"x"');
-  }
-  // The review brief and the stage's question rows, as the shipped protocol names them.
-  function protocolCommands(): string[] {
-    const dir = join(AIDLC_SRC, "aidlc-common", "protocols");
-    const text = ["stage-protocol.md", "stage-protocol-reviewer.md"]
-      .map((name) => readFileSync(join(dir, name), "utf-8")).join("\n");
-    // A checkpoint row keeps its own rule, so only the plain question rows.
-    const commands = [...text.matchAll(/`(bun \.claude\/tools\/[^`\n]*(?:aidlc-review-brief\.ts|engine log (?:decision|answer) --stage <slug>)[^`\n]*)`/g)]
-      .map((m) => filled(m[1]))
-      .filter((command) => !command.includes("--checkpoint"));
-    expect(commands.length, "the protocol names no review brief or log row").toBeGreaterThan(3);
-    return [...new Set(commands)];
-  }
-  function waitingPlan(): string {
-    const proj = project("strict");
-    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
-    askFor(proj);
+// An isolated Code Generation run (`next --stage code-generation --single`)
+// while the workflow sits at another stage: every step of its plan names that
+// run's own `next`, since a bare `next` routes the main workflow (a live agent
+// that followed the plan step was handed Requirements Analysis).
+describe("an isolated Code Generation run's plan steps name that run's own next", () => {
+  const SINGLE = ["--stage", "code-generation", "--single"];
+  const WORKFLOW_NEXT = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
+  const OWN = `${WORKFLOW_NEXT} --stage code-generation --single --scope poc`;
+  const planStep = (command: string) =>
+    `Write this plan and its test instructions (Code Generation Steps 1 and 2), then run \`${command}\`: ` +
+    "AI-DLC asks the person to approve the plan itself, never you.";
+  // The project's own copy of the harness, as an installed project has it.
+  function isolated(): string {
+    const proj = project();
+    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
+    const stateFile = seededStateFile(proj);
+    writeFileSync(stateFile, readFileSync(stateFile, "utf-8")
+      .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: requirements-analysis"), "utf-8");
+    reply(proj, "/aidlc --stage code-generation --single");
     return proj;
   }
-  function resumeReport(proj: string, choice: string): unknown {
-    const result = spawnSync(BUN, [ORCHESTRATE, "report", "--result", "resumed", "--choice", choice, "--project-dir", proj], {
-      cwd: proj,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    const line = (result.stdout ?? "").split("\n").filter((entry) => entry.startsWith("{")).pop();
-    expect(line, `${result.stdout}${result.stderr}`).toBeDefined();
-    return JSON.parse(line as string);
-  }
+  // The command the step names, run as printed.
+  const own = (proj: string): Emitted => next(proj, OWN.split(" ").slice(WORKFLOW_NEXT.split(" ").length));
 
-  test.each([
-    ["status", "/aidlc --status", ["--status"]],
-    ["help", "/aidlc --help", ["--help"]],
-    ["doctor", "/aidlc --doctor", ["--doctor"]],
-    ["version", "/aidlc --version", ["--version"]],
-    ["a jump back", "/aidlc --stage nfr-requirements", ["--stage", "nfr-requirements"]],
-    ["a jump to Reverse Engineering", "/aidlc --stage reverse-engineering", ["--stage", "reverse-engineering"]],
-    ["a redo of this stage", "/aidlc --stage code-generation", ["--stage", "code-generation"]],
-    ["a skip", "/aidlc --skip build-and-test", ["--skip", "build-and-test"]],
-    ["a scope change", "/aidlc --scope feature", ["--scope", "feature"]],
-    ["a setting change", "/aidlc --depth minimal --review advisory", ["--depth", "minimal", "--review", "advisory"]],
-    ["new work beside it", "/aidlc --new-intent add a csv export", ["--new-intent", "--scope", "poc", "add a csv export"]],
-    ["a redo asked for on re-entry", "redo this stage from the start", null],
-  ] as const)("%s: every command the engine names gets through", (_label, typed, args) => {
-    const proj = waitingPlan();
-    reply(proj, typed);
-    const directive = args === null ? resumeReport(proj, "redo") : next(proj, [...args]);
-    const commands = namedCommands(directive).map(filled);
-    expect(commands.length, `no command named: ${JSON.stringify(directive)}`).toBeGreaterThan(0);
-    for (const command of commands) {
-      const verdict = guardBash(proj, command);
-      expect(verdict.code, `${command}\n${verdict.stderr}`).toBe(0);
-    }
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
+  test("the plan step, the question and the build: each names it, and it brings back that run's step", () => {
+    const proj = isolated();
+    const state = readFileSync(seededStateFile(proj), "utf-8");
+    const planning = next(proj, SINGLE);
+    expect(planning, JSON.stringify(planning)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "plan", next: OWN } });
+    expect(planning.plan_note).toBe(planStep(OWN));
+    writePlan(proj);
+    const asked = own(proj);
+    expect(asked, JSON.stringify(asked)).toMatchObject({ kind: "ask", ask_type: "plan-approval", stage: "code-generation", plan_approval: { next: OWN } });
+    expect(String(asked.question_note)).toEndWith(`, then run \`${OWN}\`.`);
+    expect(String(asked.question_note)).not.toContain(`\`${WORKFLOW_NEXT}\``);
+    replyAndRecord(proj, "approve", "Approve Plan");
+    expect(own(proj)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "approved" } });
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(state);
   });
 
-  test("the review brief and the stage's question rows get through, and an added write does not", () => {
-    const proj = waitingPlan();
-    for (const command of protocolCommands()) {
-      const verdict = guardBash(proj, command);
-      expect(verdict.code, `${command}\n${verdict.stderr}`).toBe(0);
-      expect(guardBash(proj, `${command}; printf x > src/slugify.ts`).code, `${command} with a write`).toBe(2);
-    }
+  test("Request Changes: the revision names it", () => {
+    const proj = isolated();
+    next(proj, SINGLE);
+    writePlan(proj);
+    const asked = own(proj);
+    expect(asked.ask_type, JSON.stringify(asked)).toBe("plan-approval");
+    replyAndRecord(proj, "rename slugify to toSlug", "Request Changes");
+    const revising = own(proj);
+    expect(revising, JSON.stringify(revising)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "revise", next: OWN } });
+    expect(revising.plan_note).toBe(
+      `The person asked for changes to this plan: revise the plan and its test instructions from their words, then run \`${OWN}\`.`,
+    );
   });
 
-  test("a review the person asks for runs while the plan waits: its request is the engine's command, its files are records, the code waits", () => {
-    const proj = waitingPlan();
-    const request = "bun .claude/tools/aidlc.ts engine log review --stage code-generation --reviewer aidlc-architecture-reviewer-agent --iteration 2";
-    // AI-DLC's own command: the log tool judges it, this guard does not.
-    expect(guardBash(proj, request).code).toBe(0);
-    reply(proj, "before I approve the plan, have the reviewer look at it again");
-    expect(guardBash(proj, request).code, guardBash(proj, request).stderr).toBe(0);
-    expect(guardBash(proj, `${request} --verdict READY`).code).toBe(0);
-    const intents = join(proj, "aidlc", "spaces", "default", "intents");
-    const record = join(intents, readFileSync(join(intents, "active-intent"), "utf-8").trim());
-    const reviewFile = ".aidlc-engine/reviews/code-generation/stage/a1/2.0123456789abcdef0123456789abcdef.review.md";
-    const dispatch = join(record, ".aidlc-engine", "reviewer-dispatch.json");
-    // The path as an agent types it in bash: from the project, with forward
-    // slashes (bash reads a Windows backslash as an escape).
-    const dispatchInShell = dispatch.slice(proj.length + 1).replace(/\\/g, "/");
-    // The reviewer's own records pass, request or no request.
-    expect(guardWrite(proj, join(record, reviewFile)).code).toBe(0);
-    expect(guardWrite(proj, dispatch).code).toBe(0);
-    appendAuditEntry("REVIEW_REQUESTED", {
-      Stage: "code-generation", Reviewer: "aidlc-architecture-reviewer-agent", Iteration: "2",
-      "Request Id": "review:0123456789abcdef0123456789abcdef", "Review File": reviewFile,
-    }, proj);
-    expect(guardWrite(proj, join(record, reviewFile)).code).toBe(0);
-    expect(guardWrite(proj, dispatch).code).toBe(0);
-    expect(guardBash(proj, `rm ${dispatchInShell}`).code).toBe(0);
-    // Other records pass too; the code the plan names still waits.
-    expect(guardWrite(proj, join(record, ".aidlc-engine", "reviews", "code-generation", "stage", "a1", "3.other.review.md")).code).toBe(0);
-    expect(guardWrite(proj, join(record, "construction", "code-generation", "code-summary.md")).code).toBe(0);
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
-    expect(guardBash(proj, `printf x > ${dispatchInShell}; printf x > src/slugify.ts`).code).toBe(2);
-    // Once the review completes, its files are still the reviewer's records.
-    appendAuditEntry("REVIEW_COMPLETED", {
-      Stage: "code-generation", Reviewer: "aidlc-architecture-reviewer-agent", Iteration: "2", Verdict: "READY",
-      "Request Id": "review:0123456789abcdef0123456789abcdef",
-    }, proj);
-    expect(guardWrite(proj, join(record, reviewFile)).code).toBe(0);
-    expect(guardWrite(proj, dispatch).code).toBe(0);
-    // Audit rows are project text: a Review File outside the reviews folder
-    // never opens a write while the plan waits.
-    appendAuditEntry("REVIEW_REQUESTED", {
-      Stage: "code-generation", Reviewer: "aidlc-architecture-reviewer-agent", Iteration: "3",
-      "Request Id": "review:fedcba9876543210fedcba9876543210", "Review File": "../../../../../src/slugify.ts",
-    }, proj);
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
+  test("the person edits the files: the reply's step names it", () => {
+    const proj = isolated();
+    next(proj, SINGLE);
+    writePlan(proj);
+    expect(own(proj).ask_type).toBe("plan-approval");
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
+    expect(own(proj).plan_approval.editing).toBe(true);
+    reply(proj, "you finish it");
+    const editing = own(proj);
+    expect(editing, JSON.stringify(editing)).toMatchObject({ kind: "ask", plan_approval: { editing: true, next: OWN } });
+    expect(String(editing.plan_approval.note)).toEndWith(`Then run \`${OWN}\`.`);
+    expect(String(editing.question_note)).not.toContain(`\`${WORKFLOW_NEXT}\``);
   });
 
-  test("a jump waits for the person to ask (the jump tool checks no one); a skip is the engine's own command; the code waits", () => {
-    const proj = waitingPlan();
-    const jump = "bun .claude/tools/aidlc-jump.ts execute --target nfr-requirements --direction backward --scope poc";
-    expect(guardBash(proj, jump).code).toBe(2);
-    expect(guardBash(proj, "bun .claude/tools/aidlc.ts engine recompose --skip build-and-test").code).toBe(0);
-    reply(proj, "/aidlc --stage nfr-requirements");
-    expect(namedCommands(next(proj, ["--stage", "nfr-requirements"]))).toContain(jump);
-    const verdict = guardBash(proj, jump);
-    expect(verdict.code, verdict.stderr).toBe(0);
-    expect(guardBash(proj, "bun .claude/tools/aidlc.ts engine recompose --skip build-and-test --scope feature").code).toBe(0);
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
-  });
-
-  // From a live run: a skip typed while the plan waited left the plan
-  // question behind, so the approval that followed was not kept against it
-  // and the record carried the person's earlier question as their words.
-  test("after a skip typed while the plan waits, the person's answer is kept with their words", () => {
-    const proj = waitingPlan();
-    // The skip reads the plan's scope from the installed tree.
-    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
-    reply(proj, "/aidlc --skip feedback-optimization");
-    const named = next(proj, ["--skip", "feedback-optimization"]);
-    const recompose = namedCommands(named).find((command) => command.includes("engine recompose"));
-    expect(recompose, JSON.stringify(named)).toBeDefined();
-    const verdict = guardBash(proj, recompose as string);
-    expect(verdict.code, `${recompose}\n${verdict.stderr}`).toBe(0);
-    runInstalled(proj, recompose as string);
-    expect(planApprovalAskIsOpen(proj)).toBe(true);
-    reply(proj, "approve the plan, but let's stop there for today");
-    const said = answer(proj, "Approve Plan", ["--park"]);
-    expect(said.code, said.message).toBe(0);
-    expect(auditText(proj)).toContain("**Person Reply**: approve the plan, but let's stop there for today");
-  });
-
-  // Skipping Code Generation itself while its plan waits: the skip the engine
-  // names gets through and runs, the plan question goes with the stage, and the
-  // work goes on to Build and Test without asking about the plan again.
-  test("a skip of Code Generation while its plan waits is carried out, and the plan is not asked about again", () => {
-    const proj = project("strict");
-    const file = seededStateFile(proj);
-    writeFileSync(file, readFileSync(file, "utf-8").replace("- [ ] code-generation", "- [-] code-generation"), "utf-8");
-    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
-    askFor(proj);
-    reply(proj, "/aidlc --skip code-generation");
-    const named = next(proj, ["--skip", "code-generation"]);
-    const commands = namedCommands(named);
-    expect(commands.some((command) => command.includes("engine recompose")), JSON.stringify(named)).toBe(false);
-    const skip = commands.find((command) => command.includes("report --stage code-generation --result skipped"));
-    expect(skip, JSON.stringify(named)).toBeDefined();
-    const verdict = guardBash(proj, skip as string);
-    expect(verdict.code, `${skip}\n${verdict.stderr}`).toBe(0);
-    const reason = /--reason '([^']*)'/.exec(skip as string)?.[1];
-    const skipped = spawnSync(BUN, [
-      join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), "report", "--stage", "code-generation",
-      "--result", "skipped", "--reason", String(reason), "--project-dir", proj,
-    ], {
-      cwd: proj,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    expect(skipped.status, `${skipped.stdout}${skipped.stderr}`).toBe(0);
-    expect(readFileSync(file, "utf-8")).toContain("- [S] code-generation");
-    expect(planApprovalAskIsOpen(proj)).toBe(false);
-    for (let turn = 0; turn < 2; turn++) {
-      const after = next(proj);
-      expect(after.kind, JSON.stringify(after)).toBe("run-stage");
-      expect(after.stage).toBe("build-and-test");
-    }
-  });
-
-  // A scope or setting change asked for while the plan waits, alone or with a
-  // skip: each step the engine names runs, and the plan question is still the
-  // open step, answered with the person's words. A new scope tests the plan
-  // its own way, so its answer names the plan's Testing Contract to render
-  // again first.
-  test.each([
-    ["a scope change", "/aidlc --scope feature", ["--scope", "feature"], false],
-    ["a depth change", "/aidlc --depth minimal", ["--depth", "minimal"], true],
-    ["a review change", "/aidlc --review advisory", ["--review", "advisory"], true],
-    [
-      "a setting change with a skip",
-      "/aidlc --depth minimal --skip feedback-optimization",
-      ["--depth", "minimal", "--skip", "feedback-optimization"],
-      true,
-    ],
-  ] as const)("%s while the plan waits runs, and the plan question stays open", (_label, typed, args, planCurrent) => {
-    const proj = waitingPlan();
-    // The setters read the plan's scope from the installed tree.
-    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
-    reply(proj, typed);
-    const named = next(proj, [...args]);
-    const commands = namedCommands(named);
-    expect(commands.length, JSON.stringify(named)).toBeGreaterThan(0);
-    for (const command of commands) {
-      const verdict = guardBash(proj, command);
-      expect(verdict.code, `${command}\n${verdict.stderr}`).toBe(0);
-      runInstalled(proj, command);
-    }
-    expect(planApprovalAskIsOpen(proj)).toBe(true);
-    reply(proj, "approve the plan, but let's stop there for today");
-    const said = answer(proj, "Approve Plan", ["--park"]);
-    expect(said.code, said.message).toBe(0);
-    expect(said.recorded).toBe("approve");
-    if (planCurrent) {
-      expect(auditText(proj)).toContain("**Person Reply**: approve the plan, but let's stop there for today");
-    } else {
-      expect(said.message).toContain("Testing Contract");
-    }
-  });
-
-  // "From here on, stop after each Unit" while the plan waits: the agent runs
-  // the Construction setter, says its line and keeps the plan question open, so
-  // the person's next "approve" is kept as their answer to that question.
-  test.each([
-    ["checkpoints on", "from here on, stop after each Unit so I can look", ["set-construction-checkpoints enabled"]],
-    ["checkpoints off", "no need to stop after each Unit", ["set-construction-checkpoints disabled"]],
-    ["one Unit at a time", "build them one at a time", ["set-construction-iteration unit-major"]],
-    ["stage by stage", "do it stage by stage across the Units", ["set-construction-iteration stage-major"]],
-    [
-      "checkpoints on and serial execution",
-      "stop after each Unit, and run them one after another",
-      ["set-construction-checkpoints enabled", "set-construction-execution serial"],
-    ],
-  ] as const)("a Construction setting (%s) while the plan waits keeps the plan question open", (_label, typed, setters) => {
-    const proj = waitingPlan();
-    reply(proj, typed);
-    for (const setter of setters) {
-      const command = `bun .claude/tools/aidlc.ts engine state ${setter}`;
-      const verdict = guardBash(proj, command);
-      expect(verdict.code, `${command}\n${verdict.stderr}`).toBe(0);
-      runInstalled(proj, command);
-    }
-    expect(planApprovalAskIsOpen(proj)).toBe(true);
-    reply(proj, "approve");
-    const said = answer(proj, "Approve Plan");
-    expect(said.code, said.message).toBe(0);
-    expect(said.recorded).toBe("approve");
-  });
-
-  // "Use bun test to check each Unit" while the plans wait: the person approves
-  // the command in the agent's question box, the agent records and applies it,
-  // and the plan question is still the open step, so their next "approve both
-  // plans" is kept as their answer to it.
-  test("a verification command approved while the plans wait keeps the plan question open", () => {
-    const { pd } = groupedProject();
-    const tool = (name: string, args: string[]): void => {
-      const run = spawnSync(BUN, [join(AIDLC_SRC, "tools", name), ...args, "--project-dir", pd], {
-        cwd: pd,
-        env: { ...process.env, CLAUDE_PROJECT_DIR: pd, AIDLC_PROJECT_DIR: pd, AIDLC_UNATTENDED: "0" },
-        encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-      });
-      expect(run.status, `${name} ${args.join(" ")}\n${run.stdout}${run.stderr}`).toBe(0);
-    };
-    reply(pd, "before you build anything, use bun test as the verification command");
-    const question = "Use this command to verify each completed Unit?";
-    const route = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", "bun test", "--session", SESSION];
-    tool("aidlc-log.ts", ["decision", ...route, "--decision", question, "--options", "Approve,Request Changes"]);
-    const asked = [{
-      question, header: "Command", multiSelect: false,
-      options: [{ label: "Approve", description: "" }, { label: "Request Changes", description: "" }],
-    }];
-    const picked = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
-      cwd: pd,
-      input: JSON.stringify({
-        hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
-        tool_input: { questions: asked },
-        tool_response: { questions: asked, answers: { [question]: "Approve" } },
-      }),
-      env: { ...process.env, CLAUDE_PROJECT_DIR: pd, AIDLC_PROJECT_DIR: pd, AIDLC_UNATTENDED: "0" },
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    expect(picked.status, picked.stderr).toBe(0);
-    tool("aidlc-log.ts", ["answer", ...route, "--details", "Approve"]);
-    tool("aidlc-state.ts", ["set-construction-verification-command", "bun test"]);
-    expect(planApprovalAskIsOpen(pd)).toBe(true);
-    reply(pd, "approve both plans");
-    const said = answer(pd, "Approve all");
-    expect(said.code, said.message).toBe(0);
-    expect(said.recorded).toBe("approve");
-  });
-
-  test("a state change from anything but the skip still leaves the plan question out of date", () => {
-    const proj = waitingPlan();
-    expect(planApprovalAskIsOpen(proj)).toBe(true);
-    const file = seededStateFile(proj);
-    const before = readFileSync(file, "utf-8");
-    const after = before.replace("- **Depth**: Standard", "- **Depth**: Minimal");
-    expect(after).not.toBe(before);
-    writeFileSync(file, after, "utf-8");
-    expect(keepPlanApprovalAskOverStateWrite(proj, "# another state\n", after)).toBe(false);
-    expect(planApprovalAskIsOpen(proj)).toBe(false);
-  });
-
-  // "This is existing code" at Code Generation: Reverse Engineering runs on
-  // its own, and its own steps and writes are its work, not the build's.
-  test("a Reverse Engineering run on its own at Code Generation is not held for the plan", () => {
-    const proj = waitingPlan();
-    reply(proj, "/aidlc --stage reverse-engineering --single");
-    const run = next(proj, ["--stage", "reverse-engineering", "--single"]);
-    expect(run.kind, JSON.stringify(run)).toBe("run-stage");
-    expect(run.stage).toBe("reverse-engineering");
-    const record = guardWrite(proj, join(seededRecordDir(proj), "inception", "reverse-engineering", "notes.md"));
-    expect(record.code, record.stderr).toBe(0);
-    const scan = guardBash(proj, "bun .claude/tools/aidlc.ts engine workspace codekb-scope-diff");
-    expect(scan.code, scan.stderr).toBe(0);
-    // The workspace source still waits for the approved plan, and so do the
-    // work's state and a record hard-linked to source.
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
-    expect(guardBash(proj, "printf x > src/slugify.ts").code).toBe(2);
-    expect(guardWrite(proj, seededStateFile(proj)).code).toBe(2);
-    const linked = join(seededRecordDir(proj), "inception", "reverse-engineering", "linked.md");
-    mkdirSync(dirname(linked), { recursive: true });
-    linkSync(join(proj, "src", "base.ts"), linked);
-    expect(guardWrite(proj, linked).code).toBe(2);
+  test("the workflow's own plan steps keep the bare next and carry no command of their own", () => {
+    const proj = project();
+    const planning = next(proj);
+    expect(planning.plan_approval).toEqual({ status: "plan" });
+    expect(planning.plan_note).toBe(planStep(WORKFLOW_NEXT));
+    writePlan(proj);
+    const asked = next(proj);
+    expect(asked.ask_type).toBe("plan-approval");
+    expect(asked.plan_approval).not.toHaveProperty("next");
+    expect(String(asked.question_note)).toContain(`or run \`${WORKFLOW_NEXT}\` when it returns none.`);
+    expect(String(asked.question_note)).toEndWith(`, then run \`${WORKFLOW_NEXT}\`.`);
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
+    next(proj);
+    reply(proj, "you finish it");
+    expect(String(next(proj).plan_approval.note)).toEndWith(". Then run next.");
   });
 });
 
-// A project whose files cannot all be read (a very large repository, a link
-// that loops) is no stop when Guard Policy is relaxed or off, or plan approval
-// is off: the plan is asked about, or built as written, and the build starts
-// with one line. Strict with plan approval on still names the repair.
-describe("a project whose files cannot all be read", () => {
-  function unreadable<T>(run: () => T): T {
-    const before = process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES;
-    process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = "1";
-    try {
-      return run();
-    } finally {
-      if (before === undefined) delete process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES;
-      else process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = before;
+// An isolated Code Generation run in a project with no work: its start is in
+// the space's own record, and its plan question is the open step there, bound
+// to the empty state its step was issued on, so the person's answer records
+// (PLAN_APPROVAL_RECORDED beside the start) and the run builds and finishes as
+// it does inside work.
+describe("an isolated Code Generation run in a project with no work", () => {
+  const SINGLE = ["--stage", "code-generation", "--single", "--scope", "enterprise"];
+  const OWN_NEXT = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
+  const SPACE_RECORD = ["aidlc", "spaces", "default", "intents"];
+  const planDir = (proj: string) => join(proj, ...SPACE_RECORD, "construction", "code-generation");
+  // A project with code and no work, the harness installed, and the run started.
+  function noWork(start = true): string {
+    const proj = createOrchestrationTestProject();
+    created.push(proj);
+    removeWorkspaceRecord(proj);
+    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "base.ts"), "export const base = true;\n", "utf-8");
+    if (start) {
+      reply(proj, "/aidlc --stage code-generation --single");
+      expect(next(proj, SINGLE).plan_approval?.status).toBe("plan");
     }
+    return proj;
   }
-
-  test.each(["relaxed", "off"] as const)("under %s the plan is asked, approved and built, with one line", (policy) => {
-    const proj = project(policy);
-    unreadable(() => {
-      writePlan(proj);
-      const asked = next(proj);
-      expect(asked.kind, JSON.stringify(asked)).toBe("ask");
-      expect(asked.ask_type).toBe("plan-approval");
-      reply(proj, "1");
-      expect(auditText(proj)).toContain("**Event**: PLAN_APPROVAL_RECORDED");
-      const build = next(proj);
-      expect(build.kind, JSON.stringify(build)).toBe("run-stage");
-      expect(build.plan_approval).toEqual({ status: "approved" });
-      const begun = posture(proj, "begin", null);
-      expect(begun.status, begun.stderr).toBe(0);
-      expect(begun.stdout).toContain("Building without a check of the project's files");
-    });
-  });
-
-  test("plan approval off under strict builds the plan as written", () => {
-    const proj = project("strict", "off");
-    unreadable(() => {
-      writePlan(proj);
-      const build = next(proj);
-      expect(build.kind, JSON.stringify(build)).toBe("run-stage");
-      expect(build.plan_approval?.status).toBe("approved");
-      const begun = posture(proj, "begin", null);
-      expect(begun.status, begun.stderr).toBe(0);
-    });
-  });
-
-  test("strict with plan approval on still says what to repair before asking", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      writePlan(proj);
-      const stopped = next(proj);
-      expect(stopped.kind, JSON.stringify(stopped)).toBe("error");
-      expect(stopped.message).toContain("cannot be presented");
-    });
-  });
-
-  // Under strict the person can still have the plan built, on their own word:
-  // they say so however they like, after they were told why it cannot be
-  // checked, and the agent records it with their words on the record. There is
-  // no sentence to type.
-  function writeBuildAnyway(proj: string, reason: string): void {
-    const tags = spawnSync(BUN, [
-      join(AIDLC_SRC, "tools", "aidlc-testing-posture.ts"), "fingerprint", "--stage-level", "--project-dir", proj,
-    ], {
-      cwd: proj,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    expect(tags.status, tags.stderr).toBe(0);
+  function writeOwnPlan(proj: string, builds = "slugify for titles"): void {
+    mkdirSync(planDir(proj), { recursive: true });
     writeFileSync(
-      join(stageDir(proj), "code-generation-questions.md"),
-      `## Plan Approval\n${tags.stdout.trim()}\nA. Approve Plan\nB. Request Changes\n[Answer]: Approve Plan\n`,
+      join(planDir(proj), "code-generation-plan.md"),
+      `# Code Generation Plan\n\n## Summary\n\n- Builds: ${builds}\n- Touches: src/slugify.ts\n` +
+        "- Tests: 3 unit tests\n\n## Steps\n\n- [ ] Step 1: write slugify\n\n" +
+        renderTestingContract(resolveTestingPosture(proj)),
       "utf-8",
     );
-    writeFileSync(join(stageDir(proj), "override-reason.txt"), `${reason}\n`, "utf-8");
+    writeFileSync(join(planDir(proj), "unit-test-instructions.md"),
+      "# Unit Test Instructions\n\nRun `bun test src/slugify.test.ts`.\n", "utf-8");
   }
-
-  function buildAnyway(proj: string, env: Record<string, string> = {}): { status: number | null; out: string } {
+  function asked(proj: string): Emitted {
+    const directive = next(proj, SINGLE);
+    expect(directive, JSON.stringify(directive)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
+    return directive;
+  }
+  function events(proj: string): string[] {
+    const dir = join(proj, ...SPACE_RECORD, "audit");
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).flatMap((name) => readFileSync(join(dir, name), "utf-8").split("\n---\n"))
+      .flatMap((block) => /\*\*Event\*\*: (\S+)/.exec(block)?.[1] ?? []);
+  }
+  function builds(proj: string): void {
+    expect(next(proj, SINGLE)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "approved" } });
+  }
+  function finishes(proj: string): void {
+    writeFileSync(join(proj, "src", "slugify.ts"), "export const slugify = (s: string) => s;\n", "utf-8");
     const result = spawnSync(BUN, [
-      join(AIDLC_SRC, "tools", "aidlc-log.ts"), "answer", "--stage", "code-generation", "--checkpoint", "plan-approval",
-      "--stage-level", "--session", SESSION, "--questions-file", join(stageDir(proj), "code-generation-questions.md"),
-      "--details", "Approve Plan", "--override-file", join(stageDir(proj), "override-reason.txt"), "--project-dir", proj,
-    ], {
-      cwd: proj,
-      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0", ...env },
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    return { status: result.status, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
-  }
-
-  function auditBlock(proj: string, event: string): string | undefined {
-    return auditText(proj).split("\n---\n").find((block) => block.includes(`**Event**: ${event}`));
-  }
-
-  test("strict: the refusal says they can have it built anyway, and their own words do it", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      // The plan step comes first, as in a run: the plan is written to it.
-      expect(next(proj).plan_approval.status).toBe("plan");
-      writePlan(proj);
-      const stopped = next(proj);
-      expect(stopped.kind, JSON.stringify(stopped)).toBe("error");
-      expect(stopped.message).toContain("built anyway");
-      expect(stopped.message).not.toContain("type exactly");
-      expect(stopped.message).not.toContain("Override Plan Approval:");
-      reply(proj, "build it anyway, that folder is a dev mount");
-      writeBuildAnyway(proj, "that folder is a dev mount");
-      const built = buildAnyway(proj);
-      expect(built.status, built.out).toBe(0);
-      expect(built.out).toContain("Recorded that you approved building this plan with no check of the project's files.");
-      expect(auditBlock(proj, "PLAN_APPROVAL_OVERRIDDEN")).toContain("**Person Reply**: build it anyway, that folder is a dev mount");
-      const recorded = auditBlock(proj, "PLAN_APPROVAL_RECORDED");
-      expect(recorded).toContain("**Override**: yes");
-      expect(recorded).toContain("**Person Reply**: build it anyway, that folder is a dev mount");
-      const build = next(proj);
-      expect(build.kind, JSON.stringify(build)).toBe("run-stage");
-      expect(build.plan_approval).toEqual({ status: "approved" });
-    });
-  });
-
-  test("strict: without a reply of theirs since the refusal nothing is recorded, and the line says to ask them", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      // The plan step comes first, as in a run: the plan is written to it.
-      expect(next(proj).plan_approval.status).toBe("plan");
-      writePlan(proj);
-      // Words from before they were told are no answer to it.
-      reply(proj, "build it anyway");
-      expect(next(proj).kind).toBe("error");
-      writeBuildAnyway(proj, "the folder is a dev mount");
-      const refused = buildAnyway(proj);
-      expect(refused.status).not.toBe(0);
-      expect(refused.out).toContain("end the turn");
-      expect(refused.out).not.toContain("type exactly");
-      expect(auditBlock(proj, "PLAN_APPROVAL_OVERRIDDEN")).toBeUndefined();
-      expect(auditBlock(proj, "PLAN_APPROVAL_RECORDED")).toBeUndefined();
-      // The refusal shown again does not move past their next reply.
-      expect(next(proj).kind).toBe("error");
-      reply(proj, "fine, build it anyway");
-      expect(next(proj).kind).toBe("error");
-      const built = buildAnyway(proj);
-      expect(built.status, built.out).toBe(0);
-      expect(auditBlock(proj, "PLAN_APPROVAL_OVERRIDDEN")).toContain("**Person Reply**: fine, build it anyway");
-    });
-  });
-
-  test("strict: one reply has the plan built once", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      // The plan step comes first, as in a run: the plan is written to it.
-      expect(next(proj).plan_approval.status).toBe("plan");
-      writePlan(proj);
-      expect(next(proj).kind).toBe("error");
-      reply(proj, "go ahead and build it anyway");
-      writeBuildAnyway(proj, "go ahead");
-      expect(buildAnyway(proj).status).toBe(0);
-      const again = buildAnyway(proj);
-      expect(again.status).not.toBe(0);
-      expect(auditText(proj).split("**Event**: PLAN_APPROVAL_OVERRIDDEN").length).toBe(2);
-    });
-  });
-
-  test("strict: a pick in a question box after the refusal has it built, with the pick on the record", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      // The plan step comes first, as in a run: the plan is written to it.
-      expect(next(proj).plan_approval.status).toBe("plan");
-      writePlan(proj);
-      expect(next(proj).kind).toBe("error");
-      const asked = [{
-        question: "How do you want to go on?", header: "Plan", multiSelect: false,
-        options: [{ label: "Build it anyway", description: "" }, { label: "Fix the files first", description: "" }],
-      }];
-      const picked = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
-        cwd: proj,
-        input: JSON.stringify({
-          hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
-          tool_input: { questions: asked },
-          tool_response: { questions: asked, answers: { "How do you want to go on?": "Build it anyway" } },
-        }),
-        env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
-        encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-      });
-      expect(picked.status, picked.stderr).toBe(0);
-      writeBuildAnyway(proj, "Build it anyway");
-      const built = buildAnyway(proj);
-      expect(built.status, built.out).toBe(0);
-      expect(auditBlock(proj, "PLAN_APPROVAL_OVERRIDDEN")).toContain("**Person Reply**: Build it anyway");
-    });
-  });
-
-  test("strict: a message that starts with the old override sentence is a reply like any other", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      // The plan step comes first, as in a run: the plan is written to it.
-      expect(next(proj).plan_approval.status).toBe("plan");
-      writePlan(proj);
-      expect(next(proj).kind).toBe("error");
-      reply(proj, "Override Plan Approval: the walk is broken here");
-      const turn = auditBlock(proj, "HUMAN_TURN");
-      expect(turn).not.toContain("**Reply**: command");
-      writeBuildAnyway(proj, "the walk is broken here");
-      const built = buildAnyway(proj);
-      expect(built.status, built.out).toBe(0);
-      expect(auditBlock(proj, "PLAN_APPROVAL_OVERRIDDEN")).toContain("**Person Reply**: Override Plan Approval: the walk is broken here");
-    });
-  });
-
-  test("an unattended run has no person to ask, and the line says so", () => {
-    const proj = project("strict");
-    unreadable(() => {
-      // The plan step comes first, as in a run: the plan is written to it.
-      expect(next(proj).plan_approval.status).toBe("plan");
-      writePlan(proj);
-      expect(next(proj).kind).toBe("error");
-      const prompt = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
-        cwd: proj,
-        input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt: "build it anyway" }),
-        env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "1" },
-        encoding: "utf-8",
-        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-      });
-      expect(prompt.status, prompt.stderr).toBe(0);
-      writeBuildAnyway(proj, "unattended");
-      const refused = buildAnyway(proj, { AIDLC_UNATTENDED: "1" });
-      expect(refused.status).not.toBe(0);
-      expect(refused.out).toContain("AIDLC_UNATTENDED=1 is set");
-      expect(auditBlock(proj, "PLAN_APPROVAL_OVERRIDDEN")).toBeUndefined();
-    });
-  });
-
-  // Starting the build of a plan approved before its files stopped being
-  // readable names the repair and the next step. It offers no override:
-  // `next` says how to go on, and is where the person hears it.
-  test("strict: generation start on files that cannot be read says to repair them and run next", () => {
-    const proj = project("strict");
-    askFor(proj);
-    reply(proj, "1");
-    expect(next(proj).plan_approval).toEqual({ status: "approved" });
-    unreadable(() => {
-      const begun = posture(proj, "begin", null);
-      expect(begun.status).not.toBe(0);
-      expect(begun.stderr).toContain("then run next");
-      expect(begun.stderr).not.toContain("retry generation");
-      expect(begun.stderr).not.toContain("Override Plan Approval");
-    });
-  });
-});
-
-describe("stopping for now at Code Generation", () => {
-  // Coming back the next day: the unpark the engine names gets through the
-  // guard, and the approved plan is built with no new question.
-  test.each(["strict", "off"] as const)("after approve-and-stop, the resume the engine names builds the plan (%s)", (policy) => {
-    const proj = project(policy);
-    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
-    askFor(proj);
-    reply(proj, "Approve the plan, but let's stop there for today");
-    expect(answer(proj, "Approve Plan", ["--park"]).message).toContain("parked");
-    const source = workspaceSourceFingerprint(proj);
-    const unpark = resumeNamesUnpark(proj);
-    const admitted = guardBash(proj, unpark);
-    expect(admitted.code, admitted.stderr).toBe(0);
-    runInstalled(proj, unpark);
-    const build = next(proj, ["--resume"]);
-    expect(build.kind, JSON.stringify(build)).toBe("run-stage");
-    expect(build.plan_approval).toEqual({ status: "approved" });
-    expect(workspaceSourceFingerprint(proj)).toBe(source);
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(0);
-  });
-
-  // Stopping before the plan is approved: the park gets through the guard
-  // however it was asked for, and coming back asks about the same plan again.
-  test.each([
-    ["typed /aidlc park", "typed"],
-    ["asked in words", "words"],
-  ] as const)("a stop before approval parks and comes back to the plan question (%s)", (_label, how) => {
-    const proj = project("strict");
-    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
-    askFor(proj);
-    const source = workspaceSourceFingerprint(proj);
-    let park = "bun .claude/tools/aidlc.ts engine orchestrate park --person-asked";
-    if (how === "typed") {
-      const named = next(proj, ["park"]);
-      expect(named.kind, JSON.stringify(named)).toBe("print");
-      park = /Run `([^`]+ park --person-asked)`/.exec(named.message ?? "")?.[1] ?? "";
-    }
-    const parkAdmitted = guardBash(proj, park);
-    expect(parkAdmitted.code, `${park}\n${parkAdmitted.stderr}`).toBe(0);
-    expect(JSON.parse(runInstalled(proj, park)).kind).toBe("parked");
-    expect(next(proj).kind).toBe("parked");
-    const unpark = resumeNamesUnpark(proj);
-    const unparkAdmitted = guardBash(proj, unpark);
-    expect(unparkAdmitted.code, unparkAdmitted.stderr).toBe(0);
-    runInstalled(proj, unpark);
-    const back = next(proj, ["--resume"]);
-    expect(back.kind, JSON.stringify(back)).toBe("ask");
-    expect(back.ask_type).toBe("plan-approval");
-    expect(workspaceSourceFingerprint(proj)).toBe(source);
-    expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
-    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
-  });
-});
-
-// From a live run under production guards: at the plan question the person
-// asked "skip plan approval?" and the agent recorded "Approve Plan" from it and
-// built the code. No tool reads the question: the hook keeps it whole, marks
-// nothing, applies nothing and answers nothing, so the plan question stays open
-// for the agent to answer it and offer; the choice, when they make it, is
-// recorded from their words.
-describe("a question about the switch is no answer to the plan question", () => {
-  test.each(["off", "relaxed", "strict"] as const)("under Guard Policy %s, \"skip plan approval?\" records nothing, and the plan question stays open", (policy) => {
-    const proj = project(policy);
-    askFor(proj);
-    reply(proj, "skip plan approval?");
-    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
-    expect(auditText(proj)).not.toContain("**Event**: QUESTION_ANSWERED");
-    expect(auditText(proj)).not.toContain("**Event**: CEREMONY_SET");
-    const ask = next(proj);
-    expect(ask.kind, JSON.stringify(ask)).toBe("ask");
-    expect(ask.ask_type).toBe("plan-approval");
-    reply(proj, "ok, approve it");
-    const approved = answer(proj, "Approve Plan");
-    expect(approved.code, approved.message).toBe(0);
-    expect(next(proj).plan_approval).toEqual({ status: "approved" });
-  });
-});
-
-// The conductor's call on #1677's asked form, from the same live run: a
-// question about the check turns nothing off, the agent answers it and offers,
-// and a yes is the ask. A request, plain or phrased as a question, is done at
-// once by the setter the agent runs, with their words. No tool reads the words.
-describe("a question about plan approval turns nothing off; a request does", () => {
-  // The setter as the agent runs it under production guards: no presence bypass,
-  // with the words of the reply that asked for it (the agent read them).
-  function setter(proj: string, words: string): { code: number; out: string } {
-    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" };
-    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
-    const result = spawnSync(BUN, [DISPATCHER, "engine", "config", "set", "guard.plan-approval", "off", "--person-words", words], {
-      cwd: proj,
-      env,
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    return { code: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
-  }
-  const offRows = (proj: string) => (auditText(proj).match(/\*\*Event\*\*: (GUARD_DISABLED|CEREMONY_SET)/g) ?? []).length;
-
-  test.each(["off", "relaxed", "strict"] as const)("under Guard Policy %s, \"skip plan approval?\" lowers nothing by itself; a yes to the offer does, with their words", (policy) => {
-    const proj = project(policy);
-    askFor(proj);
-    reply(proj, "skip plan approval?");
-    expect(offRows(proj)).toBe(0);
-    expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-    reply(proj, "yes");
-    const lowered = setter(proj, "yes");
-    expect(lowered.code, lowered.out).toBe(0);
-    expect(offRows(proj)).toBeGreaterThan(0);
-    expect(auditText(proj)).toContain("**Person Reply**: yes");
-  });
-
-  test.each(["off", "relaxed", "strict"] as const)("under Guard Policy %s, a polite request phrased as a question lowers it at once", (policy) => {
-    for (const words of ["can you turn plan approval off for this work?", "could we skip plan approval?"]) {
-      const proj = project(policy);
-      askFor(proj);
-      reply(proj, words);
-      const lowered = setter(proj, words);
-      expect(lowered.code, `${words}: ${lowered.out}`).toBe(0);
-      expect(auditText(proj)).toContain(`**Person Reply**: ${words}`);
-    }
-  });
-
-  test.each(["off", "relaxed", "strict"] as const)("under Guard Policy %s, \"skip plan approval for this work\" is done at once by the setter, with their words", (policy) => {
-    const proj = project(policy);
-    askFor(proj);
-    reply(proj, "skip plan approval for this work");
-    expect(offRows(proj)).toBe(0);
-    const lowered = setter(proj, "skip plan approval for this work");
-    expect(lowered.code, lowered.out).toBe(0);
-    expect(offRows(proj)).toBeGreaterThan(0);
-    expect(auditText(proj)).toContain("**Person Reply**: skip plan approval for this work");
-    const after = next(proj);
-    expect(after.kind === "ask" && after.ask_type === "plan-approval", JSON.stringify(after)).toBe(false);
-  });
-
-  // From a live run: the chat opened with `/aidlc`, the plan question came,
-  // and "skip plan approval?" turned the check off, because the opening
-  // command still read as a request. The person's latest word was a question.
-  test("after the chat's opening /aidlc, \"skip plan approval?\" is the person's words and nothing is applied or recorded", () => {
-    const proj = project("off");
-    reply(proj, "/aidlc");
-    askFor(proj);
-    reply(proj, "skip plan approval?");
-    // A question is the agent's to answer and offer on: the hook marks nothing,
-    // nothing is recorded, and the plan question is still open.
-    expect(offRows(proj)).toBe(0);
-    expect(auditText(proj)).not.toContain("**Event**: QUESTION_ANSWERED");
-    expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-  });
-
-  test("after the chat's opening /aidlc, a request to skip plan approval is still done at once by the setter", () => {
-    const proj = project("off");
-    reply(proj, "/aidlc");
-    askFor(proj);
-    reply(proj, "skip plan approval for this work");
-    const lowered = setter(proj, "skip plan approval for this work");
-    expect(lowered.code, lowered.out).toBe(0);
-    expect(offRows(proj)).toBeGreaterThan(0);
-  });
-});
-
-// The lockout reported in #1172: a Brownfield refactor (or bugfix) workflow
-// skips units-generation, so Code Generation is one zero-Unit, stage-level
-// target. The person approved the plan; the rules then arrived in parts, and
-// the build never started: the next part was refused, a fresh `next` started
-// the parts over, and every worker handoff and source edit was refused while
-// the step was a rules part. Parking to stop for the day was a trap of its
-// own: the refusal named `next`, `next` named the unpark, and the unpark was
-// refused. These cases drive that sequence end to end with the real engine,
-// the real human-turn hook, and the real plan-approval guard.
-function zeroUnitProject(scope: "refactor" | "bugfix"): string {
-  const proj = createOrchestrationTestProject();
-  created.push(proj);
-  let state = readFileSync(join(FIXTURES_DIR, "state-mid-inception.md"), "utf-8")
-    .replace("- **Change Control**: strict (from scope bugfix)",
-      `- **Guard Policy**: off (from scope ${scope})\n- **Plan Approval**: on (from scope ${scope})`)
-    .replace("- [-] requirements-analysis \u2014 EXECUTE", "- [x] requirements-analysis \u2014 EXECUTE")
-    .replace("- [ ] code-generation \u2014 EXECUTE", "- [-] code-generation \u2014 EXECUTE")
-    .replace("- **Lifecycle Phase**: INCEPTION", "- **Lifecycle Phase**: CONSTRUCTION")
-    .replace("- **Current Stage**: requirements-analysis", "- **Current Stage**: code-generation")
-    .replace("- **Next Stage**: code-generation", "- **Next Stage**: build-and-test");
-  if (scope === "refactor") {
-    state = state
-      .replace("- **Scope**: bugfix", "- **Scope**: refactor")
-      .replace("- [S] functional-design \u2014 SKIP (bugfix scope)", "- [x] functional-design \u2014 EXECUTE")
-      .replaceAll("SKIP (bugfix scope)", "SKIP (refactor scope)");
-  }
-  writeFileSync(seededStateFile(proj), state, "utf-8");
-  mkdirSync(join(proj, "src"), { recursive: true });
-  writeFileSync(join(proj, "src", "base.ts"), "export const base = true;\n", "utf-8");
-  cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
-  return withRulesInParts(proj);
-}
-
-function activeMarker(proj: string): { kind?: string; stage?: string; unit?: string } {
-  return JSON.parse(readFileSync(join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json"), "utf-8"));
-}
-
-/** Each rules part's own `continue`, run once, to the directive after the last part. */
-function continueEachPart(proj: string, first: Emitted & { part?: number; receipt?: string }): Emitted {
-  let directive = first;
-  let parts = 0;
-  while (directive.kind === "load-steering") {
-    expect(directive.stage).toBe("code-generation");
-    expect(directive.part).toBe(++parts);
-    directive = engineCall(proj, ["continue", String(directive.receipt)]);
-  }
-  expect(parts).toBeGreaterThan(1);
-  return directive;
-}
-
-function approveThroughParts(proj: string, scope: string): Emitted {
-  writePlan(proj);
-  const ask = next(proj);
-  expect(ask.kind, JSON.stringify(ask)).toBe("ask");
-  expect(ask.ask_type).toBe("plan-approval");
-  expect(ask.plan_approval.targets?.map((target) => target.unit)).toEqual([null]);
-  // The person picks Approve Plan, the first choice.
-  reply(proj, "1");
-  expect(auditText(proj).match(/\*\*Event\*\*: PLAN_APPROVAL_RECORDED/g)).toHaveLength(1);
-  // The conductor re-enters naming the work's own scope, as reported. (New words
-  // here would be new work, which the engine asks the person about.)
-  const first = engineCall(proj, ["next", "--scope", scope]);
-  expect(first, JSON.stringify(first)).toMatchObject({ kind: "load-steering", stage: "code-generation", part: 1 });
-  // While a part is the step, the refusal names that part's own `continue`.
-  const early = guardWrite(proj, join(proj, "src", "slugify.ts"));
-  expect(early.code).toBe(2);
-  expect(early.stderr).toContain(`continue ${first.receipt}\``);
-  expect(early.stderr).not.toContain("cannot select one approval target");
-  const build = continueEachPart(proj, first);
-  expect(build.kind, JSON.stringify(build)).toBe("run-stage");
-  expect(build.stage).toBe("code-generation");
-  expect(build.plan_approval).toEqual({ status: "approved" });
-  expect(activeMarker(proj)).toMatchObject({ kind: "run-stage", stage: "code-generation" });
-  expect(activeMarker(proj).unit).toBeUndefined();
-  return build;
-}
-
-/** The developer handoff with the markers the reporter used, and nothing else. */
-function stageLevelHandoff(proj: string): { code: number; stderr: string } {
-  const approval = evaluateCodeGenerationApproval(proj, { unit: null });
-  expect(approval.ok, approval.reason).toBe(true);
-  return guardDispatch(proj, `AIDLC-STAGE: code-generation\nAIDLC-TESTING-CONTRACT: ${approval.contractHash}\n`);
-}
-
-describe("the zero-Unit Code Generation lockout reported in #1172", () => {
-  for (const scope of ["refactor", "bugfix"] as const) {
-    test(`one approval builds the stage-level plan: the parts, the handoff, and the source edits go through (${scope})`, () => {
-      const proj = zeroUnitProject(scope);
-      approveThroughParts(proj, scope);
-      const handoff = stageLevelHandoff(proj);
-      expect(handoff.code, handoff.stderr).toBe(0);
-      expect(generationStarted(proj)).toBe(true);
-      const edit = guardWrite(proj, join(proj, "src", "slugify.ts"));
-      expect(edit.code, edit.stderr).toBe(0);
-      expect(questions(proj)).toMatch(/^\[Answer\]: A\. Approve Plan$/m);
-      expect(nextThroughParts(proj).directive.plan_approval).toEqual({ status: "approved" });
-      expect(auditText(proj).match(/\*\*Event\*\*: PLAN_APPROVAL_RECORDED/g)).toHaveLength(1);
-    });
-  }
-
-  // Before approval the planning rules can come in parts too: each part's
-  // refusal names its own `continue`, the planning step lets the plan be
-  // written, and the engine opens the question.
-  test("before approval, the planning rules arrive in parts, the plan is written, and the question opens", () => {
-    const proj = zeroUnitProject("refactor");
-    const first = engineCall(proj, ["next"]);
-    expect(first, JSON.stringify(first)).toMatchObject({ kind: "load-steering", stage: "code-generation", part: 1 });
-    // The plan file is a record and passes while the rules arrive; a source
-    // write waits, and the refusal names the part's `continue`.
-    expect(guardWrite(proj, join(stageDir(proj), "code-generation-plan.md")).code).toBe(0);
-    const early = guardWrite(proj, join(proj, "src", "slugify.ts"));
-    expect(early.code).toBe(2);
-    expect(early.stderr).toContain(`continue ${first.receipt}\``);
-    const planning = continueEachPart(proj, first);
-    expect(planning.kind, JSON.stringify(planning)).toBe("run-stage");
-    expect(planning.plan_approval).toEqual({ status: "plan" });
-    for (const file of ["code-generation-plan.md", "unit-test-instructions.md"]) {
-      const write = guardWrite(proj, join(stageDir(proj), file));
-      expect(write.code, write.stderr).toBe(0);
-    }
-    writePlan(proj);
-    expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-  });
-
-  for (const when of ["while the rules arrive", "during the build"] as const) {
-    test(`stopping for the day ${when}: the way back the refusal names gets through, and the plan is built with no new question`, () => {
-      const proj = zeroUnitProject("refactor");
-      if (when === "during the build") {
-        approveThroughParts(proj, "refactor");
-        expect(stageLevelHandoff(proj).code).toBe(0);
-      } else {
-        writePlan(proj);
-        expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-        reply(proj, "1");
-        expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", part: 1 });
-      }
-      const park = "bun .claude/tools/aidlc.ts engine orchestrate park";
-      const parkAdmitted = guardBash(proj, park);
-      expect(parkAdmitted.code, parkAdmitted.stderr).toBe(0);
-      expect(JSON.parse(runInstalled(proj, park)).kind).toBe("parked");
-      // Parked, a write to the code is refused; the refusal names `next`, and
-      // `next --resume` names the unpark, which the guard lets through.
-      const parked = guardBash(proj, "printf changed > src/inline.ts");
-      expect(parked.code).toBe(2);
-      expect(parked.stderr).toContain(" next`");
-      const unpark = resumeNamesUnpark(proj);
-      const unparkAdmitted = guardBash(proj, unpark);
-      expect(unparkAdmitted.code, unparkAdmitted.stderr).toBe(0);
-      runInstalled(proj, unpark);
-      const first = engineCall(proj, ["next", "--resume"]);
-      expect(first, JSON.stringify(first)).toMatchObject({ kind: "load-steering", stage: "code-generation", part: 1 });
-      const build = continueEachPart(proj, first);
-      expect(build.kind, JSON.stringify(build)).toBe("run-stage");
-      expect(build.plan_approval).toEqual({ status: "approved" });
-      const handoff = stageLevelHandoff(proj);
-      expect(handoff.code, handoff.stderr).toBe(0);
-      expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(0);
-      expect(auditText(proj).match(/\*\*Event\*\*: PLAN_APPROVAL_RECORDED/g)).toHaveLength(1);
-    });
-  }
-
-  // A merge that rewrote the state file left a Code Generation rules part as
-  // the last thing published while the state went back to Functional Design.
-  test("a rules part left over from before the state moved back holds nothing: the current stage runs", () => {
-    const proj = zeroUnitProject("refactor");
-    writePlan(proj);
-    expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-    reply(proj, "1");
-    expect(engineCall(proj, ["next"])).toMatchObject({ kind: "load-steering", stage: "code-generation", part: 1 });
-    const file = seededStateFile(proj);
-    writeFileSync(file, readFileSync(file, "utf-8")
-      .replace("- [x] functional-design \u2014 EXECUTE", "- [-] functional-design \u2014 EXECUTE")
-      .replace("- [-] code-generation \u2014 EXECUTE", "- [ ] code-generation \u2014 EXECUTE")
-      .replace("- **Current Stage**: code-generation", "- **Current Stage**: functional-design"), "utf-8");
-    expect(activeMarker(proj)).toMatchObject({ kind: "load-steering", stage: "code-generation" });
-    const edit = guardWrite(proj, join(proj, "src", "slugify.ts"));
-    expect(edit.code, edit.stderr).toBe(0);
-    const current = nextThroughParts(proj).directive;
-    expect(current.kind, JSON.stringify(current)).toBe("run-stage");
-    expect(current.stage).toBe("functional-design");
-  });
-});
-
-// A setting typed over the step in hand. A live run (Claude Code, 2026-10-11)
-// typed "turn the specialist reviewers off for the rest of this work" while
-// Code Generation was planning; the setting's state write retired the issued
-// step (its state digest no longer matched), so the guard refused the plan
-// write twice with "no matching v2 code-generation active directive" until a
-// fresh `next`. The step stays current over the write, as it does over
-// set-autonomy: a setting changes how the step runs, not which step it is.
-describe("a setting typed over the step in hand keeps that step current", () => {
-  // The setter `config set <key> <value>` runs (the dispatcher routes it here).
-  const configSet = (proj: string, key: string, value: string): string => {
-    const result = spawnSync(BUN, [
-      join(AIDLC_SRC, "tools", "aidlc-utility.ts"), "config-change", `--${key}`, value, "--project-dir", proj,
+      DISPATCHER, "engine", "orchestrate", "report", "--single", "--stage", "code-generation", "--result", "completed",
+      "--project-dir", proj,
     ], {
       cwd: proj,
       env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
       encoding: "utf-8",
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
-    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
-    return result.stdout ?? "";
-  };
-  const stateOf = (proj: string): string => readFileSync(seededStateFile(proj), "utf-8");
-  const planFile = (proj: string): string => {
-    mkdirSync(stageDir(proj), { recursive: true });
-    return join(stageDir(proj), "code-generation-plan.md");
-  };
+    expect((JSON.parse(result.stdout || "{}") as { kind?: string }).kind, result.stdout).toBe("done");
+    expect(events(proj).filter((event) => event === "STAGE_COMPLETED")).toHaveLength(1);
+    expect(existsSync(join(proj, ...SPACE_RECORD, "aidlc-state.md"))).toBe(false);
+    expect(existsSync(join(proj, ...SPACE_RECORD, "intents.json"))).toBe(false);
+  }
 
-  test("while the plan is written: the plan write still goes through after the setting", () => {
-    const proj = project();
-    expect(next(proj).plan_approval).toEqual({ status: "plan" });
-    expect(readActiveDirectiveMarker(proj, stateOf(proj))?.kind).toBe("run-stage");
-    expect(guardWrite(proj, planFile(proj)).code).toBe(0);
-    configSet(proj, "review", "none");
-    expect(stateOf(proj)).toContain("- **Review Override**: none");
-    const kept = readActiveDirectiveMarker(proj, stateOf(proj));
-    expect(kept?.kind).toBe("run-stage");
-    expect(kept?.stage).toBe("code-generation");
-    const write = guardWrite(proj, planFile(proj));
-    expect(write.code, write.stderr).toBe(0);
-    expect(write.stderr).not.toContain("no matching v2 code-generation active directive");
+  test("Approve Plan is recorded beside the run's start, and the run builds and finishes", () => {
+    const proj = noWork();
+    writeOwnPlan(proj);
+    asked(proj);
+    expect(existsSync(join(planDir(proj), "code-generation-questions.md"))).toBe(true);
+    replyAndRecord(proj, "approve", "Approve Plan");
+    expect(events(proj).filter((event) => event === "PLAN_APPROVAL_RECORDED")).toHaveLength(1);
+    builds(proj);
+    finishes(proj);
   });
 
-  test("after approval, with the build issued: a source write goes through, and the review the setting turned off is refused", () => {
-    const proj = project();
-    askFor(proj);
-    reply(proj, "yes");
-    expect(answer(proj, "Approve Plan").code).toBe(0);
-    expect(next(proj).plan_approval).toEqual({ status: "approved" });
-    const source = join(proj, "src", "slugify.ts");
-    expect(guardWrite(proj, source).code).toBe(0);
-    configSet(proj, "review", "none");
-    const write = guardWrite(proj, source);
-    expect(write.code, write.stderr).toBe(0);
-    // The step in hand was issued with a reviewer; the tool, not the directive,
-    // decides a review: under none its budget is 0.
-    const review = spawnSync(BUN, [
-      join(AIDLC_SRC, "tools", "aidlc-log.ts"), "review", "--stage", "code-generation",
-      "--reviewer", "aidlc-architecture-reviewer-agent", "--iteration", "1", "--project-dir", proj,
-    ], {
+  test("Request Changes: the revision names the run's own next, and the revised plan is asked about once", () => {
+    const proj = noWork();
+    writeOwnPlan(proj);
+    asked(proj);
+    replyAndRecord(proj, "rename slugify to toSlug", "Request Changes: rename slugify to toSlug");
+    expect(next(proj, SINGLE)).toMatchObject({
+      kind: "run-stage",
+      plan_approval: { status: "revise", feedback: "rename slugify to toSlug", next: `${OWN_NEXT} ${SINGLE.join(" ")}` },
+    });
+    writeOwnPlan(proj, "toSlug for titles");
+    expect(asked(proj).plan_approval.targets?.[0].summary[0]).toBe("Builds: toSlug for titles");
+    replyAndRecord(proj, "ok, approve", "Approve Plan");
+    builds(proj);
+  });
+
+  test("the person edits the files: after done, their approval builds", () => {
+    const proj = noWork();
+    writeOwnPlan(proj);
+    asked(proj);
+    replyAndRecord(proj, "I'll edit the files", "I'll edit the files");
+    expect(asked(proj).plan_approval.editing).toBe(true);
+    writeFileSync(join(planDir(proj), "unit-test-instructions.md"),
+      "# Unit Test Instructions\n\nRun `bun test src`.\n", "utf-8");
+    replyAndRecord(proj, "done", "Approve Plan");
+    builds(proj);
+  });
+
+  test("review the plan first, said after approving: the plan is asked about again", () => {
+    const proj = noWork();
+    writeOwnPlan(proj);
+    asked(proj);
+    replyAndRecord(proj, "approve", "Approve Plan");
+    reply(proj, "wait, review the plan first");
+    const review = answer(proj, "Review the plan");
+    expect(review.code, review.message).toBe(0);
+    asked(proj);
+  });
+
+  test("the build's developer is pointed at its plan as it starts, as the step's note says", () => {
+    const proj = noWork();
+    writeOwnPlan(proj);
+    asked(proj);
+    replyAndRecord(proj, "approve", "Approve Plan");
+    const build = next(proj, SINGLE);
+    expect(build.plan_note).toContain("The developer gets the plan and its test instructions from AI-DLC as it starts");
+    const start = spawnSync(BUN, [join(proj, ".claude", "hooks", "aidlc-deliver-stage-rules.ts")], {
       cwd: proj,
+      input: JSON.stringify({
+        hook_event_name: "SubagentStart", agent_id: "agent-1", agent_type: "aidlc-developer-agent", cwd: proj, session_id: SESSION,
+      }),
       env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
       encoding: "utf-8",
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
-    expect(review.status).not.toBe(0);
-    expect(`${review.stdout}${review.stderr}`).toContain("REVIEW_BUDGET_EXHAUSTED");
+    expect(start.status, start.stderr).toBe(0);
+    const context = String((JSON.parse(start.stdout || "{}") as { hookSpecificOutput?: { additionalContext?: string } })
+      .hookSpecificOutput?.additionalContext ?? "");
+    expect(context).toContain("Read your plan `code-generation-plan.md` and its test instructions `unit-test-instructions.md`, " +
+      `in \`${[...SPACE_RECORD, "construction", "code-generation"].join("/")}/\``);
   });
 
-  test("the Guard Policy the person typed keeps the step too, with no plan question open", () => {
-    const proj = project("strict");
-    expect(next(proj).plan_approval).toEqual({ status: "plan" });
-    expect(planApprovalAskIsOpen(proj)).toBe(false);
-    // Their line changes nothing by itself; the setter the agent runs for it
-    // does, and the step in hand is still the step after it.
-    reply(proj, "/aidlc --guard-policy relaxed");
-    expect(stateOf(proj)).toContain("- **Guard Policy**: strict");
-    configSet(proj, "guard-policy", "relaxed");
-    expect(stateOf(proj)).toContain("- **Guard Policy**: relaxed (set by you)");
-    const kept = readActiveDirectiveMarker(proj, stateOf(proj));
-    expect(kept?.kind).toBe("run-stage");
-    expect(guardWrite(proj, planFile(proj)).code).toBe(0);
-  });
-});
-
-// The governance protocol writes a phase-boundary verification report
-// (<record>/verification/<boundary>-verification.md) as the next phase begins.
-// A Codex run wrote the Inception->Construction one while Code Generation was
-// planning and the guard refused it as a workspace path ("Blocked by hook" on
-// the person's screen). It is AI-DLC's own record of a check, not source and
-// not a plan-bound file: admitted while the Code Generation step is current,
-// under the stage diary's fences. Source still waits for the approval.
-describe("the phase-boundary verification report is written while the plan is", () => {
-  const report = (proj: string, drive: "same" | "flipped" = "same"): string => {
-    const target = join(seededRecordDir(proj), "verification", "inception-construction-verification.md");
-    if (drive === "same") return target;
-    return target.replace(/^([A-Za-z]):/, (_m, letter: string) =>
-      `${letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()}:`);
-  };
-
-  test("a Write under <record>/verification/ goes through at the planning step; a source write still waits", () => {
-    const proj = project();
-    expect(next(proj).plan_approval).toEqual({ status: "plan" });
-    const write = guardWrite(proj, report(proj));
-    expect(write.code, write.stderr).toBe(0);
-    const source = guardWrite(proj, join(proj, "src", "other.ts"));
-    expect(source.code).toBe(2);
-    expect(source.stderr).toContain("Code generation cannot modify workspace paths for the zero-Unit stage-level implementation");
-    expect(source.stderr).toContain("Writes inside the selected code-generation record directory remain available for planning.");
-    // The state and the engine's control files are not a report.
-    expect(guardWrite(proj, join(seededRecordDir(proj), "verification", "..", "aidlc-state.md")).code).toBe(2);
-  });
-
-  // VS Code hosts report c:\ where the project dir carries C:; the drive letter
-  // is folded, as the stage diary's is, so the same folder is the same folder.
-  test.skipIf(process.platform !== "win32")("on Windows the report spelled with the other drive-letter case is the same folder", () => {
-    const proj = project();
-    expect(next(proj).plan_approval).toEqual({ status: "plan" });
-    const write = guardWrite(proj, report(proj, "flipped"));
-    expect(write.code, write.stderr).toBe(0);
+  test("with no run open the plan answer is refused as before and records nothing", () => {
+    const proj = noWork(false);
+    reply(proj, "approve");
+    const refused = answer(proj, "Approve Plan");
+    expect(refused.code).not.toBe(0);
+    expect(events(proj)).not.toContain("PLAN_APPROVAL_RECORDED");
   });
 });

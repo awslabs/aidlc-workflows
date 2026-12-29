@@ -95,6 +95,8 @@ import {
 import { dirname, join } from "node:path";
 import {
   auditLockDir,
+  loadScopeMapping,
+  loadStageGraphAll,
   markHumanTurn,
   readAllAuditShards,
   reviewArtifactFingerprint,
@@ -116,7 +118,9 @@ import {
   seededRecordDir,
   seededStateFile,
   seedStateFile,
+  setupIntegrationProject,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -413,7 +417,17 @@ describe("t115 routed skip (report -> aidlc-state skip --route)", () => {
       const p = projWithState("state-mid-ideation.md");
       const before = readFileSync(statePath(p), "utf-8");
       const r = orchestrate(args, p);
-      expect(r.out, args.join(" ")).toContain('"kind":"error"');
+      // A stale stage body naming a stage that is not the current one skips
+      // nothing: the step names the person's own skip of that stage and the
+      // step itself, never the current stage.
+      const stale = args.includes("market-research");
+      expect(r.out, args.join(" ")).toContain(stale ? '"kind":"print"' : '"kind":"error"');
+      if (stale) {
+        const message = String((JSON.parse(r.stdout) as { message?: string }).message);
+        expect(message).toMatch(/aidlc-orchestrate\.ts next --skip market-research`/);
+        expect(message).toMatch(/aidlc-orchestrate\.ts next`/);
+        expect(message).not.toContain("feasibility");
+      }
       expect(readFileSync(statePath(p), "utf-8"), args.join(" ")).toBe(before);
       expect(countEvent(p, "STAGE_SKIPPED"), args.join(" ")).toBe(0);
     }
@@ -1332,7 +1346,7 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
     // allow an AI-DLC internal step).
     expect(emitted.reviewed_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(emitted.recordVerdict).toBe(
-      "bun .claude/tools/aidlc-log.ts review --stage requirements-analysis " +
+      withCopyLaunchOptions("bun .claude/tools/aidlc-log.ts review --stage requirements-analysis ") +
         "--reviewer aidlc-product-lead-agent --iteration 1 " +
         `--verdict '<READY|NOT-READY>' --project-dir ${p}`,
     );
@@ -1344,7 +1358,7 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
       single: true,
       iteration: 2,
     })).toBe(
-      "bun .claude/tools/aidlc-log.ts review --stage code-generation " +
+      withCopyLaunchOptions("bun .claude/tools/aidlc-log.ts review --stage code-generation ") +
         "--reviewer aidlc-architecture-reviewer-agent --unit alpha --single " +
         `--iteration 2 --verdict '<READY|NOT-READY>' --project-dir ${p}`,
     );
@@ -1420,7 +1434,7 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
     expect(result.status).toBe(0);
     const printed = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
     expect(printed.kind).toBe("print");
-    expect(printed.message).toBe('Recorded awaiting-approval for "requirements-analysis".');
+    expect(printed.message).toStartWith('Recorded awaiting-approval for "requirements-analysis".');
     expect(typeof printed.next_stage).toBe("string");
     expect(String(printed.narration)).toMatch(
       /^Requirements Analysis is ready for your review\. (It produced .+, in|Its output goes in) aidlc\//,
@@ -1670,16 +1684,17 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
     // nothing on screen until the person types "carry on".
     expect(result.out).toContain('"agent_work":true');
     expect(turnEndIsOpen(p)).toBe(false);
-    // The Stop hook hands the work back instead of letting the agent go quiet:
-    // Claude Code's Stop through the dispatcher, and Codex's through its adapter
-    // (the same core hook). Its probe runs the project's own tree.
+    // Where nobody attends, the Stop hook hands the work back instead of letting
+    // the agent go quiet: Claude Code's Stop through the dispatcher, and Codex's
+    // through its adapter (the same core hook). In an attended run the turn ends
+    // there. Its probe runs the project's own tree.
     for (const tree of ["claude", "codex"] as const) {
       const dir = tree === "claude" ? ".claude" : ".codex";
       if (!existsSync(join(p, dir))) cpSync(join(REPO_ROOT, "dist", tree, dir), join(p, dir), { recursive: true });
     }
     // Each stop is its own turn's event (Codex replays a byte-identical delivery).
     let stops = 0;
-    const stop = (tree: "claude" | "codex") => spawnSync(BUN, tree === "claude"
+    const stop = (tree: "claude" | "codex", unattended: "0" | "1") => spawnSync(BUN, tree === "claude"
       ? [join(TOOLS_DIR, "aidlc.ts"), "engine", "hook", "continue-workflow"]
       : [join(p, ".codex", "hooks", "aidlc-codex-adapter.ts"), "continue-workflow"], {
       cwd: p,
@@ -1693,6 +1708,7 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
         CODEX_THREAD_ID: undefined,
         CODEX_SESSION_ID: undefined,
         AIDLC_STOP_HOOK_PROBE: undefined,
+        AIDLC_UNATTENDED: unattended,
       },
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
@@ -1706,7 +1722,9 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
       // Each tree is one agent's stop: the hook's no-progress block count is
       // per project, so the second tree starts it afresh.
       rmSync(join(seededRecordDir(p), ".aidlc-engine", "stop-hook", "block-count.json"), { force: true });
-      const handedBack = stop(tree);
+      const attended = stop(tree, "0");
+      expect(attended.stdout.trim(), `${tree}: ${attended.stderr}\n${traces()}`).toBe("");
+      const handedBack = stop(tree, "1");
       expect(handedBack.stdout, `${tree}: ${handedBack.stderr}\n${traces()}`).toContain('"decision":"block"');
     }
     expect(result.out).toContain("Request review iteration 1 against the current artifact");
@@ -1734,7 +1752,7 @@ describe("t115 reviewer precondition (report refuses approve without a recorded 
     // A question for the person ends the turn, and the Stop hook lets it.
     expect(turnEndIsOpen(p)).toBe(true);
     for (const tree of ["claude", "codex"] as const) {
-      const atQuestion = stop(tree);
+      const atQuestion = stop(tree, "1");
       expect(atQuestion.status, `${tree}: ${atQuestion.stderr}`).toBe(0);
       expect(atQuestion.stdout, `${tree}: ${traces()}`).not.toContain('"decision":"block"');
     }
@@ -2260,7 +2278,55 @@ describe("t115 the gate and a skip say what the plan does next", () => {
     expect(lastDirective(skipped.stdout).narration).toBeUndefined();
     const next = runOrchestrateNext(ORCH_TOOL, p, [], { env: { ...process.env, ...chat } });
     expect(next.directive?.kind, next.out).toBe("run-stage");
-    expect(String(next.directive?.narration)).toMatch(/^Feasibility[^.]* does not apply here, so I skipped it\. /);
-    expect(String(next.directive?.narration)).not.toContain("approve every gate");
+    const told = ((next.directive?.change_notices ?? []) as string[]).join(" ");
+    expect(told).toMatch(/^Feasibility[^.]* does not apply here, so I skipped it\.$/);
+    expect(`${told} ${next.directive?.narration ?? ""}`).not.toContain("approve every gate");
+  });
+});
+
+// A work created to start at Code Generation (a composed plan or a skip list,
+// and every taken Unit whose plan starts there) starts that stage at its
+// creation: the row that starts it names where it started, the record the
+// creation wrote, as a jump's start row repeats its jump's. A work started at
+// a stage that reads no source names none.
+describe("t115 a work created to start at Code Generation records where that stage started", () => {
+  test("its Code Generation start row carries its creation's Source Baseline; a work started at Functional Design carries none", () => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    for (const key of ["AIDLC_SCOPE_MAPPING", "AIDLC_SESSION_OVERRIDE", "AIDLC_SESSION_OVERRIDE_SOURCE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID"]) {
+      delete env[key];
+    }
+    const grid = loadScopeMapping().feature;
+    const graph = loadStageGraphAll();
+    for (const first of ["code-generation", "functional-design"]) {
+      const proj = setupIntegrationProject({ noAidlcDocs: true, stripEnvScope: true });
+      tempDirs.push(proj);
+      const git = (...args: string[]) => expect(spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", ...args], { cwd: proj }).status).toBe(0);
+      writeFileSync(join(proj, "app.ts"), "export const app = 1;\n");
+      git("init", "-q");
+      git("add", "-A");
+      git("commit", "-qm", "before");
+      const at = graph.findIndex((stage) => stage.slug === first);
+      const skip = graph.filter((stage, index) => stage.phase !== "initialization" && index < at && grid.stages[stage.slug] === "EXECUTE").map((stage) => stage.slug);
+      const created = spawnSync(BUN, [join(proj, ".claude", "tools", "aidlc-utility.ts"), "intent-create", "--scope", "feature", "--label", "build",
+        "--arguments", "Build it", "--skip", skip.join(","), "--project-dir", proj], {
+        cwd: proj, encoding: "utf-8", env, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(created.status, `${created.stdout}${created.stderr}`).toBe(0);
+      const blocks = readAllAuditShards(proj).split(/\n---\n/);
+      const baseline = (block: string | undefined): string | undefined => block?.match(/^\*\*Source Baseline\*\*: (\S+)$/m)?.[1];
+      const workflow = baseline(blocks.find((block) => block.includes("**Event**: WORKFLOW_STARTED")));
+      const stage = blocks.find((block) => block.includes("**Event**: STAGE_STARTED") && block.includes(`**Stage**: ${first}`));
+      expect(stage, first).toBeDefined();
+      expect(workflow).toMatch(/^sha256:[0-9a-f]{64}$/);
+      if (first === "functional-design") {
+        expect(baseline(stage)).toBeUndefined();
+        continue;
+      }
+      expect(baseline(stage)).toBe(workflow);
+      const intents = join(proj, "aidlc", "spaces", "default", "intents");
+      const record = readdirSync(intents, { withFileTypes: true }).find((entry) => entry.isDirectory() && entry.name.endsWith("-build"))!.name;
+      const hash = workflow!.slice("sha256:".length);
+      expect(existsSync(join(intents, record, ".aidlc-engine", "source-review", "code-generation", `baseline-${hash.slice(0, 12)}.tsv`))).toBe(true);
+    }
   });
 });

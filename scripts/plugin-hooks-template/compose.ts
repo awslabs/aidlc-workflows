@@ -35,6 +35,13 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Started with plain Bun in a project (the plugin guide's typed Kiro composer
+// command), Bun has loaded the project's .env files before this line. The
+// installed tree in that folder owns which of their names AI-DLC ignores and
+// drops them as its runtime-paths module loads (dropDotenvNames), so it loads
+// before any name below is read. A folder with no tree loads nothing.
+await import(join(process.cwd(), process.env.AIDLC_HARNESS_DIR || ".claude", "tools", "aidlc-runtime-paths.ts")).catch(() => {});
+
 const PLUGIN_ROOT =
   process.env.CLAUDE_PLUGIN_ROOT ||
   process.env.PLUGIN_ROOT ||
@@ -100,7 +107,6 @@ const SKILLS_DIR = IS_COPILOT
     ? join(PROJECT_DIR, ".agents", "skills")
     : join(HARNESS_DIR, "skills");
 const PHASES = ["initialization", "ideation", "inception", "construction", "operation"];
-const NATIVE_RUNTIME = Boolean(process.env.AIDLC_COMPILED_EXECUTABLE?.trim());
 const SCOPE_TABLE_END = "<!-- END: compiled scope grid -->";
 const STAGE_TABLE_END = "<!-- END: compiled stage graph -->";
 type ParseStageFrontmatter = (raw: string) => Record<string, unknown>;
@@ -122,6 +128,49 @@ interface InstalledStageSchema {
     obj: unknown,
   ) => { valid: boolean; errors?: string[] };
 }
+
+// Plugin prose gets core's invocation tokens (the INVOKE and TOOL_PREFIX ones) for the
+// channel the installed tree was projected for; the installed module knows it.
+type ProjectTokens = (text: string, harnessDir: string) => string;
+// An installed tree from before projectInvocationTokens existed (not yet
+// refreshed with `aidlc config`) still composes: compose runs under Bun, so the
+// copy channel's dispatcher line works for that tree until it is refreshed.
+// Token names are assembled, not written whole: this file ships verbatim in
+// every installed tree, which must carry no unprojected invocation token.
+const tokenName = (name: string): string => `{{${name}}}`;
+const copyChannelTokens: ProjectTokens = (text, harnessDir) => text
+  .replaceAll(tokenName("HARNESS_DIR"), harnessDir)
+  .replaceAll(tokenName("INVOKE"), `bun ${harnessDir}/tools/aidlc.ts`)
+  .replaceAll(tokenName("TOOL_PREFIX"), `bun ${harnessDir}/tools/`);
+const projectPluginTokens: ProjectTokens = await import(join(HARNESS_DIR, "tools", "aidlc-command.ts"))
+  .then((m) => typeof m.projectInvocationTokens === "function" ? m.projectInvocationTokens as ProjectTokens : copyChannelTokens)
+  .catch(() => copyChannelTokens);
+// The installed engine's quoting for a folder in a command compose prints; a
+// tree without it gets the folder as it is.
+const quoteArgument: (value: string) => string = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
+  .then((m) => typeof m.quoteCommandArgument === "function" ? (value: string) => m.quoteCommandArgument(value) as string : (value: string) => value)
+  .catch(() => (value: string) => value);
+// The installed tree's launch up to a tool's path, for a command compose names
+// for the agent: with a copy launch's two Bun options when the tree holds their
+// config file (copyLaunchPrefix), in the spelling of the harness the tree is,
+// the one its allowlists pre-approve; plain bun in a tree from before that file.
+const toolLaunch: string = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
+  .then((m) => typeof m.copyLaunchPrefix === "function" && typeof m.BUN_LAUNCH_CONFIG === "string" &&
+      existsSync(join(HARNESS_DIR, "tools", m.BUN_LAUNCH_CONFIG))
+    ? m.copyLaunchPrefix(HARNESS_LEAF, HARNESS_NAME) as string
+    : "bun")
+  .catch(() => "bun");
+// The installed tree's Bun options for a tool it runs (bunLaunchFlags: its
+// config by full path, and --no-env-file), so compose's own children keep the
+// project's bunfig.toml and .env out; a tree from before them gives none.
+const bunLaunchFlags: () => string[] = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
+  .then((m) => typeof m.bunLaunchFlags === "function" ? () => m.bunLaunchFlags() as string[] : () => [])
+  .catch(() => () => []);
+// The person runs AI-DLC as `aidlc`: the installed tree was set up for it
+// (`aidlc plugin test` runs compose as Bun, in a copy of a native project). A
+// tree from before projectInvocationTokens has only the compiled engine's word.
+const NATIVE_CHANNEL = Boolean(process.env.AIDLC_COMPILED_EXECUTABLE?.trim()) ||
+  projectPluginTokens(tokenName("INVOKE"), HARNESS_LEAF) === "aidlc";
 
 let installedLibPromise: Promise<InstalledAidlcLib | null> | null = null;
 let installedSchemaPromise: Promise<InstalledStageSchema | null> | null = null;
@@ -390,14 +439,22 @@ function pluginEnabledBySelection(): boolean {
   return selected === null || selected.has(PLUGIN_NAME);
 }
 
-function selectCommandForPlugin(): string {
+export function selectCommandForPlugin(): string {
   const selected = selectedPlugins();
   const names = new Set<string>(selected ?? ["aidlc"]);
   names.add(PLUGIN_NAME);
   const selection = [...names].sort().join(",");
-  return NATIVE_RUNTIME
+  return NATIVE_CHANNEL
     ? `aidlc engine plugin select ${selection}`
-    : `bun ${HARNESS_LEAF}/tools/aidlc-utility.ts select-plugins ${selection}`;
+    : `${toolLaunch} ${HARNESS_LEAF}/tools/aidlc-utility.ts select-plugins ${selection}`;
+}
+
+// The engine command that adds this plugin's rules to the rule files.
+// The engine's syncCommand rule (hostListsPlugins): only Claude Code and Codex
+// list their plugins, so every other host's sync names the plugin's folder.
+export function syncCommandForPlugin(): string {
+  const sync = NATIVE_CHANNEL ? "aidlc engine plugin sync" : `${toolLaunch} ${HARNESS_LEAF}/tools/aidlc-plugin.ts sync`;
+  return HARNESS_NAME === "claude" || HARNESS_NAME === "codex" ? sync : `${sync} --plugin-root ${quoteArgument(PLUGIN_ROOT)}`;
 }
 
 function installedToolCommand(tool: "utility" | "graph" | "runner", args: string[]): string[] {
@@ -408,7 +465,7 @@ function installedToolCommand(tool: "utility" | "graph" | "runner", args: string
       graph: "aidlc-graph.ts",
       runner: "aidlc-runner-gen.ts",
     };
-    return [process.execPath, join(HARNESS_DIR, "tools", files[tool]), ...args];
+    return [process.execPath, ...bunLaunchFlags(), join(HARNESS_DIR, "tools", files[tool]), ...args];
   }
   if (tool === "utility") return [executable, "engine", "gen", ...args];
   if (tool === "graph") return [executable, "engine", "graph", ...args];
@@ -655,8 +712,13 @@ function sameButKnowledgePreflight(installed: Buffer, current: Buffer): boolean 
 }
 
 if (!pluginEnabledBySelection()) {
+  // The plugin test tool composes into a copy and sets this when the project
+  // it copied does not have the plugin: the select knows only installed plugins.
+  const installFirst = process.env.AIDLC_PLUGIN_TEST_NOT_INSTALLED === "1"
+    ? `${PLUGIN_NAME} is not installed in this project yet: install it there first, then `
+    : "";
   recordDrop(
-    `plugin "${PLUGIN_NAME}" composed but is not enabled by tools/data/harness.json; run \`${selectCommandForPlugin()}\` to expose its stages, scopes, and runners`,
+    `plugin "${PLUGIN_NAME}" composed but is not enabled by tools/data/harness.json; ${installFirst}run \`${selectCommandForPlugin()}\` to expose its stages, scopes, and runners`,
     "advisory",
   );
 }
@@ -755,39 +817,42 @@ function installedNameRoster(dir: string): Map<string, string> {
   return out;
 }
 
+// Why a plugin's agent or scope file cannot join the installed ones, or null:
+// its plugin identity, or a name an installed file already has.
+function installedNameRefusal(
+  installedByName: ReadonlyMap<string, string>,
+  kind: "agents" | "scopes",
+  { file, dest, content }: { file: string; dest: string; content: string },
+): string | null {
+  // `aidlc-` is core's namespace: a scope declaring an aidlc--prefixed
+  // plugin: would generate a runner dir on core's `aidlc-<name>` path and
+  // silently clobber it. Reject the file, mirroring the compile-side guard.
+  const declaredPlugin = frontmatterScalar(content, "plugin");
+  if (declaredPlugin?.startsWith("aidlc-")) {
+    return `plugin "${PLUGIN_NAME}" ${kind} file "${relative(PLUGIN_ROOT, file)}" declares plugin "${declaredPlugin}"; the "aidlc-" prefix is reserved for core (it collides with core runner paths); not copied`;
+  }
+  if (declaredPlugin !== PLUGIN_NAME) {
+    return `plugin "${PLUGIN_NAME}" ${kind} file "${relative(PLUGIN_ROOT, file)}" declares ${declaredPlugin ? `plugin "${declaredPlugin}"` : "no plugin identity"}; owned plugin content must match the host manifest identity; not copied`;
+  }
+  const name = frontmatterName(content);
+  const collidingFile = name ? installedByName.get(name) : undefined;
+  if (collidingFile && collidingFile !== dest) {
+    return `plugin "${PLUGIN_NAME}" ${kind} file "${relative(PLUGIN_ROOT, file)}" declares name "${name}", colliding with installed file "${relative(PROJECT_DIR, collidingFile)}"; not copied`;
+  }
+  return null;
+}
+
 function installedNameCollisionPrecheck(dst: string, kind: "agents" | "scopes"): CopyPrecheck {
   const installedByName = installedNameRoster(dst);
-  return ({ file, dest, content }) => {
-    if (!file.endsWith(".md")) return true;
-    // `aidlc-` is core's namespace: a scope declaring an aidlc--prefixed
-    // plugin: would generate a runner dir on core's `aidlc-<name>` path and
-    // silently clobber it. Reject the file, mirroring the compile-side guard.
-    const declaredPlugin = frontmatterScalar(content, "plugin");
-    if (declaredPlugin?.startsWith("aidlc-")) {
-      recordDrop(
-        `plugin "${PLUGIN_NAME}" ${kind} file "${relative(PLUGIN_ROOT, file)}" declares plugin "${declaredPlugin}"; the "aidlc-" prefix is reserved for core (it collides with core runner paths); not copied`,
-        "degraded",
-      );
+  return (ctx) => {
+    if (!ctx.file.endsWith(".md")) return true;
+    const refusal = installedNameRefusal(installedByName, kind, ctx);
+    if (refusal) {
+      recordDrop(refusal, "degraded");
       return false;
     }
-    if (declaredPlugin !== PLUGIN_NAME) {
-      recordDrop(
-        `plugin "${PLUGIN_NAME}" ${kind} file "${relative(PLUGIN_ROOT, file)}" declares ${declaredPlugin ? `plugin "${declaredPlugin}"` : "no plugin identity"}; owned plugin content must match the host manifest identity; not copied`,
-        "degraded",
-      );
-      return false;
-    }
-    const name = frontmatterName(content);
-    if (!name) return true;
-    const collidingFile = installedByName.get(name);
-    if (collidingFile && collidingFile !== dest) {
-      recordDrop(
-        `plugin "${PLUGIN_NAME}" ${kind} file "${relative(PLUGIN_ROOT, file)}" declares name "${name}", colliding with installed file "${relative(PROJECT_DIR, collidingFile)}"; not copied`,
-        "degraded",
-      );
-      return false;
-    }
-    installedByName.set(name, dest);
+    const name = frontmatterName(ctx.content);
+    if (name) installedByName.set(name, ctx.dest);
     return true;
   };
 }
@@ -922,15 +987,15 @@ function toolsTestPayloadPrecheck(): CopyPrecheck {
 }
 
 // A plugin persona reads the method from the engine's copy of the active
-// space's memory (aidlc/active-memory/, the same fixed path on every install),
+// space's memory (aidlc/.aidlc-engine/active-memory/, the same fixed path on every install),
 // as the shipped personas do.
 function projectOpencodeAgentMemory(raw: string): string {
   return raw
-    .replaceAll(".aidlc/rules/aidlc-org.md", "aidlc/active-memory/org.md")
-    .replaceAll(".aidlc/rules/aidlc-team.md", "aidlc/active-memory/team.md")
-    .replaceAll(".aidlc/rules/aidlc-project.md", "aidlc/active-memory/project.md")
-    .replaceAll(".aidlc/rules/", "aidlc/active-memory/")
-    .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/active-memory/");
+    .replaceAll(".aidlc/rules/aidlc-org.md", "aidlc/.aidlc-engine/active-memory/org.md")
+    .replaceAll(".aidlc/rules/aidlc-team.md", "aidlc/.aidlc-engine/active-memory/team.md")
+    .replaceAll(".aidlc/rules/aidlc-project.md", "aidlc/.aidlc-engine/active-memory/project.md")
+    .replaceAll(".aidlc/rules/", "aidlc/.aidlc-engine/active-memory/")
+    .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/.aidlc-engine/active-memory/");
 }
 
 function projectCursorNativeAgent({ file, content }: CopyContext): string {
@@ -949,7 +1014,64 @@ function disallowedToolsValues(content: string): string[] {
   ].map((match) => match[1].trim());
 }
 
-function projectKiroNativeAgent({ file, content }: CopyContext): string {
+// The frontmatter lines this install gives a plugin's agent: the dispatch
+// surface its own personas carry, from the file the packager writes for the row
+// (manifest-types.ts pluginAgentFrontmatter). An install without it gives none.
+let _pluginAgentLines: string[] | null = null;
+function pluginAgentLines(): string[] {
+  if (_pluginAgentLines) return _pluginAgentLines;
+  let lines: string[] = [];
+  try {
+    const raw = readFileSync(join(HARNESS_DIR, "tools", "data", "plugin-agent.md"), "utf-8").replace(/^\uFEFF/, "");
+    const block = frontmatter(raw);
+    if (block) lines = block.split(/\r?\n/);
+  } catch {
+    // An install that predates the file.
+  }
+  _pluginAgentLines = lines;
+  return lines;
+}
+
+const topLevelKey = (line: string): string | null => line.match(/^([A-Za-z_][\w-]*):/)?.[1] ?? null;
+
+// The install's lines an agent gets, by key: an author's own key stays theirs.
+// The tools line, which grants the shell, comes only with the install's
+// permissions, whose deny keeps a delegate off the engine commands the guard
+// refuses it; beside the author's own permissions the tools are theirs to name.
+function pluginAgentDispatchLines(declared: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  let take = false;
+  for (const line of pluginAgentLines()) {
+    const key = topLevelKey(line);
+    if (key !== null) {
+      take = key === "tools"
+        ? !declared.has("tools") && !declared.has("permissions")
+        : !declared.has(key);
+    }
+    if (take) out.push(line);
+  }
+  return out;
+}
+
+// Why Kiro's agent roster cannot take this plugin agent file, or null.
+function kiroNativeAgentRefusal(rel: string, content: string): string | null {
+  if (!content.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/)) {
+    return `plugin "${PLUGIN_NAME}" agent file "${rel}" has no closed frontmatter block; not copied to Kiro's agent roster`;
+  }
+  const disallowed = disallowedToolsValues(content);
+  if (disallowed.length > 1) {
+    return `plugin "${PLUGIN_NAME}" agent file "${rel}" declares multiple disallowedTools lines; Kiro accepts at most one disallowedTools: Task line; not copied`;
+  }
+  if (disallowed.length === 1 && !/^Task$/i.test(disallowed[0])) {
+    return `plugin "${PLUGIN_NAME}" agent file "${rel}" cannot project disallowedTools "${disallowed[0]}" to Kiro; not copied`;
+  }
+  return null;
+}
+
+// A plugin agent as Kiro installs it: without the Claude-only disallowedTools
+// and, unless `dispatch` is false (the copy the inline lead reads), with the
+// install's dispatch lines. The frontmatter is written LF.
+function projectKiroNativeAgent({ file, content }: CopyContext, dispatch = true): string {
   const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
   if (!m) throw new Error(`${file}: plugin agent has no closed frontmatter block`);
   const disallowed = disallowedToolsValues(content);
@@ -959,55 +1081,51 @@ function projectKiroNativeAgent({ file, content }: CopyContext): string {
   ) {
     throw new Error(`${file}: Kiro cannot project this disallowedTools declaration`);
   }
-  const fm = m[1]
+  const own = m[1]
     .split(/\r?\n/)
-    .filter((line) => !/^disallowedTools:/.test(line))
-    .join("\n");
+    .filter((line) => !/^disallowedTools:/.test(line));
+  const declared = new Set(own.map(topLevelKey).filter((key): key is string => key !== null));
+  const fm = [...own, ...(dispatch ? pluginAgentDispatchLines(declared) : [])].join("\n");
   return content.replace(m[0], () => `---\n${fm}\n---\n`);
 }
 
 function kiroNativeAgentPrecheck(): CopyPrecheck {
   return (ctx) => {
-    if (!ctx.content.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n/)) {
-      recordDrop(
-        `plugin "${PLUGIN_NAME}" agent file "${ctx.rel}" has no closed frontmatter block; not copied to Kiro's agent roster`,
-      );
-      return false;
-    }
-    const disallowed = disallowedToolsValues(ctx.content);
-    if (disallowed.length > 1) {
-      recordDrop(
-        `plugin "${PLUGIN_NAME}" agent file "${ctx.rel}" declares multiple disallowedTools lines; Kiro accepts at most one disallowedTools: Task line; not copied`,
-      );
-      return false;
-    }
-    if (disallowed.length === 1 && !/^Task$/i.test(disallowed[0])) {
-      recordDrop(
-        `plugin "${PLUGIN_NAME}" agent file "${ctx.rel}" cannot project disallowedTools "${disallowed[0]}" to Kiro; not copied`,
-      );
-      return false;
-    }
-    return true;
+    const refusal = kiroNativeAgentRefusal(ctx.rel, ctx.content);
+    if (refusal) recordDrop(refusal);
+    return refusal === null;
   };
+}
+
+// An installed copy of a plugin agent that is this plugin's own older copy,
+// though no record says so: the plugin's source as it was before Kiro's
+// projection, or a projection from before this install's dispatch lines (a
+// project composed before the ownership record, on 2.11.0 or earlier).
+function olderKiroAgentCopy(installed: Buffer, content: string, file: string): boolean {
+  const text = installed.toString("utf-8");
+  if (frontmatterScalar(content, "plugin") !== PLUGIN_NAME || frontmatterScalar(text, "plugin") !== PLUGIN_NAME) {
+    return false;
+  }
+  if (text === content && disallowedToolsValues(content).length > 0) return true;
+  if (pluginAgentLines().length === 0) return false;
+  try {
+    return committedText(installed).equals(
+      committedText(Buffer.from(projectKiroNativeAgent({ file, rel: file, content }, false))),
+    );
+  } catch {
+    return false;
+  }
 }
 
 function migrateExistingKiroAgent(
   ctx: CopyContext & { dest: string; installed: Buffer },
 ): ExistingCopyAction {
   if (!ctx.file.endsWith(".md")) return "compare";
-  const installed = ctx.installed.toString("utf-8");
   // This migration is deliberately narrower than ordinary plugin upgrades:
-  // only an unchanged pre-projection copy owned by this plugin is rewritten.
-  // User edits, core files, and another plugin's files stay under no-clobber.
-  if (
-    installed !== ctx.content ||
-    frontmatterScalar(ctx.content, "plugin") !== PLUGIN_NAME ||
-    frontmatterScalar(installed, "plugin") !== PLUGIN_NAME
-  ) {
-    return "compare";
-  }
+  // only this plugin's own unchanged older copy is rewritten. User edits, core
+  // files, and another plugin's files stay under no-clobber.
+  if (!olderKiroAgentCopy(ctx.installed, ctx.content, ctx.file)) return "compare";
   const disallowed = disallowedToolsValues(ctx.content);
-  if (disallowed.length === 0) return "compare";
   if (disallowed.length > 1) {
     const installedRel = relative(PROJECT_DIR, ctx.dest).replace(/\\/g, "/");
     recordDrop(
@@ -1015,14 +1133,17 @@ function migrateExistingKiroAgent(
     );
     return "handled";
   }
-  if (!/^Task$/i.test(disallowed[0])) {
+  if (disallowed.length === 1 && !/^Task$/i.test(disallowed[0])) {
     const installedRel = relative(PROJECT_DIR, ctx.dest).replace(/\\/g, "/");
     recordDrop(
       `plugin "${PLUGIN_NAME}" agent file "${ctx.rel}" is already composed with unsupported disallowedTools "${disallowed[0]}"; fix the plugin source, remove "${installedRel}", and re-run compose`,
     );
     return "handled";
   }
-  writeComposeFile(ctx.dest, projectKiroNativeAgent(ctx));
+  const projected = projectKiroNativeAgent(ctx);
+  // An agent whose own keys leave nothing to add is already this copy.
+  if (committedText(ctx.installed).equals(committedText(Buffer.from(projected)))) return "compare";
+  writeComposeFile(ctx.dest, projected);
   return "written";
 }
 
@@ -1329,6 +1450,10 @@ function installedIdeAgentIsDispatchable(agentsDir: string, agent: string): bool
   } catch {
     return false;
   }
+  return ideAgentIsDispatchable(content);
+}
+
+function ideAgentIsDispatchable(content: string): boolean {
   const fm = frontmatter(content);
   if (!fm) return false;
   const lines = fm.split(/\r?\n/);
@@ -1381,6 +1506,35 @@ function installedIdeAgentIsDispatchable(agentsDir: string, agent: string): bool
       itemIndent,
     )
   );
+}
+
+// The copy of a plugin's own agent this compose writes to agentsDir, or null
+// when it writes none: the plugin ships no such agent, the installed file is
+// one the copy keeps (someone else's, or a copy the person changed), or the
+// copy refuses the agent (its frontmatter, its plugin identity, or a name
+// another installed agent already has).
+function pluginKiroAgentCopy(agentsDir: string, agent: string): string | null {
+  const source = join(PLUGIN_ROOT, "agents", `${agent}.md`);
+  const rel = `${agent}.md`;
+  const dest = join(agentsDir, rel);
+  let content: string;
+  try {
+    content = projectPluginTokens(readFileSync(source, "utf-8"), HARNESS_LEAF);
+  } catch {
+    return null;
+  }
+  if (kiroNativeAgentRefusal(rel, content) !== null) return null;
+  if (installedNameRefusal(installedNameRoster(agentsDir), "agents", { file: source, dest, content }) !== null) return null;
+  const projected = projectKiroNativeAgent({ file: source, rel, content });
+  // The agents copy (copyTreeNoClobber with migrateExistingKiroAgent) keeps an
+  // installed file unless it is this plugin's own older or unchanged copy.
+  if (existsSync(dest)) {
+    const installed = readFileSync(dest);
+    const kept = !olderKiroAgentCopy(installed, content, source) &&
+      !["same", "replace"].includes(installedCopyAction(installed, Buffer.from(projected), dest));
+    if (kept) return null;
+  }
+  return projected;
 }
 
 // Kiro CLI, Kiro IDE, Codex, OpenCode, and Copilot each require a native
@@ -1544,10 +1698,13 @@ async function kiroPluginAgentPrechecks(): Promise<KiroPluginAgentPrechecks | nu
     const gaps = new Map<string, DispatchGap>();
     for (const agent of dispatchedAgents) {
       if (!agent || gaps.has(agent)) continue;
+      // The agents copy runs after this check, so a plugin's own agent is
+      // judged on the copy it is about to write.
+      const pluginCopy = isKiroIde ? pluginKiroAgentCopy(surfaceDir, agent) : null;
       const gap = {
         agent,
         missingSurface: isKiroIde
-          ? !installedIdeAgentIsDispatchable(surfaceDir, agent)
+          ? !(pluginCopy === null ? installedIdeAgentIsDispatchable(surfaceDir, agent) : ideAgentIsDispatchable(pluginCopy))
           : !existsSync(join(surfaceDir, `${agent}${surfaceExt}`)) &&
             !(HARNESS_LEAF === ".aidlc" && pluginShipsViableNativeAgent(agent)),
         missingTrust: isKiroCli && !trustedAgents.has(agent),
@@ -1651,6 +1808,18 @@ async function installedStageSchemaPrecheck(): Promise<CopyPrecheck> {
   };
 }
 
+// What a copy does with a file already at its destination, given the copy it
+// would write there (null when it can write none): keep it ("same", the copy
+// as committed), replace it (this plugin's own copy, unchanged since it was
+// installed), or leave it, whether nothing records it as the plugin's
+// ("unrecorded") or the person changed it ("changed").
+function installedCopyAction(installed: Buffer, current: Buffer | null, dest: string): "same" | "replace" | "unrecorded" | "changed" {
+  if (current !== null && committedText(installed).equals(committedText(current))) return "same";
+  const recorded = priorOwned().get(projectRelPosix(dest));
+  if (recorded === undefined) return current !== null && sameButKnowledgePreflight(installed, current) ? "replace" : "unrecorded";
+  return recordedDigestMatches(installed, recorded) ? "replace" : "changed";
+}
+
 // No-clobber copy of one tree into another, with {{HARNESS_DIR}} substitution on
 // .md prose. Never overwrites core, another plugin, or a copy the person changed;
 // the one existing dest it replaces is this plugin's own earlier copy, unchanged
@@ -1676,7 +1845,7 @@ function copyTreeNoClobber(
     const dest = join(dst, rel);
     let buf = readFileSync(file);
     if (file.endsWith(".md")) {
-      buf = Buffer.from(buf.toString("utf-8").replaceAll("{{HARNESS_DIR}}", HARNESS_LEAF));
+      buf = Buffer.from(projectPluginTokens(buf.toString("utf-8"), HARNESS_LEAF));
     }
     // The plugin's own earlier copy, unchanged since it was installed, that this
     // run replaces; put back if a precheck refuses the new copy.
@@ -1710,18 +1879,17 @@ function copyTreeNoClobber(
           current = null;
         }
       }
-      if (current !== null && committedText(installed).equals(committedText(current))) {
+      const action = installedCopyAction(installed, current, dest);
+      if (action === "same") {
         composedPaths?.add(rel.replace(/\\/g, "/"));
         ownedThisRun.set(projectRelPosix(dest), sha256Of(installed));
         continue;
       }
-      const recorded = priorOwned().get(projectRelPosix(dest));
-      if (recorded === undefined) {
-        if (current === null || !sameButKnowledgePreflight(installed, current)) {
-          recordDrop(`${kind} "${rel}" collides with an existing file this plugin has no record of installing (core, another plugin, an older copy of this plugin, or a local edit); not overwritten - if it is this plugin's older copy, remove it and re-run compose; if it is core's or another plugin's, rename yours to a plugin-namespaced path`);
-          continue;
-        }
-      } else if (!recordedDigestMatches(installed, recorded)) {
+      if (action === "unrecorded") {
+        recordDrop(`${kind} "${rel}" collides with an existing file this plugin has no record of installing (core, another plugin, an older copy of this plugin, or a local edit); not overwritten - if it is this plugin's older copy, remove it and re-run compose; if it is core's or another plugin's, rename yours to a plugin-namespaced path`);
+        continue;
+      }
+      if (action === "changed") {
         recordDrop(`${kind} "${rel}" was changed after this plugin installed it; not overwritten - to take the plugin's current copy, move your change elsewhere, remove the file, and re-run compose`);
         continue;
       }
@@ -2177,6 +2345,7 @@ try {
         ? join(PLUGIN_ROOT, "aidlc", "agents")
         : join(PLUGIN_ROOT, "agents");
     changed = copyTreeNoClobber(join(PLUGIN_ROOT, "scopes"), scopesDir, "scopes", installedNameCollisionPrecheck(scopesDir, "scopes")) || changed;
+    const composedAgents = new Set<string>();
     changed = copyTreeNoClobber(
       pluginAgentsDir,
       agentsDir,
@@ -2194,7 +2363,20 @@ try {
             ? projectKiroNativeAgent
             : undefined,
       HARNESS_LEAF === ".kiro" ? migrateExistingKiroAgent : undefined,
+      composedAgents,
     ) || changed;
+    // Kiro IDE's dispatch lines are about 32 KB of tool permissions; the lead
+    // reading a plugin's persona in its own chat reads it without them, from
+    // the copy the inline roster prefers, as for core's personas.
+    if (HARNESS_LEAF === ".kiro" && pluginAgentLines().some((line) => topLevelKey(line) === "permissions")) {
+      changed = copyTreeNoClobber(
+        pluginAgentsDir,
+        join(HARNESS_DIR, "aidlc-common", "personas"),
+        "persona copy",
+        ({ rel }) => composedAgents.has(rel.replace(/\\/g, "/")),
+        (ctx) => projectKiroNativeAgent(ctx, false),
+      ) || changed;
+    }
     if (IS_OPENCODE) {
       const rosterDir = nativeAgentsDir();
       changed = copyTreeNoClobber(
@@ -2301,6 +2483,82 @@ try {
   // Probe ONCE whether the installed engine accepts required_sections — writing
   // it into a stage an older engine can't parse would break every later compile.
   const requiredSectionsSafe = await installedSchemaAccepts("required_sections", ["Probe Section"]);
+  // An output added to a stage that maps every required output to Unit kinds
+  // needs a produces_kinds entry, and only the installed engine writes it,
+  // because only that engine's strip takes it out again and its refresh writes
+  // it back. An output that would still fail the compile (for example, because
+  // an older engine gives it no entry) is skipped with a drop, so the compile
+  // does not fail and roll back the whole plugin. The drop names the stage, the
+  // outputs, the kinds the review target does not cover, and what to change.
+  type AddPluginProducesKinds = (content: string, added: readonly string[]) => string;
+  const addPluginProducesKinds: AddPluginProducesKinds | null =
+    await import(join(HARNESS_DIR, "tools", "aidlc-plugin-produces-kinds.ts"))
+      .then((m) => typeof m.addPluginProducesKinds === "function" ? m.addPluginProducesKinds as AddPluginProducesKinds : null)
+      .catch(() => null);
+  const [installedLib, installedSchema] = await Promise.all([installedAidlcLib(), installedStageSchema()]);
+  const parsedStage = (content: string): Record<string, unknown> | null => {
+    if (typeof installedLib?.parseStageFrontmatter !== "function") return null;
+    try {
+      return installedLib.parseStageFrontmatter(content);
+    } catch {
+      return null;
+    }
+  };
+  // The installed engine's schema errors for a stage; null when it has no
+  // schema or the stage does not parse, and the graph compile then judges it.
+  const stageErrors = (content: string): string[] | null => {
+    const stage = parsedStage(content);
+    if (stage === null || typeof installedSchema?.validateStageFrontmatter !== "function") return null;
+    try {
+      return installedSchema.validateStageFrontmatter(stage).errors ?? [];
+    } catch {
+      return null;
+    }
+  };
+  // What an addition breaks, in the installed schema's own words: the errors
+  // `after` has that the stage had before it. Compose never reads which rule
+  // an error is, since another engine can word or add rules differently.
+  const addedErrors = (before: readonly string[], after: string): string | null => {
+    const fresh = (stageErrors(after) ?? []).filter((error) => !before.includes(error));
+    return fresh.length > 0 ? fresh.join("; ") : null;
+  };
+  const giveProducesKinds = (content: string, added: string[]): string => {
+    if (!addPluginProducesKinds || added.length === 0) return content;
+    try {
+      return addPluginProducesKinds(content, added);
+    } catch {
+      return content;
+    }
+  };
+  const withProducesKinds = (target: string, before: string, merged: string, added: string[]): string => {
+    const given = giveProducesKinds(merged, added);
+    const beforeErrors = stageErrors(before);
+    if (beforeErrors === null) return given;
+    const gap = addedErrors(beforeErrors, given);
+    if (gap === null) return given;
+    // An output with no entry is what widens the stage. Merge only the outputs
+    // that have one, one at a time, and keep each that leaves the stage within
+    // its review target, so the drop names only the outputs that widen it.
+    const kinds = parsedStage(given)?.produces_kinds;
+    const mapped = added.filter((name) => typeof kinds === "object" && kinds !== null && Object.hasOwn(kinds, name));
+    const landed: string[] = [];
+    let kept = before;
+    for (const name of mapped) {
+      const one: string[] = [];
+      const next = giveProducesKinds(mergeListField(kept, "produces", [name], target, one), one);
+      if (one.length > 0 && addedErrors(beforeErrors, next) === null) {
+        kept = next;
+        landed.push(...one);
+      }
+    }
+    const skipped = added.filter((name) => !landed.includes(name));
+    const fix = addPluginProducesKinds
+      ? `; skipped — take ${skipped.length === 1 ? "it" : "them"} out of this contribution's adds.produces`
+      : ", and the installed engine cannot write produces_kinds entries; skipped — upgrade the engine, then re-run compose";
+    recordDrop(`contribution to ${target}: adds.produces ${skipped.join(", ")} would make the stage apply to Unit kinds its review target does not cover (${gap})${fix}`);
+    added.splice(0, added.length, ...landed);
+    return kept;
+  };
   const contribRoot = join(PLUGIN_ROOT, "contributions");
   // Per-plugin sidecar of what compose ACTUALLY merged into core stage source,
   // keyed by target stage. Structural additions need it for disable-time strip;
@@ -2427,6 +2685,29 @@ try {
     recordDrop(
       `contribution sidecar ${relative(PROJECT_DIR, contribManifestPath)} is unreadable or invalid (${contribManifestLoadError}); refusing to replace provenance from an already-composed stage - refresh the stock dist/<harness>/ engine, remove the invalid sidecar, then run plugin sync`,
     );
+  }
+  // A plugin's rules are written by the installed engine's plugin sync, which
+  // runs this hook and then writes them. Run without sync, compose asks the
+  // installed engine to write them; an engine without that leaves them.
+  if (
+    pluginEnabledBySelection() && existsSync(join(PLUGIN_ROOT, "memory")) &&
+    process.env.AIDLC_PLUGIN_RULES_BY_SYNC !== "1"
+  ) {
+    // In its own process, so an engine tool that fails cannot stop compose.
+    const tool = join(HARNESS_DIR, "tools", "aidlc-plugin.ts");
+    const run = existsSync(tool)
+      ? spawnSync(process.execPath, [...bunLaunchFlags(), tool, "rules", "--plugin-root", PLUGIN_ROOT], {
+        cwd: PROJECT_DIR,
+        encoding: "utf-8",
+        // A person at a terminal reads the line as compose prints it.
+        env: { ...installedToolEnv(), AIDLC_HARNESS_DIR: HARNESS_LEAF, ...(process.stdout.isTTY ? { AIDLC_PERSON_AT_TERMINAL: "1" } : {}) },
+      })
+      : null;
+    if (run?.status === 0) {
+      if (run.stdout.trim()) process.stdout.write(run.stdout);
+    } else {
+      recordDrop(`${PLUGIN_NAME}'s rules are not in the rule files yet: run ${syncCommandForPlugin()} to add them`, "advisory");
+    }
   }
   const contribPhases =
     !contribManifestLoadError && pluginEnabledBySelection() && existsSync(contribRoot)
@@ -2751,7 +3032,11 @@ try {
         if (refusal) recordDrop(`contribution to ${target}: adds.requires_stage "${dep}" ${refusal}; dropped`);
         return refusal === null;
       });
+      const beforeProduces = stageContent;
       stageContent = mergeListField(stageContent, "produces", listOf("produces"), target, addedProduces);
+      if (addedProduces.length > 0) {
+        stageContent = withProducesKinds(target, beforeProduces, stageContent, addedProduces);
+      }
       stageContent = mergeListField(stageContent, "sensors", listOf("sensors"), target, addedSensors);
       stageContent = mergeListField(stageContent, "scopes", mergeableScopes, target, addedScopes);
       stageContent = mergeConsumes(stageContent, consumes, target, addedConsumes);
@@ -2817,7 +3102,7 @@ try {
       const frags: Fragment[] = [];
       for (const meta of fragMeta) {
         const queue = blocksByAnchor.get(meta.anchor);
-        const prose = (queue && queue.length > 0 ? queue.shift()! : "").replaceAll("{{HARNESS_DIR}}", HARNESS_LEAF);
+        const prose = projectPluginTokens(queue && queue.length > 0 ? queue.shift()! : "", HARNESS_LEAF);
         if (!prose) { recordDrop(`contribution to ${target}: fragment anchor "${meta.anchor}" order ${meta.order} has no matching "## fragment: ${meta.anchor}" prose block; dropped`); continue; }
         frags.push({ ...meta, plugin, prose });
       }

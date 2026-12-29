@@ -70,7 +70,7 @@ jobs:
         id: bun
         timeout-minutes: 15
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.4'
 
       - name: Install dependencies
         id: install
@@ -206,24 +206,27 @@ jobs:
           # guard matrix (t-guard-matrix-*) drive whole scopes through the engine
           # and take minutes each, so each runs in its own integration job beside
           # the rest. The guard matrix uses two duration-balanced partitions
-          # of the same inventory, so every file runs exactly once.
+          # of the same inventory, so every file runs exactly once. The classic
+          # own-file move walks (most of an hour of file time) are their own
+          # job, in the merge queue only.
           - {name: integration, tier: integration, exclude: '^t-(scope-run|scope-host|guard-matrix)-'}
-          - {name: scope-runs, tier: integration, filter: '^t-scope-run-'}
+          - {name: scope-runs, tier: integration, filter: '^t-scope-run-', exclude: '^t-scope-run-moves-own-file-classic-'}
+          - {name: own-file-moves, tier: integration, filter: '^t-scope-run-moves-own-file-classic-'}
           - {name: scope-hosts, tier: integration, filter: '^t-scope-host-'}
           - {name: guard-matrix-1, tier: integration, filter: '^t-guard-matrix-', partition: '1/2'}
           - {name: guard-matrix-2, tier: integration, filter: '^t-guard-matrix-', partition: '2/2'}
           - {name: e2e, tier: e2e}
         # Linux smoke runs in check; macOS/Windows keep their own smoke jobs.
-        # PR pushes and calls run Linux only and stop at integration. The merge
-        # queue and a platform_regressions dispatch run every tier on all three
-        # OSes, with integration and isolated E2E in separate fresh jobs per OS,
-        # except the scope runs, the scope-host runs and the guard matrix: Linux
-        # only here, all three OSes in the nightly and in a full_verification
-        # Full Suite. In the merge
+        # PR pushes and calls run Linux only and stop at integration, without
+        # own-file-moves. The merge queue and a platform_regressions dispatch
+        # run every tier on all three OSes, with integration and isolated E2E
+        # in separate fresh jobs per OS, except the scope runs, own-file-moves,
+        # the scope-host runs and the guard matrix: Linux only here, all three
+        # OSes in the nightly and in a full_verification Full Suite. In the merge
         # queue, macOS runs its selected unit files (macos-merge-selection
         # below) in two jobs, unit-1 and unit-2, instead of sixteen: macOS
         # runners set the queue's pace.
-        exclude: ${{ fromJSON(github.event_name == 'merge_group' && '[{"runner":"ubuntu-latest","suite":{"name":"smoke","tier":"smoke"}},{"runner":"ubuntu-latest","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"ubuntu-latest","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"ubuntu-latest","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"ubuntu-latest","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"ubuntu-latest","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"ubuntu-latest","suite":{"name":"unit-16","tier":"unit","index":16}},{"runner":"macos-15","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-"}},{"runner":"windows-latest","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-"}},{"runner":"macos-15","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"windows-latest","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"macos-15","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"macos-15","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}},{"runner":"macos-15","suite":{"name":"unit-3","tier":"unit","index":3}},{"runner":"macos-15","suite":{"name":"unit-4","tier":"unit","index":4}},{"runner":"macos-15","suite":{"name":"unit-5","tier":"unit","index":5}},{"runner":"macos-15","suite":{"name":"unit-6","tier":"unit","index":6}},{"runner":"macos-15","suite":{"name":"unit-7","tier":"unit","index":7}},{"runner":"macos-15","suite":{"name":"unit-8","tier":"unit","index":8}},{"runner":"macos-15","suite":{"name":"unit-9","tier":"unit","index":9}},{"runner":"macos-15","suite":{"name":"unit-10","tier":"unit","index":10}},{"runner":"macos-15","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"macos-15","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"macos-15","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"macos-15","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"macos-15","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"macos-15","suite":{"name":"unit-16","tier":"unit","index":16}}]' || github.event_name == 'workflow_dispatch' && inputs.platform_regressions && '[{"runner":"ubuntu-latest","suite":{"name":"smoke","tier":"smoke"}},{"runner":"ubuntu-latest","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"ubuntu-latest","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"ubuntu-latest","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"ubuntu-latest","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"ubuntu-latest","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"ubuntu-latest","suite":{"name":"unit-16","tier":"unit","index":16}},{"runner":"macos-15","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-"}},{"runner":"windows-latest","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-"}},{"runner":"macos-15","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"windows-latest","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"macos-15","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"macos-15","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}}]' || '[{"runner":"ubuntu-latest","suite":{"name":"smoke","tier":"smoke"}},{"runner":"ubuntu-latest","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"ubuntu-latest","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"ubuntu-latest","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"ubuntu-latest","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"ubuntu-latest","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"ubuntu-latest","suite":{"name":"unit-16","tier":"unit","index":16}},{"suite":{"name":"e2e","tier":"e2e"}}]') }}
+        exclude: ${{ fromJSON(github.event_name == 'merge_group' && '[{"runner":"ubuntu-latest","suite":{"name":"smoke","tier":"smoke"}},{"runner":"ubuntu-latest","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"ubuntu-latest","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"ubuntu-latest","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"ubuntu-latest","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"ubuntu-latest","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"ubuntu-latest","suite":{"name":"unit-16","tier":"unit","index":16}},{"runner":"macos-15","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-","exclude":"^t-scope-run-moves-own-file-classic-"}},{"runner":"windows-latest","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-","exclude":"^t-scope-run-moves-own-file-classic-"}},{"runner":"macos-15","suite":{"name":"own-file-moves","tier":"integration","filter":"^t-scope-run-moves-own-file-classic-"}},{"runner":"windows-latest","suite":{"name":"own-file-moves","tier":"integration","filter":"^t-scope-run-moves-own-file-classic-"}},{"runner":"macos-15","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"windows-latest","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"macos-15","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"macos-15","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}},{"runner":"macos-15","suite":{"name":"unit-3","tier":"unit","index":3}},{"runner":"macos-15","suite":{"name":"unit-4","tier":"unit","index":4}},{"runner":"macos-15","suite":{"name":"unit-5","tier":"unit","index":5}},{"runner":"macos-15","suite":{"name":"unit-6","tier":"unit","index":6}},{"runner":"macos-15","suite":{"name":"unit-7","tier":"unit","index":7}},{"runner":"macos-15","suite":{"name":"unit-8","tier":"unit","index":8}},{"runner":"macos-15","suite":{"name":"unit-9","tier":"unit","index":9}},{"runner":"macos-15","suite":{"name":"unit-10","tier":"unit","index":10}},{"runner":"macos-15","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"macos-15","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"macos-15","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"macos-15","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"macos-15","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"macos-15","suite":{"name":"unit-16","tier":"unit","index":16}}]' || github.event_name == 'workflow_dispatch' && inputs.platform_regressions && '[{"runner":"ubuntu-latest","suite":{"name":"smoke","tier":"smoke"}},{"runner":"ubuntu-latest","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"ubuntu-latest","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"ubuntu-latest","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"ubuntu-latest","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"ubuntu-latest","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"ubuntu-latest","suite":{"name":"unit-16","tier":"unit","index":16}},{"runner":"macos-15","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-","exclude":"^t-scope-run-moves-own-file-classic-"}},{"runner":"windows-latest","suite":{"name":"scope-runs","tier":"integration","filter":"^t-scope-run-","exclude":"^t-scope-run-moves-own-file-classic-"}},{"runner":"macos-15","suite":{"name":"own-file-moves","tier":"integration","filter":"^t-scope-run-moves-own-file-classic-"}},{"runner":"windows-latest","suite":{"name":"own-file-moves","tier":"integration","filter":"^t-scope-run-moves-own-file-classic-"}},{"runner":"macos-15","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"windows-latest","suite":{"name":"scope-hosts","tier":"integration","filter":"^t-scope-host-"}},{"runner":"macos-15","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-1","tier":"integration","filter":"^t-guard-matrix-","partition":"1/2"}},{"runner":"macos-15","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}},{"runner":"windows-latest","suite":{"name":"guard-matrix-2","tier":"integration","filter":"^t-guard-matrix-","partition":"2/2"}}]' || '[{"runner":"ubuntu-latest","suite":{"name":"smoke","tier":"smoke"}},{"runner":"ubuntu-latest","suite":{"name":"unit-11","tier":"unit","index":11}},{"runner":"ubuntu-latest","suite":{"name":"unit-12","tier":"unit","index":12}},{"runner":"ubuntu-latest","suite":{"name":"unit-13","tier":"unit","index":13}},{"runner":"ubuntu-latest","suite":{"name":"unit-14","tier":"unit","index":14}},{"runner":"ubuntu-latest","suite":{"name":"unit-15","tier":"unit","index":15}},{"runner":"ubuntu-latest","suite":{"name":"unit-16","tier":"unit","index":16}},{"suite":{"name":"own-file-moves","tier":"integration","filter":"^t-scope-run-moves-own-file-classic-"}},{"suite":{"name":"e2e","tier":"e2e"}}]') }}
     uses: ./.github/workflows/deterministic-tests.yml
     with:
       ref: ${{ github.sha }}
@@ -266,7 +269,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
       - run: bun scripts/package.ts
       # Explicit filters require executed cases in every selected file; select
@@ -337,7 +340,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
       - run: bun scripts/package.ts
       - name: Prepare POSIX isolated user
@@ -385,7 +388,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
       - name: Stage a release candidate from this commit
         run: |
@@ -463,7 +466,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.4'
       - run: bun install --frozen-lockfile
       - run: bun scripts/package.ts
       # docs/reference/06-hooks-and-tools.md promises hook execution needs no
@@ -521,12 +524,12 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: '1.4.2'
+          bun-version: '1.4.4'
       # Hosted Windows images offer WSL 1 only: WSL 2 needs the nested
-      # virtualization windows-2025 runners do not expose. Bun 1.4.2 and a
-      # compiled aidlc binary both run under WSL 1 (checked on Windows Server
-      # 2025 with Ubuntu-24.04), which is what the README's WSL path relies on.
-      - uses: Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7.0.0
+      # virtualization windows-2025 runners do not expose. This lane checks
+      # Bun and the compiled aidlc binary under WSL 1, which is what the
+      # README's WSL path relies on.
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
         with:
           distribution: Ubuntu-24.04
           wsl-version: 1
@@ -538,12 +541,12 @@ jobs:
         run: |
           set -euo pipefail
           archive="$(mktemp -d)/bun-linux-x64.zip"
-          curl -fsSL -o "$archive" https://github.com/oven-sh/bun/releases/download/bun-v1.4.2/bun-linux-x64.zip
-          echo "36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $archive" | sha256sum -c -
+          curl -fsSL -o "$archive" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
+          echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $archive" | sha256sum -c -
           mkdir -p "$HOME/.bun/bin"
           unzip -q -j -o "$archive" bun-linux-x64/bun -d "$HOME/.bun/bin"
           chmod +x "$HOME/.bun/bin/bun"
-          test "$("$HOME/.bun/bin/bun" --version)" = 1.4.2
+          test "$("$HOME/.bun/bin/bun" --version)" = 1.4.4
       # The wsl-bash wrapper starts in wsl.exe's translation of the step
       # directory (the checkout) and forwards no Windows environment, so the
       # script derives everything from $PWD. The clone keeps node_modules,

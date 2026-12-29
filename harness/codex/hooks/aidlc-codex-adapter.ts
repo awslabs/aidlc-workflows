@@ -6,7 +6,7 @@
 // subprocess-pipes into the named core hook, forwarding stdout/exit code.
 //
 // Codex payloads are near-isomorphic to Claude Code's (live corpus,
-// tmp/codex-dist/payload-corpus/ in the framework repo) with five
+// tmp/codex-dist/payload-corpus/ in the framework repo) with six
 // load-bearing differences:
 //   1. Edits arrive as tool_name "apply_patch" with the file paths INSIDE
 //      the patch envelope text (tool_input.command) — no file_path field.
@@ -37,6 +37,9 @@
 //      thread. record-human-turn never counts either as the person's turn
 //      (#1411), and the preamble maps either thread to this chat so an engine
 //      command run in it acts on this chat's work.
+//   6. On a shell call (Codex 0.166.0 and later) `cwd` is the call's own
+//      working folder, which can lie outside the project; Codex still starts
+//      the hook in the session's folder, and that is the project.
 //
 // Output contracts:
 //   - session-start: the core hook prints
@@ -83,6 +86,8 @@ import {
   stateFilePath,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { bunLaunchFlags } from "../tools/aidlc-runtime-paths.ts";
+import { patchTargets } from "./review-freeze-command.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -165,15 +170,22 @@ export function hasExplicitHumanSelection(toolResponse: unknown, toolInput?: unk
   const selections = Object.entries(answers as Record<string, unknown>);
   if (selections.length === 0) return false;
   const offered = offeredOptionLabels(toolInput);
-  return selections.every(([questionId, selection]) => {
+  // A question the person moved past comes back as an empty list (Codex lets
+  // them submit with it unanswered); the box is theirs when another question
+  // carries a pick, and the core hook records the blank one as no reply.
+  let picked = false;
+  const wellFormed = selections.every(([questionId, selection]) => {
     if (selection === null || typeof selection !== "object" || Array.isArray(selection)) return false;
     const record = selection as Record<string, unknown>;
     if (Object.keys(record).length !== 1 || !Array.isArray(record.answers)) return false;
-    return record.answers.length > 0 && record.answers.every((answer) => {
+    if (record.answers.length === 0) return true;
+    picked = true;
+    return record.answers.every((answer) => {
       if (typeof answer !== "string" || answer.trim().length === 0) return false;
       return !isNonAnswer(answer) || offered.get(questionId)?.has(answer.trim()) === true;
     });
   });
+  return wellFormed && picked;
 }
 
 // The thread a Codex rollout file is for (rollout-<timestamp>-<thread id>[_<rollout
@@ -211,6 +223,57 @@ function explicitHumanSelectionText(toolResponse: unknown): string {
   return "";
 }
 
+// Codex's other question box (request_user_input_async, offered beside
+// request_user_input on some models) sends the person's answer back as a new
+// prompt: its own markers around a JSON array of {answer, question,
+// questionItemId} (codex-rs context-fragments answered_question.rs, measured
+// on 0.164.0). What the person said is the answers, each whole, one per line in
+// Codex's order; null for any other prompt, which is theirs as it came. The
+// markers anchor the whole prompt and the body between them is parsed whole,
+// so an answer holding the closing marker is still one answer.
+const QUESTION_REPLY_OPEN = "<send_user_message_question_reply>";
+const QUESTION_REPLY_CLOSE = "</send_user_message_question_reply>";
+
+export function questionReplyWords(prompt: string): string | null {
+  const text = prompt.trim();
+  if (!text.startsWith(QUESTION_REPLY_OPEN) || !text.endsWith(QUESTION_REPLY_CLOSE)) return null;
+  let replies: unknown;
+  try {
+    replies = JSON.parse(text.slice(QUESTION_REPLY_OPEN.length, text.length - QUESTION_REPLY_CLOSE.length));
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(replies) || replies.length === 0) return null;
+  const answers: string[] = [];
+  for (const reply of replies) {
+    if (reply === null || typeof reply !== "object" || Array.isArray(reply)) return null;
+    const { answer, question, questionItemId } = reply as Record<string, unknown>;
+    if (typeof answer !== "string") return null;
+    if (![question, questionItemId].every((field) => field === undefined || typeof field === "string")) return null;
+    if (answer.trim()) answers.push(answer);
+  }
+  return answers.join("\n");
+}
+
+// A PreToolUse refusal as Codex holds it. On Windows Codex runs a call whose
+// hook exits 2 with its reason on stderr (measured on Codex CLI 0.167.1, which
+// runs hooks through cmd.exe there), and holds one answered with exit 0 and a
+// permissionDecision deny on stdout, showing the model the same reason in the
+// same frame. Elsewhere the answer goes as it came. Stdout is replaced, never
+// added to: stdout that is not one JSON object is ignored and the call runs.
+export function refusalAnswer(
+  answer: { stdout: string; code: number; stderr: string },
+  platform: string = process.platform,
+): { stdout: string; code: number; stderr: string } {
+  if (answer.code !== 2 || platform !== "win32") return answer;
+  const permissionDecisionReason = answer.stderr.replace(/\r?\n$/, "");
+  return {
+    stdout: `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason } })}\n`,
+    code: 0,
+    stderr: "",
+  };
+}
+
 export async function run(
   target: string,
   input: string,
@@ -227,8 +290,8 @@ if (!process.stdin.isTTY) {
   }
 }
 
-const projectDirRaw =
-  process.env.AIDLC_PROJECT_DIR ?? codex.cwd ?? process.cwd();
+// The folder Codex starts the hook in, never the payload's cwd (difference 6).
+const projectDirRaw = process.env.AIDLC_PROJECT_DIR ?? process.cwd();
 const projectDir = isAbsolute(projectDirRaw)
   ? projectDirRaw
   : resolve(process.cwd(), projectDirRaw);
@@ -242,7 +305,7 @@ if (payloadSessionId) {
   // rollout names the root itself, which noteHelperSession ignores). Note the
   // pair once, from the thread's first event, so an engine command run in that
   // thread resolves to this chat and not to whatever the shared cursor names
-  // (aidlc-lib resolveInvokingSessionId reads it).
+  // (aidlc-record-core resolveInvokingSessionId reads it).
   const ownThread = typeof codex.agent_id === "string" ? codex.agent_id : rolloutThread(codex.transcript_path);
   if (ownThread !== null) noteHelperSession(projectDir, payloadSessionId, ownThread);
 }
@@ -271,7 +334,7 @@ const projectEnv = { ...process.env, ...projectPins };
 // is that the agent has spoken in between, so on that seam the key also
 // carries the number of assistant messages in the Codex rollout.
 // The cache lives in the project's own gitignored scratch folder
-// (aidlc/.aidlc-sessions/codex-dedupe), never in the OS temp folder, and every
+// (aidlc/.aidlc-engine/sessions/codex-dedupe), never in the OS temp folder, and every
 // delivery that uses it prunes it: a slot is kept for 5 minutes at most (the
 // duplicate waits 2 seconds; the bound outlasts any hook's run) and at most 64
 // slots stay, so a long session never piles up folders. Failure anywhere fails
@@ -429,11 +492,11 @@ function runCore(hookFile: string, input: string): { stdout: string; code: numbe
     : authorityToken
       ? [
           process.execPath,
-          join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+          ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
           "--internal-aidlc-record-human-turn",
           join(HOOKS_DIR, hookFile),
         ]
-      : [process.execPath, join(HOOKS_DIR, hookFile)];
+      : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
   const r = Bun.spawnSync(command, {
     stdin: Buffer.from(input, "utf-8"),
     stdout: "pipe",
@@ -462,11 +525,11 @@ function runCoreWithStderr(
     : authorityToken
       ? [
           process.execPath,
-          join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+          ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
           "--internal-aidlc-record-human-turn",
           join(HOOKS_DIR, hookFile),
         ]
-      : [process.execPath, join(HOOKS_DIR, hookFile)];
+      : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
   const r = Bun.spawnSync(command, {
     stdin: Buffer.from(input, "utf-8"),
     stdout: "pipe",
@@ -566,7 +629,7 @@ function reconcilePriorSession(): void {
         // exists). Emit SESSION_ENDED through the byte-shared core hook with
         // inferred provenance; the back-dating is carried in the reason.
         const reason =
-          `inferred — Codex has no SessionEnd event (D-4); reconciled at next ` +
+          `inferred - Codex has no SessionEnd event (D-4); reconciled at next ` +
           `SessionStart. Prior session ${prior.session_id} last seen ${prior.ts ?? "unknown"}.`;
         runCore(
           "aidlc-session-end.ts",
@@ -587,16 +650,29 @@ function reconcilePriorSession(): void {
 
 // --- apply_patch envelope parsing --------------------------------------------
 
+// A patch's relative file resolves from the payload's cwd, where Codex applies it.
+const patchDir = codex.cwd ? resolve(projectDir, codex.cwd) : projectDir;
+const projectPath = (rel: string): string => isAbsolute(rel) ? rel : join(patchDir, rel);
+
 function patchedFiles(command: string): Array<{ path: string; tool: "Write" | "Edit" }> {
-  const out: Array<{ path: string; tool: "Write" | "Edit" }> = [];
-  for (const m of command.matchAll(/^\*\*\* (Add|Update) File: (.+)$/gm)) {
-    const rel = m[2].trim();
-    out.push({
-      path: isAbsolute(rel) ? rel : join(projectDir, rel),
-      tool: m[1] === "Add" ? "Write" : "Edit",
-    });
-  }
-  return out;
+  return patchTargets(command)
+    .filter((target) => target.kind === "Add" || target.kind === "Update")
+    .map((target) => ({ path: projectPath(target.path), tool: target.kind === "Add" ? "Write" : "Edit" }));
+}
+
+// Every file-path directive in the envelope is a mutation of that path:
+// Add/Update (patchedFiles, shared with the audit fan-out), then Delete File
+// and Move to in the patch's order, which patchedFiles skips for the PostToolUse
+// audit surface but ARE sibling writes for the guards (deleting or moving onto
+// a file is changing it).
+function patchedTargets(command: string): Array<{ path: string; tool: string }> {
+  return [
+    ...patchedFiles(command),
+    ...patchTargets(command)
+      .filter((target) => target.kind === "Delete" || target.kind === "Move")
+      .sort((a, b) => a.at - b.at)
+      .map((target) => ({ path: projectPath(target.path), tool: "Edit" })),
+  ];
 }
 
 // --- Targets ------------------------------------------------------------------
@@ -664,12 +740,14 @@ switch (target) {
 
   case "rebuild-stage-graph": {
     // Codex already names the shell tool "Bash" with tool_input.command —
-    // the core hook's exact contract. Verbatim pipe. The core hook's only
-    // stdout is the engine-error relay, one {"systemMessage": ...} line that
-    // Codex surfaces as a warning in the UI (documented for PostToolUse), so
-    // forward it. It is display-only, so unlike a decision it is deliberately
-    // NOT cached for the duplicate delivery: replaying it would show the same
-    // warning twice. The hook stays advisory (exit 0) either way.
+    // the core hook's exact contract. Verbatim pipe. The core hook's stdout is
+    // one line: the engine-error relay ({"systemMessage": ...}, which Codex
+    // surfaces as a warning in the UI, with a note for the model) or the
+    // setter's say-once note (PostToolUse additionalContext, which Codex hands
+    // the model as a developer message and draws nowhere), so forward it.
+    // Unlike a decision it is deliberately NOT cached for the duplicate
+    // delivery: replaying it would show the warning twice and hand the model
+    // the note twice. The hook stays advisory (exit 0) either way.
     const r = await runCoreHere("aidlc-rebuild-stage-graph.ts", rawInput);
     persistResponse("", 0);
     if (r.stdout) process.stdout.write(r.stdout);
@@ -677,8 +755,8 @@ switch (target) {
   }
 
   case "validate-state": {
-    // PreCompact: the core hook reads no stdin fields — state validation +
-    // SESSION_COMPACTED + recovery breadcrumb are all self-contained.
+    // PreCompact: the core hook reads only the session id from stdin; state
+    // validation and SESSION_COMPACTED are its own.
     runCore("aidlc-validate-state.ts", rawInput);
     persistResponse("", 0);
     return 0;
@@ -708,10 +786,11 @@ switch (target) {
     // core hook's exact contract - so Bash pipes verbatim. apply_patch (the
     // edit surface) fans out one Write per touched file, agent identity
     // forwarded, and blocks when ANY file is out of scope. Everything else
-    // (spawn_agent, wait, plan, ...) allows instantly. The block contract is
-    // exit 2 + stderr (probe-verified: Codex refuses the call and relays the
-    // reason); the response cache carries stderr so the duplicate delivery
-    // replays the block faithfully. Fail-open on any spawn failure.
+    // (spawn_agent, wait, plan, ...) allows instantly. A refusal is exit 2 +
+    // stderr, which guard-tool-call reads (and answers Codex with in the form
+    // it holds, refusalAnswer); the response cache carries stderr so the
+    // duplicate delivery replays the block faithfully. Fail-open on any spawn
+    // failure.
     const tool = codex.tool_name ?? "";
     if (tool === "Bash") {
       const r = await runCoreHere("aidlc-reviewer-scope.ts", rawInput);
@@ -728,18 +807,7 @@ switch (target) {
     }
     if (tool === "apply_patch") {
       const command = (codex.tool_input?.command as string) ?? "";
-      // Every file-path directive in the envelope is a mutation of that path:
-      // Add/Update (patchedFiles - shared with the audit fan-out), plus
-      // Delete File and Move to, which patchedFiles deliberately skips for
-      // the PostToolUse audit surface but ARE sibling writes for scope
-      // purposes (deleting or moving onto a sibling's file is out of a
-      // reviewer's contract exactly like editing it).
-      const targets: Array<{ path: string; tool: string }> = patchedFiles(command);
-      for (const m of command.matchAll(/^\*\*\* (?:Delete File|Move to): (.+)$/gm)) {
-        const rel = m[1].trim();
-        targets.push({ path: isAbsolute(rel) ? rel : join(projectDir, rel), tool: "Edit" });
-      }
-      for (const f of targets) {
+      for (const f of patchedTargets(command)) {
         const fwd = JSON.stringify({
           hook_event_name: "PreToolUse",
           tool_name: f.tool,
@@ -776,12 +844,7 @@ switch (target) {
     }
     if (tool === "apply_patch") {
       const command = (codex.tool_input?.command as string) ?? "";
-      const targets: Array<{ path: string; tool: string }> = patchedFiles(command);
-      for (const m of command.matchAll(/^\*\*\* (?:Delete File|Move to): (.+)$/gm)) {
-        const rel = m[1].trim();
-        targets.push({ path: isAbsolute(rel) ? rel : join(projectDir, rel), tool: "Edit" });
-      }
-      for (const f of targets) {
+      for (const f of patchedTargets(command)) {
         const fwd = JSON.stringify({
           hook_event_name: "PreToolUse",
           tool_name: f.tool,
@@ -805,15 +868,15 @@ switch (target) {
     // The core hook recognizes spawn_agent and appends the exact active-stage
     // bundle to message/items; the adapter completes the Codex envelope.
     const r = runCoreWithStderr("aidlc-deliver-stage-rules.ts", rawInput);
-    const answeredCode = r.code === 2 ? 2 : 0;
-    const stdout = r.code === 2 ? r.stdout : allowUpdatedInput(r.stdout);
-    persistResponse(stdout, answeredCode, r.stderr);
-    if (stdout) process.stdout.write(stdout);
-    if (r.code === 2) {
-      process.stderr.write(r.stderr);
-      return 2;
-    }
-    return 0;
+    const answer = refusalAnswer({
+      stdout: r.code === 2 ? r.stdout : allowUpdatedInput(r.stdout),
+      code: r.code === 2 ? 2 : 0,
+      stderr: r.stderr,
+    });
+    persistResponse(answer.stdout, answer.code, answer.stderr);
+    if (answer.stdout) process.stdout.write(answer.stdout);
+    if (answer.code === 2) process.stderr.write(answer.stderr);
+    return answer.code;
   }
 
   case "plan-approval-guard": {
@@ -834,12 +897,7 @@ switch (target) {
     }
     if (tool === "apply_patch") {
       const command = (codex.tool_input?.command as string) ?? "";
-      const targets: Array<{ path: string; tool: string }> = patchedFiles(command);
-      for (const m of command.matchAll(/^\*\*\* (?:Delete File|Move to): (.+)$/gm)) {
-        const rel = m[1].trim();
-        targets.push({ path: isAbsolute(rel) ? rel : join(projectDir, rel), tool: "Edit" });
-      }
-      for (const f of targets) {
+      for (const f of patchedTargets(command)) {
         const r = await runCoreHere(
           "aidlc-plan-approval-guard.ts",
           JSON.stringify({
@@ -907,8 +965,9 @@ switch (target) {
     // The one PreToolUse registration: the four checks a shell call used to
     // start as four handlers run here in order, in this process. Every member
     // runs even after one refuses, as Codex ran every handler; the call is
-    // refused when any member refuses, with each refusal once on stderr and
-    // nothing on stdout. When every member lets the call through nothing is
+    // refused when any member refuses, with each refusal once, on stderr with
+    // exit 2 (on Windows as the deny JSON on stdout: refusalAnswer), and
+    // nothing else on stdout. When every member lets the call through nothing is
     // printed and the command runs as the agent wrote it. A member that fails
     // on its own (its own case answers that 0; a thrown error lands here as
     // code 1) refuses nothing, as its crashed process did not. The group
@@ -931,12 +990,11 @@ switch (target) {
         allowed += said.stdout;
       }
     }
-    const stdout = code === 0 ? allowed : "";
-    const stderr = refusals.join("");
-    persistResponse(stdout, code, stderr || undefined);
-    if (stdout) process.stdout.write(stdout);
-    if (stderr) process.stderr.write(stderr);
-    return code;
+    const answer = refusalAnswer({ stdout: code === 0 ? allowed : "", code, stderr: refusals.join("") });
+    persistResponse(answer.stdout, answer.code, answer.stderr || undefined);
+    if (answer.stdout) process.stdout.write(answer.stdout);
+    if (answer.stderr) process.stderr.write(answer.stderr);
+    return answer.code;
   }
 
   case "record-human-turn": {
@@ -992,7 +1050,10 @@ switch (target) {
     // Plan Approval choice from either channel, but the break-glass override
     // phrase counts only when the human typed it as a prompt. The box's reply
     // goes along as it came, so each question's reply is kept word for word.
+    // An answer in Codex's other box arrives as a prompt in Codex's envelope
+    // and goes on as the answer alone, read like a reply typed in the chat.
     const selectionText = explicitHumanSelectionText(codex.tool_response);
+    const typed = codex.prompt || codex.user_prompt || codex.message || "";
     const forwarded =
       codex.tool_name === "request_user_input"
         ? {
@@ -1006,15 +1067,16 @@ switch (target) {
         : {
             hook_event_name: "UserPromptSubmit",
             ...(codex.session_id ? { session_id: codex.session_id } : {}),
-            prompt: codex.prompt || codex.user_prompt || codex.message || "",
+            prompt: questionReplyWords(typed) ?? typed,
           };
     const turn = runCoreWithStderr("aidlc-record-human-turn.ts", JSON.stringify(forwarded));
     // The core hook's note says what a switch the person typed did, and that the
     // engine already tells them. Dropping it is why the agent ran a setter of its
     // own on the piece of work that was open instead of the one they asked about.
-    // Same context envelope as session-start; an output with nothing in it stays
+    // Same context envelope as session-start, under the event Codex fired (a box
+    // answer's line goes back as PostToolUse); an output with nothing in it stays
     // empty, so a turn with no note answers exactly as before.
-    const context = wrapContext(turn.stdout, "UserPromptSubmit");
+    const context = wrapContext(turn.stdout, forwarded.hook_event_name);
     persistResponse(context, 0);
     if (context) process.stdout.write(context);
     return 0;

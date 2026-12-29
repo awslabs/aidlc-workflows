@@ -29,6 +29,8 @@
 //   record-human-turn -> a question box that ran out ({"answers":{}}) records
 //                       QUESTION_UNANSWERED, which spends the turn before it,
 //                       and tells the agent to ask again.
+//   record-human-turn -> a box with one question left blank is still the
+//                       person's turn, and their other picks are on record.
 //
 // WHY SUBPROCESS. The adapter IS a subprocess shim — in-process unit testing
 // would bypass the exact stdin/stdout/exit-code surface being contracted.
@@ -40,6 +42,7 @@ import {
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { personsWordsText } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -55,15 +58,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   createIntent,
   engineDir,
+  helperSessionRoot,
   humanActedSinceGate,
   humanTurnMarkerPath,
   humanTurnState,
-  personsGateFeedback,
+  personsGateReply,
   readSessionBinding,
   sessionsDir,
   setActiveIntentCursor,
@@ -82,6 +86,7 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { codexRefusal } from "../harness/codex-hook-answer.ts";
 import { envWithoutCommandOnPath } from "../harness/test-command-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -99,7 +104,7 @@ const FIXTURES = JSON.parse(
 // default record (so the cursor resolves) + the resolved audit SHARD (pinned
 // clone-id so audit reads are deterministic).
 // The Codex adapter's session heartbeat lives with the core session stamps at
-// aidlc/.aidlc-sessions/, independent of the active-intent cursor. That lets a
+// aidlc/.aidlc-engine/sessions/, independent of the active-intent cursor. That lets a
 // new session reconcile its predecessor after a second intent became active.
 const PINNED_CLONE_ID = "testcloneid149";
 function pinnedShardName(): string {
@@ -162,7 +167,8 @@ function scratchProject(withState: boolean): string {
       seededStateFile(dir),
       readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-brownfield-feature.md"), "utf-8"),
     );
-    writeFileSync(join(dir, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
     const auditDir = seededAuditDir(dir);
     mkdirSync(auditDir, { recursive: true });
     writeFileSync(join(auditDir, pinnedShardName()), "# AI-DLC Audit Log\n");
@@ -308,6 +314,10 @@ function runAdapter(
         CLAUDE_PROJECT_DIR: undefined,
         CODEX_THREAD_ID: undefined,
         CODEX_SESSION_ID: undefined,
+        // The Stop hook's block is for a run nobody attends (and autonomous
+        // Construction), so its cases read it there; an attended, gated run
+        // ends its turn (1g).
+        ...(target === "continue-workflow" ? { AIDLC_UNATTENDED: "1" } : {}),
         ...envOverrides,
       } as NodeJS.ProcessEnv,
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
@@ -399,6 +409,34 @@ describe("t149 Codex structured request_user_input presence", () => {
       expect(replied).toHaveLength(1);
       expect(replied[0]).toContain("**Question**: Approve?");
       expect(replied[0]).toContain(`**Reply**: ${words}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Codex's box lets the person move past a question and submit with it
+  // unanswered: that question comes back as an empty list beside their other
+  // picks (captured on Codex CLI 0.164.0).
+  test("a box with one question left blank is the person's turn, and their pick is on record", () => {
+    const dir = scratchProject(true);
+    try {
+      const payload = {
+        ...structuredSelectionPayload(dir, JSON.stringify({
+          answers: { colour: { answers: [] }, fruit: { answers: ["Pear"] } },
+        }), "blank-question-turn"),
+        tool_input: {
+          questions: [
+            { header: "Colour", id: "colour", question: "Favourite colour?", options: [{ label: "Red", description: "Choose Red." }, { label: "Blue", description: "Choose Blue." }] },
+            { header: "Fruit", id: "fruit", question: "Favourite fruit?", options: [{ label: "Apple", description: "Choose Apple." }, { label: "Pear", description: "Choose Pear." }] },
+          ],
+        },
+      };
+      expect(runAdapter(dir, "record-human-turn", payload).code).toBe(0);
+      expect(humanTurnCount(dir)).toBe(1);
+      const replied = readAudit(dir).split("\n## ").filter((block) => block.includes("**Event**: QUESTION_REPLIED"));
+      expect(replied).toHaveLength(1);
+      expect(replied[0]).toContain("**Question**: Favourite fruit?");
+      expect(replied[0]).toContain("**Reply**: Pear");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -636,7 +674,143 @@ describe("t149 Codex typed guard switch", () => {
       expect(typed.stdout).not.toContain("never run a setter for it");
       const [record] = listMessages(dir);
       expect(record.settings).toEqual([{ key: "guard.review-freeze", value: "off" }]);
-      expect(record.words).toBe("fix the parser");
+      expect(record.words && personsWordsText(record.words)).toBe("fix the parser");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// Codex 0.164.0 offers request_user_input_async beside its box on some models
+// (every gpt-6 model in its catalog). An answer given there comes back as a new
+// prompt in Codex's own reply envelope (codex-rs context-fragments
+// answered_question.rs at rust-v0.164.0; LIVE_REPLY is a live capture): the
+// person's turn, kept and read like a reply they typed in the chat, as their
+// answer alone.
+describe("t149 Codex async question box", () => {
+  const SESSION = "019f0000-0000-7000-8000-00000000a51c";
+  const OPEN = "<send_user_message_question_reply>";
+  const CLOSE = "</send_user_message_question_reply>";
+  const QUESTION = "How should I revise the tests in the code plan? The current plan checks Ada, Grace, a name containing a space, and a Unicode name.";
+  const ANSWER = "Keep the existing Ada test unchanged";
+  const LIVE_REPLY =
+    `${OPEN}\n[{"answer":"${ANSWER}","question":"${QUESTION}",` +
+    `"questionItemId":"[\\"request_user_input_async\\",\\"call_6973fa1c636951b6bd14f7d43cafd1e0\\",0]"}]\n${CLOSE}`;
+  const entry = (answer: unknown, question = QUESTION, index = 0) => ({
+    answer,
+    question,
+    questionItemId: JSON.stringify(["request_user_input_async", "call_6973fa1c636951b6bd14f7d43cafd1e0", index]),
+  });
+  const envelope = (entries: unknown, newline = "\n") => `${OPEN}${newline}${JSON.stringify(entries)}${newline}${CLOSE}`;
+  let turn = 0;
+
+  function prompt(dir: string, text: string, turnId?: string): { code: number; stderr: string } {
+    turn += 1;
+    return runAdapter(dir, "record-human-turn", {
+      hook_event_name: "UserPromptSubmit",
+      session_id: SESSION,
+      turn_id: turnId ?? `019f0000-0000-7000-8000-a51c${String(turn).padStart(8, "0")}`,
+      transcript_path: null,
+      cwd: dir,
+      model: "global.openai.gpt-6-astra",
+      permission_mode: "default",
+      prompt: text,
+    });
+  }
+
+  function keptTexts(dir: string): string[] {
+    return listMessages(dir).map((record) => personsWordsText(record.text));
+  }
+
+  test("an answer in Codex's async question box is the person's turn, kept and read at the gate as their own words", () => {
+    const dir = scratchProject(true);
+    try {
+      const stage = "requirements-analysis";
+      writeFileSync(
+        join(seededAuditDir(dir), pinnedShardName()),
+        `${readFileSync(join(seededAuditDir(dir), pinnedShardName()), "utf-8")}\n## Stage Awaiting Approval\n` +
+          `**Timestamp**: 2026-10-25T19:47:00Z\n**Event**: STAGE_AWAITING_APPROVAL\n**Stage**: ${stage}\n\n---\n`,
+      );
+      const sent = prompt(dir, LIVE_REPLY);
+      expect(sent.code, sent.stderr).toBe(0);
+      expect(humanTurnCount(dir)).toBe(1);
+      const [record] = listMessages(dir);
+      expect(record.source).toBe("prompt");
+      expect(personsWordsText(record.text)).toBe(ANSWER);
+      expect(record.words && personsWordsText(record.words)).toBe(ANSWER);
+      expect(personsGateReply(dir, SESSION, stage).words).toBe(ANSWER);
+      expect(readAudit(dir)).not.toContain(OPEN);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an envelope with several answers keeps each, one per line, in the order Codex sent them", () => {
+    const dir = scratchProject(true);
+    try {
+      prompt(dir, envelope([entry("Postgres", "Which database?", 0), entry("Keep the old login page until the new one is tested", "Anything else?", 1)]));
+      expect(keptTexts(dir)).toEqual(["Postgres\nKeep the old login page until the new one is tested"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an answer that holds Codex's closing marker, or CRLF around the body, is still one answer, unwrapped", () => {
+    const dir = scratchProject(true);
+    try {
+      const marked = `Name the tag ${CLOSE} in the README`;
+      prompt(dir, envelope([entry(marked)]));
+      prompt(dir, envelope([entry("Approve Plan")], "\r\n"));
+      expect(keptTexts(dir).sort()).toEqual(["Approve Plan", marked].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a switch the person typed in the async box's own field is on record as typed", () => {
+    const dir = scratchProject(true);
+    try {
+      prompt(dir, envelope([entry("$aidlc --guard.review-freeze off fix the parser")]));
+      const [record] = listMessages(dir);
+      expect(record.settings).toEqual([{ key: "guard.review-freeze", value: "off" }]);
+      expect(record.words && personsWordsText(record.words)).toBe("fix the parser");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the envelope delivered twice is one turn", () => {
+    const dir = scratchProject(true);
+    try {
+      prompt(dir, LIVE_REPLY, "019f0000-0000-7000-8000-a51c0000d001");
+      prompt(dir, LIVE_REPLY, "019f0000-0000-7000-8000-a51c0000d001");
+      expect(humanTurnCount(dir)).toBe(1);
+      expect(keptTexts(dir)).toEqual([ANSWER]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Only Codex's envelope around the whole prompt, with its JSON body, is
+  // Codex's. Anything else is what the person sent, kept as it came,
+  // including Codex's own no-marker form for an over-long question id.
+  test("a prompt that only looks like Codex's envelope is kept as it came", () => {
+    const dir = scratchProject(true);
+    try {
+      const lookalikes = [
+        `what is this? ${LIVE_REPLY}`,
+        `${LIVE_REPLY} why does it show up?`,
+        `${OPEN}\n[{"answer":"Approve Plan",}]\n${CLOSE}`,
+        envelope(entry("Approve Plan")),
+        envelope([]),
+        envelope([{ question: QUESTION }]),
+        envelope([entry(42)]),
+        envelope([entry("Approve Plan"), "Request Changes"]),
+        `${OPEN}\n[{"answer":"Approve Plan"}]`,
+        `> ${QUESTION}\n\n${ANSWER}`,
+      ];
+      for (const said of lookalikes) prompt(dir, said);
+      expect(keptTexts(dir).sort()).toEqual([...lookalikes].sort());
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -730,10 +904,10 @@ describe("t149 Codex subagent prompts are not the person's turn", () => {
       const gate = { stage: "requirements-analysis", acceptAsIs: false };
       appendEvent(dir, "STAGE_AWAITING_APPROVAL", gate.stage);
       prompt(dir, BRIEF, true);
-      expect(personsGateFeedback(dir, ROOT_SESSION, gate)).toBeNull();
+      expect(personsGateReply(dir, ROOT_SESSION, gate.stage).words).toBeNull();
       prompt(dir, "Please add a p99 latency budget of 200 ms.");
       prompt(dir, BRIEF, true);
-      expect(personsGateFeedback(dir, ROOT_SESSION, gate)).toBe("Please add a p99 latency budget of 200 ms.");
+      expect(personsGateReply(dir, ROOT_SESSION, gate.stage).words).toBe("Please add a p99 latency budget of 200 ms.");
       expect(keptWords(dir)).not.toContain("t149-brief-marker");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -980,11 +1154,11 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     return runAdapter(dir, "continue-workflow", withCwd({ ...FIXTURES.stop, transcript_path: transcript }, dir)).stdout.trim();
   }
 
-  // Codex puts the note back into the chat as a message of the person's. The
-  // hook still knows it as its own, so the agent that engaged the work and then
-  // only answered the note is still steered on. Each line the hook writes, and
-  // the earlier one-line note still found in older transcripts, counts.
-  test("1c: the stop note put back into the chat is not read as the person talking", () => {
+  // A user message Codex did not wrap as a hook's is a message of the person's,
+  // whatever its words: no text match tells the hook's own lines from theirs,
+  // so an answer to it with no engine call ends the turn. Each line the hook
+  // writes, and the earlier one-line note, alike.
+  test("1c: a message with the stop note's words and no wrapper of Codex's is the person's", () => {
     for (const note of [
       "AI-DLC is carrying on with Requirements Analysis.",
       "AI-DLC is carrying on with Code Generation for alpha.",
@@ -996,7 +1170,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     ]) {
       const dir = scratchProject(true);
       try {
-        expect((JSON.parse(stopAfterMessage(dir, note) || "{}") as { decision?: string }).decision, note).toBe("block");
+        expect(stopAfterMessage(dir, note), note).toBe("");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -1048,9 +1222,10 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
   const LIVE_WRAPPED_NOTE =
     'The AI-DLC workflow is not finished (current stage "reverse-engineering"). If you just asked the person a question and are waiting for the answer, run `bun .codex/tools/aidlc.ts engine log decision --stage reverse-engineering --decision "&lt;the question&gt;" --options "&lt;the choices&gt;"`, adding any `--single`, `--checkpoint` or `--questions-file` flags that question\'s own instructions use, and end your turn without asking it again. Otherwise run `bun .codex/tools/aidlc-orchestrate.ts next`, do what the step it prints asks, then run `bun .codex/tools/aidlc-orchestrate.ts report --stage &lt;stage&gt; --result &lt;outcome&gt;`; repeat until it answers `done`. If the person asked to stop here, run `bun .codex/tools/aidlc-orchestrate.ts park`. Never mark a stage done or approved just to end the turn, and tell the person nothing about this note.';
 
-  test("1e: Codex's wrapped stop note is the hook's, so a reply with no engine call is still sent on", () => {
+  test("1e: a message Codex wrapped as a Stop hook's is the hook's, whatever is inside, so a reply with no engine call is still sent on", () => {
     for (const inner of [
       LIVE_WRAPPED_NOTE,
+      "please explain the plan",
       "AI-DLC is carrying on with Requirements Analysis.",
       "AI-DLC is carrying on with Feedback &amp; Optimization.",
       "AI-DLC is carrying on.",
@@ -1067,15 +1242,13 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  // Only that exact wrapper around one of the hook's own lines is unwrapped.
-  // A person's message with the tag and words of their own, a wrapped text
-  // that is not a hook line, or another wrapper stays the person's: the
-  // answer to it with no engine call ends the turn.
+  // Only Codex's Stop wrapper around the whole message is the hook's. A
+  // person's message with the tag and words of their own, or another wrapper,
+  // stays the person's: the answer to it with no engine call ends the turn.
   test("1f: a person's message that only looks like Codex's wrapper is still the person", () => {
     for (const said of [
       (dir: string) => `${hookPrompt(dir, "AI-DLC is carrying on with Requirements Analysis.")} why does this keep showing up?`,
       (dir: string) => `what is this? ${hookPrompt(dir, "AI-DLC is carrying on with Requirements Analysis.")}`,
-      (dir: string) => hookPrompt(dir, "please explain the plan"),
       () => '<hook_prompt hook_run_id="session:1">AI-DLC is carrying on with Requirements Analysis.</hook_prompt>',
       () => "<hook_prompt>AI-DLC is carrying on with Requirements Analysis.</hook_prompt>",
     ]) {
@@ -1086,6 +1259,26 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    }
+  });
+
+  // In an attended run the turn that engaged the work and then asked in prose
+  // ends with no note: the question stays on screen for the person.
+  test("1g: in an attended run an engaged turn ends with no stop note", () => {
+    const dir = scratchProject(true);
+    try {
+      const transcript = join(dir, "rollout-2026-10-22T00-00-00.jsonl");
+      const entry = (payload: Record<string, unknown>) => JSON.stringify({ type: "response_item", payload });
+      writeFileSync(transcript, [
+        entry({ type: "message", role: "user", content: [{ type: "input_text", text: "Guide me through the questions" }] }),
+        entry({ type: "function_call", name: "Bash", arguments: JSON.stringify({ command: "bun .codex/tools/aidlc-orchestrate.ts next" }) }),
+        entry({ type: "message", role: "assistant", content: [{ type: "output_text", text: "Who reads the greeting? 1. A person 2. A script" }] }),
+      ].join("\n") + "\n", "utf-8");
+      const r = runAdapter(dir, "continue-workflow", withCwd({ ...FIXTURES.stop, transcript_path: transcript }, dir), { AIDLC_UNATTENDED: "0" });
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -1149,7 +1342,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       expect(out.hookSpecificOutput?.hookEventName).toBe("PreToolUse");
       expect(out.hookSpecificOutput?.permissionDecision).toBe("allow");
       const message = out.hookSpecificOutput?.updatedInput?.message ?? "";
-      expect(message).toContain("first-class");
+      expect(message).toContain("trunk-based development");
       expect(message).toContain("Given/When/Then");
       expect(message).toContain("AIDLC_DISPATCH_RULES_BEGIN");
     } finally {
@@ -1290,8 +1483,8 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  // P9: the adapter resolves an apply_patch Add/Update File path relative to the
-  // project dir (harness/codex/hooks/aidlc-codex-adapter.ts patchedFiles) and
+  // P9: the adapter resolves an apply_patch Add/Update File path from the payload's
+  // cwd, the project dir here (harness/codex/hooks/aidlc-codex-adapter.ts patchedFiles) and
   // forwards it to the core write-audit-log, which now logs a write ONLY when the
   // path is under the active intent's record root (docsRoot()). The captured
   // fixture is a verbatim pre-workspace run whose paths are `aidlc-docs/<rel>`;
@@ -1390,7 +1583,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  test("9b: the replay cache lives in the project's own aidlc/.aidlc-sessions/, keeps at most 64 slots under 5 minutes old, and writes nothing in the OS temp folder", () => {
+  test("9b: the replay cache lives in the project's own aidlc/.aidlc-engine/sessions/, keeps at most 64 slots under 5 minutes old, and writes nothing in the OS temp folder", () => {
     const dir = scratchProject(true);
     const temp = realpathSync(mkdtempSync(join(tmpdir(), "t149-temp-")));
     try {
@@ -1667,7 +1860,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
     // `source`, so the core hook's P8 stamp/rebind path is reachable. Proof:
     // create an intent (so the live cursor resolves a uuid), fire startup with
     // the fixture session_id, and assert the per-session stamp file
-    // aidlc/.aidlc-sessions/<session_id> was WRITTEN with that uuid. Without
+    // aidlc/.aidlc-engine/sessions/<session_id> was WRITTEN with that uuid. Without
     // the forwarded session_id the core hook's `if (sessionId)` block is inert
     // and no stamp file appears.
     const dir = scratchProject(true);
@@ -1676,7 +1869,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       const sid = String(FIXTURES.sessionStart.session_id);
       const r = runAdapter(dir, "session-start", withCwd(FIXTURES.sessionStart, dir));
       expect(r.code).toBe(0);
-      const stampPath = join(dir, "aidlc", ".aidlc-sessions", sid);
+      const stampPath = join(dir, "aidlc", ".aidlc-engine", "sessions", sid);
       expect(existsSync(stampPath)).toBe(true);
       expect(readFileSync(stampPath, "utf-8").trim()).toBe(created.uuid);
     } finally {
@@ -1696,7 +1889,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       // Stamp the session to A via a startup fire (the core hook stamps the
       // live cursor's uuid — currently A).
       runAdapter(dir, "session-start", withCwd({ ...FIXTURES.sessionStart, source: "startup" }, dir));
-      const stampPath = join(dir, "aidlc", ".aidlc-sessions", sid);
+      const stampPath = join(dir, "aidlc", ".aidlc-engine", "sessions", sid);
       expect(readFileSync(stampPath, "utf-8").trim()).toBe(a.uuid);
       // Move the live cursor to B in another space (the drift the resume must
       // detect). Cross-space correction must remain two skill invocations;
@@ -2091,9 +2284,21 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
     const dir = scratchProject(false);
     try {
       const r = runAdapter(dir, "guard-tool-call", shellCall(dir, "bun .codex/tools/aidlc.ts engine hook record-human-turn"));
-      expect(r.code).toBe(2);
-      expect(r.stdout).toBe("");
-      expect(r.stderr).toContain("AIDLC runtime records and hooks belong to the harness");
+      expect(codexRefusal(r)).toContain("AIDLC runtime records and hooks belong to the harness");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("2b: a session record named in code is refused with how to read it, said once", () => {
+    const dir = scratchProject(false);
+    try {
+      const r = runAdapter(dir, "guard-tool-call", shellCall(
+        dir,
+        `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"`,
+      ));
+      const step = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+      expect((codexRefusal(r) ?? "").split(step)).toHaveLength(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2110,9 +2315,7 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
         tool_name: "spawn_agent",
         tool_input: { agent_type: "aidlc-developer-agent", message: "AIDLC-UNIT: todo-core\nImplement todo-core" },
       });
-      expect(r.code).toBe(2);
-      expect(r.stdout).toBe("");
-      expect(r.stderr).toContain("Code generation cannot start");
+      expect(codexRefusal(r)).toContain("Code generation cannot start");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2150,9 +2353,7 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
         writeFileSync(join(dir, ".codex", "hooks", hook), standInHook(capture, hook, answers[hook]), "utf-8");
       }
       const r = runAdapter(dir, "guard-tool-call", shellCall(dir, "echo hi"));
-      expect(r.code).toBe(2);
-      expect(r.stdout).toBe("");
-      expect(r.stderr).toContain("STANDIN-FREEZE-REFUSAL");
+      expect(codexRefusal(r)).toContain("STANDIN-FREEZE-REFUSAL");
       // The one that threw does not hide the refusal, and the members after it ran.
       expect(recordedRuns(capture).map((run) => run.hook)).toEqual([...GUARD_HOOKS]);
     } finally {
@@ -2174,10 +2375,8 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
       const payload = shellCall(dir, "echo twice", { tool_use_id: "call-twice" });
       const first = runAdapter(dir, "guard-tool-call", payload);
       const second = runAdapter(dir, "guard-tool-call", payload);
-      expect(first.code).toBe(2);
-      expect(second.code).toBe(2);
-      expect(first.stderr).toContain("STANDIN-FREEZE-REFUSAL");
-      expect(second.stderr).toBe(first.stderr);
+      expect(codexRefusal(first)).toContain("STANDIN-FREEZE-REFUSAL");
+      expect(second).toEqual({ ...first, pid: second.pid });
       expect(recordedRuns(capture)).toHaveLength(GUARD_HOOKS.length);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2198,6 +2397,182 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
       const runs = recordedRuns(capture);
       expect(runs).toHaveLength(1);
       expect(runs[0]?.pid).toBe(r.pid);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// Since Codex CLI 0.166.0 a shell call's hook payload carries the call's own
+// working folder as cwd (a repository beside the project, a repo inside a
+// workspace), while Codex still starts the hook in the session's folder. The
+// project is that start folder: the call is judged against the person's work,
+// and nothing of AI-DLC's is written into the other folder.
+describe("t149 Codex: a shell call run in another folder is judged in the project", () => {
+  const ROOT_SESSION = "01a12051-e539-79b1-b035-e277202dc7e9";
+  const HELPER_THREAD = "01a12051-f83f-7e91-8a6c-9025a2eb68e2";
+  const besideFolder = (): string => realpathSync(mkdtempSync(join(tmpdir(), "t149-beside-")));
+
+  test("1: a write into the project's code from a folder beside it waits for the plan as from the project, and leaves nothing beside it", () => {
+    const dir = scratchProject(true);
+    const beside = besideFolder();
+    try {
+      seedUnapprovedCodeGeneration(dir, "todo-core");
+      const write = `printf blocked > ../${basename(dir)}/src/blocked.ts`;
+      const fromBeside = runAdapter(dir, "guard-tool-call", shellCall(beside, write));
+      const fromProject = runAdapter(dir, "guard-tool-call", shellCall(dir, write));
+      expect(codexRefusal(fromProject)).toContain("Code generation cannot");
+      expect(codexRefusal(fromBeside)).toBe(codexRefusal(fromProject));
+      expect(existsSync(join(beside, "aidlc"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+
+  test("1b: with plan approval off for the work, the write from beside gets the project's own words, which never ask the person", () => {
+    const dir = scratchProject(true);
+    const beside = besideFolder();
+    try {
+      seedUnapprovedCodeGeneration(dir, "todo-core");
+      const state = readFileSync(seededStateFile(dir), "utf-8")
+        .replace(/(- \*\*Scope\*\*:[^\n]*\n)/, "$1- **Plan Approval**: off (set by you)\n");
+      writeFileSync(seededStateFile(dir), state, "utf-8");
+      writeActiveDirectiveMarker(dir, {
+        kind: "run-stage",
+        stage: "code-generation",
+        unit: "todo-core",
+        state_sha256: stateDigest(state),
+      });
+      const write = `printf blocked > ../${basename(dir)}/src/blocked.ts`;
+      const fromBeside = runAdapter(dir, "guard-tool-call", shellCall(beside, write));
+      const fromProject = runAdapter(dir, "guard-tool-call", shellCall(dir, write));
+      expect(codexRefusal(fromProject)).toContain("plan approval is off for this work, so it starts the build without asking anyone");
+      expect(codexRefusal(fromBeside)).toBe(codexRefusal(fromProject));
+      expect(codexRefusal(fromBeside)).not.toContain("asks the person");
+      expect(existsSync(join(beside, "aidlc"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+
+  test("2: a helper's shell call in a folder beside the project notes the helper in the project", () => {
+    const dir = scratchProject(true);
+    const beside = besideFolder();
+    try {
+      const r = runAdapter(
+        dir,
+        "guard-tool-call",
+        shellCall(beside, "git status --short", { session_id: ROOT_SESSION, agent_id: HELPER_THREAD }),
+      );
+      expect(r.code, r.stderr).toBe(0);
+      expect(helperSessionRoot(dir, HELPER_THREAD)).toBe(ROOT_SESSION);
+      expect(existsSync(join(beside, "aidlc"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(beside, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(process.platform !== "win32")(
+    "3: on Windows a payload that writes the project's drive letter in the other case names the same project",
+    () => {
+      const dir = scratchProject(true);
+      try {
+        seedUnapprovedCodeGeneration(dir, "todo-core");
+        const drive = dir.slice(0, 1);
+        const spelled = `${drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()}${dir.slice(1)}`;
+        const patch = runAdapter(dir, "guard-tool-call", {
+          hook_event_name: "PreToolUse",
+          cwd: spelled,
+          session_id: "codex-command-session",
+          tool_name: "apply_patch",
+          tool_input: { command: "*** Begin Patch\n*** Add File: src/blocked.ts\n+blocked\n*** End Patch\n" },
+        });
+        const shell = runAdapter(dir, "guard-tool-call", shellCall(spelled, "git diff --output=src/blocked.diff"));
+        expect(codexRefusal(patch)).toContain("Code generation cannot");
+        expect(codexRefusal(shell)).toContain("Code generation cannot");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+// On Windows Codex runs a call whose PreToolUse hook exits 2 (measured on Codex
+// CLI 0.167.1), and holds one answered with exit 0 and a permissionDecision
+// deny, showing the model the same reason. So on Windows (win32) the adapter's
+// two PreToolUse answers say a refusal that way, in the same words; on Linux and
+// macOS they stay exit 2 with the reason on stderr.
+describe("t149 Codex on Windows: a refusal is the deny JSON Codex holds, in the same words", () => {
+  const windows = process.platform === "win32";
+  const words = (reason: string) =>
+    `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } })}\n`;
+
+  test("1: refusalAnswer turns exit 2 into the deny JSON on win32 only, stdout replaced", async () => {
+    const { refusalAnswer } = await import(join(CODEX_TREE, "hooks", "aidlc-codex-adapter.ts"));
+    const refused = { stdout: "", code: 2, stderr: "Refused: line one.\nline two.\n" };
+    expect(refusalAnswer(refused, "win32")).toEqual({ stdout: words("Refused: line one.\nline two."), code: 0, stderr: "" });
+    expect(refusalAnswer({ ...refused, stdout: "{\"x\":1}\n" }, "win32").stdout).toBe(words("Refused: line one.\nline two."));
+    for (const platform of ["linux", "darwin"]) expect(refusalAnswer(refused, platform)).toEqual(refused);
+    const allowed = { stdout: "{\"hookSpecificOutput\":{}}\n", code: 0, stderr: "" };
+    expect(refusalAnswer(allowed, "win32")).toEqual(allowed);
+  });
+
+  test("2: the guard's refusal on this platform: the deny JSON on Windows, exit 2 elsewhere, and the replay the same", () => {
+    const dir = scratchProject(false);
+    try {
+      const payload = shellCall(dir, "bun .codex/tools/aidlc.ts engine hook record-human-turn", { tool_use_id: "call-held" });
+      const first = runAdapter(dir, "guard-tool-call", payload);
+      const reason = codexRefusal(first) ?? "";
+      expect(reason).toContain("AIDLC runtime records and hooks belong to the harness");
+      if (windows) {
+        expect({ code: first.code, stderr: first.stderr, stdout: first.stdout })
+          .toEqual({ code: 0, stderr: "", stdout: words(reason.replace(/\r?\n$/, "")) });
+      } else {
+        expect({ code: first.code, stderr: first.stderr, stdout: first.stdout }).toEqual({ code: 2, stderr: reason, stdout: "" });
+      }
+      const second = runAdapter(dir, "guard-tool-call", payload);
+      expect(second).toEqual({ ...first, pid: second.pid });
+      // The registered command answers the same, stdout exactly the JSON.
+      const registered = spawnSync(
+        "bun",
+        [join(dir, ".codex", "tools", "aidlc.ts"), "engine", "adapter", "codex", "guard-tool-call"],
+        {
+          cwd: dir,
+          input: JSON.stringify(shellCall(dir, "bun .codex/tools/aidlc.ts engine hook record-human-turn", { tool_use_id: "call-registered" })),
+          encoding: "utf-8",
+          env: { ...process.env, CLAUDE_PROJECT_DIR: undefined, CODEX_THREAD_ID: undefined } as NodeJS.ProcessEnv,
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        },
+      );
+      expect({ code: registered.status, stdout: registered.stdout, stderr: registered.stderr })
+        .toEqual(windows ? { code: 0, stdout: first.stdout, stderr: "" } : { code: 2, stdout: "", stderr: reason });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("3: deliver-stage-rules refuses the same way on Windows", () => {
+    const dir = scratchProject(true);
+    try {
+      const capture = join(dir, "deliver-runs.ndjson");
+      writeFileSync(
+        join(dir, ".codex", "hooks", "aidlc-deliver-stage-rules.ts"),
+        standInHook(capture, "aidlc-deliver-stage-rules.ts", { code: 2, stderr: "STANDIN-RULES-REFUSAL: the subagent was not started.\n" }),
+        "utf-8",
+      );
+      const r = runAdapter(dir, "deliver-stage-rules", {
+        hook_event_name: "PreToolUse",
+        cwd: dir,
+        tool_name: "spawn_agent",
+        tool_input: { agent_type: "aidlc-product-agent", message: "Run the stage." },
+      });
+      expect(codexRefusal(r)).toBe("STANDIN-RULES-REFUSAL: the subagent was not started.\n");
+      expect({ code: r.code, stderr: r.stderr }).toEqual(
+        windows ? { code: 0, stderr: "" } : { code: 2, stderr: "STANDIN-RULES-REFUSAL: the subagent was not started.\n" },
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

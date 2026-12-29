@@ -62,6 +62,11 @@ import {
   resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
 const BUN = process.execPath;
@@ -314,6 +319,7 @@ function seedOneUnitDag(proj: string, unit: string, kind?: string): void {
     state,
     readFileSync(state, "utf-8")
       .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: code-generation")
+      .replace(/^- \[ \] units-generation /m, "- [x] units-generation ")
       .replace(/^- \*\*Construction Autonomy Mode\*\*:.*$/m, "- **Construction Autonomy Mode**: autonomous")
       .replace(/^- \*\*Construction Iteration\*\*:.*$/m, "- **Construction Iteration**: stage-major")
       .replace(/^- \*\*Construction Checkpoints\*\*:.*$/m, "- **Construction Checkpoints**: disabled")
@@ -2371,13 +2377,10 @@ describe("t166 P7 multi-repo construction — --repo anchors the worktree to the
 });
 
 // ===========================================================================
-// A recorded repo name becomes a working DIRECTORY through repoDir — an
-// immediate child of the workspace root. That holds for the sibling layout
-// above and fails whenever the workspace root IS the repository, where no such
-// child exists. Recording `repos` is exactly what a developer reaches for when
-// the codekb store is named after a git worktree rather than the repository, so
-// the unchecked path was reachable by following the only documented lever.
-// The resolved cwd is verified, and the message names the path.
+// A recorded repo name becomes a working DIRECTORY through repoDir: an
+// immediate child of the workspace root unless repos.json gives it a path. A
+// checkout missing there is verified, and the message says where AI-DLC looked
+// and the way forward.
 // ===========================================================================
 describe("recorded repo whose directory is absent dead-ends with the resolved path", () => {
   const proj = freshWorkspace();
@@ -2387,6 +2390,6 @@ describe("recorded repo whose directory is absent dead-ends with the resolved pa
     const r = runWorktree(proj, "create", "--slug", "u1", "--base", "main");
     expect(r.status, r.out).not.toBe(0);
     expect(emittedError(r)).toContain(join(proj, "ghost"));
-    expect(emittedError(r)).toContain("does not exist");
+    expect(emittedError(r)).toContain("ghost is not at ghost in this workspace. Clone it there, or list it in repos.json with its path.");
   });
 });

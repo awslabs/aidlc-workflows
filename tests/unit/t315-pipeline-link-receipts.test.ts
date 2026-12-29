@@ -1,4 +1,4 @@
-// covers: subcommand:aidlc-log:link, audit:PIPELINE_LINK_COMPLETED, function:codekbStoreIsCurrent, function:codekbSourceRoot, function:latestPipelineLinkArtifactMtime, function:pipelineLinkEvidence, function:currentPipelineLinkReceipts, function:pipelineLinks, function:singleStageAttemptIsOpen, function:checkPipelineLinkEvidence, function:pipelineLinkWayOn
+// covers: subcommand:aidlc-log:link, subcommand:aidlc-log:decision, subcommand:aidlc-log:answers, subcommand:aidlc-state:reuse-artifact, function:developerHandoffPaths, audit:PIPELINE_LINK_COMPLETED, function:codekbStoreIsCurrent, function:codekbSourceRoot, function:latestPipelineLinkArtifactMtime, function:pipelineLinkEvidence, function:currentPipelineLinkReceipts, function:pipelineLinks, function:singleStageAttemptIsOpen, function:checkPipelineLinkEvidence, function:pipelineLinkWayOn
 //
 // Pipeline links are durable, ordered completion evidence. The log tool owns
 // each receipt; the engine and direct state transitions require the complete
@@ -13,8 +13,12 @@ import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  cpSync,
+  existsSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -23,12 +27,14 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import {
   AIDLC_SRC,
   cleanupTestProject,
   createTestProject,
   DEFAULT_SPACE,
+  removeWorkspaceRecord,
   runOrchestrateNext,
   seedAidlcMemory,
   seededAuditDir,
@@ -37,7 +43,9 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
+  auditBlockField,
   codekbRepoName,
   codekbStoreIsCurrent,
   codekbScopeFingerprint,
@@ -45,8 +53,10 @@ import {
   latestPipelineLinkArtifactMtime,
   pipelineLinkEvidence,
   readAllAuditShards,
+  readAuditShardEvents,
   singleStageAttemptIsOpen,
   supportAgentsAtOpenGate,
+  toPosix,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -61,6 +71,8 @@ const NATIVE_ORCH = join(
   "../../dist-release/claude/.claude/tools/aidlc-orchestrate.ts",
 );
 const RE_STAGE = "reverse-engineering";
+// The copy tree's link command, as it prints it.
+const COPY_LINK = withCopyLaunchOptions("bun .claude/tools/aidlc-log.ts link");
 const LEAD = "aidlc-developer-agent";
 const FINAL = "aidlc-architect-agent";
 const PRODUCES = [
@@ -149,6 +161,23 @@ function developerHandoffPath(proj: string, repo?: string): string {
     RE_STAGE,
     repo ? `developer-scan-${repo}.md` : "developer-scan.md",
   );
+}
+
+// The `record` rows a step owes for `links`, as the engine prints them.
+function owed(
+  proj: string,
+  links: string[],
+  options: { repo?: string; single?: boolean; invocation?: string } = {},
+): Array<{ link: string; repo?: string; command: string }> {
+  const invocation = options.invocation ?? COPY_LINK;
+  return links.map((link) => ({
+    link,
+    ...(options.repo ? { repo: options.repo } : {}),
+    command: `${invocation} --stage ${RE_STAGE} --link ${link}` +
+      (link === LEAD ? ` --artifact ${toPosix(relative(proj, developerHandoffPath(proj, options.repo)))}` : "") +
+      (options.repo ? ` --repo ${options.repo}` : "") +
+      (options.single ? " --single" : ""),
+  }));
 }
 
 function writeDeveloperHandoff(proj: string, repo?: string): void {
@@ -328,7 +357,7 @@ describe("t315 pipeline link receipts", () => {
     expect(audit).toContain("**Position**: 2/2");
   });
 
-  test("refuses an out-of-order final link and a repeated link", () => {
+  test("refuses an out-of-order final link; a repeated link lands with no second receipt", () => {
     const proj = pipelineProject();
     appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
 
@@ -338,8 +367,9 @@ describe("t315 pipeline link receipts", () => {
 
     expect(runLog(proj, LEAD).rc).toBe(0);
     const repeated = runLog(proj, LEAD, undefined, false, false);
-    expect(repeated.rc).not.toBe(0);
-    expect(repeated.out).toContain("already completed this attempt");
+    expect(repeated.rc, repeated.out).toBe(0);
+    expect(repeated.out).toContain('"already_recorded":true');
+    expect(currentPipelineLinkReceipts(proj, RE_STAGE)).toHaveLength(1);
   });
 
   test("a later STAGE_STARTED resets the receipt chain", () => {
@@ -565,10 +595,10 @@ describe("t315 pipeline link receipts", () => {
       const orchestrator = transport === "native" ? NATIVE_ORCH : ORCH;
       const nextCommand = transport === "native"
         ? "aidlc engine orchestrate next"
-        : "bun .claude/tools/aidlc-orchestrate.ts next";
+        : withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
       const linkCommand = transport === "native"
         ? "aidlc engine log link"
-        : "bun .claude/tools/aidlc-log.ts link";
+        : COPY_LINK;
       const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
       writeAllCodekbArtifacts(proj);
       expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
@@ -610,6 +640,7 @@ describe("t315 pipeline link receipts", () => {
       expect(next.directive?.pipeline).toEqual({
         links: [LEAD, FINAL],
         completed: [],
+        record: owed(proj, [LEAD, FINAL], { invocation: linkCommand }),
       });
       // Simulate fresh developer work and its architect successor, retaining
       // the real logger's current-attempt, file-identity and ordering checks.
@@ -622,6 +653,65 @@ describe("t315 pipeline link receipts", () => {
       expect(readFileSync(seededStateFile(proj), "utf8")).toContain("- **Revision Count**: 1");
     },
   );
+
+  // A question box's pick of Request Changes alone at a pipeline stage's gate
+  // is not yet a change request: the step asks what should change and ends the
+  // turn, and the rejection is then recorded with the pick and their words.
+  test("a question box pick of Request Changes alone at a pipeline gate is not recorded yet; the words they then type are", () => {
+    const proj = pipelineProject();
+    writeAllCodekbArtifacts(proj);
+    expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    expect(report(proj, ["--stage", RE_STAGE, "--result", "awaiting-approval"]).directive?.kind).toBe("print");
+    const session = "t315-change-words";
+    const env: NodeJS.ProcessEnv = {
+      ...childEnv(), CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0",
+    };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const run = (args: string[], input?: string) => {
+      const result = spawnSync(BUN, args, {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env,
+        ...(input === undefined ? {} : { input }),
+      });
+      return { rc: result.status ?? -1, stdout: result.stdout ?? "", out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+    };
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = run([join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"],
+        JSON.stringify({ session_id: session, ...payload }));
+      expect(turn.rc, turn.out).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Reverse Engineering is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const r = run([ORCH, "report", "--stage", RE_STAGE, "--result", "rejected", "--user-input", "Request Changes",
+        "--project-dir", proj]);
+      return JSON.parse(r.stdout.trim()) as { kind?: string; message?: string; ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((row) => row.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const feedback = "Add a Persistence Design (Target State) section to architecture.md.";
+    says(feedback);
+    const recorded = reject();
+    expect(recorded.kind, JSON.stringify(recorded)).toBe("print");
+    expect(recorded.message).toContain("dispatch every missing link");
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(rejections()).toHaveLength(1);
+    expect(auditBlockField(rejections()[0].block, "Feedback")).toBe(`Request Changes\\n${feedback}`);
+  });
 
   test("developer handoffs reject symlinks when minting and verifying receipts", () => {
     const proj = pipelineProject();
@@ -713,7 +803,7 @@ describe("t315 pipeline link receipts", () => {
       { link: FINAL, repo: null },
     ]);
 
-    writeDeveloperHandoff(proj);
+    writeFileSync(handoff, "## Developer Code Scan Results\n\nA rescan.\n", "utf-8");
     const rewrittenAt = new Date(receiptMtime + 1_000);
     utimesSync(handoff, rewrittenAt, rewrittenAt);
     expect(pipelineLinkEvidence(proj, {
@@ -734,6 +824,82 @@ describe("t315 pipeline link receipts", () => {
       lead_agent: LEAD,
       support_agents: [FINAL],
     }).completed).toEqual([LEAD, FINAL]);
+  });
+
+  // A clone, a plain copy or a branch switch rewrites the handoff's file time
+  // and nothing else: under strict the scan the developer did still stands.
+  test("under Guard Policy strict, a copy that changes only the handoff's file time keeps both links", () => {
+    const proj = pipelineProject();
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    const node = { slug: RE_STAGE, lead_agent: LEAD, support_agents: [FINAL] };
+
+    const handoff = developerHandoffPath(proj);
+    const later = new Date(statSync(handoff).mtimeMs + 60_000);
+    utimesSync(handoff, later, later);
+    expect(pipelineLinkEvidence(proj, node).completed).toEqual([LEAD, FINAL]);
+    const wholeSeconds = new Date(Math.floor(statSync(handoff).mtimeMs / 1_000) * 1_000 - 1_000);
+    utimesSync(handoff, wholeSeconds, wholeSeconds);
+    expect(pipelineLinkEvidence(proj, node).completed).toEqual([LEAD, FINAL]);
+
+    const copy = mkdtempSync(join(tmpdir(), "aidlc-t315-copy-"));
+    projects.push(copy);
+    cpSync(proj, copy, { recursive: true });
+    // A clone writes the file anew; a copy on Windows keeps its time, so the
+    // copy is given the time a clone would.
+    const cloned = new Date(statSync(handoff).mtimeMs + 120_000);
+    utimesSync(developerHandoffPath(copy), cloned, cloned);
+    expect(pipelineLinkEvidence(copy, node).completed).toEqual([LEAD, FINAL]);
+
+    appendFileSync(handoff, "\nPost-receipt edit.\n");
+    expect(pipelineLinkEvidence(proj, node).completed).toEqual([]);
+  });
+
+  // Git for Windows checks committed text out with CRLF line endings, and a
+  // checkout elsewhere with LF: the handoff's text is the same, so its links
+  // stand whichever way it was written when they were recorded.
+  test("under Guard Policy strict, a checkout that changes only the handoff's line endings keeps both links", () => {
+    const node = { slug: RE_STAGE, lead_agent: LEAD, support_agents: [FINAL] };
+    const proj = pipelineProject();
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    const handoff = developerHandoffPath(proj);
+    const text = readFileSync(handoff, "utf-8");
+    writeFileSync(handoff, text.replace(/\n/g, "\r\n"), "utf-8");
+    expect(pipelineLinkEvidence(proj, node).completed).toEqual([LEAD, FINAL]);
+    appendFileSync(handoff, "\r\nPost-receipt edit.\r\n");
+    expect(pipelineLinkEvidence(proj, node).completed).toEqual([]);
+
+    const windows = pipelineProject();
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, windows);
+    const written = developerHandoffPath(windows);
+    mkdirSync(dirname(written), { recursive: true });
+    writeFileSync(written, text.replace(/\n/g, "\r\n"), "utf-8");
+    expect(runLog(windows, LEAD, undefined, false, false).rc).toBe(0);
+    expect(runLog(windows, FINAL).rc).toBe(0);
+    writeFileSync(written, text, "utf-8");
+    expect(pipelineLinkEvidence(windows, node).completed).toEqual([LEAD, FINAL]);
+  });
+
+  // A link recorded before line endings were read as LF holds the raw bytes'
+  // digest: on the checkout that wrote it, it still stands.
+  test("under Guard Policy strict, a link recorded over CRLF bytes before line endings were read as LF still stands", () => {
+    const node = { slug: RE_STAGE, lead_agent: LEAD, support_agents: [FINAL] };
+    const proj = pipelineProject();
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    const handoff = developerHandoffPath(proj);
+    mkdirSync(dirname(handoff), { recursive: true });
+    writeFileSync(handoff, "## Developer Code Scan Results\r\n\r\nWritten on Windows.\r\n", "utf-8");
+    process.env.AIDLC_TEST_RAW_LINE_ENDINGS = "1";
+    try {
+      expect(runLog(proj, LEAD, undefined, false, false).rc).toBe(0);
+    } finally {
+      delete process.env.AIDLC_TEST_RAW_LINE_ENDINGS;
+    }
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    expect(pipelineLinkEvidence(proj, node).completed).toEqual([LEAD, FINAL]);
   });
 
   // Under Guard Policy relaxed or off, a targeted fix after Request Changes, or
@@ -845,7 +1011,7 @@ describe("t315 pipeline link receipts", () => {
     expect(remedies.map((remedy) => remedy.op)).toEqual(["dispatch-pipeline-links"]);
     const action = remedies[0].action;
     expect(action).toContain(`for the current run: ${FINAL}. Dispatch the missing pipeline links`);
-    const record = action.indexOf(`link --stage ${RE_STAGE} --link <agent>`);
+    const record = action.indexOf(`\`${owed(proj, [FINAL])[0].command}\``);
     const showGate = action.indexOf("orchestrate.ts next`, which shows the gate again.");
     expect(record).toBeGreaterThan(0);
     expect(showGate).toBeGreaterThan(record);
@@ -896,7 +1062,7 @@ describe("t315 pipeline link receipts", () => {
       expect(refused.out).not.toContain("Re-run `");
       expect(refused.out).not.toContain("which shows the gate again");
       expect(refused.out).toContain(via === "report"
-        ? "then run `bun .claude/tools/aidlc-orchestrate.ts report --stage reverse-engineering --result approved"
+        ? `then run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts report --stage reverse-engineering --result approved")}`
         : "then run the same approve command again");
       expect(refused.out).toContain("the person's approval stands, so they are not asked again");
 
@@ -920,6 +1086,7 @@ describe("t315 pipeline link receipts", () => {
     expect(result.directive?.pipeline).toEqual({
       links: [LEAD, FINAL],
       completed: [LEAD],
+      record: owed(proj, [FINAL]),
     });
   });
 
@@ -1077,6 +1244,7 @@ describe("t315 pipeline link receipts", () => {
     expect(next.directive?.pipeline).toEqual({
       links: [LEAD, FINAL],
       completed: evidence.completed,
+      record: [],
     });
     expect(state(proj, ["gate-start", RE_STAGE]).rc).toBe(0);
   });
@@ -1134,6 +1302,7 @@ describe("t315 pipeline link receipts", () => {
     expect(first.directive?.pipeline).toEqual({
       links: [LEAD, FINAL],
       completed: [],
+      record: owed(proj, [LEAD, FINAL], { single: true }),
     });
 
     expect(runLog(proj, LEAD, undefined, true).rc).toBe(0);
@@ -1151,6 +1320,7 @@ describe("t315 pipeline link receipts", () => {
     expect(resumed.directive?.pipeline).toEqual({
       links: [LEAD, FINAL],
       completed: [LEAD, FINAL],
+      record: [],
     });
     // The close names the code knowledge base in one plain line, and only
     // when every store the run covers matches the code.
@@ -1211,6 +1381,7 @@ describe("t315 pipeline link receipts", () => {
     expect(first.directive?.pipeline).toEqual({
       links: [LEAD, FINAL],
       completed: [],
+      record: owed(proj, [LEAD, FINAL], { repo: "repo-a", single: true }),
     });
     expect(
       (first.directive?.produces as string[]).every((path) =>
@@ -1239,6 +1410,7 @@ describe("t315 pipeline link receipts", () => {
     expect(resumed.directive?.pipeline).toEqual({
       links: [LEAD, FINAL],
       completed: [`repo-a:${LEAD}`, `repo-a:${FINAL}`],
+      record: [],
     });
     writeAllCodekbArtifacts(proj, "repo-a");
     expect(report(proj, [
@@ -1704,5 +1876,455 @@ describe("t315 an approval given with the collaborators switch stands", () => {
     expect(next.directive?.kind, next.out).toBe("run-stage");
     expect(next.directive?.stage).toBe("practices-discovery");
     expect(next.directive?.support_agents).toEqual(PRACTICES_SUPPORTS);
+  });
+});
+
+// The step hands the agent each link's exact command (`pipeline.record`), so
+// the first call is right: the handoff path, the repo and `--single` come from
+// the engine, not from placeholders. A link the engine already holds lands
+// again without a second receipt, and the reply to Request Changes says what
+// the engine holds under the run's Guard Policy (tf-re-link-command).
+describe("t315 each link's exact command, and a held link lands again", () => {
+  const FULL_NODE = { slug: RE_STAGE, lead_agent: LEAD, support_agents: [FINAL] };
+  const parents: string[] = [];
+  afterEach(() => {
+    while (parents.length > 0) rmSync(parents.pop() as string, { recursive: true, force: true });
+  });
+
+  function withGuardPolicy(proj: string, policy: "strict" | "off"): string {
+    const statePath = seededStateFile(proj);
+    const content = readFileSync(statePath, "utf-8");
+    const line = `- **Guard Policy**: ${policy} (set by you)`;
+    writeFileSync(
+      statePath,
+      /^- \*\*(Change Control|Guard Policy)\*\*: .*/m.test(content)
+        ? content.replace(/^- \*\*(Change Control|Guard Policy)\*\*: .*/m, line)
+        : content.replace(/^(- \*\*Scope\*\*: .*)$/m, `$1\n${line}`),
+    );
+    return proj;
+  }
+
+  // A project in a folder whose path holds a space, with its own copy of the
+  // harness, so a printed command runs exactly as printed from it.
+  function spacedProject(scope: "enterprise" | null): string {
+    const parent = mkdtempSync(join(tmpdir(), "aidlc t315 "));
+    parents.push(parent);
+    const saved = process.env.TMPDIR;
+    process.env.TMPDIR = parent;
+    let proj: string;
+    try {
+      proj = createTestProject();
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = saved;
+    }
+    projects.push(proj);
+    seedAidlcMemory(proj);
+    seedStateFile(proj, "state-brownfield-init-done.md");
+    if (scope !== null) {
+      const statePath = seededStateFile(proj);
+      writeFileSync(statePath, readFileSync(statePath, "utf-8").replace(/^- \*\*Scope\*\*: .*/m, `- **Scope**: ${scope}`));
+    }
+    cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
+    return proj;
+  }
+
+  // The words of a printed command, quoted as quoteCommandArgument quotes them.
+  function printedWords(printed: string): string[] {
+    const words: string[] = [];
+    let word: string | null = null;
+    for (let index = 0; index < printed.length; index++) {
+      const character = printed[index];
+      if (/\s/.test(character)) {
+        if (word !== null) words.push(word);
+        word = null;
+        continue;
+      }
+      word ??= "";
+      if (character === "'") {
+        for (index++; index < printed.length; index++) {
+          if (printed[index] !== "'") word += printed[index];
+          else if (process.platform === "win32" && printed[index + 1] === "'") word += printed[++index];
+          else break;
+        }
+      } else {
+        word += character;
+      }
+    }
+    if (word !== null) words.push(word);
+    return words;
+  }
+
+  function runPrinted(proj: string, printed: string): { rc: number; out: string } {
+    const words = printedWords(printed);
+    expect(words[0]).toBe("bun");
+    const result = spawnSync(BUN, words.slice(1), {
+      cwd: proj,
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: childEnv(),
+    });
+    return { rc: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  }
+
+  function linkWithout(proj: string, args: string[]): { rc: number; out: string } {
+    const result = spawnSync(BUN, [LOG, "link", "--stage", RE_STAGE, ...args, "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: childEnv(),
+    });
+    return { rc: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  }
+
+  const handoffArg = (proj: string, repo?: string): string => toPosix(relative(proj, developerHandoffPath(proj, repo)));
+  const linkCommand = (link: string, tail = ""): string =>
+    `${COPY_LINK} --stage ${RE_STAGE} --link ${link}${tail}`;
+  type Recorded = { link: string; repo?: string; command: string };
+  const recordOf = (directive: Record<string, unknown> | null | undefined): Recorded[] =>
+    ((directive?.pipeline as { record?: Recorded[] } | undefined)?.record) ?? [];
+
+  test.each([
+    ["lead-only", null],
+    ["full roster", "enterprise"],
+  ] as const)("%s: the step names each link's exact command, and running them as printed opens the gate", (_label, scope) => {
+    const proj = spacedProject(scope);
+    expect(proj).toContain(" ");
+    writeAllCodekbArtifacts(proj);
+    expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    const next = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+    expect(next.directive?.kind, next.out).toBe("run-stage");
+    const expected = [
+      { link: LEAD, command: linkCommand(LEAD, ` --artifact ${handoffArg(proj)}`) },
+      ...(scope === null ? [] : [{ link: FINAL, command: linkCommand(FINAL) }]),
+    ];
+    expect(recordOf(next.directive)).toEqual(expected);
+    if (scope === null) expect(linkWithout(proj, ["--link", FINAL]).out).toContain("not in its declared lead/support chain");
+
+    writeDeveloperHandoff(proj);
+    for (const { command } of expected) {
+      const recorded = runPrinted(proj, command);
+      expect(recorded.rc, recorded.out).toBe(0);
+    }
+    const gate = report(proj, ["--stage", RE_STAGE, "--result", "awaiting-approval"]);
+    expect(gate.directive?.kind, gate.out).toBe("print");
+  });
+
+  test("two registered repos: one exact chain per repo, each command lands", () => {
+    const proj = spacedProject("enterprise");
+    rewriteIntentRepos(proj, ["repo-a", "repo-b"]);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    const next = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+    expect(next.directive?.kind, next.out).toBe("run-stage");
+    const record = recordOf(next.directive);
+    expect(record).toEqual(["repo-a", "repo-b"].flatMap((repo) => [
+      { link: LEAD, repo, command: linkCommand(LEAD, ` --artifact ${handoffArg(proj, repo)} --repo ${repo}`) },
+      { link: FINAL, repo, command: linkCommand(FINAL, ` --repo ${repo}`) },
+    ]));
+    for (const repo of ["repo-a", "repo-b"]) writeDeveloperHandoff(proj, repo);
+    for (const { command } of record) {
+      const recorded = runPrinted(proj, command);
+      expect(recorded.rc, recorded.out).toBe(0);
+    }
+    expect(pipelineLinkEvidence(proj, FULL_NODE).missing).toEqual([]);
+  });
+
+  test("an isolated run's commands carry --single and land in its own stream", () => {
+    const proj = spacedProject("enterprise");
+    const first = runOrchestrateNext(ORCH, proj, ["--scope", "enterprise", "--stage", RE_STAGE, "--single"], { env: childEnv() });
+    expect(first.directive?.kind, first.out).toBe("run-stage");
+    const record = recordOf(first.directive);
+    expect(record).toEqual([
+      { link: LEAD, command: linkCommand(LEAD, ` --artifact ${handoffArg(proj)} --single`) },
+      { link: FINAL, command: linkCommand(FINAL, " --single") },
+    ]);
+    writeDeveloperHandoff(proj);
+    for (const { command } of record) {
+      const recorded = runPrinted(proj, command);
+      expect(recorded.rc, recorded.out).toBe(0);
+    }
+    expect(pipelineLinkEvidence(proj, FULL_NODE, { singleRun: true }).missing).toEqual([]);
+  });
+
+  test.each(["strict", "off"] as const)("Guard Policy %s: a link already recorded this attempt lands again and adds no receipt", (policy) => {
+    const proj = withGuardPolicy(pipelineProject(), policy);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    const before = currentPipelineLinkReceipts(proj, RE_STAGE).length;
+
+    for (const again of [
+      runLog(proj, LEAD, undefined, false, false),
+      linkWithout(proj, ["--link", LEAD]),
+      runLog(proj, FINAL),
+    ]) {
+      expect(again.rc, again.out).toBe(0);
+      expect(again.out).toContain('"already_recorded":true');
+    }
+    expect(currentPipelineLinkReceipts(proj, RE_STAGE).length).toBe(before);
+
+    const elsewhere = linkWithout(proj, ["--link", LEAD, "--artifact", "aidlc/elsewhere.md"]);
+    expect(elsewhere.rc).not.toBe(0);
+    expect(elsewhere.out).toContain("--artifact must resolve to");
+  });
+
+  test("the developer link without its handoff path is refused with the exact command, for the root and a registered repo", () => {
+    const root = pipelineProject();
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, root);
+    writeDeveloperHandoff(root);
+    const bare = linkWithout(root, ["--link", LEAD]);
+    expect(bare.rc).not.toBe(0);
+    expect(bare.out).toContain(linkCommand(LEAD, ` --artifact ${handoffArg(root)}`));
+    expect(runLog(root, LEAD, undefined, false, false).rc).toBe(0);
+
+    const repo = pipelineProject();
+    rewriteIntentRepos(repo, ["repo-a"]);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, repo);
+    const bareRepo = linkWithout(repo, ["--link", LEAD, "--repo", "repo-a"]);
+    expect(bareRepo.rc).not.toBe(0);
+    expect(bareRepo.out).toContain(linkCommand(LEAD, ` --artifact ${handoffArg(repo, "repo-a")} --repo repo-a`));
+  });
+
+  function atGate(policy: "strict" | "off"): string {
+    const proj = withGuardPolicy(pipelineProject(), policy);
+    writeAllCodekbArtifacts(proj);
+    expect(state(proj, ["checkbox", `${RE_STAGE}=in-progress`]).rc).toBe(0);
+    appendAuditEntry("STAGE_STARTED", { Stage: RE_STAGE, Agent: LEAD }, proj);
+    expect(runLog(proj, LEAD).rc).toBe(0);
+    expect(runLog(proj, FINAL).rc).toBe(0);
+    expect(report(proj, ["--stage", RE_STAGE, "--result", "awaiting-approval"]).directive?.kind).toBe("print");
+    return proj;
+  }
+
+  function reject(proj: string): string {
+    const rejected = report(proj, [
+      "--stage", RE_STAGE, "--result", "rejected",
+      "--user-input", "Request Changes", "--reason", "Add a Persistence Design section to architecture.md.",
+    ]);
+    expect(rejected.directive?.kind, rejected.out).toBe("print");
+    return String(rejected.directive?.message ?? "");
+  }
+
+  test("Guard Policy off: Request Changes keeps the recorded links, the reply says so, and following it reaches the gate again", () => {
+    const proj = atGate("off");
+    const message = reject(proj);
+    expect(message).toContain("The links already recorded still hold");
+    expect(message).not.toContain("prior receipts no longer apply");
+
+    const next = runOrchestrateNext(ORCH, proj, [], { env: childEnv() });
+    expect(next.directive?.kind, next.out).toBe("run-stage");
+    expect(recordOf(next.directive)).toEqual([]);
+    // The architect makes the person's change and its link is recorded again.
+    appendFileSync(
+      join(proj, "aidlc", "spaces", DEFAULT_SPACE, "codekb", basename(proj), "architecture.md"),
+      "\n## Persistence Design\n\nHydrate on mount.\n",
+    );
+    expect(runLog(proj, FINAL).out).toContain('"already_recorded":true');
+    expect(report(proj, ["--stage", RE_STAGE, "--result", "revised"]).directive?.kind).toBe("print");
+  });
+
+  test("Guard Policy off with the developer's handoff gone: the reply keeps the off rule and names the command still to run", () => {
+    const proj = atGate("off");
+    unlinkSync(developerHandoffPath(proj));
+    const message = reject(proj);
+    expect(message).toContain("The links already recorded still hold");
+    expect(message).toContain(linkCommand(LEAD, ` --artifact ${handoffArg(proj)}`));
+  });
+
+  test("Guard Policy strict: the reply starts a fresh chain and names each link's exact command, as the refusal before it does", () => {
+    const proj = atGate("strict");
+    const message = reject(proj);
+    expect(message).toContain("The rejection starts a new pipeline attempt");
+    expect(message).toContain(linkCommand(LEAD, ` --artifact ${handoffArg(proj)}`));
+    expect(message).toContain(linkCommand(FINAL));
+    const early = report(proj, ["--stage", RE_STAGE, "--result", "revised"]);
+    expect(early.directive?.kind).toBe("error");
+    expect(early.out).toContain(linkCommand(LEAD, ` --artifact ${handoffArg(proj)}`));
+  });
+
+  test("the stage file and the protocols hand no link-command template and say the strict rule as strict", () => {
+    const read = (...parts: string[]): string => readFileSync(join(AIDLC_SRC, "aidlc-common", ...parts), "utf-8");
+    const ensemble = read("protocols", "stage-protocol-ensemble.md");
+    const stage = read("stages", "inception", "reverse-engineering.md");
+    const collaborators = read("protocols", "stage-protocol-collaborators.md");
+    for (const text of [ensemble, stage, collaborators]) {
+      expect(text).not.toMatch(/aidlc-log\.ts link/);
+      expect(text).toContain("directive.pipeline.record");
+    }
+    const rules = ensemble.split("\n").filter((line) => line.startsWith("**Pipeline receipt rule:**"));
+    expect(rules.length).toBeGreaterThan(0);
+    for (const rule of rules) expect(rule).toContain("directive.pipeline.record");
+    const flat = (text: string): string => text.replace(/\s+/g, " ");
+    expect(flat(stage)).toContain("Under Guard Policy strict, a rejection or resume cannot reuse an older file");
+    expect(flat(read("protocols", "stage-protocol.md"))).toContain("Under Guard Policy strict, the developer must perform fresh analysis");
+    expect(flat(ensemble)).toContain("a rejection under Guard Policy strict");
+  });
+});
+
+// An isolated run in a project with no work: `next --single` records the
+// run's start in the space's own record, so the links it prints, a reuse of
+// the store and its completion land there too (#2953).
+describe("t315 an isolated run in a project with no work", () => {
+  const NO_WORK_RECORD = ["aidlc", "spaces", DEFAULT_SPACE, "intents"];
+
+  function noWorkProject(): string {
+    const proj = createTestProject();
+    projects.push(proj);
+    seedAidlcMemory(proj);
+    removeWorkspaceRecord(proj);
+    return proj;
+  }
+
+  function startIsolated(proj: string): Record<string, unknown> {
+    const run = runOrchestrateNext(ORCH, proj, ["--scope", "enterprise", "--stage", RE_STAGE, "--single"], { env: childEnv() });
+    expect(run.directive?.kind, JSON.stringify(run.directive)).toBe("run-stage");
+    return run.directive as Record<string, unknown>;
+  }
+
+  // The words after `link` of a printed record command, run as the agent runs it.
+  function runPrinted(proj: string, command: string): { rc: number; out: string } {
+    const words = command.slice(command.indexOf(" link ") + 1).split(" ");
+    const result = spawnSync(BUN, [LOG, ...words, "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: childEnv(),
+    });
+    return { rc: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  }
+
+  // The agent's own reuse command: no test switch in its environment.
+  function reuseStore(proj: string, store: string): { rc: number; out: string } {
+    const result = spawnSync(
+      BUN,
+      [STATE, "reuse-artifact", RE_STAGE, "--decision", "keep", "--artifacts", store, "--single", "--project-dir", proj],
+      { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: childEnv() },
+    );
+    return { rc: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  }
+
+  function finish(proj: string): Record<string, unknown> | null {
+    return report(proj, ["--single", "--stage", RE_STAGE, "--result", "completed"]).directive;
+  }
+
+  function shards(proj: string): Record<string, string> {
+    const dir = join(proj, ...NO_WORK_RECORD, "audit");
+    if (!existsSync(dir)) return {};
+    return Object.fromEntries(readdirSync(dir).sort().map((name) => [name, readFileSync(join(dir, name), "utf-8")]));
+  }
+
+  function leavesNoWork(proj: string): void {
+    expect(existsSync(join(proj, ...NO_WORK_RECORD, "aidlc-state.md"))).toBe(false);
+    expect(existsSync(join(proj, ...NO_WORK_RECORD, "intents.json"))).toBe(false);
+  }
+
+  test("the first scan: the links the run prints record beside its start and the run finishes", () => {
+    const proj = noWorkProject();
+    const directive = startIsolated(proj);
+    const record = (directive.pipeline as { record: Array<{ link: string; command: string }> }).record;
+    expect(record.map((row) => row.link)).toEqual([LEAD, FINAL]);
+    const handoff = `${NO_WORK_RECORD.join("/")}/inception/${RE_STAGE}/developer-scan.md`;
+    expect(record[0].command).toContain(`--artifact ${handoff}`);
+    mkdirSync(join(proj, dirname(handoff)), { recursive: true });
+    writeFileSync(
+      join(proj, handoff),
+      "## Developer Code Scan Results\n\n### Scan Coverage\n\n- src/\n\n## Handoff Summary\n\nCurrent attempt.\n",
+      "utf-8",
+    );
+    for (const row of record) {
+      const recorded = runPrinted(proj, row.command);
+      expect(recorded.rc, recorded.out).toBe(0);
+      expect(recorded.out).toContain('"emitted":"PIPELINE_LINK_COMPLETED"');
+    }
+    const shard = Object.values(shards(proj));
+    expect(shard).toHaveLength(1);
+    const blocks = shard[0].split("\n---\n").filter((block) => block.includes(`**Workflow**: single-stage:${RE_STAGE}`));
+    expect(blocks.map((block) => /\*\*Event\*\*: (\S+)/.exec(block)?.[1])).toEqual([
+      "STAGE_STARTED",
+      "PIPELINE_LINK_COMPLETED",
+      "PIPELINE_LINK_COMPLETED",
+    ]);
+    writeCurrentCodekbStore(proj);
+    const done = finish(proj);
+    expect(done?.kind, JSON.stringify(done)).toBe("done");
+    expect(done?.narration).toBe("The code knowledge base now matches the code.");
+    leavesNoWork(proj);
+  });
+
+  test("a second run that reuses the store finishes", () => {
+    const proj = noWorkProject();
+    const current = writeCurrentCodekbStore(proj);
+    startIsolated(proj);
+    const reused = reuseStore(proj, current.store);
+    expect(reused.rc, reused.out).toBe(0);
+    expect(reused.out).toContain('"emitted":"ARTIFACT_REUSED"');
+    const done = finish(proj);
+    expect(done?.kind, JSON.stringify(done)).toBe("done");
+    expect(done?.narration).toBe("The code knowledge base now matches the code.");
+    leavesNoWork(proj);
+  });
+
+  test("a link with no isolated run open is refused and writes nothing", () => {
+    const proj = noWorkProject();
+    const refused = runLog(proj, LEAD, undefined, true);
+    expect(refused.rc).not.toBe(0);
+    expect(refused.out).toContain("No active workflow is selected");
+    expect(shards(proj)).toEqual({});
+  });
+
+  test("a link after the run closed is refused again and writes nothing", () => {
+    const proj = noWorkProject();
+    const current = writeCurrentCodekbStore(proj);
+    startIsolated(proj);
+    expect(reuseStore(proj, current.store).rc).toBe(0);
+    expect(finish(proj)?.kind).toBe("done");
+    expect(singleStageAttemptIsOpen(proj, RE_STAGE)).toBe(false);
+    const before = shards(proj);
+    const refused = runLog(proj, FINAL, undefined, true);
+    expect(refused.rc).not.toBe(0);
+    expect(refused.out).toContain("No active workflow is selected");
+    expect(shards(proj)).toEqual(before);
+  });
+
+  // The run's own question, as the stage protocol logs it: no `--single`.
+  const QUESTION = ["decision", "--stage", RE_STAGE, "--decision", "Reuse it, or rescan?", "--options", "Reuse,Full rescan"];
+
+  function runLogWords(proj: string, words: string[]): { rc: number; out: string } {
+    const result = spawnSync(BUN, [LOG, ...words, "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: childEnv(),
+    });
+    return { rc: result.status ?? -1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  }
+
+  test("the run's own question records beside its start, and log answers reads it back", () => {
+    const proj = noWorkProject();
+    startIsolated(proj);
+    const asked = runLogWords(proj, QUESTION);
+    expect(asked.rc, asked.out).toBe(0);
+    const shard = Object.values(shards(proj));
+    expect(shard).toHaveLength(1);
+    expect(shard[0]).toContain("**Event**: DECISION_RECORDED");
+    const answers = runLogWords(proj, ["answers", "--stage", RE_STAGE]);
+    expect(answers.rc, answers.out).toBe(0);
+    expect(answers.out).toContain("Reuse it, or rescan?");
+    leavesNoWork(proj);
+  });
+
+  test("a question with no isolated run open, or after it closed, is refused and writes nothing", () => {
+    const proj = noWorkProject();
+    const refused = runLogWords(proj, QUESTION);
+    expect(refused.rc).not.toBe(0);
+    expect(refused.out).toContain("No active workflow is selected");
+    expect(shards(proj)).toEqual({});
+    const current = writeCurrentCodekbStore(proj);
+    startIsolated(proj);
+    expect(reuseStore(proj, current.store).rc).toBe(0);
+    expect(finish(proj)?.kind).toBe("done");
+    const before = shards(proj);
+    const after = runLogWords(proj, QUESTION);
+    expect(after.rc).not.toBe(0);
+    expect(after.out).toContain("No active workflow is selected");
+    expect(shards(proj)).toEqual(before);
   });
 });

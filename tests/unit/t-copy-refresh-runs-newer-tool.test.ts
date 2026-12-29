@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { type ReleaseServerFault, serveReleaseFixture, writeReleaseFixture } from "../harness/release-fixture.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 
@@ -228,7 +229,7 @@ describe("a copied project's refresh from a newer release runs that release's ow
     const mark = join(temp("aidlc-t-copy-newer-mark-"), "ran");
     const result = own(project, ["config", "--from", runtime, "--harness", "codex", "--mcp", "none", "--yes"], { [MARK]: mark });
     expect(result.status, result.out).toBe(4);
-    expect(result.out).toContain(`error: the files passed to --from are ${NEWER}, but this project is pinned to ${AIDLC_VERSION}`);
+    expect(result.out).toContain(`error: The files passed to --from are ${NEWER}, but this project is pinned to ${AIDLC_VERSION}.`);
     expect(result.out).not.toContain("own config runs this refresh");
     expect(existsSync(mark), result.out).toBe(false);
   });
@@ -278,7 +279,7 @@ describe("a copied project's refresh from a newer release runs that release's ow
     expect(result.out).toContain("to take the shipped version over it, run it again with --force.");
     expect(result.out).not.toContain(basename(dirname(runtime)));
     for (const line of result.out.split(/\r?\n/).filter((item) => item.includes("aidlc.ts"))) {
-      expect(line).toContain("bun .codex/tools/aidlc.ts");
+      expect(line).toContain(withCopyLaunchOptions("bun .codex/tools/aidlc.ts"));
     }
   });
 
@@ -289,7 +290,7 @@ describe("a copied project's refresh from a newer release runs that release's ow
     const result = own(project, ["config", "--from", runtime, "--harness", "claude"], { AIDLC_TEST_CONFIG_TTY: "1" });
     expect(result.out).toContain(ranLine(NEWER));
     expect(existsSync(join(project, ".claude")), result.out).toBe(false);
-    expect(result.out).toContain("Run bun .codex/tools/aidlc.ts config --from");
+    expect(result.out).toContain(`Run ${withCopyLaunchOptions("bun .codex/tools/aidlc.ts config --from")}`);
     expect(result.out).not.toContain(".claude/tools/aidlc.ts");
   });
 
@@ -332,27 +333,28 @@ describe("a copied project's refresh from a newer release runs that release's ow
 
   test("at a terminal, what the person answered before the hand-off is never asked again", async () => {
     const project = copiedAt2110();
-    // Outside a recognized project config first asks whether to set it up here.
+    // Not a Git repository, but AI-DLC is set up here, so config does not ask
+    // whether to set it up here.
     rmSync(join(project, ".git"), { recursive: true, force: true });
     writeFileSync(join(project, ".aidlc-version"), `${NEWER}\n`);
     const release = servedRelease();
     const mark = join(temp("aidlc-t-copy-newer-mark-"), "ran");
     try {
-      // Set it up here: yes; download: Enter. The test terminal takes every
-      // answer at the first question, so the newer tool's own setup map after
-      // the refresh finds the input closed and stops there.
+      // Download: Enter. The test terminal takes every answer at the first
+      // question, so the newer tool's own setup map after the refresh finds
+      // the input closed and stops there.
       const { status, out } = await ownAsync(project, ["config", "--harness", "codex", "--mcp", "none"], {
         AIDLC_RELEASE_BASE_URL: release.baseUrl,
         AIDLC_TEST_CONFIG_TTY: "1",
         [MARK]: mark,
-      }, "y\n\n");
+      }, "\n");
       expect(existsSync(mark), out).toBe(true);
-      expect(out.split("Initialize AI-DLC in "), out).toHaveLength(2);
+      expect(out).not.toContain("Initialize AI-DLC in ");
       expect(out.split(`Download ${NEWER} from `), out).toHaveLength(2);
       expect(out).toContain(ranLine(NEWER));
       expect(JSON.parse(readFileSync(join(project, ".codex", "tools", "data", "aidlc-stamp.json"), "utf-8")).frameworkVersion)
         .toBe(NEWER);
-      expect(out).toContain("Run bun .codex/tools/aidlc.ts config again where you can answer.");
+      expect(out).toContain(`Run ${withCopyLaunchOptions("bun .codex/tools/aidlc.ts config")} again where you can answer.`);
       expect(status, out).toBe(2);
     } finally {
       release.stop();

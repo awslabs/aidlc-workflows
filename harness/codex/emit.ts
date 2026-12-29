@@ -25,6 +25,7 @@ import {
 } from "../../scripts/agent-knowledge.ts";
 import { copyChannelToolScripts } from "../../core/tools/aidlc.ts";
 import { codexHookTrustHash } from "../../core/tools/aidlc-command.ts";
+import { copyLaunchPrefix } from "../../core/tools/aidlc-runtime-paths.ts";
 import type { Tier } from "../../core/tools/aidlc-tiers.ts";
 import { EXTENDED_SUBPROCESS_TIMEOUT_MS } from "../../core/tools/aidlc-runtime-budget.ts";
 import {
@@ -52,7 +53,9 @@ const HOOK_WIRING: Array<{ event: string; matcher?: string; target: string }> = 
   // silently drop a guard, and the group beats in the record before each
   // engine command (hook health reads that heartbeat). Verified on 0.142.5:
   // subagent tool calls carry agent_type, and a PreToolUse exit 2 + stderr
-  // blocks the call with the reason relayed.
+  // blocks the call with the reason relayed; on Windows (0.167.1) exit 2 does
+  // not and the deny JSON does, so the adapter answers there with that
+  // (refusalAnswer).
   { event: "PreToolUse", target: "guard-tool-call" },
   { event: "PreToolUse", matcher: "spawn_agent", target: "deliver-stage-rules" },
   { event: "PostToolUse", matcher: "request_user_input", target: "record-human-turn" },
@@ -185,10 +188,12 @@ export function emitDefaultRules(
     .join(", ");
   // Codex compares whole words, so the copy channel names the dispatcher's
   // engine namespace and each tool script a copy channel pre-approves
-  // (copyChannelToolScripts), as AI-DLC runs them. An allowed command also runs
+  // (copyChannelToolScripts), as AI-DLC runs them: Bun and the copy launch's two
+  // options (copyLaunchPrefix), then the script. An allowed command also runs
   // outside the sandbox; a config change and a script behind a machine-changing
   // command stay in it and get Codex's own ask.
-  const enginePattern = ["bun", `${harnessDir}/tools/aidlc.ts`, trustedNamespace]
+  const launch = copyLaunchPrefix(harnessDir).split(" ").map((token) => JSON.stringify(token)).join(", ");
+  const enginePattern = [`${harnessDir}/tools/aidlc.ts`, trustedNamespace]
     .map((token) => JSON.stringify(token))
     .join(", ");
   const scripts = copyChannelToolScripts()
@@ -198,8 +203,8 @@ export function emitDefaultRules(
     ? `# Native runtime allowlist: framework commands invoke the self-contained binary.
 prefix_rule(pattern = [${trustedPattern}], decision = "allow")`
     : `# Bun copy-channel allowlist: AI-DLC's engine commands and its tool scripts.
-prefix_rule(pattern = [${enginePattern}], decision = "allow")
-prefix_rule(pattern = ["bun", [
+prefix_rule(pattern = [${launch}, ${enginePattern}], decision = "allow")
+prefix_rule(pattern = [${launch}, [
 ${scripts}
 ]], decision = "allow")`;
   return `# dist/codex shipped permission rules (Starlark) — ${harnessDir}/rules/ is
@@ -516,7 +521,7 @@ export default function emit(ctx: EmitContext): void {
   // `<record>/aidlc-state.md` or `.codex/tools/aidlc.ts` is left as it is.
   const codexInvocations = (s: string): string =>
     s.replace(/(^|[\s(`"])\/(aidlc(?:-[a-z][a-z0-9-]*)?)(?![a-z0-9-]*\.[a-z])/gm, "$1$$$2");
-  for (const skill of ["aidlc-session-cost", "aidlc-replay", "aidlc-outcomes-pack", "aidlc-knowledge"]) {
+  for (const skill of ["aidlc-session-cost", "aidlc-replay", "aidlc-outcomes-pack", "aidlc-knowledge", "aidlc-issue-report"]) {
     const srcDir = join(coreRoot, "skills", skill);
     if (!existsSync(srcDir)) continue;
     for (const file of walk(srcDir)) {

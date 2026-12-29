@@ -20,6 +20,13 @@ import {
   requireVersion,
 } from "./aidlc-channel.ts";
 import { resolvedReleaseSettings } from "./aidlc-machine-config.ts";
+import {
+  dotenvLoaded,
+  isCompiledExecutable,
+  LAUNCHED_WITHOUT_CONFIG_ENV,
+  setByDotenvFile,
+  typedHarnessName,
+} from "./aidlc-runtime-paths.ts";
 
 export type ReleaseAsset = {
   name: string;
@@ -109,12 +116,45 @@ export class ReleaseUnavailableError extends Error {
     readonly code?:
       | "preview-api-required"
       | "preview-unpublished"
-      | "preview-list-too-large",
+      | "preview-list-too-large"
+      | "certificate-untrusted"
+      // The first request found no one to connect to; config names the site.
+      | "unreachable"
+      // The release's own version file is not there: the site has no such release.
+      | "not-found",
   ) {
     super(message);
     this.name = "ReleaseUnavailableError";
   }
 }
+
+// The line after a download whose certificate check failed on an authority no trust store here holds, when the
+// guard dropped a project dotenv file's certificate switch: the download checked certificates there, and --ca-bundle
+// is how a network that looks inside secure connections is trusted. A refused or lost connection checked no
+// certificate and gets no line.
+// The drop happens in the process Bun loaded the files into: this one, or the dispatcher that started this tool
+// with --no-env-file (it says so in LAUNCHED_WITHOUT_CONFIG_ENV, as it does for doctor).
+export function projectTlsSwitchNote(error: unknown): string | null {
+  const dropped = !isCompiledExecutable() &&
+    (dotenvLoaded() || process.env[LAUNCHED_WITHOUT_CONFIG_ENV] === "1") &&
+    setByDotenvFile("NODE_TLS_REJECT_UNAUTHORIZED");
+  return error instanceof ReleaseUnavailableError && error.code === "certificate-untrusted" && dropped
+    ? "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>."
+    : null;
+}
+
+// The codes Bun gives a failed certificate check that a certificate file mends: the site's certificate chains to an
+// authority no trust store here holds, as behind a network that looks inside secure connections. Bun gives these
+// the names Node gives them; its names for a refused or lost connection differ between Bun 1.3.8 and 1.4.4, so
+// nothing keys on those.
+const UNTRUSTED_CERTIFICATE_CODES = new Set([
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "CERT_UNTRUSTED",
+]);
 
 export class ReleaseDownloadSizeError extends Error {
   constructor(message: string) {
@@ -314,10 +354,21 @@ export function verifyReleaseProvenance(
   });
   if (result.exitCode !== 0) {
     const stderr = Buffer.from(result.stderr ?? new Uint8Array()).toString("utf-8").trim();
+    // Name what the release was checked against: a release published from
+    // another repository fails here with only gh's issuer line otherwise.
+    // The hint leads with the safe step, because a release that was changed
+    // fails here too and must not be told only the setting that moves the
+    // check. Someone who set AIDLC_RELEASE_REPOSITORY needs no reminder of it.
+    const hint = process.env.AIDLC_RELEASE_REPOSITORY === undefined
+      ? `. Get the release from ${trust.repository}. If you meant to use a ` +
+        "release from another repository, set " +
+        "AIDLC_RELEASE_REPOSITORY=<owner>/<name> where aidlc runs."
+      : "";
     throw new Error(
-      `release provenance verification failed${
-        stderr ? `: ${stderr.split(/\r?\n/)[0]}` : ""
-      }`,
+      `release provenance verification failed against ${trust.repository} ` +
+        `(signer workflow ${trust.workflow})${
+          stderr ? `: ${stderr.split(/\r?\n/)[0]}` : ""
+        }${hint}`,
     );
   }
   return "verified";
@@ -533,6 +584,7 @@ type TransportOptions = {
   allowQuery?: boolean;
   headers?: Record<string, string>;
   notFound?: string;
+  notFoundCode?: "not-found";
 };
 
 const NO_RELEASE_PUBLISHED =
@@ -551,6 +603,7 @@ async function fetchBytes(
     allowQuery = false,
     headers,
     notFound = NO_RELEASE_PUBLISHED,
+    notFoundCode,
   } = options;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -560,13 +613,18 @@ async function fetchBytes(
     for (let redirects = 0; redirects <= 5; redirects++) {
       const parsed = assertReleaseUrl(current, allowQuery || redirects > 0);
       const proxy = proxyFor(parsed);
+      // A certificate file that cannot be read fails before any connection.
+      let connecting = false;
       try {
+        const ca = caBundle ? readFileSync(caBundle) : undefined;
+        connecting = true;
         response = await fetch(current, {
           redirect: "manual",
           signal: controller.signal,
           ...(headers ? { headers } : {}),
           ...(proxy ? { proxy } : {}),
-          ...(caBundle ? { tls: { ca: readFileSync(caBundle) } } : {}),
+          // From the environment as it stands: Bun 1.3.8 keeps the switch it read at start after the guard drops a project file's.
+          tls: { rejectUnauthorized: process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", ...(ca ? { ca } : {}) },
         });
       } catch (error) {
         if (
@@ -578,7 +636,17 @@ async function fetchBytes(
             `${redact(current)} timed out after ${reportedTimeoutMs}ms`,
           );
         }
-        throw new ReleaseUnavailableError(`${redact(current)} transport failure`);
+        const code = (error as { code?: unknown } | null)?.code;
+        // After a redirect the failure is at another host than the one config
+        // names, so only the first request's is the site's.
+        throw new ReleaseUnavailableError(
+          `${redact(current)} transport failure`,
+          typeof code === "string" && UNTRUSTED_CERTIFICATE_CODES.has(code)
+            ? "certificate-untrusted"
+            : redirects === 0 && connecting
+            ? "unreachable"
+            : undefined,
+        );
       }
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       const location = response.headers.get("location");
@@ -599,7 +667,7 @@ async function fetchBytes(
       }
     }
     if (!response) throw new ReleaseUnavailableError(`${redact(url)} returned no response`);
-    if (response.status === 404) throw new ReleaseUnavailableError(notFound);
+    if (response.status === 404) throw new ReleaseUnavailableError(notFound, notFoundCode);
     if (!response.ok) {
       throw new ReleaseUnavailableError(`${redact(url)} returned HTTP ${response.status}`);
     }
@@ -660,6 +728,7 @@ async function download(
   maxBytes = MAX_ASSET_BYTES,
   contentTypes: readonly string[] = [],
   reportedTimeoutMs = timeoutMs,
+  notFoundCode?: "not-found",
 ): Promise<void> {
   // Every metadata file is fetched under the metadata size cap.
   const metadata = maxBytes <= MAX_METADATA_BYTES;
@@ -671,6 +740,7 @@ async function download(
       maxBytes,
       contentTypes,
       reportedTimeoutMs,
+      notFoundCode,
     });
     writeFileSync(path, bytes);
     progress(url, true, metadata);
@@ -808,6 +878,7 @@ export async function fetchReleaseMetadata(options: {
       MAX_METADATA_BYTES,
       ["application/json", "text/json", "application/octet-stream", "binary/octet-stream", "text/plain"],
       metadataTimeoutMs,
+      "not-found",
     );
     await download(
       releaseUrl(baseUrl, version, "checksums.txt"),
@@ -848,10 +919,30 @@ export async function fetchReleaseMetadata(options: {
   }
 }
 
+// A file already on this machine whose bytes are a release asset's (size and
+// sha256) is written into the release folder in place of downloading it; the
+// folder is then verified as a downloaded one is. One read, hashed and written
+// as read, so the bytes checked are the bytes kept. Anything else downloads.
+function assetFromMachine(local: () => string | null, asset: ReleaseAsset, destination: string): boolean {
+  try {
+    const source = local();
+    if (source === null || statSync(source).size !== asset.bytes) return false;
+    const bytes = readFileSync(source);
+    if (bytes.byteLength !== asset.bytes) return false;
+    if (createHash("sha256").update(bytes).digest("hex") !== asset.sha256) return false;
+    writeFileSync(destination, bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function acquireRelease(options: {
   version?: string;
   from?: string;
   names?: readonly string[] | ((manifest: ReleaseManifest) => readonly string[]);
+  /** A file on this machine that may already hold an asset's bytes, or null. */
+  onMachine?: (manifest: ReleaseManifest, name: string) => string | null;
   offline?: boolean;
   baseUrl?: string;
   caBundle?: string;
@@ -907,6 +998,8 @@ export async function acquireRelease(options: {
       if (releasedChecksums.get(asset.name) !== asset.sha256) {
         throw new Error(`${asset.name}: released checksum does not match version.json`);
       }
+      const local = () => options.onMachine?.(manifest, asset.name) ?? null;
+      if (assetFromMachine(local, asset, join(temporary, asset.name))) continue;
       await download(
         releaseUrl(
           settings.baseUrl ||
@@ -980,8 +1073,8 @@ export async function acquireCopyRuntime(options: {
     if (!manifest.distributions.some((item) => item.name === options.distribution)) {
       // Terminal, not a transport failure: no retry of this release fixes it.
       throw new Error(
-        `${version} does not include the ${options.distribution} harness; it has ${
-          manifest.distributions.map((item) => item.name).join(", ")
+        `${version} does not include the ${typedHarnessName(options.distribution)} harness; it has ${
+          manifest.distributions.map((item) => typedHarnessName(item.name)).sort().join(", ")
         }`,
       );
     }

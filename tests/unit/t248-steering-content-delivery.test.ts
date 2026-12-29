@@ -1,5 +1,5 @@
 // covers: subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:continue,
-// function:activeDirectiveStorageDir, function:copyFrameworkPhaseRules, hook:aidlc-deliver-stage-rules
+// function:activeDirectiveStorageDir, function:copyFrameworkPhaseRules, function:readIssuedDirectiveMarker, hook:aidlc-deliver-stage-rules
 //
 // Deterministic stage-rule delivery. Rules ride inside the run-stage directive
 // (rules_content) whenever run-stage plus rules fit the transport cap; a bundle
@@ -9,6 +9,8 @@
 // route; an unverifiable stateless route requires a fresh explicit `next`.
 // Optional persona/knowledge remains path-loaded with actionable warnings.
 
+import { readConductorSurface } from "../harness/conductor-skill.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -19,6 +21,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import {
   appendFileSync,
+  chmodSync,
   unlinkSync,
   cpSync,
   existsSync,
@@ -41,16 +44,25 @@ import {
 } from "../../scripts/agent-knowledge.ts";
 import { appendAuditEntry } from "../../core/tools/aidlc-audit.ts";
 import { validateDirective } from "../../core/tools/aidlc-directive.ts";
+import { readRuleBundle } from "../../core/tools/aidlc-steering.ts";
+import { withoutCommentBlocks } from "../../core/tools/aidlc-markdown.ts";
 import {
   stageValidationAuditFields,
   type StageValidityNode,
 } from "../../core/tools/aidlc-validity.ts";
 import {
+  readAllAuditShards,
   subagentInflightMarkerPath,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
+  AGENT_RULES_HEADING,
+  addTeamRules,
+  agentRulesLabel,
+  agentRulesText,
+  carriedAgentRulesText,
   cleanupTestProject,
   REPO_ROOT,
+  runOrchestrateNext,
   seededRecordDir,
   seededStateFile,
   setupIntegrationProject,
@@ -64,7 +76,7 @@ const BUN = process.execPath;
 const MAX_DIRECTIVE_BYTES = 28 * 1024;
 const RECEIPT_PATTERN = /^[A-Za-z0-9_-]{8}$/;
 const CONTINUE_COMMAND_PREFIX =
-  "bun .claude/tools/aidlc-orchestrate.ts continue ";
+  withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts continue ");
 // The steering payload stored on a marker. `n` (next_stage) and `q` (unit_gate)
 // are dropped by JSON when undefined, so only the rest are always present.
 // `o` carries the open-gate re-entry flag (gate_only) as a boolean, and `t`
@@ -124,6 +136,81 @@ type HookRewrite = {
   };
 };
 
+type HookContext = {
+  hookSpecificOutput?: { hookEventName?: string; additionalContext?: string };
+};
+
+// AI-DLC's own rules for every agent: the stage protocol's section a step
+// hands first, under a label that names the section. A new project's org.md
+// carries a copy of it, which a step that hands the section leaves out.
+const AGENT_RULES = AGENT_RULES_HEADING;
+const SECTION_LABEL = agentRulesLabel(".claude");
+const agentRules = (): string => agentRulesText();
+// The text a step hands for each of its rule paths: the section, org.md
+// without the copy it carries, and every other file without its comments.
+function handedText(proj: string, path: string): string {
+  if (path === SECTION_LABEL) return agentRules();
+  const text = readFileSync(join(proj, path), "utf-8");
+  return withoutCommentBlocks(path === ORG ? text.replace(carriedAgentRulesText(), "") : text);
+}
+const timesHanded = (contents: RuleContent[]): number =>
+  contents.map((entry) => entry.text).join("").split(AGENT_RULES).length - 1;
+
+// A missing default rules file: the line that names git's ways, and the two
+// offers a step makes in its place (the person's line inside, what a yes runs,
+// and the command that carries on).
+const ORG = "aidlc/spaces/default/memory/org.md";
+const CARRY_ON = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
+// A project with no work yet: the stage asked for by name is named again.
+const CARRY_ON_ROUTE = `${CARRY_ON} --scope mvp --stage intent-capture`;
+// The `next` arguments of the command an offer names to carry on, run as named.
+function carryOnArgs(message: string | undefined): string[] {
+  const named = /once the file is back, run `([^`]+)`/.exec(message ?? "")?.[1] ?? "";
+  expect(named.startsWith(`${CARRY_ON}`), named).toBe(true);
+  return named.slice(CARRY_ON.length).trim().split(" ").filter(Boolean);
+}
+function copyLine(rel: string, stage: string): string {
+  return `AI-DLC can't go on with ${stage}: its rules file ${rel} is missing from this project. To put it back: ` +
+    `\`git checkout -- ${rel}\` if it was committed on this branch, or \`git checkout <the other branch> -- ${rel}\` ` +
+    "if your team keeps it on another branch. Then type /aidlc to carry on.";
+}
+function fromLastCommit(rel: string, stage: string, carryOn = CARRY_ON): string {
+  return `Run nothing. Tell the person in one line: "AI-DLC can't go on with ${stage}: ${rel} is missing. Want me to ` +
+    `bring it back from your last commit?" If they say yes and the file is still missing, run \`git checkout HEAD -- ${rel}\`; ` +
+    `once the file is back, run \`${carryOn}\` and follow what it returns.`;
+}
+function fromStartingCopy(
+  rel: string,
+  stage: string,
+  carryOn = CARRY_ON,
+  seed = `.claude/tools/data/memory-seed/${rel.slice("aidlc/spaces/default/memory/".length)}`,
+): string {
+  return `Run nothing. Tell the person in one line: "AI-DLC can't go on with ${stage}: ${rel} is missing, and git has ` +
+    "no copy of it. Want me to put AI-DLC's starting copy there? It has none of your team's own rules in it.\" If they " +
+    `say yes and the file is still missing, copy \`${seed}\` to \`${rel}\`; once the file is back, run \`${carryOn}\` ` +
+    "and follow what it returns.";
+}
+
+// git in a test project, with an identity of its own.
+function gitIn(proj: string, ...args: string[]): void {
+  const result = spawnSync("git", [
+    "-c", "user.name=Rules Person", "-c", "user.email=rules.person@example.invalid", "-c", "commit.gpgsign=false", ...args,
+  ], { cwd: proj, encoding: "utf-8" });
+  expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
+}
+
+// The project in git with one commit of everything, or of everything but `left`.
+function committed(proj: string, left?: string): void {
+  gitIn(proj, "init", "-q");
+  gitIn(proj, "add", "-A");
+  if (left !== undefined) gitIn(proj, "rm", "-q", "--cached", left);
+  gitIn(proj, "commit", "-q", "-m", "work");
+}
+
+function dispatchedRows(proj: string): string[] {
+  return readAllAuditShards(proj).split("\n---\n").filter((block) => block.includes("**Event**: SUBAGENT_DISPATCHED"));
+}
+
 const projects: string[] = [];
 
 function project(): string {
@@ -132,13 +219,16 @@ function project(): string {
   return proj;
 }
 
-// A stateful project mid-ideation (Current Stage: feasibility, scope feature),
-// the shape whose run-stage plus rules fits one message (about 18.5 KB).
+// A stateful project mid-ideation (Current Stage: feasibility, scope feature).
 function statefulProject(withState = "state-mid-ideation.md"): string {
   const proj = setupIntegrationProject({ withState });
   projects.push(proj);
   return proj;
 }
+
+// Mid-inception (Requirements Analysis): its stock step and rules fit one
+// message with room, where Feasibility's sit at the cap.
+const ONE_MESSAGE_STATE = "state-mid-inception.md";
 
 function statefulProjectWithDrift(): string {
   const proj = statefulProject("state-operation.md");
@@ -340,11 +430,14 @@ function expectSteeringPayload(payload: Record<string, unknown> | undefined): vo
   }
 }
 
+// harness names a tree the dispatch rewrite ships on (Codex, opencode,
+// Copilot); unset, the hook reads the Claude tree it runs from.
 function runDispatchHook(
   proj: string,
   toolName: string,
   toolInput: Record<string, unknown>,
   sessionId?: string,
+  harness?: string,
 ): { code: number; stdout: string; stderr: string } {
   const result = spawnSync(
     BUN,
@@ -360,6 +453,37 @@ function runDispatchHook(
         cwd: proj,
       }),
       encoding: "utf-8",
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, ...(harness ? { AIDLC_HARNESS_NAME: harness } : {}) },
+    },
+  );
+  return {
+    code: result.status ?? -1,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
+// Claude Code starting an agent: the SubagentStart payload carries the agent
+// type, never its brief.
+function runSubagentStart(
+  proj: string,
+  agentType: string,
+  sessionId?: string,
+): { code: number; stdout: string; stderr: string } {
+  const result = spawnSync(
+    BUN,
+    [join(proj, ".claude", "hooks", "aidlc-deliver-stage-rules.ts")],
+    {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      cwd: proj,
+      input: JSON.stringify({
+        hook_event_name: "SubagentStart",
+        ...(sessionId ? { session_id: sessionId } : {}),
+        agent_id: "agent-1",
+        agent_type: agentType,
+        cwd: proj,
+      }),
+      encoding: "utf-8",
       env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
     },
   );
@@ -370,10 +494,39 @@ function runDispatchHook(
   };
 }
 
+// What a Claude Code agent is handed as it starts; empty when nothing is.
+function startContext(proj: string, agentType = "aidlc-developer-agent"): string {
+  const result = runSubagentStart(proj, agentType);
+  expect(result.code, result.stderr).toBe(0);
+  if (!result.stdout) return "";
+  return String((JSON.parse(result.stdout) as HookContext).hookSpecificOutput?.additionalContext ?? "");
+}
+
+// The engine issues a step as the conductor's `next` does (every rules part
+// continued), leaving its record of the step on disk.
+function issueStep(proj: string, args: string[]): void {
+  const run = runOrchestrateNext(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), proj, args);
+  expect(run.directive?.kind, `${JSON.stringify(run.directive)}\n${run.stderr}`).toBe("run-stage");
+}
+
+const PHASE_RULES = "aidlc/spaces/default/memory/phases";
+
+function phaseRules(proj: string, phase: string): string {
+  return join(proj, PHASE_RULES, `${phase}.md`);
+}
+
+// A rule the team wrote for Inception's stages, in the file they would write it in.
+function addTeamInceptionRule(proj: string): string {
+  const rule = "- List every vendored folder in the code knowledge base.";
+  appendFileSync(phaseRules(proj, "inception"), `\n${rule}\n`);
+  return rule;
+}
+
 // The persona text the harness actually loads. A Codex persona is the
 // `developer_instructions` string of its TOML role file, read through the
 // parser (the emitter escapes backslashes and quote runs in the raw bytes);
-// every other harness loads the Markdown file as it is.
+// every other harness loads the Markdown file as it is. opencode and Copilot
+// dispatch a reviewer from their own agent folder, not the engine's copy.
 function reviewerExecutionSurface(
   harness: (typeof HARNESS_MATRIX)[number],
   reviewer: (typeof REVIEWER_AGENTS)[number],
@@ -385,6 +538,9 @@ function reviewerExecutionSurface(
   }
   if (harness.name === "opencode") {
     return readFileSync(join(harness.distRoot, ".opencode", "agents", `${reviewer}.md`), "utf-8");
+  }
+  if (harness.name === "copilot") {
+    return readFileSync(join(harness.distRoot, ".github", "agents", `${reviewer}.md`), "utf-8");
   }
   return readFileSync(join(harness.engineRoot, "agents", `${reviewer}.md`), "utf-8");
 }
@@ -398,6 +554,7 @@ describe("t248 deterministic steering delivery", () => {
     expect(result.final.kind).toBe("run-stage");
     expect(result.sizes[0]).toBeLessThanOrEqual(MAX_DIRECTIVE_BYTES);
     expect(result.final.rules_in_context).toEqual([
+      SECTION_LABEL,
       "aidlc/spaces/default/memory/org.md",
       "aidlc/spaces/default/memory/phases/ideation.md",
     ]);
@@ -410,13 +567,11 @@ describe("t248 deterministic steering delivery", () => {
     expect(result.final).not.toHaveProperty("inline_context_omitted");
     expect(result.final.inline_context_paths?.length ?? 0).toBeGreaterThan(1);
 
-    const memory = join(proj, "aidlc", "spaces", "default", "memory");
-    for (const rel of ["org.md", "phases/ideation.md"]) {
-      const path = `aidlc/spaces/default/memory/${rel}`;
-      expect(reconstructed(result.contents, path)).toBe(
-        readFileSync(join(memory, rel), "utf-8"),
-      );
+    // AI-DLC's own rules once, first; org.md without the copy it carries.
+    for (const path of result.final.rules_in_context ?? []) {
+      expect(reconstructed(result.contents, path)).toBe(handedText(proj, path));
     }
+    expect(timesHanded(result.contents)).toBe(1);
     expect(result.contents.some((entry) => entry.path.endsWith("team.md"))).toBe(false);
     expect(result.contents.some((entry) => entry.path.endsWith("project.md"))).toBe(false);
   });
@@ -443,7 +598,7 @@ describe("t248 deterministic steering delivery", () => {
         result.contents,
         "aidlc/spaces/default/memory/team.md",
       ),
-    ).toBe(readFileSync(teamPath, "utf-8"));
+    ).toBe(withoutCommentBlocks(readFileSync(teamPath, "utf-8")));
     expect(result.final.rules_in_context).toContain(
       "aidlc/spaces/default/memory/team.md",
     );
@@ -472,6 +627,31 @@ describe("t248 deterministic steering delivery", () => {
     expect(result.final.rules_in_context).toContain(
       "aidlc/spaces/default/memory/team.md",
     );
+  });
+
+  test("adjacent sections share their file path so a complete bundle needs only one rules page", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    // The section every step hands first takes about 4 KB of the page, so org.md is that much shorter.
+    const rule = `# Organization rules\n\n${Array.from(
+      { length: 90 },
+      (_, i) => `## Policy ${i}\n\n${"x".repeat(135)}\n\n`,
+    ).join("")}`;
+    writeFileSync(orgPath(proj), rule, "utf-8");
+    const personaPath = join(proj, ".claude", "agents", "aidlc-product-agent.md");
+    appendFileSync(personaPath, `\n\n${"Persona fixture. ".repeat(500)}`, "utf-8");
+
+    const result = drive(proj, []);
+    expect(result.loads).toHaveLength(1);
+    expect(result.sizes).toHaveLength(2);
+    expect(result.sizes.every((bytes) => bytes <= MAX_DIRECTIVE_BYTES)).toBe(true);
+    expect(reconstructed(result.contents, "aidlc/spaces/default/memory/org.md")).toBe(rule);
+    expect(result.loads[0]?.rules_content?.filter((entry) => entry.path.endsWith("/org.md"))).toHaveLength(1);
+    for (const path of result.final.rules_in_context ?? []) {
+      expect(reconstructed(result.contents, path)).toBe(handedText(proj, path));
+    }
+    expect(result.final.kind).toBe("run-stage");
+    expect(result.final).not.toHaveProperty("rules_content");
+    expect(result.final.lead_persona?.text).toBe(readFileSync(personaPath, "utf-8"));
   });
 
   // Large rules are chunked into parts, continued by receipt; the closing
@@ -557,7 +737,7 @@ describe("t248 deterministic steering delivery", () => {
     expect(result.final.rules_in_context).toEqual(inline.directive.rules_in_context);
     for (const path of result.final.rules_in_context ?? []) {
       expect(reconstructed(result.contents, path)).toBe(
-        readFileSync(join(proj, path), "utf-8"),
+        path === SECTION_LABEL ? agentRules() : readFileSync(join(proj, path), "utf-8"),
       );
     }
   });
@@ -611,7 +791,7 @@ describe("t248 deterministic steering delivery", () => {
     const keyPath = join(
       proj,
       "aidlc",
-      ".aidlc-sessions",
+      ".aidlc-engine", "sessions",
       ".aidlc-steering-token-key",
     );
     expect(existsSync(keyPath)).toBe(true);
@@ -653,7 +833,7 @@ describe("t248 deterministic steering delivery", () => {
     const otherKeyPath = join(
       other,
       "aidlc",
-      ".aidlc-sessions",
+      ".aidlc-engine", "sessions",
       ".aidlc-steering-token-key",
     );
     const otherEncodedKey = readFileSync(otherKeyPath, "utf-8").trim();
@@ -1029,7 +1209,7 @@ describe("t248 deterministic steering delivery", () => {
   });
 
   test("an edited stateful hint cannot override the state route for a mismatched receipt", () => {
-    const proj = statefulProject();
+    const proj = statefulProject(ONE_MESSAGE_STATE);
     const first = invoke(proj, "next", []);
     expect(first.directive.kind).toBe("run-stage");
     expect(first.directive.stage).not.toBe("intent-capture");
@@ -1066,7 +1246,7 @@ describe("t248 deterministic steering delivery", () => {
       expectSteeringPayload(marker.steering_payload);
       expect(marker.steering_payload_receipt).toMatch(RECEIPT_PATTERN);
       const key = Buffer.from(
-        readFileSync(join(proj, "aidlc", ".aidlc-sessions", ".aidlc-steering-token-key"), "utf-8").trim(),
+        readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", ".aidlc-steering-token-key"), "utf-8").trim(),
         "base64url",
       );
       expect(marker.steering_payload_receipt).toBe(receiptFor(marker.steering_payload, key));
@@ -1200,23 +1380,23 @@ describe("t248 deterministic steering delivery", () => {
   });
 
   test("one message: a stateful next carries its rules inline and any continue re-answers it byte for byte", () => {
-    const proj = statefulProject();
+    const proj = statefulProject(ONE_MESSAGE_STATE);
     const first = invoke(proj, "next", []);
     expect(first.directive.kind).toBe("run-stage");
     expect(first.bytes).toBeLessThan(MAX_DIRECTIVE_BYTES);
     expect(first.directive.rules_in_context).toEqual([
+      SECTION_LABEL,
       "aidlc/spaces/default/memory/org.md",
-      "aidlc/spaces/default/memory/phases/ideation.md",
+      "aidlc/spaces/default/memory/phases/inception.md",
     ]);
     const content = first.directive.rules_content ?? [];
     expect([...new Set(content.map((entry) => entry.path))]).toEqual(
       first.directive.rules_in_context ?? [],
     );
     for (const path of first.directive.rules_in_context ?? []) {
-      expect(reconstructed(content, path)).toBe(
-        readFileSync(join(proj, path), "utf-8"),
-      );
+      expect(reconstructed(content, path)).toBe(handedText(proj, path));
     }
+    expect(timesHanded(content)).toBe(1);
     expect(first.directive).not.toHaveProperty("receipt");
     expect(first.directive).not.toHaveProperty("next");
 
@@ -1260,9 +1440,7 @@ describe("t248 deterministic steering delivery", () => {
       result.loads.length,
     );
     for (const path of result.final.rules_in_context ?? []) {
-      expect(reconstructed(result.contents, path)).toBe(
-        readFileSync(join(proj, path), "utf-8"),
-      );
+      expect(reconstructed(result.contents, path)).toBe(handedText(proj, path));
     }
     const marker = readMarker(statefulMarkerPath(proj));
     expect(marker.kind).toBe("run-stage");
@@ -1306,6 +1484,59 @@ describe("t248 deterministic steering delivery", () => {
       expect(answer.directive.receipt, wrong).toBe(statelessFirst.directive.receipt);
       expect(answer.line, wrong).toBe(statelessFirst.line);
     }
+  });
+
+  // About 1 receipt in 64 starts with `-`, and an agent marks such a word with
+  // `--` (#3206, #2780). The key is chosen so part 1's receipt is one of them.
+  test("a receipt behind `--` continues to the next part, and so does one that starts with `-`", () => {
+    const proj = statefulProject();
+    inflateOrg(proj);
+    const first = invoke(proj, "next", []).directive;
+    expect(first.kind).toBe("load-steering");
+    const payload = readMarker(statefulMarkerPath(proj)).steering_payload;
+    let key = Buffer.alloc(32);
+    for (let seed = 0; !receiptFor(payload, key).startsWith("-"); seed++) {
+      key = createHash("sha256").update(`t248-dash-receipt-${seed}`).digest();
+    }
+    // Off part 1 first: a marker still on part 1 is handed back as it was
+    // issued, under the key it was minted with.
+    expect(invoke(proj, "continue", [first.receipt ?? ""]).directive.part).toBe(2);
+    writeFileSync(join(seededRecordDir(proj), ".aidlc-engine", "steering-token-key"), `${key.toString("base64url")}\n`, {
+      mode: 0o600,
+    });
+    const dashReceipt = receiptFor(payload, key);
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: proj };
+    delete env.AIDLC_PROJECT_DIR;
+    const run = (argv: string[]): WireDirective => {
+      const res = spawnSync(BUN, argv, {
+        cwd: proj,
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env,
+      });
+      expect(res.status, res.stderr).toBe(0);
+      return JSON.parse((res.stdout ?? "").trim()) as WireDirective;
+    };
+    const orchestrate = join(proj, ".claude", "tools", "aidlc-orchestrate.ts");
+    const spellings: [string, string[]][] = [
+      ["engine, -- ahead of the receipt", [orchestrate, "--project-dir", proj, "continue", "--", dashReceipt]],
+      ["dispatcher, -- ahead of the receipt", [join(proj, ".claude", "tools", "aidlc.ts"), "engine", "orchestrate", "continue", "--", dashReceipt]],
+      ["engine, the receipt alone", [orchestrate, "--project-dir", proj, "continue", dashReceipt]],
+    ];
+    for (const [spelling, argv] of spellings) {
+      const issued = run([orchestrate, "--project-dir", proj, "next"]);
+      expect(issued.part, spelling).toBe(1);
+      expect(issued.receipt, spelling).toBe(dashReceipt);
+      const answer = run(argv);
+      expect(answer.kind, spelling).toBe("load-steering");
+      expect(answer.part, spelling).toBe(2);
+    }
+
+    // A receipt that matches nothing still restarts at part 1, `--` or not.
+    run([orchestrate, "--project-dir", proj, "next"]);
+    const wrong = run([orchestrate, "--project-dir", proj, "continue", "--", flipLastChar(dashReceipt)]);
+    expect(wrong.part).toBe(1);
+    expect(wrong.receipt).toBe(dashReceipt);
   });
 
   test("a consumed receipt restarts delivery at part 1, and after run-stage every repeat ask gets the rules again", () => {
@@ -1411,9 +1642,7 @@ describe("t248 deterministic steering delivery", () => {
     expect(directive.kind).toBe("run-stage");
     expect(directive).not.toHaveProperty("rules_content");
     for (const path of directive.rules_in_context ?? []) {
-      expect(reconstructed(contents, path)).toBe(
-        readFileSync(join(proj, path), "utf-8"),
-      );
+      expect(reconstructed(contents, path)).toBe(handedText(proj, path));
     }
     expect(existsSync(statefulMarkerPath(proj))).toBe(false);
     expect(treeDigest(runtime)).toEqual(untouched);
@@ -1469,7 +1698,7 @@ describe("t248 deterministic steering delivery", () => {
       validateDirective({ ...load, rules_content: [{ path: "a.md" }] }).valid,
     ).toBe(false);
 
-    const fitted = statefulProject();
+    const fitted = statefulProject(ONE_MESSAGE_STATE);
     const run = invoke(fitted, "next", []).directive;
     expect(run.kind).toBe("run-stage");
     expect(run.rules_content).toBeArray();
@@ -1487,23 +1716,128 @@ describe("t248 deterministic steering delivery", () => {
     expect(validateDirective(withoutRules).valid).toBe(true);
   });
 
-  test("missing required rules block before stage work with repair guidance", () => {
+  test("a missing rules file git has no copy of is offered back from AI-DLC's starting copy, and the copy starts the stage", () => {
     const proj = project();
-    const orgPath = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
-    const org = readFileSync(orgPath);
+    const orgPath = join(proj, ORG);
     rmSync(orgPath);
     const args = ["--scope", "mvp", "--stage", "intent-capture"];
     const result = invoke(proj, "next", args).directive;
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(fromStartingCopy(ORG, "Intent Capture & Framing", CARRY_ON_ROUTE));
+    // What a yes runs: the named copy, then the named carry-on starts the stage.
+    cpSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"), orgPath);
+    const carried = invoke(proj, "next", carryOnArgs(result.message)).directive;
+    expect(["load-steering", "run-stage"]).toContain(carried.kind);
+    expect(carried.stage).toBe("intent-capture");
+  });
+
+  test("a repository with no commit yet has no copy of a missing rules file: the starting copy is offered", () => {
+    const proj = project();
+    gitIn(proj, "init", "-q");
+    rmSync(join(proj, ORG));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(fromStartingCopy(ORG, "Intent Capture & Framing", CARRY_ON_ROUTE));
+  });
+
+  test("with no starting copy in the project, a missing rules file keeps the line with git's ways", () => {
+    const proj = project();
+    rmSync(join(proj, ORG));
+    rmSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Cannot load required stage rule");
-    expect(result.message).toContain("The stage has not started");
-    expect(result.message).toContain("run `next` again");
-    // It names how to put the file back, and not the doctor, which has no check for it.
-    expect(result.message).toContain("git checkout -- aidlc/spaces/default/memory/org.md");
-    expect(result.message).not.toContain("--doctor");
-    // The named step works: with the file back, the same request starts the stage.
-    writeFileSync(orgPath, org);
-    expect(invoke(proj, "next", args).directive.kind).not.toBe("error");
+    // A copy: the two git ways, never a config command its copy cannot run alone.
+    expect(result.message).toBe(copyLine(ORG, "Intent Capture & Framing"));
+  });
+
+  test("in a run nobody attends, a missing rules file keeps the line: nobody is there to say yes", () => {
+    const proj = project();
+    rmSync(join(proj, ORG));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"], { ...process.env, AIDLC_UNATTENDED: "1" }).directive;
+    expect(result.kind).toBe("error");
+    expect(result.message).toBe(copyLine(ORG, "Intent Capture & Framing"));
+  });
+
+  // By git's own facts: the last commit, the index, then anywhere in its history.
+  const lastCommitCases: Array<[string, (proj: string) => void]> = [
+    ["committed and deleted", (proj) => { committed(proj); rmSync(join(proj, ORG)); }],
+    ["committed, with the delete staged", (proj) => { committed(proj); gitIn(proj, "rm", "-q", ORG); }],
+  ];
+  for (const [state, make] of lastCommitCases) {
+    test(`${state}: the step offers to bring it back from the last commit, and that brings the stage back`, () => {
+      const proj = project();
+      make(proj);
+      const args = ["--scope", "mvp", "--stage", "intent-capture"];
+      const result = invoke(proj, "next", args).directive;
+      expect(result.kind).toBe("print");
+      expect(result.message).toBe(fromLastCommit(ORG, "Intent Capture & Framing", CARRY_ON_ROUTE));
+      gitIn(proj, "checkout", "HEAD", "--", ORG);
+      const carried = invoke(proj, "next", carryOnArgs(result.message)).directive;
+      expect(["load-steering", "run-stage"]).toContain(carried.kind);
+      expect(carried.stage).toBe("intent-capture");
+    });
+  }
+
+  // Where git holds a version other than the last commit's, or only elsewhere,
+  // the person keeps the line and its ways: nothing is offered over that version.
+  const elsewhereCases: Array<[string, (proj: string) => void]> = [
+    ["a newer version staged", (proj) => {
+      committed(proj);
+      appendFileSync(join(proj, ORG), "\n- NEWER-1: staged, never committed.\n");
+      gitIn(proj, "add", ORG);
+      rmSync(join(proj, ORG));
+    }],
+    ["staged and never committed", (proj) => {
+      committed(proj, ORG);
+      gitIn(proj, "add", ORG);
+      rmSync(join(proj, ORG));
+    }],
+    ["only on another branch", (proj) => {
+      committed(proj, ORG);
+      gitIn(proj, "switch", "-q", "-c", "rules");
+      gitIn(proj, "add", ORG);
+      gitIn(proj, "commit", "-q", "-m", "rules");
+      gitIn(proj, "switch", "-q", "-");
+    }],
+    ["committed and its delete committed", (proj) => {
+      committed(proj);
+      gitIn(proj, "rm", "-q", ORG);
+      gitIn(proj, "commit", "-q", "-m", "gone");
+    }],
+  ];
+  for (const [state, make] of elsewhereCases) {
+    test(`${state}: the line names git's ways, with no offer`, () => {
+      const proj = project();
+      make(proj);
+      expect(existsSync(join(proj, ORG))).toBe(false);
+      const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+      expect(result.kind).toBe("error");
+      expect(result.message).toBe(copyLine(ORG, "Intent Capture & Framing"));
+    });
+  }
+
+  test("a stage run on its own carries on, after the yes, with that stage", () => {
+    const proj = project();
+    rmSync(join(proj, ORG));
+    const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture", "--single"]).directive;
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(fromStartingCopy(ORG, "Intent Capture & Framing", `${CARRY_ON_ROUTE} --single`));
+    cpSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"), join(proj, ORG));
+    const carried = invoke(proj, "next", carryOnArgs(result.message)).directive;
+    expect(["load-steering", "run-stage"]).toContain(carried.kind);
+    expect(carried.stage).toBe("intent-capture");
+  });
+
+  test("a rules file read from somewhere other than the project's own memory keeps the line", () => {
+    const proj = project();
+    const elsewhere = mkdtempSync(join(tmpdir(), "aidlc-t248-rules-dir-"));
+    projects.push(elsewhere);
+    const own = { dir: proj, carryOn: "next" };
+    const otherSpace = "aidlc/spaces/team-a/memory/org.md";
+    for (const [rel, abs] of [[ORG, join(elsewhere, "org.md")], [otherSpace, join(proj, otherSpace)]] as const) {
+      const { error } = readRuleBundle([{ rel, abs }], "Intent Capture & Framing", own);
+      expect(error, rel).toBe(copyLine(rel, "Intent Capture & Framing"));
+    }
   });
 
   test("a rule file that is there but not UTF-8 is repaired in place, never checked out over the team's edits", () => {
@@ -1514,13 +1848,101 @@ describe("t248 deterministic steering delivery", () => {
     const args = ["--scope", "mvp", "--stage", "intent-capture"];
     const result = invoke(proj, "next", args).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Keep a copy of the file, then fix its permissions or save it as UTF-8");
-    expect(result.message).not.toContain("--doctor");
-    expect(result.message).not.toContain("git checkout");
+    expect(result.message).toBe(
+      "AI-DLC can't go on with Intent Capture & Framing: it can't read its rules file aidlc/spaces/default/memory/org.md, " +
+        "because it isn't saved as UTF-8 text. Keep a copy of it, save it as UTF-8, then type /aidlc to carry on.",
+    );
     // The named step works: saved as UTF-8, the same request starts the stage.
     writeFileSync(orgPath, org);
     expect(invoke(proj, "next", args).directive.kind).not.toBe("error");
   });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "a rules file that is there but not readable says so and how to fix it",
+    () => {
+      const proj = project();
+      const orgPath = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
+      chmodSync(orgPath, 0o000);
+      try {
+        const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
+        expect(result.kind).toBe("error");
+        expect(result.message).toBe(
+          "AI-DLC can't go on with Intent Capture & Framing: it isn't allowed to open its rules file " +
+            "aidlc/spaces/default/memory/org.md. Give yourself permission to read that file, then type /aidlc to carry on.",
+        );
+      } finally {
+        chmodSync(orgPath, 0o644);
+      }
+    },
+  );
+
+  test("read with no stage in hand, a missing rules file's line names no stage", () => {
+    const proj = project();
+    const rel = "aidlc/spaces/default/memory/org.md";
+    rmSync(join(proj, rel));
+    const { error } = readRuleBundle([{ rel, abs: join(proj, rel) }]);
+    expect(error).toBe(
+      `AI-DLC can't go on: its rules file ${rel} is missing from this project. To put it back: \`git checkout -- ${rel}\` ` +
+        `if it was committed on this branch, or \`git checkout <the other branch> -- ${rel}\` if your team keeps it on ` +
+        "another branch. Then type /aidlc to carry on.",
+    );
+  });
+
+  // A native install: the same offer, its carry-on the installed `aidlc`, its starting copy the project's own.
+  // Where git keeps the file only on another branch, the line names config for the tool the person is in, filled
+  // in from the running tool's own name.
+  function nativeNext(harness: "claude" | "codex", leaf: string, onBranch: boolean): WireDirective {
+    const proj = mkdtempSync(join(tmpdir(), `aidlc-t248-native-${harness}-`));
+    projects.push(proj);
+    cpSync(join(REPO_ROOT, "dist-release", harness), proj, { recursive: true });
+    const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+    if (onBranch) {
+      committed(proj, rule);
+      gitIn(proj, "switch", "-q", "-c", "rules");
+      gitIn(proj, "add", rule);
+      gitIn(proj, "commit", "-q", "-m", "rules");
+      gitIn(proj, "switch", "-q", "-");
+    } else {
+      rmSync(join(proj, rule));
+    }
+    expect(existsSync(join(proj, rule))).toBe(false);
+    const res = spawnSync(
+      BUN,
+      [join(proj, leaf, "tools", "aidlc-orchestrate.ts"), "next", "--scope", "mvp", "--stage", "intent-capture", "--project-dir", proj],
+      { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env } },
+    );
+    const directive = JSON.parse((res.stdout ?? "").trim()) as WireDirective;
+    expect(directive.kind, res.stdout + res.stderr).toBe(onBranch ? "error" : "print");
+    return directive;
+  }
+
+  test.each([["claude", ".claude"], ["codex", ".codex"]] as const)(
+    "natively on %s, a missing rules file git has no copy of is offered from the project's own starting copy",
+    (harness, leaf) => {
+      const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+      expect(nativeNext(harness, leaf, false).message).toBe(
+        fromStartingCopy(
+          rule,
+          "Intent Capture & Framing",
+          "aidlc engine orchestrate next --scope mvp --stage intent-capture",
+          `${leaf}/tools/data/memory-seed/phases/ideation.md`,
+        ),
+      );
+    },
+  );
+
+  test.each([["claude", ".claude", "/aidlc"], ["codex", ".codex", "$aidlc"]] as const)(
+    "natively on %s, a missing rules file kept on another branch names that tool's config command",
+    (harness, leaf, entry) => {
+      const rule = "aidlc/spaces/default/memory/phases/ideation.md";
+      expect(nativeNext(harness, leaf, true).message).toBe(
+        `AI-DLC can't go on with Intent Capture & Framing: its rules file ${rule} is missing from this project. ` +
+          `To put it back: \`git checkout -- ${rule}\` if it was committed on this branch, \`git checkout <the other branch> -- ${rule}\` ` +
+          `if your team keeps it on another branch, or \`aidlc config --harness ${harness} --yes\` for AI-DLC's starting copy. ` +
+          `Then type ${entry} to carry on.`,
+      );
+    },
+  );
 
   test("rejected background dispatch leaves no in-flight ledger", () => {
     const proj = project();
@@ -1538,7 +1960,8 @@ describe("t248 deterministic steering delivery", () => {
     );
 
     expect(result.code).toBe(2);
-    expect(result.stderr).toContain("Cannot load required stage rule");
+    // The same offer the stage's step makes, its carry-on a fresh `next`.
+    expect(result.stderr.trim()).toBe(fromStartingCopy(ORG, "User Stories"));
     expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
   });
 
@@ -1555,9 +1978,8 @@ describe("t248 deterministic steering delivery", () => {
       "intent-capture",
     ]).directive;
     expect(result.kind).toBe("error");
-    expect(result.message).toContain("Cannot load required stage rule");
+    expect(result.message).toContain("AI-DLC can't go on with Intent Capture & Framing: it can't read its rules file");
     expect(result.message).toContain("UTF-8");
-    expect(result.message).toContain("The stage has not started");
   });
 
   test("active-space paths and delivered content name the same files", () => {
@@ -1571,14 +1993,16 @@ describe("t248 deterministic steering delivery", () => {
     writeFileSync(join(proj, "aidlc", "active-space"), "team-a\n", "utf-8");
 
     const result = drive(proj);
+    // AI-DLC's own rules come first, from the install; every other rule is the active space's.
+    expect(result.final.rules_in_context?.[0]).toBe(SECTION_LABEL);
     expect(
       result.final.rules_in_context?.every((path) =>
-        path.startsWith("aidlc/spaces/team-a/memory/")
+        path === SECTION_LABEL || path.startsWith("aidlc/spaces/team-a/memory/")
       ),
     ).toBe(true);
     expect(
       result.contents.every((entry) =>
-        entry.path.startsWith("aidlc/spaces/team-a/memory/")
+        entry.path === SECTION_LABEL || entry.path.startsWith("aidlc/spaces/team-a/memory/")
       ),
     ).toBe(true);
   });
@@ -1638,15 +2062,15 @@ describe("t248 deterministic steering delivery", () => {
     writeFileSync(join(teamMemory, "phases", "inception.md"), "# Inception rules\n\n- Own rule\n", "utf-8");
 
     const first = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive as
-      WireDirective & { narration?: string };
+      WireDirective & { narration?: string; change_notices?: string[] };
     expect(first.kind).toBe("run-stage");
-    expect(first.narration).toContain(
+    expect(String(first.change_notices)).toContain(
       "Space team-a had no rules for the ideation, construction and operation phases, so I added the " +
         "framework's to aidlc/spaces/team-a/memory/phases/; edit those files to change them.",
     );
     const again = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive as
-      WireDirective & { narration?: string };
-    expect(again.narration ?? "").not.toContain("had no rules");
+      WireDirective & { narration?: string; change_notices?: string[] };
+    expect(`${again.narration ?? ""} ${again.change_notices ?? ""}`).not.toContain("had no rules");
   });
 
   test("the Stop hook's look at the step starts the stage too, and writes nothing", () => {
@@ -1669,7 +2093,7 @@ describe("t248 deterministic steering delivery", () => {
     const result = runDispatchHook(proj, "Task", {
       subagent_type: "aidlc-product-agent",
       prompt: "Run .claude/aidlc-common/stages/inception/user-stories.md.",
-    });
+    }, undefined, "codex");
     expect(result.code, result.stderr).toBe(0);
     const prompt = String(
       (JSON.parse(result.stdout) as HookRewrite).hookSpecificOutput?.updatedInput?.prompt ?? "",
@@ -1678,13 +2102,17 @@ describe("t248 deterministic steering delivery", () => {
     expect(readdirSync(join(teamMemory, "phases"))).toEqual([]);
   });
 
+  // Unlike another space's, the default space's phase file is never put back
+  // unasked: the person is asked, and nothing is written before their yes.
   test("the default space keeps its own way back for a phase rule file it is missing", () => {
     const proj = project();
     const ideation = join(proj, "aidlc", "spaces", "default", "memory", "phases", "ideation.md");
     rmSync(ideation);
     const result = invoke(proj, "next", ["--scope", "mvp", "--stage", "intent-capture"]).directive;
-    expect(result.kind).toBe("error");
-    expect(result.message).toContain("git checkout -- aidlc/spaces/default/memory/phases/ideation.md");
+    expect(result.kind).toBe("print");
+    expect(result.message).toBe(
+      fromStartingCopy("aidlc/spaces/default/memory/phases/ideation.md", "Intent Capture & Framing", CARRY_ON_ROUTE),
+    );
     expect(existsSync(ideation)).toBe(false);
   });
 
@@ -2013,14 +2441,14 @@ describe("t248 deterministic steering delivery", () => {
     expect(result.final.context_warnings?.join("\n")).not.toContain("inline_context_paths");
   });
 
-  test("Claude dispatch rewrites carry exact rules once", () => {
+  test("a dispatch rewrite carries exact rules once (Codex, opencode, Copilot)", () => {
     const proj = project();
     const original = {
       subagent_type: "aidlc-product-agent",
       prompt:
         "Run .claude/aidlc-common/stages/inception/user-stories.md and write the requested contribution.",
     };
-    const first = runDispatchHook(proj, "Task", original);
+    const first = runDispatchHook(proj, "Task", original, undefined, "codex");
     expect(first.code, first.stderr).toBe(0);
 
     const output = JSON.parse(first.stdout) as HookRewrite;
@@ -2045,15 +2473,97 @@ describe("t248 deterministic steering delivery", () => {
       "utf-8",
     );
 
-    expect(prompt).toContain(org);
+    expect(prompt).toContain(agentRules());
+    expect(prompt).toContain(withoutCommentBlocks(org.replace(carriedAgentRulesText(), "")));
     expect(prompt).toContain(inception);
-    expect(prompt).toContain("first-class");
+    expect(prompt).toContain("trunk-based development");
     expect(prompt).toContain("Given/When/Then");
     expect(prompt.match(/AIDLC_DISPATCH_RULES_BEGIN/g)?.length).toBe(1);
 
-    const second = runDispatchHook(proj, "Task", updated ?? {});
+    const second = runDispatchHook(proj, "Task", updated ?? {}, undefined, "codex");
     expect(second.code, second.stderr).toBe(0);
     expect(second.stdout).toBe("");
+  });
+
+  // Claude Code auto mode reviews the Agent call the model wrote and refuses one
+  // a hook changed after that review (#3456), so on Claude Code the call goes
+  // as written and the rules reach the agent as it starts.
+  test("on Claude Code a dispatch runs as the agent wrote it, and is recorded once", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    const result = runDispatchHook(proj, "Agent", {
+      subagent_type: "aidlc-product-lead-agent",
+      prompt: "Review the Requirements Analysis output for this stage.",
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(dispatchedRows(proj)).toHaveLength(1);
+  });
+
+  test("on Claude Code the agent gets the stage's exact rules as it starts, and nothing is recorded twice", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    // The shipped rules fit inline; a team's own rules take them over the size.
+    addTeamRules(proj);
+    const result = runSubagentStart(proj, "aidlc-product-lead-agent");
+    expect(result.code, result.stderr).toBe(0);
+    const output = JSON.parse(result.stdout) as HookContext;
+    expect(output.hookSpecificOutput?.hookEventName).toBe("SubagentStart");
+    const context = String(output.hookSpecificOutput?.additionalContext ?? "");
+    const memory = join(proj, "aidlc", "spaces", "default", "memory");
+    expect(context).toContain(agentRules());
+    expect(context).toContain(withoutCommentBlocks(readFileSync(join(memory, "org.md"), "utf-8").replace(carriedAgentRulesText(), "")));
+    expect(context).toContain(readFileSync(join(memory, "phases", "inception.md"), "utf-8"));
+    expect(context).toContain("stage:requirements-analysis");
+    expect(context.match(/AIDLC_DISPATCH_RULES_BEGIN/g)?.length).toBe(1);
+    // Over 10,000 characters Claude Code shows the agent the first 2,000 and
+    // the file it saved the whole text to, so the way to the rest comes first.
+    const read = context.indexOf("read that whole file");
+    expect(read).toBeGreaterThanOrEqual(0);
+    expect(read).toBeLessThan(2000);
+    expect(dispatchedRows(proj)).toHaveLength(0);
+    expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
+  });
+
+  // Claude Code saves a start context over 10,000 characters to a file; one
+  // that fits is shown whole, so it is handed whole, with no line about a file,
+  // even where the chat's own load already holds every file of it.
+  test("on Claude Code rules that fit inline come whole, with no line about a saved file", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    const rule = "- Every document starts with a one-line summary of what it decides.";
+    writeFileSync(join(proj, "aidlc", "spaces", "default", "memory", "org.md"), `# Org-Level Rules\n\n## Mandated\n\n${rule}\n`);
+    const session = "01995000-7a11-7000-8000-0000000f17ed";
+    // The first start writes the engine's copy the chat reads; the second finds it current.
+    for (let start = 0; start < 2; start++) {
+      const started = spawnSync(BUN, [join(proj, ".claude", "hooks", "aidlc-session-start.ts")], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        cwd: proj,
+        input: JSON.stringify({ hook_event_name: "SessionStart", session_id: session, source: "startup", cwd: proj }),
+        encoding: "utf-8",
+        env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
+      });
+      expect(started.status, started.stderr).toBe(0);
+    }
+    // The chat's load holds every file: what follows is the bundle that fits, not a fallback.
+    const loaded = JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", `${session}.rules-held.json`), "utf-8")) as
+      { stale?: boolean; files?: Record<string, string> };
+    expect(loaded.stale).toBeUndefined();
+    expect(Object.keys(loaded.files ?? {})).toContain("aidlc/spaces/default/memory/org.md");
+    const result = runSubagentStart(proj, "aidlc-product-lead-agent", session);
+    expect(result.code, result.stderr).toBe(0);
+    const context = String((JSON.parse(result.stdout) as HookContext).hookSpecificOutput?.additionalContext ?? "");
+    expect(context).toContain(rule);
+    expect(context).toContain("\n### aidlc/spaces/default/memory/org.md\n");
+    expect(context).toContain("\n### aidlc/spaces/default/memory/phases/inception.md\n");
+    expect(context).not.toContain("read that whole file");
+    expect(context).not.toContain("their text is already in your project instructions");
+  });
+
+  test("on Claude Code an agent that is not one of AI-DLC's starts with nothing added", () => {
+    const proj = statefulProject(ONE_MESSAGE_STATE);
+    for (const agent of ["Explore", "general-purpose", "aidlc-composer-agent"]) {
+      const result = runSubagentStart(proj, agent);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout, agent).toBe("");
+    }
   });
 
   test("rule text under adversarial framing does not replace the authoritative bundle", () => {
@@ -2081,7 +2591,7 @@ describe("t248 deterministic steering delivery", () => {
     const result = runDispatchHook(proj, "Task", {
       subagent_type: "aidlc-product-agent",
       prompt: originalPrompt,
-    });
+    }, undefined, "codex");
 
     expect(result.code, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout) as HookRewrite;
@@ -2112,7 +2622,7 @@ describe("t248 deterministic steering delivery", () => {
 
     expect(result.code).toBe(2);
     expect(result.stdout).toBe("");
-    expect(result.stderr).toContain("attaching them to a subagent");
+    expect(result.stderr).toContain("handing them to a subagent");
     expect(result.stderr).toContain("output limit");
     expect(result.stderr).toContain("nothing partial was written");
     expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
@@ -2132,7 +2642,7 @@ describe("t248 deterministic steering delivery", () => {
       prompt:
         "Assess platform fit for the draft. The user-stories elaboration " +
         "will consume this later; write your contribution file now.",
-    });
+    }, undefined, "codex");
     expect(result.code, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout) as HookRewrite;
     const prompt = String(output.hookSpecificOutput?.updatedInput?.prompt ?? "");
@@ -2155,13 +2665,77 @@ describe("t248 deterministic steering delivery", () => {
       prompt:
         "Inspect .claude/aidlc-common/stages/inception/not-a-real-stage.md " +
         "as background, then complete the active contribution.",
-    });
+    }, undefined, "codex");
 
     expect(result.code, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout) as HookRewrite;
     const prompt = String(output.hookSpecificOutput?.updatedInput?.prompt ?? "");
     expect(prompt).toContain("stage:feasibility");
     expect(prompt).toContain("## Active AI-DLC Rule Bundle");
+  });
+
+  // A stage run on its own (`--single`) leaves the work's Current Stage where it
+  // is, so its helpers' rules come from the engine's record of the step (#3660).
+  describe("a stage run on its own", () => {
+    test("on Claude Code its helper gets that stage's rules, the team's own included", () => {
+      const proj = statefulProject(); // Current Stage: feasibility (ideation)
+      const team = addTeamInceptionRule(proj);
+      issueStep(proj, ["--stage", "reverse-engineering", "--single"]);
+      const context = startContext(proj);
+      expect(context).toContain("stage:reverse-engineering");
+      expect(context).toContain(team);
+      expect(context).toContain(readFileSync(phaseRules(proj, "inception"), "utf-8"));
+      expect(context).not.toContain(`### ${PHASE_RULES}/ideation.md`);
+      expect(context.match(/AIDLC_DISPATCH_RULES_BEGIN/g)?.length).toBe(1);
+    });
+
+    test("a rewritten brief that names no stage file carries that stage's rules (Codex, opencode, Copilot)", () => {
+      const proj = statefulProject();
+      const team = addTeamInceptionRule(proj);
+      issueStep(proj, ["--stage", "reverse-engineering", "--single"]);
+      const result = runDispatchHook(proj, "Task", {
+        subagent_type: "aidlc-developer-agent",
+        prompt: "Scan the repository and write the code knowledge base files.",
+      }, undefined, "codex");
+      expect(result.code, result.stderr).toBe(0);
+      const prompt = String((JSON.parse(result.stdout) as HookRewrite).hookSpecificOutput?.updatedInput?.prompt ?? "");
+      expect(prompt).toContain("stage:reverse-engineering");
+      expect(prompt).toContain(team);
+      expect(prompt).not.toContain(`### ${PHASE_RULES}/ideation.md`);
+    });
+
+    test("with no work in progress its helper still gets that stage's rules", () => {
+      const proj = project();
+      issueStep(proj, ["--scope", "feature", "--stage", "reverse-engineering", "--single"]);
+      expect(startContext(proj)).toContain("stage:reverse-engineering");
+    });
+
+    test("a stage of another phase run on its own does the same", () => {
+      const proj = statefulProject(ONE_MESSAGE_STATE); // Current Stage: requirements-analysis (inception)
+      issueStep(proj, ["--stage", "feasibility", "--single"]);
+      const context = startContext(proj);
+      expect(context).toContain("stage:feasibility");
+      expect(context).toContain(readFileSync(phaseRules(proj, "ideation"), "utf-8"));
+      expect(context).not.toContain(`### ${PHASE_RULES}/inception.md`);
+    });
+
+    test("a step of the work itself hands its helpers the work's stage", () => {
+      const proj = statefulProject(ONE_MESSAGE_STATE);
+      issueStep(proj, []);
+      expect(startContext(proj)).toContain("stage:requirements-analysis");
+    });
+
+    test("once it is reported, a helper gets the work's stage again", () => {
+      const proj = statefulProject();
+      issueStep(proj, ["--stage", "requirements-analysis", "--single"]);
+      expect(startContext(proj)).toContain("stage:requirements-analysis");
+      const report = spawnSync(BUN, [
+        join(proj, ".claude", "tools", "aidlc-orchestrate.ts"),
+        "report", "--single", "--stage", "requirements-analysis", "--result", "completed", "--project-dir", proj,
+      ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8" });
+      expect(report.status, `${report.stdout}${report.stderr}`).toBe(0);
+      expect(startContext(proj)).toContain("stage:feasibility");
+    });
   });
 
   test("installed plugin agents receive the active-stage rule bundle", () => {
@@ -2180,7 +2754,7 @@ describe("t248 deterministic steering delivery", () => {
       subagent_type: "test-pro-metrics-agent",
       prompt:
         "Run .claude/aidlc-common/stages/inception/user-stories.md and record metrics.",
-    });
+    }, undefined, "codex");
 
     expect(result.code, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout) as HookRewrite;
@@ -2201,7 +2775,7 @@ describe("t248 deterministic steering delivery", () => {
         },
       ],
     };
-    const result = runDispatchHook(proj, "spawn_agent", original);
+    const result = runDispatchHook(proj, "spawn_agent", original, undefined, "codex");
     expect(result.code, result.stderr).toBe(0);
 
     const output = JSON.parse(result.stdout) as HookRewrite;
@@ -2211,7 +2785,7 @@ describe("t248 deterministic steering delivery", () => {
     const suffix = String(
       (items as Array<{ text?: string }>)[1]?.text ?? "",
     );
-    expect(suffix).toContain("first-class");
+    expect(suffix).toContain("trunk-based development");
     expect(suffix).toContain("Given/When/Then");
   });
 
@@ -2309,30 +2883,20 @@ describe("t248 reviewer knowledge absorption", () => {
 });
 
 // What each tool's agent is told to do with the one-line Stop note, as the
-// shipped skill delivers it: the person on every tool gets the line once.
-// Tools that show the note have the agent say nothing about it; opencode,
-// Kiro IDE and Kiro CLI hide it, so the agent says the line itself when it
-// carries on, and a question it just asked ends the turn in silence.
+// shipped skill delivers it: the line comes only where the work carries on by
+// itself or nobody attends, so on every tool the agent says nothing about it,
+// and a question it just asked ends the turn in silence.
 describe("t248 the shipped skill delivers the Stop-note step for its tool", () => {
-  const SAYS_THE_LINE: Record<string, string> = { opencode: "opencode", "kiro-ide": "Kiro IDE", kiro: "Kiro CLI" };
   for (const harness of HARNESS_MATRIX) {
-    test(`${harness.name} ships one carrying-on paragraph with its own say-or-not step`, () => {
-      const skill = readFileSync(join(harness.skillsRoot, "aidlc", "SKILL.md"), "utf-8");
+    test(`${harness.name} ships one carrying-on paragraph that says nothing about the note`, () => {
+      const skill = readConductorSurface(join(harness.skillsRoot, "aidlc", "SKILL.md"));
       const paragraphs = skill.split("\n").filter((line) => line.startsWith("**When AI-DLC carries on by itself.**"));
       expect(paragraphs.length).toBe(1);
       const paragraph = paragraphs[0] as string;
       expect(paragraph).not.toContain("{{INVOKE}}");
       expect(paragraph).toContain("and end your turn without asking it again or saying anything else.");
-      const tool = SAYS_THE_LINE[harness.name];
-      if (tool === undefined) {
-        expect(paragraph).toContain("so say nothing about it.");
-        expect(paragraph).not.toContain("first say the carrying-on line to them once");
-      } else {
-        expect(paragraph).toContain(
-          `${tool} does not show the note to the person, so if you carry on with the work (the rules parts, the stage, or a fresh \`next\`), first say the carrying-on line to them once`,
-        );
-        expect(paragraph).not.toContain("so say nothing about it.");
-      }
+      expect(paragraph).toContain("so say nothing about it.");
+      expect(paragraph).not.toContain("first say the carrying-on line to them once");
     });
   }
 });

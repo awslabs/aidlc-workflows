@@ -9,7 +9,7 @@
 // its partners (PHASE_VERIFIED + WORKFLOW_COMPLETED) are proven present too.
 //
 // t126-emitter-pairing-cofire.test.ts — METAMORPHIC INVARIANT (§5-D, Phase 4):
-// emitter-pairing co-fire. Drive a REAL `/aidlc <scope>` workflow
+// emitter-pairing co-fire. Drive a REAL `poc` workflow
 // through the Claude Agent SDK (driveAidlc) and assert, as data over the audit
 // log, that every audit event whose taxonomy declares a co-emission PARTNER has
 // that partner present in the SAME run. {sdk} mechanism (no rendering — the
@@ -56,13 +56,12 @@
 
 import { liveCaseTimeoutMs, LIVE_LONG_OPERATION_TIMEOUT_MS, remainingOperationTimeoutMs, fileCleanupReserveMs } from "../harness/test-budget.ts";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
 import { assertAuditEvent, assertResultOk } from "../harness/assert.ts";
 import {
   cleanupTestProject,
   setupIntegrationProject,
 } from "../harness/fixtures.ts";
+import { LIVE_LEG_LINE, T126_SEED, seedLiveWork } from "../harness/live-work-seed.ts";
 import { driveAidlc, readAuditText } from "../harness/sdk-drive.ts";
 
 // AIDLC_TEST_TIMEOUT bounds the entire case, including setup and cleanup.
@@ -81,20 +80,6 @@ function remainingWorkMs(): number {
   })!;
 }
 
-
-/** Seed the workflow through the same project-local utility the slash command
- * delegates to. This keeps the live SDK run focused on the co-fire golden path
- * instead of spending turns recovering from an intentionally absent state file. */
-function seedPocState(proj: string): void {
-  const utility = join(proj, ".claude", "tools", "aidlc-utility.ts");
-  const res = spawnSync(
-    process.execPath,
-    [utility, "intent-create", "--scope", "poc", "--project-dir", proj],
-    { timeout: remainingWorkMs(), cwd: proj, encoding: "utf8" },
-  );
-  expect(res.status).toBe(0);
-  expect(`${res.stdout}\n${res.stderr}`).toContain("State initialized");
-}
 
 /**
  * The co-emission pairs, derived from the t48 pairing tests
@@ -150,16 +135,18 @@ describe("t126 emitter-pairing co-fire (metamorphic invariant, sdk)", () => {
     async () => {
       const proj = setupIntegrationProject({ noAidlcDocs: true });
       try {
-        seedPocState(proj);
+        // The work is created up front, with the person's request as its
+        // description, so the live run spends its turns on the co-fire golden
+        // path.
+        seedLiveWork(proj, T126_SEED, remainingWorkMs());
 
         // The questions are answered by the driver's menus, as a person answers
         // them: an answer chosen up front would be the agent's, not the person's.
-        // The prompt's "approve each gate" is a standing instruction, not an
+        // The request's "approve each gate" is a standing instruction, not an
         // answer: the drive's person-turn check fails any gate resolution with
         // no reply from the person after its gate opened (sdk-drive.ts).
         const r = await driveAidlc(
-          "/aidlc poc Build a local CLI that converts CSV input to formatted JSON output. " +
-            "Use the simplest sensible stack, and approve each gate.",
+          LIVE_LEG_LINE,
           { projectDir: proj, timeoutMs: remainingWorkMs() },
         );
 
@@ -172,7 +159,7 @@ describe("t126 emitter-pairing co-fire (metamorphic invariant, sdk)", () => {
 
         // VACUOUS-PASS GUARD: every pair LEAD this test claims to exercise MUST
         // have fired, or that pair's co-fire check is a silent no-op (the
-        // empty-antecedent trap). A completed `/aidlc poc` guarantees all three:
+        // empty-antecedent trap). A completed poc workflow guarantees all three:
         // intent-create emits WORKFLOW_STARTED; each approved gate emits GATE_APPROVED;
         // and the terminal handleCompleteWorkflow emits PHASE_COMPLETED (also fired at
         // every phase boundary by handleAdvance). Guarding PHASE_COMPLETED here is what

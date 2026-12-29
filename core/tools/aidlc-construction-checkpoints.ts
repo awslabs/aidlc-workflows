@@ -3,20 +3,32 @@
  * the engine owns when to present a checkpoint and which Unit is the skeleton.
  */
 import { EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import type { Writable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readSync, rmdirSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { aidlcToolInvocation } from "./aidlc-runtime-paths.ts";
-import { APPROVAL_GATE_CHOICES, protectedQuestionPick } from "./aidlc-reply-reader.ts";
+import { personGitNameField } from "./aidlc-git-name.ts";
+import { proveMessage, readMessage } from "./aidlc-message-store.ts";
+import { askedQuestionFields, QUESTION_ID_FIELD, questionShows } from "./aidlc-questions.ts";
+import { aidlcEngineCommand, aidlcToolInvocation, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
+import { APPROVAL_GATE_CHOICES } from "./aidlc-reply-reader.ts";
 import {
   activeIntentUuid,
+  approvedConstructionUnits,
   attemptEventDefinitelyBefore,
   constructionSkeletonOn,
+  currentUnitLifecycleMode,
+  isTeamUnitOwnership,
+  usesStageLevelPerUnitArtifacts,
+  waveEligible,
   auditBlockField,
   authorizedVerificationCommand,
+  markPersonLinesHeard,
+  addPendingPersonLines,
   verificationCommandRecovery,
   type VerificationCommand,
   claimAttemptFields,
@@ -38,26 +50,30 @@ import {
   consumeProtectedQuestion,
   withdrawProtectedQuestions,
   changeRequestWords,
+  personsWordsText,
+  protectedResponseFields,
   readProtectedResponse,
   requireProtectedResponse,
   protectedTargetDigest,
   gateWordsSinceUnitReview,
+  protectedReplyFloor,
+  isoTimestamp,
   markProtectedQuestionReplied,
   mintProtectedQuestion,
+  PROTECTED_RESPONSE_REPLIES_MAX,
   PROTECTED_RESPONSE_WORDS_MAX_CHARS,
   writeProtectedResponse,
   isAutonomousMode,
   constructionCheckpointsApply,
   isNonAnswer,
   latestMainWorkflowStageRunFloorForProject,
-  latestPersonTurn,
   leftOutLine,
   reviewCheckOffer,
   loadStageGraph,
   maximalAttemptEvents,
   personMayApproveOverUnfinishedReview,
   parseCheckboxes,
-  personSpokeSinceGate,
+  readAtomicReplacedFileNoFollowOrThrow,
   readAuditShardEvents,
   readRegularFileNoFollowOrThrow,
   readStateFile,
@@ -68,6 +84,7 @@ import {
   renderChangedPaths,
   renderReviewRequestCommand,
   resolveBoltDag,
+  resolveGuardPolicy,
   resolveReviewClass,
   resolveWorkflowSelection,
   restrictSourceListing,
@@ -76,8 +93,9 @@ import {
   reviewAttemptEventMatchesCurrentClaim,
   reviewAttemptWindow,
   reviewRequestBindingFromBlock,
-  selfAttributedDecisionMarker,
   setField,
+  sourceClaimCovers,
+  stateFilePath,
   sortAttemptEvents,
   sourceListingChangedPaths,
   stageJumpReaches,
@@ -94,6 +112,7 @@ import {
   type AuditShardEvent,
   type BoltDagResolution,
   type FreshReviewReceipts,
+  type ReadUnitSourceManifestOptions,
   type SourceClaimModel,
   type UnitLifecycleSnapshot,
   type WorkspaceSourceListing,
@@ -102,9 +121,28 @@ import {
   rawFingerprintForm,
   committedTextSha256,
 } from "./aidlc-lib.ts";
+import { unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
+import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
+import type { ApprovalDecider } from "./aidlc-review-brief.ts";
 
 
 export type ConstructionCheckpointKind = "unit" | "skeleton";
+
+// The fields an approval row records for the open review findings of the
+// stages and Units it covers, from the review ledger's one writer. The caller
+// hands it in: aidlc-review-brief.ts imports this module.
+export type ApprovalFindingDispositions = (
+  stages: readonly string[],
+  units: readonly string[],
+  decider: ApprovalDecider,
+) => Record<string, string>;
+
+// The fields a Request Changes row records for the review findings the person
+// rejected or reopened, from the same writer.
+export type RejectedFindingDispositions = (
+  stages: readonly string[],
+  units: readonly string[],
+) => Record<string, string>;
 
 export function constructionCheckpointKind(
   stateContent: string,
@@ -178,6 +216,10 @@ export interface ConstructionCheckpoint {
    *  its approval: nothing more is asked. Otherwise (a review that ended in
    *  the NOT-READY fallback) `question` is the one approval question. */
   review_not_finished?: { stages: string[]; question?: string; approved_in_words?: true };
+  /** The person's "approve it as it is" went over the Unit's check that did not pass: their words are its approval. */
+  check_not_passed?: { approved_in_words: true };
+  /** With `check_not_passed`, until the approval is recorded: the approve step their words already took. */
+  next_step?: string;
   /** The stages whose fresh review records a review file edited after the
    *  reviewer finished (strict; relaxed and off said it with the verdict). The
    *  checkpoint says so in one line before the person is asked. */
@@ -199,6 +241,9 @@ export interface ConstructionCheckpoint {
   /** From ask: what the person left out of this Unit's build, said once just
    *  before the question. */
   left_out?: string;
+  /** From ask: the files the person brought that this build changed or
+   *  deleted, with the way back, said once just before the question. */
+  changed_files?: string;
   /** From ask: the one check offered when a stage's review passes are spent
    *  and its reviewed work changed after the last review, said with
    *  `left_out` just before the question. */
@@ -211,12 +256,202 @@ export interface ConstructionCheckpoint {
 }
 
 const PROOF_DIR = ".aidlc-construction-checkpoints";
+// A verification row's "Check Not Passed": the person approved the Unit as it is over its check.
+const CHECK_NOT_PASSED = "approved in words";
 const CHECK_TIMEOUT_MS = EXTENDED_SUBPROCESS_TIMEOUT_MS;
+
+/** A finite execution budget; Node timers cannot represent larger values. */
+export function verificationTimeoutMs(value: number = CHECK_TIMEOUT_MS): number {
+  if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) {
+    throw new Error("--timeout-ms must be an integer between 1 and 2147483647 milliseconds.");
+  }
+  return value;
+}
+
+interface VerificationProcessResult {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  error: Error | null;
+}
+
+// Own one newly-created process group, never discover processes by their name.
+// Retire it before reading outputs or taking the post-check evidence snapshot.
+async function runVerificationProcess(
+  command: string, args: string[], cwd: string, outFd: number, errFd: number, timeoutMs: number,
+): Promise<VerificationProcessResult> {
+  // A watcher in the check's own group reads a private pipe from the verifier.
+  // SIGKILL cannot be caught: EOF on that pipe retires the group even when the
+  // verifier disappears. A normal shell exit disarms it; no PID polling/reuse.
+  let retiring = false;
+  const watched = process.platform !== "win32";
+  // Ignore forwarded stops before forking, so the watcher inherits protection;
+  // restore the shell's defaults before executing the person's command.
+  const watcher = [
+    'aidlc_group=$$; trap "" INT TERM HUP;',
+    '(if ! read -r aidlc_done <&3; then kill -s KILL -- "-$aidlc_group"; fi) >/dev/null 2>&1 &',
+    'trap - INT TERM HUP; exec "$@" 3<&-',
+  ].join(" ");
+  const child = spawn(watched ? "/bin/sh" : command, watched ? ["-c", watcher, "aidlc-check", command, ...args] : args, {
+    cwd, detached: watched, stdio: watched ? ["ignore", outFd, errFd, "pipe"] : ["ignore", outFd, errFd],
+    windowsHide: true, windowsVerbatimArguments: process.platform === "win32",
+  });
+  const control = watched ? child.stdio[3] as Writable | null : null;
+  if (watched) {
+    // The group can close the pipe while we are retiring it.
+    control?.on("error", () => {});
+    child.on("exit", () => { if (!retiring) control?.end("done\n"); });
+  }
+  let error: Error | null = null;
+  let timedOut = false;
+  let interrupted: NodeJS.Signals | null = null;
+  let closed = false;
+  let cleanup: Promise<string | null> = Promise.resolve(null);
+  const completed = new Promise<VerificationProcessResult>((resolve) => {
+    child.on("error", (failure) => { error = failure; });
+    child.on("close", (status, signal) => {
+      closed = true;
+      resolve({ status, signal, error });
+    });
+  });
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  let stalled!: (result: VerificationProcessResult) => void;
+  const retirementLimit = new Promise<VerificationProcessResult>((resolve) => { stalled = resolve; });
+  const retire = (signal: NodeJS.Signals) => {
+    if (retiring || closed || child.pid === undefined) return;
+    retiring = true;
+    watchdog = setTimeout(() => stalled({ status: null, signal: null,
+      error: new Error("verification process did not close") }), 4_000);
+    const pid = child.pid;
+    cleanup = (async () => {
+      if (process.platform === "win32") {
+        // Keep the root alive until taskkill has enumerated its owned tree.
+        return await new Promise<string | null>((resolve) => {
+          const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+          const ceiling = setTimeout(() => { killer.kill(); child.kill("SIGKILL"); resolve("taskkill did not finish"); }, 2_000);
+          killer.on("error", (failure) => { clearTimeout(ceiling); child.kill("SIGKILL"); resolve(failure.message); });
+          killer.on("close", (code) => { clearTimeout(ceiling); if (code !== 0) child.kill("SIGKILL"); resolve(code === 0 ? null : `taskkill exited ${code}`); });
+        });
+      }
+      try { process.kill(-pid, signal); }
+      catch (failure) {
+        if ((failure as NodeJS.ErrnoException).code !== "ESRCH") {
+          child.kill("SIGKILL");
+          return String(failure);
+        }
+      }
+      const started = Date.now();
+      const deadline = started + 2_000;
+      let forced = signal === "SIGKILL";
+      do {
+        try { process.kill(-pid, 0); }
+        catch (failure) {
+          return (failure as NodeJS.ErrnoException).code === "ESRCH" ? null : String(failure);
+        }
+        // Forward the person's stop first, then retire children that ignore it.
+        if (!forced && Date.now() - started >= 250) {
+          try { process.kill(-pid, "SIGKILL"); }
+          catch (failure) {
+            return (failure as NodeJS.ErrnoException).code === "ESRCH" ? null : String(failure);
+          }
+          forced = true;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      } while (Date.now() < deadline);
+      return "the owned process group still exists";
+    })().catch((failure: unknown) => String(failure));
+  };
+  const stopSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const handlers = stopSignals.map((signal) => ({ signal, listener: () => {
+    interrupted ??= signal;
+    retire(signal);
+  } }));
+  if (process.platform !== "win32") {
+    for (const { signal, listener } of handlers) process.on(signal, listener);
+  }
+  const timer = setTimeout(() => {
+    if (retiring || closed) return;
+    timedOut = true;
+    retire("SIGKILL");
+  }, timeoutMs);
+  // Both a timeout and a person's stop wait for the same bounded retirement.
+  try {
+    const result = await Promise.race([completed, retirementLimit]);
+    if (!closed) child.unref();
+    if (!timedOut && interrupted === null) return result;
+    const incomplete = await cleanup;
+    const reason = interrupted !== null
+      ? `Verification command interrupted by ${interrupted}.`
+      : `Verification command timed out after ${timeoutMs} ms.`;
+    return {
+      ...result,
+      error: new Error(reason +
+        (incomplete || !closed ? ` Process cleanup incomplete: ${incomplete ?? "the shell did not close"}.` : " Owned process cleanup completed.")),
+    };
+  } finally {
+    clearTimeout(timer);
+    if (watchdog !== undefined) clearTimeout(watchdog);
+    for (const { signal, listener } of handlers) process.removeListener(signal, listener);
+    control?.destroy();
+  }
+}
+
 const CHECK_OUTPUT_TAIL_BYTES = 2048;
 const EMPTY_OUTPUT_SHA256 = createHash("sha256").update("").digest("hex");
 
 export function checkpointPolicyEnabled(stateContent: string): boolean {
   return constructionCheckpointsApply(stateContent);
+}
+
+// Whether a per-Unit stage's steps need a lifecycle receipt to count as done:
+// with Construction Checkpoints on, or once any Unit recorded one at the stage
+// (`inUse`). Otherwise a step's documents settle it. The walk (unitLedgerFor)
+// and a team Unit's gate (verifyTeamUnitGateEvidence) both read it here.
+export function unitReceiptsRequired(stateContent: string | null, inUse: boolean): boolean {
+  return inUse || (stateContent !== null && checkpointPolicyEnabled(stateContent));
+}
+
+// The walking skeleton's first Unit while the walk takes it through its stages
+// alone (checkpoints on, solo work, the skeleton on, Units with their own
+// documents, the first DAG Unit not yet approved): its stages are walked one
+// after another whatever the iteration, so no wave owns it. Null otherwise.
+// The route (emitForSlug) and the steps that name a Unit's missing records
+// (waveSettlesUnit) read it here. Given another Unit, it answers before it
+// reads any checkpoint evidence.
+export function skeletonUnitWalkedAlone(
+  projectDir: string,
+  stateContent: string,
+  scope: string,
+  options: { unit?: string; evidence?: ConstructionEvidence } = {},
+): string | null {
+  if (!checkpointPolicyEnabled(stateContent) || isTeamUnitOwnership(stateContent)) return null;
+  if (!constructionSkeletonOn(stateContent) || usesStageLevelPerUnitArtifacts(scope, stateContent)) return null;
+  const dag = options.evidence?.dag ?? resolveBoltDag(projectDir);
+  if (dag.state !== "ok" || dag.units.length === 0) return null;
+  const first = dag.batches.flat()[0];
+  if (first === undefined || (options.unit !== undefined && options.unit !== first)) return null;
+  return approvedConstructionUnits(projectDir, stateContent, options.evidence).has(first) ? null : first;
+}
+
+// Whether a wave settles this Unit of this stage, so no serial step is named
+// for it: the stage can run as a wave on a stage-by-stage walk, and either the
+// stage holds wave receipts (a wave or mixed ledger, left to the wave's own way)
+// or none of its Units has a record yet and this is not the skeleton's Unit the
+// walk takes alone. A Unit walked one by one (a serial ledger: an open Unit is
+// one) is not a wave's. The verdict's step (reviewVerdictStep) and the step
+// that names a Unit's missing receipts (unitReceiptOnlyStep) both read it here.
+export function waveSettlesUnit(
+  projectDir: string,
+  stateContent: string,
+  node: Parameters<typeof waveEligible>[0],
+  unit: string,
+  scope: string,
+  known: { mode?: ReturnType<typeof currentUnitLifecycleMode>; evidence?: ConstructionEvidence } = {},
+): boolean {
+  if (!waveEligible(node) || getField(stateContent, "Construction Iteration")?.trim() === "unit-major") return false;
+  const mode = known.mode ?? currentUnitLifecycleMode(projectDir, node.slug);
+  if (mode === "wave" || mode === "mixed") return true;
+  if (mode !== "none") return false;
+  return skeletonUnitWalkedAlone(projectDir, stateContent, scope, { unit, evidence: known.evidence }) === null;
 }
 
 function digest(value: unknown): string {
@@ -237,6 +472,29 @@ function checkpointName(kind: ConstructionCheckpointKind): string {
 
 function proofRelativePath(unit: string, kind: ConstructionCheckpointKind): string {
   return `${PROOF_DIR}/${unit}/${kind}.json`;
+}
+
+// The person's "Continue automatically": the state says autonomous and their
+// latest grant on record (WORKFLOW_STARTED or AUTONOMY_MODE_SET, one frontier
+// row) set it. A checkpoint the agent approves under it needs no person.
+export function autonomyGranted(stateContent: string | null, grant: AuditShardEvent | null | undefined): boolean {
+  return isAutonomousMode(stateContent) && grant?.event === "AUTONOMY_MODE_SET" &&
+    auditBlockField(grant.block, "Mode") === "autonomous";
+}
+
+// The same grant read from the record (the main workflow's rows; an isolated
+// run's own rows are not the person's grant).
+export function autonomyGrantedOnRecord(
+  projectDir: string,
+  stateContent: string | null,
+  intent?: string,
+  space?: string,
+): boolean {
+  if (!isAutonomousMode(stateContent)) return false;
+  const frontier = maximalAttemptEvents(readAuditShardEvents(projectDir, intent, space).filter((row) =>
+    (row.event === "AUTONOMY_MODE_SET" || row.event === "WORKFLOW_STARTED") &&
+    !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:")));
+  return autonomyGranted(stateContent, frontier.length === 1 ? frontier[0] : null);
 }
 
 function onlyLatest(rows: readonly AuditShardEvent[]): AuditShardEvent | null {
@@ -281,6 +539,8 @@ export interface ConstructionEvidence {
   rows: AuditShardEvent[];
   allRows: AuditShardEvent[];
   verificationCommand: VerificationCommand | null;
+  // The command approved on the record but not in this copy: the step names it to ask about here.
+  approvedElsewhere: VerificationCommand | null;
   source: WorkspaceSourceState | null;
   listing: WorkspaceSourceListing | null;
   scope: string;
@@ -306,10 +566,13 @@ export function loadConstructionEvidence(projectDir: string, stateContent?: stri
   const source = workspaceSourceState(projectDir);
   // A skeleton has unit-major evidence windows even under a stage-major cursor.
   const evidenceState = setField(state, "Construction Iteration", "unit-major");
+  const verificationCommand = authorizedVerificationCommand(projectDir, state, rows);
   return {
     state, root, intent, allRows, rows, scope, source, listing: source?.listing ?? null,
     dag: resolveBoltDag(projectDir),
-    verificationCommand: authorizedVerificationCommand(projectDir, state, rows),
+    verificationCommand,
+    approvedElsewhere: verificationCommand === null
+      ? authorizedVerificationCommand(projectDir, state, rows, "elsewhere") : null,
     stages: checkpointStageSlugs(projectDir, scope, state, evidenceState, rows),
     workflow: onlyLatest(rows.filter((row) => row.event === "WORKFLOW_STARTED")),
     grant: onlyLatest(rows.filter((row) => row.event === "AUTONOMY_MODE_SET" || row.event === "WORKFLOW_STARTED")),
@@ -391,6 +654,74 @@ function proofFileAbsent(root: string, path: string): boolean {
   }
 }
 
+// This copy's own list of the check commands the person approved in it: one
+// SHA-256 per line, in the engine folder, whose own ignore file keeps it out of
+// every commit. keepCommandApprovedHere is its one writer, at the person's
+// Approve; commandApprovedHere its one reader, for authorizedVerificationCommand.
+const APPROVED_CHECK_COMMANDS_FILE = "approved-check-commands";
+
+function approvedListRel(projectDir: string): string {
+  return relative(projectDir, workspaceEngineFile(projectDir, APPROVED_CHECK_COMMANDS_FILE));
+}
+
+// The hashes on the list; null while this copy has none. A list that does not
+// read approves nothing.
+function approvedHashes(projectDir: string): Set<string> | null {
+  let text: string;
+  try {
+    const path = recordFileTargetOrThrow(projectDir, approvedListRel(projectDir));
+    // The reader waits out the moment the one writer swaps the list in, and so also waits on a list never
+    // written: a copy with none is told at once.
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return null;
+    text = readAtomicReplacedFileNoFollowOrThrow(path, "approved check commands").toString("utf-8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : new Set();
+  }
+  return new Set(text.split("\n").map((line) => line.trim()).filter((line) => /^[a-f0-9]{64}$/.test(line)));
+}
+
+// The commands the active piece of work's Unit checks ran in this copy: verify
+// writes a proof only once the command's approval holds, and the proof folder
+// is ignored too. A copy from a release before the list has only these.
+function provenHashes(projectDir: string): Set<string> {
+  const hashes = new Set<string>();
+  const root = recordDir(projectDir);
+  let units: string[];
+  try {
+    units = root ? readdirSync(join(root, PROOF_DIR)) : [];
+  } catch {
+    return hashes;
+  }
+  for (const unit of units) {
+    for (const kind of ["unit", "skeleton"] as const) {
+      try {
+        const sha256 = readProof(root!, proofRelativePath(unit, kind))?.command_sha256;
+        if (sha256) hashes.add(sha256);
+      } catch {
+        // A proof that does not read stands for nothing.
+      }
+    }
+  }
+  return hashes;
+}
+
+/** Whether the person approved the check command `sha256` in this copy of the project. */
+export function commandApprovedHere(projectDir: string, sha256: string): boolean {
+  return (approvedHashes(projectDir) ?? provenHashes(projectDir)).has(sha256);
+}
+
+/**
+ * Keep the person's Approve of the check command `sha256` in this copy, before
+ * its receipt is written: a list that cannot be written then leaves no receipt,
+ * and the question and their reply stand for the same answer. A list started
+ * here takes the commands the active piece of work's Unit checks already ran.
+ */
+export function keepCommandApprovedHere(projectDir: string, sha256: string): void {
+  const hashes = approvedHashes(projectDir) ?? provenHashes(projectDir);
+  hashes.add(sha256);
+  writeRecordFileNoFollow(projectDir, approvedListRel(projectDir), `${[...hashes].sort().join("\n")}\n`);
+}
+
 type CommittedCheckpointProof = Pick<ConstructionCheckpointProof, "id" | "kind" | "unit" | "fingerprint" |
   "command_sha256" | "verified" | "evidence_unchanged" | "exit_code" | "signal" | "error" | "finished_at">;
 
@@ -404,11 +735,13 @@ function proofFromVerificationRow(
   const fingerprint = auditBlockField(block, "Fingerprint");
   const commandSha256 = auditBlockField(block, "Command SHA-256");
   const verified = auditBlockField(block, "Verified") === "true";
+  // A check the person approved the Unit over ran to its end on these files too.
+  const ran = verified || auditBlockField(block, "Check Not Passed") === CHECK_NOT_PASSED;
   if (!id || !fingerprint || !commandSha256 || !/^[a-f0-9]{64}$/.test(commandSha256)) return null;
   return {
-    id, kind, unit, fingerprint, command_sha256: commandSha256, verified, evidence_unchanged: verified,
+    id, kind, unit, fingerprint, command_sha256: commandSha256, verified, evidence_unchanged: ran,
     exit_code: auditBlockField(block, "Exit Code") === "0" ? 0 : null, signal: null, error: null,
-    finished_at: verified ? "recorded" : null,
+    finished_at: ran ? "recorded" : null,
   };
 }
 
@@ -427,6 +760,13 @@ interface Snapshot {
   /** The stages whose unfinished review the person let the Unit go on
    *  without, which its verification records. */
   waivedStages: string[];
+  /** The message the person said to go on without the review in, as the latest verification recorded it. */
+  waiverMessage: string | null;
+  /** The Unit's latest check ran on its files as they are, with the current command, and did not pass, and no word lifts it. */
+  failedCheck: boolean;
+  /** Each source stage's files as an approval of the Unit holds them, however many, with the claim that reads
+   *  them as the Unit's whole listing when one does: a path it covers that they lack is one the Unit deleted. */
+  approvedFiles: Map<string, { files: WorkspaceSourceListing; claim?: SourceClaimModel }>;
 }
 
 interface ApprovedStageEvidence {
@@ -573,9 +913,18 @@ function fingerprintKeptOverScopeChange(
   return workKeptOverScopeChange(rows, first, last, unit, stages, current, floors) ? kept : null;
 }
 
+// The claim a kept listing was read under, when the listing is the approved
+// one: it reproduces the approved source fingerprint under the Unit's manifest.
+function approvedListingClaim(
+  recorded: ApprovedStageEvidence,
+  claimed: { model: SourceClaimModel; sha256: string } | null,
+): SourceClaimModel | null {
+  return recorded.files !== null && claimed !== null &&
+    unitSourceFingerprint(recorded.files, claimed.model, claimed.sha256) === recorded.source ? claimed.model : null;
+}
+
 // The one change an approved Unit's work made to a stage no review re-checks.
-// Its files are named only from a kept listing that is the approved one: the
-// listing reproduces the approved source fingerprint under the Unit's manifest.
+// Its files are named only from a kept listing that is the approved one.
 function approvedWorkChange(
   slug: string,
   unit: string,
@@ -588,9 +937,9 @@ function approvedWorkChange(
 ): AcceptedChange {
   const artifactMoved = recorded.artifact !== artifact;
   const sourceMoved = recorded.source !== source;
-  const paths = !artifactMoved && sourceMoved && recorded.files !== null && claimed !== null && listing !== null &&
-    unitSourceFingerprint(recorded.files, claimed.model, claimed.sha256) === recorded.source
-    ? sourceListingChangedPaths(recorded.files, restrictSourceListing(listing, claimed.model))
+  const claim = approvedListingClaim(recorded, claimed);
+  const paths = !artifactMoved && sourceMoved && claim !== null && listing !== null
+    ? sourceListingChangedPaths(recorded.files!, restrictSourceListing(listing, claim))
     : [];
   const pair = (artifactValue: string, sourceValue: string | null): string =>
     [artifactMoved ? artifactValue : null, sourceMoved ? sourceValue : null]
@@ -633,6 +982,51 @@ function reviewsNamed(slugs: readonly string[]): string {
   return `${named} review${names.length > 1 ? "s" : ""}`;
 }
 
+// The one line the person hears when their approval went over reviews that
+// did not finish: at a Unit's checkpoint, and at a stage's or a team Unit's
+// gate (aidlc-state.ts approve).
+export function unfinishedReviewsNotice(slugs: readonly string[], unit?: string): string {
+  return `Approved. The ${reviewsNamed(slugs)}${unit ? ` for ${unit}` : ""} did not finish.`;
+}
+
+const checkNamed = (unit: string, command: string | null): string => `${unit}'s check, \`${command ?? ""}\``;
+
+// The one line the person hears when their approval went over the Unit's check
+// that did not pass, joined to the review's when that did not finish either.
+function failedCheckNotice(unit: string, command: string | null, reviews?: readonly string[]): string {
+  const check = `${checkNamed(unit, command)}, did not pass.`;
+  return reviews ? `Approved. The ${reviewsNamed(reviews)} for ${unit} did not finish, and ${check}` : `Approved. ${check}`;
+}
+
+// The step a verification that took the person's words over the check hands on.
+function approveStep(unit: string, kind: ConstructionCheckpointKind): string {
+  return `The check did not pass, and the person's words are the approval of ${unit} as it is, so run ` +
+    `\`${aidlcToolInvocation("bolt")} checkpoint --unit "${unit}" --kind ${kind} --action approve\` at once without ` +
+    "asking anything, and say the one line it returns, as written.";
+}
+
+// The one line for the person whose words would go over the check, under a
+// strict the team locks (the lock the review's waiver reads): it stays required.
+function lockedCheckLine(projectDir: string, current: Snapshot): string | null {
+  if (personMayApproveOverUnfinishedReview(projectDir, current.state)) return null;
+  const lock = resolveGuardPolicy(projectDir, current.state).memoryStrict;
+  const { unit, verification_command: command } = current.result;
+  return lock ? `Your team set Guard Policy to strict in ${lock.path}, so ${checkNamed(unit, command)}, has to pass ` +
+    `before ${unit} is approved. Say if you want me to fix what it found and run it again, or choose another check. ` +
+    "Changing that line there changes it." : null;
+}
+
+// What ask and approve tell the agent over a check that did not pass: the step
+// the person's words already took, or each way on. Null when verify is the step.
+function notPassedRefusal(current: Snapshot): string | null {
+  const { unit, verification_command: command, next_step: step } = current.result;
+  if (step !== undefined) return step;
+  if (!current.failedCheck) return null;
+  return `${checkNamed(unit, command)}, did not pass, so ${unit} is not approved yet: fix what it found and run the ` +
+    "check again; or, if the person chose another check, set it and run that; or, if the person said to approve " +
+    `${unit} as it is, verify with --over-failed-check --message <id>.`;
+}
+
 function locked<T>(
   projectDir: string,
   fn: () => T extends Promise<unknown> ? never : T,
@@ -665,13 +1059,18 @@ function snapshot(
     throw new Error(`Unit "${unit}" is not in the authoritative unit DAG.`);
   }
   const errors: string[] = [];
-  const enabled = checkpointPolicyEnabled(state);
+  // A Unit built here before the work went to teams keeps the checkpoint it
+  // was asked at: its approval is that Unit's gate at its end, the row the
+  // teams' walk reads, so the person's answer is taken as given.
+  const enabled = checkpointPolicyEnabled(state) || (
+    getField(state, "Construction Checkpoints") === "enabled" &&
+    unitsBuiltHereGateOpen(projectDir, state, unitMajorConstructionStageSlugs(scope, state, true).at(-1) ?? "code-generation",
+      shared.allRows).has(unit)
+  );
   if (!enabled) errors.push("Construction Checkpoints: enabled requires solo Units with an in-scope source-producing stage.");
   if (stages.length === 0) errors.push("No applicable per-unit Construction stages.");
   if (!workflow) errors.push("A current, unambiguous WORKFLOW_STARTED record is required.");
-  const autonomous = isAutonomousMode(state) &&
-    grant?.event === "AUTONOMY_MODE_SET" &&
-    auditBlockField(grant.block, "Mode") === "autonomous";
+  const autonomous = autonomyGranted(state, grant);
   const humanRequired = kind === "skeleton" || !autonomous;
   const floors: Record<string, string> = {};
   const evidence: unknown[] = [];
@@ -714,6 +1113,7 @@ function snapshot(
   const recordedEvidence = askedEvidence ?? (gate?.event === "GATE_APPROVED" && auditBlockField(gate.block, "Unit") === unit
     ? readApprovedEvidence(gate.block) : null);
   const approvedEvidence: Record<string, [string | null, string | null] | [string | null, string, Record<string, string>]> = {};
+  const approvedFiles = new Map<string, { files: WorkspaceSourceListing; claim?: SourceClaimModel }>();
   const verification = onlyLatest(rows.filter((row) =>
     row.event === "CHECKPOINT_VERIFICATION_RECORDED" &&
     auditBlockField(row.block, "Unit") === unit &&
@@ -739,6 +1139,10 @@ function snapshot(
   const overAllowed = (): boolean => (mayGoOn ??= personMayApproveOverUnfinishedReview(projectDir, state));
   // The unfinished review `rereview` names is one the person may go on without.
   let unfinishedMayGoOn = false;
+
+  // The manifest reads of this check share git's answers, as
+  // validateUnitSourceManifestBytes says.
+  const claimLook: ReadUnitSourceManifestOptions["claimLook"] = new Map();
 
   for (const slug of stages) {
     const stage = findStageBySlug(slug);
@@ -792,7 +1196,7 @@ function snapshot(
       try {
         const path = recordFileTargetOrThrow(root, `construction/${unit}/${slug}/source-manifest.json`);
         const bytes = readRegularFileNoFollowOrThrow(path, "Unit source manifest");
-        const manifest = readUnitSourceManifest(projectDir, slug, unit);
+        const manifest = readUnitSourceManifest(projectDir, slug, unit, { claimLook });
         if (
           !manifest.ok ||
           manifest.rawBytesSha256 !== committedTextSha256(bytes)
@@ -808,6 +1212,7 @@ function snapshot(
     }
     const ownSource = source;
     let keptFiles: WorkspaceSourceListing | null = null;
+    let keptClaim: SourceClaimModel | null = null;
     const reviewClass = stage.reviewer
       ? resolveReviewClass(stage.review_class ?? "adversarial", scope, state)
       : "none";
@@ -824,6 +1229,7 @@ function snapshot(
           boltDag: dag, reviewClass,
           attemptWindow: reviewAttemptWindow(projectDir, evidenceState, stage, shared.allRows),
           sourceState: shared.source,
+          claimLook,
         });
         shared.receipts.set(slug, receipts);
       }
@@ -1026,10 +1432,13 @@ function snapshot(
         artifact = recorded.artifact;
         source = recorded.source;
         keptFiles = recorded.files;
+        keptClaim = approvedListingClaim(recorded, claimed);
       }
     }
     const files = source === null ? null
       : source === ownSource && claimed && listing ? restrictSourceListing(listing, claimed.model) : keptFiles;
+    const claim = source === ownSource && claimed && listing ? claimed.model : keptClaim;
+    if (files !== null && source !== null) approvedFiles.set(slug, { files, ...(claim ? { claim } : {}) });
     approvedEvidence[slug] = files !== null && source !== null && files.size <= APPROVED_FILES_CAP
       ? [artifact, source, Object.fromEntries(files)]
       : [artifact, source];
@@ -1074,22 +1483,35 @@ function snapshot(
   const proof = readProof(root, proofPath);
   const proofFile = proof;
   const ready = errors.length === 0;
-  const verifiedWith = (
+  // The latest check and its row are this Unit's, on its files as they are,
+  // with this command and run floor, run to its end (not stopped or failing to run).
+  const ranWith = (
     commandSha256: string | undefined,
     proof: ReturnType<typeof proofFromVerificationRow> = proofFile,
   ): boolean => ready && proof !== null &&
     commandSha256 !== undefined &&
     proof.kind === kind && proof.unit === unit &&
     proof.command_sha256 === commandSha256 &&
-    isFingerprint(proof.fingerprint) && proof.verified === true &&
-    proof.evidence_unchanged === true && proof.exit_code === 0 &&
-    proof.signal === null && proof.error === null &&
+    isFingerprint(proof.fingerprint) &&
+    proof.evidence_unchanged === true && proof.signal === null && proof.error === null &&
     typeof proof.finished_at === "string" && verification !== null &&
     auditBlockField(verification.block, "Run floor") === floors[stages.at(-1)!] &&
     auditBlockField(verification.block, "Verification Id") === proof.id &&
     isFingerprint(auditBlockField(verification.block, "Fingerprint")) &&
-    auditBlockField(verification.block, "Command SHA-256") === commandSha256 &&
-    auditBlockField(verification.block, "Verified") === "true";
+    auditBlockField(verification.block, "Command SHA-256") === commandSha256;
+  const verifiedWith = (
+    commandSha256: string | undefined,
+    proof: ReturnType<typeof proofFromVerificationRow> = proofFile,
+  ): boolean => ranWith(commandSha256, proof) && proof!.verified === true && proof!.exit_code === 0 &&
+    auditBlockField(verification!.block, "Verified") === "true";
+  // The person approved the Unit as it is over that check, which did not pass,
+  // in the message its row records; never over a strict the team locks.
+  const liftedWith = (
+    commandSha256: string | undefined,
+    proof: ReturnType<typeof proofFromVerificationRow> = proofFile,
+  ): boolean => ranWith(commandSha256, proof) && !verifiedWith(commandSha256, proof) &&
+    auditBlockField(verification!.block, "Check Not Passed") === CHECK_NOT_PASSED &&
+    auditBlockField(verification!.block, "Message Id") !== null && overAllowed();
   const verifiedNow = verifiedWith(shared.verificationCommand?.sha256);
   const gateApprovedWith = (commandSha256: string | undefined): boolean => gate?.event === "GATE_APPROVED" &&
     auditBlockField(gate.block, "Unit") === unit &&
@@ -1108,15 +1530,20 @@ function snapshot(
   // when the person approves a new command: the new one checks the Units
   // still to be approved.
   let verified = verifiedNow || (gateApproved && verifiedWith(proof?.command_sha256));
-  let approved = verified && gateApproved;
+  // So does one approved over its check under an earlier command.
+  let lifted = !verified &&
+    (liftedWith(shared.verificationCommand?.sha256) || (gateApproved && liftedWith(proof?.command_sha256)));
+  let approved = (verified || lifted) && gateApproved;
   let restored: ConstructionCheckpointProof | null = null;
   // A checkout with no proof file at all (a fresh clone, another machine):
   // the committed verification row stands in for it, for a Unit already
   // approved whose evidence is unchanged since. Nothing is run again.
   if (!approved && proof === null && verification !== null && proofFileAbsent(root, proofPath)) {
     const committed = proofFromVerificationRow(verification.block, kind, unit);
-    if (committed && gateApprovedWith(committed.command_sha256) && verifiedWith(committed.command_sha256, committed)) {
-      verified = true;
+    if (committed && gateApprovedWith(committed.command_sha256) &&
+      (verifiedWith(committed.command_sha256, committed) || liftedWith(committed.command_sha256, committed))) {
+      verified = committed.verified;
+      lifted = !verified;
       approved = true;
       // Asked about again, the approval binds to the verification it stands
       // on. The committed row records no output, so none is shown.
@@ -1149,19 +1576,24 @@ function snapshot(
   const unfinishedStages = stages.filter((slug) => notFinished.includes(slug) || endedUnfinished.includes(slug));
   return {
     root, rows, state, verificationCommand: shared.verificationCommand, accepted,
+    waiverMessage: verification ? auditBlockField(verification.block, "Message Id") : null,
     approvedEvidence: JSON.stringify(approvedEvidence),
+    approvedFiles,
     overAllowed: rereview?.unfinished !== undefined && unfinishedMayGoOn && overAllowed(),
     waivedStages: notFinished,
+    failedCheck: !verifiedNow && !lifted && ranWith(shared.verificationCommand?.sha256),
     result: {
       kind, unit, stages, fingerprint, verified, approved,
       human_required: humanRequired, enabled, ready, errors,
-      verification_command: shared.verificationCommand?.label ?? null,
+      verification_command: (shared.verificationCommand ?? shared.approvedElsewhere)?.label ?? null,
       command_authorized: shared.verificationCommand !== null,
       ...(unfinishedStages.length > 0 ? {
         review_not_finished: notFinished.length > 0
           ? { stages: unfinishedStages, approved_in_words: true as const }
           : { stages: unfinishedStages, question: `Approve ${unit}? Its ${reviewsNamed(unfinishedStages)} did not finish.` },
       } : {}),
+      ...(lifted ? { check_not_passed: { approved_in_words: true as const } } : {}),
+      ...(lifted && !approved ? { next_step: approveStep(unit, kind) } : {}),
       ...(editedReviews.length > 0 ? { review_edited: { stages: editedReviews } } : {}),
       ...(dictatedReviews.length > 0 ? { review_dictated: { stages: dictatedReviews } } : {}),
       ...(noReviewerReviews.length > 0 ? { review_no_reviewer: { stages: noReviewerReviews } } : {}),
@@ -1181,6 +1613,40 @@ export function resolveConstructionCheckpoint(
   evidence?: ConstructionEvidence,
 ): ConstructionCheckpoint {
   return snapshot(projectDir, unit, kind, stateContent, evidence).result;
+}
+
+/**
+ * `listing` with the walking skeleton's files for `stage` laid over it, as the
+ * person approved them at its own checkpoint, the files it deleted gone: the
+ * swarm builds the Units after the skeleton, so its first landing starts from
+ * it. `listing` as it is without a current approval, for another intent than
+ * the active one, or when the evidence cannot be read. Without a claim that
+ * reads the approved files back (a manifest changed since), a file the
+ * skeleton deleted reads as before. Reads only; records nothing.
+ */
+export function afterApprovedSkeleton(
+  projectDir: string,
+  stage: string,
+  listing: WorkspaceSourceListing,
+  intent?: string,
+  space?: string,
+): WorkspaceSourceListing {
+  try {
+    if (stateFilePath(projectDir, intent, space) !== stateFilePath(projectDir)) return listing;
+    const state = readStateFile(projectDir);
+    if (!constructionSkeletonOn(state)) return listing;
+    const dag = resolveBoltDag(projectDir);
+    const skeleton = dag.state === "ok" ? dag.batches.flat()[0] : undefined;
+    if (skeleton === undefined) return listing;
+    const current = snapshot(projectDir, skeleton, "skeleton", state);
+    const approved = current.result.approved ? current.approvedFiles.get(stage) : undefined;
+    if (approved === undefined) return listing;
+    const { files, claim } = approved;
+    const outside = claim === undefined ? [...listing] : [...listing].filter(([key]) => !sourceClaimCovers(key, claim));
+    return new Map([...outside, ...files]);
+  } catch {
+    return listing;
+  }
 }
 
 /**
@@ -1236,8 +1702,9 @@ function requireReady(current: Snapshot): void {
         : ` The ${reviewsNamed([step.stage])} for ${result.unit} ` +
           `${step.unfinished === "no-verdict" ? "did not finish" : "is NOT-READY with a pass left"}. ` +
           (current.overAllowed
-            ? `If the person said to approve ${result.unit} as it is (their words since the last question), verify ` +
-              `with --over-unfinished-review; otherwise finish the review: ${finish}.`
+            ? `If the person said to approve ${result.unit} as it is, verify with --over-unfinished-review ` +
+              "--message <id>, the id of the message they said it in; " +
+              `otherwise finish the review: ${finish}.`
             : `Finish it first, without asking the person: ${finish}.`);
     throw new Error(`Construction checkpoint is not ready: ${result.errors.join(" ")}${rereview}`);
   }
@@ -1280,19 +1747,97 @@ function outputTail(output: Buffer | null): string {
   );
 }
 
-export function verifyConstructionCheckpoint(
+function lastJson(text: string | null | undefined): Record<string, unknown> | null {
+  const line = (text ?? "").split(/\r?\n/).findLast((entry) => entry.trim().startsWith("{"));
+  try {
+    return line === undefined ? null : JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+// What the Unit's checks still find, beside its checkpoint question: read
+// from their latest results (the checkpoint's verify fired them), nothing
+// fired here. None, or an unreadable record, says nothing.
+function unitCheckNotices(projectDir: string, unit: string, kind: ConstructionCheckpointKind, stages: readonly string[]): string[] {
+  const [command, ...args] = aidlcEngineCommand("state", [
+    "checkpoint-checks", "--unit", unit, "--kind", kind, "--stages", stages.join(","), "--notices", "--project-dir", projectDir,
+  ], fileURLToPath(new URL("./aidlc-state.ts", import.meta.url)));
+  const result = spawnSync(command, args, {
+    encoding: "utf-8", env: { ...process.env, AIDLC_PROJECT_DIR: projectDir }, timeout: EXTENDED_SUBPROCESS_TIMEOUT_MS,
+  });
+  const notices = result.status === 0 ? lastJson(result.stdout)?.notices : null;
+  return Array.isArray(notices) ? notices.filter((line): line is string => typeof line === "string") : [];
+}
+
+// The Unit's gate checks, fired on its own outputs before its verification:
+// the state tool's `checkpoint-checks` (fireGateSensors and
+// enforceBlockingGateSensors, which this module cannot load). A blocking check
+// that does not pass is that command's refusal, and the step it names (Fix
+// findings, or the person's Override retried here) is the agent's; what ran is
+// returned for the verification row, with the fingerprint the checks saw.
+function unitGateChecks(
+  projectDir: string, unit: string, kind: ConstructionCheckpointKind,
+  current: Pick<ConstructionCheckpoint, "stages" | "human_required">,
+  override: { requested: boolean; input?: string; keys?: string[] },
+): { fields: Record<string, string>; overridden: string[] } {
+  if (current.stages.length === 0) return { fields: {}, overridden: [] };
+  const [command, ...args] = aidlcEngineCommand("state", [
+    "checkpoint-checks", "--unit", unit, "--kind", kind, "--stages", current.stages.join(","),
+    ...(current.human_required ? ["--person-answers"] : []),
+    ...(override.requested ? ["--override-blocking-sensors", "--user-input", override.input ?? ""] : []),
+    ...(override.keys !== undefined ? ["--override-keys", override.keys.join(",")] : []),
+    "--project-dir", projectDir,
+  ], fileURLToPath(new URL("./aidlc-state.ts", import.meta.url)));
+  const result = spawnSync(command, args, {
+    encoding: "utf-8", env: { ...process.env, AIDLC_PROJECT_DIR: projectDir },
+    timeout: EXTENDED_SUBPROCESS_TIMEOUT_MS,
+  });
+  if (result.status === null) {
+    throw new Error(`${unit}'s checks did not finish, so it is not verified. Run ${aidlcToolInvocation("bolt")} checkpoint ` +
+      `--action verify --unit "${unit}" --kind ${kind} again.`);
+  }
+  if (result.status !== 0) {
+    const refusal = lastJson(result.stdout) ?? lastJson(result.stderr);
+    throw new Error(typeof refusal?.error === "string"
+      ? refusal.error
+      : `${unit}'s checks could not run, so it is not verified: ${(result.stderr || result.stdout || String(result.error ?? "")).trim()}`);
+  }
+  const reply = lastJson(result.stdout);
+  const fields = reply?.fields;
+  const overridden = Array.isArray(reply?.overridden) ? reply.overridden.filter((key): key is string => typeof key === "string") : [];
+  return { fields: fields !== null && typeof fields === "object" ? fields as Record<string, string> : {}, overridden };
+}
+
+export async function verifyConstructionCheckpoint(
   projectDir: string,
   unit: string,
   kind: ConstructionCheckpointKind,
-  options: { overUnfinishedReview?: boolean } = {},
-): ConstructionCheckpoint {
+  options: {
+    overUnfinishedReview?: boolean; overFailedCheck?: boolean; timeoutMs?: number; message?: string;
+    overrideBlockingSensors?: boolean; userInput?: string;
+  } = {},
+): Promise<ConstructionCheckpoint> {
+  // The person's "approve it as it is": the message the agent names
+  // (--message), proved, is what lets the Unit go on without its review, or
+  // over its check, as each flag names.
+  let over: string | null = null;
+  if ((options.overUnfinishedReview === true || options.overFailedCheck === true) && options.message !== undefined) {
+    const proof = proveMessage(projectDir, options.message, "request", { request: true });
+    if ("refusal" in proof) throw new Error(proof.refusal);
+    over = proof.message.id;
+  }
+  const overReview = options.overUnfinishedReview === true ? over : null;
+  const overCheck = options.overFailedCheck === true ? over : null;
   // A check that formats or regenerates the Unit's files changes what it
   // checked, so it runs once more against the files as they are now.
-  const over = options.overUnfinishedReview === true;
-  const first = verifyOnce(projectDir, unit, kind, false, over);
+  const timeoutMs = verificationTimeoutMs(options.timeoutMs);
+  const override = { requested: options.overrideBlockingSensors === true, input: options.userInput };
+  const first = await verifyOnce(projectDir, unit, kind, false, overReview, overCheck, timeoutMs, override);
   if (!first.rerun) return first.result;
   // The line about an accepted change is said once, on whichever run made it.
-  const second = verifyOnce(projectDir, unit, kind, true, over).result;
+  // The check changed the files, so the Unit's gate checks read them again.
+  const second = (await verifyOnce(projectDir, unit, kind, true, overReview, overCheck, timeoutMs, { ...override, keys: first.overridden })).result;
   const notices = [...(first.result.change_notices ?? []), ...(second.change_notices ?? [])];
   return notices.length > 0 ? { ...second, change_notices: notices } : second;
 }
@@ -1301,20 +1846,26 @@ const CHECK_KEPT_CHANGING =
   "The check changed this Unit's files each time it ran, so no one version of them passed. " +
   "Use a check that leaves the files as they are, then verify again.";
 
-function verifyOnce(
+async function verifyOnce(
   projectDir: string,
   unit: string,
   kind: ConstructionCheckpointKind,
   secondRun: boolean,
-  overUnfinishedReview: boolean,
-): { result: ConstructionCheckpoint; rerun: boolean } {
-  // The agent passes on the person's "approve it as it is"; their words since
-  // the last decision are what let the Unit go on without its review.
-  const personAllows = overUnfinishedReview && personSpokeSinceGate(projectDir, { requests: true });
+  // The message the person said to approve it as it is in, proved; null when they said nothing of it now.
+  overUnfinishedReview: string | null,
+  // The same, when they said it over the Unit's check that did not pass.
+  overFailedCheck: string | null,
+  timeoutMs: number,
+  // The person's Override at a blocking check on the Unit, when they chose it.
+  override: { requested: boolean; input?: string; keys?: string[] } = { requested: false },
+): Promise<{ result: ConstructionCheckpoint; rerun: boolean; overridden: string[] }> {
+  const personAllows = overUnfinishedReview !== null;
   const before = locked(projectDir, () => {
     withdrawProtectedQuestions(projectDir, "*");
     const current = snapshot(projectDir, unit, kind, undefined, undefined, personAllows);
     requireReady(current);
+    const lockLine = overFailedCheck === null ? null : lockedCheckLine(projectDir, current);
+    if (lockLine !== null) throw new Error(lockLine);
     // A change to this Unit's reviewed work that its Guard Policy accepts is
     // recorded and said once, before the person is asked to approve; so is one
     // to another approved Unit's work that no step has said yet.
@@ -1323,7 +1874,8 @@ function verifyOnce(
     const notices = recordAcceptedChanges(projectDir, changes);
     const authorization = current.verificationCommand;
     if (!authorization) {
-      throw new Error("Construction verification requires the state's command and a matching current VERIFICATION_COMMAND_RECORDED receipt. " + verificationCommandRecovery());
+      throw new Error("Construction verification requires the state's command and a matching current VERIFICATION_COMMAND_RECORDED receipt. " +
+        verificationCommandRecovery(undefined, undefined, undefined, current.result.verification_command ?? undefined));
     }
     const proof: ConstructionCheckpointProof = {
       version: 4, id: randomUUID(), kind, unit, fingerprint: current.result.fingerprint,
@@ -1340,6 +1892,10 @@ function verifyOnce(
     const selection = resolveWorkflowSelection(projectDir);
     return { ...current, proof, notices, command: authorization.command, intent: selection.intent!, space: selection.space };
   });
+  // The Unit's gate checks run on the files this verification is bound to,
+  // after the earlier pass is revoked above, so a refusal leaves nothing to
+  // ask over; outside the lock, since a check's dispatch takes it.
+  const checks = unitGateChecks(projectDir, unit, kind, before.result, override);
   // Match swarm checkConverged: preserve Bash project checks where available.
   const command = process.platform === "win32"
     ? process.env.ComSpec ?? "cmd.exe"
@@ -1352,18 +1908,14 @@ function verifyOnce(
   const outputDir = mkdtempSync(join(tmpdir(), "aidlc-check-"));
   const outPath = join(outputDir, "stdout");
   const errPath = join(outputDir, "stderr");
-  let check: ReturnType<typeof spawnSync>;
+  let check: VerificationProcessResult;
   let stdout: ReturnType<typeof capturedOutput>;
   let stderr: ReturnType<typeof capturedOutput>;
   try {
     const outFd = openSync(outPath, "w");
     const errFd = openSync(errPath, "w");
     try {
-      check = spawnSync(command, args, {
-        cwd: projectDir, timeout: CHECK_TIMEOUT_MS,
-        stdio: ["pipe", outFd, errFd], killSignal: "SIGKILL", windowsHide: true,
-        windowsVerbatimArguments: process.platform === "win32",
-      });
+      check = await runVerificationProcess(command, args, projectDir, outFd, errFd, timeoutMs);
     } finally {
       closeSync(outFd);
       closeSync(errFd);
@@ -1411,6 +1963,15 @@ function verifyOnce(
     proof.verified = passed && proof.error === null && proof.evidence_unchanged;
     writeRecordFileNoFollow(before.root, proofRelativePath(unit, kind), `${JSON.stringify(proof, null, 2)}\n`);
     if (after.root !== before.root) throw new Error("Active intent changed during Construction verification.");
+    // The waiver it records stands on the message the person said it in: named now, or carried from the last one.
+    const waiverMessage = overUnfinishedReview ?? overFailedCheck ?? before.waiverMessage;
+    // Their "approve it as it is" over a check that did not pass on these
+    // files: named now, or kept from the last check, with this same command.
+    const overCheck = !proof.verified && proof.evidence_unchanged && proof.signal === null && proof.error === null &&
+      waiverMessage !== null &&
+      (overFailedCheck !== null || (before.result.check_not_passed !== undefined &&
+        before.result.verification?.command_sha256 === proof.command_sha256)) &&
+      personMayApproveOverUnfinishedReview(projectDir, before.state);
     appendAuditEntryUnlocked("CHECKPOINT_VERIFICATION_RECORDED", {
       Unit: unit,
       Kind: kind,
@@ -1426,14 +1987,31 @@ function verifyOnce(
         "Review Not Finished": JSON.stringify(Object.fromEntries(before.waivedStages
           .map((stage) => [stage, before.result.run_floors[stage]]))),
       } : {}),
+      ...(overCheck ? { "Check Not Passed": CHECK_NOT_PASSED } : {}),
+      ...((before.waivedStages.length > 0 || overCheck) && waiverMessage ? { "Message Id": waiverMessage } : {}),
       ...claimAttemptFields(projectDir, unit),
+      ...(proof.evidence_unchanged ? checks.fields : {}),
     }, projectDir);
     const result = resolveConstructionCheckpoint(projectDir, unit, kind);
     return {
       result: before.notices.length > 0 ? { ...result, change_notices: before.notices } : result,
       rerun: changedByCheck && !secondRun,
+      overridden: checks.overridden,
     };
   }, before.intent, before.space);
+}
+
+// The stages a checkpoint's approval or rejection decides ("Gate Stages"): its
+// stages less any that is [S] for every Unit. That decision records the open
+// findings of these stages, and the Review brief shown at the checkpoint
+// (aidlc-review-brief.ts unitOwnApproval) lists the same stages.
+export function checkpointGateStages(checkpoint: ConstructionCheckpoint, state: string): string[] {
+  const skipped = new Set(
+    parseCheckboxes(state)
+      .filter((entry) => entry.state === "skipped")
+      .map((entry) => entry.slug),
+  );
+  return checkpoint.stages.filter((stage) => !skipped.has(stage));
 }
 
 // The checkpoint gate row. "Stages" is the checkpoint's identity and names
@@ -1448,16 +2026,11 @@ function gateFields(
   checkpoint: ConstructionCheckpoint,
   state: string,
 ): Record<string, string> {
-  const skipped = new Set(
-    parseCheckboxes(state)
-      .filter((entry) => entry.state === "skipped")
-      .map((entry) => entry.slug),
-  );
   return {
     Unit: checkpoint.unit,
     Stage: checkpoint.stages.at(-1)!,
     Stages: checkpoint.stages.join(", "),
-    "Gate Stages": checkpoint.stages.filter((stage) => !skipped.has(stage)).join(", "),
+    "Gate Stages": checkpointGateStages(checkpoint, state).join(", "),
     "Gate Scope": "unit-end",
     Checkpoint: checkpointName(checkpoint.kind),
     Fingerprint: checkpoint.fingerprint,
@@ -1485,14 +2058,18 @@ export function askConstructionCheckpoint(
       throw new Error("Construction checkpoints are not enabled or have no applicable stages.");
     }
     if (!current.result.ready || !current.result.verified) {
-      throw new Error(`Verify the current Construction checkpoint first, before asking for approval. Run ${aidlcToolInvocation("bolt")} checkpoint --unit "${unit}" --kind ${kind} --action verify and require verified: true.`);
+      throw new Error(notPassedRefusal(current) ?? `Verify the current Construction checkpoint first, before asking for approval. Run ${aidlcToolInvocation("bolt")} checkpoint --unit "${unit}" --kind ${kind} --action verify and require verified: true.`);
     }
     // The person may have answered while the Unit's review ran: their words
     // typed in this chat after it was asked for and before any other question
     // was asked (gateWordsSinceUnitReview), read before this question's own
-    // row, are its reply, kept as a reply typed after it is.
+    // row, are its reply, kept as a reply typed after it is, for the conductor
+    // to read.
     const earlier = gateWordsSinceUnitReview(projectDir, session, unit, current.result.stages);
     withdrawProtectedQuestions(projectDir, session);
+    const asked = askedQuestionFields(projectDir, {
+      type: "unit-checkpoint", shows: questionShows([current.result.fingerprint]), chat: session,
+    });
     appendAuditEntryUnlocked("DECISION_RECORDED", {
       Checkpoint: "Construction Unit Approval", Unit: unit, Kind: kind,
       Stage: current.result.stages.at(-1)!, Fingerprint: current.result.fingerprint,
@@ -1500,6 +2077,7 @@ export function askConstructionCheckpoint(
       // What the person is shown, so a change before their answer is said
       // once instead of asking again (relaxed and off).
       "Asked Evidence": current.approvedEvidence, "Run floors": JSON.stringify(current.result.run_floors),
+      ...asked,
     }, projectDir);
     const question = mintProtectedQuestion(projectDir, {
       kind: "checkpoint-approval", session, target: approvalTarget(current), choices: APPROVAL_GATE_CHOICES,
@@ -1509,23 +2087,43 @@ export function askConstructionCheckpoint(
       .map((slug) => join(current.root, "construction", unit, slug, "traceability.json")));
     const offer = current.result.stages.map((slug) => findStageBySlug(slug))
       .map((stage) => stage ? reviewCheckOffer(projectDir, stage, unit) : null).find((found) => found !== null) ?? null;
+    const changedFiles = current.result.stages.includes("code-generation")
+      ? unheardBroughtFilesLine(projectDir, readStateFile(projectDir), session, true, unit)
+      : null;
+    // With their reply already in, the question is not shown: the line about
+    // their files rides the next step the agent speaks from instead.
+    const carried = changedFiles !== null && earlier !== null &&
+      addPendingPersonLines(projectDir, session, [changedFiles.line]);
+    if (changedFiles !== null && (earlier === null || carried)) markPersonLinesHeard(projectDir, session, [changedFiles.key]);
+    const findings = unitCheckNotices(projectDir, unit, kind, current.result.stages);
     const result = {
       ...current.result,
+      question_id: asked[QUESTION_ID_FIELD],
+      ...(findings.length === 0 ? {} : { check_findings: findings.join(" ") }),
       ...(leftOut === null ? {} : { left_out: leftOut }),
+      ...(changedFiles === null || carried ? {} : { changed_files: changedFiles.line }),
       ...(offer === null ? {} : { check_offer: offer.offer }),
     };
     if (earlier === null) return result;
-    const words = earlier.join("\n").slice(-PROTECTED_RESPONSE_WORDS_MAX_CHARS);
-    const pick = protectedQuestionPick(question, earlier.at(-1));
+    const words = earlier.map((reply) => reply.words).join("\n").slice(-PROTECTED_RESPONSE_WORDS_MAX_CHARS);
     markProtectedQuestionReplied(projectDir, question);
     writeProtectedResponse(projectDir, {
       version: 1, session, challengeId: question.challengeId,
-      ...(pick === null ? {} : { choice: pick }),
       responseSha256: createHash("sha256").update(words, "utf-8").digest("hex"),
       words,
+      at: isoTimestamp(),
+      replies: earlier.slice(-PROTECTED_RESPONSE_REPLIES_MAX),
     });
     return { ...result, earlier_reply: words };
   });
+}
+
+// A Unit checkpoint's reply the agent names: after the Unit's review was
+// requested in the checkpoint's stages, else after their start.
+function namedReply(
+  projectDir: string, stages: readonly string[], unit: string, message: string | undefined,
+): { message: string; floor: string | null } | undefined {
+  return message === undefined ? undefined : { message, floor: protectedReplyFloor(projectDir, stages, [unit]) };
 }
 
 export function approveConstructionCheckpoint(
@@ -1534,6 +2132,9 @@ export function approveConstructionCheckpoint(
   kind: ConstructionCheckpointKind,
   reply?: string,
   session = "",
+  findingDispositions?: ApprovalFindingDispositions,
+  // The message the agent read the approval from, when it names one.
+  message?: string,
 ): ConstructionCheckpoint {
   // The conductor read the person's reply and reports their approval. The
   // receipt records it beside the person's own words, kept by the human-turn
@@ -1541,28 +2142,35 @@ export function approveConstructionCheckpoint(
   return locked(projectDir, () => {
     const current = snapshot(projectDir, unit, kind);
     requireReady(current);
-    if (!current.result.verified) {
-      throw new Error(`Verify the current Construction checkpoint before approval: a matching CHECKPOINT_VERIFICATION_RECORDED receipt and passing proof are required. Run ${aidlcToolInvocation("bolt")} checkpoint --unit "${unit}" --kind ${kind} --action verify.`);
+    // Over a check that did not pass, only the person's words approve the Unit.
+    const overCheck = current.result.check_not_passed !== undefined;
+    if (!current.result.verified && !overCheck) {
+      throw new Error(notPassedRefusal(current) ?? `Verify the current Construction checkpoint before approval: a matching CHECKPOINT_VERIFICATION_RECORDED receipt and passing proof are required. Run ${aidlcToolInvocation("bolt")} checkpoint --unit "${unit}" --kind ${kind} --action verify.`);
     }
-    const humanRequired = current.result.human_required || reply !== undefined;
+    const humanRequired = current.result.human_required || reply !== undefined || overCheck;
     // The person's "approve it as it is", which the verification took, is the
     // approval; nothing more is asked of them.
-    const inWords = current.result.review_not_finished?.approved_in_words === true;
-    let words: string | undefined;
+    const inWords = current.result.review_not_finished?.approved_in_words === true || overCheck;
+    let theirs: Record<string, string> = {};
     if (humanRequired && inWords) {
       // Already approved from their words: an approve run again records nothing more.
       if (current.result.approved) return current.result;
-      words = latestPersonTurn(projectDir)?.words ?? undefined;
+      // Their words are the message the verification took their approval from.
+      const named = current.waiverMessage === null ? null : readMessage(projectDir, current.waiverMessage);
+      theirs = {
+        ...(named?.words ? { "Person Reply": personsWordsText(named.words) } : {}),
+        ...(current.waiverMessage ? { "Message Id": current.waiverMessage } : {}),
+      };
     } else if (humanRequired) {
       requireProtectedResponse(projectDir, session, {
         kind: "checkpoint-approval", targetDigest: protectedTargetDigest(approvalTarget(current)), choice: "Approve",
-      });
-      words = readProtectedResponse(projectDir, session)?.words;
+      }, namedReply(projectDir, current.result.stages, unit, message));
+      theirs = protectedResponseFields(readProtectedResponse(projectDir, session));
     } else if (current.result.approved) {
       return current.result;
     }
     const rechecked = snapshot(projectDir, unit, kind);
-    if (!rechecked.result.verified ||
+    if (!(rechecked.result.verified || rechecked.result.check_not_passed) ||
       rechecked.root !== current.root ||
       rechecked.result.fingerprint !== current.result.fingerprint ||
       rechecked.result.verification?.id !== current.result.verification?.id ||
@@ -1576,15 +2184,23 @@ export function approveConstructionCheckpoint(
     // The person let the Unit go on without a review that did not finish: the
     // approval says so, and so does the one line they hear.
     const notFinished = rechecked.result.review_not_finished;
-    if (notFinished) notices.push(`Approved. The ${reviewsNamed(notFinished.stages)} for ${unit} did not finish.`);
+    if (rechecked.result.check_not_passed) {
+      notices.push(failedCheckNotice(unit, rechecked.result.verification_command, notFinished?.stages));
+    } else if (notFinished) notices.push(unfinishedReviewsNotice(notFinished.stages, unit));
+    const gate = gateFields(projectDir, rechecked.result, rechecked.state);
     appendAuditEntryUnlocked("GATE_APPROVED", {
-      ...gateFields(projectDir, rechecked.result, rechecked.state),
+      ...gate,
       "Verification Id": rechecked.result.verification!.id,
       "Approved Evidence": rechecked.approvedEvidence,
       ...(humanRequired ? { Session: session } : {}),
       ...(humanRequired ? { "User Input": "Approve" } : { Autonomous: "true" }),
-      ...(words ? { "Person Reply": words } : {}),
+      ...theirs,
       ...(notFinished ? { Review: "not finished" } : {}),
+      ...(rechecked.result.check_not_passed ? { Check: "not passed" } : {}),
+      ...findingDispositions?.(
+        gate["Gate Stages"].split(", ").filter(Boolean), [unit], humanRequired ? "person" : "nobody",
+      ),
+      ...(humanRequired ? personGitNameField(projectDir) : {}),
     }, projectDir);
     if (humanRequired) consumeProtectedQuestion(projectDir, session);
     const result = resolveConstructionCheckpoint(projectDir, unit, kind);
@@ -1623,6 +2239,8 @@ export function rejectConstructionCheckpoint(
   _reply: string,
   givenReason: string,
   session = "",
+  message?: string,
+  rejectedFindings?: RejectedFindingDispositions,
 ): ConstructionCheckpoint {
   // The conductor read the person's reply as a change request. What they said
   // to change is the reason: the conductor's --reason when given, otherwise the
@@ -1634,23 +2252,25 @@ export function rejectConstructionCheckpoint(
     }
     requireProtectedResponse(projectDir, session, {
       kind: "checkpoint-approval", targetDigest: protectedTargetDigest(approvalTarget(current)), choice: "Request Changes",
-    });
-    const words = readProtectedResponse(projectDir, session)?.words;
-    const reason = givenReason.trim() || changeRequestWords(words);
+    }, namedReply(projectDir, current.result.stages, unit, message));
+    const response = readProtectedResponse(projectDir, session);
+    const reason = givenReason.trim() || changeRequestWords(response?.words);
     const userInput = "Request Changes";
-    if (isNonAnswer(reason) || reason.length > 8192 || hasUnsafeSingleLineCharacter(reason) ||
-      selfAttributedDecisionMarker(reason, "rejection")) {
+    if (isNonAnswer(reason) || reason.length > 8192 || hasUnsafeSingleLineCharacter(reason)) {
       throw new Error("Request Changes needs what the person asked to change, on one line, in --reason.");
     }
     const rechecked = snapshot(projectDir, unit, kind);
     if (current.root !== rechecked.root || current.result.fingerprint !== rechecked.result.fingerprint) {
       throw new Error("Construction checkpoint evidence changed before rejection.");
     }
+    const gate = gateFields(projectDir, rechecked.result, rechecked.state);
     appendAuditEntryUnlocked("GATE_REJECTED", {
-      ...gateFields(projectDir, rechecked.result, rechecked.state),
+      ...gate,
       Session: session,
       "User Input": userInput, Feedback: reason, Reason: reason,
-      ...(words ? { "Person Reply": words } : {}),
+      ...protectedResponseFields(response),
+      ...rejectedFindings?.(gate["Gate Stages"].split(", ").filter(Boolean), [unit]),
+      ...personGitNameField(projectDir),
     }, projectDir);
     consumeProtectedQuestion(projectDir, session);
     return resolveConstructionCheckpoint(projectDir, unit, kind);

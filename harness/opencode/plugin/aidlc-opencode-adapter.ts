@@ -6,7 +6,10 @@
 // the PLUGIN API (auto-discovered from .opencode/plugin/*.ts, loaded in-process
 // by the opencode runtime). This one plugin maps opencode's hook surface onto
 // the core hook bodies, each run as a bun subprocess fed the ClaudeCodeHookInput
-// JSON shape the core hooks parse (live-verified on opencode 1.17.18):
+// JSON shape the core hooks parse (live-verified on opencode 1.17.18). The
+// default export serves opencode 1 through server() and OpenCode 2 through
+// setup(); the OpenCode 2 section at the end of this file maps V2 moments onto
+// the V1 hooks below:
 //
 //   opencode moment                           -> core hook (Claude event it mirrors)
 //   ----------------------------------------------------------------------------
@@ -25,9 +28,9 @@
 // Stop enforcement: session.idle is a REACTIVE event (opencode has no blocking
 // continue-workflow channel), so when the core continue-workflow hook answers {"decision":"block",
 // "reason":...} this plugin re-engages the loop by injecting the reason as a new
-// session prompt via the SDK client. The injected prompt carries the NUDGE
-// sentinel so the chat.message arm never mints HUMAN presence for it (a
-// synthetic nudge is not a human turn), and loop-guarding stays with the core
+// session prompt via the SDK client. The plugin knows that prompt by the id of
+// the part it sent, so the chat.message arm never mints HUMAN presence for it
+// (a synthetic nudge is not a human turn), and loop-guarding stays with the core
 // hook's run-mode-aware no-progress ceiling; this shim never counts. The
 // prompt's part is synthetic, so the agent reads it and the person's chat does
 // not show it. After the person stops a turn (Esc, a session.error
@@ -53,11 +56,16 @@
 //     but never scopes the main session.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 // emit.ts points this at the projected .aidlc/tools/ copy.
 import { windowsScriptLaunch } from "../../../core/tools/aidlc-executable-path.ts";
+import { patchTargets } from "../../../core/hooks/review-freeze-command.ts";
+// The plugin sync's own reading of its record and of a file's fingerprint.
+import { PLUGIN_OWNERSHIP_FILE, parseOwnership } from "../../../core/tools/aidlc-plugin-rules.ts";
+import { recordedDigestMatches } from "../../../core/tools/aidlc-review-manifest.ts";
 
-const NUDGE_SENTINEL = "[aidlc-forwarding-nudge]";
 const PROJECTED_INVOKE = "{{INVOKE}}";
 const TRUSTED_NAMESPACE = "{{TRUSTED_NAMESPACE}}";
 const PROJECTED_TRUSTED_NAMESPACE = TRUSTED_NAMESPACE.startsWith("{{")
@@ -66,6 +74,18 @@ const PROJECTED_TRUSTED_NAMESPACE = TRUSTED_NAMESPACE.startsWith("{{")
 const DEFAULT_AIDLC_COMMAND = PROJECTED_INVOKE.startsWith("{{")
   ? ["bun", ".aidlc/tools/aidlc.ts", PROJECTED_TRUSTED_NAMESPACE]
   : [...PROJECTED_INVOKE.trim().split(/\s+/), PROJECTED_TRUSTED_NAMESPACE];
+// The copy launch's Bun options between `bun` and the dispatcher, as the packager
+// spells this tree's launch (copyLaunchPrefix in aidlc-runtime-paths.ts, which
+// this plugin does not load: it runs inside opencode, and loads leaf modules only).
+const LAUNCH_OPTIONS = DEFAULT_AIDLC_COMMAND.slice(1, -2);
+const literalPattern = (word: string): string => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const LAUNCH_OPTIONS_TEXT = LAUNCH_OPTIONS.length === 0
+  ? ""
+  : `(?:${LAUNCH_OPTIONS.map(literalPattern).join("[ \\t]+")}[ \\t]+)?`;
+// Where a command's script word is: after `bun` and the launch options when it carries them.
+function scriptWordIndex(words: readonly string[]): number {
+  return LAUNCH_OPTIONS.length > 0 && LAUNCH_OPTIONS.every((word, i) => words[1 + i] === word) ? 1 + LAUNCH_OPTIONS.length : 1;
+}
 
 function runCoreHook(
   hookFile: string,
@@ -76,10 +96,14 @@ function runCoreHook(
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   return new Promise((resolve) => {
     const hook = hookFile.replace(/^aidlc-/, "").replace(/\.ts$/, "");
+    // The native engine finds its tree by looking in .claude first, so with
+    // Claude Code installed here too a hook would run as Claude Code's.
     const env = {
       ...process.env,
       AIDLC_PROJECT_DIR: cwd,
       CLAUDE_PROJECT_DIR: cwd,
+      AIDLC_HARNESS_DIR: ".aidlc",
+      AIDLC_HARNESS_NAME: "opencode",
     };
     const [bin, ...prefix] = aidlcCommand;
     if (!bin) return resolve({ stdout: "", stderr: "", code: 0 });
@@ -108,6 +132,9 @@ function runCoreHook(
       child.on("close", (code: number | null) =>
         resolve({ stdout: out, stderr: err, code: code ?? 0 })
       );
+      // A hook that exits before it reads its input breaks this pipe; its exit
+      // still answers through "close".
+      child.stdin.on("error", () => {});
       child.stdin.write(JSON.stringify(input));
       child.stdin.end();
     } catch {
@@ -139,13 +166,30 @@ function showTypedCommand(parts: ChatPart[], args: string): string {
   return typed;
 }
 
+// The human-turn hook's first-step note for a long /aidlc line AI-DLC kept
+// whole (its firstStepNote key, printed only because this adapter asked), at
+// the end of the command's own template: the part showTypedCommand marked for
+// the model, so the person's view of their message is unchanged and the agent
+// runs `next` with nothing after it instead of writing the words to a file.
+function addFirstStepNote(parts: ChatPart[], hookStdout: string): void {
+  let note: unknown;
+  try {
+    note = (JSON.parse(hookStdout) as { firstStepNote?: unknown }).firstStepNote;
+  } catch {
+    return;
+  }
+  const template = parts.findLast((part) => part.type === "text" && part.synthetic === true);
+  if (typeof note !== "string" || note === "" || template === undefined) return;
+  template.text = `${template.text ?? ""}\n\n${note}`;
+}
+
 export type PluginInput = {
   client: {
     session: {
       get: (opts: { path: { id: string } }) => Promise<{ data?: { parentID?: string } }>;
       prompt: (opts: {
         path: { id: string };
-        body: { parts: Array<{ type: "text"; text: string; synthetic?: boolean }> };
+        body: { parts: Array<{ id?: string; type: "text"; text: string; synthetic?: boolean }> };
       }) => Promise<unknown>;
     };
     // opencode's merged settings; `shell` names the shell bash-tool commands run in.
@@ -167,7 +211,7 @@ export type PluginInput = {
   platform?: NodeJS.Platform;
 };
 
-const AIDLC_BUN_PREFIX = /^bun[ \t]+\.aidlc\/(?:tools|hooks)\//;
+const AIDLC_BUN_PREFIX = new RegExp(`^bun[ \\t]+${LAUNCH_OPTIONS_TEXT}\\.aidlc/(?:tools|hooks)/`);
 const AIDLC_ENTRYPOINT = /^\.aidlc\/(tools|hooks)\/([A-Za-z0-9][A-Za-z0-9._-]*\.ts)$/;
 
 // emit.ts replaces the empty array with every packaged .aidlc/{tools,hooks}/*.ts
@@ -178,8 +222,44 @@ const shippedAidlcEntrypoints: ReadonlySet<string> = new Set<string>(
 );
 
 const PROJECTED_BUN_TOOLS = DEFAULT_AIDLC_COMMAND[0] === "bun"
-  ? (DEFAULT_AIDLC_COMMAND[1] ?? "").replace(/aidlc\.ts$/, "")
+  ? (DEFAULT_AIDLC_COMMAND.at(-2) ?? "").replace(/aidlc\.ts$/, "")
   : null;
+
+const PROJECTED_HARNESS_DIR = PROJECTED_BUN_TOOLS?.split("/")[0] ?? null;
+
+// "changed" carries the plugin whose record lists the file.
+type PluginSyncEntry = "written" | "unrecorded" | { changed: string };
+
+// Whether an entrypoint is a file a plugin sync installed and nobody changed
+// since, decided as the sync decides it: any record that lists the path with a
+// digest naming the file admits it; a listed file that cannot be read is not
+// installed.
+function pluginSyncEntry(
+  projectDir: string,
+  entrypoint: string,
+): PluginSyncEntry {
+  if (PROJECTED_HARNESS_DIR === null) return "unrecorded";
+  const recordedPath = `${PROJECTED_HARNESS_DIR}/${entrypoint}`;
+  const dataDir = join(projectDir, PROJECTED_HARNESS_DIR, "tools", "data");
+  const listed: Array<{ plugin: string; sha256: string }> = [];
+  try {
+    for (const name of readdirSync(dataDir)) {
+      const key = name.match(PLUGIN_OWNERSHIP_FILE)?.[1];
+      const record = key === undefined ? null : parseOwnership(join(dataDir, name));
+      if (record === null || record.name !== key) continue;
+      for (const file of record.files) {
+        if (file.path === recordedPath) listed.push({ plugin: record.name, sha256: file.sha256 });
+      }
+    }
+    if (listed.length === 0) return "unrecorded";
+    const target = join(projectDir, PROJECTED_HARNESS_DIR, entrypoint);
+    return listed.some((entry) => recordedDigestMatches(target, entry.sha256))
+      ? "written"
+      : { changed: listed[0].plugin };
+  } catch {
+    return "unrecorded";
+  }
+}
 
 // opencode runs bash-tool commands with its `shell` setting, else /bin/sh on
 // POSIX and COMSPEC (cmd.exe) on Windows. The boundary reads a command the way
@@ -360,13 +440,13 @@ const UNKNOWN_SHELL =
 
 // A request `next` takes from a file instead of the command line, so no shell
 // reads the person's words on the way.
-const REQUEST_FILE = "aidlc/.aidlc-request-text/request.txt";
+const REQUEST_FILE = "aidlc/.aidlc-engine/request-text/request.txt";
 const REQUEST_FILE_STEP =
   "Write the person's request, exactly as they typed it, with your file tool to " +
   `${REQUEST_FILE} in this project, and run the same command with --request-file ${REQUEST_FILE} ` +
   "in place of the request's words. AI-DLC reads the file and removes it.";
 const NEXT_COMMAND = new RegExp(
-  `^(?:aidlc|bun[ \\t]+\\.aidlc/tools/aidlc\\.ts)[ \\t]+${PROJECTED_TRUSTED_NAMESPACE}[ \\t]+orchestrate[ \\t]+next(?:[ \\t]|$)`,
+  `^(?:aidlc|bun[ \\t]+${LAUNCH_OPTIONS_TEXT}\\.aidlc/tools/aidlc\\.ts)[ \\t]+${PROJECTED_TRUSTED_NAMESPACE}[ \\t]+orchestrate[ \\t]+next(?:[ \\t]|$)`,
 );
 const CMD_REQUEST_REFUSAL =
   `A line break or a %NAME% or !NAME! pair cannot reach AI-DLC through cmd.exe. ${REQUEST_FILE_STEP}`;
@@ -415,6 +495,7 @@ function aidlcBashBoundaryViolation(
   command: string,
   allowedEntrypoints: ReadonlySet<string> = shippedAidlcEntrypoints,
   dialect: ShellDialect = "posix",
+  projectDir: string | null = null,
 ): string | null {
   if (/^aidlc(?:[ \t]|$)/.test(command)) {
     if (dialect === "strict") return UNKNOWN_SHELL;
@@ -437,19 +518,30 @@ function aidlcBashBoundaryViolation(
   if (!AIDLC_BUN_PREFIX.test(command)) return null;
   if (dialect === "strict") return UNKNOWN_SHELL;
   const words = directShellWords(command, dialect);
-  const target = words?.[1]?.match(AIDLC_ENTRYPOINT);
-  if (
-    words?.[0] === "bun" &&
-    target &&
-    allowedEntrypoints.has(`${target[1]}/${target[2]}`)
-  ) {
-    return null;
+  const target = words?.[words === null ? 1 : scriptWordIndex(words)]?.match(AIDLC_ENTRYPOINT);
+  if (words?.[0] === "bun" && target) {
+    const entrypoint = `${target[1]}/${target[2]}`;
+    if (allowedEntrypoints.has(entrypoint)) return null;
+    if (projectDir !== null) {
+      const synced = pluginSyncEntry(projectDir, entrypoint);
+      if (synced === "written") return null;
+      // opencode keeps no list of plugins, so the sync is told the plugin's
+      // folder, in the placeholder syncCommand prints when it has none.
+      const sync = (plugin: string) =>
+        `\`${DEFAULT_AIDLC_COMMAND.join(" ")} plugin sync --plugin-root <${plugin}'s folder>\``;
+      return synced === "unrecorded"
+        ? `.aidlc/${entrypoint} is not an installed AI-DLC or plugin file, so it was not run. ` +
+            `Run a shipped tool, or run ${sync("plugin")} to install the plugin's tools.`
+        : `.aidlc/${entrypoint} has changed since the plugin sync installed it, so it was not run. ` +
+            `To keep the change, move the file somewhere else, then run ${sync(synced.changed)} again; ` +
+            "it puts the plugin's own version back.";
+    }
   }
   if (words === null && dialect === "cmd" && NEXT_COMMAND.test(command) && cmdCannotCarry(command)) {
     return CMD_REQUEST_REFUSAL;
   }
   return (
-    "AIDLC bash permission allows one direct invocation of a shipped tool or hook only. " +
+    "AIDLC bash permission allows one direct invocation of an .aidlc tool or hook only. " +
     "Use an unchanged .aidlc entrypoint without chaining, redirection, expansion, or command substitution."
   );
 }
@@ -461,14 +553,7 @@ function applyPatchPaths(args: Record<string, unknown>): string[] {
     (args.patch as string) ??
     (args.command as string) ??
     "";
-  const paths: string[] = [];
-  for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) {
-    paths.push(match[1].trim());
-  }
-  for (const match of patch.matchAll(/^\*\*\* Move to: (.+)$/gm)) {
-    paths.push(match[1].trim());
-  }
-  return Array.from(new Set(paths.filter((p) => p.length > 0)));
+  return Array.from(new Set(patchTargets(patch).map((target) => target.path).filter((p) => p.length > 0)));
 }
 
 type ReviewerCall = {
@@ -541,25 +626,32 @@ function sessionStartHandled(stdout: string): boolean {
   }
 }
 
-export default async ({
+/**
+ * The OpenCode 1 plugin: returns the hook map keyed by V1 hook name. OpenCode 2
+ * does not run it; its `setup` entry (below) feeds V2 events into this same map.
+ * Not exported by name: OpenCode 1 loads every exported function of a plugin
+ * module as a plugin, so the module exports only its default object.
+ */
+async function createV1Adapter({
   client,
   directory,
   aidlcEntrypoints = shippedAidlcEntrypoints,
   aidlcCommand = DEFAULT_AIDLC_COMMAND,
   platform = process.platform,
-}: PluginInput) => {
+}: PluginInput) {
   const runCore = (
     hookFile: string,
     input: Record<string, unknown>,
     _cwd = directory,
   ) => runCoreHook(hookFile, input, directory, aidlcCommand, platform);
 
-  // The rebuild-stage-graph hook's only stdout on this harness is the
-  // engine-error relay: one {"systemMessage": <exact directive.message>} line.
-  // opencode has no hook-to-transcript channel, so the closest human surface is
-  // a TUI toast. It is transient, which is why the opencode conductor skill
-  // still prints the message verbatim as well. A headless `opencode run` has no
-  // TUI: the request may fail and that is fine.
+  // The rebuild-stage-graph hook writes one line, or none: the engine-error
+  // relay ({"systemMessage": <exact directive.message>}, with no note for the
+  // model here) or the setter's say-once note (handModelNote, below). opencode
+  // has no hook-to-transcript channel, so the closest human surface for the
+  // relay is a TUI toast. It is transient, which is why the opencode conductor
+  // skill still prints the message verbatim as well. A headless `opencode run`
+  // has no TUI: the request may fail and that is fine.
   async function showEngineErrorToast(stdout: string): Promise<void> {
     let message: string | null = null;
     try {
@@ -578,6 +670,23 @@ export default async ({
     } catch {
       /* no TUI attached (headless run) - the toast is best-effort */
     }
+  }
+
+  // A PostToolUse note for the model (`hookSpecificOutput.additionalContext`,
+  // the setter's say-once order with its lines) follows the result the model
+  // reads. The TUI draws a bash call from its metadata.output, so the person
+  // does not see it.
+  function handModelNote(stdout: string, output?: { output?: string }): void {
+    if (typeof output?.output !== "string") return;
+    let note: unknown;
+    try {
+      note = (JSON.parse(stdout) as { hookSpecificOutput?: { additionalContext?: unknown } })
+        .hookSpecificOutput?.additionalContext;
+    } catch {
+      return;
+    }
+    if (typeof note !== "string" || note === "") return;
+    output.output = `${output.output.trimEnd()}\n\n${note}`;
   }
 
   // Sessions whose session-start hook reached an active workflow.
@@ -600,6 +709,10 @@ export default async ({
   // What the person typed through /aidlc, by session, set by opencode's own
   // command hook. Only the message carrying the part it added reads it.
   const typedCommands = new Map<string, string>();
+  // The ids of the nudge parts this plugin sent. opencode hands a part to
+  // chat.message with the id it was sent with (1.18.18), so the plugin knows
+  // its own nudge by that, never by its words.
+  const ownNudgeParts = new Set<string>();
   // The shell opencode runs bash-tool commands in, read once from its settings.
   // An unreadable setting reads every command strictly and is asked again.
   let dialect: ShellDialect | null = null;
@@ -682,8 +795,16 @@ export default async ({
       // Another message (a nudge sent at the same moment) leaves it for the command's own.
       if (typed !== null) typedCommands.delete(input.sessionID);
       // Never treat this plugin's own continue-workflow-nudge injection as a human turn.
-      const first = output.parts.find((p) => p.type === "text");
-      if (first?.text?.startsWith(NUDGE_SENTINEL)) return;
+      if (output.parts.some((p) => p.id !== undefined && ownNudgeParts.delete(p.id))) return;
+      // What the person typed is every text part opencode does not mark as its
+      // own: it leads with a synthetic note when an editor's open file or
+      // selection rides the message (opencode in Zed's terminal, or in VS
+      // Code's with the editor extension), and a client may send their words
+      // in more than one part. A message with none forwards its first text
+      // part.
+      const texts = output.parts.filter((p) => p.type === "text");
+      const own = texts.filter((p) => p.synthetic !== true && p.ignored !== true);
+      const said = own.length > 0 ? own.map((p) => p.text ?? "").join("\n") : texts[0]?.text;
       if (!(await isMainSession(input.sessionID))) return;
       sawHumanTurn.add(input.sessionID);
       interrupted.delete(input.sessionID);
@@ -702,15 +823,18 @@ export default async ({
         // Retry on later human turns until an active workflow is available.
         if (sessionStartHandled(result.stdout)) started.add(input.sessionID);
       }
-      await runCore(
+      const recorded = await runCore(
         "aidlc-record-human-turn.ts",
         {
           hook_event_name: "UserPromptSubmit",
           session_id: input.sessionID,
-          prompt: typed ?? first?.text ?? "",
+          prompt: typed ?? said ?? "",
+          // The one line of this hook's that reaches opencode's agent, and only for a typed /aidlc.
+          ...(typed !== null ? { wants_first_step_note: true } : {}),
         },
         directory,
       );
+      if (typed !== null) addFirstStepNote(output.parts, recorded.stdout);
     },
 
     "command.execute.before": async (
@@ -739,7 +863,9 @@ export default async ({
     },
 
     "tool.execute.before": async (
-      input: { tool: string; sessionID: string; callID: string },
+      // `agent` is supplied by OpenCode 2, whose tool events name the calling
+      // agent; OpenCode 1 omits it and the chat.message correlation is used.
+      input: { tool: string; sessionID: string; callID: string; agent?: string },
       output: { args: Record<string, unknown> },
     ) => {
       const args = output.args ?? {};
@@ -769,7 +895,8 @@ export default async ({
               };
             };
             if (parsed.hookSpecificOutput?.updatedInput) {
-              output.args = parsed.hookSpecificOutput.updatedInput;
+              // opencode runs the tool with the object it handed over, not a new one put in output.args.
+              Object.assign(args, parsed.hookSpecificOutput.updatedInput);
             }
           } catch {
             throw new Error(
@@ -778,14 +905,19 @@ export default async ({
           }
         }
       }
-      const namedAgent = sessionAgent.get(input.sessionID);
+      const namedAgent = input.agent ?? sessionAgent.get(input.sessionID);
       const delegatedAgent =
         namedAgent?.startsWith("aidlc-") && namedAgent.endsWith("-agent")
           ? namedAgent
           : null;
       if (input.tool === "bash") {
         const command = (args.command as string) ?? "";
-        const violation = aidlcBashBoundaryViolation(command, aidlcEntrypoints, await currentShellDialect());
+        const violation = aidlcBashBoundaryViolation(
+          command,
+          aidlcEntrypoints,
+          await currentShellDialect(),
+          directory,
+        );
         if (violation) throw new Error(violation);
         // State-transition guard, parallel to the Claude/Kiro/Codex PreToolUse
         // wiring: runtime integrity, and a named worker's lifecycle and routing
@@ -976,6 +1108,8 @@ export default async ({
             hook_event_name: "PostToolUse",
             tool_name: "Write",
             tool_input: { file_path: absolutePath },
+            // The process names only the chat that started last; the write is its own chat's.
+            session_id: await owningSessionOrNone(input.sessionID),
           };
           // audit THEN sensors, mirroring the Claude settings.json order.
           await runCore("aidlc-write-audit-log.ts", payload, directory);
@@ -993,6 +1127,7 @@ export default async ({
         };
         const result = await runCore("aidlc-rebuild-stage-graph.ts", payload, directory);
         await showEngineErrorToast(result.stdout);
+        handModelNote(result.stdout, output);
         return;
       }
       if (tool === "todowrite") {
@@ -1007,6 +1142,7 @@ export default async ({
             hook_event_name: "PostToolUse",
             tool_name: "TaskUpdate",
             tool_input: { status: "in_progress", activeForm: active.content },
+            session_id: await owningSessionOrNone(input.sessionID),
           },
           directory,
         );
@@ -1098,11 +1234,333 @@ export default async ({
       // deliver the continuation's next idle while this promise is pending.
       if (nudgeReason) {
         // Synthetic: the agent reads it, the person's chat does not show it.
+        const id = `prt_${randomUUID()}`;
+        ownNudgeParts.add(id);
         await client.session.prompt({
           path: { id: sessionID },
-          body: { parts: [{ type: "text", text: `${NUDGE_SENTINEL} ${nudgeReason}`, synthetic: true }] },
+          body: { parts: [{ id, type: "text", text: nudgeReason, synthetic: true }] },
         });
       }
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode 2 entry point.
+//
+// OpenCode 2 ignores V1 plugin functions: it reads `id` + `setup(ctx)` from the
+// default export and registers hooks on the context's domains. Rather than
+// fork the hook logic, setup() builds the V1 hook map above over a small
+// client shim and forwards each V2 hook or event to the V1 hook it replaces
+// (live-verified on opencode 2.0.24):
+//
+//   V2 moment                                  → V1 hook driven
+//   ------------------------------------------------------------------------
+//   session.hook("prompt")                     → chat.message
+//   tool.hook("execute.before")                → tool.execute.before
+//   tool.hook("execute.after")                 → tool.execute.after
+//   session.hook("compaction")                 → experimental.session.compacting
+//   event session.execution.succeeded          → event session.idle
+//   event session.execution.interrupted        → event session.error (aborted)
+//   event permission.replied                   → event permission.replied
+//   shell.hook("create.before")                → shell.env
+//
+// V2's shell event carries the command's env but no session, so the shell
+// tool's execute.before (which names the session and fires first) records it
+// per command, and create.before consumes it. A command typed in opencode's
+// own terminal has no tool call ahead of it and names no chat, as on V1.
+//
+// V2 renames built-in tools (shell, subagent, patch); toV1Tool maps them back
+// so the hook map keeps one vocabulary. The nudge is sent with
+// session.synthetic, which V2 never routes through the prompt hook, so it can
+// never be recorded as a human turn.
+//
+// Degradations vs the V1 path (documented in docs/guide/harnesses/opencode.md):
+//   - V2 has no todo tool, so aidlc-sync-workflow-state.ts (todowrite) never
+//     runs; workflow state is still advanced by the engine's own commands.
+//   - V2 has no command.execute.before: the person's chat shows the /aidlc
+//     template. The prompt hook gets it expanded, so typedAidlcArguments
+//     reads what they typed back out of it and the turn records that line.
+//   - There is no TUI toast channel; the conductor skill still prints the
+//     engine-error relay message verbatim.
+//   - The shell setting is not exposed, so the bash boundary reads commands
+//     in the platform's default shell dialect.
+// ---------------------------------------------------------------------------
+
+/** A V2 hook callback; each registration narrows `event` to the shape it reads. */
+export type V2HookCallback = (event: never) => Promise<void> | void;
+
+/** The subset of the OpenCode 2 plugin context this adapter uses. */
+export type V2PluginContext = {
+  location: { directory: string };
+  session: {
+    get(input: { sessionID: string }): Promise<{ parentID?: string } | undefined>;
+    synthetic(input: { sessionID: string; text: string }): Promise<unknown>;
+    hook(name: string, callback: V2HookCallback): Promise<unknown>;
+  };
+  tool: {
+    hook(name: string, callback: V2HookCallback): Promise<unknown>;
+  };
+  /** Absent on hosts older than the shell domain; the override is then skipped. */
+  shell?: {
+    hook(name: string, callback: V2HookCallback): Promise<unknown>;
+  };
+  event: {
+    subscribe(options?: { signal?: AbortSignal }): AsyncIterable<{ type: string; data?: Record<string, unknown> }>;
+  };
+  /** The host's own version, which tells 2.0 to 2.2 from 2.3 and later. */
+  app?: { version?: string };
+};
+
+/** Unit-test seams for the V2 entry point (production passes none). */
+export type V2SetupOptions = Pick<PluginInput, "aidlcEntrypoints" | "aidlcCommand" | "platform">;
+
+const V2_TOOL_NAMES: Record<string, string> = {
+  shell: "bash",
+  subagent: "task",
+  patch: "apply_patch",
+};
+
+function toV1Tool(tool: string): string {
+  return V2_TOOL_NAMES[tool] ?? tool;
+}
+
+/** A session's busy period ending, however it ended. */
+const SESSION_ENDS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
+
+/** The text a V2 tool result carries, as V1's string `output`. */
+function v2ToolOutput(result: unknown): string {
+  const r = result as { output?: { output?: unknown }; content?: Array<{ type?: string; text?: string }> };
+  if (typeof r?.output?.output === "string") return r.output.output;
+  return (r?.content ?? [])
+    .filter((c) => c.type === "text" && typeof c.text === "string")
+    .map((c) => c.text)
+    .join("\n");
+}
+
+type V1Hooks = Awaited<ReturnType<typeof createV1Adapter>>;
+
+// What the person typed after /aidlc, read back from the expanded template
+// OpenCode 2 hands the prompt hook: the installed command file's text before
+// $ARGUMENTS, then their words, then the skill text its shell line prints. Null
+// for any other prompt, or when the command file cannot be read.
+function typedAidlcArguments(text: string, directory: string): string | null {
+  let file: string;
+  try {
+    file = readFileSync(join(directory, ".opencode", "command", "aidlc.md"), "utf-8").replace(/\r\n/g, "\n");
+  } catch {
+    return null;
+  }
+  const frontmatterEnd = file.startsWith("---\n") ? file.indexOf("\n---\n", 4) : -1;
+  const body = frontmatterEnd < 0 ? file : file.slice(frontmatterEnd + "\n---\n".length);
+  const at = body.indexOf("$ARGUMENTS");
+  const prompt = text.replace(/\r\n/g, "\n");
+  if (at <= 0 || !prompt.startsWith(body.slice(0, at))) return null;
+  const rest = prompt.slice(at);
+  const skill = rest.indexOf("\n\n---\nname: aidlc\n");
+  const end = skill >= 0 ? skill : rest.indexOf("\n\n");
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/**
+ * Wire the V1 hook map onto an OpenCode 2 context. Returns the cleanup that
+ * stops the event subscription. Reached through the default export's setup().
+ */
+async function setupV2(
+  ctx: V2PluginContext,
+  options: V2SetupOptions = {},
+): Promise<() => void> {
+  // Parents learned from session.created, so a child is known even before a
+  // session lookup answers.
+  const parents = new Map<string, string | null>();
+  const client: PluginInput["client"] = {
+    session: {
+      get: async ({ path }) => {
+        const known = parents.get(path.id);
+        if (known !== undefined) return { data: known ? { parentID: known } : {} };
+        const info = await ctx.session.get({ sessionID: path.id });
+        if (!info) return {};
+        return { data: info.parentID ? { parentID: info.parentID } : {} };
+      },
+      prompt: async ({ path, body }) => {
+        const text = body.parts.map((p) => p.text).join("\n");
+        return ctx.session.synthetic({ sessionID: path.id, text });
+      },
+    },
+  };
+  // Sessions of shell tool calls waiting for their shell, oldest first per command.
+  const pendingShells = new Map<string, Array<{ callID: string; sessionID: string }>>();
+  const takePendingShell = (command: string): string | undefined => {
+    const queue = pendingShells.get(command);
+    const entry = queue?.shift();
+    if (queue && queue.length === 0) pendingShells.delete(command);
+    return entry?.sessionID;
+  };
+  const dropPendingShell = (command: string, callID: string): void => {
+    const queue = pendingShells.get(command);
+    const at = queue?.findIndex((e) => e.callID === callID) ?? -1;
+    if (queue && at >= 0) queue.splice(at, 1);
+    if (queue && queue.length === 0) pendingShells.delete(command);
+  };
+  // On 2.3 and later a subagent call answers "running" at once and its helper
+  // works on in a session of its own, which the conductor would take as done.
+  // The call is held until that session ends, so the conductor goes on with the
+  // helper's work done and the finish is recorded with what the helper left, as
+  // on opencode 1 and in 2.0 to 2.2, where the call returns when the helper
+  // ends. There a running answer is a background run somebody chose (the
+  // model's `background: true`, or the person moving the work), so it is not
+  // held; nor is a helper that is not AI-DLC's. The person's Esc ends a held
+  // call: the host interrupts it.
+  const holdsHelpers = !/^v?2\.[0-2](\.|$)/.test(ctx.app?.version ?? "");
+  // Sessions seen ending since they were last sent work, and the held calls
+  // waiting for each.
+  const endedSessions = new Set<string>();
+  const heldCalls = new Map<string, Array<(ended: boolean) => void>>();
+  let unloaded = false;
+  const sessionEnded = (sessionID: string): void => {
+    endedSessions.add(sessionID);
+    for (const release of heldCalls.get(sessionID) ?? []) release(true);
+    heldCalls.delete(sessionID);
+  };
+  const runningHelper = (input: Record<string, unknown>, result: unknown): string | null => {
+    const agent = input.agent ?? input.subagent_type;
+    if (!holdsHelpers || unloaded || typeof agent !== "string") return null;
+    if (!agent.startsWith("aidlc-") || !agent.endsWith("-agent")) return null;
+    const r = result as { metadata?: unknown; output?: unknown } | undefined;
+    for (const answer of [r?.metadata, r?.output]) {
+      const { status, sessionID } = (answer ?? {}) as { status?: unknown; sessionID?: unknown };
+      if (status === "running" && typeof sessionID === "string" && sessionID !== "") return sessionID;
+    }
+    return null;
+  };
+  /** True once the helper's session has ended; false when the plugin unloads first. */
+  const helperEnd = (sessionID: string): Promise<boolean> => {
+    if (endedSessions.has(sessionID)) return Promise.resolve(true);
+    return new Promise((resolve) => heldCalls.set(sessionID, [...(heldCalls.get(sessionID) ?? []), resolve]));
+  };
+  const hooks: V1Hooks = await createV1Adapter({
+    client,
+    directory: ctx.location.directory,
+    ...options,
+  });
+
+  await ctx.session.hook("prompt", async (event: {
+    sessionID: string;
+    prompt: { text?: string };
+  }) => {
+    const text = event.prompt?.text ?? "";
+    const parts: ChatPart[] = [{ type: "text", text }];
+    const args = typedAidlcArguments(text, ctx.location.directory);
+    if (args !== null) {
+      await hooks["command.execute.before"]({ command: "aidlc", sessionID: event.sessionID, arguments: args }, { parts });
+    }
+    await hooks["chat.message"]({ sessionID: event.sessionID }, { parts });
+  });
+
+  await ctx.tool.hook("execute.before", async (event: {
+    tool: string;
+    sessionID: string;
+    id: string;
+    agent?: string;
+    input: Record<string, unknown>;
+  }) => {
+    // A follow-up to a helper starts a new round of its work: its last end is not this one.
+    const followUp = event.input?.sessionID;
+    if (event.tool === "subagent" && typeof followUp === "string") endedSessions.delete(followUp);
+    const output = { args: event.input ?? {} };
+    await hooks["tool.execute.before"](
+      { tool: toV1Tool(event.tool), sessionID: event.sessionID, callID: event.id, agent: event.agent },
+      output,
+    );
+    if (output.args !== event.input) event.input = output.args;
+    const command = output.args?.command;
+    if (event.tool === "shell" && typeof command === "string") {
+      const queue = pendingShells.get(command) ?? [];
+      queue.push({ callID: event.id, sessionID: event.sessionID });
+      pendingShells.set(command, queue);
+    }
+  });
+
+  await ctx.tool.hook("execute.after", async (event: {
+    tool: string;
+    sessionID: string;
+    id: string;
+    input: Record<string, unknown>;
+    status: "completed" | "error";
+    result?: unknown;
+  }) => {
+    const tool = toV1Tool(event.tool);
+    // A shell call that never reached a shell must not name the next one.
+    if (event.tool === "shell" && typeof event.input?.command === "string") {
+      dropPendingShell(event.input.command, event.id);
+    }
+    // A failed write changed nothing to audit; a failed subagent still ended.
+    if (event.status !== "completed" && tool !== "task") return;
+    const helper = tool === "task" && event.status === "completed" ? runningHelper(event.input ?? {}, event.result) : null;
+    // Unloaded before the helper was seen ending: its finish is not known, so none is recorded.
+    if (helper !== null && !(await helperEnd(helper))) return;
+    await hooks["tool.execute.after"](
+      { tool, sessionID: event.sessionID, callID: event.id, args: event.input ?? {} },
+      { output: v2ToolOutput(event.result) },
+    );
+  });
+
+  await ctx.shell?.hook("create.before", async (event: {
+    command: string;
+    cwd: string;
+    env: Record<string, string>;
+  }) => {
+    const sessionID = takePendingShell(event.command);
+    if (!sessionID || !event.env) return;
+    await hooks["shell.env"]({ cwd: event.cwd, sessionID }, { env: event.env });
+  });
+
+  await ctx.session.hook("compaction", async (event: { sessionID: string }) => {
+    await hooks["experimental.session.compacting"]({ sessionID: event.sessionID });
+  });
+
+  const controller = new AbortController();
+  void (async () => {
+    try {
+      for await (const ev of ctx.event.subscribe({ signal: controller.signal })) {
+        const data = ev.data ?? {};
+        const sessionID = typeof data.sessionID === "string" ? data.sessionID : "";
+        if (!sessionID) continue;
+        if (SESSION_ENDS.has(ev.type)) sessionEnded(sessionID);
+        if (ev.type === "session.created") {
+          parents.set(sessionID, typeof data.parentID === "string" ? data.parentID : null);
+        } else if (ev.type === "session.execution.succeeded") {
+          await hooks.event({ event: { type: "session.idle", properties: { sessionID } } });
+        } else if (ev.type === "session.execution.interrupted") {
+          await hooks.event({
+            event: { type: "session.error", properties: { sessionID, error: { name: "MessageAbortedError" } } },
+          });
+        } else if (ev.type === "permission.replied") {
+          await hooks.event({ event: { type: "permission.replied", properties: { sessionID, reply: data.reply } } });
+        }
+      }
+    } catch {
+      /* the stream ends when the plugin unloads */
+    } finally {
+      // No helper end can be seen now: held calls go, and later ones are not held.
+      unloaded = true;
+      for (const releases of heldCalls.values()) for (const release of releases) release(false);
+      heldCalls.clear();
+    }
+  })();
+  return () => controller.abort();
+}
+
+// One default export serves both hosts: OpenCode 1 (1.18.29+) calls server(),
+// OpenCode 2 calls setup(). OpenCode 1.18 also calls setup() with a partial
+// context that has no tool or session domain; setup() returns early there so
+// the V1 hooks never run twice.
+export default {
+  id: "aidlc",
+  // `options` is a unit-test seam; OpenCode passes only the context.
+  async setup(ctx: V2PluginContext, options?: V2SetupOptions): Promise<(() => void) | undefined> {
+    if (typeof ctx?.tool?.hook !== "function" || typeof ctx?.session?.hook !== "function") return undefined;
+    return setupV2(ctx, options);
+  },
+  server: createV1Adapter,
 };
