@@ -1114,7 +1114,8 @@ the approved version was put back and a stage was made with the turned-down text
 before the answer came, that step names the first such stage: it stays as it is,
 and the builder can ask to have it redone with the approved version. What was
 pushed or merged before the answer stays as it was built. If the builder pushes
-with their own text still in that input, the lead hears it once.
+with a copy of that input that is not the same as the lead's text, the lead
+hears it once.
 
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
@@ -2576,7 +2577,8 @@ audit batch with `Key`, `Old`, `New`, `Source`, and `Person Reply` (their
 whole message) and `Message Id` when they asked for an off.
 `Old` is the previously saved value (raw text if invalid; the scope default
 when no line existed), not a value forced off by an environment kill switch.
-The audit keys are `sensors`, `learnings`, and `summary_confirmation`; a command
+The audit keys are `sensors`, `learnings`, `summary_confirmation`,
+`plan_approval`, and `collaborators`; a command
 records `Source: command` and the person's typed switch records `Source: you`.
 A command that repeats the person's own choice is a no-op and keeps `set by
 you`. A creation flag such as `intent-create --learnings off` also records
@@ -2623,6 +2625,7 @@ following sets all three ceremonies and Guard Policy together:
 | `AIDLC_DISABLE_LEARNINGS` | Learnings |
 | `AIDLC_DISABLE_SUMMARY_CONFIRMATION` | Summary Confirmation |
 | `AIDLC_DISABLE_PLAN_APPROVAL_GUARD` | Plan Approval (also over a memory Guard Policy strict lock) |
+| `AIDLC_DISABLE_COLLABORATORS` | Collaborators |
 
 Any other value does not force the policy off. These switches can also be
 recorded explicitly through the native config bypass interface:
@@ -2631,15 +2634,20 @@ recorded explicitly through the native config bypass interface:
 aidlc config flags --bypass AIDLC_DISABLE_SENSORS --local --yes
 aidlc config flags --bypass AIDLC_DISABLE_LEARNINGS --local --yes
 aidlc config flags --bypass AIDLC_DISABLE_SUMMARY_CONFIRMATION --local --yes
+aidlc config flags --bypass AIDLC_DISABLE_COLLABORATORS --local --yes
 aidlc config flags --show
 ```
 
 Use `--project` instead of `--local` to share the recorded switch with the
-project. Real environment variables take precedence over recorded config flags.
+project. AI-DLC 2.12.0 and older do not know `AIDLC_DISABLE_COLLABORATORS` and
+stop at a settings file that names it, so share that one once every teammate has
+updated; the command says so when you record it. Real environment variables take
+precedence over recorded config flags.
 Where a switch's variable is set to anything but `1` (the editor or CLI the
 check runs in), the switch you record does not turn its check off there; when it
 is set where you run `config flags --bypass`, the command says so for each check
-but sensors, learnings and usage tracking, instead of saying the check is off.
+but sensors, learnings, collaborators and usage tracking, instead of saying the
+check is off.
 Recording or clearing a switch changes only that settings file (and AI-DLC's
 gitignored note of how it was set,
 `aidlc/.aidlc-engine/sessions/recorded-switches.json`) and refreshes no harness files,
@@ -4341,9 +4349,10 @@ Pre-set the implicit scope for a project. The resolver reads the real environmen
 
 ### Ceremony kill switches
 
-`AIDLC_DISABLE_SENSORS`, `AIDLC_DISABLE_LEARNINGS`, and
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION` each force the matching ceremony `off`
-when set to exactly `1`. They override per-intent and scope settings without
+`AIDLC_DISABLE_SENSORS`, `AIDLC_DISABLE_LEARNINGS`,
+`AIDLC_DISABLE_SUMMARY_CONFIRMATION`, `AIDLC_DISABLE_PLAN_APPROVAL_GUARD`, and
+`AIDLC_DISABLE_COLLABORATORS` each force the matching ceremony `off` when set to
+exactly `1`. They override per-intent and scope settings without
 rewriting the state file. See [Ceremony controls](#aidlc-sensors-learnings-summary-confirmation-ceremony-controls)
 for the precedence, defaults, and recordable `aidlc config flags --bypass` forms.
 

@@ -626,7 +626,7 @@ Keep a copy of your version before you take the shipped one with `--force`.
 
 ## Tool Permissions
 
-The `permissions.allow` list in `.claude/settings.json` pre-approves Claude Code tools so workflows run without per-call permission prompts. In a project set up with a native install, it begins (46 entries in all):
+The `permissions.allow` list in `.claude/settings.json` pre-approves Claude Code tools so workflows run without per-call permission prompts. In a project set up with a native install, it begins (47 entries in all):
 
 ```json
 "permissions": {
@@ -650,9 +650,9 @@ Claude Code 2.1.296 names them when it first asks whether you trust the folder (
  Accessing workspace:
  /home/you/inventory-api
  ...
- ! This folder pre-approves 46 tool permissions in .claude/settings.json:
+ ! This folder pre-approves 47 tool permissions in .claude/settings.json:
    WebSearch, Edit(/**), Bash(aidlc engine *), Bash(aidlc doctor), Bash(aidlc doctor --verbose),
- Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 38 more
+ Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 39 more
  These will apply without asking. Only proceed if you trust this configuration.
  Security guide
  > No, exit

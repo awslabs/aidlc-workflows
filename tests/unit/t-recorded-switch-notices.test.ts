@@ -416,7 +416,9 @@ describe("a check switched off for the project is always said, never refused", (
 
   test("switches that take no decision from the person, and ones the environment decides, stay quiet", () => {
     const proj = project();
-    writeLocal(proj, ["AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING"]);
+    writeLocal(proj, [
+      "AIDLC_DISABLE_COLLABORATORS", "AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING",
+    ]);
     expect(switchesOffLines(proj, NONE)).toEqual([]);
     writeLocal(proj, [NAME]);
     expect(switchesOffLines(proj, { [NAME]: "1" })).toEqual([]);
@@ -429,7 +431,9 @@ describe("a check switched off for the project is always said, never refused", (
       expect(settingPurpose(PERSON_CHECK_SWITCH_LABELS[name] ?? name), name).not.toBe("");
     }
     expect(RECORDABLE_PROJECT_BYPASSES.filter((name) => PERSON_CHECK_SWITCH_LABELS[name] === undefined).sort())
-      .toEqual(["AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING"]);
+      .toEqual([
+        "AIDLC_DISABLE_COLLABORATORS", "AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING",
+      ]);
   });
 
   test("a damaged record changes only the words, never whether the switch counts", () => {

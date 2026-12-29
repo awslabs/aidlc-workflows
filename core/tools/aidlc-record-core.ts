@@ -162,6 +162,40 @@ export function docsRoot(projectDir: string, intent?: string, space?: string): s
   return resolved.dir ?? spaceRecordRoot(projectDir, resolved.space);
 }
 
+// Contribution-file evidence is owed only by the contribution-producing
+// topologies (subagent hub-and-spoke, mob mesh) AND only when the stage
+// actually has collaborators this run. Callers pass a node whose
+// `support_agents` is already the effective list (collaborators switch
+// applied), so an empty list, a lead-only run, owes nothing. Equivalent to
+// the historical "mob always, subagent-with-supports" form for the authored
+// graph (every authored mob has supports), but correct when the switch empties
+// the list. Pipeline owes link receipts, not contribution files, so it is out.
+export function requiresEnsembleEvidence(node: { mode?: string; support_agents?: readonly string[] }): boolean {
+  return (node.mode === "mob" || node.mode === "subagent") &&
+    (node.support_agents ?? []).length > 0;
+}
+
+// Where a stage's collaborators each write their note, `<agent>.md`.
+export function collaboratorNotesDir(recordDir: string, phase: string, slug: string): string {
+  return join(recordDir, phase, slug, "contributions");
+}
+
+export function collaboratorNotePath(notesDir: string, agent: string): string {
+  return join(notesDir, `${agent}.md`);
+}
+
+// At an open gate only (supportAgentsAtOpenGate): the gate of a stage that owes
+// notes opened with one of every declared collaborator or, for a lead that worked
+// alone, with none. With some of them there this cannot say, and answers no.
+export function notesSayLeadAlone(
+  projectDir: string,
+  stage: { slug: string; phase?: string; mode?: string; support_agents?: readonly string[] },
+): boolean {
+  if (!stage.phase || !requiresEnsembleEvidence(stage)) return false;
+  const notes = collaboratorNotesDir(docsRoot(projectDir), stage.phase, stage.slug);
+  return !(stage.support_agents ?? []).some((agent) => existsSync(collaboratorNotePath(notes, agent)));
+}
+
 // All record-local framework state lives here. Review audit references retain
 // their exact legacy paths; sensors, hook health, and summary authorizations
 // have read-only directory fallbacks, and source-review snapshots fall back per
