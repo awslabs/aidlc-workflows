@@ -2094,6 +2094,10 @@ export function openAfterLastReview(
   if (stage.phase !== "construction" || isTeamUnitOwnership(stateContent)) return null;
   const context = readReviewArtifactContexts(projectDir, stage, unit).find(({ verdict }) => verdict === "NOT-READY");
   if (context === undefined) return null;
+  const unread = context.findingsText !== undefined;
+  const open = context.findings.filter(findingIsOpen);
+  const points = unread ? [] : open.filter(({ severity }) => canonicalSeverity(severity) !== "Minor");
+  if (points.length === 0 && !unread && (open.length > 0 || context.incompleteReview === true)) return null;
   const approval = sortAttemptEvents(readAuditShardEvents(projectDir)).findLast((event) =>
     event.event === "GATE_APPROVED" && gateAppliesToScope(event, stage.slug, unit) &&
     reviewedBefore(projectDir, stage, context, event)
@@ -2103,10 +2107,6 @@ export function openAfterLastReview(
       ? !isAutonomousConstructionDecision(stateContent, stage.phase)
       : approvalDecider(approval) === "person"
   ) return null;
-  const unread = context.findingsText !== undefined;
-  const open = context.findings.filter(findingIsOpen);
-  const points = unread ? [] : open.filter(({ severity }) => canonicalSeverity(severity) !== "Minor");
-  if (points.length === 0 && !unread && (open.length > 0 || context.incompleteReview === true)) return null;
   return { points, review: reviewToRead(projectDir, context) };
 }
 
@@ -2136,11 +2136,21 @@ interface StageLeftOpen extends LeftOpen {
   at: number;
 }
 
+const isNotReady = (row: AuditShardEvent | undefined): boolean =>
+  row?.event === "REVIEW_COMPLETED" && auditBlockField(row.block, "Verdict") === "NOT-READY";
+
 // Every stage of this work that Construction finished so, in the order they
 // finished: a Unit's by its UNIT_COMPLETED row, one built side by side by the
-// approval AI-DLC gave its batch.
-function stagesLeftOpen(projectDir: string, stateContent: string): StageLeftOpen[] {
-  const audit = readAuditShardEvents(projectDir);
+// approval AI-DLC gave its batch. `asked` leaves stages out by their own row. A
+// review list is read only where the last verdict that counts for it
+// (pairedReviewCompletions) is NOT-READY: each reading opens the whole audit
+// again.
+function stagesLeftOpen(
+  projectDir: string,
+  stateContent: string,
+  asked: (finished: AuditShardEvent) => boolean = () => true,
+): StageLeftOpen[] {
+  const audit = sortAttemptEvents(readAuditShardEvents(projectDir));
   const unitMajor = unitMajorLifecycleMode(projectDir);
   const finished = loadStageGraph()
     .filter((stage) => stage.phase === "construction" && stage.for_each === "unit-of-work" && stage.reviewer)
@@ -2149,12 +2159,11 @@ function stagesLeftOpen(projectDir: string, stateContent: string): StageLeftOpen
       for (const row of currentUnitLifecycleRows(projectDir, "", stage.slug, unitMajor, audit, stateContent)) {
         last.set(row.unit, { ...row, timestamp: row.ts });
       }
-      const floor = latestMainWorkflowStageRunFloorForProject(projectDir, stage.slug);
       for (const row of audit) {
         if (
           row.event !== "GATE_APPROVED" || auditBlockField(row.block, "Autonomous") !== "true" ||
-          auditBlockField(row.block, "Checkpoint") !== "swarm-batch" ||
-          auditBlockField(row.block, "Stage") !== stage.slug || auditBlockField(row.block, "Run floor") !== floor
+          auditBlockField(row.block, "Checkpoint") !== "swarm-batch" || auditBlockField(row.block, "Stage") !== stage.slug ||
+          auditBlockField(row.block, "Run floor") !== latestMainWorkflowStageRunFloorForProject(projectDir, stage.slug)
         ) continue;
         for (const unit of gateUnits(row) ?? []) last.set(unit, row);
       }
@@ -2162,7 +2171,13 @@ function stagesLeftOpen(projectDir: string, stateContent: string): StageLeftOpen
         row.event === "UNIT_COMPLETED" || row.event === "GATE_APPROVED" ? [{ ...row, stage, unit }] : []
       );
     });
+  const verdicts = new Map<string, Map<string, AuditShardEvent>>();
   return sortAttemptEvents(finished).flatMap(({ stage, unit, ...row }) => {
+    if (!asked(row)) return [];
+    const last = verdicts.get(stage.slug) ??
+      new Map(pairedReviewCompletions(projectDir, stage).map((pair) => [pair.unit, pair.event]));
+    verdicts.set(stage.slug, last);
+    if (!isNotReady(last.get(unit))) return [];
     const left = openAfterLastReview(projectDir, stateContent, stage, unit);
     return left === null ? [] : [{ ...left, stage, unit, finished: row, at: Date.parse(row.timestamp) }];
   });
@@ -2251,9 +2266,11 @@ export function keepLeftOpenLineAtPickUp(projectDir: string, chat: string): void
     const firstRow = (id: string): AuditShardEvent | undefined =>
       rows.find((row) => CHAT_ROWS.has(row.event) && auditBlockField(row.block, "Session") === id);
     const here = firstRow(chat);
-    if (here === undefined || selectedRecordIsFinished(projectDir, resolveWorkflowSelection(projectDir, { bind: false }))) return;
-    const open = stagesLeftOpen(projectDir, readFileSync(stateFilePath(projectDir), "utf-8"))
-      .filter(({ finished }) => attemptEventDefinitelyBefore(finished, here));
+    // Asked at every step: with no NOT-READY before this chat there is nothing to look for.
+    if (here === undefined || !rows.some((row) => isNotReady(row) && attemptEventDefinitelyBefore(row, here))) return;
+    if (selectedRecordIsFinished(projectDir, resolveWorkflowSelection(projectDir, { bind: false }))) return;
+    const open = stagesLeftOpen(projectDir, readFileSync(stateFilePath(projectDir), "utf-8"),
+      (finished) => attemptEventDefinitelyBefore(finished, here));
     if (open.length === 0) return;
     const heard = chatsThatHeard(projectDir, isLeftOpenLine).filter(({ said }) => said)
       .map(({ chat: other, waitsSince }) => ({ from: firstRow(other), waitsSince }));

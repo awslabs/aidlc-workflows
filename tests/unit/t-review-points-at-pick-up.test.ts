@@ -16,7 +16,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seededAuditDir, seededStateFile } from "../harness/fixtures.ts";
-import { atStage, chatEnv, completes, CRITICAL, drop, FIRST, HERE, hook, humanTurn, kept, logged, MAJOR, next, notices, pointRows, proj, project, reviewPass, SECOND, SESSION, shellHook, shows, status, TERMINAL, tick } from "../harness/review-points-run.ts";
+import { atStage, chatEnv, completes, CRITICAL, drop, FIRST, HERE, hook, humanTurn, kept, logged, MAJOR, next, notices, pointRows, proj, project, repair, reviewPass, SECOND, SESSION, shellHook, shows, status, TERMINAL, tick } from "../harness/review-points-run.ts";
 import { oneLine, type Place, severalLine } from "../harness/review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, findStageBySlug, readAuditShardEvents, sessionsDir } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -278,6 +278,28 @@ describe("t-review-points-at-pick-up: what stays silent, and where the once has 
     expect(readAuditShardEvents(proj)).toHaveLength(rows.length + 1);
     expect(step(B)).toEqual([]);
     expect(picksUp(C)).toEqual([lineOf(HERE)]);
+  });
+
+  // The check is asked at every step, so a review is read only where the last
+  // verdict that counts for the stage is NOT-READY. A row that answers no request
+  // of a review does not count, as for every other reader of the reviews.
+  test("which review is read: a stage that ended READY stays out, and a later row that answers no request hides nothing", () => {
+    project();
+    opens(A);
+    writes(A);
+    atStage();
+    reviewPass(proj, 1, "NOT-READY", [MAJOR]);
+    repair(proj);
+    reviewPass(proj, 2, "READY", [], { prior: [["R-01", "Fixed"]] });
+    completes();
+    atStage(NFR);
+    reviewPass(proj, 1, "NOT-READY", [CRITICAL], { at: NFR });
+    appendAuditEntry("REVIEW_COMPLETED", { Stage: NFR.stage, Unit: NFR.unit, Verdict: "READY" }, proj);
+    completes(NFR);
+    expect(step(A)).toEqual([lineOf(NFR)]);
+    writes(A);
+    expect(picksUp(B)).toEqual([lineOf(NFR)]);
+    expect(pointRows(status(inChat(B)))).toHaveLength(1);
   });
 
   test("finished work is not picked up", () => {
