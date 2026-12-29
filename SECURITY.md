@@ -28,6 +28,6 @@ a project a person builds *with* AI-DLC belongs to that project, not here.
 
 ## Handling
 
-A maintainer triages the report privately;
+AWS Security triages the report privately;
 a fix and any advisory are coordinated through the AWS process above before
 public disclosure.
