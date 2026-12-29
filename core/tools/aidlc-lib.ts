@@ -29029,8 +29029,9 @@ export function answeredBeforeShownStep(
 // the stage's questions and answers on record, each in order and never paired:
 // which reply answers which question is the agent's to read. Nothing here
 // reads meaning into them. A stage already at its gate, or a reply whose
-// message is no longer on record whole, gives none; a turn that names no
-// message (an older release's record) is left out.
+// message is no longer on record, gives none; one the record cut gives its kept
+// part, for the caller to make whole; a turn that names no message (an older
+// release's record) is left out.
 // `messageIds` holds the id of each reply's message, in the order of `replies`.
 export function keptRepliesSinceStageStart(
   projectDir: string,
@@ -29074,7 +29075,7 @@ export function keptRepliesSinceStageStart(
     const id = auditBlockField(row.block, "Message Id");
     if (id === null) continue;
     const message = readMessage(projectDir, id);
-    if (message === null || message.cut === true) return null;
+    if (message === null) return null;
     const said = message.picker !== null
       ? message.picker.flatMap(({ reply }) => (reply === null ? [] : [personsWordsText(reply)]))
       : message.words === null ? [] : [personsWordsText(message.words)];
