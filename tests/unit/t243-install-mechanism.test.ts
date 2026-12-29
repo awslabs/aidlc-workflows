@@ -2070,11 +2070,11 @@ describe("t243 project initialization", () => {
     ], project);
     expect(switched.status, switched.stdout + switched.stderr).toBe(0);
     expect(trust()).toBeUndefined();
-    const note = /The trust review recorded for kiro-v2 does not carry to kiro; once switched, review it again with `([^`]+)`\./.exec(
+    const note = /The trust acknowledgement recorded for kiro-v2 does not carry to kiro; once switched, record it again with `([^`]+)`\./.exec(
       switched.stdout,
     );
     expect(note?.[1]).toEndWith(" config trust --harness kiro");
-    // The command it names records the review as printed.
+    // The command it names records it as printed.
     const reviewed = runPrinted(`${note?.[1]} --acknowledge --yes`, project);
     expect(reviewed.status, reviewed.stdout + reviewed.stderr).toBe(0);
     expect(trust()).toEqual({ schemaVersion: 1, reviewed: true });

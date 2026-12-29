@@ -1766,7 +1766,8 @@ function diagnosticHelp(section: DiagnosticSection): string {
       ]
     : [
         heading("Trust answers:", out),
-        "  --acknowledge",
+        // A chat words the choice it offers from this line and the title below, and it is shown no allowlist.
+        "  --acknowledge   Record that you have seen the trust status; no trust setting or permission changes",
         "  --kiro-workflows <on|off>   Kiro IDE: turn Kiro's Workflows feature on or off, a Kiro setting for all your projects (while it is on, AI-DLC's reviews and helpers do not run)",
         "  --kiro-cli-workflows <on|off>  Kiro CLI: turn Kiro CLI's Workflows feature on or off, a Kiro CLI setting for all your projects (while it is on, AI-DLC's reviews and helpers do not run)",
         "  --kiro-terminal powershell  Kiro IDE on Windows: set Kiro's default terminal to PowerShell, a Kiro setting for all your projects (in Command Prompt, AI-DLC's commands can split your words)",
@@ -1779,7 +1780,7 @@ function diagnosticHelp(section: DiagnosticSection): string {
       ? "Check and record the non-interactive hook runtime"
       : section === "providers"
       ? "Record model-provider choices and pending manual actions"
-      : "Review host trust and command allowlists",
+      : "Check host trust and record that you have seen its status",
     "",
     heading("USAGE", out),
     `  ${cmd(`${invoke} config ${section} [flags]`, out)}`,
@@ -2038,7 +2039,7 @@ function showDiagnosticSection(
     const status = data as unknown as ReturnType<typeof trustStatus> & {
       record: TrustRecord | null;
     };
-    output += `  Allowlist reviewed: ${status.record?.reviewed === true ? "yes" : "not recorded"}\n`;
+    output += `  Trust acknowledged: ${status.record?.reviewed === true ? "yes" : "not recorded"}\n`;
     if (status.kiroWorkflows?.settingsPath) {
       const workflows = status.kiroWorkflows.readable === false
         ? "could not be read"
@@ -2825,7 +2826,7 @@ function diagnosticSummary(
   return {
     lines: [
       next
-        ? "  Trust        recorded allowlist review acknowledgement"
+        ? "  Trust        recorded your acknowledgement"
         : "  Trust        reset recorded acknowledgement",
     ],
     notes: ["Trust seeds and permission rules were not regenerated or modified."],
@@ -3173,7 +3174,7 @@ function setupMapRows(
         : "no Copilot CLI trust issue"
     }; in VS Code, check the folder is trusted and Chat: Use Hooks is on`
     : records.trust?.reviewed
-    ? "review acknowledged"
+    ? "acknowledged"
     : "no unmet host trust";
   const providerDetail = !providerManaged
     ? `model access comes with ${projectionProductName(root, distribution)}; nothing for AI-DLC to configure`
@@ -7196,7 +7197,7 @@ function prepareRefreshSource(
     }
     if (rowChanged && current.trust !== undefined && prior) {
       notes.push(
-        `The trust review recorded for ${typedHarnessName(prior.distribution)} does not carry to ${typedHarnessName(descriptor.distribution)}; once switched, review it again with ` +
+        `The trust acknowledgement recorded for ${typedHarnessName(prior.distribution)} does not carry to ${typedHarnessName(descriptor.distribution)}; once switched, record it again with ` +
           `\`${configInvocationFor(projectDir)} config trust --harness ${afterRunNamer(projectDir, descriptor.harnessDir)(descriptor.distribution)}${projectTarget(projectDir)}\`.`,
       );
     }
@@ -12790,8 +12791,8 @@ function recordChangeLines(projectDir: string, context: DiagnosticsMutationConte
     }
   }
   if (context.next === null && context.section === "trust") {
-    // --acknowledge records a review, so it is the undo only when one was
-    // recorded before.
+    // --acknowledge records an acknowledgement, so it is the undo only when one
+    // was recorded before.
     return (context.previous as TrustRecord).reviewed === true
       ? [`Cleared the trust answer in ${file}. To undo: ${command(["--acknowledge"])}`]
       : [`Cleared the trust answer in ${file}.`];
