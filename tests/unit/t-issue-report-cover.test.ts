@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -27,18 +27,20 @@ function folder(safe: object): string {
 }
 const run = (script: string, out: string) => spawnSync(process.execPath, [join(SCRIPTS, script), "--out", out], { encoding: "utf8" });
 
+const ONE_TOOL = {
+  window: { since: "2026-10-29T00:00:00.000Z", until: "2026-10-30T00:00:00.000Z", lastAidlcActivity: null, notes: [] },
+  environment: { os: "darwin 25.6.0 arm64", tools: { "kiro-ide": { version: "1.4.13", source: "person" } }, toolsUsed: ["kiro-ide"], toolsNamed: ["kiro-ide"], versionsMissing: [] },
+  trees: [],
+  intents: [],
+  audit: { rows: [{ seq: 1, ts: null, event: "UNIT_STARTED", intent: "<intent-1>", fields: [["Unit", "<unit-1>"], ["Context", "<custom-unit-2> > <custom-unit-1>"]] }] },
+  transcripts: [],
+  doctor: { ran: false, findings: [], note: "skipped (--no-doctor)" },
+  hooks: { drops: [] },
+  knownGaps: ["<project>"],
+};
+
 test("the cover names a tool the person named, counts each label once, and passes the check", () => {
-  const out = folder({
-    window: { since: "2026-10-29T00:00:00.000Z", until: "2026-10-30T00:00:00.000Z", lastAidlcActivity: null, notes: [] },
-    environment: { os: "darwin 25.6.0 arm64", tools: { "kiro-ide": { version: "1.4.13", source: "person" } }, toolsUsed: ["kiro-ide"], toolsNamed: ["kiro-ide"], versionsMissing: [] },
-    trees: [],
-    intents: [],
-    audit: { rows: [{ seq: 1, ts: null, event: "UNIT_STARTED", intent: "<intent-1>", fields: [["Unit", "<unit-1>"], ["Context", "<custom-unit-2> > <custom-unit-1>"]] }] },
-    transcripts: [],
-    doctor: { ran: false, findings: [], note: "skipped (--no-doctor)" },
-    hooks: { drops: [] },
-    knownGaps: ["<project>"],
-  });
+  const out = folder(ONE_TOOL);
   expect(run("cover.ts", out).status).toBe(0);
   const cover = readFileSync(join(out, "aidlc-issue-report.md"), "utf8");
   expect(cover).toContain("- kiro-ide: 1.4.13 (from the person) (named by the person; no chat log showed the run in it)");
@@ -77,4 +79,14 @@ test("an entry holding its own line break is one cover line, so a line taken out
   const cover = readFileSync(join(out, "aidlc-issue-report.md"), "utf8");
   expect(cover).toContain("- The first part and the second part");
   expect(cover).toContain("- A third and a fourth and a fifth");
+});
+
+// A file symlink needs a privilege on Windows; the folder case runs there in t-issue-report-finish.
+test.skipIf(process.platform === "win32")("a report folder whose cover is a link is refused, and the file it points at is not written", () => {
+  const out = folder(ONE_TOOL);
+  const own = join(mkdtempSync(join(tmpdir(), "cover-own-")), "notes.md");
+  writeFileSync(own, "the person's own notes\n");
+  symlinkSync(own, join(out, "aidlc-issue-report.md"));
+  expect(run("cover.ts", out).status).toBe(2);
+  expect(readFileSync(own, "utf8")).toBe("the person's own notes\n");
 });

@@ -104,7 +104,7 @@ function heartbeats(dir: string, found: string[] = []): string[] {
 
 /** A day later: the message store has pruned, and every heartbeat is that old. */
 function aDayLater(proj: string): void {
-  rmSync(join(proj, "aidlc", ".aidlc-sessions", "messages"), { recursive: true, force: true });
+  rmSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "messages"), { recursive: true, force: true });
   const old = new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
   for (const path of heartbeats(join(proj, "aidlc"))) writeFileSync(path, old);
 }
@@ -191,6 +191,24 @@ describe("t-plan-question-waits-for-the-person", () => {
     const env = chatEnv(proj, SESSION);
     const ask = planQuestion(proj, env);
     picked(proj, SESSION, 'Go ahead with the "bugfix" plan');
+    expect(startsWork(next(proj, answerArgs(ask.confirm_command), env))).toBe(true);
+  });
+
+  // With Claude Code's question auto-continue timeout on, the plan question's
+  // box closes by itself when the person is away and the agent is told to go on
+  // by its own judgment. Nobody picked a plan, so none starts.
+  test("a Claude Code plan question box that ran out answers nothing: no plan starts until the person replies", () => {
+    proj = fresh();
+    const env = chatEnv(proj, SESSION);
+    const ask = planQuestion(proj, env);
+    const questions = [{ question: "Which plan?", header: "Plan", multiSelect: false,
+      options: [{ label: 'Go ahead with the "bugfix" plan' }, { label: "Use a different plan" }] }];
+    hook(proj, SESSION, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions },
+      tool_response: { questions, answers: {}, annotations: {}, afkTimeoutMs: 60000 },
+    });
+    expect(waits(next(proj, answerArgs(ask.confirm_command), env))).toBe(true);
+    typed(proj, SESSION, "1");
     expect(startsWork(next(proj, answerArgs(ask.confirm_command), env))).toBe(true);
   });
 

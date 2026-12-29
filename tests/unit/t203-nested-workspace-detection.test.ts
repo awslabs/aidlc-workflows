@@ -69,7 +69,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createTestProject } from "../harness/fixtures.ts";
-import { detectWorkspace } from "../../dist/claude/.claude/tools/aidlc-utility.ts";
+import { detectWorkspace, LANG_BY_EXT } from "../../dist/claude/.claude/tools/aidlc-utility.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -342,6 +342,68 @@ describe("t203 nested-project detection (bounded recursive fallback)", () => {
     const terragrunt = tmp();
     put(terragrunt, ["live", "prod", "terragrunt.hcl"], "include \"root\" {}\n");
     expect(detectWorkspace(terragrunt).projectType).toBe("Brownfield");
+  });
+
+  // A project whose code is scripts (an installer, ops tooling, an admin
+  // module) is existing code, named by its language.
+  test("scripts are code: shell and PowerShell -> Brownfield, language named", () => {
+    const sh = tmp();
+    put(sh, ["f2c.sh"], '#!/bin/sh\necho "scale=2; ($1-32)*5/9" | bc\n');
+    put(sh, ["test.sh"], '#!/bin/sh\n[ "$(sh f2c.sh 212)" = "100.00" ]\n');
+    const shScan = detectWorkspace(sh);
+    expect(shScan.projectType).toBe("Brownfield");
+    expect(shScan.languages).toBe("Shell");
+
+    const bashAndZsh = tmp();
+    put(bashAndZsh, ["install.bash"], "#!/usr/bin/env bash\n");
+    put(bashAndZsh, ["prompt.zsh"], "autoload -U colors\n");
+    expect(detectWorkspace(bashAndZsh).languages).toBe("Shell");
+
+    const ps = tmp();
+    put(ps, ["Admin.ps1"], "Write-Host hi\n");
+    put(ps, ["Helpers.psm1"], "function Get-X {}\n");
+    const psScan = detectWorkspace(ps);
+    expect(psScan.projectType).toBe("Brownfield");
+    expect(psScan.languages).toBe("PowerShell");
+
+    const nested = tmp();
+    put(nested, ["ops", "deploy", "deploy.sh"], "#!/bin/sh\n");
+    const nestedScan = detectWorkspace(nested);
+    expect(nestedScan.projectType).toBe("Brownfield");
+    expect(nestedScan.nestedRoot).toBe("ops/deploy");
+  });
+
+  // The stage an agent reads names the file types the scan counts as code;
+  // each one added to the scan is added to Step 3 too.
+  test("Step 3's source-file list names exactly the file types the scan counts", () => {
+    const stage = readFileSync(
+      join(REPO_ROOT, "core", "aidlc-common", "stages", "initialization", "workspace-detection.md"),
+      "utf-8",
+    );
+    const bullet = stage.split("\n").find((line) => line.startsWith("- Source code files exist"));
+    expect(bullet).toBeDefined();
+    const named = new Set(
+      [...(bullet ?? "").matchAll(/`([^`]+)`/g)]
+        .map((m) => m[1] ?? "")
+        .filter((token) => /^\.[a-z0-9]+$/.test(token)),
+    );
+    const counted = new Set(Object.keys(LANG_BY_EXT));
+    expect({
+      "counted by the scan, missing from Step 3": [...counted].filter((ext) => !named.has(ext)).sort(),
+      "named in Step 3, not counted by the scan": [...named].filter((ext) => !counted.has(ext)).sort(),
+    }).toEqual({
+      "counted by the scan, missing from Step 3": [],
+      "named in Step 3, not counted by the scan": [],
+    });
+  });
+
+  // Hooks in tool folders are setup for the tools, not the project's code.
+  test("a shell hook in a dot-folder alone is not code", () => {
+    const d = tmp();
+    put(d, [".devcontainer", "post-create.sh"], "#!/bin/sh\nnpm i\n");
+    put(d, [".husky", "pre-commit.sh"], "#!/bin/sh\nnpm test\n");
+    put(d, ["README.md"], "# new\n");
+    expect(detectWorkspace(d).projectType).toBe("Greenfield");
   });
 });
 

@@ -161,16 +161,17 @@ function runEmittedCommand(command: string, p = proj, extraEnv: Record<string, s
   return { status: r.exitCode, stdout, out: `${stdout}${r.stderr.toString()}` };
 }
 
-// The argv an emitted command hands its program: the leading `bun <tool>` is
-// swapped for printf, so the shell's own word splitting is what gets checked.
+// The argv an emitted command hands its program: the leading `bun <tool>`,
+// with the copy launch's two Bun options when it has them, is swapped for
+// printf, so the shell's own word splitting is what gets checked.
 function emittedArgv(command: string): string[] {
-  const probe = command.replace(/^bun \S+ /, "printf '%s\\n' ");
+  const probe = command.replace(/^bun (?:--config=\S+ --no-env-file )?\S+ /, "printf '%s\\n' ");
   expect(probe, command).not.toBe(command);
   return runEmittedCommand(probe).stdout.split("\n").slice(0, -1);
 }
 
 function questionFile(id: string): string {
-  return join(proj, "aidlc", ".aidlc-sessions", "questions", `${id}.json`);
+  return join(proj, "aidlc", ".aidlc-engine", "sessions", "questions", `${id}.json`);
 }
 
 // Words alone over active work first get the re-entry readings (a redo,
@@ -418,9 +419,10 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       const routing = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
       expect(routing.ask_type, JSON.stringify(routing).slice(0, 300)).toBe("new-work-routing");
       for (const text of [routing.question, routing.numbered_prose_question]) {
-        expect(text).toContain("This project already has 1 piece of work in progress, and none is currently selected:");
+        expect(text).toContain("This project already has 1 piece of work in progress that this chat hasn't opened yet:");
         expect(text).not.toContain("New work routing");
-        expect(text).toContain(here);
+        expect(text).toContain(`\`${routing.select_commands[0].name}\``);
+        expect(routing.select_commands[0].selector).toBe(here);
         expect(text).not.toContain(elsewhere);
       }
       expect(routing.available_intents).toEqual([here]);
@@ -430,6 +432,71 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         routing.select_commands[0].command, routing.new_intent_command, routing.reshape_commands[0].command,
       ]);
       expect(recordDirs(proj)).toEqual([here]); // read-only
+    });
+
+    test("two pieces of work: the question names each by its name, and a pick by name maps to its record", () => {
+      expect(util(["intent-create", "--scope", "poc", "--label", "csv-export"]).status).toBe(0);
+      expect(util(["intent-create", "--scope", "feature", "--label", "login-timeout"]).status).toBe(0);
+      rmSync(cursorPath(proj), { force: true });
+      const records = recordDirs(proj);
+      const routing = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
+      expect(routing.ask_type, JSON.stringify(routing).slice(0, 300)).toBe("new-work-routing");
+      expect(routing.question).toStartWith("This project already has 2 pieces of work in progress that this chat hasn't opened yet: ");
+      for (const name of ["csv-export", "login-timeout"]) expect(routing.question).toContain(`\`${name}\` (`);
+      expect(routing.question).not.toContain("record:");
+      expect(routing.question).toContain(
+        "Is this (1) part of one of them - I carry on with the one it belongs to; (2) a separate new piece of work - " +
+          'I start it as new "poc" work and leave them as they are; or (3) a change to what is still planned for one ' +
+          "of them - I change the rest of that one's plan?",
+      );
+      expect(routing.choices.map((c: { label: string; detail: string }) => [c.label, c.detail.replace(/ \(.*\)/, "")])).toEqual([
+        ["Part of the work in progress", "Carry on with the one it belongs to"],
+        ["Separate new piece of work", 'Start it as new "poc" work and leave the work in progress as it is'],
+        ["Change its plan", "Change the rest of that one's plan"],
+      ]);
+      // The agent reads the person's pick by name; each entry pairs that name with its record.
+      for (const name of ["csv-export", "login-timeout"]) {
+        const record = records.find((dir) => dir.endsWith(name));
+        expect(record).toBeDefined();
+        for (const field of ["select_commands", "reshape_commands"]) {
+          const entry = (routing[field] as Array<{ name?: string; selector: string; command: string }>).find((row) => row.name === name);
+          expect(entry?.selector, `${field} ${name}`).toBe(record);
+          expect(entry?.command).toContain(record!);
+        }
+      }
+      // The plain pick question keeps its words.
+      const pick = JSON.parse(next(["--scope", "poc"]).stdout.trim());
+      expect(pick.ask_type).toBe("intent-pick");
+      expect(pick.question).toStartWith("This project has 2 pieces of work in progress, and none is selected here: ");
+      for (const record of records) expect(pick.question).toContain(`(record: \`${record}\`)`);
+      expect(recordDirs(proj).length).toBe(2); // read-only
+    });
+
+    test("one piece of work: the question names it, and two pieces with the same name keep their records", () => {
+      expect(util(["intent-create", "--scope", "poc", "--label", "csv-export"]).status).toBe(0);
+      rmSync(cursorPath(proj), { force: true });
+      const one = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
+      expect(one.ask_type).toBe("new-work-routing");
+      expect(one.question).toStartWith("This project already has 1 piece of work in progress that this chat hasn't opened yet: `csv-export` (");
+      expect(one.question).toContain(
+        "Is this (1) part of `csv-export` - I carry on with it; (2) a separate new piece of work - I start it as new " +
+          '"poc" work and leave `csv-export` as it is; or (3) a change to what is still planned for `csv-export` - I change ' +
+          "the rest of its plan?",
+      );
+      expect(one.choices.map((c: { detail: string }) => c.detail.replace(/ \(.*\)/, ""))).toEqual([
+        "Carry on with it", 'Start it as new "poc" work and leave the work in progress as it is', "Change the rest of its plan",
+      ]);
+      expect(one.numbered_prose_question).toContain("that this chat hasn't opened yet: `csv-export` (");
+      expect(one.numbered_prose_question).toContain("What should I do?");
+
+      expect(util(["intent-create", "--scope", "feature", "--label", "csv-export"]).status).toBe(0);
+      rmSync(cursorPath(proj), { force: true });
+      const records = recordDirs(proj);
+      const two = JSON.parse(next(["--scope", "poc", "a brand new standalone thing"]).stdout.trim());
+      for (const record of records) expect(two.question).toContain(`\`csv-export\` (record: \`${record}\`)`);
+      const names = (two.select_commands as Array<{ name?: string; selector: string }>).map((row) => [row.name, row.selector]);
+      expect(new Set(names.map(([name]) => name)).size).toBe(2);
+      for (const [name, selector] of names) expect(name).toBe(`csv-export (record: ${selector})`);
     });
 
     test("new work beside a record that cannot be selected here counts it without naming it", () => {
@@ -609,8 +676,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const ask = JSON.parse(approval.stdout.trim());
         expect(ask.ask_type, approval.out).toBe("new-work-routing");
         const approved = taskless
-          ? readdirSync(join(proj, "aidlc", ".aidlc-sessions", "questions"))
-            .map((file) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-sessions", "questions", file), "utf-8")))
+          ? readdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "questions"))
+            .map((file) => JSON.parse(readFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "questions", file), "utf-8")))
             .find((question) => question.origin === "front" && question.composedFrom === composed)?.id
           : composed;
         expect(approved).toMatch(/^[0-9a-f]{8}$/);
@@ -999,13 +1066,13 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
     // reshape reaches it through every print between the answer and the dispatch.
     const OTHER_ANSWER = "Treat this as a documentation update for the work I pick instead.";
     const reshapeNamed = (message: string): string => {
-      const at = message.indexOf('"Reshape existing work": ');
+      const at = message.indexOf('"Change its plan": ');
       expect(at, message).toBeGreaterThanOrEqual(0);
       return message.slice(at).match(/`([^`]+)`/)![1];
     };
     // The reply a command hands on: the request file it names holds it.
     const handedOn = (command: string): string => {
-      const file = /(?:^| )--request-file (aidlc\/\.aidlc-request-text\/[^ ]+)$/.exec(command);
+      const file = /(?:^| )--request-file (aidlc\/\.aidlc-engine\/request-text\/[^ ]+)$/.exec(command);
       expect(file, command).not.toBeNull();
       return readFileSync(join(proj, ...file![1].split("/")), "utf-8");
     };
@@ -1062,16 +1129,16 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         ask.numbered_prose_question.split("\n").find((line) => line.startsWith(`${n}. `))!;
       const reply = (ask: { numbered_prose_question: string }, text: string): string =>
         text.startsWith("<line ") ? numberedLine(ask, Number(text[6])) : text;
-      const CONTINUE = "Part of existing work";
+      const CONTINUE = "Part of the work in progress";
       const SEPARATE = "Separate new piece of work";
-      const RESHAPE = "Reshape existing work";
+      const RESHAPE = "Change its plan";
       const commandsOf = (rows: Array<{ command: string }>) => rows.map((row) => row.command);
       // A reshape answer hands the composer, which has no chat, the person's reply: as the agent runs it, and
       // as `next` names it, in a request file of each record's own, so running one leaves the others whole.
       const withReply = (command: string, text: string) => `${command} -- ${quoteCommandArgument(text)}`;
       const reshapesOf = (ask: { reshape_commands: Array<{ command: string; selector: string }> }, text: string) =>
         ask.reshape_commands.map(({ command, selector }) => {
-          const named = `${command} --request-file aidlc/.aidlc-request-text/reshape-${selector}.txt`;
+          const named = `${command} --request-file aidlc/.aidlc-engine/request-text/reshape-${selector}.txt`;
           expect(handedOn(named)).toBe(text);
           return named;
         });
@@ -1092,7 +1159,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
           : undefined;
         return id === undefined ? first : emittedIn(session, `${ORCH_SH} next --request ${id} --propose ${planFor(text)}`);
       };
-      const questionCount = () => readdirSync(join(proj, "aidlc", ".aidlc-sessions", "questions")).length;
+      const questionCount = () => readdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "questions")).length;
       const seedOneIntentNoCursor = (): string => {
         expect(util(["intent-create", "--scope", "poc"]).status).toBe(0);
         const [record] = recordDirs(proj);
@@ -1103,8 +1170,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       test("its options render from the same labels the reply is read against", () => {
         seedTwoIntentsNoCursor();
         const ask = routingAsk();
-        expect(numberedLine(ask, 1)).toBe("1. **Part of existing work** - Select one of the above and continue it");
-        expect(numberedLine(ask, 3)).toBe("3. **Reshape existing work** - Select one of the above, then reshape its remaining plan");
+        expect(numberedLine(ask, 1)).toBe("1. **Part of the work in progress** - Carry on with the one it belongs to");
+        expect(numberedLine(ask, 3)).toBe("3. **Change its plan** - Change the rest of that one's plan");
       });
 
       for (const text of ["2", "Separate new piece of work", "<line 2>"]) {
@@ -1118,8 +1185,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       }
 
       for (const [route, field, texts] of [
-        ["continue", "select_commands", ["1", "Part of existing work", "<line 1>"]],
-        ["reshape", "reshape_commands", ["3", "Reshape existing work", "<line 3>"]],
+        ["continue", "select_commands", ["1", "Part of the work in progress", "<line 1>"]],
+        ["reshape", "reshape_commands", ["3", "Change its plan", "<line 3>"]],
       ] as const) {
         for (const text of texts) {
           test(`the ${route} option (${JSON.stringify(text)}) with two records names each record's own command, each a typed choice`, () => {
@@ -1145,7 +1212,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const record = seedOneIntentNoCursor();
         const ask = routingAsk();
         expect(ask.available_intents).toEqual([record]);
-        for (const text of ["1", "Part of existing work"]) {
+        for (const text of ["1", "Part of the work in progress"]) {
           expect(agentRuns(text, CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
         }
       });
@@ -1156,7 +1223,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         expect(ask.ask_type, JSON.stringify(ask).slice(0, 300)).toBe("new-work-routing");
         // Its select command carries the setting, and a reply naming the option runs the same.
         expect(ask.select_commands[0].command).toContain("--depth comprehensive");
-        for (const text of ["1", "Part of existing work"]) expect(agentRuns(text, CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
+        for (const text of ["1", "Part of the work in progress"]) expect(agentRuns(text, CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
         // It selects the record, then continues it with the setting.
         const step = emitted(ask.select_commands[0].command);
         expect(step.kind, JSON.stringify(step).slice(0, 300)).toBe("print");
@@ -1212,7 +1279,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       test("with one record listed, the reshape option reshapes it, exactly as its reshape command does", () => {
         seedOneIntentNoCursor();
         const ask = routingAsk();
-        for (const text of ["3", "Reshape existing work"]) {
+        for (const text of ["3", "Change its plan"]) {
           expect(agentRuns(text, RESHAPE)).toEqual(emitted(withReply(ask.reshape_commands[0].command, text)));
         }
       });
@@ -1245,7 +1312,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const ask = routingAsk();
         progressRecord(record);
         expect(agentRuns("1", CONTINUE)).toEqual(emitted(ask.select_commands[0].command));
-        expect(agentRuns("Reshape existing work", RESHAPE)).toEqual(emitted(withReply(ask.reshape_commands[0].command, "Reshape existing work")));
+        expect(agentRuns("Change its plan", RESHAPE)).toEqual(emitted(withReply(ask.reshape_commands[0].command, "Change its plan")));
       });
 
       for (const [text, field] of [["1", "select_commands"], ["3", "reshape_commands"]] as const) {
@@ -1269,9 +1336,9 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
 
       for (const [text, field] of [
         ["1", "select_commands"],
-        ["Part of existing work", "select_commands"],
+        ["Part of the work in progress", "select_commands"],
         ["3", "reshape_commands"],
-        ["Reshape existing work", "reshape_commands"],
+        ["Change its plan", "reshape_commands"],
       ] as const) {
         test(`${JSON.stringify(text)} after other work was added names the listed work, each choice usable`, () => {
           seedTwoIntentsNoCursor();
@@ -1296,7 +1363,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const [uuid] = registry.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/) ?? [];
         expect(uuid).toBeDefined();
         writeFileSync(registryPath, registry.replaceAll(uuid!, "01a10000-0000-7000-8000-000000000000"), "utf-8");
-        const named = namedCommands(routeNamed("Part of existing work").message, CONTINUE);
+        const named = namedCommands(routeNamed("Part of the work in progress").message, CONTINUE);
         expect(named).toEqual(commandsOf(ask.select_commands));
         expect(ask.select_commands).toHaveLength(1);
         expect(ask.available_intents).toEqual([record]);
@@ -1342,7 +1409,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const created = runEmittedCommand(printedCommand(emitted(ask.new_intent_command).message));
         expect(created.status, created.out).toBe(0);
         rmSync(cursorPath(proj), { force: true });
-        for (const text of ["2", "Separate new piece of work", "Part of existing work"]) {
+        for (const text of ["2", "Separate new piece of work", "Part of the work in progress"]) {
           const d = asked(text);
           expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("ask");
           expect(JSON.stringify(d)).not.toContain("Already started");
@@ -1353,7 +1420,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
 
       test("control: an option with no routing question asked is asked about, never acted on", () => {
         seedTwoIntentsNoCursor();
-        for (const text of ["1", "Part of existing work"]) {
+        for (const text of ["1", "Part of the work in progress"]) {
           const d = asked(text);
           expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("ask");
           expect(d.message ?? "").not.toContain("but not which piece of work");
@@ -1398,11 +1465,14 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         expect(d.new_work_description).toContain("Hello World");
         expect(d.available_intents).toEqual(selectors);
         expect(d.numbered_prose_question).toContain(
-          "1. **Part of existing work**",
+          "1. **Part of the work in progress**",
         );
         expect(d.numbered_prose_question).toContain("4. **Other**");
+        // The prose names each piece; its record rides the entry with that name.
         for (const selector of selectors) {
-          expect(d.numbered_prose_question).toContain(selector);
+          const entry = (d.select_commands as Array<{ selector: string; name?: string }>).find((row) => row.selector === selector);
+          expect(entry?.name).toBeDefined();
+          expect(d.numbered_prose_question).toContain(`\`${entry!.name}\``);
         }
       });
     }
@@ -1720,7 +1790,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       const dispatch = JSON.parse(next(["compose", "tighten the remaining plan"]).stdout.trim());
       expect(dispatch.kind).toBe("print");
       expect(dispatch.message).toContain("RUNNING workflow");
-      const dir = join(proj, "aidlc", ".aidlc-sessions", "questions");
+      const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
       expect(existsSync(dir) ? readdirSync(dir) : []).toEqual([]);
     });
 
@@ -1879,7 +1949,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
     test("a set retention removes expired copies on the next run, with no new question asked", () => {
       const old = JSON.parse(next(["fix the login bug"]).stdout.trim());
       const oldId: string = old.confirm_command.match(/--request ([0-9a-f]{8})/)?.[1] ?? "";
-      const questions = join(proj, "aidlc", ".aidlc-sessions", "questions");
+      const questions = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
       // The proposal step's question and the plan question were asked together and age together.
       for (const file of readdirSync(questions)) ageQuestion(file.slice(0, 8), 3);
       const run = runEmittedCommand(`${ORCH_SH} next`, proj, { AIDLC_QUESTION_RETENTION_DAYS: "2" });
@@ -1916,13 +1986,13 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         expect(tree(), `${label} writes nothing`).toEqual(before);
       }
       // Kiro's same-turn latch swallows a bare next after a terminal command.
-      writeFileSync(join(proj, "aidlc", ".aidlc-turn-counter"), "7\n");
-      writeFileSync(join(proj, "aidlc", ".aidlc-readonly-latch"), `${JSON.stringify({ turn: 7, flag: "status" })}\n`);
+      writeFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "kiro-turn-counter"), "7\n");
+      writeFileSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "kiro-readonly-latch"), `${JSON.stringify({ turn: 7, flag: "status" })}\n`);
       const beforeLatch = tree();
       const latched = JSON.parse(runEmittedCommand(`${ORCH_SH} next`, proj, retention).stdout.trim());
       expect(latched.kind).toBe("done");
       expect(tree(), "a latch-swallowed next writes nothing").toEqual(beforeLatch);
-      rmSync(join(proj, "aidlc", ".aidlc-readonly-latch"));
+      rmSync(join(proj, "aidlc", ".aidlc-engine", "sessions", "kiro-readonly-latch"));
       expect(existsSync(questionFile(id))).toBe(true);
       runEmittedCommand(`${ORCH_SH} next`, proj, retention);
       expect(existsSync(questionFile(id)), "a run that engages the workflow removes it").toBe(false);
@@ -1946,7 +2016,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         const oldHere = saveQuestion(proj, "old request here", "bugfix");
         const oldThere = saveQuestion(other, "old request there", "bugfix");
         const age = (dir: string, id: string): void => {
-          const file = join(dir, "aidlc", ".aidlc-sessions", "questions", `${id}.json`);
+          const file = join(dir, "aidlc", ".aidlc-engine", "sessions", "questions", `${id}.json`);
           const stored = JSON.parse(readFileSync(file, "utf-8"));
           stored.createdAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
           writeFileSync(file, `${JSON.stringify(stored)}\n`);
@@ -1963,7 +2033,7 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
         }
         expect(existsSync(questionFile(oldHere.id)), "this project keeps one day").toBe(false);
         expect(
-          existsSync(join(other, "aidlc", ".aidlc-sessions", "questions", `${oldThere.id}.json`)),
+          existsSync(join(other, "aidlc", ".aidlc-engine", "sessions", "questions", `${oldThere.id}.json`)),
           "the other project sets nothing, so it keeps everything",
         ).toBe(true);
       } finally {
@@ -1976,8 +2046,8 @@ describe("t171 creation gate consults the intent registry (Blocker B1)", () => {
       mkdirSync(outside, { recursive: true });
       try {
         mkdirSync(join(proj, "aidlc"), { recursive: true });
-        rmSync(join(proj, "aidlc", ".aidlc-sessions"), { recursive: true, force: true });
-        symlinkSync(outside, join(proj, "aidlc", ".aidlc-sessions"), "dir");
+        rmSync(join(proj, "aidlc", ".aidlc-engine", "sessions"), { recursive: true, force: true });
+        symlinkSync(outside, join(proj, "aidlc", ".aidlc-engine", "sessions"), "dir");
         const r = next(["fix the login bug"]);
         expect(r.status, r.out).not.toBe(0);
         expect(r.out).toContain("is a symlink");

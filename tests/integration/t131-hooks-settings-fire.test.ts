@@ -99,6 +99,7 @@ import {
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { readAllAuditShards } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -115,7 +116,7 @@ const SETTINGS = join(AIDLC_SRC, "settings.json");
 const SKILL = join(AIDLC_SRC, "skills", "aidlc", "SKILL.md");
 const SRC_TOOLS = join(AIDLC_SRC, "tools");
 const SRC_HOOKS = join(AIDLC_SRC, "hooks");
-const HOOK_INVOKE = 'bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook';
+const HOOK_INVOKE = withCopyLaunchOptions('bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook');
 
 // P9 per-intent layout: the audit-logger + runtime-compile spine resolves state
 // via stateFilePath() and the audit trail via auditFilePath()/readAllAuditShards()
@@ -304,9 +305,11 @@ function makeProject(withState: boolean): string {
     "aidlc-artifact-vocabulary.ts",
     "aidlc-runtime-paths.ts",
     "aidlc-runtime-budget.ts",
+    "aidlc-source-output-tree.ts",
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
     "aidlc-command.ts",
+    "aidlc-source-file-record.ts",
     // aidlc-lib.ts reads a plugin command leading a line with this.
     "aidlc-plugin-commands.ts",
     "aidlc-color.ts",
@@ -314,7 +317,11 @@ function makeProject(withState: boolean): string {
     "aidlc-guard-switch.ts",
     "aidlc-guard-operation.ts",
     "aidlc-reply-reader.ts",
+    "aidlc-answer-mode.ts",
     "aidlc-audit.ts",
+    "aidlc-workspace-manifest.ts",
+    "aidlc-unit-teams.ts",
+    "aidlc-workspace-repos.ts",
   ]) {
     copyFileSync(join(SRC_TOOLS, t), join(proj, ".claude", "tools", t));
   }
@@ -325,7 +332,8 @@ function makeProject(withState: boolean): string {
   for (const h of ["aidlc-write-audit-log.ts", "aidlc-rebuild-stage-graph.ts"]) {
     copyFileSync(join(SRC_HOOKS, h), join(proj, ".claude", "hooks", h));
   }
-  writeFileSync(join(proj, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+  mkdirSync(join(proj, "aidlc", ".aidlc-engine"), { recursive: true });
+  writeFileSync(join(proj, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
   if (withState) {
     // State into the record so the active-intent cursor resolves → the hooks
     // anchor under the record (docsRoot/auditFilePath/runtimeGraphPath).

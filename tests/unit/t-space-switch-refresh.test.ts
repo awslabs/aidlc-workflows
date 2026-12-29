@@ -21,6 +21,7 @@ import {
 } from "../../core/tools/aidlc-config-diagnostics.ts";
 import { walkFiles, withSpace } from "../../core/tools/aidlc-distribution.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS } from "../harness/test-budget.ts";
+import { carriedAgentRulesText, memoryCopyText } from "../harness/fixtures.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -37,10 +38,8 @@ const HARNESS_DIRS = {
   opencode: ".aidlc",
   codex: ".codex",
 } as const;
-const COPY = "aidlc/active-memory";
+const COPY = "aidlc/.aidlc-engine/active-memory";
 const TEAM = "aidlc/spaces/teamb/memory";
-const copyHeader = (space: string, rel: string): string =>
-  `<!-- AI-DLC keeps this copy in step with aidlc/spaces/${space}/memory/${rel}. Edit that file; this copy is replaced. -->\n`;
 
 const DEFAULT = "aidlc/spaces/default/memory";
 
@@ -161,8 +160,11 @@ describe("a space switch changes no tracked file, and a refresh after it is no c
       expect(pointing(project, TEAM)).toEqual([]);
       for (const [rel, text] of includes) expect(readFileSync(join(project, rel), "utf-8"), rel).toBe(text);
       expect(readFileSync(join(project, COPY, "team.md"), "utf-8")).toContain("dead-letter alarm");
-      expect(readFileSync(join(project, COPY, "org.md"), "utf-8"))
-        .toBe(`${copyHeader("teamb", "org.md")}${readFileSync(join(project, TEAM, "org.md"), "utf-8")}`);
+      // The copy of org.md starts with AI-DLC's own rules, then the space's
+      // org.md without the copy of them it carries.
+      expect(readFileSync(join(project, COPY, "org.md"), "utf-8")).toBe(
+        memoryCopyText("teamb", "org.md", readFileSync(join(project, TEAM, "org.md"), "utf-8").replace(carriedAgentRulesText(), "")),
+      );
 
       expect(conflicts(project, release(harness), harness)).toEqual([]);
       expect(frameworkFilesDoctorCheck(project, harnessDir).pass).toBe(true);

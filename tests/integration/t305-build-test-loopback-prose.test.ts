@@ -31,6 +31,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { keepOwnHarnessBindings } from "../../scripts/harness-bindings.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { AIDLC_SRC, REPO_ROOT } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
@@ -148,14 +149,14 @@ describe("t305 build-and-test.md — Step 9 failure-escalation ladder", () => {
 describe("t305 construction protocol module — Build-and-Test failure loop-back subsection", () => {
   test("authored Construction module is byte-aligned across every dist", () => {
     // The copy channel expands the authored `{{INVOKE}}` seam to
-    // `bun <harnessDir>/tools/aidlc.ts`; fold both projections back before the
-    // byte comparison so real prose drift still fails. Each tree ships only its
+    // `bun <the two launch options> <harnessDir>/tools/aidlc.ts`; fold both
+    // projections back before the byte comparison so real prose drift still fails. Each tree ships only its
     // own tool's binding subsection, so it is compared with that cut. Only the
-    // folder is folded: `.aidlc` is also the start of `aidlc/.aidlc-request-text/`.
-    const normalize = (body: string, harnessDir: string) =>
+    // folder is folded: `.aidlc` is also the start of `aidlc/.aidlc-engine/request-text/`.
+    const normalize = (body: string, harnessDir: string, harness = "claude") =>
       body
-        .replaceAll(`${harnessDir}/`, "{{HARNESS_DIR}}/")
-        .replaceAll("bun {{HARNESS_DIR}}/tools/aidlc.ts", "{{INVOKE}}");
+        .replaceAll(withCopyLaunchOptions(`bun ${harnessDir}/tools/aidlc.ts`, harness), "{{INVOKE}}")
+        .replaceAll(`${harnessDir}/`, "{{HARNESS_DIR}}/");
     const authoredFor = (harness: string) =>
       keepOwnHarnessBindings(AUTHORED_CONSTRUCTION_PROTOCOL, harness, "stage-protocol-construction.md");
     expect(normalize(CONSTRUCTION_PROTOCOL, ".claude")).toBe(authoredFor("claude"));
@@ -169,6 +170,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
       return normalize(
         readFileSync(path, "utf-8"),
         harness.capabilities.harnessDir,
+        harness.name,
       ) === authoredFor(harness.name)
         ? []
         : [harness.name];
@@ -181,7 +183,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
   });
 
   test("the loop-back is its own module; the Construction halt-and-ask stays in the construction module", () => {
-    expect(CONSTRUCTION_PROTOCOL).toContain("**Halt-and-ask on failure**");
+    expect(CONSTRUCTION_PROTOCOL).toContain("### Halt-and-ask on failure");
     expect(CONSTRUCTION_PROTOCOL).not.toContain("### Build-and-Test failure loop-back (3.6 → 3.5)");
     expect(LOOPBACK_PROTOCOL.startsWith("# Loop-back Protocol Module\n")).toBe(true);
   });
@@ -313,7 +315,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
       "the jump establishes a new exact stage-attempt `Run floor`\nboundary token (`<event>:<timestamp>#<ordinal>`",
     );
     expect(LOOPBACK_PROTOCOL).toContain("prior-attempt rows no longer count and all units\nre-dispatch by default");
-    expect(LOOPBACK_PROTOCOL).toContain("after\n`prepare`, run\n`check <unit> --check-cmd");
+    expect(LOOPBACK_PROTOCOL).toContain("after\n`prepare`, run\n`check <unit>` on every unit\nFIRST.");
     expect(LOOPBACK_PROTOCOL).toContain(
       "A unit already green needs no builder turn, but before putting it in\n`finalize --claimed`, dispatch code-generation's reviewer",
     );
@@ -362,7 +364,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
     // The audit call is spelled out in full (positional slug +
     // --artifacts), never abbreviated to a form that errors if run literally.
     expect(tail).toContain(
-      'bun .claude/tools/aidlc.ts engine state reuse-artifact <slug>\n--decision <keep|modify> --artifacts "<comma-separated list of existing\nartifacts found>"',
+      `${withCopyLaunchOptions("bun .claude/tools/aidlc.ts")} engine state reuse-artifact <slug>\n--decision <keep|modify> --artifacts "<comma-separated list of existing\nartifacts found>"`,
     );
   });
 
@@ -385,7 +387,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
     expect(gated).toContain("**Keep** for all other units");
     expect(gated).toContain("**Modify** for build-and-test itself");
     expect(gated).toContain(
-      "bun .claude/tools/aidlc.ts engine state reuse-artifact <slug> --decision <keep|modify>",
+      withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine state reuse-artifact <slug> --decision <keep|modify>"),
     );
     expect(gated).toContain(
       '--artifacts "<comma-separated list of existing artifacts found>"',
@@ -455,6 +457,18 @@ describe("t305 Finding 4 (should-fix): no-fix halt-and-ask variant", () => {
     expect(LOOPBACK_PROTOCOL).toContain(
       "Choose the variant by whether rung 2's classify-and-estimate step actually\nproduced an impact-estimated candidate fix",
     );
+  });
+
+  // "please continue" here was recorded as "Accept failure" and reported as the person's choice (#4315). The rule
+  // stands before both forms, so it holds with and without a fix.
+  test("a reply that chooses nothing is asked about once, before either form of the question", () => {
+    const rule = LOOPBACK_PROTOCOL.indexOf("For either question below, the person chooses what happens next.");
+    expect(rule).toBeGreaterThan(-1);
+    expect(rule).toBeLessThan(LOOPBACK_PROTOCOL.indexOf("**Halt-and-ask, impact-estimated variant"));
+    const words = LOOPBACK_PROTOCOL.slice(rule, LOOPBACK_PROTOCOL.indexOf("\n\n", rule)).replace(/\s+/g, " ");
+    expect(words).toContain('When their reply neither says which one nor leaves it to you ("please continue", "ok", a question back), nothing is chosen yet');
+    expect(words).toContain("ask once in plain words which one they want, saying what each means for them and which you recommend, and wait");
+    expect(words).toContain("Their next reply answers that question: record what it means.");
   });
 
   test("build-and-test.md's rung 4 names both variants", () => {
