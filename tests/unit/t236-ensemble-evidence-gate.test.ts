@@ -1331,4 +1331,53 @@ describe("t236 an approval given with the collaborators switch stands", () => {
     const approved = runReport(proj, ["--stage", "practices-discovery", "--result", "approved", "--user-input", APPROVE_WORDS]);
     expectApprovalCommitted(proj, approved, before, "practices-discovery");
   });
+
+  // The switch of a settings file, or the variable, moves at the open gate. A
+  // stage with collaborator notes has no handoff rows to say what it ran with, so
+  // these two are held to the switch as it stands at the approval.
+  const SWITCHED_OFF = { AIDLC_DISABLE_COLLABORATORS: "1" };
+  const SWITCHED_ON = { AIDLC_DISABLE_COLLABORATORS: undefined };
+  const NOTES_STAGES = [
+    { stage: "user-stories", supports: MOB_SUPPORTS },
+    { stage: "practices-discovery", supports: PRACTICES_SUPPORTS },
+  ];
+
+  function waiting(stage: string, supports: string[], env: Record<string, string | undefined>): string {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    writeFileSync(seededStateFile(proj), stage === "user-stories" ? inceptionState("[-]") : practicesState("[-]"));
+    for (const agent of supports) writeContribution(proj, agent, undefined, "inception", stage);
+    if (stage === "user-stories") recordReview(proj);
+    const opened = runReport(proj, ["--stage", stage, "--result", "awaiting-approval"], env);
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toContain(`- [?] ${stage} — EXECUTE`);
+    return proj;
+  }
+
+  for (const { stage, supports } of NOTES_STAGES) {
+    test(`${stage}: finished alone, the switch gone at the approval: the missing notes are named and nothing is recorded`, () => {
+      const proj = waiting(stage, [], SWITCHED_OFF);
+      const before = mutationSnapshot(proj);
+      const approved = runReport(proj, ["--stage", stage, "--result", "approved", "--user-input", APPROVE_WORDS], SWITCHED_ON);
+      expect(approved.kind).toBe("error");
+      expect(approved.message).toContain("collaborator notes are missing or incomplete");
+      for (const agent of supports) expect(approved.message).toContain(agent);
+      expect(eventCount(auditText(proj), "GATE_APPROVED")).toBe(0);
+      expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before.state);
+    });
+
+    test(`${stage}: finished with the specialists, the switch on at the approval: no note is owed again`, () => {
+      const proj = waiting(stage, supports, SWITCHED_ON);
+      // Practices Discovery's approval also waits for its promotion, as it does
+      // under any switch; what it no longer owes is a note.
+      const approved = runReport(proj, ["--stage", stage, "--result", "approved", "--user-input", "Approve"], SWITCHED_OFF);
+      expect(approved.message ?? "").not.toContain("collaborator notes");
+      if (stage === "user-stories") {
+        expect(approved.kind, approved.message).toBe("done");
+        expect(eventCount(auditText(proj), "GATE_APPROVED")).toBe(1);
+      } else {
+        expect(approved.message).toContain("practices-promote");
+      }
+    });
+  }
 });

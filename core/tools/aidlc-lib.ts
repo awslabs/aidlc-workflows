@@ -33217,19 +33217,15 @@ export function effectiveSupportAgentsForProject(
 }
 
 /**
- * The collaborators a stage's open gate holds it to. While a stage waits at its
- * gate, "Approve, and bring the specialists in" flips the switch for the next
- * stage; the finished stage is never re-checked against a setting it did not run
- * under (the rule finishedBeforeSummaryOn applies to summary confirmation).
- * The anchor is the stage's LAST organic STAGE_AWAITING_APPROVAL row in the
- * current attempt (a relaxed Guard Policy keeps the floor after a GATE_REJECTED,
- * so a gate shown again has a later row) that no GATE_APPROVED, GATE_REJECTED or
- * STAGE_COMPLETED for the stage has closed. The FIRST CEREMONY_SET collaborators
- * row after that anchor carries, in Old, the setting the gate opened under. The
- * current setting applies under the AIDLC_DISABLE_COLLABORATORS kill switch, when
- * there is no organic gate row (a gate synthesized as Recovered is written after
- * the check), no flip after it, an Old that does not parse, or a cross-shard
- * timestamp tie.
+ * The collaborators a stage's open gate holds it to: what it ran with, not a
+ * switch moved while it waits (finishedBeforeSummaryOn is the same rule for
+ * summary confirmation). The anchor is the LAST organic STAGE_AWAITING_APPROVAL
+ * row of the attempt (relaxed keeps the floor after a GATE_REJECTED) that nothing
+ * has closed. The last link row of each repo before it says it for a pipeline
+ * stage: Position i/n, n the links the gate was checked for, 1 the lead alone.
+ * Without one, or where repos disagree, Old of the FIRST CEREMONY_SET
+ * collaborators row after it does. Else, and for a Recovered gate row (written
+ * after the check), the current setting.
  */
 export function supportAgentsAtOpenGate(
   projectDir: string,
@@ -33240,9 +33236,7 @@ export function supportAgentsAtOpenGate(
 ): string[] {
   const declared = stage.support_agents ?? [];
   const current = effectiveSupportAgents(stage, scope, stateContent, env);
-  // The kill switch forces the lead alone for the whole run; a flip recorded while
-  // it is set carries the saved value as Old, never the lead-only run it made.
-  if (declared.length === 0 || resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
+  if (declared.length === 0) return current;
   let events: OrderedPipelineEvidenceEvent[];
   try {
     events = orderedPipelineEvidenceEvents(projectDir);
@@ -33251,12 +33245,16 @@ export function supportAgentsAtOpenGate(
   }
   const floor = pipelineAttemptFloor(events, stage.slug, false, guardPolicyAcceptsChanges(projectDir));
   let gate: OrderedPipelineEvidenceEvent | null = null;
+  const links = new Map<string | null, string | undefined>();
+  let ran = new Set<string | undefined>();
   for (const entry of events) {
     if (!pipelineEventAfterFloor(entry, floor)) continue;
     if (auditBlockField(entry.block, "Workflow")?.startsWith("single-stage:")) continue;
     if (auditBlockField(entry.block, "Stage") !== stage.slug) continue;
-    if (entry.event === "STAGE_AWAITING_APPROVAL") {
-      if (!auditBlockField(entry.block, "Recovered")) gate = entry;
+    if (entry.event === "PIPELINE_LINK_COMPLETED") {
+      links.set(auditBlockField(entry.block, "Repo"), auditBlockField(entry.block, "Position")?.split("/")[1]);
+    } else if (entry.event === "STAGE_AWAITING_APPROVAL") {
+      if (!auditBlockField(entry.block, "Recovered")) [gate, ran] = [entry, new Set(links.values())];
     } else if (
       entry.event === "GATE_APPROVED" ||
       entry.event === "GATE_REJECTED" ||
@@ -33266,6 +33264,11 @@ export function supportAgentsAtOpenGate(
     }
   }
   if (gate === null) return current;
+  const [chain, ...others] = ran;
+  if (chain !== undefined && others.length === 0) return chain === "1" ? [] : declared;
+  // A flip recorded under the kill switch carries the saved value as Old, never
+  // the lead-only run it made.
+  if (resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
   const opened: PipelineAttemptFloor = { timestamp: gate.timestamp, rows: [gate] };
   const flip = events.find((entry) =>
     entry.event === "CEREMONY_SET" &&
