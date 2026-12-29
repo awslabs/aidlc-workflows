@@ -269,6 +269,8 @@ import {
   unitMergeVerdict,
   type MergeVerdict,
   resultAtTip,
+  codeWentIn,
+  copyIsBefore,
   knownPaths,
   mergeCandidate,
   pullRequestHeadRefs,
@@ -1548,7 +1550,8 @@ export interface UnitWord {
   verdicts?: Array<{ repo: string; head?: string; merged: boolean; commit?: string; how?: string }>;
   done?: true;
   turned_down?: { repo: string; heads: Record<string, string>; words: string; at: string; from?: "build-and-test"; person_reply?: string };
-  // `files`: what the signed-off result changed in each repo (resultFiles). None
+  // `files`: what the signed-off result changed in each repo, as its branches had
+  // it or as it went in (resultFiles). None
   // for a named pull request, or a sign-off an earlier release wrote: it holds
   // for the take, as it did there.
   signoff?: { words: string; at: string; files?: Record<string, string> };
@@ -1579,11 +1582,23 @@ export function resultHeads(payload: UnitClaimPayload): Record<string, string> {
 
 // What a result changed in each of its repos: each path at its content. A push
 // that only adds AI-DLC's notes moves the head and leaves this as it was. A
-// sign-off on the plan keeps it (`signoff.files`), so another form of it, or of
-// the paths a push records, ends every sign-off that waits for its merge.
+// sign-off on the plan keeps it (`signoff.files`), of the result as its branches
+// had it then, so another form of it, or of the paths resultAtTip and a first
+// push list, ends every sign-off that waits for its merge.
 export function resultFiles(payload: UnitClaimPayload): Record<string, string> {
   return Object.fromEntries((payload.result?.repos ?? []).map((repo) =>
     [repo.repo, createHash("sha256").update(JSON.stringify(repo.paths ?? {}, Object.keys(repo.paths ?? {}).sort())).digest("hex")]));
+}
+
+// Whether the lead's sign-off is of this result: each repo changed as it was
+// when they gave it. The one test, for the result on record (viewWithWord) and
+// for the one its branches have now (signOffReadAs), where a repo nobody could
+// read (`unread`) stays as it was signed off.
+function signedOffAs(signoff: NonNullable<UnitWord["signoff"]>, payload: UnitClaimPayload, unread: readonly string[] = []): boolean {
+  if (signoff.files === undefined) return true;
+  const files = resultFiles(payload);
+  for (const repo of unread) files[repo] = signoff.files[repo];
+  return sameByRepo(signoff.files, files);
 }
 
 // A record's view with the lead's word on it, where the word is for this take
@@ -1603,8 +1618,7 @@ export function viewWithWord(view: UnitClaimView, word: UnitWord): UnitClaimView
   if (word.done) payload.done = true;
   // A sign-off is of the result the lead accepted: a pushed result with other
   // changes waits for a new one. A Unit already done stays done.
-  if (word.signoff && (word.signoff.files === undefined || word.done || payload.result === undefined ||
-    sameByRepo(word.signoff.files, resultFiles(view.payload)))) {
+  if (word.signoff && (word.done || payload.result === undefined || signedOffAs(word.signoff, view.payload))) {
     payload.signoff = word.signoff;
   }
   if ((word.amendments ?? []).length > 0) payload.amendments = word.amendments;
@@ -2448,6 +2462,7 @@ export function cachedUnitClaimOverview(
   if (options.writeCache !== false && !isReadOnlyEngineProbe()) {
     claims = cacheClaims(pd, claims, cache?.warning);
   }
+  signOffsAsRead(pd, state, claims);
   return buildOverview(opening, claims, new Set(unitsWalkedWithoutClaim(pd).keys()), cache?.warning, leadsOwnClaims(pd, state, claims));
 }
 
@@ -2458,12 +2473,105 @@ export function planClaimOverview(projectDir: string, plan: PlanJson, seen: Read
   return buildOverview(buildOutOpening(plan, seen), claims, new Set());
 }
 
+// What each repo of a result has beyond its record, by repo, as resultVerdicts
+// finds it: the Unit's branch now, or what its merge brought in. A repo with
+// nothing else is not in it. `asRead`: from what git has here, with no fetch.
+// `unread`: the repos whose branch only the host has, and it was not reached.
+// `orRecord`: a repo that cannot be read here (no remote AI-DLC can choose, say)
+// goes by its record instead of stopping the reader: the lead's yes is theirs
+// whatever git says, and every later reading of it has to say the same.
+interface CodeNow {
+  code: Map<string, RepoResult>;
+  unread: string[];
+  asRead: boolean;
+  orRecord: boolean;
+}
+
+const codeNow = (asRead = false, orRecord = asRead): CodeNow => ({ code: new Map(), unread: [], asRead, orRecord });
+
+// A record's payload with its result as `now` found it.
+function withCodeNow(payload: UnitClaimPayload, now: CodeNow): UnitClaimPayload {
+  return payload.result === undefined ? payload
+    : { ...payload, result: { ...payload.result, repos: payload.result.repos.map((repo) => now.code.get(repo.repo) ?? repo) } };
+}
+
+// Whether a path of a repo is AI-DLC's own and not the Unit's code, so a later
+// commit of it keeps the lead's sign-off. The one place that says which files
+// those are: the rule a Unit's source accounting reads (aidlcOwnedSourceKey).
+// The project's own repository is told by where it is: the work can list it by a name.
+function leftOutOfTheCode(pd: string, repo: string): (path: string) => boolean {
+  const inProject = repo === "." || repoIsWorkspace(pd, repo);
+  let own: ((pathKey: string) => boolean) | undefined;
+  return (path) => {
+    own ??= aidlcOwnedSourceKey(pd);
+    return own(sourcePathKey(inProject ? "" : repo, path));
+  };
+}
+
+// A sign-off that a commit on the Unit's branch can outgrow: given for this
+// take with its files, on a result that waits for its merge.
+function signOffCanBeOutgrown(view: UnitClaimView, word: UnitWord): boolean {
+  return word.signoff?.files !== undefined && word.generation === view.generation && word.done !== true && view.status === "claimed" &&
+    view.payload.result !== undefined && view.payload.turned_down === undefined;
+}
+
+// Whether each such sign-off is of what the branches have, as this command last
+// read them, so every reader of it in the command (the question, the row, the
+// offer, the end's line, done) says the same. By the record's commit and the
+// sign-off itself.
+const signOffsRead = new Map<string, boolean>();
+const signOffKey = (view: UnitClaimView, word: UnitWord): string => `${view.oid}\0${JSON.stringify(word.signoff)}`;
+
+// The view with the sign-off on it, or off it, by that reading; `now` makes it.
+function signOffReadAs(view: UnitClaimView, word: UnitWord, now?: CodeNow): UnitClaimView {
+  if (now !== undefined) signOffsRead.set(signOffKey(view, word), signedOffAs(word.signoff!, withCodeNow(view.payload, now), now.unread));
+  const holds = signOffsRead.get(signOffKey(view, word));
+  if (holds === undefined) return view;
+  const { signoff: _onRecord, ...payload } = view.payload;
+  return { ...view, payload: holds ? { ...payload, signoff: word.signoff } : payload };
+}
+
+// The sign-offs a commit can outgrow, each read once in a command from what git
+// has here, so a reader with no look of its own, or after one that failed, never
+// goes by the record alone; the lead's look puts what it fetched in its place.
+// Where the record is what was signed off and no branch moved past it there is
+// nothing to read, so a step pays one git call a repo.
+function signOffsAsRead(pd: string, state: string, claims: Map<string, UnitClaimView>): void {
+  if (![...claims.values()].some((view) => view.status === "claimed" && view.payload.result !== undefined && view.payload.done !== true)) return;
+  if (!leadSignOffOn(state, pd)) return;
+  const plan = wordPlanOf(pd, activeIdentity(pd).intentId8);
+  for (const [unit, view] of plan === null ? [] : claims) {
+    const word = unitWordIn(plan!, unit);
+    if (!signOffCanBeOutgrown(view, word)) continue;
+    const moved = (repo: RepoResult): boolean => {
+      const dir = repo.repo === "." ? pd : repoDir(pd, repo.repo);
+      const remote = isGitRepoDir(dir) ? startRemoteOf(dir, "") : "";
+      const tip = remote === "" ? null : keptUnitTip(dir, remote, repo, false, pd);
+      return tip !== null && tip !== repo.heads.at(-1);
+    };
+    try {
+      const read = signOffsRead.has(signOffKey(view, word)) ||
+        (signedOffAs(word.signoff!, view.payload) && !view.payload.result!.repos.some(moved));
+      const now = read ? undefined : codeNow(true);
+      if (now !== undefined) resultVerdicts(pd, view.payload, [], { unit }, undefined, now);
+      claims.set(unit, signOffReadAs(view, word, now));
+    } catch {
+      // A record or a repo git cannot read here: the view stands by the record.
+    }
+  }
+}
+
 // A Unit this workspace's own git reads merged in every repo of its result: a
 // team takes the Unit waiting on it without waiting for the lead's look. With
-// the lead's sign-off on, only once the plan says signed off.
+// the lead's sign-off on, only once the plan says signed off, for the code that
+// went in.
 export function mergedAsReadHere(projectDir: string, view: UnitClaimView | null | undefined, plan: PlanJson): boolean {
-  return view?.status === "claimed" && view.payload.result !== undefined && view.payload.done !== true &&
-    countsDone(teamMergeSeen(projectDir, view.payload, plan) === true, plan.settings[LEAD_SIGNOFF_FIELD] === "on", view.payload);
+  if (view?.status !== "claimed" || view.payload.result === undefined || view.payload.done === true) return false;
+  const signOffOn = plan.settings[LEAD_SIGNOFF_FIELD] === "on";
+  const word = unitWordIn(plan, view.unit);
+  const now = signOffOn && signOffCanBeOutgrown(view, word) ? codeNow() : undefined;
+  if (teamMergeSeen(projectDir, view.payload, plan, now) !== true) return false;
+  return countsDone(true, signOffOn, now === undefined ? view.payload : signOffReadAs(view, word, now).payload);
 }
 
 // The rule for a take that counts done, the lead's and a team's: merged in
@@ -16100,17 +16208,27 @@ function pushUnit(args: string[], projectDir?: string,
         `so ${unit}'s result is not sent. Say when to send it again.`);
     }
     const blobs = listed instanceof Map ? listed : new Map<string, string>();
-    const last = earlier.get(repo)?.heads.at(-1);
+    const before = earlier.get(repo);
+    const last = before?.heads.at(-1);
     const descends = (older: string, newer: string): boolean => git(dir, ["merge-base", "--is-ancestor", older, newer]).ok;
+    // After an earlier push the files are read as every look reads them (resultAtTip), so a commit by hand this push
+    // carries is on the record, and the same code keeps the lead's sign-off. What Code Generation wrote is always the
+    // Unit's, whoever's folder it is in. A record with names an older AI-DLC wrote in quotes is made anew.
+    const again = before === undefined || last === undefined || knownPaths(before).length < Object.keys(before.paths).length ? null : before;
+    const later = again === null ? null : resultAtTip(dir, integrationOf(repo, dir, remote),
+      { ...again, base, paths: { ...Object.fromEntries(changed.map((path) => [path, null])), ...again.paths } }, head,
+      { own: leftOutOfTheCode(pd, repo), rewritten: true });
+    // Null on top of the last push: nothing of the Unit's changed since it.
+    const sent = later ?? (last !== undefined && descends(last, head) ? again : null);
     const between = prior && last && prior !== last && prior !== head && descends(last, prior) && descends(prior, head) ? [prior] : [];
     const entry: RepoResult = {
       repo,
       branch,
       base,
-      heads: [...new Set([...(earlier.get(repo)?.heads ?? []), ...between, head])],
-      paths: Object.fromEntries(changed.map((path) => [path, blobs.get(path) ?? null])),
+      heads: [...new Set([...(before?.heads ?? []), ...between, head])],
+      paths: sent?.paths ?? Object.fromEntries(changed.map((path) => [path, blobs.get(path) ?? null])),
       ...(() => {
-        const id = patchIdOf(dir, base, head, changed);
+        const id = sent !== null ? sent.patch_id : patchIdOf(dir, base, head, changed);
         return id ? { patch_id: id } : {};
       })(),
       // A repository the plan does not list, whether this push or Code Generation added it: the lead reaches it by
@@ -17190,6 +17308,8 @@ function checkTeamResultsQuietly(
   const claims = cachedClaims(pd);
   const plan = keptPlan(pd, identity.intentId8)?.plan ?? null;
   const signOffOn = leadSignOffOn(state, pd, plan);
+  // The plan the views read the lead's word from (withLeadsWord), where a sign-off counts at all.
+  const signOffPlan = signOffOn ? wordPlanOf(pd, identity.intentId8) : null;
   const notRead = (unit: string): boolean => unread.size > 0 && plan !== null && unread.has(recordPlaceIn(plan, unit).repo);
   // The merges seen this look, written on the plan in one write.
   const seen = new Map<string, { view: UnitClaimView; verdicts: NonNullable<UnitClaimPayload["verdicts"]>; done: boolean; told: ToldMerge }>();
@@ -17203,8 +17323,10 @@ function checkTeamResultsQuietly(
       continue;
     }
     // The record as the look before this read it: its builder's, with the lead's word from the plan.
-    const verdicts = resultVerdicts(pd, claim.payload, unreached, { unit, maybe });
-    const done = countsDone(allMerged(verdicts), signOffOn, claim.payload);
+    const word = signOffPlan === null ? {} : unitWordIn(signOffPlan, unit);
+    const now = signOffCanBeOutgrown(claim, word) ? codeNow() : undefined;
+    const verdicts = resultVerdicts(pd, claim.payload, unreached, { unit, maybe }, undefined, now);
+    const done = countsDone(allMerged(verdicts), signOffOn, now === undefined ? claim.payload : signOffReadAs(claim, word, now).payload);
     // The one thing written unasked is a merge the lead's project has seen: a
     // look that sees no new merge writes nothing.
     const newlyMerged = verdicts.filter((verdict) => verdict.merged &&
@@ -17506,50 +17628,94 @@ export function builtHereCodeChanges(projectDir: string, unitPaths?: readonly st
 // `unreached`, its verdict the last fetch's. A repo not merged as the result
 // was sent is read again as at its Unit branch's tip (keptUnitTip), then,
 // reached this look, as at its pull request's last head on the host
-// (mergedAtPullRequestHead). The lead's look (`look`) alone counts a repo its
+// (resultAtPullRequestHead). The lead's look (`look`) alone counts a repo its
 // project already proved merged at the result's last head (its verdict on the
 // plan, which the view carries) with no read, since nothing in a code clone
 // keeps the tip it was proved at, and puts the commit that may be the merge of
 // one still not merged on `look.maybe` (mergeCandidate). A team's own look
 // reads with its own git only, each repo's branch from `plan` where the caller
-// holds the claim's plan (a take with no build of that work here).
+// holds the claim's plan (a take with no build of that work here). With `now`,
+// for a sign-off to check, also what each repo has beyond the record, a repo
+// already counted merged included; the verdicts are the same, and so is what
+// stops here: a counted repo counts though it cannot be read.
 function resultVerdicts(
   pd: string,
   payload: UnitClaimPayload,
   unreached?: string[],
   look?: { unit: string; maybe?: MaybeMerged[] },
   plan?: PlanJson,
+  now?: CodeNow,
 ): NonNullable<UnitClaimPayload["verdicts"]> {
-  return (payload.result?.repos ?? []).map((repo) => {
-    const said = payload.said_merged?.find((entry) => entry.repo === repo.repo);
-    if (said) return { repo: repo.repo, merged: true, how: `by your word: "${said.words}"` };
-    const proved = look === undefined ? undefined : (payload.verdicts as UnitWord["verdicts"])?.find((entry) =>
-      entry.repo === repo.repo && entry.merged && entry.head !== undefined && entry.head === repo.heads.at(-1));
-    if (proved !== undefined) {
-      return { repo: repo.repo, merged: true, ...(proved.commit ? { commit: proved.commit } : {}), ...(proved.how ? { how: proved.how } : {}) };
-    }
+  type Verdict = NonNullable<UnitClaimPayload["verdicts"]>[number];
+  const read = (repo: RepoResult, counted: Verdict | null): Verdict => {
     const dir = repo.repo === "." ? pd : repoDir(pd, repo.repo);
-    if (!isGitRepoDir(dir)) return { repo: repo.repo, merged: false };
+    if (!isGitRepoDir(dir)) return counted ?? { repo: repo.repo, merged: false };
     const repoRemote = repositoryRemote(dir);
-    const own = repo.repo === "." && repoRemote !== null ? homeIntegrationBranch(pd) : null;
-    const read = repoRemote === null || own !== null ? null
-      : unitRepoBranchRead(pd, repo.repo, dir, repoRemote, true, { id8: payload.intent_id8, ...(plan === undefined ? {} : { plan }) });
-    const integration = repoRemote === null ? "HEAD" : own !== null ? `${repoRemote}/${own}` : read!.into;
     // Only the branch the Unit merges into.
-    const reached = repoRemote !== null && (read?.reached ?? quietFetch(dir, ["-q", ...remoteAndBranch(integration)], pd).ok);
-    if (repoRemote !== null && !reached) unreached?.push(repo.repo === "." ? repoRemote : repo.repo);
+    const { into: integration, reached } = repoRemote === null ? { into: "HEAD", reached: false }
+      : mergesInto(pd, repo.repo, dir, repoRemote, !now?.asRead, { id8: payload.intent_id8, ...(plan === undefined ? {} : { plan }) });
+    if (repoRemote !== null && !reached && counted === null && !now?.asRead) unreached?.push(repo.repo === "." ? repoRemote : repo.repo);
+    const own = leftOutOfTheCode(pd, repo.repo);
     let verdict = unitMergeVerdict(dir, integration, repo);
+    let provedWith = repo;
+    const tip = repoRemote === null || (verdict.merged && now === undefined) ? null : keptUnitTip(dir, repoRemote, repo, reached, pd);
+    const named = payload.pull_requests?.find((entry) => entry.repo === repo.repo)?.number;
+    let atHead: RepoResult | null = null;
     if (!verdict.merged && repoRemote !== null) {
-      const tip = keptUnitTip(dir, repoRemote, repo, reached, pd);
-      const atTip = tip === null ? null : resultAtTip(dir, integration, repo, tip, knownPaths(repo).length < Object.keys(repo.paths).length);
-      if (atTip !== null) verdict = unitMergeVerdict(dir, integration, atTip);
-      const named = payload.pull_requests?.find((entry) => entry.repo === repo.repo)?.number;
-      if (!verdict.merged && reached) verdict = mergedAtPullRequestHead(pd, dir, repoRemote, integration, repo, named) ?? verdict;
+      const atTip = tip === null ? null
+        : resultAtTip(dir, integration, repo, tip, { own, again: knownPaths(repo).length < Object.keys(repo.paths).length });
+      if (atTip !== null) [verdict, provedWith] = [unitMergeVerdict(dir, integration, atTip), atTip];
+      if (!verdict.merged && reached && counted === null) {
+        atHead = resultAtPullRequestHead(pd, dir, repoRemote, integration, repo, own, named);
+        const there = atHead === null ? null : unitMergeVerdict(dir, integration, atHead);
+        if (atHead !== null && there?.merged) [verdict, provedWith] = [there, atHead];
+      }
     }
+    if (now !== undefined) {
+      const at = (commit: string | null, from?: string): RepoResult | null => commit === null ? null
+        : resultAtTip(dir, integration, repo, commit, { own, rewritten: true, ...(from === undefined ? {} : { from }) });
+      // Counted merged where git proves none: the commit the board names. Else the branch as it is, but for a copy of it
+      // from before the last push, which says nothing of that push.
+      const taken = verdict.merged || counted === null ? null : mergeCandidate(dir, integration, repo);
+      const code = verdict.merged ? codeWentIn(dir, integration, repo, provedWith, verdict, tip, own)
+        : taken !== null ? at(taken.commit, `${taken.commit}^`)
+        : at(tip !== null && copyIsBefore(dir, repo, tip, counted !== null) ? null : tip) ?? (named === undefined ? null : atHead);
+      if (code !== null) now.code.set(repo.repo, code);
+      else if (!verdict.merged && counted === null && named !== undefined && tip === null && !reached) now.unread.push(repo.repo);
+    }
+    if (counted !== null) return counted;
     const candidate = verdict.merged || look?.maybe === undefined ? null : mergeCandidate(dir, integration, repo);
     if (candidate !== null) look?.maybe?.push({ unit: look.unit, repo: repo.repo, ...candidate });
     return verdict.merged ? { repo: repo.repo, merged: true, commit: verdict.commit, how: verdict.how } : { repo: repo.repo, merged: false };
+  };
+  return (payload.result?.repos ?? []).map((repo) => {
+    const said = payload.said_merged?.find((entry) => entry.repo === repo.repo);
+    const proved = look === undefined ? undefined : (payload.verdicts as UnitWord["verdicts"])?.find((entry) =>
+      entry.repo === repo.repo && entry.merged && entry.head !== undefined && entry.head === repo.heads.at(-1));
+    const counted = said ? { repo: repo.repo, merged: true, how: `by your word: "${said.words}"` }
+      : proved !== undefined
+        ? { repo: repo.repo, merged: true, ...(proved.commit ? { commit: proved.commit } : {}), ...(proved.how ? { how: proved.how } : {}) }
+        : null;
+    if (counted !== null && now === undefined) return counted;
+    try {
+      return read(repo, counted);
+    } catch (error) {
+      if (counted === null && now?.orRecord !== true) throw error;
+      return counted ?? { repo: repo.repo, merged: false };
+    }
   });
+}
+
+// The branch a repo's part of a Unit merges into, on `remote`, one reading for
+// the lead's look, a team's and the builder's: on the workspace's own
+// repository the one its Way of Working names, else as unitRepoBranchRead has
+// it. `fetch`: fetched quietly first, `reached` saying whether that went.
+function mergesInto(pd: string, repo: string, dir: string, remote: string, fetch: boolean, of?: { id8: string; plan?: PlanJson }):
+  { into: string; reached: boolean } {
+  const own = repo === "." ? homeIntegrationBranch(pd) : null;
+  const read = own !== null ? null : unitRepoBranchRead(pd, repo, dir, remote, fetch, of);
+  const into = own !== null ? `${remote}/${own}` : read!.into;
+  return { into, reached: fetch && (read?.reached ?? quietFetch(dir, ["-q", ...remoteAndBranch(into)], pd).ok) };
 }
 
 // A commit that may be a Unit's merge in one of its repos (mergeCandidate).
@@ -17581,21 +17747,21 @@ function keptUnitTip(dir: string, remote: string, repo: RepoResult, reached: boo
 // number the commit that may be the merge names (mergeCandidate). Both refs are
 // listed quietly in one read of the repo's own remote, and the one there is
 // fetched into FETCH_HEAD only when its commit is not here; nothing is kept.
-// Merged only when it holds the result's last head (resultAtTip) and the
-// integration branch has its content (unitMergeVerdict). Null otherwise, and
-// the board asks the lead as before.
+// The result as at that head where it holds the result's last head
+// (resultAtTip); merged only when the integration branch has its content
+// (unitMergeVerdict, the caller's). Null otherwise, and the board asks the lead
+// as before.
 // With `named`, the number the lead named for this repository is read in
 // place of the one a squash names.
-function mergedAtPullRequestHead(pd: string, dir: string, remote: string, integration: string, repo: RepoResult, named?: number): MergeVerdict | null {
+function resultAtPullRequestHead(
+  pd: string, dir: string, remote: string, integration: string, repo: RepoResult, own: (path: string) => boolean, named?: number,
+): RepoResult | null {
   const candidate = named === undefined ? mergeCandidate(dir, integration, repo) : null;
   const refs = named !== undefined ? numberedHeadRefs(named)
     : candidate === null ? [] : pullRequestHeadRefs(git(dir, ["log", "-1", "--format=%B", candidate.commit]).stdout);
   if (refs.length === 0) return null;
   const found = pullRequestHead(pd, dir, remote, refs);
-  const head = found === "none" || found === "unreached" ? null : found;
-  const atHead = head === null ? null : resultAtTip(dir, integration, repo, head);
-  const verdict = atHead === null ? null : unitMergeVerdict(dir, integration, atHead);
-  return verdict?.merged ? verdict : null;
+  return found === "none" || found === "unreached" ? null : resultAtTip(dir, integration, repo, found, { own });
 }
 
 // Both hosts' refs for a pull request's last head by its number.
@@ -17631,10 +17797,8 @@ function namedPullRequestVerdict(pd: string, repo: string, number: number): Name
   if (!isGitRepoDir(dir)) return { kind: "not-cloned" };
   const remote = repositoryRemote(dir);
   if (remote === null) return { kind: "none" };
-  const own = repo === "." ? homeIntegrationBranch(pd) : null;
-  const read = own !== null ? null : unitRepoBranchRead(pd, repo, dir, remote, true);
-  const integration = own !== null ? `${remote}/${own}` : read!.into;
-  if (!(read?.reached ?? quietFetch(dir, ["-q", ...remoteAndBranch(integration)], pd).ok)) return { kind: "unreached" };
+  const { into: integration, reached } = mergesInto(pd, repo, dir, remote, true);
+  if (!reached) return { kind: "unreached" };
   const head = pullRequestHead(pd, dir, remote, numberedHeadRefs(number));
   if (head === "none" || head === "unreached") return { kind: head };
   const merged = (verdict: MergeVerdict): NamedVerdict => verdict.merged
@@ -17706,14 +17870,14 @@ export function resultReposNotHere(projectDir: string, payload: UnitClaimPayload
 // The same read, for a line that says where a pushed build stands: true when
 // every repo has it, false when every repo is here and was reached and one
 // does not have it yet, null when a repo is not here or was not reached now.
-export function teamMergeSeen(projectDir: string, payload: UnitClaimPayload, plan?: PlanJson): boolean | null {
+export function teamMergeSeen(projectDir: string, payload: UnitClaimPayload, plan?: PlanJson, now?: CodeNow): boolean | null {
   const pd = resolveProjectDir(projectDir);
   try {
     return quietlyAt(pd, () => {
       const repos = payload.result?.repos ?? [];
       if (repos.length === 0 || resultReposNotHere(pd, payload).length > 0) return null;
       const unreached: string[] = [];
-      const verdicts = resultVerdicts(pd, payload, unreached, undefined, plan);
+      const verdicts = resultVerdicts(pd, payload, unreached, undefined, plan, now);
       if (unreached.length > 0) return null;
       return verdicts.every((verdict) => verdict.merged);
     });
@@ -18364,8 +18528,9 @@ export const BUILD_WAITING_CLAUSE = "Its build is waiting for you; say so to go 
 // AI-DLC did not push (a review fix by hand, a host's suggestion commit,
 // Update branch) goes onto its claim as the result's last head (resultAtTip),
 // so the lead's merge check reads the branch as it is, also once it is
-// deleted. Nothing is said; a write the lead's project does not take is tried
-// again at the next look.
+// deleted. A commit of AI-DLC's own files alone does not, and nothing does while
+// the branch it merges into is not reached. Nothing is said; a write the lead's
+// project does not take is tried again at the next look.
 function sendBranchTipsHome(pd: string, build: UnitBuild, home: HomeWork, cached: UnitClaimView): void {
   const result = cached.payload.result;
   if (cached.status !== "claimed" || cached.payload.done || cached.payload.turned_down || result === undefined) return;
@@ -18378,8 +18543,17 @@ function sendBranchTipsHome(pd: string, build: UnitBuild, home: HomeWork, cached
     const tracking = `refs/remotes/${remote}/${repo.branch}`;
     if (!quietFetch(dir, ["-q", remote, `+refs/heads/${repo.branch}:${tracking}`], pd).ok) continue;
     const tip = git(dir, ["rev-parse", "--verify", "--quiet", `${tracking}^{commit}`]).stdout.trim();
-    const atTip = tip ? resultAtTip(dir, unitRepoBranch(pd, repo.repo, dir, remote), repo, tip) : null;
-    if (atTip !== null) tips.set(repo.repo, atTip);
+    if (tip === "" || tip === repo.heads.at(-1)) continue;
+    const own = leftOutOfTheCode(pd, repo.repo);
+    const readAgainst = (fetch: boolean): { reached: boolean; atTip: RepoResult | null } => {
+      const { into, reached } = mergesInto(pd, repo.repo, dir, startRemoteOf(dir, remote), fetch);
+      return { reached, atTip: resultAtTip(dir, into, repo, tip, { own }) };
+    };
+    // Nothing of the Unit's changed, whatever the integration branch has: no fetch of it at each step for that.
+    if (readAgainst(false).atTip === null) continue;
+    // That branch as it is now: against an older copy, what an Update branch brought reads as the Unit's.
+    const { reached, atTip } = readAgainst(true);
+    if (reached && atTip !== null) tips.set(repo.repo, atTip);
   }
   if (tips.size === 0) return;
   const ref = claimRef(home.id8, build.unit);
@@ -19892,8 +20066,12 @@ function saidMerged(args: string[], projectDir?: string): void {
   // The merge check with the lead's word in it, so the word, the verdicts and
   // done go on the plan in one write.
   const counted: UnitClaimView = { ...live, payload: { ...live.payload, said_merged } };
-  const verdicts = quietlyAt(pd, () => resultVerdicts(pd, counted.payload, [], { unit }));
-  const done = countsDone(allMerged(verdicts), leadSignOffOn(readStateFile(pd), pd), live.payload);
+  const signOffOn = leadSignOffOn(readStateFile(pd), pd);
+  const signOffPlan = signOffOn ? wordPlanOf(pd, live.payload.intent_id8) : null;
+  const onPlan = signOffPlan === null ? {} : unitWordIn(signOffPlan, unit);
+  const now = signOffCanBeOutgrown(live, onPlan) ? codeNow() : undefined;
+  const verdicts = quietlyAt(pd, () => resultVerdicts(pd, counted.payload, [], { unit }, undefined, now));
+  const done = countsDone(allMerged(verdicts), signOffOn, now === undefined ? live.payload : signOffReadAs(live, onPlan, now).payload);
   const entry = said_merged.at(-1)!;
   // On the word as the tip has it, so a word another computer of the lead's wrote since stays.
   const sent = writeUnitWord(pd, live, `${flags.repo} counted merged for ${unit}`, (word) => ({
@@ -20561,8 +20739,9 @@ export function signOffAskName(unit: string): string {
   return `signoff-${unit}.json`;
 }
 
-// Why the sign-off is asked once more, where a push changed what the lead signed off; "" elsewhere. The word is read
-// where the claim's view reads it (withLeadsWord), so a sign-off the lead has not kept here yet is no reason.
+// Why the sign-off is asked once more, where a push or a commit on the Unit's branch changed what the lead signed off;
+// "" elsewhere. The word is read where the claim's view reads it (withLeadsWord), so a sign-off the lead has not kept
+// here yet is no reason.
 export function signedBeforeLine(projectDir: string, claim: UnitClaimView): string {
   const plan = wordPlanOf(resolveProjectDir(projectDir), claim.payload.intent_id8);
   const word = plan === null ? {} : unitWordIn(plan, claim.unit);
@@ -20583,8 +20762,16 @@ function signOff(args: string[], projectDir?: string): void {
   if (!unit) fail(`usage: ${unitUsage("sign-off")}`);
   const pd = resolveProjectDir(projectDir);
   const given = personWordsOf(pd, flags);
-  // Where the question was put, the result as the last look here had it: a push since then is said with the answer.
-  const asked = engineAskMark(pd, signOffAskName(unit)) === null ? undefined : cachedClaims(pd).get(unit)?.payload;
+  // A result as its branches have it, or as it went in where it is merged; a repo that cannot be read, as its record has it.
+  const asItIs = (payload: UnitClaimPayload, asRead = false): { files: Record<string, string>; unread: string[] } => {
+    const now = codeNow(asRead, true);
+    quietlyAt(pd, () => resultVerdicts(pd, payload, [], { unit }, undefined, now));
+    return { files: resultFiles(withCodeNow(payload, now)), unread: now.unread };
+  };
+  // Where the question was put, the result as the last look here had it, git's copy of its branches included: a push
+  // since then is said with the answer.
+  const onRecord = engineAskMark(pd, signOffAskName(unit)) === null ? undefined : cachedClaims(pd).get(unit)?.payload;
+  const asked = onRecord?.result === undefined ? undefined : asItIs(onRecord, true);
   const live = leadsRecordNow(pd, unit);
   if ((live?.status !== "claimed" || !live.payload.result) && (namedPullRequests(pd).get(unit) ?? []).length > 0) {
     signOffNamed(pd, unit, flags, given);
@@ -20593,8 +20780,9 @@ function signOff(args: string[], projectDir?: string): void {
   if (live?.status !== "claimed" || !live.payload.result) fail(`${unit} has no result to sign off.`);
   const lead = leadsWord(pd, flags, "The sign-off");
   const words = lead.said ?? given;
-  const sent = writeUnitWord(pd, live, `${unit} signed off`,
-    (word) => ({ ...word, signoff: { words, at: isoTimestamp(), files: resultFiles(live.payload) } }));
+  // What the next look compares, so this yes is not asked for again.
+  const { files } = asItIs(live.payload);
+  const sent = writeUnitWord(pd, live, `${unit} signed off`, (word) => ({ ...word, signoff: { words, at: isoTimestamp(), files } }));
   failUnlessWritten(pd, sent, `${unit}'s sign-off`, lead.fields["Message Id"]);
   appendAuditEntry("QUESTION_ANSWERED", {
     Question: `Sign off ${unit} from ${builderOf(live)}`, Answer: "Sign it off", [QUESTION_TYPE_FIELD]: "unit-signoff", ...lead.fields,
@@ -20602,7 +20790,10 @@ function signOff(args: string[], projectDir?: string): void {
   // The answer is this sign-off: once a push outgrows it, the sign-off is asked once again.
   clearEngineAskMark(pd, signOffAskName(unit));
   const merged = (live.payload.verdicts ?? []).length > 0 && live.payload.verdicts!.every((verdict) => verdict.merged);
-  const since = asked?.result !== undefined && !sameByRepo(resultFiles(asked), resultFiles(live.payload))
+  // A branch only the host has was not read for the question's side: of that repo the two records are compared.
+  const [before, after] = [onRecord, live.payload].map((payload) => (payload === undefined ? {} : resultFiles(payload)));
+  for (const repo of asked?.unread ?? []) if (before[repo] === after[repo]) asked!.files[repo] = files[repo];
+  const since = asked !== undefined && !sameByRepo(asked.files, files)
     ? ` ${unit} changed after I asked you, so your sign-off counts for what is there now.` : "";
   console.log(JSON.stringify({
     unit,
