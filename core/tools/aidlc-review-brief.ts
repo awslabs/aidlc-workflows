@@ -3046,7 +3046,7 @@ export function renderSummaryConfirmationBrief(
     `**Confirming:** Consolidated answers in \`${questions}\` before generating ${generated}.`,
     "**Decision options:**",
     "- **Looks correct** - record this confirmation and generate the named artifacts.",
-    "- **Request changes** - nothing is generated yet; say what to change in your answers, and they are updated first.",
+    "- **Request changes** - say what to change in your answers, and they are updated first.",
   ].join("\n");
 }
 
