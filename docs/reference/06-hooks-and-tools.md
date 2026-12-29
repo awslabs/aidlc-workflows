@@ -3214,7 +3214,7 @@ The statusline reads only the rolled-up ledger (never the transcript), selects t
 
 ### Status usage line
 
-`/aidlc --status` reads the same ledger for the piece of work it shows (the active one, or the one `--intent` / `--space` names; `selectionUsageKey`) and prints its whole `workflows[<intent>]` total under `Completion:`: `Usage so far: 400k tokens in, 53.5k out, about $3.34 (2 sessions)` (`workflowUsageSummary`). This is the running total the statusline's per-session figure is a share of; the session count is said when more than one session worked on it. The cost is left out when nothing was priceable, and the line is absent when the work has no recorded usage or tracking is off, so status is unchanged on every other harness.
+`/aidlc --status` reads the same ledger for the piece of work it shows (the active one, or the one `--intent` / `--space` names; `selectionUsageKey`) and prints its whole `workflows[<intent>]` total under `Completion:`: `Usage so far: 400k tokens in, 53.5k out, about $3.34 (2 sessions)` (`workflowUsageSummary`). This is the running total the statusline's per-session figure is a share of; the session count is said when more than one session is recorded for it. The cost is left out when nothing was priceable, and the line is absent when the work has no recorded usage or tracking is off, so status is unchanged on every other harness unless usage was recorded for that work in the same copy of the project.
 
 ### Audit rollup fields
 
