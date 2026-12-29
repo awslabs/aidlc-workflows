@@ -1027,6 +1027,7 @@ Utilities:
   unit land <unit>  Land pinned content, fold state, and finalize receipts (explicit post-git release recovery supported)
   unit merge-status <unit>  Show the local pinned-merge transaction
   unit status       Show claimable, claimed, and dependency-blocked Units
+  unit amend --input <file> [--file <file with the new text>]  Send the lead's own change to a shared input, such as the requirements, to every team building with it, once the lead has seen the text
   compose "<task>"  Suggest a plan tailored to this task (mid-workflow: adjust the steps not yet run)
   compose --report <path>  Build a plan from a scan report (sort findings into a fix-and-ship run)
   --new-scope '<task>'  Build a custom plan even when a ready-made one matches

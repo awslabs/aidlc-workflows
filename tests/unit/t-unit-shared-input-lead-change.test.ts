@@ -33,6 +33,7 @@ import {
   run,
   STATE,
   UNIT,
+  UTILITY,
   takeIn,
   teammateWithLeadsWork,
   planFrom,
@@ -867,6 +868,56 @@ describe("a change to a shared input", () => {
       expect(sent.json).toEqual({ changed: true, input: REQUIREMENTS, notice: CHANGED });
       expect(planText(home)).toBe(STORE_CREDIT.trim());
       expectSentRows(home.dir, rows, { words: "Yes, send it.", id: yes });
+    });
+
+    // An agent may have the help page and nothing else, so the page's own words are what runs: its placeholders filled in,
+    // no argument added. The lead's words are on the record all the same, from the message they typed.
+    test("the command as the help page prints it sends the lead's change to the team building with it", () => {
+      const { home, alice, record } = refundsTakenInClone();
+      const page = run(UTILITY, ["help"], home.dir);
+      expect(page.status, page.out).toBe(0);
+      const printed = page.stdout.split(/\r?\n/).find((line) => line.startsWith("  unit amend "))?.trim().split("  ")[0];
+      const [, needed, optional] = /^unit (.+>) \[(.+)\]$/.exec(printed ?? "") ?? [];
+      expect(needed, "the help page has no row for the lead's own change").toBeDefined();
+      const filled = (part: string, value: string): string[] => [...part.slice(0, part.indexOf("<")).trim().split(" "), value];
+      const plain = filled(needed, "requirements.md");
+      // A build looks at the plan once a chat and at each new stage: fetchRecords brings what that look would.
+      const teamsCopy = (): string => {
+        fetchRecords(alice);
+        next(alice);
+        return readFileSync(join(record, ...REQUIREMENTS.split("/")), "utf-8");
+      };
+      receiptHere(home.dir);
+
+      // --file, with a text the agent wrote after the lead's message: they see it first, and their yes sends it.
+      const plan = planText(home);
+      leadSays(home.dir, ASKED);
+      const args = [...plain, ...filled(optional, draftOf(home.dir, "new-requirements.md", STORE_CREDIT))];
+      const held = run(UNIT, args, home.dir, lead);
+      expect(held.status, held.out).toBe(1);
+      expect(held.json).toEqual({ error: heldLine("requirements", "refunds", `${ANSWER_TEXT}/new-requirements.md`, 3, 3), again: againOf(home.dir, args) });
+      expect(planText(home)).toBe(plan);
+      stepASecond();
+      const yes = leadSays(home.dir, "Yes, send it.");
+      let rows = amendedRows(home.dir).length;
+      const sent = run(UNIT, args, home.dir, lead);
+      expect(sent.status, sent.out).toBe(0);
+      expect(sent.json).toEqual({ changed: true, input: REQUIREMENTS, notice: CHANGED });
+      expectSentRows(home.dir, rows, { words: "Yes, send it.", id: yes });
+      expect(planText(home)).toBe(STORE_CREDIT.trim());
+      expect(teamsCopy()).toBe(STORE_CREDIT);
+
+      // No --file, with the lead's own edit of their copy: it goes at once.
+      writeFileSync(homeCopyOf(home), WITHIN_30_DAYS);
+      const words = "I changed the requirements, send them to the teams";
+      const own = leadSays(home.dir, words);
+      rows = amendedRows(home.dir).length;
+      const second = run(UNIT, plain, home.dir, lead);
+      expect(second.status, second.out).toBe(0);
+      expect(second.json).toEqual({ changed: true, input: REQUIREMENTS, notice: CHANGED });
+      expectSentRows(home.dir, rows, { words, id: own });
+      expect(planText(home)).toBe(WITHIN_30_DAYS.trim());
+      expect(teamsCopy()).toBe(WITHIN_30_DAYS);
     });
 
     // A file that holds the lead's copy's text, line endings aside, sends nothing they had not got at their message.
