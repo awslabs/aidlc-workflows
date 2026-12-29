@@ -245,7 +245,7 @@ describe("doctor and plugin sync expect the Kiro IDE copy only for an agent that
     const row = surface(run);
     expect(row.pass).toBe(false);
     expect(row.fix).toContain(`alpha: agent ${WITH_COPY} file `);
-    expect(row.fix).toContain(`aidlc-common/personas/${WITH_COPY}.md is missing`);
+    expect(row.fix).toContain(`${join("aidlc-common", "personas", `${WITH_COPY}.md`)} is missing`);
     expect(row.fix).not.toContain(`agent ${REVIEWERS[0]}`);
   });
 
