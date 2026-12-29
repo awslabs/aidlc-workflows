@@ -7,8 +7,9 @@
 //     prompt before any AIDLC logic, so a prompt whose core hook fails still
 //     leaves its stamp, and a background agent's prompt leaves none;
 //   - doctor warns once when a chat started, tools ran after it, and no prompt
-//     came, and says nothing when a prompt came, when no tool ran yet, or when
-//     the install predates the stamps.
+//     came, and says nothing when a prompt came, when no tool ran yet (a turn
+//     ending or a chat closing is no tool), or when the install predates the
+//     stamps.
 
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -40,7 +41,7 @@ function cursorProject(): string {
 }
 
 function stampPath(projectDir: string, call: "chat-start" | "prompt"): string {
-  return join(projectDir, "aidlc", ".aidlc-sessions", "host-hooks", `${call}.last`);
+  return join(projectDir, "aidlc", ".aidlc-engine", "sessions", "host-hooks", `${call}.last`);
 }
 
 function iso(ms: number): string {
@@ -48,14 +49,17 @@ function iso(ms: number): string {
 }
 
 function writeStamp(projectDir: string, call: "chat-start" | "prompt", ms: number): void {
-  mkdirSync(join(projectDir, "aidlc", ".aidlc-sessions", "host-hooks"), { recursive: true });
+  mkdirSync(join(projectDir, "aidlc", ".aidlc-engine", "sessions", "host-hooks"), { recursive: true });
   writeFileSync(stampPath(projectDir, call), iso(ms));
 }
 
+function beatPath(projectDir: string, hook: string): string {
+  return join(hooksHealthDir(projectDir), `${hook}.last`);
+}
+
 function writeBeat(projectDir: string, hook: string, ms: number): void {
-  const dir = hooksHealthDir(projectDir);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${hook}.last`), iso(ms));
+  mkdirSync(hooksHealthDir(projectDir), { recursive: true });
+  writeFileSync(beatPath(projectDir, hook), iso(ms));
 }
 
 function runAdapter(projectDir: string, target: string, payload: Record<string, unknown>) {
@@ -130,6 +134,35 @@ describe("doctor on a Cursor chat that never passed a prompt (#976)", () => {
     const older = cursorProject();
     writeBeat(older, "write-audit-log", now - 60_000);
     expect(warnings(older)).toEqual([]);
+  });
+
+  test("a turn that ended with no tool run says nothing until a tool runs", () => {
+    const proj = cursorProject();
+    writeStamp(proj, "chat-start", now - 120_000);
+    expect(runAdapter(proj, "stop", chat({ hook_event_name: "stop", status: "completed", loop_count: 0 })).status).toBe(0);
+    expect(existsSync(beatPath(proj, "continue-workflow"))).toBe(true);
+    expect(warnings(proj)).toEqual([]);
+    writeBeat(proj, "write-audit-log", now - 30_000);
+    expect(warnings(proj)).toHaveLength(1);
+  });
+
+  test("an older chat closing with a helper on record says nothing, and a helper call still counts as a tool", () => {
+    const proj = cursorProject();
+    writeStamp(proj, "prompt", now - 60 * 60 * 1000);
+    writeStamp(proj, "chat-start", now - 120_000);
+    const helper = {
+      hook_event_name: "preToolUse",
+      tool_name: "Task",
+      tool_input: { description: "d", prompt: "Review", subagent_type: "aidlc-architecture-reviewer-agent" },
+      tool_use_id: "task-1",
+    };
+    expect(runAdapter(proj, "guards", chat(helper)).status).toBe(0);
+    expect(warnings(proj)).toHaveLength(1);
+    // The helper was sent before the newer chat started.
+    writeBeat(proj, "plan-approval-guard", now - 600_000);
+    expect(runAdapter(proj, "session-end", chat({ hook_event_name: "sessionEnd", reason: "completed" })).status).toBe(0);
+    expect(existsSync(beatPath(proj, "log-subagent"))).toBe(true);
+    expect(warnings(proj)).toEqual([]);
   });
 
   test("doctor in the Cursor tree shows the warning row", () => {

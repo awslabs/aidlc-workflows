@@ -64,7 +64,6 @@ import {
   enterHookWorkflow,
   promptMovesSelection,
   recordHookDrop,
-  recordHostHookCall,
   runHookHere,
   sessionsDir,
   takeSessionSelectionNotice,
@@ -1713,6 +1712,9 @@ export async function run(
         })}\n`);
         return 0;
       }
+      // Loaded here and at a message, not at the top of the file: there every
+      // tool call's hooks would load the module and the five it brings.
+      const { recordHostHookCall } = require("../tools/aidlc-message-store.ts") as typeof import("../tools/aidlc-message-store.ts");
       recordHostHookCall(projectDir, "chat-start");
       const fwd = JSON.stringify({
         hook_event_name: "SessionStart",
@@ -1796,6 +1798,7 @@ export async function run(
       // A Cursor background agent submits prompts with no human present; its
       // turn must not mint HUMAN_TURN (the approval gates' presence evidence).
       if (isBackground()) return 0;
+      const { recordHostHookCall } = require("../tools/aidlc-message-store.ts") as typeof import("../tools/aidlc-message-store.ts");
       recordHostHookCall(projectDir, "prompt");
       const prompt = cursor.prompt ?? cursor.user_message ?? "";
       // Cursor's sessionStart fires only for a new conversation and carries no

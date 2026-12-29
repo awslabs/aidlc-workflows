@@ -4,7 +4,9 @@ import {
   answersEngineAsk,
   composerPlanSeen,
   hasStoredMessages,
+  heartbeatAt,
   proveMessage,
+  readHostHookCall,
   requestMessageLead,
   requestMessageStep,
   skipReasonWithTheirWords,
@@ -335,7 +337,6 @@ import {
   acquireAuditLock,
   releaseAuditLock,
   hooksHealthReadDir,
-  readHostHookCall,
   isAutonomousMode,
   isPlainObject,
   isPerUnitStage,
@@ -553,7 +554,6 @@ import {
   registrationFault,
   startedInsideProjectStep,
   projectSettingsRepair,
-  heartbeatAt,
   type HookLiveness,
   hookLiveness,
   workspaceSourceState,
@@ -4132,9 +4132,13 @@ export function firingHooksLastFired(projectDir: string, now = Date.now()): stri
     : undefined;
 }
 
-// Beats that land without the person's prompt (a chat opening or closing, a
-// compaction) or that the prompt hook writes itself.
-const NON_TOOL_HEARTBEATS = new Set(["session-start", "session-end", "record-human-turn", "validate-state"]);
+// Beats that land with no tool run (a chat opening or closing, a turn ending, a
+// compaction) or that the prompt hook writes itself. log-subagent is one: it
+// also beats when a chat closes with a helper still on record, and a helper
+// call still shows through plan-approval-guard, which beats before it.
+const NON_TOOL_HEARTBEATS = new Set([
+  "session-start", "session-end", "record-human-turn", "validate-state", "continue-workflow", "log-subagent",
+]);
 
 // A prompt stamped up to this long before the chat-start stamp still belongs
 // to that chat: nothing promises the host calls sessionStart first.
