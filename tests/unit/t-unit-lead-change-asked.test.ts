@@ -168,6 +168,8 @@ describe("the builder is asked to compare", () => {
       ["# Requirements\n\nFR1 to FR3 in one.\n", " lead changed 3 lines, 2 of them taken out."],
       [THREE_RULES.replace("FR2 receipts.\n\n", ""), " lead took 1 line out."],
       ["# Requirements\n\nFR1 refunds.\n", " lead took 2 lines out."],
+      // One reworded and the one after it taken out: counted, though the new one could be shown.
+      ["# Requirements\n\nFR1 refunds in full only.\n\nFR3 reports.\n", " lead changed 2 lines, 1 of them taken out."],
       // A line moved to another place is one line changed and none taken out, alone and beside one that is.
       ["# Requirements\n\nFR2 receipts.\n\nFR3 reports.\n\nFR1 refunds.\n", " lead changed 1 line."],
       ["# Requirements\n\nFR3 reports.\n\nFR1 refunds.\n", " lead changed 2 lines, 1 of them taken out."],
@@ -503,6 +505,17 @@ describe("where nothing is asked", () => {
     const step = stepAfter(row.alice, CHAT);
     expect(step.ask_type).toBeUndefined();
     expect(said(step)).not.toContain("changed the requirements");
+  });
+
+  test("she sends her own change while the question waits: it is not put again while the lead has hers to answer", () => {
+    const row = withOwnChange(refundsTakenInClone());
+    leadChangesInput(row, MONTHLY);
+    expect(stepAfter(row.alice, CHAT).ask_type).toBe(COMPARE);
+    sendsChange(row);
+    fetchRecords(row.alice);
+    const step = stepAfter(row.alice, CHAT);
+    expect(step.ask_type, JSON.stringify(step).slice(0, 600)).toBeUndefined();
+    expect(said(step)).not.toContain("I'm building refunds from your copy");
   });
 
   test("her copy has no change of her own: it takes the lead's text, with the line it has", () => {

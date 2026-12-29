@@ -9,11 +9,11 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { AIDLC_SRC } from "../harness/fixtures.ts";
-import { cleanupTeamBuild, ENV, hook, next, ORCH, refundsTakenInClone, run } from "../harness/team-build.ts";
+import { cleanupTeamBuild, ENV, fetchRecords, hook, next, ORCH, refundsTakenInClone, run, UNIT } from "../harness/team-build.ts";
 import {
   besideOf,
   changeTurnedDown,
@@ -40,7 +40,9 @@ import {
   REQUIREMENTS,
   rowsOf,
   says,
+  sendsChange,
   stepAfter,
+  THREE_RULES,
   TURNED_DOWN_LINE,
   withOwnChange,
   withThreeRules,
@@ -51,6 +53,9 @@ afterEach(cleanupTeamBuild);
 
 const CHAT = "alice-chat";
 const NEW_LINE = "FR3 monthly reports.";
+// The lead's next change, on top of that one.
+const BY_MAIL = MONTHLY.replace("FR2 receipts.", "FR2 receipts by mail.");
+const USES_NEW = "lead changed the requirements in the plan; refunds uses the new version from here.";
 // Her text and the lead's new line, put together.
 const BOTH = OWN_RULES.replace("FR3 reports.", "FR3 monthly reports.");
 const read = (path: string) => readFileSync(path, "utf-8");
@@ -58,11 +63,37 @@ const said = (step: Record<string, unknown>) => notices(step).join(" ");
 const besideShown = (row: KeptText) => relative(row.alice, besideOf(row.copy)).replaceAll("\\", "/");
 const goesOnLine = (row: KeptText) => `I'm building refunds from your copy as it is. The new text is next to it, at ${besideShown(row)}.`;
 
-function asked(row = withOwnChange(refundsTakenInClone())): { row: KeptText; step: Record<string, unknown> } {
-  leadChangesInput(row, MONTHLY);
+function asked(row = withOwnChange(refundsTakenInClone()), text = MONTHLY): { row: KeptText; step: Record<string, unknown> } {
+  leadChangesInput(row, text);
   const step = stepAfter(row.alice, CHAT);
   expect(step.ask_type, JSON.stringify(step).slice(0, 600)).toBe(COMPARE);
   return { row, step };
+}
+
+// She picks to compare and says what her copy should have, and the agent writes it.
+function compares({ row, step }: ReturnType<typeof asked>, words: string, text: string): KeptText {
+  picks(row.alice, CHAT, String(step.question), step.choices as ChoiceShown[], COMPARE_FIRST);
+  says(row.alice, CHAT, words);
+  writeFileSync(row.copy, text);
+  return row;
+}
+
+// Her own change taken out, the older text kept for the part the lead changed: her copy is then the text the build took
+// last, letter for letter. `after` is the agent's next step.
+const PUT_BACK = "take my change out again, and leave the reports as they were";
+function putBack(from = asked(), text = THREE_RULES): { row: KeptText; after: Record<string, unknown> } {
+  const row = compares(from, PUT_BACK, text);
+  return { row, after: next(row.alice, namedChat(CHAT)) };
+}
+
+// A run nobody attends.
+const NOBODY = { ...ENV, AIDLC_SESSION_OVERRIDE: "nobody", AIDLC_UNATTENDED: "1" };
+
+// A change of hers the lead turned down, which she builds with all the same.
+function keptAfterTheNo(): KeptText {
+  const down = changeTurnedDown(withThreeRules(refundsTakenInClone()), OWN_RULES);
+  keepsText(down, OWN_RULES);
+  return down;
 }
 
 // The build's own stage, with none of its questions before it.
@@ -144,6 +175,15 @@ describe("after the reply", () => {
     expect(said(stepAfter(row.alice, "alice-last"))).not.toContain("I'm building refunds from your copy");
   });
 
+  test("she deletes the file next to her copy, then goes on: the build goes on, and no line names a file that is not there", () => {
+    const { row } = asked();
+    rmSync(besideOf(row.copy));
+    const step = stepAfter(row.alice, CHAT, "2");
+    expectBuildGoesOn(step);
+    expect(said(step)).not.toContain("I'm building refunds from your copy");
+    expect(existsSync(besideOf(row.copy))).toBe(false);
+  });
+
   test("a reply that picks nothing: the build goes on from her copy, and nothing on the record says she chose to keep it", () => {
     const { row } = asked();
     const step = stepAfter(row.alice, CHAT, "first fix the test");
@@ -153,6 +193,117 @@ describe("after the reply", () => {
     expect(rowsOf(row.alice, "QUESTION_ANSWERED", COMPARE)).toEqual([]);
     const reply = readAuditShardEvents(row.alice).findLast((event) => event.event === "HUMAN_TURN");
     expect(auditBlockField(reply?.block ?? "", "Open Question")).toBe(COMPARE);
+  });
+});
+
+// A copy she never touched is that text too. What tells hers apart is that it was kept over the lead's newer one.
+describe("compared, and her copy put back to the text it was made from", () => {
+  test("it stays as she said, and she reads once that the build goes on from it", () => {
+    const { row, after } = putBack();
+    expectBuildGoesOn(after);
+    expect(notices(after)).toContain(goesOnLine(row));
+    expect(read(row.copy)).toBe(THREE_RULES);
+    expect(read(besideOf(row.copy))).toBe(MONTHLY);
+    for (const chat of [CHAT, "alice-later"]) {
+      const later = stepAfter(row.alice, chat);
+      expectBuildGoesOn(later);
+      expect(said(later)).not.toContain("I'm building refunds from your copy");
+      expect(said(later)).not.toContain("changed the requirements");
+      expect(read(row.copy)).toBe(THREE_RULES);
+    }
+  });
+
+  test("the first step after her words is a run nobody attends: her copy stays, and her next chat reads that the build goes on from it", () => {
+    const row = compares(asked(), PUT_BACK, THREE_RULES);
+    const alone = next(row.alice, NOBODY);
+    expectBuildGoesOn(alone);
+    expect(read(row.copy)).toBe(THREE_RULES);
+    expect(said(alone)).not.toContain("changed the requirements");
+    const later = stepAfter(row.alice, "alice-later");
+    expectBuildGoesOn(later);
+    expect(notices(later)).toContain(goesOnLine(row));
+  });
+
+  test("the lead changes it again: she is asked about that version, and her copy is as she left it", () => {
+    const { row } = putBack();
+    leadChangesInput(row, BY_MAIL);
+    expectAsked(stepAfter(row.alice, "alice-later"), compareQuestion(["FR2 receipts by mail.", NEW_LINE]));
+    expect(read(row.copy)).toBe(THREE_RULES);
+    expect(read(besideOf(row.copy))).toBe(BY_MAIL);
+  });
+
+  test("the lead changes it again, and nobody is there: her copy stays, the output says so, and her next chat is asked", () => {
+    const { row } = putBack();
+    leadChangesInput(row, BY_MAIL);
+    const alone = next(row.alice, NOBODY);
+    expectBuildGoesOn(alone);
+    expect(said(alone)).toContain("so I kept yours as you left it and put the new version beside it");
+    expect(read(row.copy)).toBe(THREE_RULES);
+    expectAsked(stepAfter(row.alice, "alice-later"), compareQuestion(["FR2 receipts by mail.", NEW_LINE]));
+  });
+
+  test("then she takes the lead's: it is hers no more, and the lead's next change goes in by itself", () => {
+    const { row } = putBack();
+    says(row.alice, CHAT, "take the lead's after all");
+    writeFileSync(row.copy, read(besideOf(row.copy)));
+    expectBuildGoesOn(next(row.alice, namedChat(CHAT)));
+    leadChangesInput(row, BY_MAIL);
+    const later = stepAfter(row.alice, "alice-later");
+    expectBuildGoesOn(later);
+    expect(notices(later)).toContain(USES_NEW);
+    expect(read(row.copy)).toBe(BY_MAIL);
+  });
+
+  test("the lead goes back to that text: nothing is kept over it any more, and the lead's next change goes in by itself", () => {
+    const { row } = putBack();
+    leadChangesInput(row, THREE_RULES);
+    expectBuildGoesOn(stepAfter(row.alice, "alice-later"));
+    expect(read(row.copy)).toBe(THREE_RULES);
+    leadChangesInput(row, BY_MAIL);
+    const later = stepAfter(row.alice, "alice-last");
+    expectBuildGoesOn(later);
+    expect(notices(later)).toContain(USES_NEW);
+    expect(read(row.copy)).toBe(BY_MAIL);
+  });
+
+  // What is asked once is a version, and one asked about can come back after she has taken the lead's text.
+  test("she took the lead's text instead, and the lead goes back to the version she was asked about: it goes in", () => {
+    const row = compares(asked(), "take the lead's", MONTHLY);
+    expectBuildGoesOn(next(row.alice, namedChat(CHAT)));
+    for (const [chat, text] of [["alice-later", BY_MAIL], ["alice-last", MONTHLY]] as const) {
+      leadChangesInput(row, text);
+      const step = stepAfter(row.alice, chat);
+      expectBuildGoesOn(step);
+      expect(notices(step)).toContain(USES_NEW);
+      expect(read(row.copy)).toBe(text);
+    }
+  });
+
+  test("that text is her own change, approved as she sent it: it stays all the same", () => {
+    const taken = withThreeRules(refundsTakenInClone());
+    const copy = join(taken.record, ...REQUIREMENTS.split("/"));
+    writeFileSync(copy, OWN_RULES);
+    sendsChange(taken);
+    next(taken.home.dir);
+    const approved = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes, partial amounts"], taken.home.dir);
+    expect(approved.status, approved.out).toBe(0);
+    fetchRecords(taken.alice);
+    next(taken.alice);
+    writeFileSync(copy, `${OWN_RULES}\nFR4 a rule of our own.\n`);
+    expect(next(taken.alice).ask_type).toBe("unit-propose");
+    const { row, after } = putBack(asked({ ...taken, copy }, BOTH), OWN_RULES);
+    expectBuildGoesOn(after);
+    expect(notices(after)).toContain(goesOnLine(row));
+    expect(read(row.copy)).toBe(OWN_RULES);
+  });
+
+  test("after a turn-down: a later chat reads that her copy was changed and left alone, not that the approved text is used", () => {
+    const { row } = putBack(asked(keptAfterTheNo()));
+    const later = stepAfter(row.alice, "alice-later");
+    expect(notices(later)).toContain('The lead turned down your change to the requirements: "full refunds only". ' +
+      "You've changed your copy since you asked, so I left it alone and I'm carrying on with it: " +
+      relative(row.alice, row.copy).replaceAll("\\", "/"));
+    expect(said(later)).not.toContain("the approved one");
   });
 });
 
@@ -217,6 +368,18 @@ describe("what counts as the reply, and where none can be noted", () => {
     });
   }
 
+  test("every hook stopped once the question was put a second time: the last asking counts, and the build goes on", () => {
+    const row = withOwnChange(refundsTakenInClone());
+    leadChangesInput(row, MONTHLY);
+    opens(row);
+    pastThisSecond();
+    expectAsked(next(row.alice, inChat), compareQuestion([NEW_LINE]));
+    hooksRun(row);
+    pastThisSecond();
+    expectAsked(next(row.alice, inChat), compareQuestion([NEW_LINE]));
+    expectGoesOn(next(row.alice, inChat));
+  });
+
   // A limit: the hook that notes replies fails in the middle of a chat, and the tool holds the question in a box of its
   // own, so that the pick comes back inside the turn. Nothing kept tells that from the agent taking the step again.
   const waysOut: Array<[way: string, chat: string, takes: (row: KeptText) => void]> = [
@@ -273,6 +436,18 @@ describe("what the lead reads after the push", () => {
     pushesUnit(row);
     expect(leadReads(row)).toEqual([TURNED_DOWN_LINE, MADE_BEFORE_LINE]);
   });
+
+  // The copy has no line of hers then, only an older one of the lead's: the second line stands as it is.
+  for (const [where, build, reads] of [
+    ["no turn-down: that they kept it", () => putBack(), [MADE_BEFORE_LINE]],
+    ["after a turn-down: both, the turn-down first", () => putBack(asked(keptAfterTheNo())), [TURNED_DOWN_LINE, MADE_BEFORE_LINE]],
+  ] as Array<[string, () => { row: KeptText }, string[]]>) {
+    test(`her copy put back to the text it was made from, ${where}`, () => {
+      const { row } = build();
+      pushesUnit(row);
+      expect(leadReads(row)).toEqual(reads);
+    });
+  }
 
   // A limit of the check whether the change is in her copy: it counts lines, and does not see where one stands. She is
   // not asked; the lead hears of her text all the same.
