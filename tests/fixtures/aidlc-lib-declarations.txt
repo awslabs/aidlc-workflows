@@ -136,8 +136,6 @@ GATE_WORDS_MAX_FILE_BYTES
 GATE_WORDS_MAX_MESSAGES
 GATE_WORDS_SPENT_BY
 GIT_BASH_TMP_WARNING
-GIT_OBJECT_ID_CASE_INSENSITIVE_RE
-GIT_OBJECT_ID_RE
 GIT_PLATFORM_ARGS
 GUARDS_OFF_FIELD
 GUARDS_ON_FIELD
@@ -158,7 +156,6 @@ GUARD_REMEDY_RECORD_WORK
 GUARD_REMEDY_WORDING_BY_OP
 GateReply
 GateWordsRecord
-GitObjectType
 GitPathModeIndex
 GitPathModeIndexCache
 GitSourceClaimValidationCache
@@ -295,7 +292,6 @@ PROJECT_TYPE_ASK
 PROTECTED_RESPONSE_REPLIES_MAX
 PROTECTED_RESPONSE_WORDS_MAX_CHARS
 PackageJson
-PackedGitObjectLocation
 PairedReviewCompletion
 PendingReviewProgress
 PendingReviewRequestStatus
@@ -816,11 +812,6 @@ gateWordsSinceUnitReview
 generatedRunnerSkill
 gitAlternateEntry
 gitCommitSourceListing
-gitHeadOid
-gitObjectDirectories
-gitObjectTypeByOid
-gitOidFromRef
-gitRepositoryObjectIdLength
 gitSourceClaimHeadAndTree
 gitSourceClaimIgnored
 gitSourceClaimRepoCache
@@ -1048,7 +1039,6 @@ loadScopeMetadata
 loadScopeMetadataAll
 loadStageGraph
 loadStageGraphAll
-looseGitObjectType
 lowerFenceRemedy
 lowerFenceSentence
 mainCheckoutChangeAllowed
@@ -1108,7 +1098,6 @@ nextStageInvocation
 nextTokenKind
 noReviewerFinishedSinceReview
 normalizeGenerationPath
-normalizeGitObjectId
 normalizeGuardRecoveryText
 normalizeLegacyGuardRecovery
 normalizeManifestSourcePath
@@ -1140,8 +1129,6 @@ outOfDateRecord
 owedJumpBack
 owedPipelineLinks
 ownShardRows
-packedGitObjectLocation
-packedGitObjectType
 pairedReviewCompletions
 pairedReviewRecordForCompletion
 parkedRefPrefix
@@ -1747,7 +1734,6 @@ usesStageLevelPerUnitArtifacts
 uuidv7
 validActiveDirectiveGuardRemedies
 validConstructionPolicyChange
-validGitRefName
 validPlanApprovalLegacyOfferCandidate
 validScopes
 validSourceSnapshotFingerprint
