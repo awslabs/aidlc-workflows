@@ -10297,8 +10297,10 @@ function handlePracticesPromote(args: string[]): void {
 
   // Step 1: Revalidate the hub-and-spoke evidence immediately before the
   // cross-row memory write. The gate-open report checks the same contract
-  // before asking the human, but files can be deleted or malformed while the
+  // before asking the human, but a file can be deleted or malformed while the
   // gate is open. Promotion is the irreversible seam, so it fails closed too.
+  // With every note gone the open gate reads as a stage its lead worked alone
+  // (supportAgentsAtOpenGate), so that alone is not caught here.
   const teamPracticesPath = flags["team-practices"];
   const discoveredRulesPath = flags["discovered-rules"];
   const practicesStage = findStageBySlug("practices-discovery");

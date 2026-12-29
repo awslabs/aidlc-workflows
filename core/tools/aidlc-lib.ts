@@ -246,6 +246,7 @@ import {
   isTeamUnitOwnership,
   keepIntentEntryInRecord,
   keepRecordKeptEntries,
+  notesSayLeadAlone,
   writeTextIfChanged,
   knownAuditShardName,
   legacyBoltName,
@@ -33197,7 +33198,7 @@ export function pipelineLinks(
  */
 export function effectiveSupportAgentsForProject(
   projectDir: string,
-  stage: Pick<StageEntry, "slug" | "support_agents">,
+  stage: Pick<StageEntry, "slug" | "support_agents"> & Partial<StageEntry>,
   options: { singleRun?: boolean } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
@@ -33223,13 +33224,13 @@ export function effectiveSupportAgentsForProject(
  * row of the attempt (relaxed keeps the floor after a GATE_REJECTED) that nothing
  * has closed. The last link row of each repo before it says it for a pipeline
  * stage: Position i/n, n the links the gate was checked for, 1 the lead alone.
- * Without one, or where repos disagree, Old of the FIRST CEREMONY_SET
- * collaborators row after it does. Else, and for a Recovered gate row (written
- * after the check), the current setting.
+ * A stage with notes says it by them (notesSayLeadAlone). Without either, or where
+ * repos disagree, Old of the FIRST CEREMONY_SET collaborators row after it does.
+ * Else, and for a Recovered gate row (written after the check), the current setting.
  */
 export function supportAgentsAtOpenGate(
   projectDir: string,
-  stage: Pick<StageEntry, "slug" | "support_agents">,
+  stage: Pick<StageEntry, "slug" | "support_agents"> & Partial<StageEntry>,
   scope: string | null | undefined,
   stateContent: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
@@ -33266,6 +33267,7 @@ export function supportAgentsAtOpenGate(
   if (gate === null) return current;
   const [chain, ...others] = ran;
   if (chain !== undefined && others.length === 0) return chain === "1" ? [] : declared;
+  if (!isPerUnitStage(stage) && notesSayLeadAlone(projectDir, stage)) return [];
   // A flip recorded under the kill switch carries the saved value as Old, never
   // the lead-only run it made.
   if (resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
