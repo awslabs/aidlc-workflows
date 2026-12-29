@@ -17,13 +17,13 @@ Each stage has one person who decides (the **decision owner**, who answers its g
 
 - **Every approval gate.** The driver asks the decision owner before approving; the gate is where judgement is collected.
 - **Questions that are not the agent's to answer:** what to build, trade-offs, priorities. Hand the questions file to whoever owns the answer (see below).
-- **Anything that changes an approved output.** Edit the file or jump back to the stage with `/aidlc --stage <name>`; later stages reopen.
+- **Anything that changes an approved output.** Edit the file, and later stages read it as you left it; or jump back to the stage with `/aidlc --stage <name>`, which reopens it and the stages after it.
 
 ## Async handoffs with git
 
 1. The driver runs a stage until its questions file is written, then commits and pushes the intent record (`aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`).
 2. The next person pulls, opens the questions or draft file, edits it by hand, and commits. See [Editing Files Yourself](07-interaction-modes.md#editing-files-yourself).
-3. Whoever drives next runs `/aidlc`. The first `/aidlc` in a fresh clone asks which intent to join; choose the teammate's, and AI-DLC continues from the recorded state.
+3. Whoever drives next runs `/aidlc`. The first `/aidlc` in a fresh clone asks which intent to join; choose the teammate's, and AI-DLC continues from the recorded state. If your teammate is building it one Unit at a time in Construction, AI-DLC instead tells you it is being built from another machine and asks whether to carry on the whole work here (when they have stopped), take an open Unit as your own, or follow along: see [A second person on solo work](workshop-mode.md#a-second-person-on-solo-work-and-the-leads-sign-off).
 4. Use a pull request when a decision owner should review a stage's output before the next stage starts. Approve the stage in the session after the review.
 
 The per-user cursors (`active-space`, `active-intent`) are not committed, so teammates never move each other's place. Two people should not drive the same intent at the same moment; split parallel work by intent, or by unit as in [Multi-Team Construction and Workshop Mode](workshop-mode.md).
@@ -34,7 +34,7 @@ A session has one driver. Others take part by answering questions, reviewing fil
 
 ## What `mob-composition.md` is
 
-It is a planning document written by the optional Team Formation stage (1.5, enterprise and feature scopes): who is available, the skill gaps, who joins which phase, and a RACI. It is for people to read and agree on. Nothing in the engine reads it to route work or assign people, so it will not change how a run behaves. Skip the stage for a solo developer or a small team.
+It is one of the planning documents written by the optional Team Formation stage (1.5, enterprise and feature scopes). Together with `team-assessment.md` and `skill-matrix.md` it says who is available, the skill gaps, who forms which mob, and a RACI. It is for people to read and agree on. Nothing in the engine reads it to route work or assign people, so it does not change which stages run. The agent reads all three again in Approval & Handoff and in Delivery Planning, which uses those teams to plan which mob builds what. Skip the stage for a solo developer or a small team.
 
 ## Where `org.md` and `team.md` live
 
