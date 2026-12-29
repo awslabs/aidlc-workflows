@@ -721,10 +721,10 @@ describe("a Unit's review waits only while its approved build is due", () => {
       writeFileSync(instructionsPath(proj), INSTRUCTIONS);
       expect(next(proj).plan_approval?.status).toBe("approved");
       writeBuildArtifacts(proj);
-      // A chat opened once: one hook left its heartbeat in this work.
+      // A chat worked here once: the hook before its shell calls left its heartbeat in this work.
       const health = hooksHealthDir(proj);
       mkdirSync(health, { recursive: true });
-      writeFileSync(join(health, "session-start.last"), `${new Date().toISOString()}\n`);
+      writeFileSync(join(health, "plan-approval-guard.last"), `${new Date().toISOString()}\n`);
       expect(hooksNeverRanHere(proj)).toBe(false);
       expect(() => requestReview(proj)).toThrow("Start the approved build");
       set({ AIDLC_TEST_CONFIG_TTY: "1" });

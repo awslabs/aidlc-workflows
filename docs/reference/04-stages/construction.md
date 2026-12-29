@@ -1271,10 +1271,11 @@ This stage has a **two-part structure**: planning followed by generation.
    record shows that its plan changed since; or at the stage gate while Plan
    Approval is off, unless the person sent the work back at that gate. It does
    not wait where no AI-DLC hook can record the start: the plan-approval hook is
-   switched off on this machine, no hook ever ran for this work, or the person
-   types the command at their own terminal. Then verify the unit's code and
-   summary artifacts. Do not edit state; report the gate outcome through
-   `aidlc-orchestrate.ts`.
+   switched off on this machine or does not run here (other hooks ran in this work
+   and it never did, or the work went on for more than five minutes after it last
+   did), no hook ever ran for this work, or the person types the command at their
+   own terminal. Then verify the unit's code and summary artifacts. Do not edit
+   state; report the gate outcome through `aidlc-orchestrate.ts`.
 
 7. **Completion** -- Present completion message and approval gate.
 

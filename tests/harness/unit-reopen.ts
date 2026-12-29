@@ -16,8 +16,8 @@ import {
 } from "./fixtures.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
-  artifactFilename, auditBlockField, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
-  readAuditShardEvents, reviewArtifactFingerprint, sourceBaselineAuditFields, unitGateStatus,
+  artifactFilename, auditBlockField, findStageBySlug, hooksHealthDir, latestMainWorkflowStageRunFloorForProject,
+  readAuditShardEvents, reviewArtifactFingerprint, sourceBaselineAuditFields, unitGateStatus, writeHookStatusFile,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 
@@ -112,10 +112,50 @@ export function agentEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+// Time goes by with nothing run: every later command and hook of the project runs on that later clock (later-clock.ts).
+const minutesLater = new Map<string, number>();
+export function minutesPass(p: string, minutes: number): void {
+  minutesLater.set(p, (minutesLater.get(p) ?? 0) + minutes);
+}
+export function laterClock(p: string): NodeJS.ProcessEnv {
+  const minutes = minutesLater.get(p);
+  if (!minutes) return {};
+  const preload = `--preload=${join(import.meta.dir, "later-clock.ts").replaceAll("\\", "/")}`;
+  return { BUN_OPTIONS: `${process.env.BUN_OPTIONS ?? ""} ${preload}`.trim(), TEST_MINUTES_LATER: String(minutes) };
+}
+
+// What the plan-approval hook leaves before each shell call of the agent. Starting the hook for every command would
+// double the processes of a case, so its beat is written here, until the case lets the hooks stop or runs them itself.
+const noHooks = new Set<string>();
+function hookRan(p: string): void {
+  if (noHooks.has(p)) return;
+  const at = new Date(Date.now() + (minutesLater.get(p) ?? 0) * 60_000);
+  writeHookStatusFile(hooksHealthDir(p), "plan-approval-guard.last", at.toISOString());
+}
+
+// The chat goes on with no hook running, the last of them so many minutes ago.
+export function hooksStop(p: string, minutes = 0): void {
+  noHooks.add(p);
+  minutesPass(p, minutes);
+}
+
+// The hook the host runs before a shell call, asked about that call. The command itself runs after it with no other
+// beat, however long the host waits in between.
+export function hookBefore(p: string, command: string, session = SESSION): void {
+  noHooks.add(p);
+  const env: NodeJS.ProcessEnv = { ...agentEnv(), ...laterClock(p), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p };
+  const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p, env,
+    input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: p, tool_name: "Bash", tool_input: { command } }),
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+}
+
 export function tool(p: string, name: string, args: string[]) {
+  hookRan(p);
   const result = spawnSync(process.execPath, [
     join(AIDLC_SRC, `tools/aidlc-${name}.ts`), ...args, "--project-dir", p,
-  ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: agentEnv() });
+  ], { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...agentEnv(), ...laterClock(p) } });
   const last = (result.stdout ?? "").trim().split(/\r?\n/).at(-1) ?? "";
   let json: Record<string, unknown> | null = null;
   try { json = JSON.parse(last); } catch { json = null; }
@@ -123,7 +163,7 @@ export function tool(p: string, name: string, args: string[]) {
 }
 
 export function says(p: string, prompt: string, session = SESSION): void {
-  const env: NodeJS.ProcessEnv = { ...agentEnv(), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p };
+  const env: NodeJS.ProcessEnv = { ...agentEnv(), ...laterClock(p), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p };
   const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "record-human-turn"], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p, env,
     input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
@@ -139,7 +179,8 @@ export function approves(p: string): void {
 }
 
 export function next(p: string, args: string[] = []): Directive {
-  const result = runOrchestrateNext(join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, args, { env: agentEnv() });
+  hookRan(p);
+  const result = runOrchestrateNext(join(AIDLC_SRC, "tools/aidlc-orchestrate.ts"), p, args, { env: { ...agentEnv(), ...laterClock(p) } });
   expect(result.directive, result.out).not.toBeNull();
   return result.directive as Directive;
 }

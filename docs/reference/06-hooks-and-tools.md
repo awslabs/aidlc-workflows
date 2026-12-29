@@ -904,6 +904,10 @@ authority. The Stop probe suppresses it, so a turn end never moves the evidence
 the next turn end reads; the route check does not, because `unit start` is real
 workflow engagement.
 
+The time written in that marker also shows that the work went on after the
+plan-approval hook last ran, which ends a Unit review's wait for its build
+(`noHookRecordsHere` in `aidlc-testing-posture.ts`).
+
 Every record a hook or tool keeps under an intent's `.aidlc-engine/` folder (the
 block counter, the active-directive marker, the source
 snapshots, the hooks-health files) is written from the record's own folder

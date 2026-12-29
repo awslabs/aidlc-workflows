@@ -197,6 +197,10 @@ import {
   planApprovalAskIsOpen,
   TESTING_POSTURE_SUBCOMMANDS,
   hooksNeverRanHere,
+  hookLiveness,
+  hookStatusPathLinked,
+  HOOK_HEARTBEAT_STALE_SLACK_MS,
+  engineTouchMarkerPath,
   commandAtPersonsTerminal,
   CEREMONY_ENV,
   resolveProjectFlag,
@@ -2159,6 +2163,28 @@ function localPlanApprovalHookDisabled(projectDir: string): boolean {
   return resolveProjectFlag(CEREMONY_ENV.plan_approval, process.env, projectDir) === "1";
 }
 
+/**
+ * No hook runs here to record a build's start: none ever did in this work, or
+ * the plan-approval hook has stopped. It beats before every shell call, so it
+ * has stopped where other hooks left a beat and it left none that can be read,
+ * or where the engine's last step (markEngineTouch) is more than the slack after
+ * its beat. Both times are the ones written down, never the clock: a permission
+ * card waits after the hook. A step that cannot be read shows nothing.
+ */
+function noHookRecordsHere(projectDir: string): boolean {
+  if (hooksNeverRanHere(projectDir)) return true;
+  try {
+    if (hookStatusPathLinked(projectDir)) return false;
+    const beats = hookLiveness(projectDir).heartbeatEntries;
+    const beat = beats.find((entry) => entry.startsWith("plan-approval-guard "));
+    if (beat === undefined) return beats.length > 0;
+    const step = readFileSync(engineTouchMarkerPath(projectDir), "utf-8").trim();
+    return Date.parse(step) - Date.parse(beat.split(" ")[1]) > HOOK_HEARTBEAT_STALE_SLACK_MS;
+  } catch {
+    return false;
+  }
+}
+
 /** The sentence the rewrite's copy of the brief opens with. */
 export function briefOpening(current: boolean): string {
   return current
@@ -2676,10 +2702,11 @@ function startClearsPlanTicks(
  * started on yet. That start clears the plan's ticks, so a review must not
  * bind the plan's bytes beforehand. A review waits only where the record shows
  * a build that was ordered and has not started: a first build, a send-back, a
- * change or a redo of the Unit, a plan that changed since its code was built. Everywhere else
- * whether to build is the agent's to read in what the person asked, and a build
- * started after such a review makes it stale. The check stands aside where no hook can
- * record that start: the local hook-off switch, a work no hook ever ran for, a
+ * change or a redo of the Unit, a plan that changed since its code was built.
+ * Everywhere else whether to build is the agent's to read in what the person
+ * asked, and a build started after such a review makes it stale. The check
+ * stands aside where no hook can record that start: the local hook-off switch, a
+ * work no hook ever ran for or whose plan-approval hook no longer runs, a
  * command the person types at their own terminal. Changing only the work's plan
  * setting does not disable it, except at the stage gate (below).
  */
@@ -2692,7 +2719,7 @@ export function approvedUnitBuildHasNotStarted(
   // see that start, so the check is for the target this chat builds itself.
   if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
   // No hook to record the start: waiting for it would refuse the review for good.
-  if (hooksNeverRanHere(projectDir) || commandAtPersonsTerminal()) return false;
+  if (noHookRecordsHere(projectDir) || commandAtPersonsTerminal()) return false;
   const marker = readActiveDirectiveMarker(projectDir, state);
   if (
     marker?.stage !== CODE_GENERATION_STAGE ||
