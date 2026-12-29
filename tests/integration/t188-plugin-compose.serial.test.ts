@@ -1541,6 +1541,35 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
       .toBe(coreRunnerBefore);
   });
 
+  // Compose starts the runner generator again when a plugin stage has no runner
+  // skill. A stage that says runner: false is meant to have none.
+  test("compose does not start the runner generator again for a stage that says runner: false", () => {
+    const slug = "syn-no-runner-intent";
+    const { proj } = composeSynthetic("syn-no-runner", {
+      [`stages/construction/${slug}.md`]: [
+        "---", `slug: ${slug}`, "plugin: syn-no-runner", "phase: construction", "execution: ALWAYS",
+        "condition: always", "lead_agent: aidlc-quality-agent", "support_agents: []", "mode: inline",
+        "produces: []", "consumes: []", "requires_stage: []", "runner: false", "inputs: x", "outputs: y", "---", "",
+        "# Intent", "", "Step 1.", "",
+      ].join("\n"),
+    });
+    const skills = join(proj, ".claude", "skills");
+    expect(stage(proj, slug)).toMatchObject({ runner: false });
+    expect(existsSync(join(skills, slug))).toBe(false);
+
+    // The generator writes every runner each time it runs, so a core runner tells whether it did.
+    const coreRunner = join(skills, "aidlc-code-generation", "SKILL.md");
+    const before = statSync(coreRunner).mtimeMs;
+    Bun.sleepSync(50);
+    const root = join(proj, "_plugin-syn-no-runner");
+    const again = spawnSync(BUN, [join(root, "hooks", "compose.ts")], {
+      cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".claude" },
+    });
+    expect(again.status, again.stderr).toBe(0);
+    expect(statSync(coreRunner).mtimeMs).toBe(before);
+  });
+
   // Codex discovers skills at <project>/.agents/skills/ and ships no .codex/skills/.
   // Compose writes the plugin's stage and scope runners there, each with the
   // agents/openai.yaml guard the shipped runners carry, so a plugin runner is
