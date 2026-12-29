@@ -138,6 +138,26 @@ describe("t-collaborators effectiveSupportAgentsForProject reads the active work
       expect(effectiveSupportAgentsForProject(intentProj, re!)).toEqual(re!.support_agents);
     });
   });
+
+  test("a switch recorded for the project runs an on scope lead-only", () => {
+    const proj = createTestProject();
+    tempDirs.push(proj);
+    writeFileSync(seededStateFile(proj), stateWithScope("enterprise"));
+    // A variable that is present decides over the settings files.
+    const env = { ...POLICY_ENV, AIDLC_DISABLE_COLLABORATORS: undefined, AIDLC_PROJECT_DIR: proj };
+    withEnvAndFreshCaches(env, () => {
+      const re = findStageBySlug("reverse-engineering")!;
+      expect(effectiveSupportAgentsForProject(proj, re)).toEqual(re.support_agents!);
+    });
+    writeFileSync(
+      join(proj, "aidlc.settings.local.json"),
+      JSON.stringify({ schemaVersion: 1, flags: { schemaVersion: 1, bypasses: [CEREMONY_ENV.collaborators] } }),
+    );
+    withEnvAndFreshCaches(env, () => {
+      const re = findStageBySlug("reverse-engineering")!;
+      expect(effectiveSupportAgentsForProject(proj, re)).toEqual([]);
+    });
+  });
 });
 
 function stateWithScope(scope: string): string {

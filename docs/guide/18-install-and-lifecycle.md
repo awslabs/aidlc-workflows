@@ -1012,14 +1012,15 @@ The recordable bypass set includes the documented recovery and ceremony switches
 - `AIDLC_DISABLE_SENSORS` — disables sensor execution and sensor gate checks
 - `AIDLC_DISABLE_LEARNINGS` — disables the stage learnings ritual
 - `AIDLC_DISABLE_SUMMARY_CONFIRMATION` — disables the separate summary-confirmation checkpoint, not stage approval
+- `AIDLC_DISABLE_COLLABORATORS` — runs every stage with its lead agent only
 
 The wizard never offers bypasses. They require an explicit `--bypass <name>`;
 `--show` surfaces every enabled bypass and its guard-weakening consequence.
 Recording or clearing one prints only what changed with its undo command and
 the line for the check it switched (plus any setup step still outstanding);
 `--json` and `--quiet` output are unchanged.
-Every bypass except usage tracking, sensors, and learnings takes a check away
-from the person, so while one is on AI-DLC says so in one line: on the next
+Every bypass except usage tracking, sensors, learnings, and collaborators takes a
+check away from the person, so while one is on AI-DLC says so in one line: on the next
 step, at the start of every chat (not on opencode, which shows no session-start
 context), in `--show`, and in the doctor Flags row. The
 line names the check, since when, how it was set, and the `--clear-bypass`
