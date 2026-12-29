@@ -158,7 +158,7 @@ describe("t-claude-guard-group settings.json wiring", () => {
     const rowMatcher = new RegExp(`^(?:${row?.matcher})$`);
     const everyTool = [
       "Read", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit", "LS", "Glob", "Grep",
-      "Bash", "Task", "Agent", "WebFetch", "TodoWrite", "AskUserQuestion",
+      "Bash", "PowerShell", "Task", "Agent", "WebFetch", "TodoWrite", "AskUserQuestion",
     ];
     for (const tool of everyTool) {
       const anyMember = MEMBERS.some((member) => new RegExp(member.matcher).test(tool));
@@ -343,6 +343,115 @@ describe("t-claude-guard-group the real checks still refuse", () => {
       });
       expect(r.code, r.stderr).toBe(0);
       expect(r.stdout).toBe("");
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+});
+
+// #4698: on Windows Claude Code also runs shell commands through its
+// PowerShell tool. The group hands each member such a call as the Bash call
+// the members know, marked as run in PowerShell, so each reads it as
+// PowerShell runs it; a Bash call reaches them as it always did.
+describe("t-claude-guard-group the PowerShell tool", () => {
+  const powerShell = (command: string, extra: Record<string, unknown> = {}) => ({
+    hook_event_name: "PreToolUse",
+    tool_name: "PowerShell",
+    tool_input: { command },
+    ...extra,
+  });
+  const bash = (command: string, extra: Record<string, unknown> = {}) => ({
+    hook_event_name: "PreToolUse",
+    tool_name: "Bash",
+    tool_input: { command },
+    ...extra,
+  });
+
+  test("every member reads a PowerShell call as a Bash call marked as PowerShell; a Bash call is unchanged", () => {
+    const project = scratchProject();
+    try {
+      const capture = join(project, "inputs.ndjson");
+      for (const member of MEMBERS) {
+        writeFileSync(
+          join(project, ".claude", "hooks", `aidlc-${member.hook}.ts`),
+          [
+            'import { appendFileSync } from "node:fs";',
+            "export async function run(input: string): Promise<number> {",
+            `  appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ hook: ${JSON.stringify(member.hook)}, input: JSON.parse(input) }) + "\\n");`,
+            "  return 0;",
+            "}",
+          ].join("\n"),
+          "utf-8",
+        );
+      }
+      const seen = () => {
+        const lines = existsSync(capture) ? readFileSync(capture, "utf-8").trim().split("\n").filter(Boolean) : [];
+        rmSync(capture, { force: true });
+        return lines.map((line) => JSON.parse(line) as { hook: string; input: Record<string, unknown> });
+      };
+      const ps = runGroup(project, powerShell("Get-ChildItem"));
+      expect(ps.code, ps.stderr).toBe(0);
+      const psInputs = seen();
+      expect(psInputs.map((entry) => entry.hook)).toEqual(MEMBERS.map((member) => member.hook));
+      for (const { input } of psInputs) {
+        expect(input.tool_name).toBe("Bash");
+        expect(input.aidlc_shell).toBe("powershell");
+        expect(input.tool_input).toEqual({ command: "Get-ChildItem" });
+      }
+      const sh = runGroup(project, bash("ls"));
+      expect(sh.code, sh.stderr).toBe(0);
+      const shInputs = seen();
+      expect(shInputs.map((entry) => entry.hook)).toEqual(MEMBERS.map((member) => member.hook));
+      for (const { input } of shInputs) {
+        expect(input.tool_name).toBe("Bash");
+        expect(input).not.toHaveProperty("aidlc_shell");
+      }
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("runtime integrity: a PowerShell write to a hook is refused, a PowerShell read passes", () => {
+    const project = scratchProject();
+    try {
+      const write = runGroup(project, powerShell("Set-Content -Path .claude\\hooks\\aidlc-review-freeze.ts -Value x"));
+      expect(write.code).toBe(2);
+      expect(write.stderr).toContain("AIDLC runtime records and hooks belong to the harness");
+      const read = runGroup(project, powerShell("Get-Content README.md"));
+      expect(read.code, read.stderr).toBe(0);
+      expect(read.stdout).toBe("");
+      // The Bash spelling is refused as before.
+      expect(runGroup(project, bash("echo x > .claude/hooks/aidlc-review-freeze.ts")).code).toBe(2);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("state transitions: a helper's PowerShell lifecycle command is refused, its other commands pass", () => {
+    const project = scratchProject();
+    try {
+      const helper = { agent_type: "aidlc-product-lead-agent" };
+      const refused = runGroup(project, powerShell("& 'C:\\tools\\AIDLC.CMD' next --resume", helper));
+      expect(refused.code).toBe(2);
+      expect(refused.stderr).toContain("only the main workflow session can change stage status or routing");
+      const passed = runGroup(project, powerShell("Get-Content README.md", helper));
+      expect(passed.code, passed.stderr).toBe(0);
+      expect(runGroup(project, bash("aidlc next --resume", helper)).code).toBe(2);
+      expect(runGroup(project, bash("git status --short", helper)).code).toBe(0);
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+  test("plan approval: a PowerShell write waits for the code plan, a PowerShell read runs", () => {
+    const project = scratchProject();
+    try {
+      const write = runGroup(project, powerShell("Set-Content -Path src\\app.ts -Value x"));
+      expect(write.code).toBe(2);
+      expect(write.stderr).toContain("code-generation-plan.md is missing or empty");
+      const read = runGroup(project, powerShell("Get-Content src\\app.ts"));
+      expect(read.code, read.stderr).toBe(0);
+      expect(runGroup(project, bash("echo x > src/app.ts")).code).toBe(2);
+      expect(runGroup(project, bash("cat src/app.ts")).code).toBe(0);
     } finally {
       rmSync(project, { recursive: true, force: true });
     }
