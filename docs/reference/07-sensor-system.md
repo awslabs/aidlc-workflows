@@ -598,8 +598,10 @@ overrides that enclosing allowance. A shorter enclosing cap can interrupt the
 dispatcher before it publishes a terminal sensor row; the hook records a drop
 for doctor. Reaching the sensor's own per-fire cap produces
 `SENSOR_BUDGET_OVERRIDE`. An incomplete nested lint/compile execution follows
-the could-not-run path, and an unavailable probe follows the tool-unavailable
-path; neither establishes a verified pass for a blocking gate.
+the could-not-run path, as does ESLint failing to start for a file an ESLint
+config file governs (`script-error: exit-3`); any other unavailable probe follows
+the tool-unavailable path, and none of these establishes a verified pass for a
+blocking gate.
 Gate dispatch separately accepts `AIDLC_GATE_SENSOR_DISPATCH_TIMEOUT_MS`;
 when unset, it adds no enclosing timeout beyond the sensor's per-fire cap.
 

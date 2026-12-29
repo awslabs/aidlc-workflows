@@ -36,14 +36,12 @@ output (file, line, rule, message per violation).
 
 ## Cannot run
 
-When a config governs the file but no ESLint is available to run it — the
-project has no ESLint of its own and the install ships no `bunx` (a native
-install) or `bunx` cannot fetch `eslint@10` — the check is recorded as
-`SENSOR_COULD_NOT_RUN`, never a pass, so a file nothing linted is not reported
-clean. Its `Note` is `tool-unavailable: <reason>` and names both why the check
-did not run and the remedy: install ESLint in the project, or use a copy
-install, which ships `bunx`. A file no config governs still passes with
-`Note=tool-unavailable`: there is nothing to check.
+When an ESLint config file governs the file and ESLint could not start, the
+script exits 3 and the check is recorded as `SENSOR_COULD_NOT_RUN` with
+`Note=script-error: exit-3`, never as a pass. The file is linted once the
+project has the ESLint its config needs, with Node on PATH. A file no config
+file governs still passes with `Note=tool-unavailable`: there is nothing to
+check.
 
 ## v0.6.0 carry-forward
 
