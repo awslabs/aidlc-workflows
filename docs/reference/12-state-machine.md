@@ -659,8 +659,16 @@ boundary. Elsewhere those names stay bound, because Node and Rails `bin/`
 scripts, hexagonal `adapter/out/` packages, and the submodules C projects keep
 under `vendor/` are real source. Bundler's `vendor/bundle` is not excluded:
 Rails keeps real source in `vendor/assets`, so `vendor/` beside a `Gemfile`
-stays bound. Evidence recorded before .NET outputs left the boundary still
-matches until the source or those outputs change. fvm 3.0.0 to 3.0.6 writes no
+stays bound. Evidence recorded before one of these directories left the boundary
+still matches until something outside them changes: the listing kept with it,
+less what the boundary leaves out today, is compared with today's. A directory
+left out beside its manifest counts so only while the manifest and
+`.aidlc-source-paths.json` are as they were then, and a registered path in it is
+still compared. Where that listing is not on the machine, evidence from before
+.NET outputs left the boundary matches until the source or those outputs change,
+and other evidence from before no longer matches. A unit approved without a
+review keeps no listing of the whole project, so for it a directory beside its
+manifest is not left out. fvm 3.0.0 to 3.0.6 writes no
 `fvm_config.json`, so its link is still followed there, and an `exclude` entry
 for `.fvm` (below) leaves it out; the small `release` and `version` files newer
 fvm writes in `.fvm/` stay bound.
