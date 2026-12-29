@@ -21,9 +21,8 @@ authority. The tooling — PR checks, the merge queue, and AIDA's advisory revie
 - Every pull request runs the required checks and receives AIDA's advisory review.
 - When a pull request is merged while an **open P0 or P1 finding** stands, the
   maintainer **records the decision with `/aida accept` or `/aida reject`** first,
-  so the findings ledger shows a considered decision rather than an open gap. A
-  decision left in prose, or unrecorded, is invisible to later readers, `doctor`,
-  and release notes.
+  so the findings ledger shows a considered decision rather than an open gap.
+  Decisions written only in prose are not applied to the findings ledger.
 
 ## Bypassing the merge gate
 
