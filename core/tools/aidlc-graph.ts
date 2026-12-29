@@ -112,7 +112,6 @@ import {
   scalarField,
   type ScopeDefinition,
   scopeGuardPolicyDefault,
-  scopeGridStages,
   scopeSettingsOffList,
   type StageEntry,
   stageEnabledBySelection,
@@ -133,7 +132,7 @@ import {
   type RuleFrontmatter,
   validateRuleFrontmatter,
 } from "./aidlc-rule-schema.ts";
-import { isMarkerArtifact } from "./aidlc-artifact-vocabulary.ts";
+import { isMarkerArtifact, scopeGridStages } from "./aidlc-artifact-vocabulary.ts";
 import { PLUGIN_RULES_OPENING } from "./aidlc-plugin-rules.ts";
 import {
   parseSensorManifest,
@@ -1951,6 +1950,28 @@ function unmadeInputs(
     }
   }
   return unmade;
+}
+
+export interface UnmetPlanInput {
+  stage: string;
+  artifact: string;
+}
+
+export function unmetProducerInPlan(
+  stages: readonly StageEntry[],
+  plan: Readonly<Record<string, "EXECUTE" | "SKIP">>,
+): UnmetPlanInput[] {
+  const unmet: UnmetPlanInput[] = [];
+  for (const stage of stages) {
+    const artifact = stage.when?.["producer-in-plan"];
+    if (artifact === undefined || plan[stage.slug] !== "EXECUTE") continue;
+    const produced = stages.some((producer) =>
+      plan[producer.slug] === "EXECUTE" &&
+      [...(producer.produces ?? []), ...(producer.optional_produces ?? [])].includes(artifact)
+    );
+    if (!produced) unmet.push({ stage: stage.slug, artifact });
+  }
+  return unmet;
 }
 
 /** What a plan change newly leaves its stages without, judged strict: each

@@ -76,8 +76,8 @@ import {
   loadGraph,
   subgraphForScope,
   transposeScopeGrid,
+  unmetProducerInPlan,
 } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
-import { unmetProducerInPlan } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 

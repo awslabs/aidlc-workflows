@@ -322,7 +322,6 @@ import {
   gridCostSummary,
   type PlanChanges,
   planWithChanges,
-  unmetProducerInPlan,
   splitSlugList,
   cachedClaimFanoutActive,
   engineAskMark,
@@ -842,6 +841,7 @@ import {
   sameStageChanges,
   scopeSettingsOf,
   subgraphForScope,
+  unmetProducerInPlan,
 } from "./aidlc-graph.ts";
 // The plan for a request the person described in their own words is proposed
 // by the agent (planProposalDirective), never inferred here from keywords; the
