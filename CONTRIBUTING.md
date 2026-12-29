@@ -185,9 +185,8 @@ next action needs nothing — AIDA found no blocking finding. But when the next
 action is `author/change` (an open P0 or P1) and a maintainer decides to merge
 anyway, they first `accept` the finding (a risk the project knowingly carries,
 with a reason) or `reject` it (not a defect). This keeps the **ledger** — not a
-prose comment — the record of what was decided, so `/aida status`, `doctor`,
-release notes, and the next reviewer all see a considered call rather than a
-finding that still reads as open.
+prose comment — the record of what was decided, so `/aida status` and the next
+reviewer see a considered call rather than a finding that still reads as open.
 
 A comment is applied all-or-nothing: if one line is invalid (an unknown
 command, a missing reason, a reason over 500 characters),
