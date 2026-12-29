@@ -20,6 +20,11 @@
 //      never by a read-only look, never in a repo beside the project or in a
 //      synced folder, and a drive that cannot be trusted for this is read in
 //      full; a worktree that leaves that folder out of its own walk keeps them,
+//  10. a long walk saves its notes on the way, so one that is cut off, or that
+//      fails after a save, keeps what it had read and the next one opens only
+//      the rest: the lines of files it did not reach stay, its own or another
+//      walk's, the command that creates the work keeps notes too, and a save
+//      that cannot be made costs the walk nothing,
 //   6. evidence taken over Windows line endings, or before files were left out
 //      by name, still compares in a process that opened nothing,
 //   7. a file another process keeps open and rewrites in place is read again,
@@ -54,9 +59,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import {
+  AIDLC_SRC,
   cleanupTestProject,
   createTestProject,
   REPO_ROOT,
+  seedAidlcMemory,
   seedWorkspaceShell,
   syncedFolderEnv,
   toPortablePath,
@@ -127,6 +134,8 @@ interface Walk {
   raw: string | null;
   legacy: string | null;
   failure: unknown;
+  // How often it put a notes file in its place, when the case asks for the count.
+  puts?: number;
 }
 
 interface WalkOptions {
@@ -136,25 +145,65 @@ interface WalkOptions {
   before?: string;
   // Recorded values for the process to compare with what it walks.
   compare?: Record<string, string>;
+  // The walk saves before every file it reads, as a long one does every 30
+  // seconds, with these answers of the module's own test hooks beside it.
+  saving?: { changeTimeMoves?: boolean | null };
+  // The process ends as the walk asks for one more of the tree's files than
+  // this, so it has read exactly that many.
+  stopAfter?: number;
+  // Another process, run to its end as the walk asks for its file after `files`.
+  meanwhile?: { files: number; script: string };
+  // Off in a process that keeps no notes, as any command that is no step.
+  keeps?: false;
+  // Counts how often a notes file is put in its place, or refuses it each time.
+  puts?: "counted" | "refused";
 }
+
+// What a process ends with when its walk was cut off.
+const CUT_OFF = 9;
 
 function walkScript(project: string, options: WalkOptions): string {
   return `
+    import { spawnSync } from "node:child_process";
     import * as fs from "node:fs";
-    import { basename } from "node:path";
+    import { basename, dirname } from "node:path";
     import { spyOn } from "bun:test";
     const opened = [];
     const original = fs.openSync;
+    const { stopAfter, meanwhile, puts } = ${JSON.stringify({ stopAfter: options.stopAfter, meanwhile: options.meanwhile, puts: options.puts })};
+    const asked = new Set();
     spyOn(fs, "openSync").mockImplementation((path, ...rest) => {
       const name = basename(String(path));
-      if (/^kept-[0-9]+(?:[.][a-z]+)?$/.test(name)) opened.push(name);
+      if (/^kept-[0-9]+(?:[.][a-z]+)?$/.test(name)) {
+        if (!asked.has(name)) {
+          if (asked.size === stopAfter) process.exit(${CUT_OFF});
+          if (asked.size === meanwhile?.files) {
+            const other = spawnSync(process.execPath, ["--eval", meanwhile.script], { cwd: process.cwd(), env: process.env, encoding: "utf-8" });
+            if (other.status !== ${CUT_OFF}) throw new Error("the other walk: " + other.status + other.stdout + other.stderr);
+          }
+          asked.add(name);
+        }
+        opened.push(name);
+      }
       return original(path, ...rest);
     });
+    let put = 0;
+    if (puts !== undefined) {
+      const rename = fs.renameSync;
+      spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (basename(dirname(String(to))) === "source-files") {
+          put += 1;
+          if (puts === "refused") throw Object.assign(new Error("made-up"), { code: "EIO" });
+        }
+        return rename(from, to);
+      });
+    }
     ${options.before ?? ""}
+    ${options.saving === undefined ? "" : `(await import(${JSON.stringify(NOTES_MODULE)}))._setSourceFileRecordTestHooksForTests(${JSON.stringify({ saveEveryMs: 0, ...options.saving })});`}
     // Loaded once the watch is in place, so the walk's opens go through it.
     const lib = await import(${JSON.stringify(LIB)});
     // The walk keeps the notes, as a step's own command does.
-    (await import(${JSON.stringify(NOTES_MODULE)})).keepSourceNotes();
+    ${options.keeps === false ? "" : `(await import(${JSON.stringify(NOTES_MODULE)})).keepSourceNotes();`}
     const state = lib.workspaceSourceState(${JSON.stringify(project)}, undefined, undefined, ${JSON.stringify(options.repos)});
     const compared = {};
     for (const [name, recorded] of Object.entries(${JSON.stringify(options.compare ?? {})})) {
@@ -168,6 +217,7 @@ function walkScript(project: string, options: WalkOptions): string {
       raw: state === null ? null : lib.rawFingerprintForm(state.fingerprint),
       legacy: state === null ? null : lib._legacyWorkspaceSourceFingerprintForTests(state.fingerprint),
       failure: lib.lastWorkspaceSourceFailure(),
+      ...(puts === undefined ? {} : { puts: put }),
     }));
   `;
 }
@@ -191,15 +241,27 @@ function walk(project: string, options: WalkOptions = {}): Walk {
 }
 
 // One walk that may fail: what the process printed, with no expectation on it.
-function walkMayFail(project: string): Walk {
-  const run = spawnSync(process.execPath, ["--eval", walkScript(project, {})], {
+function walkMayFail(project: string, options: WalkOptions = {}): Walk {
+  const run = spawnSync(process.execPath, ["--eval", walkScript(project, options)], {
     cwd: project,
     encoding: "utf-8",
-    env: process.env,
+    env: { ...process.env, ...options.env },
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
   expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
   return JSON.parse(run.stdout) as Walk;
+}
+
+// One long walk that is cut off once it has read `files` of the tree's files,
+// as a walk is when the tool that runs the command stops it.
+function cutOff(project: string, files: number, options: WalkOptions = {}): void {
+  const run = spawnSync(process.execPath, ["--eval", walkScript(project, { saving: {}, ...options, stopAfter: files })], {
+    cwd: project,
+    encoding: "utf-8",
+    env: { ...process.env, ...options.env },
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(run.status, `${run.stdout}${run.stderr}`).toBe(CUT_OFF);
 }
 
 // Walks of `project` in several engine processes at the same time.
@@ -232,6 +294,14 @@ function notes(project: string): string[] {
 // Every file in the notes folder, by name, with its bytes.
 function notesBytes(project: string): Record<string, string> {
   return Object.fromEntries(notes(project).map((name) => [name, readFileSync(join(notesDir(project), name), "base64")]));
+}
+
+// The files the project's notes hold a line for, by path below their root.
+function notedPaths(project: string): string[] {
+  return notes(project).filter((name) => name.endsWith(".txt"))
+    .flatMap((name) => readFileSync(join(notesDir(project), name), "utf-8").split("\n"))
+    .map((line) => line.split("\t")).filter((fields) => fields.length === 9)
+    .map((fields) => toPortablePath(fields[8])).sort();
 }
 
 // The case's own notes removed, one file at a time, so the next walk reads every file.
@@ -700,6 +770,186 @@ describe("t-source-walk-unchanged-files: a walk does not read again a file that 
     expect(existsSync(other)).toBe(true);
     expect(existsSync(young)).toBe(true);
     expect(notes(project).filter((name) => name.endsWith(".txt")).length).toBe(1);
+  });
+
+  // In the order a walk takes, the tree is scripts/ (kept-56 to kept-59) and
+  // then src/ by name (kept-0, kept-1, kept-10 and so on, kept-9 last).
+
+  test("10. a walk cut off half way keeps what it read, and the next one opens only the rest", () => {
+    const project = tree();
+    cutOff(project, 30);
+    const next = asAFullRead(project, "after a walk cut off at 30 files");
+    expect(new Set(next.opened).size).toBe(FILES - 30);
+    expect(next.opened).not.toContain("kept-56");
+    expect(next.opened).not.toContain("kept-0.ts");
+  });
+
+  test("10b. a walk cut off twice still gets to its end, each going on from the one before", () => {
+    const project = tree();
+    cutOff(project, 20);
+    cutOff(project, 20);
+    const last = asAFullRead(project, "after two walks cut off at 20 files each");
+    expect(new Set(last.opened).size).toBe(FILES - 40);
+  });
+
+  test("10c. a walk cut off keeps the lines of the files it did not reach", () => {
+    const project = tree();
+    walk(project);
+    sameSize(join(project, "scripts", "kept-56"));
+    sameSize(join(project, "src", "kept-9.ts"));
+    Bun.sleepSync(SETTLE_MS);
+    // It reads the first of the two and is cut off as it asks for the last file of the tree.
+    cutOff(project, 1);
+    const next = asAFullRead(project, "after a walk cut off between two changed files");
+    expect(new Set(next.opened)).toEqual(new Set(["kept-9.ts"]));
+  });
+
+  test("10d. a walk that finishes after one that was cut off drops the lines of files that are gone", () => {
+    const project = tree();
+    cutOff(project, 30);
+    unlinkSync(join(project, "src", "kept-1.ts"));
+    walk(project);
+    const files = ["scripts", "src"].flatMap((dir) => readdirSync(join(project, dir)).map((name) => `${dir}/${name}`)).sort();
+    expect(files.length).toBe(FILES - 1);
+    expect(notedPaths(project)).toEqual(files);
+  });
+
+  test("10e. the walk that goes on reads again only a noted file that has changed since", () => {
+    const project = tree();
+    cutOff(project, 30);
+    const text = "export const changed = true;\n";
+    writeFileSync(join(project, "src", "kept-3.ts"), text);
+    const next = asAFullRead(project, "a noted file changed after the walk was cut off");
+    expect(new Set(next.opened).size).toBe(FILES - 30 + 1);
+    expect(next.opened).toContain("kept-3.ts");
+    expect(new Map(next.listing).get("\0src/kept-3.ts")).toBe(`100644 ${sha256(text)}`);
+  });
+
+  test("10g. a walk in a process that keeps no notes saves none on the way", () => {
+    const project = tree();
+    const others: WalkOptions[] = [{ keeps: false }, { env: { AIDLC_ROUTE_CHECK: "1" } }, { env: { AIDLC_STOP_HOOK_PROBE: "1" } }];
+    for (const other of others) {
+      cutOff(project, 30, other);
+      expect(notes(project), JSON.stringify(other)).toEqual([]);
+    }
+    walk(project);
+    const kept = notesBytes(project);
+    for (let i = 0; i < 3; i++) sameSize(join(project, "src", `kept-${i}.ts`));
+    Bun.sleepSync(SETTLE_MS);
+    for (const other of others) {
+      cutOff(project, 2, other);
+      expect(notesBytes(project), JSON.stringify(other)).toEqual(kept);
+    }
+  });
+
+  test("10h. a long walk saves nothing in a synced folder, or on a drive whose times cannot be trusted", () => {
+    const { project: synced, beside: home } = projectWithASibling("home");
+    mkdirSync(home);
+    seedFiles(synced);
+    const project = tree();
+    cutOff(synced, 30, { env: syncedFolderEnv(synced, home) });
+    expect(notes(synced)).toEqual([]);
+    cutOff(project, 30, { saving: { changeTimeMoves: null } });
+    expect(notes(project)).toEqual([]);
+    cutOff(project, 30, { saving: { changeTimeMoves: false } });
+    expect(notedPaths(project)).toEqual([]);
+  });
+
+  test("10i. a short walk writes its notes once, at its end, and a walk that finds nothing changed writes none", () => {
+    const project = tree();
+    expect(walk(project, { puts: "counted" }).puts).toBe(1);
+    expect(walk(project, { puts: "counted" }).puts).toBe(0);
+    sameSize(join(project, "src", "kept-4.ts"));
+    Bun.sleepSync(SETTLE_MS);
+    expect(walk(project, { puts: "counted" }).puts).toBe(1);
+  });
+
+  test("10j. a second walk of a .NET project, cut off among the build outputs, keeps what it read", () => {
+    const project = createTestProject();
+    created.push(project);
+    for (const folder of ["App/Code", "App/obj"]) mkdirSync(join(project, folder), { recursive: true });
+    writeFileSync(join(project, "App", "Code", "kept-91.cs"), "class C {}\n");
+    writeFileSync(join(project, "App", "kept-90.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+    for (let i = 0; i < 40; i++) writeFileSync(join(project, "App", "obj", `kept-${i}.json`), `{"restore":${i}}\n`);
+    Bun.sleepSync(SETTLE_MS);
+    // A recorded value nothing matches brings the second walk, with obj/ taken in.
+    const compare = { nothing: "0".repeat(64) };
+    const outputs = (opened: string[]) => new Set(opened.filter((name) => name.endsWith(".json"))).size;
+    // The two sources, then 20 of the outputs.
+    cutOff(project, 22, { compare });
+    const next = walk(project, { compare });
+    expect(next.compared).toEqual({ nothing: false });
+    expect(outputs(next.opened)).toBe(20);
+    expect(outputs(walk(project, { compare }).opened)).toBe(0);
+  });
+
+  test("10k. creating the work keeps the notes of the walk it takes, so the next walk opens nothing", () => {
+    // A project as a fresh install leaves it: no work yet, and no folder of the engine's own.
+    const project = toPortablePath(realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-"))));
+    created.push(project);
+    seedAidlcMemory(project);
+    seedFiles(project);
+    expect(existsSync(join(project, "aidlc", ".aidlc-engine"))).toBe(false);
+    Bun.sleepSync(SETTLE_MS);
+    const run = spawnSync(process.execPath, [
+      join(AIDLC_SRC, "tools", "aidlc-utility.ts"), "intent-create", "--scope", "bugfix",
+      "--arguments", "Fix the greeting", "--label", "greeting", "--project-dir", project,
+    ], { cwd: project, encoding: "utf-8", env: process.env, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
+    const next = asAFullRead(project, "after the work was created");
+    expect(next.opened).toEqual([]);
+  });
+
+  test("10m. a walk cut off in a repo beside the project keeps the project's files and that repo's", () => {
+    const { project, beside } = projectWithASibling("beside");
+    writeFileSync(join(project, "repos.json"), `${JSON.stringify({ repos: [{ name: "beside", path: "../beside" }] })}\n`);
+    writeFileSync(join(project, "kept-90.ts"), "export const own = true;\n");
+    seedFiles(beside);
+    Bun.sleepSync(SETTLE_MS);
+    // The project's own file, then 30 of the repo's.
+    cutOff(project, 31, { repos: ["beside"] });
+    const next = walk(project, { repos: ["beside"] });
+    expect(new Set(next.opened).size).toBe(FILES - 30);
+    expect(next.opened).not.toContain("kept-90.ts");
+    const full = fullRead(project, { repos: ["beside"] });
+    expect(next.fingerprint).toBe(full.fingerprint);
+    expect(next.listing).toEqual(full.listing);
+  });
+
+  test("10n. of two walks at once, the one that saves last keeps what the other had saved", () => {
+    const project = tree();
+    // The first has read 10 files when the second starts from those, reads 30
+    // more, saves them and is cut off. The first then reads one more and saves.
+    cutOff(project, 11, { meanwhile: { files: 10, script: walkScript(project, { saving: {}, stopAfter: 30 }) } });
+    const next = asAFullRead(project, "after two walks at once, both cut off");
+    expect(new Set(next.opened).size).toBe(FILES - 40);
+  });
+
+  test("10o. a long walk that fails keeps what it had saved, and the next one returns what a full read returns", () => {
+    const project = tree();
+    // The limit is passed as src/ is listed, once the four files of scripts/ are read.
+    const limit = readdirSync(project).length + 4 + 10;
+    const failed = walkMayFail(project, { saving: {}, env: { AIDLC_TEST_SOURCE_MAX_ENTRIES: String(limit) } });
+    expect(failed.fingerprint).toBeNull();
+    expect(failed.failure).toMatchObject({ code: "budget-entries" });
+    const next = asAFullRead(project, "after a walk that failed");
+    // Each save comes before a read, so the last file read before the end is not in one.
+    expect(new Set(next.opened).size).toBe(FILES - 3);
+  });
+
+  test("10p. a save that cannot be put in its place leaves the earlier notes whole, and the walk goes on", () => {
+    const project = tree();
+    walk(project);
+    const kept = notesBytes(project);
+    for (let i = 0; i < 3; i++) sameSize(join(project, "src", `kept-${i}.ts`));
+    Bun.sleepSync(SETTLE_MS);
+    const refused = walk(project, { saving: {}, puts: "refused" });
+    expect(refused.puts).toBeGreaterThan(0);
+    // Nothing half written stays beside them either.
+    expect(notesBytes(project)).toEqual(kept);
+    const full = fullRead(project);
+    expect(refused.fingerprint).toBe(full.fingerprint);
+    expect(refused.listing).toEqual(full.listing);
   });
 
   test("6. evidence taken over Windows line endings, or before files were left out by name, still compares in a process that opened nothing", () => {
