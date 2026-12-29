@@ -398,14 +398,14 @@ Which files stay out of git, and why, is in [What's committed and what's not](03
 | Kiro CLI | `.kiro/`, including `settings/mcp.json` |
 | Kiro IDE | `.kiro/` (`.kiro/steering/aidlc-active-memory.md` and `.kiro/agents/aidlc-scoped-review-*.md` are ignored) |
 | Cursor | `.cursor/` |
-| GitHub Copilot | `.aidlc/`, `.github/skills/`, `.github/agents/aidlc-*-agent.md`, `.github/hooks/aidlc.json` |
+| GitHub Copilot | `.aidlc/`, `.github/skills/`, `.github/agents/aidlc-*-agent.md`, `.github/hooks/aidlc.json`, `.vscode/settings.json` (two VS Code settings, each added only when your project does not set it) |
 | opencode | `.aidlc/`, `.opencode/`, `opencode.json` |
 
-On every harness the shared `aidlc/` record, `aidlc.settings.json` and AI-DLC's marked part of `AGENTS.md` and `.gitignore` are committed too. Setup details are in the [harness guides](harnesses/README.md).
+On every harness the shared `aidlc/` record, `aidlc.settings.json` and AI-DLC's marked part of `.gitignore` are committed too, and so is its part of `AGENTS.md` (every harness but Claude Code) and of `.gitattributes` (every harness but Kiro). Setup details are in the [harness guides](harnesses/README.md).
 
 ### Parallel branches
 
-Each clone writes its own audit shard, so branches that run different intents merge without conflicts. If two clones advance the same intent, git can conflict in its `aidlc-state.md`; the next step handles it as described in [What's committed and what's not](03-spaces-and-intents.md#whats-committed-and-whats-not). The `STATE_FORKED`, `STATE_MERGED`, `AUDIT_FORKED` and `AUDIT_MERGED` events (see the [event taxonomy](#134-event-taxonomy)) are not about git branches: they record a Construction Bolt's worktree being given a copy of the intent's state and audit when it starts, and its state and audit entries being merged back when its gate is approved. Emitters and triggers are in [State Machine](../reference/12-state-machine.md).
+Each clone writes its own audit shard, so branches that run different intents merge their audit trails without conflicts. If two clones advance the same intent, git can conflict in its `aidlc-state.md`; the next step handles it as described in [What's committed and what's not](03-spaces-and-intents.md#whats-committed-and-whats-not). The `STATE_FORKED`, `STATE_MERGED`, `AUDIT_FORKED` and `AUDIT_MERGED` events (see the [event taxonomy](#145-event-taxonomy)) are not about git branches: they record a Construction Bolt's worktree being given a copy of the intent's state and audit when it starts, and its state and audit entries being merged back when its gate is approved. Emitters and triggers are in [State Machine](../reference/12-state-machine.md).
 
 ### Several repositories
 

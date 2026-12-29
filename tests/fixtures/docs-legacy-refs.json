@@ -28,6 +28,11 @@
       "why": "documents Kiro IDE's native always-included steering file"
     },
     {
+      "file": "docs/guide/10-state-and-audit.md",
+      "text": "| Kiro IDE | `.kiro/` (`.kiro/steering/aidlc-active-memory.md` and `.kiro/agents/aidlc-scoped-review-*.md` are ignored) |",
+      "why": "names the Kiro IDE file git ignores, in the table of what to commit"
+    },
+    {
       "file": "docs/reference/01-architecture.md",
       "text": "9. **Rules stay method, not reference** -- The active space memory layer (`aidlc/spaces/<active-space>/memory/`, pulled in via the `.claude/rules/aidlc.md` @-import stub) holds the framework's working defaults and the guardrails. Everything else (verification, brownfield safeguards, audit format, adaptive patterns) lives in `knowledge/aidlc-shared/` or the static/conditional protocol files. This prevents context bloat in non-AI-DLC conversations since rules are always loaded.",
       "why": "names the .claude/rules/aidlc.md @-import stub (the native include, correct)"
