@@ -598,6 +598,50 @@ describe("t221 (a) a search or a listing refused for starting above the units' f
   });
 });
 
+// #4698: a shell call marked as run in PowerShell (Claude Code's PowerShell
+// tool, through the tool-call group) is read as PowerShell reads it: a \ in a
+// path separates its folders, and Get-ChildItem, Get-Content and Set-Location
+// are judged as ls, cat and cd.
+describe("t221 (a) a command run in PowerShell", () => {
+  const judge = (command: string, powerShell = true) =>
+    evaluateReviewerScope("Bash", { command }, DISPATCH, { ...SCOPE_CONTEXT, powerShell });
+
+  test("a sibling unit's file or folder is refused however PowerShell names it", () => {
+    for (const [command, target] of [
+      ["Get-Content construction\\U01-infra\\private.md", "construction/U01-infra/private.md"],
+      ["gc -Path:construction\\U01-infra\\private.md", "construction/U01-infra/private.md"],
+      ["Select-String -Path construction\\U01-infra\\*.md -Pattern x", "construction/U01-infra/*.md"],
+      ["Set-Location construction\\U01-infra; Get-Content private.md", "construction/U01-infra"],
+      ["Write-Output (Get-Content construction\\U01-infra\\private.md)", "construction/U01-infra/private.md"],
+      ["$p = 'construction\\U01-infra\\private.md'; Get-Content $p", "construction/U01-infra/private.md"],
+      ["Get-Content -Path C:construction\\U01-infra\\private.md", "construction/U01-infra/private.md"],
+      ["gc FileSystem::construction\\U01-infra\\private.md", "construction/U01-infra/private.md"],
+      ["iex 'gc construction\\U01-infra\\private.md'", "construction/U01-infra/private.md"],
+      ['pwsh -c "gc construction\\U01-infra\\private.md"', "construction/U01-infra/private.md"],
+    ] as const) {
+      expect(judge(command), command).toMatchObject({ block: true, target });
+    }
+    expect(judge("Get-ChildItem -Recurse construction")).toMatchObject({ block: true, above: true });
+  });
+
+  test("the current unit's files pass", () => {
+    for (const command of [
+      "Get-Content construction\\U03-scoring\\nfr.md",
+      "Get-ChildItem -Recurse construction\\U03-scoring",
+      "Set-Location construction\\U03-scoring; Get-Content nfr.md",
+      "Get-Content construction/U03-scoring/nfr.md | Select-String needle",
+      "iex 'gc construction\\U03-scoring\\nfr.md'",
+    ]) {
+      expect(judge(command).block, command).toBe(false);
+    }
+  });
+
+  test("an unmarked command keeps the POSIX reading", () => {
+    expect(judge("cat construction/U01-infra/private.md", false)).toMatchObject({ block: true });
+    expect(judge("cat construction/U03-scoring/nfr.md", false).block).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Additional option parsing cases for the pipeline stdin exception.
 // ---------------------------------------------------------------------------
@@ -902,6 +946,17 @@ describe("t221 (b) dispatch-record lifecycle (shipped hook, subprocess)", () => 
       tool_input: { command: "grep -rn x construction/U03-scoring/" },
     });
     expect(r.code).toBe(0);
+  });
+
+  test("fresh record + reviewer + a command marked as PowerShell -> sibling blocks, own unit passes", () => {
+    const proj = scratchProject();
+    seedRecord(proj);
+    const powerShell = (command: string) =>
+      runHook(proj, { ...SIBLING_SWEEP, tool_input: { command }, aidlc_shell: "powershell" });
+    const sibling = powerShell("Get-Content construction\\U01-infra\\private.md");
+    expect(sibling.code).toBe(2);
+    expect(sibling.stderr).toContain("This review cannot open");
+    expect(powerShell("Get-Content construction\\U03-scoring\\nfr.md").code).toBe(0);
   });
 
   // The dispatch record lives in the main workspace (§12a), while the swarm
@@ -1535,7 +1590,7 @@ describe("t221 (c) harness registration and protocol prose", () => {
       const member = (hookGroupMembers("guard-tool-call") ?? [])
         .find((entry) => entry.hook === "reviewer-scope");
       expect(member?.matcher, harness.name).toBe(
-        "^(?:Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash)$",
+        "^(?:Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash|PowerShell)$",
       );
     }
   });
