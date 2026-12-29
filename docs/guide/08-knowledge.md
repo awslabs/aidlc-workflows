@@ -181,6 +181,10 @@ file is named once in a piece of work, and the work goes on: carrying on
 without it is your call. `aidlc doctor` lists the same files each time you run
 it, as a warning.
 
+A document you edit or delete in `documents/` after adding it is named in the same
+way, and its old text is left off the reading list until you run `sync`. Saving it
+again with the same content says nothing.
+
 A document can also carry a short **summary and tags**, so an agent can cite its
 gist without re-reading the whole file. The agent writes the summary itself and
 persists it with `summarize <id>`, bound to the revision it describes. After the

@@ -10,7 +10,7 @@
 
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -28,6 +28,7 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import {
+  documentsCard,
   documentsDir,
   markUnreadDocumentsSaid,
   onboard,
@@ -241,5 +242,56 @@ describe("t-knowledge-unread-line: documents the agents cannot read are named on
     add();
     // The copy beside mapping.xls covers it; codes.md is in another folder, so sub/codes.xls is still named.
     expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([{ path: "documents/sub/codes.xls", reason: "no-reader" }]);
+  });
+
+  test("a document edited or deleted since it was added is named and its old text leaves the card; a touch is quiet", () => {
+    seedStateFile(proj, "state-mid-ideation.md");
+    put("refunds.md", "Refunds are allowed within 30 days of purchase.\n");
+    add();
+    const path = join(documentsDir(proj, DEFAULT_SPACE), "refunds.md");
+    const card = (): string => documentsCard(proj, DEFAULT_SPACE, null) ?? "";
+
+    // Touched, or written again with the same bytes: nothing to say.
+    utimesSync(path, new Date(), new Date(Date.now() + 60_000));
+    put("refunds.md", "Refunds are allowed within 30 days of purchase.\n");
+    expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([]);
+    expect(card()).toContain("within 30 days");
+
+    put("refunds.md", "Refunds are allowed within 14 days of purchase.\n");
+    expect(unreadDocuments(proj, DEFAULT_SPACE).map((file) => [file.path, file.reason])).toEqual([["documents/refunds.md", "changed"]]);
+    expect(card()).not.toContain("within 30 days");
+    const line = (): string => unreadDocumentsNotice(proj)?.line ?? "";
+    expect(line()).toContain('"refunds.md" changed since it was added, so this work does not use the old text.');
+    expect(line()).toContain("knowledge sync` to pick up the new text.");
+    expect(line()).not.toContain("cannot read");
+
+    rmSync(path);
+    expect(unreadDocuments(proj, DEFAULT_SPACE).map((file) => [file.path, file.reason])).toEqual([["documents/refunds.md", "removed"]]);
+    expect(card()).not.toContain("within 30 days");
+    expect(line()).toContain('"refunds.md" is gone since it was added, so this work does not use its text.');
+    expect(line()).toContain("knowledge sync` to take it out of the knowledge base.");
+
+    // A new file beside it keeps its own sentence.
+    put("limits.md", "At most 80 characters.\n");
+    expect(line()).toContain(`${LEAD} 1 file`);
+    expect(line()).toContain('"limits.md" is not in the knowledge base yet.');
+    expect(line()).toContain('"refunds.md" is gone');
+  });
+
+  test("a text document whose line endings alone changed is the same document; other bytes are not", () => {
+    const stale = (): string[] => unreadDocuments(proj, DEFAULT_SPACE).map((file) => file.path);
+    put("unix.md", "# Rules\nRefunds within 30 days.\n");
+    put("windows.txt", "# Rules\r\nRefunds within 30 days.\r\n");
+    put("old.xls", Buffer.concat([XLS_BYTES, Buffer.from("one\ntwo\n")]));
+    add();
+    const before = stale();
+    put("unix.md", "# Rules\r\nRefunds within 30 days.\r\n");
+    put("windows.txt", "# Rules\nRefunds within 30 days.\n");
+    expect(stale()).toEqual(before);
+    expect(documentsCard(proj, DEFAULT_SPACE, null)).toContain("within 30 days");
+
+    // A binary file's bytes are compared as they are.
+    put("old.xls", Buffer.concat([XLS_BYTES, Buffer.from("one\r\ntwo\r\n")]));
+    expect(unreadDocuments(proj, DEFAULT_SPACE).find((file) => file.path === "documents/old.xls")?.reason).toBe("changed");
   });
 });
