@@ -835,4 +835,34 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
     expect(enterprise.status, enterprise.stderr).toBe(0);
     expect(JSON.parse(enterprise.stdout.trim()).narration).not.toContain("will run without");
   });
+
+  test("a plugin's plan runs the same stages when its compiled grid cannot be read", () => {
+    const proj = composePluginFixture({
+      plugin: PLUGIN,
+      harness: "claude",
+      projectDir: join(tmp, "grid-out-of-reach"),
+      pluginBuilt,
+    }).projectDir;
+    const read = spawnSync(BUN, [
+      "--eval",
+      `import { loadScopeMapping } from ${JSON.stringify(join(proj, ".claude", "tools", "aidlc-lib.ts"))}; console.log(JSON.stringify(loadScopeMapping()));`,
+    ], {
+      cwd: proj,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: {
+        ...process.env,
+        CLAUDE_PROJECT_DIR: proj,
+        AIDLC_HARNESS_DIR: ".claude",
+        AIDLC_SCOPE_GRID: join(proj, "missing-scope-grid.json"),
+      },
+    });
+    expect(read.status, read.stderr).toBe(0);
+    const derived = JSON.parse(read.stdout) as ReturnType<typeof grid>;
+    const compiled = grid(proj);
+    expect(compiled["test-pro-validation"].stages["state-init"]).toBe("EXECUTE");
+    for (const plan of ["test-pro-validation", "enterprise"]) {
+      expect(derived[plan].stages, plan).toEqual(compiled[plan].stages);
+    }
+  });
 });
