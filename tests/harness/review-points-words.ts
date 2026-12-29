@@ -25,12 +25,12 @@ export const noListLine = (proj: string, at: Place, review: number): string =>
   `It gave no list of points I can name; read it in ${reviewFile(proj, at, review)}. ${ONE_FIXED}`;
 // Several stages: still one line. `more` is how many it counts without naming.
 export const severalLine = (places: ReadonlyArray<Place & { points: string }>, more = 0): string =>
-  `I finished ${places.length + more} stages and went on, with points their reviews left open: ` +
+  "I finished these and went on, with points their reviews left open: " +
   listed([
     ...places.map((at) => `${stageName(at.stage)} for ${at.unit} (${at.points})`),
     ...(more > 0 ? [`${more} more`] : []),
   ]) +
-  `. /aidlc --status says what each point is and where its review is. ${FIXED}`;
+  `. Ask for the status to see what each point is and where its review is. ${FIXED}`;
 export const STATUS_LABEL = "Points open:";
 export const statusRow = (proj: string, at: Place, points: string, named: readonly string[], review: number): string =>
   `${stageName(at.stage)} for ${at.unit}, ${points}: ${named.join(", ")}; review in ${reviewFile(proj, at, review)}`;

@@ -51,6 +51,7 @@ const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
 const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
 const UTILITY = join(AIDLC_SRC, "tools", "aidlc-utility.ts");
+const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
 const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
 const SLUG = "functional-design";
 const SECOND = "nfr-requirements";
@@ -213,12 +214,12 @@ function humanTurn(proj: string, prompt: string): string {
 }
 
 // What Claude Code's terminal shows after a shell call, and when the turn ends.
-const shellHook = (proj: string): string => hook(proj, "rebuild-stage-graph", {
+const shellHook = (proj: string, more: NodeJS.ProcessEnv = TERMINAL): string => hook(proj, "rebuild-stage-graph", {
   hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "git status --short" },
   tool_response: { stdout: "", stderr: "", interrupted: false },
-}, chatEnv(TERMINAL));
-const stopHook = (proj: string): string =>
-  hook(proj, "continue-workflow", { hook_event_name: "Stop", stop_hook_active: true }, chatEnv(TERMINAL));
+}, chatEnv(more));
+const stopHook = (proj: string, more: NodeJS.ProcessEnv = TERMINAL): string =>
+  hook(proj, "continue-workflow", { hook_event_name: "Stop", stop_hook_active: true }, chatEnv(more));
 const shows = (line: string): string => JSON.stringify({ systemMessage: line });
 
 // The lines the chat keeps for the person's reply.
@@ -228,6 +229,14 @@ function kept(proj: string): string[] {
   return (JSON.parse(readFileSync(path, "utf-8")) as { lines: Array<{ line: string; reply?: true }> }).lines
     .filter((entry) => entry.reply === true).map((entry) => entry.line);
 }
+
+// When the chat's waiting line says the first of its stages was completed.
+function keptSince(proj: string): number {
+  return (JSON.parse(readFileSync(`${sessionRecordPath(proj, SESSION)}.person-lines`, "utf-8")) as { lines: Array<{ at: number; reply?: true }> })
+    .lines.find((entry) => entry.reply === true)!.at;
+}
+const completedAt = (proj: string, at: Place): number => Date.parse(readAuditShardEvents(proj).filter((row) =>
+  row.event === "UNIT_COMPLETED" && auditBlockField(row.block, "Stage") === at.stage && auditBlockField(row.block, "Unit") === at.unit).at(-1)!.timestamp);
 
 // The question the agent logs before it asks it in its own words.
 function logged(proj: string, env = chatEnv()): Record<string, unknown> {
@@ -251,6 +260,12 @@ function project(autonomy: Autonomy = "autonomous", walk: Walk = "unit-major", u
   seedBoltDag(proj, units);
   appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, proj);
   return proj;
+}
+
+// A setting of this piece of work, as the config setter writes it.
+function setting(name: string, value: string): void {
+  const path = seededStateFile(proj);
+  writeFileSync(path, readFileSync(path, "utf-8").replace("- **Revision Count**: 0", `- **Revision Count**: 0\n- **${name}**: ${value}`), "utf-8");
 }
 
 // The Unit's turn on a stage: routed there, its files written.
@@ -380,6 +395,19 @@ describe("t-autonomous-review-points-line: the run goes on and the line is kept 
     ]);
   });
 
+  test("the agent changed a document after the last verdict, as the issue's run did: the points are still named", () => {
+    project();
+    // As in that run, the work's Guard Policy keeps such a change; under strict
+    // main hands the stage back for one more review instead.
+    setting("Guard Policy", "relaxed (set by you)");
+    atStage();
+    reviewPass(proj, 1, "NOT-READY", [MAJOR]);
+    repair(proj);
+    completes();
+    movesOn();
+    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 major point", ["R-01 (major: No limit is set on failed sign-ins)"], 1)]);
+  });
+
   test("a severity word the engine does not know counts as open, in the reviewer's own word", () => {
     project();
     atStage();
@@ -420,11 +448,16 @@ describe("t-autonomous-review-points-line: several stages before the person is b
     atStage();
     spendReviews([MAJOR], [LOGGED]);
     completes();
+    // A row's time is a whole second and a clock's is not, so the line keeps the
+    // completion's own time: the first stage is never left out of the next line.
+    expect(kept(proj)).toHaveLength(1);
+    expect(keptSince(proj)).toBe(completedAt(proj, HERE));
     const second: Place = { stage: SECOND, unit: FIRST };
     atStage(second);
     reviewPass(proj, 1, "NOT-READY", [CRITICAL], { at: second });
     completes(second);
     movesOn("nfr-design");
+    expect(keptSince(proj)).toBe(completedAt(proj, HERE));
     expect(kept(proj)).toEqual([severalLine([
       points(HERE, "2 major: R-01 and R-02"), points(second, "1 critical: R-01"),
     ])]);
@@ -510,6 +543,15 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     expect(stopHook(proj)).toBe("");
   });
 
+  test("in a run nobody attends no hook shows it: the step carries it to the last message", () => {
+    const nobody = { ...TERMINAL, AIDLC_UNATTENDED: "1" };
+    const { line } = finished(chatEnv(nobody));
+    expect(notices(movesOn(SECOND, chatEnv(nobody))).filter((said) => said === line)).toHaveLength(1);
+    expect(shellHook(proj, nobody)).toBe("");
+    expect(stopHook(proj, nobody)).toBe("");
+    expect(kept(proj)).toEqual([line]);
+  });
+
   test("with no chat known, the completion itself hands it over", () => {
     project();
     atStage();
@@ -575,16 +617,18 @@ describe("t-autonomous-review-points-line: status lists the points while they ar
     expect(snapshot()).toEqual(before);
   });
 
-  test("while this chat's line still waits, its rows leave the stages it names out, as both come with one answer", () => {
+  test("while this chat's line still waits the rows are whole all the same, and in a new chat they are all there is", () => {
     project();
     atStage();
     reviewPass(proj, 1, "NOT-READY", [MAJOR]);
     completes();
-    expect(pointRows(status())).toEqual([]);
+    const row = statusRow(proj, HERE, "1 major", [TITLE], 1);
     expect(kept(proj)).toHaveLength(1);
-    // Another chat has no line waiting: it reads the row.
-    expect(pointRows(status(chatEnv({ AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000004073" }))))
-      .toEqual([statusRow(proj, HERE, "1 major", [TITLE], 1)]);
+    expect(pointRows(status())).toEqual([row]);
+    const other = chatEnv({ AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000004073" });
+    expect(notices(next(proj, other)).filter((said) => said.includes("its review left open"))).toEqual([]);
+    expect(pointRows(status(other))).toEqual([row]);
+    expect(kept(proj)).toHaveLength(1);
   });
 
   test("the row goes once the person decided the point, or approved that Unit's stage themselves", () => {
@@ -601,6 +645,22 @@ describe("t-autonomous-review-points-line: status lists the points while they ar
       cleanupTestProject(proj);
       proj = "";
     }
+  });
+
+  test("the person has the stage done again for that Unit: its row goes, and a second not ready is a new line and a new row", () => {
+    heard();
+    expect(pointRows(status())).toHaveLength(1);
+    humanTurn(proj, "fix R-01");
+    const reopened = run(JUMP, ["reopen", "--target", SLUG, "--stages", STAGES.join(","), "--units", FIRST, "--scope", "classic"], proj);
+    expect(reopened.rc, reopened.out).toBe(0);
+    expect(pointRows(status())).toEqual([]);
+    atStage();
+    repair(proj);
+    reviewPass(proj, 1, "NOT-READY", [LOGGED], { prior: [["R-01", "Fixed"], ["R-02", "Still applies"]] });
+    completes();
+    const again = "R-03 (major: Card numbers are written to the log)";
+    expect(kept(proj)).toEqual([oneLine(proj, HERE, "1 major point", [again], 2)]);
+    expect(pointRows(status())).toEqual([statusRow(proj, HERE, "1 major", [again], 2)]);
   });
 
   test("an approval AI-DLC gave by itself keeps the row, and its record of the points reads as before", () => {
@@ -657,8 +717,7 @@ describe("t-autonomous-review-points-line: what says nothing", () => {
 
   test("reviews off", () => {
     project();
-    const path = seededStateFile(proj);
-    writeFileSync(path, readFileSync(path, "utf-8").replace("- **Revision Count**: 0", "- **Revision Count**: 0\n- **Review Override**: none"), "utf-8");
+    setting("Review Override", "none");
     atStage();
     completes();
     movesOn();
