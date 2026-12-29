@@ -48,6 +48,7 @@ import {
   sessionsDir,
   splitKiroCommandArgs,
   stateFilePathForSelection,
+  toPosix,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.ts";
 import { stateShowsCompletion } from "./aidlc-doctor-bundle.ts";
@@ -139,6 +140,11 @@ export function isMessageId(id: string): boolean {
 function messageRel(projectDir: string, id?: string): string {
   const dir = join(sessionsDir(projectDir), "messages");
   return relative(projectDir, id === undefined ? dir : join(dir, `${id}.json`));
+}
+
+/** The folder of the records from the project, with forward slashes on Windows too, as a step names it to the agent. */
+export function messageFolder(projectDir: string): string {
+  return toPosix(messageRel(projectDir));
 }
 
 // The whole text of a typed prompt its record cut, beside the record under the same id.

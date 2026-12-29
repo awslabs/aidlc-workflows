@@ -207,6 +207,24 @@ describe("t305 strict source-manifest validation", () => {
     }
   });
 
+  test("a refusal of unknown fields names the fields that are allowed there", () => {
+    const refusal = (repos: string[], value: Record<string, unknown>): string => {
+      const { project, record } = fixture(repos);
+      manifest(record, "alpha", { stage: "code-generation", unit: "alpha", ...value });
+      const read = readUnitSourceManifest(project, "code-generation", "alpha");
+      return read.ok ? "accepted" : read.reason;
+    };
+    expect(refusal([], { workspace_root: ".", created: ["app.ts"], modified: [], deleted: [], notes: "" })).toBe(
+      "source-manifest.json has unknown field(s): created, deleted, modified, notes, workspace_root; allowed: stage, unit, version, writes",
+    );
+    const write = (extra: Record<string, unknown>) => ({ version: 1, writes: [{ path: "app.ts", action: "created", ...extra }] });
+    // With no recorded repo a `repo` would be refused in turn, so it is not offered.
+    expect(refusal([], write({}))).toBe("writes[0] has unknown field(s): action; allowed: path");
+    expect(refusal(["repo-a"], write({}))).toBe("writes[0] has unknown field(s): action; allowed: repo, path");
+    // A `repo` field already there is not called unknown: what to do with it is the next refusal's to say.
+    expect(refusal([], write({ repo: "repo-b" }))).toBe("writes[0] has unknown field(s): action; allowed: repo, path");
+  });
+
   test("multi-repo requires recorded repo and scopes claims to it", () => {
     const { project, record } = fixture(["repo-a", "repo-b"]);
     manifest(record, "alpha", { stage: "code-generation", unit: "alpha", version: 1, writes: [{ repo: "repo-a", path: "repo-a.ts" }, { repo: "repo-b", path: "repo-b.ts" }] });

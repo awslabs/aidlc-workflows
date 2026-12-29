@@ -2,8 +2,9 @@
 //
 // t28 - audit event-type SYNC contract. The canonical event-type taxonomy is
 // in lock-step across two shipped source files, the heading map is exhaustive,
-// and the count is pinned to a baseline: a cross-file structural drift guard
-// with zero process boundary and zero LLM.
+// the count is pinned to a baseline, and the counts written in the Event
+// Registry headings match the rows under them: a cross-file structural drift
+// guard with zero process boundary and zero LLM.
 //
 // Mechanism: none. This is a pure structural / source-inspection check over
 // the shipped bytes: read the two files in-process, extract their event-type
@@ -28,11 +29,15 @@
 //       `## Hook-Generated`, all `[A-Z_]+` backtick-delimited tokens, deduped
 //       + sorted. (The check-mark MANDATORY marker is not [A-Z_], so it never
 //       leaks into a token.)
+//   - CATEGORIES: each `### ` heading in that same range, with the count it
+//       states and the number of event rows under it. An event row's first
+//       cell is the event name, so table header and separator rows are not
+//       counted; a `#### ` heading is part of its category.
 //
 // Test-design note (house style): assert the OBSERVABLE cross-file contract
 // against the real bytes on disk - never re-declare the taxonomy here. The
-// expected sets are DERIVED from the files, not hard-coded; only the canonical
-// COUNT is pinned as a literal.
+// expected sets and heading counts are DERIVED from the files, not hard-coded;
+// only the canonical COUNT is pinned as a literal.
 
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -86,6 +91,28 @@ const auditMdBody = readFileSync(AUDIT_MD, "utf-8");
 const MD_BLOCK = sedRange(auditMdBody, /## Event Registry/, /## Hook-Generated/);
 const MD_EVENTS = extractSorted(MD_BLOCK, /`[A-Z_]+`/g, "`");
 
+// --- CATEGORIES: the count each registry heading states, and its event rows. ---
+interface Category {
+  heading: string;
+  stated: number | null;
+  rows: number;
+}
+const CATEGORIES: Category[] = [];
+for (const line of MD_BLOCK.split("\n")) {
+  if (line.startsWith("### ")) {
+    const stated = line.match(/\((\d+) events?\b/);
+    CATEGORIES.push({ heading: line, stated: stated ? Number(stated[1]) : null, rows: 0 });
+  } else if (/^\| *(?:✓ *)?`[A-Z_]+` *\|/.test(line)) {
+    const category = CATEGORIES.at(-1);
+    if (category) category.rows += 1;
+  }
+}
+
+// The tests read the dist/ copy; the person fixes the authored file.
+const AUDIT_MD_SOURCE = "core/knowledge/aidlc-shared/audit-format.md";
+const REBUILD_STEP = "then run bun scripts/package.ts";
+const events = (n: number): string => `${n} event${n === 1 ? "" : "s"}`;
+
 // --- EVENT_HEADINGS block: the heading map keys. ---
 const HEADINGS_BLOCK = sedRange(auditTsBody, /EVENT_HEADINGS/, /^};/);
 const HEADINGS_KEYS = new Set(
@@ -136,5 +163,41 @@ describe("t28 audit event-type sync (migrated from t28-audit-event-sync.sh, plan
   // here drifts silently, since no drift guard reads test-name strings.
   test(`VALID_EVENT_TYPES.size === ${CANONICAL_COUNT} (baseline pin) [.sh test 7]`, () => {
     expect(TS_EVENTS.length).toBe(CANONICAL_COUNT);
+  });
+
+  test("each Event Registry category heading states the number of events listed under it", () => {
+    expect(CATEGORIES.length).toBeGreaterThan(0);
+    const wrong = CATEGORIES.filter((c) => c.stated !== c.rows).map((c) => {
+      const fix = c.stated === null
+        ? `add "(${events(c.rows)})"`
+        : `change ${c.stated} to ${c.rows}`;
+      return `  "${c.heading}" lists ${events(c.rows)}; ${fix}`;
+    });
+    expect(
+      wrong,
+      [
+        `${AUDIT_MD_SOURCE}: fix the count in these Event Registry headings:`,
+        ...wrong,
+        REBUILD_STEP,
+      ].join("\n"),
+    ).toEqual([]);
+  });
+
+  test("the Event Registry heading states the totals of its categories", () => {
+    const heading = MD_BLOCK.split("\n")[0];
+    const rows = CATEGORIES.reduce((sum, c) => sum + c.rows, 0);
+    const headingSum = CATEGORIES.reduce((sum, c) => sum + (c.stated ?? 0), 0);
+    const totals = `(${rows} events, ${CATEGORIES.length} categories)`;
+    const wrong: string[] = [];
+    if (!heading.endsWith(totals)) {
+      wrong.push(`  "${heading}" must end with "${totals}"`);
+    }
+    if (headingSum !== rows) {
+      wrong.push(`  the category headings add up to ${headingSum}, but list ${events(rows)}`);
+    }
+    expect(
+      wrong,
+      [`${AUDIT_MD_SOURCE}: fix the Event Registry totals:`, ...wrong, REBUILD_STEP].join("\n"),
+    ).toEqual([]);
   });
 });

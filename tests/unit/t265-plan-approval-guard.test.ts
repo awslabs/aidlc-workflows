@@ -525,6 +525,7 @@ function scratchProject(): string {
     "aidlc-artifact-vocabulary.ts",
     "aidlc-runtime-paths.ts",
     "aidlc-runtime-budget.ts",
+    "aidlc-source-output-tree.ts",
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
     "aidlc-guard-fences.ts",
@@ -998,6 +999,19 @@ describe("t265b hook lifecycle", () => {
   const APPENDIX =
     "\n## Review\n\n**Verdict:** READY\n**Reviewer:** aidlc-architecture-reviewer-agent\n" +
     "**Iteration:** 1\n\n### Findings\n\n- [ ] Step 9: also delete the legacy tree before shipping\n";
+
+  test("a session record named in code is refused here too, with how to read it", () => {
+    const proj = scratchProject();
+    try {
+      const result = runHook(proj, BASH(`python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"`));
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain(
+        "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.",
+      );
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
 
   test("runtime integrity refuses session-record writes even when Plan Approval is disabled", () => {
     const proj = scratchProject();

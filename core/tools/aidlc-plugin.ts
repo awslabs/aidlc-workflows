@@ -19,7 +19,7 @@ import { PLUGIN_SYNC_LOCK } from "./aidlc-locks.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { projectInvocationTokens } from "./aidlc-command.ts";
-import { personsCheckout, repositoryWorktrees } from "./aidlc-git.ts";
+import { gitOperationUnderWay, personsCheckout, repositoryWorktrees } from "./aidlc-git.ts";
 import {
   acquireAuditLock,
   addPendingPersonLines,
@@ -3424,6 +3424,56 @@ async function removeStagingFolder(folder: string): Promise<void> {
   }
 }
 
+// Kiro was measured handing a hook its event 3.5 s after the hook started, on a
+// busy machine.
+const HOOK_EVENT_WAIT_MS = 10_000;
+
+let hookEvent: Promise<string> | undefined;
+
+// The name of the event a host hands its hook on stdin, "" when none comes. Read
+// until the event is whole, and then let go: a shell can leave stdin open with
+// nothing on it, and a read left waiting there would keep this process from ending.
+function hookEventOnStdin(): Promise<string> {
+  hookEvent ??= new Promise((settle) => {
+    const stdin = process.stdin;
+    let text = "";
+    const take = (chunk: Buffer | string): void => {
+      text += String(chunk);
+      let event: unknown;
+      try {
+        event = (JSON.parse(text) as { hook_event_name?: unknown } | null)?.hook_event_name;
+      } catch {
+        return; // Not whole yet.
+      }
+      done(typeof event === "string" ? event : "");
+    };
+    const none = (): void => done("");
+    const timer = setTimeout(none, HOOK_EVENT_WAIT_MS);
+    const done = (event: string): void => {
+      clearTimeout(timer);
+      stdin.off("data", take).off("end", none).off("error", none);
+      stdin.pause();
+      settle(event);
+    };
+    stdin.on("data", take).once("end", none).once("error", none);
+  });
+  return hookEvent;
+}
+
+// Whether a host began this sync at a chat's start; every other one was asked
+// for. A host names its plugin's folder to that plugin's hook in a variable no
+// guide has a person set (the Bun launcher sets both). Kiro names none, and its hook's
+// command reads as one a person types, so there the event on stdin tells. The
+// hooks AI-DLC builds pass these two options and no other, and never run at a
+// terminal. In doubt it was asked for: what a person asks for is never put off.
+async function begunByChatStart(argv: string[]): Promise<boolean> {
+  if (process.stdin.isTTY || process.stdout.isTTY) return false;
+  const options = argv.filter((arg) => arg.startsWith("--")).map((arg) => arg.split("=")[0]);
+  if (options.some((option) => option !== "--harness-dir" && option !== "--plugin-root")) return false;
+  if ([process.env.CLAUDE_PLUGIN_ROOT, process.env.PLUGIN_ROOT].some((root) => root?.trim())) return true;
+  return options.includes("--plugin-root") && /^sessionstart$/i.test(await hookEventOnStdin());
+}
+
 export function syncPlugins(
   projectDir: string,
   argv: string[],
@@ -3473,6 +3523,7 @@ async function syncPluginsLocked(
   skippedCommands: string[];
   rules: string[];
   nothingToSync?: true;
+  waits?: true;
 }> {
   const harness = harnessKind(harnessDir, projectDir);
   const inventory = currentRoots().length > 0
@@ -3639,6 +3690,16 @@ async function syncPluginsLocked(
       rules: [],
     };
   }
+  // A rebase, merge, cherry-pick or revert of theirs stopped where they are: what
+  // a sync writes changes files git tracks in the middle of it (a rebase then
+  // refuses to go on), so one a chat's start began waits for a later chat's start,
+  // said nowhere, as the refresh of AI-DLC's own files does.
+  if (gitOperationUnderWay(projectDir) !== null && await begunByChatStart(argv)) {
+    return {
+      synced: [], pruned: [], operations: 0, held: [], newlyHeld: [], paused: [], superseded: [], skippedCommands: [], rules: [],
+      waits: true,
+    };
+  }
   const stagingRoot = makeStagingFolder("aidlc-plugin-sync-");
   const stagedProject = join(stagingRoot, "project");
   try {
@@ -3764,7 +3825,7 @@ async function syncPluginsLocked(
     }
     // The chat's copy of the rules follows the rule files a plugin changed.
     if (plan.operations.some((operation) => operation.path.startsWith("aidlc/spaces/"))) refreshRulesCopy(projectDir);
-    // A sync that exits 0 must leave its plugins composed; a silent miss would
+    // A sync that went through must leave its plugins composed; a silent miss would
     // leave a blocking gate sensor absent with nothing to tell the user.
     if (pruned.length === 0) {
       const committed = projectEvidence(projectDir, harnessDir);
@@ -3840,6 +3901,8 @@ export async function main(argv: string[]): Promise<void> {
         return;
       }
       const result = await syncPlugins(projectDir, argv);
+      // Exit 0, or the hook's command would go on to its fallback, which writes.
+      if (result.waits) return;
       sayAtNextStep(projectDir, [...result.newlyHeld.map((record) => record.reason), ...result.rules]);
       const message = result.nothingToSync ? "no installed plugins; nothing to sync" : `plugin sync complete: ${result.synced.length} plugin(s)` +
         (result.pruned.length > 0 ? `; pruned ${result.pruned.length} missing plugin(s)` : "") +

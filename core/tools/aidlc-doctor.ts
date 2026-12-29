@@ -570,7 +570,7 @@ function withWorkflowFindings(report: DoctorReport, analysis: DoctorAnalysis): D
   return { ...report, checks: [...report.checks, ...rows], warnings: report.warnings + rows.length };
 }
 
-function humanReport(
+export function humanReport(
   report: DoctorReport,
   projectDir: string,
   verbose: boolean,
@@ -619,7 +619,7 @@ function humanReport(
     let rows = attention.map(renderCheck).join("");
     if (passing.length > 0) {
       const allClean = attention.length === 0;
-      rows += `  ${okVerdict("ok   ", out)} ${allClean ? "all " : ""}${passing.length} checks passed\n`;
+      rows += `  ${okVerdict("ok   ", out)} ${allClean && passing.length > 1 ? "all " : ""}${passing.length} ${passing.length === 1 ? "check" : "checks"} passed\n`;
     }
     return rows;
   };

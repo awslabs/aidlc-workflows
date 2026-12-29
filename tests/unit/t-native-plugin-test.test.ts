@@ -186,7 +186,7 @@ describe("aidlc plugin test on a native install", () => {
     // Why the line says so: the select knows only the plugins installed in the project.
     const refused = native(["engine", "plugin", "select", "aidlc,test-pro"], selected);
     expect(refused.status).not.toBe(0);
-    expect(refused.stdout + refused.stderr).toContain("Unknown plugin name(s): test-pro");
+    expect(refused.stdout + refused.stderr).toContain("Unknown plugin name: test-pro");
   });
 
   test("--help names exactly the options the verb takes, in the native invocation", () => {

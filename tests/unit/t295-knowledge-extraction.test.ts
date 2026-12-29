@@ -1102,7 +1102,7 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
     const { row, text } = added(p, "spec-text.html", page(`<h1>Service specification</h1>\n${paras.join("")}`,
       "<style>\np { margin: 0; }\n</style>\n"));
     expect(row.extraction).toMatchObject({
-      state: "extracted", extractor: { name: "builtin-html", version: "1" }, chars: EXTRACT_OUTPUT_CHAR_CAP, truncated: true,
+      state: "extracted", extractor: { name: "builtin-html", version: "2" }, chars: EXTRACT_OUTPUT_CHAR_CAP, truncated: true,
     });
     expect(text!.startsWith(`Service specification\nT00001 ${SENTENCE}\nT00002 `)).toBe(true);
     expect(text).not.toMatch(/<\/?[a-z!]/i);
@@ -1155,7 +1155,7 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
     const p = scratchProject();
     const { row, text } = added(p, "small.htm",
       "<html><head><title>Old title</title></head><body><h2>Glossary</h2><p>A <b>tenant</b> is one customer account.</p></body></html>\n");
-    expect(row.extraction.extractor).toEqual({ name: "builtin-html", version: "1" });
+    expect(row.extraction.extractor).toEqual({ name: "builtin-html", version: "2" });
     expect(text).toBe("Glossary\nA tenant is one customer account.");
   });
 
@@ -1283,7 +1283,7 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
     const p = scratchProject();
     const image = added(p, "diagram.html", page('<p><img src="data:image/png;base64,iVBORw0KGgo=" alt="Diagram"></p>\n'));
     expect(image.row.extraction).toEqual({
-      state: "no_extractable_text", extractor: { name: "builtin-html", version: "1" }, source_revision: image.row.sha256,
+      state: "no_extractable_text", extractor: { name: "builtin-html", version: "2" }, source_revision: image.row.sha256,
     });
     expect(image.text).toBeUndefined();
     const app = added(p, "app.html", page(
@@ -1304,7 +1304,7 @@ describe("t295 an HTML page is read as its text, the way a Word file is", () => 
     const index = readIndex(p, SPACE);
     const broken = index.documents.find((entry) => entry.source.path === "documents/broken.html")!;
     broken.extraction = {
-      state: "extraction_failed", extractor: { name: "builtin-html", version: "1" },
+      state: "extraction_failed", extractor: { name: "builtin-html", version: "2" },
       reason: "AI-DLC could not read it as an HTML file", detectedType: "text/html",
     };
     delete broken.content;

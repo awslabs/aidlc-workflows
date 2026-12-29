@@ -968,9 +968,9 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     expect(command).toContain('cd "$PROJECT_ROOT/.aidlc/tools" && AIDLC_PROJECT_DIR="$PROJECT_ROOT"');
   });
 
-  const kiroIde = (p: { base: string; project: string }, command: string) => WIN
-    ? spawnSync(command, { cwd: p.project, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe", input: "", env: env(p.base, {}), timeout: timeout() })
-    : spawnSync("/bin/sh", ["-c", command], { cwd: p.project, encoding: "utf-8", input: "", env: env(p.base, {}), timeout: timeout() });
+  const kiroIde = (p: { base: string; project: string }, command: string, input = "") => WIN
+    ? spawnSync(command, { cwd: p.project, encoding: "utf-8", shell: process.env.ComSpec ?? "cmd.exe", input, env: env(p.base, {}), timeout: timeout() })
+    : spawnSync("/bin/sh", ["-c", command], { cwd: p.project, encoding: "utf-8", input, env: env(p.base, {}), timeout: timeout() });
 
   test("kiro-ide: the dropped registration composes the plugin and loads neither the project's bunfig.toml nor its .env", () => {
     const p = pluginProject("kiro-ide");
@@ -996,17 +996,44 @@ describe("t-copy-launch-project-config: a plugin's session-start launch, as each
     expect(res.status).not.toBe(0);
   });
 
-  test("cursor: its launcher, run from the plugin's folder as Cursor runs it, composes and its child loads neither file", () => {
-    const p = pluginProject("cursor");
+  // Cursor's Bun launcher, run from the plugin's folder as Cursor runs it.
+  function cursorLauncher(p: { base: string; project: string }) {
     const plugin = join(p.base, "plug in");
     cpSync(join(PLUGIN_BUILDS, "cursor"), plugin, { recursive: true });
-    p.probe(join(p.project, ".cursor", "tools", "aidlc-plugin.ts"));
     const command = commandsIn(join(plugin, "hooks", "hooks.json"))[1];
     const input = JSON.stringify({ hook_event_name: "sessionStart", workspace_roots: [p.project] });
     const extra = { CURSOR_PROJECT_DIR: p.project, CLAUDE_PROJECT_DIR: p.project, CLAUDE_PLUGIN_ROOT: plugin };
-    const res = WIN
+    return WIN
       ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: plugin, encoding: "utf-8", input, env: env(p.base, extra), timeout: timeout() })
       : spawnSync("/bin/sh", ["-c", command], { cwd: plugin, encoding: "utf-8", input, env: env(p.base, extra), timeout: timeout() });
+  }
+
+  for (const { host, leaf } of [{ host: "cursor", leaf: ".cursor" }, { host: "kiro-ide", leaf: ".kiro" }] as const) {
+    test(`${host}: while a git operation of theirs is stopped, the launcher composes nothing, and does at the start after it`, () => {
+      const p = pluginProject(host);
+      if (host === "kiro-ide") cpSync(join(PLUGIN_BUILDS, "kiro-ide"), p.project, { recursive: true });
+      const start = () => host === "cursor"
+        ? cursorLauncher(p)
+        : kiroIde(p, commandsIn(join(p.project, ".kiro", "hooks", "aidlc-test-pro-compose.json"))[0], JSON.stringify({ hook_event_name: "SessionStart" }));
+      expect(spawnSync("git", ["init", "-q"], { cwd: p.project, encoding: "utf-8" }).status).toBe(0);
+      const stopped = join(p.project, ".git", "MERGE_HEAD");
+      writeFileSync(stopped, `${"0".repeat(40)}\n`);
+      const waited = start();
+      expect(waited.status, waited.stdout + waited.stderr).toBe(0);
+      expect(waited.stdout).toBe("");
+      // Neither by the project's own sync, nor by the plugin's compose.ts the launcher falls back to.
+      expect(p.composed(leaf)).toBe(false);
+      rmSync(stopped);
+      const next = start();
+      expect(next.status, next.stdout + next.stderr).toBe(0);
+      expect(p.composed(leaf)).toBe(true);
+    });
+  }
+
+  test("cursor: its launcher, run from the plugin's folder as Cursor runs it, composes and its child loads neither file", () => {
+    const p = pluginProject("cursor");
+    p.probe(join(p.project, ".cursor", "tools", "aidlc-plugin.ts"));
+    const res = cursorLauncher(p);
     expect(res.status, res.stdout + res.stderr).toBe(0);
     expect(p.composed(".cursor")).toBe(true);
     expect(p.preloadRuns()).toBe(0);

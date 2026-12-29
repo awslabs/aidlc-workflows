@@ -509,8 +509,11 @@ short follow-up.
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again. When a long history does not fit the step, the oldest of it
-  is left out, never the newest reply, and the note sends the agent to the
-  questions file for the answers already written
+  is left out, never the newest reply. The note then names the files that hold
+  the person's left-out messages, the ten longest when there are more, and sends
+  the agent to the questions file for the answers already written; one line for
+  the person says how many of their messages were left out and that they can
+  paste them again
 - A stage resumed where the work was parked carries `parked_reply` on its
   `run-stage`: what the person said when they stopped the work there (the
   `WORKFLOW_PARKED` row keeps their words), with one note. Read it before
@@ -1377,8 +1380,10 @@ change. See
    is 1, engine-enforced). At a stage's gate, one line names
    the open findings a plain Approve leaves open (`Left open`), each with the
    start of its text and a `major:` or `critical:` mark (and its Unit when they
-   span Units; from four on, the ids and a count by severity), and says, in
-   plain words, that the person can type with their approval which to fix,
+   span Units; from four on, the ids and a count by severity), says what comes
+   after that Approve (while Code Generation is still to run, that the agent may
+   answer one itself as it builds; at the end of the plan, that the work ends),
+   and says, in plain words, that the person can type with their approval which to fix,
    which they accept, and which do not apply, with their reason
    (`--fix-finding`, `--accept-finding`, `--reject-finding` on the approval);
    the Approve option then does not say it again. Where no line is said, the
@@ -1541,7 +1546,15 @@ before a verdict, or returns an incomplete attempt (no review file, or no
 single canonical verdict), rerun the same
 request command with `--retry-pending` before dispatching again - at most once
 per request; a second incomplete attempt records the terminal `NOT-READY`
-receipt instead. The logger accepts this recovery only for the same unmatched
+receipt instead. A first retry the record shows went to no reviewer is not
+spent, so the request can be retried once more: a helper was recorded as sent
+(`SUBAGENT_DISPATCHED`) since the request, and no dispatch or completion since
+the retry names the reviewer (or its Kiro review copy), names no agent, or
+names a crew, and the log-subagent hook left no trace since the retry of a row
+it could not write. A record that shows nothing sent since the request, a
+worktree whose reviewers' rows land in another record, or a legacy upgrade
+retry (`Upgrade: legacy-request`) keeps the retry spent, and a second retry is
+always spent. The logger accepts this recovery only for the same unmatched
 request, records `Retry: pending-request`, and does not consume another
 iteration. A completed request cannot be retried; stale-receipt recovery is a
 distinct request at the next ordinal. When the person has written since the
