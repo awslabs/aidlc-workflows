@@ -18,7 +18,8 @@ authority. The tooling — PR checks, the merge queue, and AIDA's advisory revie
 
 - Maintainers may **self-merge** their own pull requests. Speed is a feature; a
   trusted author need not wait for a second reviewer when none is needed.
-- Every pull request runs the required checks and receives AIDA's advisory review.
+- Pull requests run the required checks; AIDA's advisory review runs for non-draft
+  pull requests from same-repository branches targeting `main`.
 - When a pull request is merged while an **open P0 or P1 finding** stands, the
   maintainer **records the decision with `/aida accept` or `/aida reject`** first,
   so the findings ledger shows a considered decision rather than an open gap.
