@@ -417,6 +417,83 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
     return intentDir;
   }
 
+  // A plugin's update is the third way one of its stages leaves a project. A
+  // live run synced a plugin whose 0.2.0 renamed the stage a piece of work was
+  // waiting at: sync said "complete", the stage left the graph, doctor reported
+  // nothing, and the work's next step answered "resolved by routing but not
+  // found in the compiled graph". The update is held while that work is open.
+  test("plugin sync holds an update that drops a stage open work still has ahead", () => {
+    const proj = join(tmp, "strand-update");
+    composePluginFixture({
+      plugin: PLUGIN,
+      harness: "claude",
+      projectDir: proj,
+      pluginBuilt,
+    });
+    seedActiveWorkflow(proj, "feature", `- [ ] test-pro-integration ${"\u2014"} EXECUTE`);
+    // The next version of the same plugin: its integration stage has a new name.
+    const updated = join(tmp, "strand-update-plugin");
+    cpSync(pluginBuilt, updated, { recursive: true });
+    const renamed = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const at = join(dir, entry.name);
+        if (entry.isDirectory()) renamed(at);
+        else if (/\.(md|json)$/.test(entry.name)) {
+          const text = readFileSync(at, "utf-8");
+          const next = text.replace(/test-pro-integration(?!-)/g, "test-pro-seams").replace(/"version": "[^"]+"/, '"version": "9.0.0"');
+          if (next !== text) writeFileSync(at, next);
+        }
+      }
+    };
+    renamed(updated);
+    const oldStage = join(updated, "stages", "construction", "test-pro-integration.md");
+    writeFileSync(join(updated, "stages", "construction", "test-pro-seams.md"), readFileSync(oldStage, "utf-8"));
+    rmSync(oldStage);
+    const sync = (root = updated) =>
+      spawnSync(BUN, [join(proj, ".claude", "tools", "aidlc-plugin.ts"), "sync", "--plugin-root", root, "--project-dir", proj], {
+        cwd: proj,
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+        env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".claude" },
+      });
+    // The version in use was composed by a sync, as an install's is.
+    const first = sync(pluginBuilt);
+    expect(first.status, first.stderr).toBe(0);
+    const was = JSON.parse(readFileSync(join(pluginBuilt, ".claude-plugin", "plugin.json"), "utf-8")).version;
+    const stages = join(proj, ".claude", "aidlc-common", "stages", "construction");
+    const heldRecord = join(proj, ".claude", "tools", "data", "plugin-held-test-pro.json");
+    const before = surfaceSnapshot(join(proj, ".claude", "aidlc-common"));
+
+    const held = sync();
+    expect(held.status, held.stderr).toBe(0);
+    expect(held.stdout).toContain("plugin sync complete: 0 plugin(s)");
+    expect(held.stdout).toContain(
+      `test-pro stays at ${was} as composed before: test-pro 9.0.0 no longer has the stage test-pro-integration, ` +
+        "which `default/strand-probe-deadbeef` still has ahead. Finish or archive that work (",
+    );
+    expect(held.stdout).toContain("and the update composes at the next session start.");
+    // The composed version stays whole, and the hold is on record for list and doctor.
+    expect(existsSync(join(stages, "test-pro-integration.md"))).toBe(true);
+    expect(existsSync(join(stages, "test-pro-seams.md"))).toBe(false);
+    expect(surfaceSnapshot(join(proj, ".claude", "aidlc-common"))).toEqual(before);
+    expect(JSON.parse(readFileSync(heldRecord, "utf-8")).version).toBe("9.0.0");
+    // Said once: the same sync again holds it and repeats nothing.
+    const again = sync();
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.stdout).not.toContain("no longer has the stage");
+    expect(existsSync(join(stages, "test-pro-integration.md"))).toBe(true);
+
+    // The step the line names lets the update through.
+    const archived = runUtility(proj, ["intent", "archive", "strand-probe-deadbeef", "--reason", "its stage is renamed"]);
+    expect(archived.status, archived.stderr).toBe(0);
+    const composed = sync();
+    expect(composed.status, composed.stderr).toBe(0);
+    expect(composed.stdout).toContain("plugin sync complete: 1 plugin(s)");
+    expect(existsSync(join(stages, "test-pro-seams.md"))).toBe(true);
+    expect(existsSync(join(stages, "test-pro-integration.md"))).toBe(false);
+    expect(existsSync(heldRecord)).toBe(false);
+  });
+
   test("select-plugins refuses to strand an active workflow's scope", () => {
     const proj = join(tmp, "strand-scope");
     composePluginFixture({
