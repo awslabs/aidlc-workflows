@@ -1113,7 +1113,8 @@ the approved version was put back and a stage was made with the turned-down text
 before the answer came, that step names the first such stage: it stays as it is,
 and the builder can ask to have it redone with the approved version. What was
 pushed or merged before the answer stays as it was built. If the builder pushes
-with their own text still in that input, the lead hears it once.
+with a copy of that input that is not the same as the lead's text, the lead
+hears it once.
 
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
