@@ -1,4 +1,4 @@
-// covers: function:workspaceSourceState, function:sameWorkspaceSource
+// covers: function:workspaceSourceState, function:sameWorkspaceSource, function:earlierOutputLimit
 //
 // Each step hashes the source tree, and on a big project most files have not
 // changed since the step before. A file whose size, times and identity are the
