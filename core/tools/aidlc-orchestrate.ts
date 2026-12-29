@@ -616,7 +616,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -26712,19 +26712,6 @@ function checkSingleCodekbArtifacts(
   };
 }
 
-// Contribution-file evidence is owed only by the contribution-producing
-// topologies (subagent hub-and-spoke, mob mesh) AND only when the stage
-// actually has collaborators this run. Callers pass a node whose
-// `support_agents` is already the effective list (collaborators switch
-// applied), so an empty list — a lead-only run — owes nothing. Equivalent to
-// the historical "mob always, subagent-with-supports" form for the authored
-// graph (every authored mob has supports), but correct when the switch empties
-// the list. Pipeline owes link receipts, not contribution files, so it is out.
-function requiresEnsembleEvidence(node: GraphStage): boolean {
-  return (node.mode === "mob" || node.mode === "subagent") &&
-    (node.support_agents ?? []).length > 0;
-}
-
 // Validate the structural completion evidence required by mob and
 // subagent-with-supports stages. Per-unit stages carry one contribution set
 // under every unit's stage directory; ordinary stages carry one set under the
@@ -26788,13 +26775,13 @@ function checkEnsembleEvidence(
         unit,
       }))
     : [{
-        path: join(pd, prefix, node.phase, slug, "contributions"),
+        path: collaboratorNotesDir(join(pd, prefix), node.phase, slug),
         unit: null,
       }];
   const missing: string[] = [];
   for (const { path, unit } of contributionDirs) {
     for (const agent of node.support_agents ?? []) {
-      const f = join(path, `${agent}.md`);
+      const f = collaboratorNotePath(path, agent);
       const subject = unit === null ? agent : `${agent} for unit "${unit}"`;
       let firstLine = "";
       try {

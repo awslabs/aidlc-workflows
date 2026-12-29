@@ -1016,8 +1016,10 @@ The recordable bypass set includes the documented recovery and ceremony switches
 
 The wizard never offers bypasses. They require an explicit `--bypass <name>`;
 `--show` surfaces every enabled bypass and its guard-weakening consequence.
-Recording or clearing one prints only what changed with its undo command and
-the line for the check it switched (plus any setup step still outstanding);
+Recording or clearing one prints only what changed with its undo command, the
+line for the check it switched and, for `AIDLC_DISABLE_COLLABORATORS` in the
+project or machine file, who an older AI-DLC stops (plus any setup step still
+outstanding);
 `--json` and `--quiet` output are unchanged.
 Every bypass except usage tracking, sensors, learnings, and collaborators takes a
 check away from the person, so while one is on AI-DLC says so in one line: on the next
@@ -1414,6 +1416,12 @@ Adding a harness combines an unchanged sibling-owned block when that sibling's
 shipped block copy is available (`merge (combined with <harness>)`); older
 installs without that copy keep ownership until refreshed. Each harness records
 the same combined block hash on its next config invocation.
+A block no install records but that holds exactly the entries one or more
+harnesses of the selected release ship, as on a fresh clone of a project that
+commits `.gitignore` but not the harness folders, is combined the same way
+(`merge (combined with <harness>)`), with or without `--force`. The harness
+records those harnesses, and its later refreshes keep their entries until they
+are installed in that clone.
 Once more than one harness is present, every `aidlc config` invocation needs
 `--harness <name>`, except recording or clearing a bypass on its own.
 
