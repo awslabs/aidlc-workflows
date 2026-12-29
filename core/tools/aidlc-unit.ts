@@ -2532,10 +2532,11 @@ function signOffReadAs(view: UnitClaimView, word: UnitWord, now?: CodeNow): Unit
 }
 
 // The sign-offs a commit can outgrow, each read once in a command from what git
-// has here, so a reader with no look of its own, or after one that failed, never
-// goes by the record alone; the lead's look puts what it fetched in its place.
-// Where the record is what was signed off and no branch moved past it there is
-// nothing to read, so a step pays one git call a repo.
+// has here, for a reader with no look of its own, or after one that failed; the
+// lead's look puts what it fetched in its place. Where the record is what was
+// signed off and git has no copy here of a branch that ends elsewhere than at its
+// last commit on record, the record stands, whatever a merge brought beside it,
+// until a look reads that.
 function signOffsAsRead(pd: string, state: string, claims: Map<string, UnitClaimView>): void {
   if (![...claims.values()].some((view) => view.status === "claimed" && view.payload.result !== undefined && view.payload.done !== true)) return;
   if (!leadSignOffOn(state, pd)) return;
