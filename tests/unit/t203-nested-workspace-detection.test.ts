@@ -405,6 +405,35 @@ describe("t203 nested-project detection (bounded recursive fallback)", () => {
     put(d, ["README.md"], "# new\n");
     expect(detectWorkspace(d).projectType).toBe("Greenfield");
   });
+
+  test("each of these languages alone is existing code, named", () => {
+    const cases: [string, string][] = [
+      ["main.dart", "Dart"],
+      ["Main.scala", "Scala"],
+      ["app.ex", "Elixir"],
+      ["mix.exs", "Elixir"],
+      ["init.lua", "Lua"],
+      ["analysis.R", "R"],
+      ["helpers.r", "R"],
+      ["Bridge.mm", "Objective-C"],
+      ["orders.sql", "SQL"],
+      ["App.vue", "Vue"],
+      ["App.svelte", "Svelte"],
+    ];
+    for (const [file, language] of cases) {
+      const d = tmp();
+      put(d, ["models", file], "x\n");
+      const scan = detectWorkspace(d);
+      expect([file, scan.projectType, scan.languages]).toEqual([file, "Brownfield", language]);
+    }
+  });
+
+  // MATLAB shares the extension with Objective-C, so neither is claimed.
+  test("a .m file alone is not counted", () => {
+    const d = tmp();
+    put(d, ["solve.m"], "x = 1;\n");
+    expect(detectWorkspace(d).languages).toBe("Unknown");
+  });
 });
 
 // intent-create writes state into the created intent's per-intent record dir.
