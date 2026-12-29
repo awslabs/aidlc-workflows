@@ -749,7 +749,6 @@ the source-tree gate.
 
 - **`for_each` is used by Construction only.** The five per-Unit Construction
   stages declare `for_each: unit-of-work`; the other 28 stages omit the field.
-- **`when:` is accepted but not evaluated.** See the field note above.
 - **Only the frontmatter is validated at compile.** The body prose is not
   parsed; its `## Sensors` and `## Learn` headings are checked by the test suite, and the
   engine's runtime guards (for example the completion checks on a stage's

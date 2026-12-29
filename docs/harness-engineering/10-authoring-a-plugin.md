@@ -27,7 +27,7 @@ the richer `test-pro` reference plugin end to end.
 - **A stage/agent/rule** ([chapters 2–6](00-overview.md)) is a permanent part of
   the framework everyone gets.
 - **A plugin** is _optional and owned_ — it ships in its own repo, activates
-  only under an opt-in scope (and/or a `when:` predicate), and a consumer chooses
+  only under an opt-in scope, and a consumer chooses
   to compose it into their install. Use it for a domain pack (a full operation
   phase, a compliance plugin, a testing plugin) that not every project wants.
 

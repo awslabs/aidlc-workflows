@@ -1800,7 +1800,7 @@ export function resolvePlanForScope(
  *  consumes. Without projectType, conditional consumes are checked as
  *  if they fire; advisories for scope-skipped producers still surface.
  *
- *  contributors extend opts rather than adding a new function. */
+ *  Extend opts rather than adding a new function. */
 export function validateScope(
   scope: string,
   opts?: { projectType?: "brownfield" | "greenfield" }
