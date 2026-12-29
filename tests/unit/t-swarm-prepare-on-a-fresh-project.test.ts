@@ -1,12 +1,13 @@
 // covers: subcommand:aidlc-swarm:prepare, subcommand:aidlc-audit:audit-fork, function:delegatedWorktreeIntent,
 // function:bindCodeGenerationWorktreeApproval, function:validateCodeGenerationForkApproval,
-// function:gitSubmoduleNames, audit:AUDIT_FORKED, audit:WORKTREE_DISCARDED
+// function:gitSubmoduleNames, function:withWorkPinned, audit:AUDIT_FORKED, audit:WORKTREE_DISCARDED
 //
 // A side-by-side (swarm) build must start on a project whose AI-DLC records are not committed yet (every fresh
 // project), on a long-lived repo whose committed audit already holds a fork row for the Unit, and on the person's own
 // branch ahead of main when the agent names main as the base. The t344 fixture commits every record and ignores the
 // audit dir; a real project's .gitignore (the block AI-DLC's setup writes) commits the audit, so these cases use that
-// block and four shapes of the base commit.
+// block and four shapes of the base commit. A chat bound to its work starts the build while the main checkout's
+// cursor names an earlier committed intent (#4392).
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,11 +15,12 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
-  activeIntentUuid, auditBlockField, boltSlugForUnit, readAuditShardEvents, workspaceSourceListing,
-  writeBaselineSourceSnapshot,
+  activeIntentUuid, auditBlockField, boltSlugForUnit, readAuditShardEvents, resolveWorkflowSelection, workspaceSourceListing,
+  writeBaselineSourceSnapshot, writeSessionBinding, worktreePath,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { withWorkPinned } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import {
-  AIDLC_SRC, DEFAULT_INTENT_UUID, DEFAULT_RECORD_DIR, seedAidlcMemory, seedBoltDagBatches, seededAuditDir,
+  AIDLC_SRC, DEFAULT_INTENT_UUID, DEFAULT_RECORD_DIR, fixtureIntentId8, seedAidlcMemory, seedBoltDagBatches, seededAuditDir,
   seededStateFile, setupWorktreeFixture,
 } from "../harness/fixtures.ts";
 import {
@@ -38,8 +40,8 @@ const SHIPPED_GITIGNORE = [
   "# BEGIN AI-DLC:gitignore",
   "aidlc/active-space",
   "aidlc/spaces/*/intents/active-intent",
-  "aidlc/.aidlc-clone-id",
-  "aidlc/.aidlc-sessions/",
+  "aidlc/.aidlc-engine/clone-id",
+  "aidlc/.aidlc-engine/sessions/",
   "aidlc/spaces/*/intents/.aidlc-*",
   "**/aidlc/spaces/*/intents/**/.aidlc-engine/",
   "**/aidlc/spaces/*/intents/**/.aidlc-sensors/",
@@ -350,6 +352,16 @@ describe("a side-by-side build starts whatever the base commit holds of the reco
     expect(activeIntentUuid(child)).toBeNull();
   });
 
+  test("a fresh project's child reads its own delegated record inside a step that acts on another work by name", () => {
+    const pd = project("records-untracked");
+    expectPrepared(pd, prepare(pd, UNITS));
+    const child = wt(pd, "alpha");
+    const own = resolveWorkflowSelection(child);
+    expect(own.intent).toBe(DEFAULT_RECORD_DIR);
+    const scoped = withWorkPinned({ space: "default", intent: "another-8000000000000002" }, () => resolveWorkflowSelection(child));
+    expect({ space: scoped.space, intent: scoped.intent }).toEqual({ space: own.space, intent: own.intent });
+  });
+
   test("the registry committed and the record dir untracked", () => {
     const pd = project("registry-only");
     expectPrepared(pd, prepare(pd, UNITS));
@@ -363,6 +375,27 @@ describe("a side-by-side build starts whatever the base commit holds of the reco
     expect(existsSync(join(child, "aidlc", "spaces", "default", "intents", DEFAULT_RECORD_DIR, "aidlc-state.md"))).toBe(true);
     expect(JSON.parse(readFileSync(join(child, REGISTRY), "utf-8"))).toHaveLength(1);
     expect(approvalSnapshot(pd, "alpha").childReceipt.intentId).toBe(DEFAULT_INTENT_UUID);
+  });
+
+  // #4392: the chat is bound to this work while the main checkout's cursor names the earlier committed intent. The
+  // Unit's worktree used to read that cursor, so its approval named the other intent and prepare refused the Unit with
+  // "Worktree approval context changed during transfer".
+  test("a long-lived repo whose main checkout's cursor names the earlier intent: the bound chat's approved Units start", () => {
+    const pd = project("older-intent-committed");
+    const cursor = join(pd, "aidlc", "spaces", "default", "intents", "active-intent");
+    writeSessionBinding(pd, "t4392-chat", "default", DEFAULT_RECORD_DIR, "cursor");
+    writeFileSync(cursor, `${OLDER_RECORD}\n`);
+    const result = prepare(pd, UNITS, false, { ...ISOLATED_GIT_ENV, AIDLC_SESSION_OVERRIDE: "t4392-chat" });
+    expect(result.code, `${result.out}\n${result.err}`).toBe(0);
+    for (const unit of units(result)) expect(unit.ok, JSON.stringify(unit)).toBe(true);
+    for (const unit of UNITS) {
+      const child = worktreePath(pd, fixtureIntentId8(pd, DEFAULT_RECORD_DIR), boltSlugForUnit(unit));
+      expect(resolveWorkflowSelection(child).intent).toBe(DEFAULT_RECORD_DIR);
+    }
+    // wt() finds a Unit's worktree through the main checkout's cursor, so the cursor goes back to this work first.
+    writeFileSync(cursor, `${DEFAULT_RECORD_DIR}\n`);
+    expectPrepared(pd, result);
+    for (const unit of UNITS) expect(approvalSnapshot(pd, unit).childReceipt.intentId).toBe(DEFAULT_INTENT_UUID);
   });
 
   test("the second round on a long-lived repo: the first side-by-side build landed and its records were committed", () => {

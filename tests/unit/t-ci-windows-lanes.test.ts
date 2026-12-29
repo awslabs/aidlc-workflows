@@ -167,8 +167,8 @@ describe("t-ci-windows-lanes", () => {
   test("the WSL lane pins setup-wsl to a commit, uses WSL 1, and runs smoke, hook units and a compiled binary inside the distro", () => {
     const job = ci.jobs.test_wsl_smoke;
     const wsl = steps(job).find((item) => item.uses?.startsWith("Vampire/setup-wsl@"))!;
-    expect(wsl.uses).toBe("Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364");
-    expect(text).toContain("Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7.0.0");
+    expect(wsl.uses).toBe("Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4");
+    expect(text).toContain("Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0");
     expect(wsl.with).toMatchObject({ distribution: "Ubuntu-24.04", "wsl-version": 1 });
     expect(String(wsl.with?.["additional-packages"]).split(" ").sort()).toEqual(["ca-certificates", "curl", "git", "unzip"]);
     const bun = step(job, "Install the pinned Bun inside WSL");

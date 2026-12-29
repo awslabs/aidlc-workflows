@@ -12,8 +12,8 @@
 //
 // WHY SUBPROCESS. The group is a dispatcher route: the stdin, stdout, exit code
 // and process identity ARE the contract, so every behavioural case drives the
-// shipped `bun .claude/tools/aidlc.ts engine hook guard-tool-call` in a scratch
-// project, as Claude Code runs it.
+// shipped `bun .claude/tools/aidlc.ts engine hook guard-tool-call`, with the
+// copy tree's two Bun options, in a scratch project, as Claude Code runs it.
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -28,11 +28,13 @@ import { hookGroupMembers, PRE_TOOL_USE_GROUP_TARGET } from "../../core/tools/ai
 import { hooksTracedToCompletion } from "../../scripts/ci-update-from-previous.ts";
 import { stateDigest, writeActiveDirectiveMarker } from "../../core/tools/aidlc-lib.ts";
 import { AIDLC_SRC, createTestProject, REPO_ROOT, seedAidlcMemory, seededStateFile } from "../harness/fixtures.ts";
+import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-const GROUP_COMMAND =
-  `bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook ${PRE_TOOL_USE_GROUP_TARGET}`;
+const GROUP_COMMAND = withCopyLaunchOptions(
+  `bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine hook ${PRE_TOOL_USE_GROUP_TARGET}`,
+);
 
 interface Settings {
   hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string; timeout?: number }> }>>;
@@ -80,7 +82,14 @@ function runGroup(
   delete env.AIDLC_UNATTENDED;
   const r = spawnSync(
     "bun",
-    [join(project, ".claude", "tools", "aidlc.ts"), "engine", "hook", PRE_TOOL_USE_GROUP_TARGET],
+    [
+      `--config=${join(project, ".claude", "tools", COPY_LAUNCH_CONFIG)}`,
+      "--no-env-file",
+      join(project, ".claude", "tools", "aidlc.ts"),
+      "engine",
+      "hook",
+      PRE_TOOL_USE_GROUP_TARGET,
+    ],
     {
       cwd: project,
       env,
@@ -299,6 +308,26 @@ describe("t-claude-guard-group the real checks still refuse", () => {
       expect(r.code).toBe(2);
       expect(r.stderr).toContain("AIDLC runtime records and hooks belong to the harness");
       expect(r.stderr).toContain("Use the engine commands for workflow work");
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a session record named in code is denied with how to read it, said once", () => {
+    const project = scratchProject();
+    try {
+      const r = runGroup(project, {
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"` },
+      });
+      expect(r.code).toBe(2);
+      const decision = JSON.parse(r.stdout) as {
+        hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+      };
+      expect(decision.hookSpecificOutput?.permissionDecision).toBe("deny");
+      const step = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+      expect((decision.hookSpecificOutput?.permissionDecisionReason ?? "").split(step)).toHaveLength(2);
     } finally {
       rmSync(project, { recursive: true, force: true });
     }

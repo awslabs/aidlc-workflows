@@ -14,7 +14,7 @@ A named Unit's required outputs remain mandatory.
   `source-manifest.json` path and its claimed source paths. Review the
   implementation differentially at those paths rather than sweeping the
   whole workspace; treat any claim that looks unrelated to the unit as a
-  finding. Also pass, as the validation tools to run, the exact test
+  finding. Also pass, as the commands to run, the exact test
   command recorded in `unit-test-instructions.md` and the recorded
   Construction Verification Command when one is recorded. The reviewer runs
   them and quotes the result in the review. A command it could not run, or a

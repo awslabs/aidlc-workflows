@@ -79,8 +79,14 @@
 //  11. The CLI hands a Stop block's reason back to the agent as a new prompt,
 //      with the same keys as a typed one (live-captured on 1.0.103). The Stop
 //      case keeps a digest of the reason it sent for that chat and the chat's
-//      next prompt spends it: an exact match is the host's turn, never the
-//      person's message or reply (armStopNote, spendStopNote).
+//      next prompt but Copilot's notice (#12) spends it: an exact match is the
+//      host's turn, never the person's message or reply (armStopNote,
+//      spendStopNote).
+//  12. When a shell command it handed back still running ends, the CLI starts a
+//      turn with its own notice, one `<system_notification>` element with the
+//      same keys as a typed prompt (live-captured on 1.0.128; its session
+//      record marks it only after this hook returns). The whole element is the
+//      host's turn (COPILOT_HOST_TEMPLATES), and it spends no Stop note.
 //
 // Wiring (.github/hooks/aidlc.json, emitted by harness/copilot/emit.ts) is
 // matcher-FREE by design: VS Code parses but IGNORES matchers, so a matcher
@@ -119,7 +125,9 @@ import {
   constructionPolicyChangeAllowed,
   personCheckSwitchAllowed,
   humanActedSinceGate,
+  hostTemplateOrigin,
   type CopilotCommandClaim,
+  type HostTurnTemplate,
   type CopilotDirectiveMetadata,
   isReadOnlyNextArgv,
   nextLineFlags,
@@ -137,16 +145,25 @@ import {
   stateFilePath,
   stateFilePathForSelection,
   validSessionId,
+  writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
+import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { appendCoordinationStoodAside, appendSubagentPromptUnmatched } from "../tools/aidlc-audit.ts";
 import { patchTargets } from "./review-freeze-command.ts";
 import { keptRestartRun } from "../tools/aidlc-question-store.ts";
 import { ROUTES, routePolicyFor, withoutProjectDirFlag } from "../tools/aidlc.ts";
-import { aidlcInvocation, quoteCommandArgument } from "../tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, bunLaunchFlags, bunLaunchFor, bunLaunchOptionWords, quoteCommandArgument, withoutBunLaunchOptions } from "../tools/aidlc-runtime-paths.ts";
 import { LAUNCHER_PATH, launcherBody, launcherVoucherUnspent, recordLauncherVoucher } from "../tools/aidlc-launcher-voucher.ts";
 
 const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
 const ATTEMPT_FLAG = "--aidlc-attempt-id";
+// Copilot CLI's notice that a shell command has ended (difference #12): the
+// element alone, as Claude Code's task notification is framed; no word inside
+// it is read, and a word of the person's before or after it leaves the message
+// theirs.
+const COPILOT_HOST_TEMPLATES: readonly HostTurnTemplate[] = [
+  { name: "copilot system notification", pattern: /^<system_notification>\r?\n[\s\S]*\r?\n<\/system_notification>$/ },
+];
 
 // Names the command the way this tree renders every other one: `aidlc` on a
 // shipped install, the bun entry on a source checkout (#1411).
@@ -200,6 +217,25 @@ interface CopilotHookInput {
 // Nothing here reads meaning.
 const ARGUMENTS_TOKEN = "$ARGUMENTS";
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Copilot desktop on Windows reports its session root as an extended-length
+// path (\\?\C:\...), while the agent writes ordinary C:\... paths. Node and
+// Bun keep that spelling through realpath(), so the two forms land in
+// different path namespaces: relative() returns the target unchanged and
+// confinedPath() drops every in-project write. The same raw root is pinned as
+// AIDLC_PROJECT_DIR, where core hooks compare it with startsWith() against
+// plain paths and miss there too. Fold both forms into the ordinary one at
+// the trust boundary, for the root and for every target. Drive-letter case
+// is normalized separately by core's normalizeDriveLetter().
+function normalizeExtendedLengthPath(input: string): string {
+  if (platform() !== "win32") return input;
+  // Windows takes either slash in the prefix: //?/C:/x names C:\x too.
+  const drive = /^[\\/]{2}\?[\\/]([A-Za-z]:[\\/].*)$/.exec(input);
+  if (drive) return drive[1].replace(/\//g, "\\");
+  const unc = /^[\\/]{2}\?[\\/]UNC[\\/]([^\\/]+)[\\/]([^\\/]+)([\\/].*)?$/i.exec(input);
+  if (unc) return `\\\\${unc[1]}\\${unc[2]}${unc[3] ?? ""}`.replace(/\//g, "\\");
+  return input;
+}
 
 function copilotSkillInvocationLine(prompt: string, projectDir: string): string {
   const named = /<skill-context name="([^"]+)">/.exec(prompt)?.[1] ??
@@ -286,7 +322,9 @@ export async function run(
     }
   }
 
-  const projectDirRaw = process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd();
+  const projectDirRaw = normalizeExtendedLengthPath(
+    process.env.AIDLC_PROJECT_DIR ?? copilot.cwd ?? process.cwd(),
+  );
   const projectDir = isAbsolute(projectDirRaw)
     ? projectDirRaw
     : resolve(process.cwd(), projectDirRaw);
@@ -425,12 +463,7 @@ export async function run(
   // Machine-local per-user runtime state, beside the P8 session map — NOT the
   // per-intent health dir (the heartbeat outlives intents) and NOT the extinct
   // flat aidlc-docs/ root (the codex adapter's stale path — review P1-3).
-  const heartbeatFile = join(
-    projectDir,
-    "aidlc",
-    ".aidlc-sessions",
-    "copilot-heartbeat.json",
-  );
+  const heartbeatFile = join(sessionsDir(projectDir), "copilot-heartbeat.json");
 
   // --- Core-hook subprocess plumbing -----------------------------------------
 
@@ -457,11 +490,11 @@ export async function run(
       : authorityToken
         ? [
             process.execPath,
-            join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
+            ...bunLaunchFlags(), join(HOOKS_DIR, "..", "tools", "aidlc.ts"),
             "--internal-aidlc-record-human-turn",
             join(HOOKS_DIR, hookFile),
           ]
-        : [process.execPath, join(HOOKS_DIR, hookFile)];
+        : [process.execPath, ...bunLaunchFlags(), join(HOOKS_DIR, hookFile)];
     const r = Bun.spawnSync(command, {
       stdin: Buffer.from(stdin, "utf-8"),
       stdout: "pipe",
@@ -1027,7 +1060,7 @@ export async function run(
   function toolScriptCommand(command: string): ParsedOrchestration {
     const parsed = simpleCommand(command);
     if (!parsed || parsed.expansionActive) return { status: "unrelated" };
-    let cursor = 1;
+    let cursor = 1 + bunLaunchOptionWords(parsed.words, 1);
     if (parsed.words[cursor] === "run") cursor++;
     let file: string | null = null;
     try { file = ownToolScript(realpathSync(resolve(projectDir, terminalPath(parsed.words[cursor++] ?? "")))); }
@@ -1065,9 +1098,13 @@ export async function run(
   function toLauncher(command: string): string | null {
     if (command.startsWith(`${ENGINE_PREFIX} `)) return `${LAUNCHER_PATH} ${command.slice(ENGINE_PREFIX.length + 1)}`;
     if (!ENGINE_PREFIX.startsWith("bun ")) return null;
-    const m = /^bun \.aidlc\/tools\/(aidlc-[a-z0-9-]+\.ts) /.exec(command);
+    // Either spelling of a copy launch, with its two Bun options or without (an older copy's).
+    const plain = withoutBunLaunchOptions(command);
+    const plainEngine = withoutBunLaunchOptions(`${ENGINE_PREFIX} `);
+    if (plain.startsWith(plainEngine)) return `${LAUNCHER_PATH} ${plain.slice(plainEngine.length)}`;
+    const m = /^bun \.aidlc\/tools\/(aidlc-[a-z0-9-]+\.ts) /.exec(plain);
     if (!m) return null;
-    const rest = command.slice(m[0].length);
+    const rest = plain.slice(m[0].length);
     if (m[1] === "aidlc-orchestrate.ts") return `${LAUNCHER_PATH} orchestrate ${rest}`;
     const route = toolScriptRoute(m[1]);
     if (route) return route[0] === "engine" ? `${LAUNCHER_PATH} ${route[1]} ${rest}` : null;
@@ -1106,7 +1143,7 @@ export async function run(
     if (name && name !== "aidlc-engine" && ENGINE_PREFIX.startsWith("bun ") &&
         existsSync(join(projectDir, ".aidlc", "tools", `${name}.ts`))) {
       const rest = words.slice(1).map((word) => quoteCommandArgument(word, "posix"));
-      return `\`.aidlc/bin/${name}\` does not exist, so this did not run. Run \`${["bun", `.aidlc/tools/${name}.ts`, ...rest].join(" ")}\` instead.`;
+      return `\`.aidlc/bin/${name}\` does not exist, so this did not run. Run \`${[bunLaunchFor(".aidlc"), `.aidlc/tools/${name}.ts`, ...rest].join(" ")}\` instead.`;
     }
     return `Only \`${LAUNCHER_PATH}\`, typed first and from the project folder, runs from \`.aidlc/bin/\`, so this did not run. Run \`${ENGINE_PREFIX} ...\` instead.`;
   }
@@ -1117,7 +1154,7 @@ export async function run(
   const PROJECT_DIR_MISSING = "The folder after `--project-dir` does not exist, so this did not run. Name this project's folder, or run the command without `--project-dir`.";
   function noScript(direct: boolean): string {
     const script = direct ? ".aidlc/tools/aidlc-orchestrate.ts" : ".aidlc/tools/aidlc.ts";
-    return `This project has no \`${script}\`, so this did not run. Run the same command with \`${direct ? "aidlc engine orchestrate" : "aidlc"}\` in place of \`bun ${script}\`.`;
+    return `This project has no \`${script}\`, so this did not run. Run the same command with \`${direct ? "aidlc engine orchestrate" : "aidlc"}\` in place of \`${bunLaunchFor(".aidlc")} ${script}\`.`;
   }
 
   // The same words with the installed `aidlc` in place of a missing copied
@@ -1125,7 +1162,7 @@ export async function run(
   function installedForm(command: string, direct: boolean): string | null {
     const parsed = simpleCommand(command);
     if (!parsed || parsed.expansionActive) return null;
-    let cursor = 1;
+    let cursor = 1 + bunLaunchOptionWords(parsed.words, 1);
     if (parsed.words[cursor] === "run") cursor++;
     const words: string[] = [];
     for (const word of parsed.words.slice(cursor + 1)) {
@@ -1154,6 +1191,7 @@ export async function run(
     // (never a deny, so its shell forms keep their earlier answer).
     let toolPrefix = false;
     if (prefixFirst === "bun" || prefixFirst === process.execPath) {
+      prefixCursor += bunLaunchOptionWords(prefix, prefixCursor);
       if (prefix[prefixCursor] === "run") prefixCursor++;
       const script = prefix[prefixCursor] ?? "";
       const directPath = join(projectDir, ".aidlc", "tools", "aidlc-orchestrate.ts");
@@ -1204,7 +1242,7 @@ export async function run(
       const resume = verbs[0] === "--resume" || (verb === "next" && verbs[1] === "--resume");
       const named = resume ? "next --resume" : verb;
       const start = !bunLed ? "aidlc"
-        : `bun ${[".aidlc", "tools", prefixDispatcher ? "aidlc.ts" : "aidlc-orchestrate.ts"].join("/")}`;
+        : `${bunLaunchFor(".aidlc")} ${[".aidlc", "tools", prefixDispatcher ? "aidlc.ts" : "aidlc-orchestrate.ts"].join("/")}`;
       // The dispatcher's routed form runs every step, the --resume shorthand included.
       const orchestrate = !bunLed || prefixDispatcher ? " engine orchestrate" : "";
       return {
@@ -1221,6 +1259,7 @@ export async function run(
     let viaDispatcher = true;
     const first = words[cursor++] ?? "";
     if (first === "bun" || first === process.execPath) {
+      cursor += bunLaunchOptionWords(words, cursor);
       if (words[cursor] === "run") cursor++;
       const script = words[cursor++] ?? "";
       let resolved = "", direct = "", dispatcher = "";
@@ -1246,7 +1285,7 @@ export async function run(
     // The form a refusal names, started the way the agent started the command.
     // (Built from parts: a release rewrites literal copy-channel spellings.)
     const start = !(first === "bun" || first === process.execPath) ? "aidlc"
-      : `bun ${[".aidlc", "tools", viaDispatcher ? "aidlc.ts" : "aidlc-orchestrate.ts"].join("/")}`;
+      : `${bunLaunchFor(".aidlc")} ${[".aidlc", "tools", viaDispatcher ? "aidlc.ts" : "aidlc-orchestrate.ts"].join("/")}`;
     const form = (verb: string) => `${start}${viaDispatcher && routedOrchestrate ? " engine orchestrate" : ""} ${verb}`;
     // Where the verb stands among the command's words: the attempt id goes
     // right after it (rewrite), ahead of any word of the person's.
@@ -1470,7 +1509,8 @@ export async function run(
 
   function confinedPath(raw: string): string | null {
     if (!PROJECT_ROOT) return null;
-    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(PROJECT_ROOT_LEXICAL, raw);
+    const normalized = normalizeExtendedLengthPath(raw);
+    const candidate = isAbsolute(normalized) ? resolve(normalized) : resolve(PROJECT_ROOT_LEXICAL, normalized);
     const missingSegments: string[] = [];
     let cursor = candidate;
     let canonical: string | null = null;
@@ -2136,8 +2176,9 @@ export async function run(
   }
 
   // Whether `prompt` is the note this chat's last Stop sent. Every prompt in the
-  // chat spends the record, matched or not. A record that cannot be read, or
-  // cannot be spent, is no match: the prompt is the person's.
+  // chat spends the record, matched or not, but Copilot's notice (difference
+  // #12), which is read before it. A record that cannot be read, or cannot be
+  // spent, is no match: the prompt is the person's.
   function spendStopNote(chat: string, prompt: unknown): boolean {
     const path = stopNotePath(chat);
     if (!path) return false;
@@ -2219,17 +2260,23 @@ export async function run(
 
     case "record-human-turn": {
       const delivered = copilot.prompt ?? copilot.user_prompt ?? copilot.message ?? "";
-      // The note this chat's last Stop sent, handed back by Copilot (difference
-      // #11): the host's turn, so the core hook keeps nothing of the person's,
-      // and the human sequence stays where it is.
-      if (spendStopNote(coreSessionId, delivered)) {
+      // Copilot's notice that a command ended (difference #12), or the note this
+      // chat's last Stop sent, handed back by Copilot (difference #11): the
+      // host's turn, so the core hook keeps nothing of the person's, and the
+      // human sequence stays where it is. The notice is read first and spends
+      // nothing, so the note's echo after it is still the host's.
+      const hostTurn = (typeof delivered === "string" ? hostTemplateOrigin(delivered, COPILOT_HOST_TEMPLATES) : null) ??
+        (spendStopNote(coreSessionId, delivered)
+          ? { kind: "host" as const, reason: "copilot stop hook reason", source: "record" as const }
+          : null);
+      if (hostTurn) {
         runCore(
           "aidlc-record-human-turn.ts",
           JSON.stringify({
             hook_event_name: "UserPromptSubmit",
             session_id: coreSessionId,
             prompt: delivered,
-            origin: { kind: "host", reason: "copilot stop hook reason", source: "record" },
+            origin: hostTurn,
           }),
         );
         return 0;
@@ -2385,6 +2432,19 @@ export async function run(
       // Shell calls run the state-transition guard first, then reviewer-scope.
       // Either block converts to the deny JSON (difference #4).
       if (toolName === "Bash") {
+        // The chats of one VS Code window share its processes, and an AI-DLC
+        // command finds its chat by the nearest of them on record, which the
+        // chat-start hook writes. A shell call is the last moment Copilot
+        // names the chat the command belongs to, so a chat's call puts it there
+        // unless the record already names it; a CLI helper's own session and a
+        // per-call id are no chat to put.
+        if (coreSessionId && !inSubagentSession()) {
+          try {
+            writeChatUnlessNamed(projectDir, coreSessionId, writeSessionPidAncestry);
+          } catch {
+            // The record stays as it was; the call goes on either way.
+          }
+        }
         // Layer 3: a call under `.aidlc/bin/` is the launcher alone, from the
         // project folder, the shipped file, outside a Windows terminal, naming
         // a route; anything else is refused before any dialog with the plain
@@ -2673,9 +2733,13 @@ export async function run(
         const command = orchestrationCommand();
         if (command.status === "recognized" && sessionId) {
           try {
+            // Copilot hands a long shell call back while the command still runs,
+            // with no step in it yet: the settle then leaves the claim to the
+            // engine's own answer.
             settleCopilotCommand(projectDir, currentState(), command.claim, capturedDirective());
           } catch {
-            // A fresh next is the bounded recovery for an unsettled result.
+            // A settle that throws leaves the claim as it was, for the chat's
+            // next claim to replace.
           }
         }
         if (sessionId) {

@@ -90,7 +90,8 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { type EngineInvocation, renderEngineInvocation } from "../../core/tools/aidlc-guard-operation.ts";
+// The hints are printed by the copy tree these projects run, so that tree renders what they should read.
+import { type EngineInvocation, renderEngineInvocation } from "../../dist/claude/.claude/tools/aidlc-guard-operation.ts";
 import { boltName, createIntent, parkedRefPrefix, reviewedSourceRefPrefix, worktreePath } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   fixtureIntentId8,
@@ -603,6 +604,34 @@ describe("t78 aidlc-bolt per-Bolt worktree lifecycle (migrated from t78-bolt-wor
       expect(existsSync(wt)).toBe(false);
     });
   });
+
+  test("create accepts a base whose Git index listing exceeds one MiB", () => {
+    const proj = setupLifecycleProject();
+    gitInitMain(proj);
+    const fileCount = 8_192;
+    const fileName = (i: number): string => `file-${i}-${"x".repeat(96)}.txt`;
+    const content = "tracked content";
+    const blob = spawnSync("git", ["hash-object", "-w", "--stdin"], {
+      cwd: proj, input: content, encoding: "utf-8",
+    });
+    expect(blob.status, blob.stderr).toBe(0);
+    const entries = Array.from({ length: fileCount }, (_, i) =>
+      `100644 ${blob.stdout.trim()}\t${fileName(i)}\0`).join("");
+    const indexed = spawnSync("git", ["update-index", "-z", "--index-info"], {
+      cwd: proj, input: entries, encoding: "utf-8",
+    });
+    expect(indexed.status, indexed.stderr).toBe(0);
+    const committed = git(proj, "commit", "-q", "-m", "track a large source tree");
+    expect(committed.status, committed.stderr).toBe(0);
+    const listing = Bun.spawnSync(["git", "ls-files", "-s", "-z"], { cwd: proj, stdout: "pipe" });
+    expect(listing.exitCode).toBe(0);
+    expect(listing.stdout.length).toBeGreaterThan(1024 * 1024);
+
+    const slug = "wide-index";
+    const created = runWorktree(proj, "create", "--slug", slug, "--base", "main");
+    expect(created.status, created.out).toBe(0);
+    expect(readFileSync(join(worktreeDir(proj, slug), fileName(fileCount - 1)), "utf-8")).toBe(content);
+  }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   // ===========================================================================
   // Lifecycle 5b: a tracked path that fits the main checkout but passes
@@ -1235,6 +1264,48 @@ describe("t78 aidlc-bolt per-Bolt worktree lifecycle (migrated from t78-bolt-wor
         expect(refused.out).toContain(message);
       }
       expect(existsSync(join(proj, ".aidlc", "restored"))).toBe(false);
+    });
+
+    // A word with its flag name dropped (`--parked`, `--older-than`) would
+    // otherwise leave purge on "all" and restore on "the newest". The word is
+    // read back as typed, a Windows folder's backslashes included.
+    const refusalOf = (out: string): string => JSON.parse(out.slice(out.indexOf('{"error"')).split("\n")[0]).error;
+
+    test("purge refuses a word it does not read, naming itself and its flags, before deleting any ref", () => {
+      const proj = setupLifecycleProject();
+      const slug = "stray-word";
+      gitInitMain(proj);
+      for (const stamp of ["20000101T000000Z", "20990101T000000Z"]) {
+        const parked = `${parkedRefPrefix(fixtureIntentId8(proj), slug)}${stamp}`;
+        expect(git(proj, "update-ref", `${parked}/head`, "HEAD").status).toBe(0);
+        recordParkedAttempt(proj, slug, parked);
+      }
+      const refs = () => git(proj, "for-each-ref", "--format=%(refname)%09%(objectname)", parkedRefPrefix(fixtureIntentId8(proj), slug)).stdout;
+      const before = refs();
+      for (const word of ["20000101T000000Z", "30", "C:\\work\\shop"]) {
+        const refused = runWorktree(proj, "purge", "--slug", slug, word);
+        expect(refs(), refused.out).toBe(before);
+        expect(refused.status, refused.out).toBe(1);
+        expect(refusalOf(refused.out)).toBe(
+          `worktree purge does not take "${word}". Valid flags: --slug, --parked, --older-than, --repo, --intent, --space, --project-dir`,
+        );
+      }
+    });
+
+    test("restore refuses a word it does not read before checking anything out", () => {
+      const proj = setupLifecycleProject();
+      const slug = "stray-restore";
+      gitInitMain(proj);
+      const parked = `${parkedRefPrefix(fixtureIntentId8(proj), slug)}20260101T000000Z`;
+      expect(git(proj, "update-ref", `${parked}/head`, "HEAD").status).toBe(0);
+      recordParkedAttempt(proj, slug, parked);
+      const refused = runWorktree(proj, "restore", "--slug", slug, "20260101T000000Z");
+      expect(refused.status, refused.out).toBe(1);
+      expect(refusalOf(refused.out)).toBe(
+        'worktree restore does not take "20260101T000000Z". Valid flags: --slug, --parked, --raw, --repo, --intent, --space, --project-dir',
+      );
+      expect(existsSync(join(proj, ".aidlc", "restored"))).toBe(false);
+      expect(git(proj, "for-each-ref", "--format=%(refname)", "refs/heads/restore/").stdout).toBe("");
     });
 
     test("an exact parked stamp selects its repository before slug ambiguity", () => {

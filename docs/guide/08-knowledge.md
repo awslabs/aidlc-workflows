@@ -52,7 +52,7 @@ Ships with the framework. Contains shared principles and per-agent methodology r
 .claude/knowledge/
 +-- aidlc-shared/                       # Methodology loaded by every agent, plus format references
 |   +-- ai-dlc-principles.md        # Core methodology principles
-|   +-- audit-format.md             # 134-event audit taxonomy
+|   +-- audit-format.md             # 145-event audit taxonomy
 |   +-- brownfield.md               # Brownfield safeguards and reverse-engineering guidance
 |   +-- knowledge-readme-template.md # Optional README template a team can copy into Tier 2
 |   +-- memory-template.md          # The per-stage diary template
@@ -173,7 +173,10 @@ A file in `documents/` that is not in the knowledge base yet, or is in it with
 no text it can read (a type it has no reader for, such as an old `.xls` or a slide
 deck, or a scanned page), is named by AI-DLC in one line when work starts
 or goes on, with what to do for each kind: add it with `sync`, or save a text
-copy (`.md`, `.txt` or `.csv`) beside it with the same name, then `sync`. Each
+copy (`.md`, `.txt` or `.csv`) beside it with the same name, then `sync`. Text
+is read as UTF-8 only: a `.txt` or `.csv` in another encoding (Excel's plain
+"CSV", an "ANSI" or "Unicode" Notepad file) is named as not UTF-8, and is read
+once you save it again as UTF-8 (from Excel, "CSV UTF-8") and `sync`. Each
 file is named once in a piece of work, and the work goes on: carrying on
 without it is your call. `aidlc doctor` lists the same files each time you run
 it, as a warning.
@@ -194,9 +197,8 @@ itself with nothing to install (`show --json` names that reader
 `builtin-pdf`); install pdftotext later and the next `sync` reads those PDFs again
 with it. AI-DLC's own reader has known limits where pdftotext does better:
 words in Thai, Hindi and other scripts whose letters combine can come out with
-spaces inside them, and a PDF encrypted with AES-256, or an older one whose text
-is compressed the LZW or RunLength way, is not opened (`extraction_failed`, with
-the reason). Neither reader gets text from a scanned PDF (there is no
+spaces inside them, and a PDF encrypted with AES-256 is not opened
+(`extraction_failed`, with the reason). Neither reader gets text from a scanned PDF (there is no
 OCR) or from one that needs a password to open.
 
 Recovery is intentionally limited. If only `documentkb/index.json` is lost,
@@ -241,6 +243,25 @@ Add to `aidlc/spaces/<space>/knowledge/<agent-name>/`:
 | `knowledge/aidlc-design-agent/` | Design system, accessibility standards, UX guidelines |
 | `knowledge/aidlc-delivery-agent/` | Sprint templates, capacity models, estimation guidelines |
 | `knowledge/aidlc-pipeline-deploy-agent/` | CI/CD patterns, deployment checklists, rollback procedures |
+
+### Design system and brand
+
+Refined Mockups (2.5) designs the experience from what you give it, and the
+approved decisions then travel through Construction. Put each kind of material
+where it is read:
+
+| Material | Where | Who reads it |
+|---|---|---|
+| Rules you want followed everywhere, such as "UI only from @company/ui; primary colour is navy" | a rule in `memory/team.md` | every agent, Code Generation's worker included |
+| A design-system guide and its tokens, as Markdown | `knowledge/aidlc-shared/` (every agent) or `knowledge/aidlc-design-agent/` (the design agent) | agents told to read them |
+| Brand PDFs, design-tool exports, screenshots | `/aidlc knowledge onboard <path>` | every Inception stage, through its documents card; Refined Mockups cites each one it uses |
+| The UI the code already has (brownfield) | nothing to do: Reverse Engineering records it | Refined Mockups, as what the code uses, not what you approved |
+
+Refined Mockups shows what your documents already answer as one question for
+you to confirm, asks you only what the sources leave open, such as which layout
+fits what you meant, and, when there are screens to show, writes
+`mockups-preview.html` so you can click through each screen in its states
+before you approve.
 
 ### Where the directories come from
 
@@ -330,7 +351,7 @@ The approval question stays open while you ask. If your file is missing, check t
 <record>/audit/        # per-clone shards; glob and merge by timestamp
 ```
 
-Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agent** field is the one whose knowledge directory holds your file: that tells you the right persona activated and its `aidlc/spaces/<space>/knowledge/<agent>-agent/` directory was in scope. The audit trail records which agent ran, not the individual files it read; use Option 1 to confirm a specific file was loaded.
+Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agent** field is the one whose knowledge directory holds your file: that tells you the right persona activated and its `aidlc/spaces/<space>/knowledge/<agent>-agent/` directory was in scope. That field check applies only to the lead's folder, and the audit trail does not list individual knowledge-file reads, so use Option 1 at an approval gate to ask about a specific file.
 
 **Option 3 — Run a fast workflow to smoke-test.** For a lightweight end-to-end check, use a small scope that exercises the target agent:
 
@@ -338,7 +359,7 @@ Find the most recent `STAGE_STARTED` entry for your stage and confirm the **Agen
 /aidlc-mvp Prototype a new inventory API
 ```
 
-The aidlc-architect-agent leads Feasibility, the second stage of the mvp plan, and Domain Design later in it; any Tier 2 file it loaded will influence its output visibly (in our example, its design should reference API Gateway with a Lambda authorizer). A plan without a stage the agent leads never loads its folder: `poc`, for example, runs no architect stage.
+The aidlc-architect-agent leads Feasibility, the second stage of the mvp plan, and Domain Design later in it; any Tier 2 file it loaded will influence its output visibly (in our example, its design should reference API Gateway with a Lambda authorizer). In the default `poc` plan, the architect leads no stage, and its knowledge folder comes into scope when Intent Capture runs with collaborators on. Intent Capture starts as soon as the work is created, so turn them on with the description (`/aidlc --scope poc --collaborators on "..."`).
 
 ---
 

@@ -7,6 +7,16 @@ import type { IsolatedProcessRetirement } from "./e2e-process.ts";
 export const CODEX_FILE = /^t-exec-codex-(?:status|memory-include|compose-front|compose-inflight|journey-workspace|journey-code-arrives|journey-golden-bugfix)\.serial\.test\.ts$/;
 const samePath = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase();
 
+/** The folder name of a test file's fixtures root: `e2e-<runner pid>-<count>` (createE2eTemporaryRoot). */
+export function e2eTemporaryRootName(count: number): string {
+  return `e2e-${process.pid}-${count}`;
+}
+
+/** Whether a folder is named the way the runner names a fixtures root, in any runner process. */
+export function isE2eTemporaryRootName(name: string): boolean {
+  return /^e2e-[1-9]\d*-[1-9]\d*$/.test(name);
+}
+
 function plainDirectory(path: string): (atPath?: string) => void {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isDirectory() || stat.isSymbolicLink() || !samePath(realpathSync(path), path)) {
@@ -56,7 +66,7 @@ export async function retainDeferredCodexFixtures(
     !env.TMP || !env.TMPDIR || !env.AIDLC_TEST_WORKER_ROOT ||
     !samePath(temp, env.TMP) || !samePath(temp, env.TMPDIR) ||
     !samePath(artifactDir, env.AIDLC_TEST_WORKER_ROOT) ||
-    !/^aidlc-e2e-fixtures-[A-Za-z0-9]+$/.test(basename(temp)) ||
+    !isE2eTemporaryRootName(basename(temp)) ||
     !samePath(retirement.configPath, join(artifactDir, "process-config.json"))) throw invalid();
   const verifyTemp = plainDirectory(temp);
   const verifyArtifacts = plainDirectory(artifactDir);

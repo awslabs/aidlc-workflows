@@ -71,6 +71,7 @@ import {
 import {
   cleanupWorkspaceJourney,
   setupWorkspaceJourney,
+  withoutLastUpdated,
 } from "../harness/fixtures.ts";
 import { AcpSession, driveKiroAcp } from "../harness/kiro-acp-drive.ts";
 import { KIRO_SRC } from "../harness/tui-fixtures.ts";
@@ -245,10 +246,6 @@ function workflowStartedCount(recordDir: string): number {
   return n;
 }
 
-function withoutLastUpdated(state: string): string {
-  return state.replace(/^- \*\*Last Updated\*\*:.*$/m, "- **Last Updated**: <volatile>");
-}
-
 describe("t-acp-kiro-journey-workspace (live ACP multi-repo·intent·space journey)", () => {
   test.skipIf(SKIP_REASON !== null)(
     `one feature spanning two repos, per-repo codekb, a 2nd intent, a non-default space — composed live over ACP${SKIP_REASON ? ` — SKIP: ${SKIP_REASON}` : ""}`,
@@ -329,7 +326,8 @@ describe("t-acp-kiro-journey-workspace (live ACP multi-repo·intent·space journ
         // work but no second creation bled into A's shard.
         expect(workflowStartedCount(recordADir)).toBe(1);
         // Snapshot A's workflow state AFTER the RE pass settles — beats 3-5 must
-        // leave THIS byte-identical (no foreign creation/space switch bleeds into A).
+        // leave THIS as it is but for the time of its Last Updated line (no
+        // foreign creation/space switch bleeds into A).
         const stateABefore = readFileSync(join(recordADir, "aidlc-state.md"), "utf-8");
 
         // --- Beat 3: a SECOND isolated intent alongside A, via the conductor's
@@ -401,16 +399,17 @@ describe("t-acp-kiro-journey-workspace (live ACP multi-repo·intent·space journ
         // What the offer turn must NOT do is deterministic: no creation (never
         // auto-create; the engine's Branch 9c also refuses to create from bare
         // prose, so a dark offer cannot stumble into one) and no stage work on A
-        // (state byte-identical). The dark-offer hazard is caught downstream: without
+        // (state identical but for the time its own task list may write again,
+        // withoutLastUpdated). The dark-offer hazard is caught downstream: without
         // a rendered offer the confirm turn cannot create an intent, and beat 3b's
         // registry pin reds.
         expect(
           offerR1.toolCalls.some((tc) => /intent-create/.test(tc.title)),
         ).toBe(false);
         expect(readIntentRegistry(root).length).toBe(1);
-        expect(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")).toBe(
-          stateABefore,
-        );
+        expect(
+          withoutLastUpdated(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")),
+        ).toBe(withoutLastUpdated(stateABefore));
         // Turn 3b: confirm. The conductor routes through `next --new-intent`,
         // then acts on the engine's intent-create print. The inferred scope is
         // non-deterministic; assert only the registry shape and A's integrity.
@@ -428,8 +427,8 @@ describe("t-acp-kiro-journey-workspace (live ACP multi-repo·intent·space journ
         expect(new Set(reg3.map((e) => e.uuid)).size).toBe(2);
         for (const e of reg3) expect(e.uuid).toMatch(UUIDV7_RE);
         // A's substantive workflow state is untouched + B's creation did not
-        // bleed into A's shard. The created intent's cursor move may legitimately
-        // refresh only A's Last Updated timestamp; the offer path itself
+        // bleed into A's shard. While A is still selected the agent's task list
+        // may write A's Last Updated again; the offer path itself
         // mutates nothing (SKILL.md pins this - park/report to "make room"
         // are forbidden and hook-blocked).
         expect(
@@ -514,7 +513,9 @@ describe("t-acp-kiro-journey-workspace (live ACP multi-repo·intent·space journ
         });
         expect(backToDefault.toolCallIssues).toEqual([]);
         expect(activeSpace(root)).toBe("default");
-        expect(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")).toBe(stateABefore);
+        expect(
+          withoutLastUpdated(readFileSync(join(recordADir, "aidlc-state.md"), "utf-8")),
+        ).toBe(withoutLastUpdated(stateABefore));
         expect(workflowStartedCount(recordADir)).toBe(1);
         expect(listIntents(root, "default").length).toBe(2);
       } finally {

@@ -39,7 +39,7 @@ This is the same AI-DLC core that ships to every harness: the same ordered steps
 - There is **no statusline**; use \`/aidlc --status\` and the progress lines at gates.
 - Construction swarm runs as **subagent fan-out only** (\`AIDLC_USE_SWARM=1\` is a loud no-op).
 - **MCP servers**: none ship (configure your own via \`copilot mcp add\` / \`.vscode/mcp.json\` if needed — note the two surfaces use different MCP config files).
-- A workflow's \`aidlc/\` workspace tree is harness-neutral: a project can move between harness installs (supported but untested — keep the trees in sync via the framework's packaging if you do this).
+- A workflow's \`aidlc/\` workspace tree is harness-neutral: a project can move between Claude Code and Copilot installs (supported but untested — if you do this, refresh each harness tree with \`{{INVOKE}} config --harness <name>\` (\`claude\`, \`copilot\`), which a copied install may need to run with \`--download\` or \`--from\`; when the trees are on different releases, \`{{INVOKE}} doctor\` names the commands that bring them level).
 
 The Copilot-specific guide (install, what differs, verification) is https://awslabs.github.io/aidlc-workflows/guide/harnesses/copilot/.
 `,
@@ -51,13 +51,13 @@ active space's method layers into ambient context (the native include: they read
 AI-DLC's git-ignored copy of the active space's \`aidlc/spaces/<space>/memory/\`,
 which the engine refreshes at session start and on \`/aidlc space <name>\`):
 
-@aidlc/active-memory/org.md
-@aidlc/active-memory/team.md
-@aidlc/active-memory/project.md
-@aidlc/active-memory/phases/ideation.md
-@aidlc/active-memory/phases/inception.md
-@aidlc/active-memory/phases/construction.md
-@aidlc/active-memory/phases/operation.md
+@aidlc/.aidlc-engine/active-memory/org.md
+@aidlc/.aidlc-engine/active-memory/team.md
+@aidlc/.aidlc-engine/active-memory/project.md
+@aidlc/.aidlc-engine/active-memory/phases/ideation.md
+@aidlc/.aidlc-engine/active-memory/phases/inception.md
+@aidlc/.aidlc-engine/active-memory/phases/construction.md
+@aidlc/.aidlc-engine/active-memory/phases/operation.md
 `,
   },
 };

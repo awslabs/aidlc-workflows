@@ -15,6 +15,8 @@ The aidlc-quality-agent leads two stages — one in Construction and one in Oper
 
 ## Stages Supported
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Phase | Contribution |
 |-------|-------|-------------|
 | 2.2 Practices Discovery | Inception | Mutually blind testing-posture spoke when collaborators are on; writes its own contribution file |

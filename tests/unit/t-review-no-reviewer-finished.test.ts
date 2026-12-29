@@ -264,6 +264,75 @@ describe("every doubt says nothing", () => {
   });
 });
 
+// Claude Code also sends SubagentStop for model calls of its own, the summary of
+// a compaction for one: no agent type, a new id, and a transcript path it never
+// writes. No helper was sent, so none finished.
+describe("a stop of one of Claude Code's own model calls is no agent finishing", () => {
+  function stops(p: string, fields: Record<string, unknown>): void {
+    const r = spawn([SUBAGENT_HOOK], { CLAUDE_PROJECT_DIR: p }, JSON.stringify({
+      hook_event_name: "SubagentStop", stop_hook_active: false, agent_id: "a7c31e5b90d24f816", ...fields,
+    }));
+    expect(r.status, r.out).toBe(0);
+  }
+
+  function transcript(p: string, written: boolean): string {
+    const file = join(p, "chat", "subagents", "agent-a7c31e5b90d24f816.jsonl");
+    if (written) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "{}\n");
+    }
+    return file;
+  }
+
+  for (const [call, fields] of [
+    ["the summary of a compaction", { agent_type: "", last_assistant_message: "<summary>\n1. Primary Request and Intent:\n" }],
+    ["a call that answers with one short line", { agent_type: "", last_assistant_message: "Reading the requirements" }],
+    ["a call with no type field and no words", {}],
+  ] as const) {
+    test(`${call}: no row, no heartbeat, and the verdict is still marked and said`, () => {
+      const p = project();
+      writes(request(p));
+      stops(p, { ...fields, agent_transcript_path: transcript(p, false) });
+      expect(blocks(p, "SUBAGENT_COMPLETED")).toEqual([]);
+      const selection = resolveWorkflowSelection(p);
+      expect(existsSync(join(hooksHealthDir(p, selection.intent ?? undefined, selection.space), "log-subagent.last"))).toBe(false);
+      const { notices, completion } = verdict(p);
+      expect(notices).toEqual([LINE]);
+      expect(completion).toContain(`**${REVIEWER_FINISHED_FIELD}**: no`);
+    });
+  }
+
+  test("a helper with a type is recorded though its transcript is not on disk", () => {
+    const p = project();
+    writes(request(p));
+    stops(p, { agent_type: REVIEWER, agent_transcript_path: transcript(p, false) });
+    const rows = blocks(p, "SUBAGENT_COMPLETED");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toContain(`**Agent Type**: ${REVIEWER}`);
+    expect(verdict(p).notices).toEqual([]);
+  });
+
+  for (const [stop, named] of [
+    ["whose transcript is on disk", (p: string) => transcript(p, true)],
+    ["on a host that sends no transcript field", () => undefined],
+    ["with a null transcript path", () => null],
+    ["with an empty transcript path", () => ""],
+    ["with a transcript path that is not absolute", () => "subagents/agent-a7c31e5b90d24f816.jsonl"],
+  ] as const) {
+    test(`a stop with no type ${stop} stays a doubt: recorded as unknown, no mark`, () => {
+      const p = project();
+      writes(request(p));
+      stops(p, { agent_type: "", agent_transcript_path: named(p) });
+      const rows = blocks(p, "SUBAGENT_COMPLETED");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toContain("**Agent Type**: unknown");
+      const { notices, completion } = verdict(p);
+      expect(notices).toEqual([]);
+      expect(completion).not.toContain(REVIEWER_FINISHED_FIELD);
+    });
+  }
+});
+
 describe("the pure helpers", () => {
   const row = (event: string, fields: Record<string, string>, pos: number, shard = "a", timestamp = "2026-10-13T01:00:00Z"): AuditShardEvent => ({
     event,

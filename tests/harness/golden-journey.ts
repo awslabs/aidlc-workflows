@@ -22,9 +22,11 @@
 // run) drives with driveTyped, its own turns checking the same.
 //
 // The person keeps stock settings: Claude Code's default permission mode and
-// the project's shipped settings. Every prompt is answered yes; a prompt for
-// AI-DLC's own command or record, or a write outside the project, is a
-// problem (stock-permissions.ts), and the other prompts are listed.
+// the project's shipped settings. Every prompt is answered yes; a file tool's
+// prompt inside AI-DLC's folders, a write outside the project, or a prompt for
+// a command that runs one of AI-DLC's own tools is a problem
+// (stock-permissions.ts). A shell command that only names AI-DLC's folders is
+// listed and counted under its own heading, and the other prompts are listed.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -43,13 +45,14 @@ import { parseDirectiveOutput } from "./directive-output.ts";
 import { declaredScope, expectedStages, sourceStages } from "./scope-run.ts";
 import type { AgentWords } from "./leg-evidence.ts";
 import { judgeFolder, judgeOpenQuestion } from "./live-corpus.ts";
-import { claudePromptProblems } from "./stock-permissions.ts";
+import { claudePromptProblems, folderCommandsBlock } from "./stock-permissions.ts";
 import {
   type AnswerSpec,
   type AskUserQuestionItem,
   type CapturedToolResult,
   type DriveOptions,
   type DriveResult,
+  numberedLists,
   plainChoice,
   readStateField,
   readStateFile,
@@ -241,6 +244,65 @@ export function lastEngineStep(results: readonly CapturedToolResult[]): Record<s
 }
 
 /**
+ * The turn of each time the agent put the engine's question about new work
+ * beside open work to the person in chat, instead of in a question box. It is
+ * told from any other text by what the engine handed the agent, never by its
+ * words: the engine's last step is that question, and the text after it shows
+ * as many numbered choices as the question has. After a question box comes
+ * back, the rest of that turn is the reply to the box (the person may have
+ * picked "Chat about this"), so the choices in it are no second question,
+ * until the end-of-turn reminder or the engine's next step.
+ */
+export function newWorkAskedInChat(words: readonly AgentWords[]): number[] {
+  const lastStep = (results: readonly CapturedToolResult[]) => {
+    const step = lastEngineStep(results);
+    return step?.kind === "print" ? undefined : step;
+  };
+  const turns: number[] = [];
+  let choices = 0;
+  let leftBoxIn: number | undefined;
+  for (const { turn = 1, text, results = [], reminded } of words) {
+    const step = lastStep(results);
+    if (step) choices = step.ask_type === "new-work-routing" && Array.isArray(step.choices) ? step.choices.length : 0;
+    const box = results.findLastIndex((result) => result.toolName === "AskUserQuestion");
+    if (box >= 0 && !lastStep(results.slice(box + 1))) leftBoxIn = turn;
+    else if (step || reminded) leftBoxIn = undefined;
+    if (choices > 0 && leftBoxIn !== turn && putsChoices(text, choices)) turns.push(turn);
+  }
+  return turns;
+}
+
+/**
+ * A "?" above a list of `count` numbered choices, or one more (the question's
+ * Other row), in a quote block or not; or the engine's one-sentence form,
+ * "(1) ...; (2) ...; or (3) ...?".
+ */
+function putsChoices(text: string, count: number): boolean {
+  const rows = text.split("\n").map((row) => row.replace(/^(?:\s*>)+ ?/, "").replaceAll("**", ""));
+  if (numberedLists(rows)?.some(({ above, choices }) =>
+    (choices.length === count || choices.length === count + 1) && above.some((row) => row.includes("?")))) return true;
+  const marks = [...text.matchAll(/\((\d+)\)/g)];
+  return marks.length === count && marks.every((mark, at) => Number(mark[1]) === at + 1) &&
+    text.slice(marks[count - 1].index).includes("?");
+}
+
+/**
+ * Whether the person was asked before the work was created (the tool result
+ * that holds `created`; the whole drive when there is none): a question box came
+ * back before it, or the first turn ended on the question in chat with nothing
+ * created in it.
+ */
+export function askedBeforeCreation(
+  drive: Pick<DriveResult, "toolResults" | "turns" | "agentWords">, created: string,
+): boolean {
+  const at = drive.toolResults.findIndex((result) => result.toolName === "Bash" && result.resultText.includes(created));
+  const before = at < 0 ? drive.toolResults : drive.toolResults.slice(0, at);
+  if (before.some((result) => result.toolName === "AskUserQuestion" && !result.isError)) return true;
+  const first = drive.turns?.[0];
+  return first !== undefined && first.toolResults <= before.length && newWorkAskedInChat(drive.agentWords ?? []).includes(1);
+}
+
+/**
  * The person in one golden journey. The test drives with
  * `driveAidlc(journey.request, person.driveOptions())`, so the live-test
  * discovery sees the drive, then reads the outcome with `person.finish(drive)`.
@@ -301,6 +363,7 @@ export class GoldenPerson {
     const prompts = claudePromptProblems(drive.permissionRequests ?? [], this.j.proj);
     problems.push(...prompts.problems);
     if (prompts.listed.length) console.log(`Prompts the person decided on stock settings:\n  ${prompts.listed.join("\n  ")}`);
+    console.log(folderCommandsBlock(prompts.folderCommands));
     return {
       toolResults: drive.toolResults, start: this.start, person: this.said, problems, planAsked: this.planAsked,
       ownWordsUsed: this.ownWordsUsed, prompts: prompts.listed, files: this.files,

@@ -5,7 +5,7 @@ structured, verifiable software-delivery workflows. One harness-neutral core
 runs natively in Claude Code, Kiro CLI, Kiro IDE, Codex CLI, Cursor, opencode,
 and GitHub Copilot.
 
-![version](https://img.shields.io/badge/version-2.11.4-blue)
+![version](https://img.shields.io/badge/version-2.12.0-blue)
 ![license](https://img.shields.io/badge/license-MIT--0-green)
 
 The Quick Start below installs the latest stable AI-DLC release.
@@ -43,8 +43,19 @@ Prefer to manage the project files yourself, or cannot install a native
 executable? The manual-copy path is the one place Bun is needed: install
 [Bun](https://bun.sh/), download `aidlc-copy-runtime-X.Y.Z.tar.gz` from the
 [release](https://github.com/awslabs/aidlc-workflows/releases/latest), and copy
-the complete `runtime/<harness>/` directory into your project. This path does
-not require the native `aidlc` command.
+the complete `runtime/<harness>/` directory into your project. On Kiro, install with
+the guide's manual-copy steps instead:
+[Kiro](docs/guide/harnesses/kiro.md#versioned-manual-copy-alternative) copies
+`runtime/kiro-ide/` and
+[Kiro CLI (V2)](docs/guide/harnesses/kiro.md#kiro-cli-v2-versioned-manual-copy-alternative)
+copies `runtime/kiro/`, and both say how to keep the project's own Kiro settings. This path
+does not require the native `aidlc` command.
+
+To move a copied project to a newer release, run its own setup command from
+that release's copy runtime, as
+[Copy Channel](docs/guide/18-install-and-lifecycle.md#copy-channel) shows,
+instead of copying over the project again: a second copy replaces the setup
+answers and plugin choices the project recorded.
 
 ### 2. Configure a project
 
@@ -109,7 +120,7 @@ provider-independent.
 ## Recommended Model
 
 AI-DLC works best with capable reasoning models. The current recommended model
-is Claude Opus 4.8. If Opus is not available to you, or you are not sure where
+is Claude Opus 5.5. If Opus is not available to you, or you are not sure where
 to set the model and effort on your harness, see
 [Choosing a Model and Effort](docs/guide/18-install-and-lifecycle.md#choosing-a-model-and-effort).
 
@@ -124,7 +135,7 @@ audited lifecycle:
 - 11 workflow profiles for features, bug fixes, infrastructure, security,
   proofs of concept, enterprise delivery, and other common work
 - Human approval gates and source-bound review evidence
-- 134-event audit trail plus persistent state, team knowledge, and learned rules
+- 145-event audit trail plus persistent state, team knowledge, and learned rules
 - The same deterministic engine across every supported harness
 
 Start with [Workflow Profiles](docs/guide/workflow-profiles.md) to compare

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CONFIG_SECTIONS,
@@ -33,18 +33,23 @@ import {
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import {
   aidlcInvocation,
+  bunLaunchFlags,
+  LAUNCHED_WITHOUT_CONFIG_ENV,
+  launchedWithConfig,
   discoverProjectHarnesses,
   enclosingProjectDir,
   isCompiledExecutable,
   kiroTreeLayout,
-  packagedDistributionRoot,
+  packagedHarnessRoot,
   discoverableRuntimeHarness,
   keepRuntimeHarnessPin,
   pinRuntimeHarness,
   resolveHarnessPath,
+  resolveSkillsPath,
   runtimeHarnessDir,
   hookSessionProjectDir,
   moduleProjectDir,
+  normalizeDriveLetter,
   runtimeProjectDir,
   runtimeProjectDirFrom,
   runtimeHarnessName,
@@ -73,7 +78,7 @@ type HelpSection = {
 };
 
 type CustomRoute = "workspace" | "config" | "plugin" | "gen";
-type RouteOnly = "hook" | "statusline" | "adapter" | "tool-passthrough";
+type RouteOnly = "hook" | "statusline" | "adapter" | "tool-passthrough" | "issue-report";
 type Visibility = "public" | "hidden" | "legacy";
 type RouteNamespace = RouteNamespaceName;
 type ProjectRequirement = "none" | "optional" | "required";
@@ -232,6 +237,11 @@ export const SYSTEM_NAMESPACE_HELP: NamespaceHelpOptions = {
   header: "Operations on this user's aidlc installation; never system-wide (root only with --allow-root):",
 };
 
+// The unit tool's verbs (UNIT_GRAMMAR, aidlc-command.ts) are routed at both
+// doors: `aidlc unit`, which people and scripts type, and `aidlc engine unit`,
+// the form aidlcToolInvocation prints for the agent on a native install.
+const UNIT_FORMS = Object.values(UNIT_GRAMMAR).map((grammar) => grammar.usage);
+
 // ROUTES_TABLE_START
 export const ROUTES: readonly Route[] = [
   {
@@ -266,7 +276,18 @@ export const ROUTES: readonly Route[] = [
     ...PUBLIC_ENGINE,
     namespace: "public",
     mutationScope: "project",
-    all: Object.values(UNIT_GRAMMAR).map((grammar) => grammar.usage),
+    all: UNIT_FORMS,
+  },
+  {
+    id: "engine-unit",
+    group: "unit",
+    kind: "noun-passthrough",
+    classification: "passthrough",
+    verbs: [...UNIT_VERBS.keys()],
+    tool: TOOLS.unit,
+    ...PUBLIC_ENGINE,
+    mutationScope: "project",
+    all: UNIT_FORMS,
   },
   {
     id: "top-compose",
@@ -808,7 +829,7 @@ export const ROUTES: readonly Route[] = [
     group: "log",
     kind: "noun-passthrough",
     classification: "passthrough",
-    verbs: ["decision", "answer", "answers", "review", "link", "install"],
+    verbs: ["decision", "answer", "answers", "review", "link", "install", "change"],
     tool: TOOLS.log,
     verbHelp: true,
     ...HIDDEN_ENGINE,
@@ -845,13 +866,13 @@ export const ROUTES: readonly Route[] = [
     group: "intent",
     kind: "custom",
     classification: "translation",
-    verbs: ["list", "switch", "<name>", "create", "archive", "unarchive", "add-repo", "remove-repo", "set-repos", "add-checkout", "remove-checkout"],
+    verbs: ["list", "switch", "<name>", "create", "archive", "unarchive", "delete", "add-repo", "remove-repo", "set-repos", "add-checkout", "remove-checkout"],
     custom: "workspace",
     ...PUBLIC_ENGINE,
     human: [
       {
-        command: "intent [list|switch|create|archive|unarchive|add-repo|remove-repo|set-repos|add-checkout|remove-checkout]",
-        summary: "list, switch, create, archive, or unarchive intent context; add or remove one of its sibling repos or recorded checkouts, or set exactly which repos it covers",
+        command: "intent [list|switch|create|archive|unarchive|delete|add-repo|remove-repo|set-repos|add-checkout|remove-checkout]",
+        summary: "list, switch, create, archive, unarchive, or delete intent context; add or remove one of its sibling repos or recorded checkouts, or set exactly which repos it covers",
       },
     ],
     all: [
@@ -861,7 +882,8 @@ export const ROUTES: readonly Route[] = [
       "create [args]",
       "archive <name> [--reason <text>]",
       "unarchive <name>",
-      "add-repo <name> [--url <address>] [--reason <text>]",
+      "delete <name>",
+      "add-repo <name> [--path <folder>] [--url <address>] [--reason <text>]",
       "remove-repo <name>",
       "set-repos <name,...> | --all",
       "add-checkout <path>",
@@ -932,6 +954,7 @@ export const ROUTES: readonly Route[] = [
       "set guard.reviewer-scope",
       "get",
       "list",
+      "kept",
     ],
     custom: "config",
     ...PUBLIC_ENGINE,
@@ -954,6 +977,8 @@ export const ROUTES: readonly Route[] = [
       "set guard.reviewer-scope": "config-change",
       get: "config-get",
       list: "config-list",
+      // A Unit's take and carry-on only (keptOnBuild in aidlc-unit.ts): what the chat kept for its next work, put on the build.
+      kept: "config-kept",
     },
     human: [
       { command: "config get <key>", summary: "print supported project configuration" },
@@ -1035,9 +1060,9 @@ export const ROUTES: readonly Route[] = [
     // this literal, because reading the route is exactly what missed it.
     kind: "noun-passthrough",
     classification: "passthrough",
-    // `read-pdf` is the built-in PDF reader's child-process entry in a compiled binary (aidlc-knowledge.ts
-    // extractDocument); it is routed but never listed in help.
-    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf"],
+    // `read-pdf` and `read-office` are the built-in PDF and Word/Excel readers' child-process entries in a
+    // compiled binary (aidlc-knowledge.ts extractDocument); they are routed but never listed in help.
+    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf", "read-office"],
     tool: TOOLS.knowledge,
     ...PUBLIC_ENGINE,
     // ONE line in the human help, which is capped at 20 lines: it is a summary
@@ -1091,6 +1116,7 @@ export const ROUTES: readonly Route[] = [
       "project-description": "project-description",
       "document-input": "document-input",
     },
+    verbHelp: true,
   },
   {
     id: "review-brief",
@@ -1117,7 +1143,7 @@ export const ROUTES: readonly Route[] = [
     networkPolicy: "required",
     mutationScope: "project",
     outputModes: ["human", "quiet", "json"],
-    all: ["[--force] [--project-dir <path>]"],
+    all: ["[--force] [--project-dir <path>]", "--write-manifest [--project-dir <path>]"],
   },
   {
     id: "engine-orchestrate",
@@ -1187,6 +1213,25 @@ export const ROUTES: readonly Route[] = [
     ],
   },
   {
+    // The issue report's steps, each the skill's script of that name (issueReportScript), run in this process.
+    // Doctor's policy for the project and the install, so a report is made wherever doctor runs; the doctor run
+    // collect starts has doctor's own.
+    id: "issue-report",
+    namespace: "engine",
+    group: "issue-report",
+    kind: "routing-only",
+    classification: "routing-only",
+    verbs: ["collect", "set-version", "hide", "cover", "check", "finish"],
+    routeOnly: "issue-report",
+    visibility: "hidden",
+    projectRequirement: "optional",
+    pinPolicy: "active",
+    networkPolicy: "forbidden",
+    mutationScope: "project",
+    outputModes: ["human", "quiet", "json"],
+    all: ["collect|set-version|hide|cover|check|finish [the step's own flags]"],
+  },
+  {
     id: "hook",
     group: "hook",
     kind: "routing-only",
@@ -1232,6 +1277,7 @@ export type Action =
   | { type: "statusline"; path: string; projectDir?: string }
   | { type: "adapter"; harness: AdapterHarness; target: string; extraArgs: string[]; path: string; projectDir?: string }
   | { type: "sensor-script-file"; id: string; args: string[]; projectDir?: string }
+  | { type: "issue-report"; step: string; args: string[]; path: string }
   | { type: "version"; json: boolean; projectDir?: string }
   | { type: "stub"; message: string; code: number }
   | { type: "help"; scope: "human" | "engine" | "system" | "all" | "config" }
@@ -1313,17 +1359,9 @@ function kasAdapter(action: Extract<Action, { type: "adapter" }>): boolean {
   return action.harness === "kiro" && kiroTreeLayout(dirname(dirname(action.path))) === "kas";
 }
 
-// The distribution name can come from project metadata and the harness
-// directory from the environment, so the packaged path counts only when each is
-// one directory inside the executable's runtime/ tree. Anything else resolves
-// to no file, which the callers report as not available.
 function packagedHookPath(file: string, runtimeLeaf: string, harness?: AdapterHarness): string {
-  const runtimeDir = join(dirname(process.execPath), "runtime");
-  const distributionRoot = packagedDistributionRoot(runtimeLeaf, harness);
-  const harnessRoot = join(distributionRoot, runtimeLeaf);
-  return dirname(distributionRoot) === runtimeDir && dirname(harnessRoot) === distributionRoot
-    ? join(harnessRoot, "hooks", file)
-    : "";
+  const harnessRoot = packagedHarnessRoot(runtimeLeaf, harness);
+  return harnessRoot ? join(harnessRoot, "hooks", file) : "";
 }
 
 // The compiled engine runs only the hook and adapter files packaged beside its
@@ -1366,6 +1404,26 @@ export function resolveHookPath(
   }
   const candidates = [moduleRelative, ...installed, executableRelative];
   return candidates.find((candidate) => existsSync(candidate)) ?? moduleRelative;
+}
+
+// A step of the issue report, by the split resolveHookPath makes: the compiled engine runs the skill's script
+// packaged beside its executable, never the project's copy, so a changed copy in the project never runs in its
+// place; a Bun dispatcher (the copy channel, a source checkout) runs its own tree's.
+// resolveSkillsPath says where a tree keeps its skills. resolveHarnessRoot lets two runtime-root variables win,
+// which a host's project settings can set, so a path outside the packaged tree is no script. "" is no script.
+function issueReportScript(step: string, compiled = isCompiledExecutable()): string {
+  const segments = ["aidlc-issue-report", "scripts", `${step}.ts`];
+  if (!compiled) return resolveSkillsPath(segments);
+  const harnessRoot = packagedHarnessRoot(runtimeHarnessDir());
+  if (!harnessRoot) return "";
+  const distributionRoot = dirname(harnessRoot);
+  const path = resolveSkillsPath(segments, {
+    projectDir: distributionRoot,
+    harnessDir: basename(harnessRoot),
+    distribution: basename(distributionRoot),
+  });
+  const inside = relative(distributionRoot, path);
+  return inside && !inside.startsWith("..") && !isAbsolute(inside) ? path : "";
 }
 
 function routeForms(route: Route): string[] {
@@ -1480,6 +1538,17 @@ export function copyChannelDispatcherCommands(): string[] {
     ]),
     ...RECORDABLE_PROJECT_BYPASSES.map((name) => `config flags --clear-bypass ${name} --yes`),
   ];
+}
+
+// The dispatcher's public commands, outside its engine namespace, that a Claude
+// Code install also pre-approves bare and followed by any words, each as a step
+// hands it to the agent: the team board, which `/aidlc team-board` runs as
+// `team-board [--snapshot] [--space <name>] [--intent <name>]`. Each runs what
+// its engine spelling (`engine orchestrate team-board`) runs, which the engine
+// prefix already allows, so the person who asked for the board is not asked
+// again. Only Claude Code's settings carry this list.
+export function claudeDispatcherPrefixes(): string[] {
+  return ["team-board"];
 }
 
 export function renderHumanHelp(): string {
@@ -2041,7 +2110,7 @@ function handleWorkspace(argv: string[]): Action {
 
 function handleConfig(route: Route, argv: string[]): Action {
   const verb = argv[1];
-  if (verb === "get" || verb === "list") {
+  if (verb === "get" || verb === "list" || verb === "kept") {
     const target = route.targets?.[verb];
     if (target) return { type: "delegate", tool: TOOLS.utility, args: [target, ...argv.slice(2)] };
   }
@@ -2117,6 +2186,13 @@ function handleCustom(route: Route, argv: string[]): Action {
 }
 
 function handleRouteOnly(route: Route, argv: string[]): Action {
+  if (route.routeOnly === "issue-report") {
+    const [noun, step, ...args] = argv;
+    // A step's own `--help` would start a whole collection: collect reads no such flag.
+    if ([step, args[0]].some((word) => word === "--help" || word === "-h")) return nounHelp(noun, [route], "engine");
+    if (!step || !route.verbs.includes(step)) return nounError(noun, step);
+    return { type: "issue-report", step, args, path: issueReportScript(step) };
+  }
   if (route.routeOnly === "tool-passthrough") {
     if (!route.tool) return nounError(argv[0], argv[1]);
     return { type: "delegate", tool: route.tool, args: argv.slice(1) };
@@ -2711,9 +2787,17 @@ function delegatedProjectDir(args: readonly string[]): string | undefined {
   return projectDirFlag(args.slice(0, ourFlagLimit([...args]))).value;
 }
 
+// The child always gets the launch's options, so whether this dispatcher ran
+// without them (and the folder's bunfig.toml with it) is handed down for doctor
+// and for the release client's line after a failed download.
+function withLaunchedWithoutConfig(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { [LAUNCHED_WITHOUT_CONFIG_ENV]: _inherited, ...rest } = env;
+  return launchedWithConfig() ? rest : { ...rest, [LAUNCHED_WITHOUT_CONFIG_ENV]: "1" };
+}
+
 function runDelegateDev(tool: string, args: string[]): number {
   try {
-    const child = Bun.spawnSync([bunExecutable(), toolPath(tool), ...args], { /* dev-mode bun spawn */
+    const child = Bun.spawnSync([bunExecutable(), ...bunLaunchFlags(), toolPath(tool), ...args], { /* dev-mode bun spawn */
       cwd: process.cwd(),
       // The tool reads the same stdin it would read in the compiled binary,
       // so input piped to the command (`--proposal /dev/stdin`) arrives.
@@ -2721,7 +2805,7 @@ function runDelegateDev(tool: string, args: string[]): number {
       stdout: "inherit",
       stderr: "inherit",
       env: {
-        ...process.env,
+        ...withLaunchedWithoutConfig(process.env),
         ...(delegatedProjectDir(args)
           ? { AIDLC_PROJECT_DIR: delegatedProjectDir(args) }
           : {}),
@@ -2882,7 +2966,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
     const processToken = crypto.randomUUID();
     const dispatcher = isCompiledExecutable()
       ? [process.execPath]
-      : [bunExecutable(), fileURLToPath(import.meta.url)];
+      : [bunExecutable(), ...bunLaunchFlags(), fileURLToPath(import.meta.url)];
     const child = Bun.spawn([
       ...dispatcher,
       "--internal-aidlc-record-human-turn",
@@ -3149,19 +3233,45 @@ async function runGroupMembers(
 }
 
 // Claude Code's box for the code plan question shows each plan's lines under
-// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), and
-// a stage gate's box the gate's own lines (gateNoticeBoxInput). Any other box,
-// and any failure, prints nothing, so the box opens as the agent wrote it and is
-// never refused.
+// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), the
+// plan question for new work the stages its plan skips (composedPlanBoxInput),
+// and a stage gate's box what the stage produced and the gate's own lines
+// (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
+// ask for new work while its own work waits at a gate, and that box then offers
+// Approve too. The composer's record loads only for a box that can be the plan
+// question (composedPlanBoxAsked), and the engine that names what the stage
+// produced (openGateProducedLine) only for a box that asks an open gate
+// (gateBoxAsked); a load that fails leaves the box without that line. Any other
+// box, and any failure, prints nothing, so the box opens as the agent wrote it
+// and is never refused.
 async function claudePlanQuestionBox(input: string): Promise<string> {
   try {
     const payload = JSON.parse(input) as { hook_event_name?: unknown; session_id?: unknown; tool_input?: unknown };
     if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return "";
     const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
-    const { gateNoticeBoxInput, planQuestionBoxInput } = await import("./aidlc-plan-approval-ask.ts");
+    const { composedPlanBoxAsked, composedPlanBoxInput, gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput } =
+      await import("./aidlc-plan-approval-ask.ts");
     const projectDir = resolveProjectDirFromHook(import.meta.url);
-    const updatedInput = planQuestionBoxInput(projectDir, payload.tool_input, payload.session_id) ??
-      gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id);
+    const plan = planQuestionBoxInput(projectDir, payload.tool_input, payload.session_id);
+    let composed: Record<string, unknown> | null = null;
+    if (plan === null && composedPlanBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+      try {
+        const { keptPlanSkippedNote } = await import("./aidlc-graph.ts");
+        composed = composedPlanBoxInput(projectDir, payload.tool_input, payload.session_id, keptPlanSkippedNote(projectDir));
+      } catch {
+        // The box without the plan's line.
+      }
+    }
+    let produced: ((state: string) => string | null) | undefined;
+    if (plan === null && composed === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+      try {
+        const { openGateProducedLine } = await import("./aidlc-orchestrate.ts");
+        produced = (state) => openGateProducedLine(projectDir, state);
+      } catch {
+        // The box with the gate's own lines alone.
+      }
+    }
+    const updatedInput = plan ?? composed ?? gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
     if (updatedInput === null) return "";
     return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n`;
   } catch {
@@ -3248,6 +3358,21 @@ async function runGroupMember(
   }
   hookTrace("hook-group-member-end", { hook: member.hook, code });
   return { code, reason: collected.join(""), printed };
+}
+
+// What a step says when this install holds no script for it (a damaged install, a harness it does not ship).
+const ISSUE_REPORT_UNAVAILABLE = "AI-DLC can't make the issue report: the files it needs for it are missing.\n";
+
+// A step is a script, not a module with an entry: importing it runs it, with its arguments where a script reads
+// them, and it ends with its own exit code. The process ends with the step, so the arguments are not put back.
+async function runIssueReport(action: Extract<Action, { type: "issue-report" }>): Promise<number> {
+  if (!action.path || !existsSync(action.path)) {
+    text(2, ISSUE_REPORT_UNAVAILABLE);
+    return 1;
+  }
+  process.argv = [process.argv[0], action.path, ...action.args];
+  await import(pathToFileURL(action.path).href);
+  return typeof process.exitCode === "number" ? process.exitCode : 0;
 }
 
 async function runSensorScriptFile(
@@ -3495,6 +3620,7 @@ async function execute(action: Action): Promise<number> {
   if (action.type === "sensor-script-file") {
     return await withProjectDir(action.projectDir, () => runSensorScriptFile(action));
   }
+  if (action.type === "issue-report") return await runIssueReport(action);
   if (action.type === "stub" || action.type === "error") {
     text(2, action.type === "error" ? action.humanMessage ?? action.message : action.message);
     return action.code;
@@ -3818,7 +3944,9 @@ async function dispatchPinnedVersion(
   }
   try {
     const child = Bun.spawnSync([result.executable, ...argv], {
-      cwd: process.cwd(),
+      // An older pinned release looks for its registration by the spelling of
+      // this folder, and canonicalProjectPath registers `C:\...`, not `c:\...`.
+      cwd: normalizeDriveLetter(process.cwd()),
       stdin: input === null ? "inherit" : new TextEncoder().encode(input),
       stdout: "inherit",
       stderr: "inherit",
