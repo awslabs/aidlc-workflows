@@ -317,7 +317,7 @@ import {
 import { gitOperationUnderWay, rebaseUnderWay, recordChanged, recordCommitBlock, recordPaths, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
 import { ownFilesToCommit } from "./aidlc-brought-files.ts";
 import { PERSONS_STANCE_FIRST } from "./aidlc-directive.ts";
-import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
+import { commitOwnCommand, displayRepoPath, leftFilesNamed, moveReposManifestIntoAidlc, notRegularFile, REPOS_FILE, type WorkspaceRepoEntry, UPDATE_COMMIT_MESSAGE, UPDATE_MESSAGE_KEY, reposManifestPath, localUnreadableLine, readWorkspaceRepos, parseWorkspaceManifest, noCloneAtSharedPlace, repoCloneable, repoCloneOfferLine, repoClonePath, repoNotThereLine, REPOS_MANIFEST_PLACES, workspaceManifestWith, withoutCredentials, workspaceManifestAt } from "./aidlc-workspace-manifest.js";
 import { gitConfigAfter, maskUserinfo, withoutExtTransport, workspaceCloneUrl } from "./aidlc-workspace-sync.ts";
 import { gitAddressKey } from "./aidlc-workspace-repos.ts";
 import { loadGraph } from "./aidlc-graph.ts";
@@ -2000,13 +2000,114 @@ type OpeningStatus = {
   // once its stages are approved, before the Unit is landed.
   landed: Set<string>;
   skeleton: string;
+  // The stages the record leaves open for each Unit not done (unitsApprovedAt).
+  open?: RecordReading["open"];
 };
 
 function openingStatus(projectDir: string, baseOid: string): OpeningStatus {
-  return openingStatusFrom(
-    stateAtOid(projectDir, baseOid),
-    dependencyBodyAtOid(projectDir, baseOid),
-  );
+  const state = stateAtOid(projectDir, baseOid);
+  const dependencyBody = dependencyBodyAtOid(projectDir, baseOid);
+  return openingStatusFrom(state, dependencyBody, unitsApprovedAt(projectDir, baseOid, state, dependencyBody));
+}
+
+// Each Unit's row at a commit as the audit trail there has it (#4585). The
+// Unit Progress table is the engine's projection of that record, rewritten by
+// a later step: a Unit approved and committed before that step reads
+// unfinished in the table, though its gates are in the record and the status
+// (which derives the table from the record) has it done. So a row's stage
+// counts as done when the table has it [x], the Unit owes it nothing (its kind
+// writes nothing there, or it skipped it), or the record has its gate
+// approved: per stage for a Unit walked that way, and the one gate at its end
+// (which covers its stages) for one walked unit-end. A merged cell not [x]
+// counts when the record has the Unit merged, or for a Unit built on main
+// (owner - or main), whose merge follows its gates. `done` holds the Units the
+// record finishes; `open` says, for each other row, what the record leaves
+// open there, for the refusal.
+interface RecordReading {
+  done: Set<string>;
+  open: Map<string, { stages: string[] } | { gate: true } | { merged: true }>;
+}
+
+// One read of a commit's audit per process: the claim, the overview and the
+// landing each read the same integration commit.
+const AUDIT_ROWS_AT = new Map<string, AuditShardEvent[]>();
+function sortedAuditRowsAt(projectDir: string, oid: string): AuditShardEvent[] {
+  const key = `${projectDir}\u0000${oid}`;
+  let rows = AUDIT_ROWS_AT.get(key);
+  if (rows === undefined) {
+    const recordPrefix = relativeRecordDir(projectDir);
+    rows = recordPrefix ? sortAttemptEvents(auditRowsAt(projectDir, recordPrefix, oid)) : [];
+    AUDIT_ROWS_AT.set(key, rows);
+  }
+  return rows;
+}
+
+function unitsApprovedAt(projectDir: string, oid: string, state: string, dependencyBody: string): RecordReading {
+  const reading: RecordReading = { done: new Set(), open: new Map() };
+  const table = unitProgressTable(state);
+  const gateAt = table?.header.findIndex((cell) => cell.toLowerCase() === "gate") ?? -1;
+  if (!table || gateAt < 2) return reading;
+  const done = completedUnits(state);
+  const unfinished = table.rows.filter((cells) => !done.has(cells[0]));
+  if (unfinished.length === 0) return reading;
+  const rows = sortedAuditRowsAt(projectDir, oid);
+  const dag = parseBoltDag(dependencyBody);
+  const kinds = new Map(dag.ok ? dag.units.map((entry) => [entry.name, entry.kind ?? null]) : []);
+  const mergedAt = table.header.findIndex((cell) => cell.toLowerCase() === "merged");
+  const merged = mergedAt < 0 ? new Set<string>() : unitMergedReceipts(projectDir, rows);
+  const graph = new Map(loadGraph().map((stage) => [stage.slug, stage]));
+  const stages = table.header.slice(2, gateAt);
+  const skipped = new Map(stages.map((stage) => [stage, unitSkippedUnits(projectDir, stage, rows, state)]));
+  const rhythm = readUnitGateRhythm(state);
+  for (const cells of unfinished) {
+    const unit = cells[0];
+    const approved = (stage: string, scope: UnitClaimPayload["gate_rhythm"]): boolean =>
+      unitGateStatus(projectDir, stage, unit, scope, rows) === "approved";
+    // The rhythm the Unit's own gate rows were recorded under (the last that
+    // names one, as the derivation reads it), else the work's.
+    const scoped = auditBlockField(rows.findLast((row) =>
+      (row.event === "GATE_APPROVED" || row.event === "STAGE_AWAITING_APPROVAL") &&
+      auditBlockField(row.block, "Unit") === unit &&
+      ["unit-end", "per-stage"].includes(auditBlockField(row.block, "Gate Scope") ?? "")
+    )?.block ?? "", "Gate Scope");
+    const scope = scoped === "unit-end" || scoped === "per-stage" ? scoped : rhythm;
+    const owesNothing = (slug: string): boolean => {
+      const stage = graph.get(slug);
+      return (stage !== undefined && !teamUnitStageApplies(stage, kinds.get(unit) ?? null)) ||
+        skipped.get(slug)?.has(unit) === true;
+    };
+    const endApproved = scope === "unit-end" && stages.length > 0 && approved(stages[stages.length - 1], "unit-end");
+    const open = stages.filter((stage, at) =>
+      cells[2 + at] !== "[x]" && !endApproved && !owesNothing(stage) &&
+      !(scope === "per-stage" && approved(stage, "per-stage"))
+    );
+    const gateDone = cells[gateAt] === "[x]" || endApproved || (scope === "per-stage" && open.length === 0);
+    const mergedDone = mergedAt < 0 || cells[mergedAt] === "[x]" || merged.has(unit) ||
+      cells[1] === "-" || cells[1] === "main";
+    if (open.length > 0) reading.open.set(unit, { stages: open.map((stage) => graph.get(stage)?.name ?? stage) });
+    else if (!gateDone) reading.open.set(unit, { gate: true });
+    else if (!mergedDone) reading.open.set(unit, { merged: true });
+    else reading.done.add(unit);
+  }
+  return reading;
+}
+
+// What a Unit the claim waits on still needs on `where`, for its refusal: what
+// the record there leaves open, and the step that lets `claimed` pass. The
+// claim reads the integration branch's commit, so the step is to commit there
+// (push, for a remote).
+function notDoneOn(opening: OpeningStatus, dep: string, where: string, remote: boolean, claimed: string): string {
+  const open = opening.open?.get(dep);
+  const again = `claim ${claimed} again once ${dep}'s approvals are ${remote ? "pushed to" : "committed on"} ${where}`;
+  if (open !== undefined && "merged" in open) {
+    return `${dep} is not merged on ${where}; claim ${claimed} again once it lands there`;
+  }
+  const what = open !== undefined && "stages" in open
+    ? `${namesInProse(open.stages)} ${open.stages.length === 1 ? "is" : "are"} not approved for ${dep} on ${where}`
+    : open !== undefined
+    ? `${dep}'s gate is not approved on ${where}`
+    : `${dep} is not done on ${where}`;
+  return `${what}; ${again}`;
 }
 
 function localOpeningStatus(projectDir: string): OpeningStatus {
@@ -2031,11 +2132,11 @@ export function claimsOpenHere(projectDir: string): boolean {
 // board. The walking skeleton is the first DAG Unit, built on main; while it is
 // on, every Unit waits until its Unit Progress row is complete, the same
 // evidence a dependency is read from.
-export function openingStatusFrom(state: string, dependencyBody: string): OpeningStatus {
+export function openingStatusFrom(state: string, dependencyBody: string, record?: RecordReading): OpeningStatus {
   if (!isTeamUnitOwnership(state)) fail("Unit claims require Unit Ownership: team.");
   const parsed = parseBoltDag(dependencyBody);
   if (!parsed.ok) fail(`Cannot resolve Unit dependencies: ${parsed.reason}: ${parsed.detail}`);
-  const completed = completedUnits(state);
+  const completed = new Set([...completedUnits(state), ...(record?.done ?? [])]);
   const skeleton = parsed.batches[0][0];
   const skeletonBlocked = teamSkeletonOn(state) && !completed.has(skeleton);
   const blockers = new Map<string, string[]>();
@@ -2045,7 +2146,7 @@ export function openingStatusFrom(state: string, dependencyBody: string): Openin
     blockers.set(edge.name, [...new Set(waiting)]);
   }
   const landed = new Set([...completed].filter((unit) => unitRowMerged(state, unit)));
-  return { units: parsed.units.map((edge) => edge.name), blockers, completed, landed, skeleton };
+  return { units: parsed.units.map((edge) => edge.name), blockers, completed, landed, skeleton, open: record?.open ?? new Map() };
 }
 
 function allClaims(
@@ -3146,7 +3247,11 @@ function candidateEvidence(
   // A Unit lands after every Unit it depends on, read by the claim's own
   // opening rule. A revised plan can give a Unit already claimed a dependency
   // that has not landed yet (the walking skeleton is not one).
-  const notLanded = (openingStatusFrom(integrationState, dagBody).blockers.get(claim.unit) ?? [])
+  const notLanded = (openingStatusFrom(
+    integrationState,
+    dagBody,
+    unitsApprovedAt(projectDir, liveIntegrationOid, integrationState, dagBody),
+  ).blockers.get(claim.unit) ?? [])
     .filter((dep) => dep !== "walking-skeleton").sort();
   if (notLanded.length > 0) {
     const names = notLanded.map((dep) => `"${dep}"`).join(" and ");
@@ -6017,10 +6122,13 @@ function claimUnit(args: string[], projectDir?: string): void {
   const blockers = opening.blockers.get(unit) ?? [];
   if (blockers.length > 0) {
     const where = integration.remote ? `${integration.remote}/${integration.branch}` : integration.branch;
-    const named = blockers.map((dep) =>
+    // The skeleton named once, when it is also what the Unit waits on.
+    const held = blockers.includes("walking-skeleton");
+    const named = blockers.filter((dep) => !(held && dep === opening.skeleton)).map((dep) =>
       dep === "walking-skeleton"
-        ? `the walking skeleton, Unit "${opening.skeleton}", is not complete on ${where} yet`
-        : `${unit} waits on ${dep}`
+        ? `the walking skeleton, Unit "${opening.skeleton}", is not complete on ${where} yet` +
+          (unit === opening.skeleton ? "" : `: ${notDoneOn(opening, opening.skeleton, where, integration.remote !== null, unit)}`)
+        : `${unit} waits on ${dep}: ${notDoneOn(opening, dep, where, integration.remote !== null, unit)}`
     );
     fail(named.join("; "));
   }
@@ -8008,7 +8116,8 @@ function planBranchBack(pd: string): void {
 // otherwise. Hashes, so a CRLF checkout of an unchanged list reads as unchanged.
 export function reposListToCommit(pd: string, unitBuild: boolean): { names: string[]; blob: string } | null {
   const list = reposManifestPath(pd);
-  if (!existsSync(list)) return null;
+  // git hash-object would block on a FIFO: only a regular file is offered.
+  if (!existsSync(list) || notRegularFile(list)) return null;
   const rel = relative(pd, list).replaceAll("\\", "/");
   if (git(pd, ["check-ignore", "-q", "--", rel]).ok) return null;
   const blob = git(pd, ["hash-object", "--", rel]).stdout.trim();
@@ -18589,6 +18698,13 @@ function renewForAmendedInput(projectDir: string, rel: string, extra: Record<str
   return renewed;
 }
 
+// A checkout path must name an approved file exactly. Only the original
+// selector, never a shortened checkout path, can match by suffix.
+function namedInputsInCheckout(pd: string, paths: readonly string[], given: string): string[] {
+  const inRecord = relative(activeRecordDir(pd), resolve(pd, given.replace(/\\/g, "/"))).split(sep).join("/");
+  return paths.includes(inRecord) ? [inRecord] : inputsNamed(paths, given);
+}
+
 // A build proposes a change to one input it was approved with: from the
 // person's own file, or their edited copy. The build carries on meanwhile.
 function proposeChange(args: string[], projectDir?: string): void {
@@ -18600,10 +18716,14 @@ function proposeChange(args: string[], projectDir?: string): void {
   if (build === null) fail("A change is proposed from a Unit's build; this work is not one.");
   const record = activeRecordDir(pd);
   const approved = approvedInputsOf(record).filter((entry) => !entry.path.endsWith("unit-of-work-dependency.md"));
-  const named = inputsNamed(approved.map((entry) => entry.path), flags.input)[0];
-  const match = approved.find((entry) => entry.path === named);
+  const paths = approved.map((entry) => entry.path);
+  const named = namedInputsInCheckout(pd, paths, flags.input);
+  if (named.length > 1) {
+    fail(`${flags.input} matches several approved files. Use one of these paths for --input: ${named.map(shellArg).join(", ")}.`);
+  }
+  const match = approved.find((entry) => entry.path === named[0]);
   if (match === undefined) {
-    fail(`${flags.input} is not one of the files ${build.unit} was approved with (${approved.map((entry) => entry.path.split("/").at(-1)).join(", ")}).`);
+    fail(`${flags.input} is not one of the files ${build.unit} was approved with (${paths.map(shellArg).join(", ")}).`);
   }
   const name = inputName(match.path);
   const text = flags.file !== undefined ? readFileSync(resolve(pd, flags.file), "utf-8") : readFileSync(join(record, ...match.path.split("/")), "utf-8");
@@ -19265,10 +19385,7 @@ function heldOwnChangeLine(name: string, units: string[], file: string, lengths:
 // approve it; nothing is asked or answered.
 function leadsOwnChangeOfInput(pd: string, flags: Record<string, string | undefined>): void {
   const shared = approvedInputPathsHere(pd);
-  // The lead's own copy of one shared input, named by its path as the agent has just read it (a backslash read as a
-  // slash on every platform): that input. Path arithmetic only, nothing read; any other name is matched as one.
-  const inRecord = relative(activeRecordDir(pd), resolve(pd, flags.input!.replace(/\\/g, "/"))).split(sep).join("/");
-  const named = shared.includes(inRecord) ? [inRecord] : inputsNamed(shared, flags.input!);
+  const named = namedInputsInCheckout(pd, shared, flags.input!);
   if (named.length === 0) {
     fail(`${flags.input} is not one of the files I can change for the teams ` +
       `(${joinNames([...new Set(shared.map((path) => path.split("/").at(-1)!))])}), so nothing was changed.`);

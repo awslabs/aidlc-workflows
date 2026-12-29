@@ -1,4 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
 export { committedTextBytes } from "./aidlc-review-manifest.ts";
@@ -630,6 +631,7 @@ import {
   freshSubagentEntries,
   inspectSubagentInflight,
   readSubagentInflightLedger,
+  retryReachedNoReviewer,
   subagentInflightMarkerPath,
   subagentSessionIdentity,
   unrecordedFinishSince,
@@ -2714,7 +2716,7 @@ export function tailText(path: string, maxBytes: number): string | null {
 
 // A file's first line, read in pieces only until its newline and no further
 // than `maxBytes`; null when no line ends within them.
-function firstLine(path: string, maxBytes: number): string | null {
+export function firstLine(path: string, maxBytes: number): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
@@ -7399,7 +7401,9 @@ export function hookChildEnv(
 }
 
 // The folder the host started the chat in, from its own record of the running
-// chat, read only and no further than that one field: Claude Code's
+// chat, read only and no further than that one field (inCodexTerminal in
+// aidlc-plan-approval-ask.ts reads one other of the Codex line, its `originator`,
+// measured on Codex 0.179.0 and 0.180.0): Claude Code's
 // sessions/<pid>.json in its config folder (its `cwd`, when its pid and session
 // id are this chat's), and the first line of the Codex thread's rollout (its
 // session record's `payload.cwd`). Both stay the folder the tool started in
@@ -7440,7 +7444,7 @@ const CODEX_SESSION_RECORD_MAX_BYTES = 1024 * 1024;
 // (sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl), and the thread id is a
 // UUIDv7 whose first 48 bits are that start, so the folder is found from the id
 // alone; the days either side cover a time zone other than Codex's.
-function codexRolloutPath(thread: string): string | null {
+export function codexRolloutPath(thread: string): string | null {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(thread)) return null;
   const started = Number.parseInt(thread.slice(0, 8) + thread.slice(9, 13), 16);
   const root = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
@@ -18920,6 +18924,8 @@ export function reviewAttemptAccounting(
       personAsked: boolean;
     }
   >();
+  // Each pending request's own row and its retry rows, for retryReachedNoReviewer.
+  const requestRows = new Map<number, { request: AuditShardEvent; retries: AuditShardEvent[] }>();
   for (let i = floor + 1; i < events.length; i++) {
     const entry = events[i];
     if (
@@ -18968,6 +18974,9 @@ export function reviewAttemptAccounting(
         recoverySpent = true;
       }
       pendingIterations.add(iteration);
+      const tracked = (replacement ? undefined : requestRows.get(iteration)) ?? { request: entry, retries: [] };
+      requestRows.set(iteration, tracked);
+      if (auditBlockField(entry.block, "Retry") === "pending-request" && !replacement) tracked.retries.push(entry);
       const modernBinding = reviewRequestBindingIsModern(binding, stage);
       pendingRequests.set(iteration, {
         binding,
@@ -18991,7 +19000,22 @@ export function reviewAttemptAccounting(
       ) {
         pendingIterations.delete(iteration);
         pendingRequests.delete(iteration);
+        requestRows.delete(iteration);
       }
+    }
+  }
+  // A request's first retry that the record shows went to no reviewer is not
+  // spent (#4693); a second retry is spent whatever the rows say, so a reviewer
+  // that never starts cannot keep the review from ending.
+  for (const [iteration, pending] of pendingRequests) {
+    const rows = requestRows.get(iteration);
+    if (
+      pending.retried && rows?.retries.length === 1 &&
+      // The legacy upgrade row spends the retry as the protocol says.
+      auditBlockField(rows.retries[0].block, "Upgrade") !== "legacy-request" &&
+      retryReachedNoReviewer(projectDir, hooksHealthReadDir(projectDir), attemptView.allEvents, reviewer, rows.request, rows.retries[0])
+    ) {
+      pending.retried = false;
     }
   }
   return {
@@ -21212,10 +21236,10 @@ function legacyFilesystemFingerprint(
 // change instead of stopping on a file nobody touched.
 const legacyWorkspaceSourceAliases = new Map<string, string>();
 
-// Evidence recorded before .NET output directories left the boundary bound
-// their files. That earlier walk is redone only when a comparison would
-// otherwise fail, once per value, and yields what it recorded both before and
-// after the name exclusions above.
+// Evidence from before .NET output folders left the boundary bound their
+// files. A failing comparison redoes that walk, once per value, if an output
+// folder holds a file, symlink or special file, with and without the name
+// exclusions above.
 const earlierBoundarySources = new Map<
   string,
   { projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[]; values?: string[] }
@@ -22798,7 +22822,7 @@ export function _setSourceWalkTestHooksForTests(hooks: SourceWalkTestHooks | nul
 }
 
 interface FilesystemSourceIdentity {
-  /** The walk met a .NET output directory (see SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES). */
+  /** A .NET output folder held a file, symlink or special file. */
   dotnetOutputSeen: boolean;
   embeddedGitPaths: string[];
   excludedOutputPathspecs: string[];
@@ -23467,8 +23491,7 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk of .NET output directories is optional too: it stops at
-  // the same bounds, counted over the files beneath them.
+  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
   let earlierOutputFiles = 0;
@@ -23977,7 +24000,7 @@ function filesystemSourceIdentity(
           dotnetProject &&
           (entry.isDirectory() || entry.isSymbolicLink()) &&
           SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES.has(entry.name);
-        dotnetOutputSeen ||= dotnetOutput;
+        dotnetOutputSeen ||= dotnetOutput && holdsNonFolder(dir, entry);
         const earlierOutput = dotnetOutput && !dotnetOutputs;
         const manifestDependency =
           (entry.isDirectory() || entry.isSymbolicLink()) &&
@@ -26002,7 +26025,7 @@ function validateUnitSourceManifestBytes(
   const allowedTopLevel = new Set(["stage", "unit", "version", "writes"]);
   const unknownTopLevel = Object.keys(value).filter((key) => !allowedTopLevel.has(key));
   if (unknownTopLevel.length > 0) {
-    return { ok: false, reason: `source-manifest.json has unknown field(s): ${unknownTopLevel.sort().join(", ")}` };
+    return { ok: false, reason: `source-manifest.json has unknown field(s): ${unknownTopLevel.sort().join(", ")}; allowed: ${[...allowedTopLevel].join(", ")}` };
   }
   if (value.stage !== stageSlug) return { ok: false, reason: `stage must equal ${JSON.stringify(stageSlug)}` };
   if (value.unit !== unit) return { ok: false, reason: `unit must equal ${JSON.stringify(unit)}` };
@@ -26097,7 +26120,10 @@ function validateUnitSourceManifestBytes(
     const allowedWriteFields = new Set(["repo", "path"]);
     const unknownWriteFields = Object.keys(write).filter((key) => !allowedWriteFields.has(key));
     if (unknownWriteFields.length > 0) {
-      return { ok: false, reason: `writes[${index}] has unknown field(s): ${unknownWriteFields.sort().join(", ")}` };
+      // With no recorded repo (a Bolt's worktree has none) every `repo` is refused
+      // below, so it is listed there only when the write already has that field.
+      const usable = [...allowedWriteFields].filter((key) => key !== "repo" || recordedRepos.length > 0 || "repo" in write);
+      return { ok: false, reason: `writes[${index}] has unknown field(s): ${unknownWriteFields.sort().join(", ")}; allowed: ${usable.join(", ")}` };
     }
     if (typeof write.path !== "string") return { ok: false, reason: `writes[${index}].path must be a string` };
     if ("repo" in write && typeof write.repo !== "string") {
@@ -28711,10 +28737,8 @@ export function stageStartFloorRefusal(
 }
 
 // What the person said to a stage gate, for its record: every reply turn of
-// theirs in `session` on this clone's shard after the later of the last
-// decision that spent a reply (MESSAGE_SPENDING_EVENTS) and the stage's latest
-// start (stageReplyFloor), in the order they came. A reply an answer on record
-// already names (its Message Id or Message Ids) was said for that question and
+// theirs in `session` in unspentStageTurns' window, in order. A reply an answer
+// on record names (its Message Id or Message Ids) was said for that question and
 // is left to it, unless it is their latest, which may answer this one too: an
 // answer spends no reply, but its words are not this decision's. With
 // `asked`, an answer's own question row on this clone's shard, their latest is
@@ -28743,21 +28767,23 @@ export interface GateReply {
 }
 // The person's turns on this clone's shard that a decision at a stage gate may
 // stand on: after the later of the stage's floor (stageReplyFloor) and the last
-// decision that spent a reply here, and not spent by a decision on another
-// clone, which is ordered by its time (a turn in the same second is not spent
-// by it, as the message record reads a tie). `from` is where that window
-// starts in `mine`.
+// decision that spent a reply here (an autonomous grant too, as humanTurnState
+// reads it), and not spent by one on another clone, by its time (a turn in the
+// same second is not, as the message record reads a tie). `from` is where that
+// window starts in `mine`.
 function unspentStageTurns(
   mine: readonly AuditShardEvent[],
   others: readonly AuditShardEvent[],
   stage: string,
 ): { from: number; unspent: AuditShardEvent[] } {
+  const spends = (row: AuditShardEvent) => MESSAGE_SPENDING_EVENTS.has(row.event) ||
+    (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous");
   let from = stageReplyFloor(mine, stage);
   mine.forEach((row, index) => {
-    if (MESSAGE_SPENDING_EVENTS.has(row.event) && index > from) from = index;
+    if (spends(row) && index > from) from = index;
   });
   const spentElsewhere = others.reduce<string | null>((latest, row) =>
-    MESSAGE_SPENDING_EVENTS.has(row.event) && (latest === null || row.timestamp > latest) ? row.timestamp : latest, null);
+    spends(row) && (latest === null || row.timestamp > latest) ? row.timestamp : latest, null);
   const unspent = mine.slice(from + 1).filter((row) =>
     row.event === "HUMAN_TURN" && (spentElsewhere === null || row.timestamp >= spentElsewhere));
   return { from, unspent };
@@ -29028,10 +29054,11 @@ export function answeredBeforeShownStep(
 // reads meaning into them. A stage already at its gate, or a reply whose
 // message is no longer on record whole, gives none; a turn that names no
 // message (an older release's record) is left out.
+// `messageIds` holds the id of each reply's message, in the order of `replies`.
 export function keptRepliesSinceStageStart(
   projectDir: string,
   stage: { stage: string; unit?: string },
-): { replies: string[]; questions: string[]; answers: string[] } | null {
+): { replies: string[]; messageIds: string[]; questions: string[]; answers: string[] } | null {
   let rows: AuditShardEvent[];
   try {
     rows = ownShardRows(projectDir).mine;
@@ -29062,6 +29089,7 @@ export function keptRepliesSinceStageStart(
   }
   const { readMessage } = require("./aidlc-message-store.ts") as typeof import("./aidlc-message-store.ts");
   const replies: string[] = [];
+  const messageIds: string[] = [];
   // A turn that only commanded AIDLC, or that answered another engine question
   // (where the work belongs, a switch), is no reply to the stage.
   for (const row of rows.slice(from + 1)) {
@@ -29073,9 +29101,9 @@ export function keptRepliesSinceStageStart(
     const said = message.picker !== null
       ? message.picker.flatMap(({ reply }) => (reply === null ? [] : [personsWordsText(reply)]))
       : message.words === null ? [] : [personsWordsText(message.words)];
-    replies.push(...said.filter((words) => words.trim() !== ""));
+    for (const words of said) if (words.trim() !== "") { replies.push(words); messageIds.push(id); }
   }
-  return replies.length > 0 ? { replies, questions, answers } : null;
+  return replies.length > 0 ? { replies, messageIds, questions, answers } : null;
 }
 
 // The person's words at an Approve / Request Changes question as what to

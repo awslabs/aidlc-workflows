@@ -722,8 +722,7 @@ its own process under the same extraction budget and the same 50-page and
 that needs a password to open is `extraction_failed` with that reason. Known
 limits, where pdftotext does better: words in Thai, Hindi and other scripts whose
 letters combine can come out with spaces inside them, a PDF encrypted with AES-256
-or with its text compressed the older LZW or RunLength way is `extraction_failed`
-with the reason, and a PDF whose fonts carry no text mapping gives unreadable text. A scanned PDF has no text for either reader (`no_extractable_text`;
+is `extraction_failed` with the reason, and a PDF whose fonts carry no text mapping gives unreadable text. A scanned PDF has no text for either reader (`no_extractable_text`;
 there is no OCR).
 
 A configured extractor's `argv` must contain **exactly one `$IN`** — the placeholder
@@ -811,7 +810,12 @@ means fewer approvals, so a Unit is taken that way only when you ask for it: say
 so in the chat, type the claim there yourself, or run it at your own terminal. The
 agent cannot choose it on its own, and a run with nobody there never does.
 Claims are refused until dependencies and any required
-walking skeleton are complete, and a checkout with a live claim routes only its
+walking skeleton are complete on the integration branch, as its committed
+audit trail has their gates approved (the answer `aidlc engine status` gives),
+even where the Unit Progress table committed there has not caught up yet. A
+refusal names what is still not approved and when to claim again. Pin and
+land read a Unit's dependencies the same way. A
+checkout with a live claim routes only its
 stamped Unit. While main is back at Units Generation changing the Unit plan, a
 claim still goes ahead, and its result says once that if the approved plan
 changes that Unit's own entry, pin asks for a rebase onto main. A step you
@@ -1075,7 +1079,14 @@ In a Unit's build, `propose --input <file> [--file <changed text>]` sends the
 lead your change to one of the files the Unit was approved with (your edited
 copy, or the text in `--file`), with your words in the request file its command
 names (`--request-file`); the build carries on, and
-offers it once when your copy changed. At the lead's project, the owner of the shared
+offers it once when your copy changed.
+
+For `--input`, use a unique file name or a path relative to the Unit's record,
+relative to the project root, or absolute. If a name such as `traceability.json`
+matches several approved files, nothing is sent. Retry with one of the paths
+listed by the command.
+
+At the lead's project, the owner of the shared
 plan is asked once, with the path of the team's version (after a "Not now" it
 is not put again, and the board offers the choice once in each later chat), and
 the agent runs
@@ -1816,6 +1827,9 @@ variables, or command output. Every emitted string is redacted: your home dir
 becomes `~`, the project root becomes `<project>`, intent ids and Unit names are
 hashed, and secret-like values are scrubbed. The project pin registry row gives
 only how many stale registrations there are, not those other projects' folders.
+The warning that a workflow was run only in other clones leaves out the machine
+names recorded in their audit shard file names; the live `--doctor` still shows
+them.
 Inputs whose real path escapes the project root
 are refused (a symlinked leaf or parent is not followed out of the tree),
 per-file and total size are capped (truncations are recorded in the manifest),
@@ -2974,7 +2988,10 @@ in that same message ("approve the plan, and run Construction on its own from
 here"), or the answer they gave the agent's own question in it, leaves it standing. Revocation needs no message. New checkpoint
 workflows offer the choice at Construction entry with skeleton-off, or after
 the first working integrated Unit has passed its skeleton checkpoint with
-skeleton-on. A known choice is not asked again; on-demand changes remain valid.
+skeleton-on. The offer goes on the record as a question of its own
+(`QUESTION_ASKED`, `Question Type: autonomy-choice`), and the
+`AUTONOMY_MODE_SET` that answers it names its `Question Id`. A known choice is
+not asked again; on-demand changes remain valid.
 
 Autonomy controls ordinary completion approvals. Every Unit still needs Plan
 Approval while plan approval is on (with it off, each Unit's plan is built after

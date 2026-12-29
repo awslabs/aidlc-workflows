@@ -1491,6 +1491,27 @@ describe("t295 project section", () => {
     expect(result.stdout).toContain("config project --reset --yes");
     expect(result.stdout).toContain(`Updated. Your open work (default/${dirName}) carries on.`);
   });
+
+  test("config project --plugins uses singular for one unknown name and plural for multiple", () => {
+    const project = install();
+    for (const [pluginsArg, expected] of [
+      ["no-such-plugin", "unknown plugin name: no-such-plugin; installed plugins: "],
+      ["dup,dup", "unknown plugin name: dup; installed plugins: "],
+      ["alpha,beta", "unknown plugin names: alpha, beta; installed plugins: "],
+    ] as const) {
+      const result = run([
+        "config",
+        "project",
+        "--project-dir",
+        project,
+        "--plugins",
+        pluginsArg,
+        "--yes",
+      ], project, runtimeEnv());
+      expect(result.status, pluginsArg).toBe(2);
+      expect(result.stdout, pluginsArg).toContain(expected);
+    }
+  });
 });
 
 describe("t295 invariants", () => {

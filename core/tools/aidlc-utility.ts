@@ -169,6 +169,7 @@ import {
   repoCloneable,
   noCloneAtSharedPlace,
   parseWorkspaceManifest,
+  readReposListFile,
   readWorkspaceRepos,
   REPOS_LOCAL_FILE,
   REPOS_LOCAL_PLACE,
@@ -1173,7 +1174,7 @@ const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: 
   "document-input": {
     route: "workspace document-input",
     flags: "[--onboard] [--include-ignored]",
-    about: "Reads the one file named in the record's document input request. --onboard copies a PDF or Word file into the knowledge base.",
+    about: "Reads the one file named in the record's document input request. --onboard copies a PDF, Word or Excel file into the knowledge base.",
   },
   recompose: {
     route: "recompose",
@@ -1667,7 +1668,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
     const knownSet = new Set(known);
     const unknown = [...new Set([...names, ...rulesLevels.keys()])].filter((name) => !knownSet.has(name));
     if (unknown.length > 0) {
-      die(`Unknown plugin name(s): ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
+      die(`Unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
     }
     // A plugin kept in the list whose base is left out is paused: off for
     // everything that runs, still in the person's list.
@@ -6058,6 +6059,9 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `This workflow was run in ${clones}${hosts.length > 0 ? ` (${hosts.join(", ")})` : ""}; this clone has no hook record for it yet`,
+        // The shared report carries this row without the machine names. No
+        // count: two clones can record the same name.
+        exportLabel: `This workflow was run in ${clones}; this clone has no hook record for it yet`,
         fix:
           "nothing to fix in this clone: its hooks record this workflow once you carry on with it here. " +
           `To check the hooks where it ran, run doctor in ${hosts.length > 1 ? "those clones" : "that clone"}`,
@@ -8076,7 +8080,7 @@ function enumerateSubmodulePaths(entries: SubmoduleEntry[]): string {
   return `${paths.slice(0, 5).join(", ")} (+${paths.length - 5} more)`;
 }
 
-const LANG_BY_EXT: Record<string, string> = {
+export const LANG_BY_EXT: Record<string, string> = {
   ".ts": "TypeScript",
   ".tsx": "TypeScript",
   ".js": "JavaScript",
@@ -10306,7 +10310,7 @@ function handleIntentLifecycle(
     );
   }
   const uuid = relisted?.uuid ?? match.uuid;
-  const { stage, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
+  const { standing, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
     return withAuditLock(projectDir, () => {
       const row = readIntentRegistry(projectDir, space).find((entry) =>
         recordDirMatches(entry, dirName),
@@ -10338,7 +10342,7 @@ function handleIntentLifecycle(
         writeStateFile(projectDir, content, dirName, space);
         updateIntentStatus(projectDir, dirName, ARCHIVED_INTENT_STATUS, space);
         return {
-          stage: currentStage,
+          standing: workStanding(state),
           completed: priorStatus === "Completed",
           boltRefs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
           wasArchived: false,
@@ -10366,7 +10370,7 @@ function handleIntentLifecycle(
       }
       writeStateFile(projectDir, content, dirName, space);
       updateIntentStatus(projectDir, dirName, restoreCompleted ? "complete" : "in-flight", space);
-      return { stage: currentStage, completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
+      return { standing: workStanding(state), completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
     }, dirName, space);
   });
   // The plan's end of team work led here whose plan is shared, said after the line.
@@ -10380,18 +10384,27 @@ function handleIntentLifecycle(
     const lines = archiveEndLines(projectDir, work, existsSync(dependencyPath) ? readFileSync(dependencyPath, "utf-8") : "");
     return lines.map((line) => `${line}\n`).join("");
   };
+  // The work by the name the person knows, the command by the name that finds
+  // it, and the space only when it is not the default one.
+  const invocation = entrySkillInvocation();
+  const workSlug = relisted?.slug ?? match.slug;
+  const subject = `\`${intentDisplayLabel({ slug: workSlug, dirName })}\`${space === DEFAULT_SPACE ? "" : ` in space \`${space}\``}`;
+  const typed = typedName(intents, workSlug, dirName);
   if (verb === "unarchive") {
-    const back = completed
-      ? `it is complete again and back in the default ${entrySkillInvocation()} intent list.`
-      : `it is in-flight again at "${stage}". Switch to it with ${entrySkillInvocation()} intent ${dirName}.`;
-    const name = intentDisplayLabel({ slug: relisted?.slug ?? match.slug, dirName });
-    const where = relisted === null || wasArchived
-      ? `Unarchived intent → ${dirName} (space: ${space}); ${back}`
-      : completed
-        ? "It is finished, as that commit had it."
-        : `It is in progress at "${stage}", as that commit had it; switch to it with \`${entrySkillInvocation()} intent ${typedName(intents, relisted?.slug ?? match.slug, dirName)}\`.`;
+    // After a line that named the work, the next says "It", with the space at its end.
+    const spaceAtEnd = space === DEFAULT_SPACE ? "" : `, in space \`${space}\``;
+    const place = standing === "" ? "" : ` ${standing}`;
+    const switchTo = `Switch to it with \`${invocation} intent ${typed}\`.`;
+    const complete = `is complete again and back in the default \`${invocation} intent list\``;
+    const where = relisted === null
+      ? completed ? `${subject} ${complete}.` : `${subject} is back in progress${place}. ${switchTo}`
+      : wasArchived
+        ? completed ? `It ${complete}${spaceAtEnd}.` : `It is back in progress${place}${spaceAtEnd}. ${switchTo}`
+        : completed
+          ? "It is finished, as that commit had it."
+          : `It is back in progress${place}${spaceAtEnd}, as that commit had it. ${switchTo}`;
     process.stdout.write(
-      (relisted === null ? "" : `\`${name}\` is back in your list of work.\n`) +
+      (relisted === null ? "" : `${subject} is back in your list of work.\n`) +
         `${where}\n` +
         (reasonGiven ? "The --reason was not recorded: only intent archive records a reason.\n" : "") +
         endLines(),
@@ -10413,12 +10426,12 @@ function handleIntentLifecycle(
     clearSessionIntentUuid(projectDir, sid);
   }
   process.stdout.write(
-    `Archived intent → ${dirName} (space: ${space}). Its record and audit trail stay on disk; ${entrySkillInvocation()} intent list --all shows it and ${entrySkillInvocation()} intent unarchive ${dirName} brings it back.\n` +
+    `${subject} is archived. Its record and audit trail stay on disk; \`${invocation} intent list --all\` shows it and \`${invocation} intent unarchive ${typed}\` brings it back.\n` +
       (completed
-        ? `It was complete, so it now leaves the default ${entrySkillInvocation()} intent list; unarchive brings it back as complete.\n`
+        ? `It was complete, so it now leaves the default ${invocation} intent list; unarchive brings it back as complete.\n`
         : "") +
       (boltRefs.length > 0
-        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); ${entrySkillInvocation()} intent unarchive ${dirName} brings that work back.\n`
+        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); \`${invocation} intent unarchive ${typed}\` brings that work back.\n`
         : "") +
       endLines(),
   );
@@ -11850,7 +11863,7 @@ function workspaceBesideFirstRepo(
   if (kept === undefined && (own === name || repos.entries.has(own))) return null;
   const written = mapping ?? clone?.manifest ?? null;
   const file = reposManifestPath(projectDir);
-  const raw = written?.raw ?? (existsSync(file) ? readFileSync(file, "utf-8") : null);
+  const raw = written?.raw ?? (existsSync(file) ? readReposListFile(file) : null);
   let next = written?.next ?? null;
   let entry: WorkspaceRepoEntry | null = null;
   let credentialLeftOut = false;
@@ -11945,7 +11958,7 @@ function plannedRepoPath(
   const address = url ?? originUrl(dir) ?? undefined;
   const kept = address === undefined ? undefined : withoutCredentials(address);
   const file = reposManifestPath(projectDir);
-  const raw = existsSync(file) ? readFileSync(file, "utf-8") : null;
+  const raw = existsSync(file) ? readReposListFile(file) : null;
   const next = workspaceManifestWith(raw, { name, path: shown, ...(kept === undefined ? {} : { url: kept }) });
   if (next === null) die(`${name} could not be added to repos.json, which has no repos list. Nothing was changed.`);
   // Its commit is offered at the next look (reposCommitOffer), never asked of the person here.
@@ -12010,7 +12023,7 @@ function pathEntryExists(path: string): boolean {
 // The repo names repos.json lists, or none when it is absent or unreadable.
 function workspaceManifestNames(projectDir: string): string[] {
   try {
-    return parseWorkspaceManifest(readFileSync(reposManifestPath(projectDir), "utf-8")).repos.map((repo) => repo.name);
+    return parseWorkspaceManifest(readReposListFile(reposManifestPath(projectDir))).repos.map((repo) => repo.name);
   } catch {
     return [];
   }
@@ -12035,14 +12048,13 @@ function plannedRepoClone(
 } {
   if (noCloneAtSharedPlace(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
   const path = reposManifestPath(projectDir);
-  const raw = existsSync(path) ? readFileSync(path, "utf-8") : null;
+  let raw: string | null = null;
   let manifest: WorkspaceManifest | null = null;
-  if (raw !== null) {
-    try {
-      manifest = parseWorkspaceManifest(raw);
-    } catch (err) {
-      die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
-    }
+  try {
+    raw = existsSync(path) ? readReposListFile(path) : null;
+    if (raw !== null) manifest = parseWorkspaceManifest(raw);
+  } catch (err) {
+    die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
   }
   const entry = manifest?.repos.find((repo) => repo.name === name);
   if (manifest !== null && entry !== undefined) {
@@ -12455,7 +12467,7 @@ function handleCodekbPath(projectDir: string, flags: Record<string, string>): vo
 // and content beyond the same 200k-character delivery cap used by DocumentKB.
 // Successful output carries DocumentKB's path/content trust notices in the
 // same JSON object as the bytes they govern. No state write or audit event,
-// except that `--onboard` copies a PDF or Word file into the knowledge base
+// except that `--onboard` copies a PDF, Word or Excel file into the knowledge base
 // (see onboardDocumentInput). The stage says the line naming which file it read
 // or copied as soon as it gets it.
 function handleProjectDescription(projectDir: string): void {
@@ -12496,7 +12508,7 @@ const DOCUMENT_INPUT_WALK_CAP = 50_000;
 // configuration, credential, or key file the person did not point at.
 const DOCUMENT_INPUT_EXTENSIONS = new Set([
   "md", "markdown", "txt", "text", "rst", "adoc", "asciidoc", "org", "html", "htm",
-  "pdf", "docx", "doc", "rtf", "odt",
+  "pdf", "docx", "doc", "rtf", "odt", "xlsx",
 ]);
 
 // Names a looked-up file is never offered under, in its own name or any folder
@@ -12629,7 +12641,7 @@ async function handleDocumentInput(
   } = kb;
   const onboarding = flags.onboard !== undefined;
   const form = onboarding ? "document-input --onboard" : "document-input";
-  // A PDF or Word file is usually larger than the direct text cap, so the
+  // A PDF, Word or Excel file is usually larger than the direct text cap, so the
   // onboarding form reads under DocumentKB's per-document cap instead. The
   // text it returns is still held to the same 200k-character cap.
   const documentInputByteCap = onboarding
@@ -12782,7 +12794,7 @@ async function handleDocumentInput(
         `cannot read ${JSON.stringify(portablePath)} directly: ${errorMessage(error)} ` +
           "The path is resolved from the project root. Provide one accessible regular file " +
           "inside the project" +
-          (onboarding ? "." : "; for a PDF or Word file, run document-input --onboard."),
+          (onboarding ? "." : "; for a PDF, Word or Excel file, run document-input --onboard."),
       );
     }
   })();
@@ -12792,16 +12804,16 @@ async function handleDocumentInput(
   // that takes its markup out is the knowledge base's.
   const direct = mime === "text/plain" || mime === "text/markdown" || (mime === "text/html" && kb.decodesAsUtf8(bytes));
   if (!direct) {
-    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME) {
+    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME && mime !== kb.XLSX_MIME) {
       refuse(
         `${JSON.stringify(portablePath)} is ${mime}, not direct UTF-8 text, Markdown, PDF, ` +
-          "or Word, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
-          "or Word version.",
+          "Word or Excel, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
+          "Word or Excel version.",
       );
     }
     if (!onboarding) {
       refuse(
-        `${JSON.stringify(portablePath)} is a PDF or Word file, not direct UTF-8 text or ` +
+        `${JSON.stringify(portablePath)} is a PDF, Word or Excel file, not direct UTF-8 text or ` +
           "Markdown. Run document-input --onboard to add it to the knowledge base and read " +
           "its text.",
       );
@@ -12841,7 +12853,7 @@ async function handleDocumentInput(
   );
 }
 
-// `document-input --onboard`: a PDF or Word file the person named is copied
+// `document-input --onboard`: a PDF, Word or Excel file the person named is copied
 // into the active space's knowledge/documents/ and onboarded in-process by the
 // same `onboard` the knowledge command runs, so the person never runs a command
 // or types a document id. The bytes copied are the ones read above, bound to
@@ -16668,7 +16680,7 @@ export async function main(argv: string[]): Promise<void> {
       break;
     // document-input - direct-document boundary used by Intent Capture and
     // Requirements Analysis. One path in, one trust-marked JSON object out;
-    // read-only except `--onboard`, which adds a PDF or Word file to the
+    // read-only except `--onboard`, which adds a PDF, Word or Excel file to the
     // knowledge base.
     case "document-input":
       await handleDocumentInput(projectDir, flags);

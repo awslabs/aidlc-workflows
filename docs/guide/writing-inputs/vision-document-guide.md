@@ -27,7 +27,7 @@ it in your first request:
 
 Codex CLI uses `$aidlc` instead of `/aidlc`. Relative paths resolve from the
 project root. You can also paste the content into the request between
-`<document>` and `</document>`, or name a PDF or Word file. See
+`<document>` and `</document>`, or name a PDF, Word or Excel file. See
 [Starting from an existing document](../02-your-first-workflow.md#starting-from-an-existing-document)
 for how each one is read and what happens when the name matches more than one
 file.
