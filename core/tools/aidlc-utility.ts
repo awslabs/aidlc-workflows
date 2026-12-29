@@ -625,6 +625,7 @@ import {
   stageLabel,
   staleStageNote,
 } from "./aidlc-validity.ts";
+import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import {
   contributionRecordError,
@@ -9307,6 +9308,9 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       writeFileSync(auditPath, `# AI-DLC Audit Log\n`, "utf-8");
     }
 
+    // The first walk of the project is this one: without its notes the first
+    // step after it would read every file again.
+    keepSourceNotes();
     // The record is listed last, so its repo set comes from this creation,
     // not from the registry.
     const startRecord = sourceBaselineAuditFields(
