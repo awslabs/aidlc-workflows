@@ -15,7 +15,12 @@
 // Subject under test (core/agents/aidlc-<agent>-agent.md):
 //   - name:           must equal `aidlc-<agent>-agent` (filename <-> name parity;
 //                     every harness resolves a subagent by its `name`).
-//   - description:    must be present (non-empty) - the routing summary.
+//   - description:    must be present (non-empty) - the routing summary. It
+//                     names the agent's role only: which stages an agent leads
+//                     or supports is each stage file's `lead_agent` /
+//                     `support_agents`, and a copy in the description drifted
+//                     from it (and support depends on the collaborators
+//                     switch), so a Leads/Supports/dispatched clause fails.
 //   - allowedTools:   must be ABSENT - a silently-ignored field. Its
 //                     reappearance is a regression.
 //   - disallowedTools: must contain `Task` - the machine-enforced single-level
@@ -94,6 +99,14 @@ function frontmatter(agent: string): string {
   return m[1];
 }
 
+/** The `description:` value: inline, or the indented lines of a `>` / `|` block. */
+function descriptionValue(fm: string): string {
+  const m = fm.match(/^description:[ \t]*(.*)\r?\n?((?:(?:[ \t]+.*|[ \t]*)(?:\r?\n|$))*)/m);
+  if (!m) return "";
+  const inline = /^[>|][+-]?$/.test(m[1].trim()) ? "" : m[1];
+  return `${inline} ${m[2]}`.replace(/\s+/g, " ").trim();
+}
+
 /** True if the frontmatter has a line `^<key>:` (block-scoped, anchored). */
 function hasKeyLine(fm: string, key: string): boolean {
   return new RegExp(`^${key}:`, "m").test(fm);
@@ -119,6 +132,20 @@ describe("t04 agent-persona frontmatter contract (migrated from t04-agent-frontm
       ).toBe(true);
       const after = fm.split(/^description:/m)[1] ?? "";
       expect(after.trim().length, `aidlc-${agent}-agent.md: empty description`).toBeGreaterThan(0);
+    }
+  });
+
+  test("description: names the role, not the stages it leads or supports", () => {
+    const ASSIGNMENT_CLAUSES = [/\bleads\b/i, /\bsupports\b/i, /\bsupport-only\b/i, /\bdispatched\b/i];
+    for (const agent of AGENTS) {
+      const description = descriptionValue(frontmatter(agent));
+      expect(description.length, `aidlc-${agent}-agent.md: empty description`).toBeGreaterThan(0);
+      for (const clause of ASSIGNMENT_CLAUSES) {
+        expect(
+          description,
+          `aidlc-${agent}-agent.md: the description states a stage assignment; it belongs in the stage files' lead_agent / support_agents`,
+        ).not.toMatch(clause);
+      }
     }
   });
 

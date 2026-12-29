@@ -1,6 +1,11 @@
 // covers: function:resolveInvokingSessionId, function:resolveWorkflowSelection, function:noteHelperSession,
 // function:helperSessionRoot, hook:aidlc-codex-adapter
 //
+// A helper working in a code repo beside the workspace (repos.json's
+// ../shop-api) runs its hooks from the workspace Codex set them up in, with its
+// own cwd in the payload: what the hooks record stays in the workspace, and
+// nothing of AI-DLC's lands in the person's repo.
+//
 // On Codex a spawned helper agent's shell carries its own CODEX_THREAD_ID, not the
 // root chat's. Every hook payload of that helper arrives under the root
 // session_id with agent_id = the helper's thread id, so the engine learns the
@@ -20,6 +25,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as lib from "../../dist/codex/.codex/tools/aidlc-lib.ts";
+import { codexRefusal } from "../harness/codex-hook-answer.ts";
 import { DEFAULT_RECORD_DIR, DEFAULT_SPACE, REPO_ROOT, intentsDirOf, seedAidlcMemory, seededRecordDir } from "../harness/fixtures.ts";
 import { NATIVE_RUNTIME_CASE_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 
@@ -86,7 +92,8 @@ function adapter(dir: string, target: string, payload: Record<string, unknown>) 
     env: { ...process.env, AIDLC_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: undefined, CODEX_THREAD_ID: undefined, AIDLC_SESSION_OVERRIDE: undefined, AIDLC_SESSION_OVERRIDE_SOURCE: undefined } as NodeJS.ProcessEnv,
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
-  return { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
+  const answer = { code: r.status ?? -1, out: r.stdout ?? "", err: r.stderr ?? "" };
+  return { ...answer, refused: codexRefusal({ code: answer.code, stdout: answer.out, stderr: answer.err }) };
 }
 
 // What a helper's shell command sees: the engine's own intent listing, run with
@@ -103,7 +110,7 @@ function activeIntentSeenBy(dir: string, thread: string): string | null {
 }
 
 function helperRecords(dir: string): string[] {
-  const sessions = join(dir, "aidlc", ".aidlc-sessions");
+  const sessions = join(dir, "aidlc", ".aidlc-engine", "sessions");
   return existsSync(sessions) ? readdirSync(sessions).filter((name) => name.endsWith(".helper-of")).sort() : [];
 }
 
@@ -136,7 +143,7 @@ describe("a Codex helper's engine command stays on the chat that spawned it", ()
     });
     expect(brief.code, brief.err).toBe(0);
     expect(helperRecords(dir)).toEqual([`${HELPER}.helper-of`]);
-    expect(readFileSync(join(dir, "aidlc", ".aidlc-sessions", `${HELPER}.helper-of`), "utf-8").trim()).toBe(ROOT);
+    expect(readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", `${HELPER}.helper-of`), "utf-8").trim()).toBe(ROOT);
     expect(activeIntentSeenBy(dir, HELPER)).toBe(BOUND_RECORD);
     expect(activeIntentSeenBy(dir, ROOT)).toBe(BOUND_RECORD);
   });
@@ -147,13 +154,13 @@ describe("a Codex helper's engine command stays on the chat that spawned it", ()
       hook_event_name: "PreToolUse", session_id: ROOT, tool_name: "Bash", tool_input: { command: "ls" },
       turn_id: "01a12051-0000-7000-8000-000000000011", tool_use_id: "call_root",
     });
-    expect(own.code, own.err).toBe(0);
+    expect({ code: own.code, refused: own.refused }, own.err).toEqual({ code: 0, refused: null });
     expect(helperRecords(dir)).toEqual([]);
     const call = adapter(dir, "guard-tool-call", {
       hook_event_name: "PreToolUse", session_id: ROOT, agent_id: HELPER, agent_type: "aidlc-pipeline-deploy-agent",
       tool_name: "Bash", tool_input: { command: "ls" }, turn_id: "01a12051-0000-7000-8000-000000000012", tool_use_id: "call_helper",
     });
-    expect(call.code, call.err).toBe(0);
+    expect({ code: call.code, refused: call.refused }, call.err).toEqual({ code: 0, refused: null });
     expect(helperRecords(dir)).toEqual([`${HELPER}.helper-of`]);
     expect(activeIntentSeenBy(dir, HELPER)).toBe(BOUND_RECORD);
   });
@@ -173,7 +180,7 @@ describe("a Codex helper's engine command stays on the chat that spawned it", ()
     });
     expect(review.code, review.err).toBe(0);
     expect(helperRecords(dir)).toEqual([`${REVIEW}.helper-of`]);
-    expect(readFileSync(join(dir, "aidlc", ".aidlc-sessions", `${REVIEW}.helper-of`), "utf-8").trim()).toBe(ROOT);
+    expect(readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", `${REVIEW}.helper-of`), "utf-8").trim()).toBe(ROOT);
     expect(activeIntentSeenBy(dir, REVIEW)).toBe(BOUND_RECORD);
     // The root chat's own rollout, plain or with a rollout-id suffix, is the main chat: nothing is recorded for it.
     for (const name of [`rollout-2026-10-10T13-58-13-${ROOT}.jsonl`, `rollout-2026-10-10T13-58-13-${ROOT}_019f0000-0000-7000-8000-0000000000aa.jsonl`]) {
@@ -181,7 +188,7 @@ describe("a Codex helper's engine command stays on the chat that spawned it", ()
         hook_event_name: "UserPromptSubmit", session_id: ROOT, turn_id: "01a12051-0000-7000-8000-000000000021",
         transcript_path: `${sessions}/${name}`, prompt: "Carry on.",
       });
-      expect(own.code, own.err).toBe(0);
+      expect({ code: own.code, refused: own.refused }, own.err).toEqual({ code: 0, refused: null });
     }
     expect(helperRecords(dir)).toEqual([`${REVIEW}.helper-of`]);
   });
@@ -193,8 +200,39 @@ describe("a Codex helper's engine command stays on the chat that spawned it", ()
       transcript_path: `C:\\Users\\person\\.codex\\sessions\\2026\\10\\10\\rollout-2026-10-10T14-00-21-${REVIEW}.jsonl`,
       turn_id: "01a12051-0000-7000-8000-000000000022", tool_use_id: "call_review",
     });
-    expect(call.code, call.err).toBe(0);
+    expect({ code: call.code, refused: call.refused }, call.err).toEqual({ code: 0, refused: null });
     expect(helperRecords(dir)).toEqual([`${REVIEW}.helper-of`]);
     expect(activeIntentSeenBy(dir, REVIEW)).toBe(BOUND_RECORD);
   });
+});
+
+describe("a helper working in a code repo of the workspace's", () => {
+  for (const where of ["beside the workspace", "in a child folder of the workspace"] as const) {
+    test(`a repo ${where}: its hooks run from the workspace and record there; nothing of AI-DLC's is written in the repo`, () => {
+      const dir = project();
+      let repo: string;
+      if (where === "beside the workspace") {
+        repo = realpathSync(mkdtempSync(join(tmpdir(), "t-codex-helper-shop-api-")));
+        projects.push(repo);
+      } else {
+        repo = join(dir, "checkout-api");
+        mkdirSync(repo);
+      }
+      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
+      // Codex as it runs the workspace's hooks: from the workspace, no project variable, the thread's cwd in the payload.
+      const r = spawnSync("bun", [join(dir, ".codex", "tools", "aidlc.ts"), "engine", "adapter", "codex", "guard-tool-call"], {
+        cwd: dir,
+        input: JSON.stringify({
+          cwd: repo, hook_event_name: "PreToolUse", session_id: ROOT, agent_id: HELPER, agent_type: "aidlc-developer-agent",
+          tool_name: "Bash", tool_input: { command: "ls" }, turn_id: "01a12051-0000-7000-8000-000000000030", tool_use_id: "call_in_repo",
+        }),
+        encoding: "utf-8",
+        env: { ...process.env, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined, CODEX_THREAD_ID: undefined, AIDLC_SESSION_OVERRIDE: undefined, AIDLC_SESSION_OVERRIDE_SOURCE: undefined } as NodeJS.ProcessEnv,
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      expect(readdirSync(repo)).toEqual([".git"]);
+      expect(helperRecords(dir)).toEqual([`${HELPER}.helper-of`]);
+    });
+  }
 });

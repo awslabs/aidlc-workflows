@@ -7,12 +7,13 @@
 // does `next` hand the agent a step, is that step's own work admitted by the
 // guard, does every refusal name a way past the guard admits, and are the
 // developer dispatch and a source write refused before the approval and
-// admitted after it. The helpers here are the plan-approval ask test's
-// (tests/unit/t-plan-approval-ask.test.ts).
+// admitted after it. The helpers here are the plan-approval ask tests'
+// (tests/harness/plan-approval-ask.ts).
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { codexRefusal } from "./codex-hook-answer.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import {
   AIDLC_SRC,
@@ -31,6 +32,7 @@ import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
+  getField,
   invalidateActiveDirectiveContext,
   readActiveDirectiveMarker,
   readAuditShardEvents,
@@ -41,6 +43,7 @@ import {
   writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { writeSessionPidEntry } from "../../dist/copilot/.aidlc/tools/aidlc-lib.ts";
+import { withCopyLaunchOptions } from "./copy-launch.ts";
 
 /** Worktree fixtures a state built; the sweep cleans them with cleanupWorktreeFixtures(). */
 const worktreeFixtures: string[] = [];
@@ -125,13 +128,13 @@ export function stageDir(proj: string, unit: string | null = null): string {
   return join(seededRecordDir(proj), "construction", ...(unit ? [unit] : []), "code-generation");
 }
 
-export function writePlan(proj: string, extra = "", unit: string | null = null): void {
+export function writePlan(proj: string, extra = "", unit: string | null = null, contract = resolveTestingPosture(proj)): void {
   mkdirSync(stageDir(proj, unit), { recursive: true });
   writeFileSync(
     join(stageDir(proj, unit), "code-generation-plan.md"),
     "# Code Generation Plan\n\n## Summary\n\n- Builds: slugify for titles\n- Touches: src/slugify.ts\n" +
       `- Tests: 3 unit tests\n\n## Steps\n\n- [ ] Step 1: write slugify\n${extra}\n` +
-      renderTestingContract(resolveTestingPosture(proj)),
+      renderTestingContract(contract),
     "utf-8",
   );
   writeFileSync(
@@ -218,7 +221,7 @@ export function latestHumanTurnWords(proj: string): string | null {
 /** Every engine command a text names in backticks, in the tree's own spelling. */
 export function namedCommands(text: string): string[] {
   const found: string[] = [];
-  for (const match of text.matchAll(/`((?:bun \.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
+  for (const match of text.matchAll(/`((?:bun (?:"?--config=\S+ --no-env-file )?\.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
     const command = match[1].trim();
     if (!found.includes(command)) found.push(command);
   }
@@ -258,8 +261,8 @@ function approve(proj: string): void {
   if (recorded.status !== 0) throw new Error(`Approve Plan was not recorded:\n${recorded.stdout}${recorded.stderr}`);
 }
 
-function askOpen(proj: string): Step {
-  writePlan(proj);
+function askOpen(proj: string, planExtra = ""): Step {
+  writePlan(proj, planExtra);
   const step = next(proj);
   if (step.kind !== "ask" || step.ask_type !== "plan-approval") {
     throw new Error(`expected the plan question, got ${JSON.stringify(step)}`);
@@ -271,22 +274,34 @@ function askOpen(proj: string): Step {
  * Code Generation built: the plan approved (asked, or built without asking
  * where plan approval is off) and the build's outputs written.
  */
-function builtCodeGeneration(policy: "strict" | "relaxed" | "off", planApproval: "on" | "off"): string {
+function builtCodeGeneration(
+  policy: "strict" | "relaxed" | "off",
+  planApproval: "on" | "off",
+  lastStage = false,
+  planExtra = "",
+): string {
   const proj = createCodeGenerationProject(policy, planApproval);
   // What a poc run has here: this stage in progress (the previous stage's
   // approval marks it [-], aidlc-state.ts) and Units Generation skipped
   // (core/scopes/aidlc-poc.md), so the stage's records are stage-level.
+  // `lastStage`: every stage after Code Generation skipped as well, as the
+  // person's `--skip` leaves them, so its approval finishes the work there.
   const stateFile = seededStateFile(proj);
-  writeFileSync(stateFile, readFileSync(stateFile, "utf-8")
+  let state = readFileSync(stateFile, "utf-8")
     .replace("- [ ] code-generation", "- [-] code-generation")
-    .replace(/^(- \[.\] units-generation) \u2014 EXECUTE$/m, "$1 \u2014 SKIP"), "utf-8");
+    .replace(/^(- \[.\] units-generation) \u2014 EXECUTE$/m, "$1 \u2014 SKIP");
+  if (lastStage) {
+    const at = state.indexOf("- [-] code-generation");
+    state = state.slice(0, at) + state.slice(at).replace(/^(- \[ \] [a-z-]+) \u2014 EXECUTE$/gm, "$1 \u2014 SKIP");
+  }
+  writeFileSync(stateFile, state, "utf-8");
   next(proj);
   if (planApproval === "on") {
-    askOpen(proj);
+    askOpen(proj, planExtra);
     approve(proj);
     next(proj);
   } else {
-    writePlan(proj);
+    writePlan(proj, planExtra);
     const step = next(proj);
     if (step.kind !== "run-stage" || step.plan_approval?.status !== "approved") {
       throw new Error(`expected the build without asking, got ${JSON.stringify(step)}`);
@@ -317,8 +332,10 @@ function askReview(proj: string): string {
 export function openCodeGenerationGate(
   policy: "strict" | "relaxed" | "off" = "relaxed",
   planApproval: "on" | "off" = "on",
+  lastStage = false,
+  planExtra = "",
 ): string {
-  const proj = builtCodeGeneration(policy, planApproval);
+  const proj = builtCodeGeneration(policy, planApproval, lastStage, planExtra);
   const reviewFile = askReview(proj);
   mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
   writeFileSync(join(proj, reviewFile), reviewText(REVIEWER), "utf-8");
@@ -327,6 +344,29 @@ export function openCodeGenerationGate(
   const opened = run(proj, [DISPATCHER, ...OPEN_GATE]);
   const gate = JSON.parse(opened.stdout || "{}") as { kind?: string };
   if (opened.status !== 0 || gate.kind !== "print") throw new Error(`the gate did not open:\n${opened.stdout}${opened.stderr}`);
+  return proj;
+}
+
+/**
+ * The work finished at Code Generation: every stage after it skipped, the gate
+ * opened as above, and the person's approval reported, so the work is
+ * Completed with Current Stage still on Code Generation. `planExtra`: steps the
+ * approved plan carries beyond its one.
+ */
+export function finishedAtCodeGeneration(
+  policy: "strict" | "relaxed" | "off" = "relaxed",
+  planApproval: "on" | "off" = "on",
+  planExtra = "",
+): string {
+  const proj = openCodeGenerationGate(policy, planApproval, true, planExtra);
+  reply(proj, "approve");
+  const approved = run(proj, [DISPATCHER, "engine", "orchestrate", "report", "--stage", "code-generation",
+    "--result", "approved", "--user-input", "Approve"]);
+  const done = JSON.parse(approved.stdout || "{}") as { kind?: string };
+  const status = getField(readFileSync(seededStateFile(proj), "utf-8"), "Status");
+  if (approved.status !== 0 || status !== "Completed") {
+    throw new Error(`the work did not finish at Code Generation (${status}, ${done.kind}):\n${approved.stdout}${approved.stderr}`);
+  }
   return proj;
 }
 
@@ -469,6 +509,23 @@ export const STATES: StateBuilder[] = [
         throw new Error(`expected the plan asked about again, got ${JSON.stringify(step)}`);
       }
       return { proj, session: SESSION, approved: false, how: "approved, then the plan edited under strict: next asks again" };
+    },
+  },
+  {
+    id: "S13", name: "Guard Policy strict, the Testing Contract moved after approval",
+    build: () => {
+      const proj = createCodeGenerationProject("strict");
+      next(proj);
+      askOpen(proj);
+      approve(proj);
+      next(proj);
+      // A practice added to the posture, as a teammate's merged change brings it.
+      const memory = join(proj, "aidlc", "spaces", "default", "memory", "project.md");
+      const text = readFileSync(memory, "utf-8");
+      if (!text.includes("## Testing Posture\n")) throw new Error("project.md has no Testing Posture section");
+      writeFileSync(memory, text.replace("## Testing Posture\n",
+        "## Testing Posture\n\n- Run the unit tests of each changed module before reporting a build.\n"), "utf-8");
+      return { proj, session: SESSION, approved: false, how: "approved and building, then a Testing Posture line added under strict" };
     },
   },
   {
@@ -673,6 +730,12 @@ function stderrVerdict(result: RunResult): Verdict {
   return { code: result.status === 2 ? 2 : result.status === 0 ? 0 : result.status, said: result.status === 0 ? "" : result.stderr.trim() };
 }
 
+// The Codex adapter's guard-tool-call refuses on Windows with the deny JSON.
+function codexVerdict(result: RunResult): Verdict {
+  const refusal = codexRefusal({ code: result.status, stdout: result.stdout, stderr: result.stderr });
+  return refusal === null ? stderrVerdict(result) : { code: 2, said: refusal.trim() };
+}
+
 function claudeInput(call: ToolCall, dir: string): { tool_name: string; tool_input: Record<string, unknown> } {
   switch (call.tool) {
     case "Bash": return { tool_name: "Bash", tool_input: { command: respell(call.command, dir) } };
@@ -723,7 +786,7 @@ const codex: Shape = {
       CODEX_ENV,
     ));
   },
-  mcp: (proj, session) => stderrVerdict(spawnShape(
+  mcp: (proj, session) => codexVerdict(spawnShape(
     proj, [join(proj, ".codex", "hooks", "aidlc-codex-adapter.ts"), "guard-tool-call"],
     {
       hook_event_name: "PreToolUse", cwd: proj, session_id: session,
@@ -909,19 +972,19 @@ export function copilotAdapter(proj: string, target: string, payload: Record<str
 }
 
 // The terminal a command runs in: Git's bash on Windows, as VS Code users there run it, and /bin/sh elsewhere.
-function terminal(proj: string, command: string) {
+function terminal(proj: string, command: string, env: NodeJS.ProcessEnv = process.env) {
   const sh = process.platform === "win32"
     ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe")
     : "/bin/sh";
   const run = spawnSync(sh, [process.platform === "win32" ? "-lc" : "-c", command], {
     cwd: proj, encoding: "utf-8",
-    env: { ...process.env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
+    env: { ...env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
   });
   return { stdout: run.stdout ?? "", stderr: run.stderr ?? "", code: run.status ?? -1 };
 }
 
-/** One command through Copilot's adapter: the guard's refusal, or what the terminal printed after the settle. */
-export function copilotRuns(proj: string, command: string): { refused: string | null; stdout: string } {
+// The adapter's claim of one command: its refusal, or the command the terminal runs.
+function copilotClaim(proj: string, command: string): { id: string; refused: string | null; rewritten: string } {
   const id = `recovery-jump-${++copilotToolUse}`;
   const pre = copilotAdapter(proj, "guard-tool-call", {
     hook_event_name: "PreToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command },
@@ -931,20 +994,52 @@ export function copilotRuns(proj: string, command: string): { refused: string | 
     hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
   };
   if (decided.hookSpecificOutput?.permissionDecision === "deny") {
-    return { refused: decided.hookSpecificOutput.permissionDecisionReason ?? "", stdout: "" };
+    return { id, refused: decided.hookSpecificOutput.permissionDecisionReason ?? "", rewritten: command };
   }
-  const rewritten = decided.modifiedArgs?.command ?? command;
-  const ran = terminal(proj, rewritten);
-  expect(ran.code, `${rewritten}\n${ran.stderr}`).toBe(0);
+  return { id, refused: null, rewritten: decided.modifiedArgs?.command ?? command };
+}
+
+// The adapter's settle of a claimed command, with the terminal's own result.
+function copilotSettle(proj: string, id: string, rewritten: string, ran: { stdout: string; code: number }): void {
   copilotAdapter(proj, "post-tool", {
     hook_event_name: "PostToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command: rewritten },
-    tool_result: { result_type: "success", text_result_for_llm: `${ran.stdout.trim()}\n<shellId: t completed with exit code 0>` },
+    tool_result: {
+      result_type: ran.code === 0 ? "success" : "failure",
+      text_result_for_llm: `${ran.stdout.trim()}\n<shellId: t completed with exit code ${ran.code}>`,
+    },
   });
+}
+
+/** One command through Copilot's adapter: the guard's refusal, or what the terminal printed after the settle. */
+export function copilotRuns(proj: string, command: string): { refused: string | null; stdout: string } {
+  const claim = copilotClaim(proj, command);
+  if (claim.refused !== null) return { refused: claim.refused, stdout: "" };
+  const ran = terminal(proj, claim.rewritten);
+  expect(ran.code, `${claim.rewritten}\n${ran.stderr}`).toBe(0);
+  copilotSettle(proj, claim.id, claim.rewritten, ran);
   return { refused: null, stdout: ran.stdout };
 }
 
+/**
+ * One command through Copilot's adapter with the terminal's exit code kept, for
+ * a command whose refusal by the engine is the point: the guard's refusal, or
+ * what the terminal printed and returned, settled with that result. `env` is
+ * the terminal's (the person's own settings for that command).
+ */
+export function copilotCommand(
+  proj: string,
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { refused: string | null; code: number; stdout: string; stderr: string } {
+  const claim = copilotClaim(proj, command);
+  if (claim.refused !== null) return { refused: claim.refused, code: 2, stdout: "", stderr: claim.refused };
+  const ran = terminal(proj, claim.rewritten, env);
+  copilotSettle(proj, claim.id, claim.rewritten, ran);
+  return { refused: null, ...ran };
+}
+
 export function copilotStep(proj: string, args: string): Step {
-  const ran = copilotRuns(proj, `bun .aidlc/tools/aidlc-orchestrate.ts ${args}`);
+  const ran = copilotRuns(proj, withCopyLaunchOptions(`bun .aidlc/tools/aidlc-orchestrate.ts ${args}`, "copilot"));
   expect(ran.refused).toBeNull();
   return JSON.parse(ran.stdout.trim()) as Step;
 }

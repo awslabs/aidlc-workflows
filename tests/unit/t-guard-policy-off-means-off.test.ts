@@ -49,6 +49,7 @@ setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
 const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
 const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
+const JUMP = join(AIDLC_SRC, "tools", "aidlc-jump.ts");
 const REVIEWER = "aidlc-architecture-reviewer-agent";
 const dirs: string[] = [];
 
@@ -244,6 +245,16 @@ describe("a file no unit claims", () => {
   });
 });
 
+// What the person reads when the record of where Code Generation started cannot
+// be read: the stage carries on with this line, or strict stops naming a restart.
+const CARRIED_ON = "I couldn't check whether anything else in your project changed during Code Generation, so I carried on without that check.";
+const NO_USABLE_SNAPSHOT = "Your project is set to check first whether anything else in it changed, and I can't do that check, " +
+  "because I have no usable snapshot of your project from before Code Generation started. You can restart Code Generation " +
+  "(/aidlc --stage code-generation) so I take a new one.";
+const NO_SNAPSHOT_TAKEN = "Your project is set to check first whether anything else in it changed, and I can't do that check, " +
+  "because I couldn't take a snapshot of your project before Code Generation started. You can restart Code Generation " +
+  "(/aidlc --stage code-generation) so I can take one.";
+
 describe("the record of where the stage started is missing or changed on this machine", () => {
   function dropBaseline(record: string): void {
     const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
@@ -259,7 +270,7 @@ describe("the record of where the stage started is missing or changed on this ma
     dropBaseline(record);
     const done = approve(dir);
     expect(done.rc, done.out).toBe(0);
-    expect(done.out).toContain("I could not check Code Generation for files changed outside the units on this machine; carrying on.");
+    expect(done.out).toContain(CARRIED_ON);
   });
 
   // A fresh clone or a second machine: the snapshot is AI-DLC's own ignored
@@ -271,7 +282,7 @@ describe("the record of where the stage started is missing or changed on this ma
     dropBaseline(record);
     const done = approve(dir);
     expect(done.rc, done.out).toBe(0);
-    expect(done.out).toContain("I could not check Code Generation for files changed outside the units on this machine; carrying on.");
+    expect(done.out).toContain(CARRIED_ON);
   });
 
   test("strict: a record that is here but changed stops naming a restart, and that restart is accepted", () => {
@@ -284,11 +295,140 @@ describe("the record of where the stage started is missing or changed on this ma
     }
     const refused = approve(dir);
     expect(refused.rc).toBe(1);
-    expect(refused.out).toContain("--stage code-generation` to check again from here");
+    expect(JSON.parse(refused.out.trim().split(/\r?\n/).at(-1)!).error).toBe(NO_USABLE_SNAPSHOT);
     expect(refused.out).not.toContain("AIDLC_SKIP_SOURCE_FRESHNESS");
     const restart = cli(ORCHESTRATE, ["next", "--stage", "code-generation"], dir);
     expect(restart.rc, restart.out).toBe(0);
     expect(restart.out).not.toContain('"kind":"error"');
+  });
+
+  // A review keeps the listing it saw under the same name as the snapshot. With
+  // nothing changed since the snapshot was taken that is the snapshot's own
+  // listing, so a copy damaged before the reviews is put right by them: the
+  // stage completes with the check, and the stop never shows.
+  test("strict: a record damaged before a review of the same project is put right by it, and the stage completes", () => {
+    const { project: dir, record } = project("strict", "set by you");
+    const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
+    const kept = new Map(readdirSync(snapshots).filter((name) => name.startsWith("baseline-"))
+      .map((name) => [join(snapshots, name), readFileSync(join(snapshots, name))]));
+    for (const path of kept.keys()) writeFileSync(path, "workspace\nnot the listing it was\n");
+    review(dir, record, "alpha", ["app.ts"]);
+    review(dir, record, "beta", []);
+    for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
+    const done = approve(dir);
+    expect(done.rc, done.out).toBe(0);
+    expect(done.out).not.toContain(CARRIED_ON);
+  });
+
+  // The same gate in a project whose `next --stage` names the restart's jump.
+  // Nothing changed since the snapshot was taken, so the restart's snapshot
+  // belongs at the damaged one's own address: it is put back and the new
+  // attempt asks for the plans again, under the person's strict and the team's.
+  function restartable(policy: Policy, source: string): { project: string; record: string } {
+    const project = createTestProject();
+    dirs.push(project);
+    seedAidlcMemory(project);
+    const record = seededRecordDir(project);
+    git(project, ["init", "-q"]);
+    git(project, ["config", "user.email", "t@test"]);
+    git(project, ["config", "user.name", "t"]);
+    writeFileSync(join(project, "app.ts"), "export const app = 1;\n");
+    git(project, ["add", "-A"]);
+    git(project, ["commit", "-qm", "seed"]);
+    writeFileSync(join(record, "aidlc-state.md"), readFileSync(join(FIXTURES_DIR, "state-mid-ideation.md"), "utf-8")
+      .replace("- **Change Control**: strict (from scope feature)", `- **Guard Policy**: ${policy} (${source})`)
+      .replace("- **Current Stage**: feasibility", "- **Current Stage**: code-generation\n- **Construction Iteration**: stage-major")
+      .replace("- [ ] units-generation \u2014 EXECUTE", "- [x] units-generation \u2014 EXECUTE")
+      .replace("- [ ] code-generation \u2014 EXECUTE", "- [?] code-generation \u2014 EXECUTE"));
+    const dag = join(record, "inception", "units-generation");
+    mkdirSync(dag, { recursive: true });
+    writeFileSync(
+      join(dag, "unit-of-work-dependency.md"),
+      "```yaml\nunits:\n  - name: alpha\n    depends_on: []\n  - name: beta\n    depends_on: []\n```\n",
+    );
+    const baseline = writeBaselineSourceSnapshot(project, "code-generation", workspaceSourceListing(project)!);
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature", "Source Baseline": baseline }, project);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", Agent: "aidlc-developer-agent", "Source Baseline": baseline }, project);
+    const second = Math.floor(Date.now() / 1000);
+    while (Math.floor(Date.now() / 1000) === second) {}
+    return { project, record };
+  }
+
+  for (const [policy, source, way, team] of [
+    ["strict", "set by you", "changed", false],
+    ["strict", "set by you", "folder", false],
+    ["off", "from scope feature", "changed", true],
+  ] as const) {
+    test(`${team ? "a team's strict over off" : "strict"}: over a ${way} snapshot with nothing changed since, the restart works`, () => {
+      const { project: dir, record } = restartable(policy, source);
+      review(dir, record, "alpha", ["app.ts"]);
+      review(dir, record, "beta", []);
+      if (team) {
+        const org = join(dir, "aidlc", "spaces", "default", "memory", "org.md");
+        writeFileSync(org, readFileSync(org, "utf-8").replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n"));
+      }
+      const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
+      const kept = new Map(readdirSync(snapshots).filter((name) => name.startsWith("baseline-"))
+        .map((name) => [join(snapshots, name), readFileSync(join(snapshots, name))]));
+      for (const path of kept.keys()) {
+        if (way === "changed") writeFileSync(path, "workspace\nnot the listing it was\n");
+        else {
+          rmSync(path);
+          mkdirSync(path);
+        }
+      }
+      expect(JSON.parse(approve(dir).out.trim().split(/\r?\n/).at(-1)!).error).toStartWith(NO_USABLE_SNAPSHOT);
+      const asked = cli(ORCHESTRATE, ["next", "--stage", "code-generation"], dir);
+      const jump = /aidlc-jump\.ts (execute [^`]+)`/.exec(asked.out);
+      expect(jump, asked.out).not.toBeNull();
+      const restarted = cli(JUMP, jump![1].split(" "), dir);
+      const next = JSON.parse(cli(ORCHESTRATE, ["next"], dir).out.trim().split(/\r?\n/).at(-1)!) as { kind: string; ask_type?: string };
+      expect({
+        restarted: restarted.rc,
+        next: `${next.kind}${next.ask_type ? ` ${next.ask_type}` : ""}`,
+        heldAgain: approve(dir).out.includes("no usable snapshot"),
+      }).toEqual({ restarted: 0, next: "ask plan-approval", heldAgain: false });
+      for (const [path, bytes] of kept) expect(readFileSync(path).equals(bytes)).toBe(true);
+    });
+  }
+
+  // A memory layer of the space holds strict (org.md here): the stop names that
+  // file, and once it changes there the stage completes.
+  test("a team's strict in org.md: the stop names that file, and the stage completes once it changes", () => {
+    const { project: dir, record } = project("off");
+    review(dir, record, "alpha", ["app.ts"]);
+    review(dir, record, "beta", []);
+    const org = join(dir, "aidlc", "spaces", "default", "memory", "org.md");
+    const text = readFileSync(org, "utf-8");
+    writeFileSync(org, text.replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n"));
+    const snapshots = join(record, ".aidlc-engine", "source-review", "code-generation");
+    for (const name of readdirSync(snapshots)) {
+      if (name.startsWith("baseline-")) writeFileSync(join(snapshots, name), "workspace\nnot the listing it was\n");
+    }
+    const refused = approve(dir);
+    expect(refused.rc).toBe(1);
+    expect(JSON.parse(refused.out.trim().split(/\r?\n/).at(-1)!).error).toBe(
+      `${NO_USABLE_SNAPSHOT} Your team set this in aidlc/spaces/default/memory/org.md; once they change it there, ` +
+        "tell me and I'll go ahead without the check.",
+    );
+    writeFileSync(org, text);
+    const done = approve(dir);
+    expect(done.rc, done.out).toBe(0);
+    expect(done.out).toContain(CARRIED_ON);
+  });
+
+  // The record says the snapshot could not be taken when the work started.
+  test("strict: a record that could not be taken stops naming a restart that takes one", () => {
+    const { project: dir, record } = project("strict", "set by you");
+    review(dir, record, "alpha", ["app.ts"]);
+    review(dir, record, "beta", []);
+    for (const name of readdirSync(join(record, "audit"))) {
+      const path = join(record, "audit", name);
+      writeFileSync(path, readFileSync(path, "utf-8").replace(/(\*\*Source Baseline\*\*: )sha256:[0-9a-f]+/g, "$1unbindable"));
+    }
+    const refused = approve(dir);
+    expect(refused.rc).toBe(1);
+    expect(JSON.parse(refused.out.trim().split(/\r?\n/).at(-1)!).error).toBe(NO_SNAPSHOT_TAKEN);
   });
 });
 

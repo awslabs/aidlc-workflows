@@ -117,7 +117,8 @@ function seedIntentShard(p: string): { auditDir: string; recordRoot: string } {
   // path-derived, so the fixture choice is incidental.
   seedStateFile(p, join(FIXTURES_DIR, "state-construction.md"));
   // Pin the clone-id BEFORE the hook runs (the hook reads it from disk).
-  writeFileSync(join(p, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+  mkdirSync(join(p, "aidlc", ".aidlc-engine"), { recursive: true });
+  writeFileSync(join(p, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
   const auditDir = seededAuditDir(p);
   mkdirSync(auditDir, { recursive: true });
   writeFileSync(join(auditDir, pinnedShardName()), "", "utf-8");
@@ -374,6 +375,18 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(proj, ".claude", "tools", "aidlc-review-records.ts"),
     );
     copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-unit-dag.ts"),
+      join(proj, ".claude", "tools", "aidlc-unit-dag.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-subagent-inflight.ts"),
+      join(proj, ".claude", "tools", "aidlc-subagent-inflight.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-git.ts"),
+      join(proj, ".claude", "tools", "aidlc-git.ts"),
+    );
+    copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-record-core.ts"),
       join(proj, ".claude", "tools", "aidlc-record-core.ts"),
     );
@@ -388,6 +401,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-unit-landing.ts"),
       join(proj, ".claude", "tools", "aidlc-unit-landing.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-unit-holders.ts"),
+      join(proj, ".claude", "tools", "aidlc-unit-holders.ts"),
     );
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-kiro-chat-record.ts"),
@@ -441,6 +458,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(AIDLC_SRC, "tools", "aidlc-command.ts"),
       join(proj, ".claude", "tools", "aidlc-command.ts"),
     );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-source-file-record.ts"),
+      join(proj, ".claude", "tools", "aidlc-source-file-record.ts"),
+    );
     // aidlc-lib.ts reads a plugin command leading a line with this.
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-plugin-commands.ts"),
@@ -467,8 +488,20 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(proj, ".claude", "tools", "aidlc-reply-reader.ts"),
     );
     copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-answer-mode.ts"),
+      join(proj, ".claude", "tools", "aidlc-answer-mode.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-source-output-tree.ts"),
+      join(proj, ".claude", "tools", "aidlc-source-output-tree.ts"),
+    );
+    copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-audit.ts"),
       join(proj, ".claude", "tools", "aidlc-audit.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-workspace-manifest.ts"),
+      join(proj, ".claude", "tools", "aidlc-workspace-manifest.ts"),
     );
     fire(writeJson(join(recordRoot, "test.md")), proj, localHook, /* setEnv */ false);
     const heartbeat = join(recordRoot, ".aidlc-engine/hooks-health", "write-audit-log.last");

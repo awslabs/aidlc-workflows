@@ -222,7 +222,7 @@ by `aidlc engine workspace codekb --repo <repo>`:
 | 2  | `architecture.md`                | System architecture, patterns, component relationships (with Mermaid diagrams). MUST include Interaction Diagrams section depicting how business transactions are implemented across components (sequence or flow diagrams). |
 | 3  | `code-structure.md`              | Package/module organization, file classification, code patterns |
 | 4  | `api-documentation.md`           | External and internal API surfaces, endpoints, contracts    |
-| 5  | `component-inventory.md`         | Complete component list with responsibilities and dependencies |
+| 5  | `component-inventory.md`         | Complete component list with responsibilities and dependencies; when the code has a user interface, a closing `## User Interface` section (UI library and version, shared components and where they are used, screen patterns, theme tokens), which Refined Mockups reads |
 | 6  | `technology-stack.md`            | Languages, frameworks, libraries with versions              |
 | 7  | `dependencies.md`                | External dependencies, internal cross-package dependencies  |
 | 8  | `code-quality-assessment.md`     | Test coverage, linting, CI/CD, documentation quality, tech debt |
@@ -230,10 +230,7 @@ by `aidlc engine workspace codekb --repo <repo>`:
 
 ### Approval Gate
 
-Standard 2-option gate: **Approve** / **Request Changes**. The stage file
-labels Approve "continue to Requirements Analysis"; the engine routes to the
-next stage the plan runs, which is Practices Discovery in the scopes that
-include it.
+Standard 2-option gate: **Approve** / **Request Changes**.
 
 ### Notes
 
@@ -300,8 +297,18 @@ Four lead artifacts plus three spoke contributions are written to
 
 - `team-practices.md` -- descriptive, team-voice prose. Five sections matching
   `team.md` headings: Way of Working, Walking Skeleton, Testing Posture,
-  Deployment, Code Style. Testing Posture carries structured
-  `Methodology: tdd|bdd|atdd|test-after|custom` and `Ordering: ...` bullets;
+  Deployment, Code Style. Way of Working carries the
+  `Integration branch: <branch>` line team work reads and, for each other repo
+  of the work whose branch is not its default, an
+  `Integration branch (<repo>): <branch>` line, and, when the team's
+  answer says how changes reach that branch, the
+  `Changes reach main: by pull request|by direct push` line the share question
+  reads; where the work's code
+  is in repos of its own and this checkout is on another branch, the gate
+  says which branch Approve names for AI-DLC's records and plan
+  (`practicesBranchOffCheckout` in `aidlc-unit.ts`). Testing Posture carries
+  structured `Methodology: tdd|bdd|atdd|test-after|custom` and `Ordering: ...`
+  bullets;
   coverage/tooling/scope notes remain additional prose. The Methodology value
   is one of those five and nothing else, with its reasons in a separate
   `Methodology evidence:` bullet: the gate does not open on a value Code
@@ -328,6 +335,10 @@ On affirmation, content is promoted to:
 - `aidlc/spaces/<active-space>/memory/project.md` -- append-under-heading
   via `appendUnderHeading` (rules accumulate; date stamps distinguish them).
 
+A heading either file lacks is added at its end first (`ensureHeading`), so the
+save also works in a space made by `space create`, whose `team.md` and
+`project.md` start as one line, and in a file a team trimmed by hand.
+
 ### Steps
 
 1. **Classify Inputs** -- Read `aidlc-state.md` to classify greenfield vs
@@ -347,7 +358,7 @@ On affirmation, content is promoted to:
 4. **Human Interview** -- Present structured questions after all three spokes
    return. Brownfield asks evidence gaps and policy judgments; greenfield asks
    all five practice areas with org defaults as suggestions. Re-runs pre-fill
-   prior affirmed statements. Log every question and exact answer.
+   prior affirmed statements.
 5. **Lead Integration** -- Dispatch the pipeline-deploy lead again with the
    draft, all three contribution paths, and the interview answers. The lead
    alone integrates the final artifacts and emits `PRACTICES_DISCOVERED`.
@@ -372,6 +383,9 @@ On affirmation, content is promoted to:
    It writes `project.md` first and `team.md` second and emits
    `PRACTICES_AFFIRMED`. If promotion fails, it emits `PRACTICES_OVERRIDE`,
    leaves the stage `[?]` with the gate open, and does not report approval.
+   A link on the way to either file (the `memory` folder or a folder above
+   it, or the file itself, dangling or not), or a hardlinked file, fails the
+   promotion before either file is written.
 8. **Verify Receipt, Then Report** -- Successful promotion atomically records
    `Practices Affirmed Timestamp` and the matching `PRACTICES_AFFIRMED` audit
    receipt. Then call
@@ -403,11 +417,13 @@ gate open and the stage incomplete.
   A project-only coverage note therefore specializes the team section without
   erasing its methodology.
 - On resume, keep the lead draft and every existing contribution file.
-  Dispatch only missing spokes, then continue with the interview and lead
+  Dispatch only the missing spokes among the directive's `support_agents`
+  (none when collaborators are off), then continue with the interview and lead
   integration. Do not repeat completed support work.
-- Contribution evidence is mandatory. Approval is refused if any quality,
-  developer, or devsecops contribution is missing or has the wrong identity
-  marker.
+- Contribution evidence is mandatory for the support agents the stage ran
+  with. Approval is refused if any of their contributions is missing or has
+  the wrong identity marker; a stage that ran lead-only owes no contribution
+  files.
 
 ---
 
@@ -459,10 +475,7 @@ large scope with significant unknowns.
    - **Scope**: Single component, multi-component, system-wide
    - **Complexity**: Simple, standard, complex
 
-3. **Determine Depth** -- Based on complexity assessment:
-   - **Minimal**: Clear request, narrow scope, well-understood domain
-   - **Standard**: Moderate scope, some unknowns, multiple stakeholders
-   - **Comprehensive**: Large scope, significant unknowns, complex domain
+3. **Determine Depth**
 
 4. **Assess Current Requirements** -- Extract and organize what is already
    known from the user's input: explicit functional requirements, implied
@@ -495,23 +508,21 @@ large scope with significant unknowns.
    all six dimensions. Create
    `<record>/inception/requirements-analysis/requirements-analysis-questions.md`
    using the `[Answer]:` tag format. Include context-appropriate questions with
-   A-E options (A-D on Claude Code). Every ordinary clarifying question must end with `X. Other (please specify)` as
+   A-E options (A-D on Claude Code, A-C on Codex). Every ordinary clarifying question must end with `X. Other (please specify)` as
    the final option. All `[Answer]:` tags left blank.
-
-   Offer the tri-mode question flow: Guide Me / Edit File / Chat.
 
 7. **Collect and Analyze Answers** -- Read the questions file, confirm all
    `[Answer]:` tags are filled. If any are blank, present unanswered questions
    via AskUserQuestion and write answers back. Do NOT proceed with partial
    answers. Run:
    - MANDATORY ambiguity detection: scan all responses for vague language
-     ("mix of", "not sure", "depends", "probably", "maybe")
+     ("mix of", "not sure", "depends")
    - Contradiction check between answers
    - Missing detail identification
 
 8. **Follow-Up Questions** -- If ANY ambiguity, vagueness, or contradictions
    found, create follow-up questions targeting the specific issues. Resolve
-   all ambiguities before proceeding. "When in doubt, ask."
+   all ambiguities before proceeding.
 
 9. **Generate Requirements** -- Create
     `<record>/inception/requirements-analysis/requirements.md` containing:
@@ -658,11 +669,11 @@ not in the upstream reference.
      personas and story granularity
 
 5. **Collect Answers** -- Collect answers following stage-protocol.md section 3
-   question flow (offer interaction mode choice, collect answers, write back to
+   question flow (collect answers, write back to
    file).
 
 6. **Analyze Answers** -- MANDATORY ambiguity analysis: scan all responses for
-   vague language ("mix of", "not sure", "depends", "probably"). Check for
+   vague language ("mix of", "not sure", "depends"). Check for
    contradictions. Identify missing details. Create follow-up questions if ANY
    ambiguity found.
 
@@ -758,7 +769,7 @@ Changes**.
 |------------------|------------------------------------------------------------------------|
 | Phase            | Inception                                                              |
 | Stage #          | 2.5                                                                    |
-| Condition        | CONDITIONAL -- execute when user-facing UI exists and rough mockups were produced in Ideation; for APIs, refine interaction diagrams |
+| Condition        | CONDITIONAL -- execute when user-facing UI exists; for APIs, refine interaction diagrams |
 | Lead Agent       | aidlc-design-agent                                                           |
 | Support Agents   | aidlc-product-agent (validates against stories)                              |
 | Mode             | inline                                                                 |
@@ -785,23 +796,37 @@ designs the refined mockups from the stories and requirements.
 - User stories from Stage 2.4 (`<record>/inception/user-stories/`)
 - Requirements from Stage 2.3
   (`<record>/inception/requirements-analysis/`)
+- On brownfield, the `## User Interface` section of Reverse Engineering's
+  `component-inventory.md` when it has one (optional, `conditional_on: brownfield`)
+- The team's documents, through the `documents.md` card every Inception stage
+  reads
+- Design and brand rules in memory, and design-system guides in shared or
+  design-agent knowledge
 
 ### Steps
 
 1. **Load Prior Context** -- Read rough mockups from
    `<record>/ideation/rough-mockups/` (if exists). Read user stories from
    `<record>/inception/user-stories/`. Read requirements from
-   `<record>/inception/requirements-analysis/`.
+   `<record>/inception/requirements-analysis/`. The design sources are the
+   documents card, the design rules in memory, and on brownfield the UI
+   section of the component inventory when it has one.
 
-2. **Generate Clarifying Questions** -- Create
+2. **Generate Clarifying Questions** -- Ask only what needs the person's
+   judgement: what the team's documents answer goes into the stage protocol's
+   first question, "What your documents already answer", for the person to
+   confirm; what memory rules and the existing code settle (UI library,
+   components, tokens, the accessibility baseline) is stated with its source,
+   not asked; and a conflict between sources is asked. Create
    `<record>/inception/refined-mockups/refined-mockups-questions.md` with
    questions covering:
-   - How each user story should be represented in the UI
-   - Interaction patterns needed (modals, inline edits, wizards, progressive
-     disclosure)
-   - States each screen must handle (loading, empty, error, success, partial)
-   - Alignment with existing design system / component library
-   - Accessibility requirements (WCAG level)
+   - For each story whose interaction has more than one reasonable shape,
+     which of two or three layout options built from the named components
+     (such as an inline table row, a guided form page, a side drawer) fits
+     what the person meant
+   - What each screen does in its states (loading, empty, error, success,
+     partial), such as what a failed save keeps
+   - Design-system, brand, or accessibility-level choices no source settles
    - Responsive breakpoints needed
    - For APIs: developer experience requirements
 
@@ -813,13 +838,31 @@ designs the refined mockups from the stories and requirements.
 4. **Generate Artifacts** -- Create mid-to-high fidelity mockups (per user
    story/screen), interaction specification document, design system mapping,
    responsive behavior specification, and accessibility compliance checklist.
+   Each experience decision gets a `UX{x}.{y}.{n}` ID keyed to its story, or
+   `UX0.0.{n}` for an app-wide one every UI Unit owes, and its source: an
+   answer (`[Q<n>]`), a document by its name on the documents card, a memory
+   rule, or `[assumption]`. The `traceability` sensor checks at this stage's
+   gate that each ID names a story `stories.md` has. Design-system rows
+   separate where a component is observed in the code from the standard it
+   follows. When the work has screens to show, also write
+   `mockups-preview.html` (an optional output): one self-contained HTML file
+   (inline CSS and SVG) showing each decided screen in each state, linked so
+   the person can click through them with in-page anchors and CSS `:target`
+   (no script), labelled with its `UX` IDs. Its head opens with a fixed
+   Content-Security-Policy tag (`default-src 'none'; style-src
+   'unsafe-inline'; img-src data:`), however a formatter lays the tag out, so
+   the browser runs no script and loads nothing from elsewhere; the review
+   request refuses a preview without it. API-only work has no preview: its
+   example requests and responses are in the Markdown outputs.
    For non-UI initiatives, create API developer experience specification.
 
 5. **Prepare Completion** -- Verify the refined-mockup artifacts. Do not edit
    state; report the gate outcome through `aidlc-orchestrate.ts`.
 
 6. **Present Completion & Request Approval** -- Display completion message
-   with :art: emoji. Standard approval gate (Approve / Request Changes).
+   with :art: emoji, pointing the person at `mockups-preview.html` when it
+   was written. Standard
+   approval gate (Approve / Request Changes).
 
 ### Outputs
 
@@ -828,9 +871,10 @@ All artifacts written to `<record>/inception/refined-mockups/`:
 | File                            | Contents                                                    |
 |---------------------------------|-------------------------------------------------------------|
 | `mockups.md`                    | Mid-to-high fidelity mockups per user story/screen          |
-| `interaction-spec.md`           | Interaction patterns, state management, transitions          |
+| `interaction-spec.md`           | Interaction patterns, state management, transitions; one story-keyed `UX{x}.{y}.{n}` ID and source per experience decision, traced by Code Generation |
 | `design-system-mapping.md`      | Component mapping to design system / component library       |
 | `accessibility-checklist.md`    | WCAG compliance checklist and requirements                   |
+| `mockups-preview.html`          | Optional: a self-contained, clickable preview of each decided screen in its states, when the work has screens; approved and fingerprinted with the other outputs when written |
 | `refined-mockups-questions.md`  | Clarifying questions with `[Answer]:` tags (input artifact)  |
 
 ### Approval Gate
@@ -843,8 +887,11 @@ Standard 2-option gate: **Approve** / **Request Changes**.
   API developer experience specification. When Rough Mockups did not run
   (classic, workshop), it designs from the stories and requirements instead.
 - For mvp scope, this stage executes only if the project has UI.
-- The mockups produced here feed into Domain Design (2.6) and ultimately
-  into Construction's Code Generation (3.5) for UI components.
+- The mockups, interaction specification, design-system mapping, and
+  accessibility checklist are optional declared inputs to Construction's
+  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.6), so
+  their plans, workers, and reviewers receive the approved experience when
+  this stage ran; Functional Design also reads the preview.
 - The accessibility checklist provides testable criteria that feed into Build
   and Test (3.6).
 
@@ -1008,9 +1055,14 @@ actual unit artifacts.
 ### Inputs
 
 - The component catalogue from Stage 2.6
-  (`<record>/inception/domain-design/components.md`)
+  (`<record>/inception/domain-design/components.md`), if produced
+- Brownfield code knowledge (`architecture.md` and `component-inventory.md`)
+  when present
 - `<record>/inception/requirements-analysis/requirements.md`
 - `<record>/inception/user-stories/stories.md` (if produced)
+- `<record>/inception/refined-mockups/mockups.md` and `interaction-spec.md`
+  (if produced): the screens, controls and commands each need a Unit that
+  builds them
 
 ### Steps
 
@@ -1018,8 +1070,10 @@ actual unit artifacts.
 
 1. **Load Prior Context** -- Read all artifacts from
    `<record>/inception/domain-design/` (the consolidated `components.md`
-   component catalogue and the `decisions.md` ADR log). Read
-   requirements. Read user stories (if produced). Scope context comes from
+   component catalogue and the `decisions.md` ADR log), if produced. Read
+   requirements. When Domain Design was skipped by design, use the requirements
+   and existing code knowledge as the domain design; never invent the missing
+   catalogue. Read user stories (if produced). Scope context comes from
    `<record>/aidlc-state.md`.
 
 2. **Create Decomposition Plan with Questions** -- Create
@@ -1041,10 +1095,16 @@ actual unit artifacts.
    stage-protocol.md section 3 question flow. MANDATORY ambiguity analysis:
    scan for vague language, contradictions, missing details. Create follow-up
    questions if ANY ambiguity found. Resolve all ambiguities before proceeding.
+   The consolidated summary waits for Step 4.
 
-4. **Get Plan Approval** -- Present the decomposition plan to the user via
-   AskUserQuestion: summarize the approach (unit boundary strategy, estimated
-   unit count, dependency structure). Options: Approve Plan / Revise Plan.
+4. **Get Plan Approval** -- Ask the plan approval as the last ordinary
+   question, the next `## Q<n>` in `units-generation-questions.md`, before the
+   Consolidated Summary Confirmation: summarize the approach (unit boundary
+   strategy, estimated unit count, dependency structure, kind per unit).
+   Options: Approve Plan / Revise Plan. With summary confirmation on, the
+   summary comes after the approval and covers it, so the person confirms once
+   and the stage's review accepts the questions file. A resumed stage asks a
+   missing plan approval before the summary too.
 
 **PART 2: Generation**
 
@@ -1066,8 +1126,8 @@ All 4 artifacts written to `<record>/inception/units-generation/`:
 
 | File                            | Contents                                                    |
 |---------------------------------|-------------------------------------------------------------|
-| `unit-of-work.md`               | Unit definitions (name, description, boundaries), responsibilities, deployment model per Unit (standalone/shared/embedded), relative complexity estimate (S/M/L/XL), unit kind (`service`/`spec`/`ui`/`packaging`/`library`, drives which construction design artifacts apply), implementation notes and constraints |
-| `unit-of-work-dependency.md`    | Dependency DAG between Units (directed edges, cycle-free), integration points (APIs/shared data/events), parallel development opportunities (sets of Units with no dependency between them). Topology only, economic path-choice (recommended order, critical path) is 2.9's job. The fenced `yaml` edge block mirrors the DAG and may tag each unit with an optional `kind:` (see [Runtime graph](../13-runtime-graph.md) `bolt_dag.units[].kind`) |
+| `unit-of-work.md`               | Unit definitions (name, description, boundaries), responsibilities, deployment model per Unit (standalone/shared/embedded), relative complexity estimate (S/M/L/XL), unit kind (`service`/`spec`/`ui`/`packaging`/`library`, drives which construction design artifacts apply), implementation notes and constraints, and, when the work records repos, each Unit's likely repos (a repo, or a folder inside one big repo; a guide only) |
+| `unit-of-work-dependency.md`    | Dependency DAG between Units (directed edges, cycle-free), integration points (APIs/shared data/events), parallel development opportunities (sets of Units with no dependency between them). Topology only, economic path-choice (recommended order, critical path) is 2.9's job. The fenced `yaml` edge block mirrors the DAG and may tag each unit with an optional `kind:` (see [Runtime graph](../13-runtime-graph.md) `bolt_dag.units[].kind`) and its likely repos as `repos:` (a guide; a name the work does not record is said once after the stage and kept as written) |
 | `unit-of-work-story-map.md`     | One row per upstream item mapped to implementing Unit(s), keyed as the traceability enumeration is keyed (`USx.y` when `stories.md` is produced, and only `USx.y` rows are read; otherwise `FR`, a requirement with sub-requirements by its `FR{n}.{m}` IDs, plus optional `NFR` rows for any NFR the scope traces), cross-cutting rows spanning multiple Units, implementation order within each Unit, coverage verification (every enumerated ID assigned, every Unit has rows) |
 | `traceability.json`             | Coverage table deriving the Unit set from the generated Unit artifacts and verifying every enumerated ID maps to its declared target Unit; validated by the `traceability` sensor |
 
@@ -1104,6 +1164,15 @@ names) / **Request Changes**.
 - The story map provides traceability: every user story (or every functional
   requirement, when no stories are produced) must be assigned to at least one
   Unit, and every Unit must have at least one row.
+- With stories, a story whose row names only `library`, `spec` or `packaging`
+  Units says how it is reached: `existing: <where>` when the product already
+  has the place, `interface` when its caller is a developer or another system,
+  in the `Reached through` column of its row or once as a `Reached through:`
+  line. Otherwise the traceability check names it.
+- When the stage runs again after Construction began, in team-owned
+  Construction, a story whose row names only finished Units must have every
+  acceptance criterion built or settled, as Build and Test's coverage reads it,
+  or the traceability check names it.
 - The aidlc-delivery-agent provides feasibility validation and prioritization input,
   ensuring the decomposition is practical from a delivery perspective.
 
@@ -1208,8 +1277,10 @@ All Inception phase artifacts:
 
 - Requirements from Stage 2.3 (`<record>/inception/requirements-analysis/`)
 - User stories from Stage 2.4 (`<record>/inception/user-stories/`)
-- Domain design from Stage 2.6
+- Domain design from Stage 2.6, if produced
   (`<record>/inception/domain-design/`)
+- Brownfield code knowledge (`architecture.md` and `component-inventory.md`)
+  when present
 - Units from Stage 2.7 (`<record>/inception/units-generation/`)
 - Contract summary from Stage 2.8, if produced
   (`<record>/inception/contract-design/contract-summary.md`)
@@ -1219,8 +1290,10 @@ All Inception phase artifacts:
 ### Steps
 
 1. **Load Prior Context** -- Read all Inception phase artifacts: requirements,
-   user stories, domain design, units, the contract summary (if produced), and
-   team formation (if exists).
+   user stories, domain design (if produced), units, the contract summary (if
+   produced), and team formation (if exists). When Domain Design was skipped by
+   design, use the requirements and existing code knowledge as the domain
+   design; never invent the missing catalogue.
 
 2. **Generate Clarifying Questions** -- Create
    `<record>/inception/delivery-planning/delivery-planning-questions.md`
@@ -1288,7 +1361,12 @@ All Inception phase artifacts:
    only **Approve** authorizes the receipt. An unrelated reply, **Request
    Changes**, or a reply to another question does not. Never write `--details "Approve"` unless the human chose it; only then run
    `state set-construction-verification-command --command-file verification-command.txt`. **Request Changes** means
-   propose another command. The receipt must precede the state field; never use
+   propose another command. A yes that names another command in the same reply (for example
+   "yes, but use npm run test:ci instead") is an **Approve** of the command they named: write it to
+   `<record>/verification-command.txt`, then record the answer and set the command as above. Their reply is kept
+   with it and they are not asked again, as long as it contains the command exactly, letter for letter and as whole
+   words; if it does not, ask about the new command once.
+   The receipt must precede the state field; never use
    generic `state set` or auto-approve. This command is reused for all Unit/batch
    checkpoints and changes require a new receipt.
    If no runnable check exists yet (greenfield), the human may defer; the first
@@ -1355,8 +1433,8 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
   dependencies defined in the component catalogue (`components.md`) and the
   unit-of-work-dependency artifact.
 - Team allocation draws from the Team Formation artifacts (Stage 1.5) if
-  they exist; when 1.5 is SKIP (mvp, classic, workshop), all Bolts are executed by
-  aidlc-developer-agent (AI).
+  they exist; when 1.5 is SKIP (mvp, classic, workshop), every Bolt is planned
+  for aidlc-developer-agent (AI). The allocation is a plan, not the decision.
 
 ---
 
@@ -1444,8 +1522,7 @@ See `docs/guide/04-phases-and-stages.md` for the current Construction walk.
   definition
 - **Stage Protocol**: `core/aidlc-common/protocols/stage-protocol.md`
   -- Approval gates, question format, completion messages, and the §13 Learnings
-  Ritual. Phase boundary verification lives in
-  `stage-protocol-governance.md` §13.
+  Ritual.
 - **Ideation Phase**: `docs/reference/04-stages/ideation.md` -- Previous phase
   documentation
 - **Construction Phase**: `docs/reference/04-stages/construction.md` — conditional

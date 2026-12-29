@@ -26,6 +26,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { cleanupTestProject, runOrchestrateNext, setupIntegrationProject } from "../harness/fixtures.ts";
 import { artifactFilename, auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
@@ -203,12 +204,22 @@ function unitSkips(proj: string, stage: string): string[] {
 
 // The commands a step names for the agent to run, in order.
 function commands(step: Step): string[] {
-  return [...String(step.message).matchAll(/`(bun \.claude\/tools\/aidlc[a-z-]*\.ts [^`]*)`/g)].map((match) => match[1]);
+  return [...String(step.message).matchAll(/`(bun (?:--config=\S+ --no-env-file )?\.claude\/tools\/aidlc[a-z-]*\.ts [^`]*)`/g)]
+    .map((match) => match[1]);
 }
 
-const report = (stage: string, unit?: string): string =>
-  `bun .claude/tools/aidlc-orchestrate.ts report --stage ${stage}${unit ? ` --unit ${unit}` : ""} --result skipped --reason '${PERSON}'`;
-const recompose = (stage: string): string => `bun .claude/tools/aidlc.ts engine recompose --skip ${stage} --reason '${PERSON}'`;
+// With the person's line said just before, a skip names the message it came in.
+const report = (stage: string, unit?: string, asked?: string): string =>
+  withCopyLaunchOptions(
+    `bun .claude/tools/aidlc-orchestrate.ts report --stage ${stage}${unit ? ` --unit ${unit}` : ""} --result skipped --reason '${PERSON}'` +
+      (asked === undefined ? "" : ` --message ${asked}`),
+  );
+const recompose = (stage: string, asked?: string): string =>
+  withCopyLaunchOptions(
+    `bun .claude/tools/aidlc.ts engine recompose --skip ${stage} --reason '${PERSON}'${asked === undefined ? "" : ` --message ${asked}`}`,
+  );
+const lastMessageId = (proj: string): string =>
+  String(auditBlockField(readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1)?.block ?? "", "Message Id"));
 // alpha's team approval, given as the person gives it. After a reopen the
 // approval comes back through the step that records the revision first.
 const approveAlpha = (proj: string, stage: string): void => {
@@ -229,6 +240,7 @@ const approveAlpha = (proj: string, stage: string): void => {
 
 const ONLY = "If their words mean the alpha Unit only";
 const EVERY_FROM = "If they name no Unit, they mean every Unit from here";
+const CODE_READERS = "Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead.";
 
 describe("a skip the person asks for on a team main that works every Unit itself", () => {
   test("Code Generation for the alpha Unit only: alpha skips it, beta still owes it, and the line names the way back", () => {
@@ -237,8 +249,8 @@ describe("a skip the person asks for on a team main that works every Unit itself
     const step = next(proj, ["--skip", "code-generation"]);
     expect(step.kind, JSON.stringify(step)).toBe("print");
     const message = String(step.message);
-    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("code-generation", "alpha")]);
-    expect(named(segment(message, EVERY_FROM)), message).toEqual([recompose("code-generation")]);
+    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("code-generation", "alpha", lastMessageId(proj))]);
+    expect(named(segment(message, EVERY_FROM)), message).toEqual([recompose("code-generation", lastMessageId(proj))]);
     expect(message).toContain(
       '"Skipped Code Generation for the alpha Unit; the other Units still get it. It can still be run for that Unit with ' +
         '`/aidlc --stage code-generation --unit alpha`." and re-run `next`',
@@ -304,9 +316,10 @@ describe("a skip the person asks for on a team main that works every Unit itself
     const proj = walk(["alpha", "beta"]);
     const step = next(proj, ["--skip", "code-generation"]);
     const message = String(step.message);
-    expect(message).toContain('"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts."');
+    // The every-Unit line names the later stages that normally use the step's documents (t-skip-undo-window).
+    expect(message).toContain(`"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts. ${CODE_READERS}"`);
     expect(message).toContain(
-      "If they later ask to undo skipping it for every Unit, run `bun .claude/tools/aidlc.ts engine recompose --add code-generation`.",
+      `If they later ask to undo skipping it for every Unit, run \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine recompose --add code-generation")}\`.`,
     );
     const replanned = runNamed(proj, recompose("code-generation"));
     expect(replanned.status, replanned.out).toBe(0);
@@ -321,8 +334,8 @@ describe("a skip the person asks for on a team main that works every Unit itself
     const message = String(step.message);
     // Never the plan change recompose refuses for the current stage.
     expect(message).not.toContain("engine recompose --skip functional-design");
-    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("functional-design", "alpha")]);
-    expect(named(segment(message, EVERY_FROM)), message).toEqual([report("functional-design")]);
+    expect(named(segment(message, ONLY, EVERY_FROM)), message).toEqual([report("functional-design", "alpha", lastMessageId(proj))]);
+    expect(named(segment(message, EVERY_FROM)), message).toEqual([report("functional-design", undefined, lastMessageId(proj))]);
     expect(message).toContain(
       '"Skipped Functional Design for the alpha Unit; the other Units still get it. It can still be run for that Unit with ' +
         '`/aidlc --stage functional-design --unit alpha`."',
@@ -373,7 +386,7 @@ describe("a skip the person asks for on a team main that works every Unit itself
     expect(message).toContain(
       '"Code Generation can be skipped for one Unit while that Unit is working on it; the alpha Unit is on Functional Design now."',
     );
-    expect(message).toContain('"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts."');
+    expect(message).toContain(`"Skipped Code Generation for every Unit from here. You can undo that until Build and Test starts. ${CODE_READERS}"`);
   });
 
   test("a Unit waiting at its team approval: a later step for that Unit only is answered with where it stands", () => {
@@ -402,7 +415,7 @@ describe("a jump that names one Unit on a team main that works every Unit itself
     const message = String(back.message);
     expect(message).not.toContain("can only be reopened for every unit");
     expect(commands(back)[0], message).toBe(
-      "bun .claude/tools/aidlc-jump.ts reopen --target code-generation --stages code-generation --units alpha --scope feature",
+      withCopyLaunchOptions("bun .claude/tools/aidlc-jump.ts reopen --target code-generation --stages code-generation --units alpha --scope feature"),
     );
     expect(message).toContain('tell the person in one line: "Reopened Code Generation for unit alpha."');
     // On a team main a jump for every Unit is not a reopen (it is the plain
@@ -425,10 +438,10 @@ describe("a jump that names one Unit on a team main that works every Unit itself
     const back = backTo(proj, "code-generation", "alpha");
     const message = String(back.message);
     const [pause, reopen] = commands(back);
-    expect(pause, message).toStartWith("bun .claude/tools/aidlc-state.ts unit pause --stage functional-design --unit beta ");
+    expect(pause, message).toStartWith(withCopyLaunchOptions("bun .claude/tools/aidlc-state.ts unit pause --stage functional-design --unit beta "));
     expect(pause).toEndWith("--set-aside-for alpha");
     expect(reopen).toBe(
-      "bun .claude/tools/aidlc-jump.ts reopen --target code-generation --stages code-generation --units alpha --scope feature",
+      withCopyLaunchOptions("bun .claude/tools/aidlc-jump.ts reopen --target code-generation --stages code-generation --units alpha --scope feature"),
     );
     expect(message).toContain(
       '"Paused unit beta at Functional Design and reopened Code Generation for unit alpha. You can pick beta up again any time."',
@@ -486,24 +499,25 @@ describe("a jump that names one Unit on a team main that works every Unit itself
   test("with approvals after every stage, a Unit at its approval of the step it names reopens it, not the approval again", () => {
     const proj = walk(["alpha", "beta"], 1, "per-stage");
     const back = backTo(proj, "functional-design", "alpha");
-    expect(commands(back)[0], String(back.message)).toBe(
+    expect(commands(back)[0], String(back.message)).toBe(withCopyLaunchOptions(
       "bun .claude/tools/aidlc-jump.ts reopen --target functional-design " +
         "--stages functional-design,nfr-requirements,nfr-design,infrastructure-design,code-generation --units alpha --scope feature",
-    );
+    ));
     expect(String(back.message)).toContain('"Reopened Functional Design for unit alpha."');
     expect(runNamed(proj, commands(back)[0]).status).toBe(0);
     const at = next(proj);
     expect(`${at.kind} ${at.stage}/${at.unit} ${at.gate ?? false}`, JSON.stringify(at)).toBe("run-stage functional-design/alpha false");
   });
 
-  // A jump that names no Unit, or asks for every Unit, is not read on the team walk.
+  // A jump that names no Unit, or asks for every Unit, back to a step alpha
+  // finished is not a reopen on the team walk: it goes as the plain jump.
   test("a jump naming no Unit, or every Unit, goes as it does without a Unit named", () => {
     for (const args of [["--stage", "nfr-design"], ["--stage", "nfr-design", "--every-unit"]]) {
       const proj = walk(["alpha", "beta"]);
       const step = next(proj, args);
       expect(String(step.message), JSON.stringify(step)).not.toContain("aidlc-jump.ts reopen");
       expect(commands(step)[0], JSON.stringify(step)).toBe(
-        "bun .claude/tools/aidlc-jump.ts execute --target nfr-design --direction forward --scope feature",
+        withCopyLaunchOptions("bun .claude/tools/aidlc-jump.ts execute --target nfr-design --direction forward --scope feature"),
       );
     }
   });
@@ -515,5 +529,76 @@ describe("a jump that names one Unit on a team main that works every Unit itself
     ]);
     expect(res.status, res.out).toBe(0);
     expect(res.out).toContain("gamma is not one of this work's units (alpha, beta). Which one did you mean?");
+  });
+});
+
+// A forward jump on a team main that works every Unit itself moves only the
+// Unit in flight on, as on the solo walk: no step is marked skipped for
+// every Unit, so a later Unit still starts at its own first step.
+describe("a forward jump on a team main that works every Unit itself", () => {
+  const stageWideSkips = (proj: string): string[] =>
+    (readFileSync(stateFile(proj), "utf-8").match(/^- \[S\] (functional-design|nfr-requirements|nfr-design|infrastructure-design|code-generation)\b/gm) ?? []);
+  const jumped = (proj: string): number => readAuditShardEvents(proj).filter((row) => row.event === "STAGE_JUMPED").length;
+
+  test("before alpha has written anything: only alpha skips its design steps, and beta starts at Functional Design", () => {
+    const proj = walk(["alpha", "beta"], false);
+    const step = next(proj, ["--stage", "code-generation"]);
+    expect(commands(step)[0], JSON.stringify(step)).toBe(withCopyLaunchOptions(
+      "bun .claude/tools/aidlc-jump.ts execute --target code-generation --direction forward --units alpha " +
+        "--stages functional-design,nfr-requirements,nfr-design,infrastructure-design --scope feature",
+    ));
+    const ran = runNamed(proj, commands(step)[0]);
+    expect(ran.status, ran.out).toBe(0);
+    expect(stageWideSkips(proj)).toEqual([]);
+    expect(jumped(proj)).toBe(0);
+    for (const stage of Object.keys(DESIGN)) expect(unitSkips(proj, stage), stage).toEqual(["alpha"]);
+    const at = next(proj);
+    expect(`${at.stage}/${at.unit}`, JSON.stringify(at)).toBe("code-generation/alpha");
+    // alpha's Code Generation is left out here (skipped for alpha), so the walk
+    // reaches alpha's approval and then the next Unit.
+    expect(runNamed(proj, report("code-generation", "alpha")).status).toBe(0);
+    approveAlpha(proj, "code-generation");
+    const beta = next(proj);
+    expect(`${beta.stage}/${beta.unit}`, JSON.stringify(beta)).toBe("functional-design/beta");
+  });
+
+  test("alpha waiting at its Functional Design approval: alpha skips the steps after it, and the approval stays", () => {
+    const proj = walk(["alpha", "beta"], 1, "per-stage");
+    const step = next(proj, ["--stage", "code-generation"]);
+    expect(commands(step)[0], JSON.stringify(step)).toBe(withCopyLaunchOptions(
+      "bun .claude/tools/aidlc-jump.ts execute --target code-generation --direction forward --units alpha " +
+        "--stages nfr-requirements,nfr-design,infrastructure-design --scope feature",
+    ));
+    const ran = runNamed(proj, commands(step)[0]);
+    expect(ran.status, ran.out).toBe(0);
+    expect(stageWideSkips(proj)).toEqual([]);
+    expect(unitSkips(proj, "functional-design")).toEqual([]);
+    approveAlpha(proj, "functional-design");
+    const at = next(proj);
+    expect(`${at.stage}/${at.unit}`, JSON.stringify(at)).toBe("code-generation/alpha");
+  });
+
+  test("a jump to the step alpha is on lands there with nothing skipped", () => {
+    const proj = walk(["alpha", "beta"], 2);
+    const before = readFileSync(stateFile(proj), "utf-8");
+    const step = next(proj, ["--stage", "nfr-design"]);
+    expect(`${step.stage}/${step.unit}`, JSON.stringify(step)).toBe("nfr-design/alpha");
+    expect(String(step.message ?? "")).not.toContain("aidlc-jump.ts execute");
+    expect(readFileSync(stateFile(proj), "utf-8")).toBe(before);
+    expect(jumped(proj)).toBe(0);
+  });
+
+  test("a jump asked for every Unit stays stage-wide: every Unit skips the steps", () => {
+    const proj = walk(["alpha", "beta"], 1, "per-stage");
+    const step = next(proj, ["--stage", "code-generation", "--every-unit"]);
+    const named = commands(step).find((command) => command.includes("aidlc-jump.ts execute"));
+    expect(named ?? "", JSON.stringify(step)).not.toContain("--units");
+    if (named !== undefined) {
+      const ran = runNamed(proj, named);
+      expect(ran.status, ran.out).toBe(0);
+    }
+    expect(jumped(proj)).toBe(1);
+    expect(stageWideSkips(proj).length, JSON.stringify(step)).toBeGreaterThan(0);
+    for (const stage of Object.keys(DESIGN)) expect(unitSkips(proj, stage), stage).toEqual([]);
   });
 });

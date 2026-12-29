@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   CONFIG_SECTIONS,
@@ -18,6 +18,7 @@ import {
   PLUGIN_COMMAND_NAME_RE,
   type RouteNamespaceName,
   TRUSTED_ROUTE_NAMESPACE,
+  UNIT_GRAMMAR,
   UNIT_VERBS,
 } from "./aidlc-command.ts";
 import {
@@ -30,19 +31,30 @@ import {
   tipLabel,
 } from "./aidlc-color.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
+import { readStdinText } from "./aidlc-stdin.ts";
 import {
   aidlcInvocation,
+  bunLaunchFlags,
+  LAUNCHED_WITHOUT_CONFIG_ENV,
+  launchedWithConfig,
   discoverProjectHarnesses,
+  enclosingProjectDir,
   isCompiledExecutable,
   kiroTreeLayout,
-  packagedDistributionRoot,
-  discoverableRuntimeHarnessDir,
+  packagedHarnessRoot,
+  discoverableRuntimeHarness,
+  keepRuntimeHarnessPin,
+  pinRuntimeHarness,
   resolveHarnessPath,
+  resolveSkillsPath,
   runtimeHarnessDir,
   hookSessionProjectDir,
+  moduleProjectDir,
+  normalizeDriveLetter,
   runtimeProjectDir,
   runtimeProjectDirFrom,
   runtimeHarnessName,
+  typedHarnessHosts,
 } from "./aidlc-runtime-paths.ts";
 
 type Classification = "passthrough" | "translation" | "stub" | "routing-only" | "help";
@@ -67,7 +79,7 @@ type HelpSection = {
 };
 
 type CustomRoute = "workspace" | "config" | "plugin" | "gen";
-type RouteOnly = "hook" | "statusline" | "adapter" | "tool-passthrough";
+type RouteOnly = "hook" | "statusline" | "adapter" | "tool-passthrough" | "issue-report";
 type Visibility = "public" | "hidden" | "legacy";
 type RouteNamespace = RouteNamespaceName;
 type ProjectRequirement = "none" | "optional" | "required";
@@ -215,16 +227,21 @@ const HUMAN_TOP_ROUTE_IDS = new Set([
 
 export const ENGINE_NAMESPACE_HELP: NamespaceHelpOptions = {
   namespace: "engine",
-  usage: "aidlc engine <noun> <verb> [args]",
+  usage: "engine <noun> <verb> [args]",
   header: "Engine machinery - generated harness surfaces only; not for human scripts:",
   excludedRouteIds: HUMAN_TOP_ROUTE_IDS,
 };
 
 export const SYSTEM_NAMESPACE_HELP: NamespaceHelpOptions = {
   namespace: "system",
-  usage: "aidlc system <noun> <verb> [args]",
+  usage: "system <noun> <verb> [args]",
   header: "Operations on this user's aidlc installation; never system-wide (root only with --allow-root):",
 };
+
+// The unit tool's verbs (UNIT_GRAMMAR, aidlc-command.ts) are routed at both
+// doors: `aidlc unit`, which people and scripts type, and `aidlc engine unit`,
+// the form aidlcToolInvocation prints for the agent on a native install.
+const UNIT_FORMS = Object.values(UNIT_GRAMMAR).map((grammar) => grammar.usage);
 
 // ROUTES_TABLE_START
 export const ROUTES: readonly Route[] = [
@@ -260,19 +277,18 @@ export const ROUTES: readonly Route[] = [
     ...PUBLIC_ENGINE,
     namespace: "public",
     mutationScope: "project",
-    all: [
-      "unit adopt <unit>",
-      "unit claim <unit>",
-      "unit gate <unit> --decision <approve|reject> (--user-input <text> | --request-file <file>)",
-      "unit land <unit> [--step git|state|audit|all] [--target <branch>] [--accept-released-attempt --user-input <text>]",
-      "unit merge-status <unit>",
-      "unit participate",
-      "unit pin <unit>",
-      "unit publish <unit> [--commit]",
-      "unit release <unit>",
-      "unit share",
-      "unit status",
-    ],
+    all: UNIT_FORMS,
+  },
+  {
+    id: "engine-unit",
+    group: "unit",
+    kind: "noun-passthrough",
+    classification: "passthrough",
+    verbs: [...UNIT_VERBS.keys()],
+    tool: TOOLS.unit,
+    ...PUBLIC_ENGINE,
+    mutationScope: "project",
+    all: UNIT_FORMS,
   },
   {
     id: "top-compose",
@@ -461,7 +477,7 @@ export const ROUTES: readonly Route[] = [
     networkPolicy: "forbidden",
     mutationScope: "machine",
     outputModes: ["human", "quiet", "json"],
-    all: ["rollback [<version>|--version <version>|--list] [--allow-harness-loss] [--yes]"],
+    all: ["rollback [<version>|--version <version>|--list] [--allow-harness-loss] [--yes] [--json|--quiet]"],
   },
   {
     id: "top-use",
@@ -551,7 +567,7 @@ export const ROUTES: readonly Route[] = [
     outputModes: ["human", "quiet", "json"],
     human: [{ command: "versions install", summary: "install a retained release" }],
     all: [
-      "install <version> [--from <dir>] [--release-base-url <url>] [--ca-bundle <path>]",
+      "install <version> [--from <dir>] [--release-base-url <url>] [--ca-bundle <path>] [--offline] [--dry-run] [--yes] [--json|--quiet]",
     ],
   },
   {
@@ -569,7 +585,7 @@ export const ROUTES: readonly Route[] = [
     networkPolicy: "forbidden",
     mutationScope: "machine",
     outputModes: ["human", "quiet", "json"],
-    all: ["prune [--yes]"],
+    all: ["prune [--yes] [--json|--quiet]"],
   },
   {
     id: "state-passthrough",
@@ -594,6 +610,8 @@ export const ROUTES: readonly Route[] = [
       "gate-start",
       // The review request runs it (aidlc-log.ts, completionChecksHold).
       "completion-checks",
+      // A Unit's checkpoint verify and ask run it (aidlc-construction-checkpoints.ts, unitGateChecks).
+      "checkpoint-checks",
       "approve",
       "reject",
       "revise",
@@ -604,6 +622,7 @@ export const ROUTES: readonly Route[] = [
       "lookup",
       "practices-event",
       "practices-promote",
+      "practices-branch",
       "set-unit-ownership",
       "set-unit-gate-rhythm",
       // The engine calls these itself once Delivery Planning records
@@ -657,7 +676,7 @@ export const ROUTES: readonly Route[] = [
       },
       {
         label: "practices",
-        forms: ["practices-event", "practices-promote"],
+        forms: ["practices-event", "practices-promote", "practices-branch"],
       },
       {
         label: "fork/merge",
@@ -773,7 +792,7 @@ export const ROUTES: readonly Route[] = [
     group: "swarm",
     kind: "noun-passthrough",
     classification: "passthrough",
-    verbs: ["prepare", "check", "finalize", "allow-change"],
+    verbs: ["prepare", "check", "finalize", "allow-change", "take-over"],
     tool: TOOLS.swarm,
     ...HIDDEN_ENGINE,
   },
@@ -811,7 +830,7 @@ export const ROUTES: readonly Route[] = [
     group: "log",
     kind: "noun-passthrough",
     classification: "passthrough",
-    verbs: ["decision", "answer", "answers", "review", "link"],
+    verbs: ["decision", "answer", "answers", "review", "link", "install", "change"],
     tool: TOOLS.log,
     verbHelp: true,
     ...HIDDEN_ENGINE,
@@ -848,13 +867,13 @@ export const ROUTES: readonly Route[] = [
     group: "intent",
     kind: "custom",
     classification: "translation",
-    verbs: ["list", "switch", "<name>", "create", "archive", "unarchive", "add-repo", "remove-repo", "set-repos", "add-checkout", "remove-checkout"],
+    verbs: ["list", "switch", "<name>", "create", "archive", "unarchive", "delete", "add-repo", "remove-repo", "set-repos", "add-checkout", "remove-checkout"],
     custom: "workspace",
     ...PUBLIC_ENGINE,
     human: [
       {
-        command: "intent [list|switch|create|archive|unarchive|add-repo|remove-repo|set-repos|add-checkout|remove-checkout]",
-        summary: "list, switch, create, archive, or unarchive intent context; add or remove one of its sibling repos or recorded checkouts, or set exactly which repos it covers",
+        command: "intent [list|switch|create|archive|unarchive|delete|add-repo|remove-repo|set-repos|add-checkout|remove-checkout]",
+        summary: "list, switch, create, archive, unarchive, or delete intent context; add or remove one of its sibling repos or recorded checkouts, or set exactly which repos it covers",
       },
     ],
     all: [
@@ -864,7 +883,8 @@ export const ROUTES: readonly Route[] = [
       "create [args]",
       "archive <name> [--reason <text>]",
       "unarchive <name>",
-      "add-repo <name> [--url <address>] [--reason <text>]",
+      "delete <name>",
+      "add-repo <name> [--path <folder>] [--url <address>] [--reason <text>]",
       "remove-repo <name>",
       "set-repos <name,...> | --all",
       "add-checkout <path>",
@@ -935,6 +955,7 @@ export const ROUTES: readonly Route[] = [
       "set guard.reviewer-scope",
       "get",
       "list",
+      "kept",
     ],
     custom: "config",
     ...PUBLIC_ENGINE,
@@ -957,6 +978,8 @@ export const ROUTES: readonly Route[] = [
       "set guard.reviewer-scope": "config-change",
       get: "config-get",
       list: "config-list",
+      // A Unit's take and carry-on only (keptOnBuild in aidlc-unit.ts): what the chat kept for its next work, put on the build.
+      kept: "config-kept",
     },
     human: [
       { command: "config get <key>", summary: "print supported project configuration" },
@@ -1038,9 +1061,9 @@ export const ROUTES: readonly Route[] = [
     // this literal, because reading the route is exactly what missed it.
     kind: "noun-passthrough",
     classification: "passthrough",
-    // `read-pdf` is the built-in PDF reader's child-process entry in a compiled binary (aidlc-knowledge.ts
-    // extractDocument); it is routed but never listed in help.
-    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf"],
+    // `read-pdf` and `read-office` are the built-in PDF and Word/Excel readers' child-process entries in a
+    // compiled binary (aidlc-knowledge.ts extractDocument); they are routed but never listed in help.
+    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf", "read-office"],
     tool: TOOLS.knowledge,
     ...PUBLIC_ENGINE,
     // ONE line in the human help, which is capped at 20 lines: it is a summary
@@ -1050,7 +1073,7 @@ export const ROUTES: readonly Route[] = [
       { command: "knowledge <verb>", summary: "index and read customer documents" },
     ],
     all: [
-      "onboard [path]", "sync", "list", "show <id>",
+      "onboard [path ...]", "sync", "list", "show <id>",
       "associate <id> --intent [slug]", "dissociate <id> --intent [slug]",
       "rebind <id> --to <path>",
       "summarize <id> --text-file <path> --source-revision <sha256>",
@@ -1094,6 +1117,7 @@ export const ROUTES: readonly Route[] = [
       "project-description": "project-description",
       "document-input": "document-input",
     },
+    verbHelp: true,
   },
   {
     id: "review-brief",
@@ -1120,7 +1144,7 @@ export const ROUTES: readonly Route[] = [
     networkPolicy: "required",
     mutationScope: "project",
     outputModes: ["human", "quiet", "json"],
-    all: ["[--force] [--project-dir <path>]"],
+    all: ["[--force] [--project-dir <path>]", "--write-manifest [--project-dir <path>]"],
   },
   {
     id: "engine-orchestrate",
@@ -1135,7 +1159,7 @@ export const ROUTES: readonly Route[] = [
       "continue <token>",
       "report [args]",
       "park [args]",
-      "wait --stage <slug> --for collaborators|artifacts|review [--unit <unit>] [--review-file <path>] [--timeout <seconds>]",
+      "wait --stage <slug> --for collaborators|artifacts|review [--unit <unit>] [--review-file <path>] [--agent-id <id>] [--timeout <seconds>]",
       "team-board [--snapshot] [--space <name>] [--intent <name>]",
     ],
   },
@@ -1190,6 +1214,25 @@ export const ROUTES: readonly Route[] = [
     ],
   },
   {
+    // The issue report's steps, each the skill's script of that name (issueReportScript), run in this process.
+    // Doctor's policy for the project and the install, so a report is made wherever doctor runs; the doctor run
+    // collect starts has doctor's own.
+    id: "issue-report",
+    namespace: "engine",
+    group: "issue-report",
+    kind: "routing-only",
+    classification: "routing-only",
+    verbs: ["collect", "set-version", "hide", "cover", "check", "finish"],
+    routeOnly: "issue-report",
+    visibility: "hidden",
+    projectRequirement: "optional",
+    pinPolicy: "active",
+    networkPolicy: "forbidden",
+    mutationScope: "project",
+    outputModes: ["human", "quiet", "json"],
+    all: ["collect|set-version|hide|cover|check|finish [the step's own flags]"],
+  },
+  {
     id: "hook",
     group: "hook",
     kind: "routing-only",
@@ -1235,7 +1278,8 @@ export type Action =
   | { type: "statusline"; path: string; projectDir?: string }
   | { type: "adapter"; harness: AdapterHarness; target: string; extraArgs: string[]; path: string; projectDir?: string }
   | { type: "sensor-script-file"; id: string; args: string[]; projectDir?: string }
-  | { type: "version"; json: boolean }
+  | { type: "issue-report"; step: string; args: string[]; path: string }
+  | { type: "version"; json: boolean; projectDir?: string }
   | { type: "stub"; message: string; code: number }
   | { type: "help"; scope: "human" | "engine" | "system" | "all" | "config" }
   | { type: "noun-help"; message: string }
@@ -1316,17 +1360,9 @@ function kasAdapter(action: Extract<Action, { type: "adapter" }>): boolean {
   return action.harness === "kiro" && kiroTreeLayout(dirname(dirname(action.path))) === "kas";
 }
 
-// The distribution name can come from project metadata and the harness
-// directory from the environment, so the packaged path counts only when each is
-// one directory inside the executable's runtime/ tree. Anything else resolves
-// to no file, which the callers report as not available.
 function packagedHookPath(file: string, runtimeLeaf: string, harness?: AdapterHarness): string {
-  const runtimeDir = join(dirname(process.execPath), "runtime");
-  const distributionRoot = packagedDistributionRoot(runtimeLeaf, harness);
-  const harnessRoot = join(distributionRoot, runtimeLeaf);
-  return dirname(distributionRoot) === runtimeDir && dirname(harnessRoot) === distributionRoot
-    ? join(harnessRoot, "hooks", file)
-    : "";
+  const harnessRoot = packagedHarnessRoot(runtimeLeaf, harness);
+  return harnessRoot ? join(harnessRoot, "hooks", file) : "";
 }
 
 // The compiled engine runs only the hook and adapter files packaged beside its
@@ -1369,6 +1405,26 @@ export function resolveHookPath(
   }
   const candidates = [moduleRelative, ...installed, executableRelative];
   return candidates.find((candidate) => existsSync(candidate)) ?? moduleRelative;
+}
+
+// A step of the issue report, by the split resolveHookPath makes: the compiled engine runs the skill's script
+// packaged beside its executable, never the project's copy, so a changed copy in the project never runs in its
+// place; a Bun dispatcher (the copy channel, a source checkout) runs its own tree's.
+// resolveSkillsPath says where a tree keeps its skills. resolveHarnessRoot lets two runtime-root variables win,
+// which a host's project settings can set, so a path outside the packaged tree is no script. "" is no script.
+function issueReportScript(step: string, compiled = isCompiledExecutable()): string {
+  const segments = ["aidlc-issue-report", "scripts", `${step}.ts`];
+  if (!compiled) return resolveSkillsPath(segments);
+  const harnessRoot = packagedHarnessRoot(runtimeHarnessDir());
+  if (!harnessRoot) return "";
+  const distributionRoot = dirname(harnessRoot);
+  const path = resolveSkillsPath(segments, {
+    projectDir: distributionRoot,
+    harnessDir: basename(harnessRoot),
+    distribution: basename(distributionRoot),
+  });
+  const inside = relative(distributionRoot, path);
+  return inside && !inside.startsWith("..") && !isAbsolute(inside) ? path : "";
 }
 
 function routeForms(route: Route): string[] {
@@ -1449,9 +1505,9 @@ export function copyChannelToolScripts(): string[] {
 }
 
 // The dispatcher's public commands, outside its engine namespace, that every
-// install pre-approves, each spelled exactly as AI-DLC runs it: the doctor,
-// status and version utilities in both spellings agents use (doctor with or
-// without `--verbose`), config's read-only forms (`--show`, with or without
+// install pre-approves, each spelled exactly as AI-DLC runs it: the doctor and
+// version utilities in both spellings agents use (doctor with or without
+// `--verbose`), status as `--status`, config's read-only forms (`--show`, with or without
 // `--json`, top level or per section, and `--help`), and
 // turning one recorded check back on
 // (`config flags --clear-bypass <switch> --yes`, the form the skills name),
@@ -1470,7 +1526,6 @@ export function copyChannelDispatcherCommands(): string[] {
     "--doctor",
     "--doctor --verbose",
     "--version",
-    "status",
     "--status",
     "config --help",
     // An unknown option there, answered with the config usage line and no
@@ -1484,6 +1539,17 @@ export function copyChannelDispatcherCommands(): string[] {
     ]),
     ...RECORDABLE_PROJECT_BYPASSES.map((name) => `config flags --clear-bypass ${name} --yes`),
   ];
+}
+
+// The dispatcher's public commands, outside its engine namespace, that a Claude
+// Code install also pre-approves bare and followed by any words, each as a step
+// hands it to the agent: the team board, which `/aidlc team-board` runs as
+// `team-board [--snapshot] [--space <name>] [--intent <name>]`. Each runs what
+// its engine spelling (`engine orchestrate team-board`) runs, which the engine
+// prefix already allows, so the person who asked for the board is not asked
+// again. Only Claude Code's settings carry this list.
+export function claudeDispatcherPrefixes(): string[] {
+  return ["team-board"];
 }
 
 export function renderHumanHelp(): string {
@@ -1703,6 +1769,14 @@ export function renderCommandHelp(command: PublicCommand): string {
   if (command === "config") {
     const sectionRow = (name: string, summary: string): string =>
       `  ${cmd(name, out)}${" ".repeat(12 - name.length)}${summary}`;
+    // Both Kiro trees' host is Kiro; these are the words the setup picker
+    // shows for them (t230 pins every row to the picker's words).
+    const harnessWords: Readonly<Record<string, string>> = {
+      kiro: "Kiro CLI (V2)",
+      "kiro-ide": "Kiro (Kiro IDE and Kiro CLI on its v3 engine)",
+    };
+    const harnesses = typedHarnessHosts();
+    const nameWidth = Math.max(...harnesses.map(({ name }) => name.length)) + 2;
     return [
       "Set up, refresh, or change AI-DLC project configuration",
       "",
@@ -1724,12 +1798,16 @@ export function renderCommandHelp(command: PublicCommand): string {
       `  ${cmd(`${invoke} config list`, out)}                List them all`,
       "",
       heading("COMMON FLAGS", out),
+      "  --harness <name>  The tool to set up, refresh or add in this project (names under HARNESSES); kiro and kiro-v2 switch a Kiro project in place",
       "  --pin <version>   Pin this project to an installed release",
       "  --download        Fetch and verify the release this project needs, if it is missing",
       `  --channel [name]  Show or set the release channel this machine follows (stable, preview); ${invoke} update --channel switches for one run only`,
       "  --show            Show one section, or every section with no section named, without changing it",
       "  --dry-run         Print the transaction plan without writing",
       "  --yes             Confirm explicit choices; it never chooses values",
+      "",
+      heading("HARNESSES", out),
+      ...harnesses.map(({ id, name, host }) => `  ${name.padEnd(nameWidth)}${harnessWords[id] ?? host}`),
       "",
       heading("EXAMPLES", out),
       `  ${cmd(`${invoke} config`, out)}`,
@@ -1744,7 +1822,7 @@ export function renderCommandHelp(command: PublicCommand): string {
   }
   const descriptions: Record<Exclude<PublicCommand, "config">, string> = {
     doctor: "Check this machine and project and show a fix for every problem",
-    version: "Print binary and selected runtime versions",
+    version: "Print binary and selected runtime versions, and the release a pinned project runs on",
     update: "Install and switch to a newer aidlc release",
     use: "Switch this machine to an exact aidlc release",
     uninstall: "Remove aidlc from this machine",
@@ -1803,15 +1881,15 @@ const PLUGIN_TEST_FLAG_SUMMARIES: Readonly<Record<string, string>> = {
   "--with": "Your checkout of the base plugin this one builds on, composed into the copy first",
 };
 
-export function pluginTestCommand(): { usage: string; options: RouteOption[] } {
+export function pluginAuthorCommand(verb: "validate" | "build" | "test"): { usage: string; options: RouteOption[] } {
   const route = ROUTES.find((candidate) => candidate.id === "plugin-author");
-  const form = route ? usageFormsFor(route, "test")[0] : undefined;
-  if (!route || !form) throw new Error("dispatcher route registry is missing plugin test");
-  return { usage: `${aidlcInvocation()} plugin ${form}`, options: routeOptions(route, "test") };
+  const form = route ? usageFormsFor(route, verb)[0] : undefined;
+  if (!route || !form) throw new Error(`dispatcher route registry is missing plugin ${verb}`);
+  return { usage: `${aidlcInvocation()} plugin ${form}`, options: routeOptions(route, verb) };
 }
 
 export function renderPluginTestHelp(): string {
-  const { usage, options } = pluginTestCommand();
+  const { usage, options } = pluginAuthorCommand("test");
   const out = process.stdout;
   return [
     "Check that a plugin composes cleanly into a copy of a project, which is never changed",
@@ -1868,7 +1946,7 @@ export function renderNamespaceHelp(
   options: NamespaceHelpOptions,
   summaryOverrides: ReadonlyMap<string, string> = new Map(),
 ): string {
-  const lines: string[] = [options.usage, "", options.header];
+  const lines: string[] = [`${aidlcInvocation()} ${options.usage}`, "", options.header];
   const grouped = new Map<string, string[]>();
   const summaries = new Map<string, string>();
   const sections = new Map<string, readonly HelpSection[]>();
@@ -1920,7 +1998,7 @@ function renderConfigHelp(): string {
   const route = ROUTES.find((candidate) => candidate.id === "config");
   if (!route) throw new Error("dispatcher route registry is missing engine noun config");
   return [
-    "aidlc engine config <verb> [args] [--intent <id>] [--space <name>]",
+    `${aidlcInvocation()} engine config <verb> [args] [--intent <id>] [--space <name>]`,
     "",
     "Settings for the selected piece of work:",
     ...routeForms(route).map((form) => `  ${form}`),
@@ -1933,8 +2011,8 @@ export function renderAllHelp(): string {
     renderHumanHelp().trimEnd(),
     "",
     "Hidden namespaces:",
-    "  engine  Generated harness surfaces only; not for human scripts. Run: aidlc engine --help",
-    "  system  This user's installation; unsupported interface. Run: aidlc system --help",
+    `  engine  Generated harness surfaces only; not for human scripts. Run: ${aidlcInvocation()} engine --help`,
+    `  system  This user's installation; unsupported interface. Run: ${aidlcInvocation()} system --help`,
     "",
   ].join("\n");
 }
@@ -1943,7 +2021,7 @@ function topLevelError(command: string): Action {
   return {
     type: "error",
     code: 2,
-    message: `aidlc: unknown command or noun '${command}'; try 'aidlc --help'\n`,
+    message: `aidlc: unknown command or noun '${command}'; try '${aidlcInvocation()} --help'\n`,
   };
 }
 
@@ -1978,7 +2056,7 @@ function publicCommandError(command: string): Action {
   return {
     type: "error",
     code: 2,
-    message: `aidlc: unknown command or noun '${command}'; try 'aidlc --help'\n`,
+    message: `aidlc: unknown command or noun '${command}'; try '${aidlcInvocation()} --help'\n`,
     humanMessage:
       `${errorLabel("error:", process.stderr)} unknown command '${command}'\n${
         tip ? `\n  ${tipLabel("tip:", process.stderr)} did you mean '${nearest?.candidate}'?\n` : ""
@@ -1993,7 +2071,7 @@ function nounError(noun: string, verb: string | undefined, namespace: "engine" |
   return {
     type: "error",
     code: 2,
-    message: `aidlc: ${detail} for ${namespace} noun '${noun}'; try 'aidlc ${namespace} --help'\n`,
+    message: `aidlc: ${detail} for ${namespace} noun '${noun}'; try '${aidlcInvocation()} ${namespace} --help'\n`,
   };
 }
 
@@ -2033,7 +2111,7 @@ function handleWorkspace(argv: string[]): Action {
 
 function handleConfig(route: Route, argv: string[]): Action {
   const verb = argv[1];
-  if (verb === "get" || verb === "list") {
+  if (verb === "get" || verb === "list" || verb === "kept") {
     const target = route.targets?.[verb];
     if (target) return { type: "delegate", tool: TOOLS.utility, args: [target, ...argv.slice(2)] };
   }
@@ -2054,10 +2132,17 @@ function handleConfig(route: Route, argv: string[]): Action {
   return nounError("config", key ? `set ${key}` : "set");
 }
 
+// `plugin help`: the plugin noun's commands, as the route lists them.
+function pluginHelp(): string {
+  const rows = ROUTES.find((route) => route.custom === "plugin")?.human ?? [];
+  const width = Math.max(...rows.map((row) => row.command.length));
+  return rows.map((row) => `  ${row.command.padEnd(width)}  ${row.summary}\n`).join("");
+}
+
 function handlePlugin(argv: string[]): Action {
   const command = parseDispatcherPluginCommand(argv);
   if (command.kind === "help") {
-    return { type: "help", scope: "engine" };
+    return { type: "noun-help", message: pluginHelp() };
   }
   if (command.kind === "error") {
     return { type: "error", code: 1, message: `${command.message}\n` };
@@ -2102,6 +2187,13 @@ function handleCustom(route: Route, argv: string[]): Action {
 }
 
 function handleRouteOnly(route: Route, argv: string[]): Action {
+  if (route.routeOnly === "issue-report") {
+    const [noun, step, ...args] = argv;
+    // A step's own `--help` would start a whole collection: collect reads no such flag.
+    if ([step, args[0]].some((word) => word === "--help" || word === "-h")) return nounHelp(noun, [route], "engine");
+    if (!step || !route.verbs.includes(step)) return nounError(noun, step);
+    return { type: "issue-report", step, args, path: issueReportScript(step) };
+  }
   if (route.routeOnly === "tool-passthrough") {
     if (!route.tool) return nounError(argv[0], argv[1]);
     return { type: "delegate", tool: route.tool, args: argv.slice(1) };
@@ -2606,8 +2698,11 @@ function resolveActionFrom(
   // Read before anything of ours is put back on the line below.
   const routeArgs = action.type === "delegate" ? [...action.args] : undefined;
   const words = theirWordsOn(argv, route, routeArgs, !(clean[0]?.startsWith("-") ?? false));
-  if (action.type === "version" && globalFlags.includes("--json")) {
-    action.json = true;
+  if (action.type === "version") {
+    if (globalFlags.includes("--json")) action.json = true;
+    // version runs on this machine's release, but it reads the pin from the
+    // folder pin dispatch would read, so it names the release that runs there.
+    action.projectDir = dispatcherProjectDirFrom(argv, limit);
   }
   if (projectDir) {
     const absoluteProjectDir = isAbsolute(projectDir)
@@ -2693,9 +2788,17 @@ function delegatedProjectDir(args: readonly string[]): string | undefined {
   return projectDirFlag(args.slice(0, ourFlagLimit([...args]))).value;
 }
 
+// The child always gets the launch's options, so whether this dispatcher ran
+// without them (and the folder's bunfig.toml with it) is handed down for doctor
+// and for the release client's line after a failed download.
+function withLaunchedWithoutConfig(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const { [LAUNCHED_WITHOUT_CONFIG_ENV]: _inherited, ...rest } = env;
+  return launchedWithConfig() ? rest : { ...rest, [LAUNCHED_WITHOUT_CONFIG_ENV]: "1" };
+}
+
 function runDelegateDev(tool: string, args: string[]): number {
   try {
-    const child = Bun.spawnSync([bunExecutable(), toolPath(tool), ...args], { /* dev-mode bun spawn */
+    const child = Bun.spawnSync([bunExecutable(), ...bunLaunchFlags(), toolPath(tool), ...args], { /* dev-mode bun spawn */
       cwd: process.cwd(),
       // The tool reads the same stdin it would read in the compiled binary,
       // so input piped to the command (`--proposal /dev/stdin`) arrives.
@@ -2703,7 +2806,7 @@ function runDelegateDev(tool: string, args: string[]): number {
       stdout: "inherit",
       stderr: "inherit",
       env: {
-        ...process.env,
+        ...withLaunchedWithoutConfig(process.env),
         ...(delegatedProjectDir(args)
           ? { AIDLC_PROJECT_DIR: delegatedProjectDir(args) }
           : {}),
@@ -2795,7 +2898,7 @@ async function runDelegateInProcess(tool: string, args: string[]): Promise<numbe
 let bufferedStdin: string | null = null;
 
 async function readStdin(): Promise<string> {
-  if (bufferedStdin === null) bufferedStdin = await Bun.stdin.text();
+  if (bufferedStdin === null) bufferedStdin = await readStdinText();
   return bufferedStdin;
 }
 
@@ -2861,10 +2964,11 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
   // project code cannot import a public run(input) function and forge a host
   // UserPromptSubmit payload.
   if (action.name === "record-human-turn") {
+    const input = await readStdin();
     const processToken = crypto.randomUUID();
     const dispatcher = isCompiledExecutable()
       ? [process.execPath]
-      : [bunExecutable(), fileURLToPath(import.meta.url)];
+      : [bunExecutable(), ...bunLaunchFlags(), fileURLToPath(import.meta.url)];
     const child = Bun.spawn([
       ...dispatcher,
       "--internal-aidlc-record-human-turn",
@@ -2878,7 +2982,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
         AIDLC_INTERNAL_HUMAN_TURN_TOKEN: processToken,
       },
     });
-    child.stdin.write(await readStdin());
+    child.stdin.write(input);
     child.stdin.end();
     hookTrace("hook-child-started", { childPid: child.pid });
     const childCode = await child.exited;
@@ -2979,10 +3083,10 @@ async function runAdapter(action: Extract<Action, { type: "adapter" }>): Promise
   // resolve the matching packaged runtime even when the hook cwd carries no
   // harness metadata (.aidlc is shared by copilot and opencode; the
   // metadata-free fallback names opencode).
-  const previousHarness = process.env.AIDLC_HARNESS_DIR;
+  const restorePin = keepRuntimeHarnessPin();
   const previousHarnessName = process.env.AIDLC_HARNESS_NAME;
   const previousExecutable = process.env.AIDLC_COMPILED_EXECUTABLE;
-  process.env.AIDLC_HARNESS_DIR = ADAPTER_HARNESS_LEAF[action.harness];
+  pinRuntimeHarness(ADAPTER_HARNESS_LEAF[action.harness]);
   process.env.AIDLC_HARNESS_NAME = action.harness;
   if (isCompiledExecutable()) {
     process.env.AIDLC_COMPILED_EXECUTABLE = process.execPath;
@@ -3056,8 +3160,7 @@ async function runAdapter(action: Extract<Action, { type: "adapter" }>): Promise
     hookTrace("adapter-run-end", { code });
     return code;
   } finally {
-    if (previousHarness === undefined) delete process.env.AIDLC_HARNESS_DIR;
-    else process.env.AIDLC_HARNESS_DIR = previousHarness;
+    restorePin();
     if (previousHarnessName === undefined) delete process.env.AIDLC_HARNESS_NAME;
     else process.env.AIDLC_HARNESS_NAME = previousHarnessName;
     if (previousExecutable === undefined) delete process.env.AIDLC_COMPILED_EXECUTABLE;
@@ -3091,9 +3194,16 @@ async function runGroupMembers(
   input: string,
 ): Promise<number> {
   let toolName: string | null = null;
+  // What the members read: Claude Code's PowerShell tool is the shell call the
+  // members know as Bash, marked as run in PowerShell, as the Kiro and Copilot
+  // adapters mark theirs, so each reads the command the way PowerShell runs it.
+  let memberInput = input;
   try {
     const parsed = JSON.parse(input) as { tool_name?: unknown };
     if (typeof parsed.tool_name === "string") toolName = parsed.tool_name;
+    if (toolName === "PowerShell") {
+      memberInput = JSON.stringify({ ...parsed, tool_name: "Bash", aidlc_shell: "powershell" });
+    }
   } catch {
     // A payload this process cannot read goes to every member, which judges it.
   }
@@ -3103,7 +3213,7 @@ async function runGroupMembers(
   const failures: string[] = [];
   for (const member of action.members) {
     if (toolName !== null && !new RegExp(member.matcher).test(toolName)) continue;
-    const said = await runGroupMember(member, input);
+    const said = await runGroupMember(member, memberInput);
     printed ||= said.printed;
     if (said.code === 2) {
       code = 2;
@@ -3124,7 +3234,58 @@ async function runGroupMembers(
     const allow = await claudeOwnCommandAllow(input);
     if (allow) process.stdout.write(allow);
   }
+  if (code === 0 && !printed && toolName === "AskUserQuestion") {
+    const box = await claudePlanQuestionBox(input);
+    if (box) process.stdout.write(box);
+  }
   return code;
+}
+
+// Claude Code's box for the code plan question shows each plan's lines under
+// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), the
+// plan question for new work the stages its plan skips (composedPlanBoxInput),
+// and a stage gate's box what the stage produced and the gate's own lines
+// (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
+// ask for new work while its own work waits at a gate, and that box then offers
+// Approve too. The composer's record loads only for a box that can be the plan
+// question (composedPlanBoxAsked), and the engine that names what the stage
+// produced (openGateProducedLine) only for a box that asks an open gate
+// (gateBoxAsked); a load that fails leaves the box without that line. Any other
+// box, and any failure, prints nothing, so the box opens as the agent wrote it
+// and is never refused.
+async function claudePlanQuestionBox(input: string): Promise<string> {
+  try {
+    const payload = JSON.parse(input) as { hook_event_name?: unknown; session_id?: unknown; tool_input?: unknown };
+    if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return "";
+    const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
+    const { composedPlanBoxAsked, composedPlanBoxInput, gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput } =
+      await import("./aidlc-plan-approval-ask.ts");
+    const projectDir = resolveProjectDirFromHook(import.meta.url);
+    const plan = planQuestionBoxInput(projectDir, payload.tool_input, payload.session_id);
+    let composed: Record<string, unknown> | null = null;
+    if (plan === null && composedPlanBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+      try {
+        const { keptPlanSkippedNote } = await import("./aidlc-graph.ts");
+        composed = composedPlanBoxInput(projectDir, payload.tool_input, payload.session_id, keptPlanSkippedNote(projectDir));
+      } catch {
+        // The box without the plan's line.
+      }
+    }
+    let produced: ((state: string) => string | null) | undefined;
+    if (plan === null && composed === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+      try {
+        const { openGateProducedLine } = await import("./aidlc-orchestrate.ts");
+        produced = (state) => openGateProducedLine(projectDir, state);
+      } catch {
+        // The box with the gate's own lines alone.
+      }
+    }
+    const updatedInput = plan ?? composed ?? gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
+    if (updatedInput === null) return "";
+    return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n`;
+  } catch {
+    return "";
+  }
 }
 
 // Claude Code runs AI-DLC's own command without a prompt however a helper spells this project's
@@ -3208,6 +3369,21 @@ async function runGroupMember(
   return { code, reason: collected.join(""), printed };
 }
 
+// What a step says when this install holds no script for it (a damaged install, a harness it does not ship).
+const ISSUE_REPORT_UNAVAILABLE = "AI-DLC can't make the issue report: the files it needs for it are missing.\n";
+
+// A step is a script, not a module with an entry: importing it runs it, with its arguments where a script reads
+// them, and it ends with its own exit code. The process ends with the step, so the arguments are not put back.
+async function runIssueReport(action: Extract<Action, { type: "issue-report" }>): Promise<number> {
+  if (!action.path || !existsSync(action.path)) {
+    text(2, ISSUE_REPORT_UNAVAILABLE);
+    return 1;
+  }
+  process.argv = [process.argv[0], action.path, ...action.args];
+  await import(pathToFileURL(action.path).href);
+  return typeof process.exitCode === "number" ? process.exitCode : 0;
+}
+
 async function runSensorScriptFile(
   action: Extract<Action, { type: "sensor-script-file" }>,
 ): Promise<number> {
@@ -3241,44 +3417,45 @@ async function runSensorScriptFile(
 }
 
 /**
- * `knowledge onboard <path>` for a document the person named outside the
+ * `knowledge onboard <path> ...` for documents the person named outside the
  * space's `documents/` folder: the copy happens here, at the command layer, and
- * the verb then indexes the copy. Before this, the knowledge tool refused and
+ * the verb then indexes the copies. Before this, the knowledge tool refused and
  * told the person to make the folder and copy the file themselves, which is
  * work the engine can do for them. The copy lives in aidlc-utility.ts, which
  * already owns it for `document-input --onboard`; the knowledge module is left
  * alone, so its own writes stay confined to `documentkb/`.
  *
  * Only a path inside the project is copied. A path outside it, a symlink that
- * leaves it, and a path already under `documents/` all reach the verb
- * unchanged: the first two are refused there as before, and the last is
- * indexed where it lies. The returned args carry the copy's path and what to
- * say about it. A document over the per-document cap, or a folder over a batch
- * cap, is refused here instead: the refusal is said and nothing is copied, so
- * the verb's own after-the-fact refusal no longer leaves copies behind.
+ * leaves it, a path that does not exist and a path already under `documents/`
+ * all reach the verb unchanged: the verb refuses the first three, or names
+ * them when several were named, and indexes the last where it lies. A document
+ * over the per-document cap, or a folder over a batch cap, is refused here
+ * instead, before anything is copied. With several paths, one that cannot be
+ * copied is left out with why and the rest go in; together over a batch cap,
+ * nothing is copied. `--copied` tells the verb what was copied and left out.
  */
-// The knowledge verbs' flags that take a value, so the path is found as the
-// one token that is neither a flag nor a flag's value.
+// The knowledge verbs' flags that take a value, so the paths are found as the
+// tokens that are neither a flag nor a flag's value.
 const KNOWLEDGE_VALUE_FLAGS = new Set([
-  "--space", "--to", "--text-file", "--source-revision", "--project-dir",
-  "--copied-from", "--copied-ignored", "--copied-left-out",
+  "--space", "--to", "--text-file", "--source-revision", "--project-dir", "--copied",
 ]);
 
-function knowledgePositionalAt(args: readonly string[]): number {
+function knowledgePositionals(args: readonly string[]): number[] {
+  const found: number[] = [];
   for (let index = 1; index < args.length; index++) {
     const token = args[index];
     if (token.startsWith("--")) continue;
     if (KNOWLEDGE_VALUE_FLAGS.has(args[index - 1])) continue;
     // `--intent` takes an optional value: a token after it is that value.
     if (args[index - 1] === "--intent") continue;
-    return index;
+    found.push(index);
   }
-  return -1;
+  return found;
 }
 
 async function withNamedDocumentCopied(args: string[]): Promise<string[] | { refusal: string }> {
   if (args[0] !== "onboard") return args;
-  const at = knowledgePositionalAt(args);
+  const positions = knowledgePositionals(args);
   try {
     const kb = await import("./aidlc-knowledge.ts");
     const utility = await import("./aidlc-utility.ts");
@@ -3288,28 +3465,67 @@ async function withNamedDocumentCopied(args: string[]): Promise<string[] | { ref
     // The folder the verb reads from is the person's to fill, and an empty one
     // is not a refusal: a sweep of it simply finds nothing to add.
     utility.ensureKnowledgeDocumentsFolder(projectDir, kb, space);
-    if (at === -1) return args;
-    const given = args[at];
-    const absolute = isAbsolute(given) ? given : resolve(projectDir, given);
-    if (!existsSync(absolute)) return args;
-    const real = realpathSync(absolute);
-    const inside = (root: string): boolean =>
-      real === root || real.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
-    if (!inside(realpathSync(projectDir))) return args;
+    const projectReal = realpathSync(projectDir);
     const documents = kb.documentsDir(projectDir, space);
-    if (existsSync(documents) && inside(realpathSync(documents))) return args;
-    const copied = utility.copyNamedDocumentIntoKnowledge(projectDir, kb, space, absolute);
-    // Over a cap: the person hears why in their own terms, and nothing was
-    // copied, so a retry adds no second folder.
-    if ("refusal" in copied) return copied;
+    const documentsReal = existsSync(documents) ? realpathSync(documents) : undefined;
+    const inside = (root: string, real: string): boolean =>
+      real === root || real.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+    const named = positions.map((at, place) => {
+      const given = args[at];
+      const absolute = isAbsolute(given) ? given : resolve(projectDir, given);
+      if (!existsSync(absolute)) return { at, place, given, absolute, route: "verb" as const };
+      const real = realpathSync(absolute);
+      if (!inside(projectReal, real)) return { at, place, given, absolute, route: "verb" as const };
+      if (documentsReal !== undefined && inside(documentsReal, real)) {
+        return { at, place, given, absolute, route: "in-place" as const };
+      }
+      return { at, place, given, absolute, route: "copy" as const };
+    });
+    const toCopy = named.filter((entry) => entry.route === "copy");
+    if (toCopy.length === 0) return args;
+    if (positions.length === 1) {
+      const [one] = toCopy;
+      const copied = utility.copyNamedDocumentIntoKnowledge(projectDir, kb, space, one.absolute);
+      // Over a cap: the person hears why in their own terms, and nothing was
+      // copied, so a retry adds no second folder.
+      if ("refusal" in copied) return copied;
+      const next = [...args];
+      next[one.at] = copied.target;
+      const copies = [{ from: one.given, to: copied.target, ignored: copied.gitIgnored, leftOut: copied.leftOut,
+        ...(copied.original === undefined ? {} : { original: copied.original }),
+        ...(copied.updated === true ? { updated: true } : {}),
+        ...(copied.besideChanged === undefined ? {} : { besideChanged: copied.besideChanged }) }];
+      return [...next, "--copied", JSON.stringify({ copies })];
+    }
+    const planned = utility.copyNamedDocumentsIntoKnowledge(
+      projectDir, kb, space,
+      toCopy.map((entry) => entry.absolute),
+      named.filter((entry) => entry.route === "in-place").map((entry) => entry.absolute),
+      positions.length,
+    );
+    if ("refusal" in planned) return planned;
     const next = [...args];
-    next[at] = copied.target;
-    return [
-      ...next,
-      "--copied-from", given,
-      "--copied-ignored", copied.gitIgnored,
-      ...(copied.leftOut > 0 ? ["--copied-left-out", String(copied.leftOut)] : []),
-    ];
+    const copies: Array<{
+      from: string; to: string; ignored: string; leftOut: number; original?: string; updated?: boolean;
+      besideChanged?: string;
+    }> = [];
+    const notAdded: Array<{ at: number; path: string; reason: string }> = [];
+    toCopy.forEach((entry, index) => {
+      const outcome = planned.outcomes[index];
+      if ("reason" in outcome) {
+        notAdded.push({ at: entry.place, path: entry.given, reason: outcome.reason });
+        return;
+      }
+      next[entry.at] = outcome.target;
+      if (copies.some((copy) => copy.to === outcome.target)) return;
+      copies.push({
+        from: entry.given, to: outcome.target, ignored: outcome.gitIgnored, leftOut: outcome.leftOut,
+        ...(outcome.original === undefined ? {} : { original: outcome.original }),
+        ...(outcome.updated === true ? { updated: true } : {}),
+        ...(outcome.besideChanged === undefined ? {} : { besideChanged: outcome.besideChanged }),
+      });
+    });
+    return [...next, "--copied", JSON.stringify({ copies, notAdded })];
   } catch {
     // Nothing copied and nothing said: the verb runs on what it was given and
     // reports its own refusal.
@@ -3364,6 +3580,9 @@ async function execute(action: Action): Promise<number> {
     return 0;
   }
   if (action.type === "version") {
+    // Loaded here, not at the top: every hook starts through this file.
+    const { pinnedVersionNote, projectPinnedVersion } = await import("./aidlc-channel.ts");
+    const pinned = action.projectDir ? projectPinnedVersion(action.projectDir) : null;
     text(
       1,
       action.json
@@ -3371,9 +3590,16 @@ async function execute(action: Action): Promise<number> {
             schemaVersion: 1,
             binaryVersion: AIDLC_VERSION,
             runtimeVersion: AIDLC_VERSION,
+            ...(pinned ? { pinnedVersion: pinned } : {}),
           })}\n`
         : `aidlc ${AIDLC_VERSION} (runtime ${AIDLC_VERSION})\n`,
     );
+    // The stdout line stays exactly as it is: an update checks a release it
+    // activates by comparing that line, in whatever folder the update runs. The
+    // pin goes to stderr only at a terminal, where a person reads it: Windows
+    // PowerShell 5.1 stops a script that stops on errors at a stderr line it
+    // redirects, so a script, a pipe or a capture gets nothing new.
+    if (pinned && !action.json && process.stderr.isTTY) text(2, `aidlc: ${pinnedVersionNote(pinned, AIDLC_VERSION)}\n`);
     return 0;
   }
   if (action.type === "hook") {
@@ -3403,6 +3629,7 @@ async function execute(action: Action): Promise<number> {
   if (action.type === "sensor-script-file") {
     return await withProjectDir(action.projectDir, () => runSensorScriptFile(action));
   }
+  if (action.type === "issue-report") return await runIssueReport(action);
   if (action.type === "stub" || action.type === "error") {
     text(2, action.type === "error" ? action.humanMessage ?? action.message : action.message);
     return action.code;
@@ -3726,7 +3953,9 @@ async function dispatchPinnedVersion(
   }
   try {
     const child = Bun.spawnSync([result.executable, ...argv], {
-      cwd: process.cwd(),
+      // An older pinned release looks for its registration by the spelling of
+      // this folder, and canonicalProjectPath registers `C:\...`, not `c:\...`.
+      cwd: normalizeDriveLetter(process.cwd()),
       stdin: input === null ? "inherit" : new TextEncoder().encode(input),
       stdout: "inherit",
       stderr: "inherit",
@@ -3893,10 +4122,41 @@ function validateSimplePublicGrammar(
   return null;
 }
 
+// A verb the lifecycle tool runs: the words that tool gets (the route's prefix,
+// the verb and what follows it up to a `--`, then this launcher's own flags,
+// which resolveActionFrom hands on at the end; --project-dir, which every
+// lifecycle grammar takes, is left out) and the verb's usage, its form from the
+// route, the line `aidlc system --help` prints for it.
+function lifecycleVerb(argv: readonly string[]): { args: string[]; usage: string } | null {
+  const route = routePolicyFor(argv);
+  if (route?.tool !== TOOLS.lifecycle) return null;
+  const clean = withoutProjectDirFlag(argv);
+  const delimiter = clean.indexOf("--");
+  const words = delimiter < 0 ? clean : clean.slice(0, delimiter);
+  const end = argv.indexOf("--");
+  const launcherFlags = (end < 0 ? argv : argv.slice(0, end)).filter((token) => LAUNCHER_GLOBAL_FLAGS.has(token));
+  const path = route.namespace === "public"
+    ? []
+    : route.group === "top" ? ["system"] : ["system", route.group];
+  const verb = words[path.length];
+  const form = route.all?.find((item) => item === verb || item.startsWith(`${verb} `));
+  if (!form) return null;
+  return {
+    args: [...(route.prefix ?? []), ...words.slice(path.length), ...launcherFlags],
+    usage: [aidlcInvocation(), ...path, form].join(" "),
+  };
+}
+
 async function publicCommandGrammarError(
   route: Route | null,
   argv: readonly string[],
 ): Promise<string | null> {
+  if (route?.namespace === "system") {
+    const lifecycle = lifecycleVerb(argv);
+    if (!lifecycle) return null;
+    const { validatePublicLifecycleArgs } = await import("./aidlc-lifecycle.ts");
+    return validatePublicLifecycleArgs(lifecycle.args);
+  }
   if (
     route?.namespace !== "public" ||
     route.group !== "top"
@@ -3964,7 +4224,37 @@ function renderPublicGrammarFailure(
     text(2, `For the full list, run '${invoke} config --help'.\n`);
     return 2;
   }
-  return renderDispatcherFailure(argv, 2, message);
+  const code = renderDispatcherFailure(argv, 2, message);
+  const usage = lifecycleVerb(argv)?.usage;
+  if (usage && requestedOutputMode(argv) === "human") {
+    text(2, `${heading("usage:", process.stderr)} ${usage}\n`);
+  }
+  return code;
+}
+
+// A command that needs a project, run from a folder inside the person's
+// workspace that is not a project itself (a code repo cloned beside `aidlc/`,
+// a plain subfolder), acts on that workspace, as from its root, so AI-DLC's
+// records never land in the person's repo. Pinned once, before anything reads
+// the project, so the checks, the pin, the harness and the tool all agree; the
+// working folder is not changed. Left as they are: a project the person or
+// the host names, hooks, the statusline and adapters (the host runs them for
+// its own project), a dispatcher whose own path names its project (the copy
+// channel), and a workspace that holds AI-DLC's own machine folders.
+async function pinEnclosingProject(route: Route, argv: readonly string[]): Promise<void> {
+  if (route.projectRequirement !== "required") return;
+  if (route.routeOnly === "hook" || route.routeOnly === "statusline" || route.routeOnly === "adapter") return;
+  if (projectDirFlag(argv.slice(0, ourFlagLimit([...argv]))).value) return;
+  if (
+    process.env.AIDLC_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || process.env.KIRO_PROJECT_DIR ||
+    process.env.AIDLC_RUNTIME_PROJECT_DIR
+  ) return;
+  if (moduleProjectDir() !== null) return;
+  const enclosing = enclosingProjectDir(process.cwd());
+  if (enclosing === null) return;
+  const { projectPathOverlapsMachineRoots } = await import("./aidlc-install-paths.ts");
+  if (projectPathOverlapsMachineRoots(enclosing)) return;
+  process.env.AIDLC_PROJECT_DIR = enclosing;
 }
 
 function projectPolicyError(route: Route, argv: readonly string[]): string | null {
@@ -4252,7 +4542,16 @@ export async function main(rawArgv: string[]): Promise<void> {
     text(1, renderCommandHelp(commandHelp));
     return;
   }
+  // `aidlc system rollback --help` and the other lifecycle verbs under
+  // `system`: the lifecycle tool takes --help as one more word, so the verb's
+  // usage is printed here and nothing runs.
+  const lifecycleHelp = lifecycleVerb(argv);
+  if (lifecycleHelp?.args.some((token) => token === "--help" || token === "-h")) {
+    text(1, `usage: ${lifecycleHelp.usage}\n`);
+    return;
+  }
   const route = routePolicyFor(argv);
+  if (route) await pinEnclosingProject(route, argv);
   if (route) {
     const error = basicPolicyError(route, argv);
     if (error) {
@@ -4287,13 +4586,15 @@ export async function main(rawArgv: string[]): Promise<void> {
     // from $bunfs, and embedded data may be Claude-flavoured. Every delegate
     // and sibling tool reads these envs, so pin both identifiers once here,
     // before lazy delegate imports, so same-directory harnesses retain
-    // identity. Falls back to .claude when no install is present. A working
-    // directory that cannot be read pins neither: commands that need no
-    // harness (such as version and the installer's own check) still run, and
-    // a command that needs one reports the error when it resolves its harness.
+    // identity. With several installed, the one whose tool runs this command,
+    // else the first one as a guess. Falls back to .claude when no install is
+    // present. A working directory that cannot be read pins neither: commands
+    // that need no harness (such as version and the installer's own check)
+    // still run, and a command that needs one reports the error when it
+    // resolves its harness.
     if (!process.env.AIDLC_HARNESS_DIR) {
-      const harnessDir = discoverableRuntimeHarnessDir();
-      if (harnessDir) process.env.AIDLC_HARNESS_DIR = harnessDir;
+      const discovered = discoverableRuntimeHarness();
+      if (discovered) pinRuntimeHarness(discovered.harnessDir, discovered.guessed);
     }
     if (process.env.AIDLC_HARNESS_DIR && !process.env.AIDLC_HARNESS_NAME) {
       process.env.AIDLC_HARNESS_NAME = runtimeHarnessName();

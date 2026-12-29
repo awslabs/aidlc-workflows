@@ -9,14 +9,18 @@
 // person's own "reopen it" too while the recovery question stood: the Unit could
 // not be restarted from its checkout at all.
 // The picked restart now passes in the scoped spelling, for exactly that stage,
-// its later per-Unit stages, and this checkout's Unit.
+// its later per-Unit stages, and this checkout's Unit. On GitHub Copilot's tree
+// the pick and its own `next --stage` run through Copilot's adapter, as its
+// terminal runs them, and the redo they print passes the same way.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AIDLC_SRC, seededStateFile } from "../harness/fixtures.ts";
+import { copilotAdapter, copilotCommand } from "../harness/code-generation-states.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { AIDLC_SRC, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import {
   ORCH,
   cleanupTempDirs,
@@ -65,10 +69,10 @@ function personSays(checkout: string, prompt: string): void {
 
 // The person picks the restart, and the agent records the pick it read, as at
 // any engine question (a typed reply alone picks no remedy).
-function personPicksRestart(checkout: string): void {
+function personPicksRestart(checkout: string, stage = "functional-design"): void {
   personSays(checkout, "Start the stage over");
   const run = spawnSync(BUN, [
-    join(AIDLC_SRC, "tools", "aidlc-log.ts"), "answer", "--stage", "functional-design", "--unit", "alpha",
+    join(AIDLC_SRC, "tools", "aidlc-log.ts"), "answer", "--stage", stage, "--unit", "alpha",
     "--checkpoint", "guard-recovery", "--details", "Start the stage over",
   ], {
     cwd: checkout,
@@ -81,21 +85,22 @@ function personPicksRestart(checkout: string): void {
   expect(run.status, `${run.stdout}${run.stderr}`).toBe(0);
 }
 
-// The recovery question the guard puts after a refused gate for the Unit's
-// Functional Design, its one runnable answer the stage restart.
-function askRestart(checkout: string, unit: string): void {
+// The recovery question the guard puts after a refused gate for one of the
+// Unit's stages (Functional Design unless named), its one runnable answer the
+// stage restart.
+function askRestart(checkout: string, unit: string, stage = "functional-design"): void {
   writeActiveDirectiveMarker(checkout, {
     kind: "ask",
     ask_type: GUARD_RECOVERY_ASK_TYPE,
-    stage: "functional-design",
+    stage,
     unit,
     state_sha256: stateDigest(readStateFile(checkout)),
     remedies: [{
       op: "redo-jump",
       label: "Start the stage over",
-      action: "Restart the stage from the top with /aidlc --stage functional-design.",
+      action: `Restart the stage from the top with /aidlc --stage ${stage}.`,
       interaction: "command",
-      operation: { kind: "restart-stage", stage: "functional-design" },
+      operation: { kind: "restart-stage", stage },
     }],
   });
 }
@@ -114,15 +119,15 @@ function claimedCheckout(): string {
   return checkout;
 }
 
-// What `next --stage functional-design --unit alpha` tells the conductor to run.
-function printedReopen(checkout: string): string {
-  const next = runMergeTool(ORCH, ["next", "--stage", "functional-design", "--unit", "alpha"], checkout);
+// What `next --stage <stage> --unit alpha` tells the conductor to run.
+function printedReopen(checkout: string, stage = "functional-design"): string {
+  const next = runMergeTool(ORCH, ["next", "--stage", stage, "--unit", "alpha"], checkout);
   expect(next.status, next.out).toBe(0);
   const message = String(JSON.parse(next.stdout).message ?? "");
-  const command = /`([^`]* reopen --target functional-design [^`]*)`/.exec(message)?.[1];
+  const command = new RegExp(`\`([^\`]* reopen --target ${stage} [^\`]*)\``).exec(message)?.[1];
   expect(command, message).toBeDefined();
-  // As an installed engine runs it (the fixture prints the source tool's spelling).
-  return command!.replace(/^bun \S*aidlc-jump\.ts /, "aidlc engine jump ");
+  // As an installed engine runs it (the fixture prints the copy tree's spelling, Bun's two options included).
+  return command!.replace(/^bun (?:"?--config=\S*aidlc-bunfig\.toml"? --no-env-file )?\S*aidlc-jump\.ts /, "aidlc engine jump ");
 }
 
 describe("t-team-unit-guard-restart: a Unit's picked restart runs from its checkout", () => {
@@ -156,10 +161,69 @@ describe("t-team-unit-guard-restart: a Unit's picked restart runs from its check
     }
   });
 
+  // Code Generation is this Unit's own step (every other one is done): the
+  // picked restart redoes it as the solo walk redoes a Unit's step, and the
+  // guard admits that redo, never a change in its place.
+  test("the restart picked for the Unit's own step passes as its redo", () => {
+    const checkout = claimedCheckout();
+    askRestart(checkout, "alpha", "code-generation");
+    personPicksRestart(checkout, "code-generation");
+    const command = printedReopen(checkout, "code-generation");
+    expect(command).toContain("--stages code-generation --units alpha --via redo --scope");
+    const admitted = guard(checkout, command);
+    expect(admitted.code, admitted.stderr).toBe(0);
+    for (const changed of [
+      command.replace("--via redo", "--via change"),
+      command.replace("--units alpha", "--units beta"),
+      `${command} --via change`,
+    ]) {
+      expect(guard(checkout, changed).code, changed).toBe(2);
+    }
+  });
+
   test("before the person picks, the reopen still waits", () => {
     const checkout = claimedCheckout();
     askRestart(checkout, "alpha");
     const command = printedReopen(checkout);
     expect(guard(checkout, command).code).toBe(2);
+  });
+
+  // The person's reply, the record of their pick, and the pick's own
+  // `next --stage` go through Copilot's adapter, each as plain words; the redo
+  // it prints runs through the adapter too.
+  test("on GitHub Copilot, through its adapter, the restart picked for the Unit's own step passes as its redo", () => {
+    const checkout = claimedCheckout();
+    cpSync(join(REPO_ROOT, "dist", "copilot", ".aidlc"), join(checkout, ".aidlc"), { recursive: true });
+    askRestart(checkout, "alpha", "code-generation");
+    const env = { ...process.env, AIDLC_SESSION_OVERRIDE: undefined };
+    expect(copilotAdapter(checkout, "record-human-turn", {
+      hook_event_name: "UserPromptSubmit", prompt: "Start the stage over", timestamp: new Date().toISOString(),
+    }).code).toBe(0);
+    const picked = copilotCommand(checkout, withCopyLaunchOptions(
+      "bun .aidlc/tools/aidlc-log.ts answer --stage code-generation --unit alpha --checkpoint guard-recovery --details redo-jump",
+      "copilot",
+    ), env);
+    expect(picked.code, `${picked.stdout}${picked.stderr}`).toBe(0);
+    const next = copilotCommand(checkout, withCopyLaunchOptions("bun .aidlc/tools/aidlc-orchestrate.ts next --stage code-generation", "copilot"), env);
+    expect(next.code, `${next.stdout}${next.stderr}`).toBe(0);
+    let message = "";
+    try {
+      message = String((JSON.parse(next.stdout.trim().split("\n").at(-1) ?? "") as { message?: unknown }).message ?? "");
+    } catch {
+      message = "";
+    }
+    const command = /`([^`]* reopen --target code-generation [^`]*)`/.exec(message)?.[1];
+    expect(command, next.stdout).toBeDefined();
+    expect(command).toContain("--stages code-generation --units alpha --via redo --scope ");
+    // The terminal runs it through a shell: the tree's own launch, written here,
+    // and after it only plain words read from the engine's message, nothing a
+    // shell reads as more than words.
+    const launch = withCopyLaunchOptions("bun .aidlc/tools/aidlc-jump.ts", "copilot");
+    expect(command).toStartWith(`${launch} `);
+    const words = command!.slice(launch.length);
+    expect(words).toMatch(/^[A-Za-z0-9 ._/=:-]+$/);
+    const ran = copilotCommand(checkout, `${launch}${words}`, env);
+    expect(ran.refused).toBeNull();
+    expect(ran.code, `${ran.stdout}${ran.stderr}`).toBe(0);
   });
 });

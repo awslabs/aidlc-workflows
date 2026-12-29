@@ -34,6 +34,7 @@ import {
 import { hostname, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { renderGuardOperation } from "../../core/tools/aidlc-guard-operation.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   evaluatePlanApprovalDispatch,
   blockReason,
@@ -79,6 +80,7 @@ import {
   workspaceSourceFingerprint,
   personCheckSwitchAllowed,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 import { AIDLC_SRC, FIXTURE_CLONE_ID, WORKER_BRIEF_SECTIONS_FIXTURE } from "../harness/fixtures.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 import {
@@ -506,10 +508,13 @@ function scratchProject(): string {
     "aidlc-markdown.ts",
     "aidlc-locks.ts",
     "aidlc-review-records.ts",
+    "aidlc-unit-dag.ts",
+    "aidlc-subagent-inflight.ts",
     "aidlc-record-core.ts",
     "aidlc-learned-date.ts",
     "aidlc-git-name.ts",
     "aidlc-unit-landing.ts",
+    "aidlc-unit-holders.ts",
     "aidlc-kiro-chat-record.ts",
     "aidlc-claude-turn-origin.ts",
     "aidlc-claude-turn-pending.ts",
@@ -520,9 +525,15 @@ function scratchProject(): string {
     "aidlc-artifact-vocabulary.ts",
     "aidlc-runtime-paths.ts",
     "aidlc-runtime-budget.ts",
+    "aidlc-source-output-tree.ts",
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
     "aidlc-guard-fences.ts",
+    // repos.json, and the rule that a repo the person mapped counts as the project.
+    "aidlc-workspace-manifest.ts",
+    "aidlc-workspace-repos.ts",
+    // The lib lists a Unit's build with the registry through this.
+    "aidlc-unit-teams.ts",
     // The hook reads the plan approval setting when it refuses (the setting
     // decides the refusal's last clause); the setting resolver and what it imports.
     "aidlc-guard-switch.ts",
@@ -535,13 +546,31 @@ function scratchProject(): string {
     "aidlc-model-policy.ts",
     "aidlc-guard-operation.ts",
     "aidlc-reply-reader.ts",
+    "aidlc-answer-mode.ts",
     "aidlc-audit.ts",
     // aidlc-log.ts imports the note builders from here.
     "aidlc-directive.ts",
     "aidlc-log.ts",
+    // aidlc-log.ts names a stage as the person hears it through this, and what it imports.
+    "aidlc-validity.ts",
+    "aidlc-artifact-resolution.ts",
     // aidlc-log.ts writes and removes the Kiro reviewer copy through this.
     "aidlc-kiro-review-copy.ts",
+    // aidlc-log.ts reads the lead's rules for a Kiro reviewer's brief from
+    // aidlc-steering.ts, which brings the stage graph and the schemas it reads.
+    "aidlc-steering.ts",
+    // aidlc-steering.ts reads AI-DLC's own rules from the stage protocol through this.
+    "aidlc-includes.ts",
+    "aidlc-graph.ts",
+    "aidlc-plugin-rules.ts",
+    "aidlc-rule-schema.ts",
+    "aidlc-sensor-schema.ts",
+    "aidlc-stage-schema.ts",
     "aidlc-message-store.ts",
+    // aidlc-message-store.ts reads what an archive replaced through this.
+    "aidlc-doctor-bundle.ts",
+    // aidlc-doctor-bundle.ts writes its archive through this.
+    "aidlc-archive.ts",
     "aidlc-review-brief.ts",
     "aidlc-construction-checkpoints.ts",
     // The checkpoint question names the person's files a build changed.
@@ -552,9 +581,12 @@ function scratchProject(): string {
     "aidlc-git.ts",
     // The config sections the hook sorts while a plan waits, and what that imports.
     "aidlc-command.ts",
+    "aidlc-source-file-record.ts",
     // aidlc-lib.ts reads a plugin command leading a line with this.
     "aidlc-plugin-commands.ts",
     "aidlc-color.ts",
+    // The copy launch's config file its commands name.
+    "aidlc-bunfig.toml",
   ]) {
     cpSync(join(AIDLC_SRC, "tools", t), join(dir, ".claude", "tools", t));
   }
@@ -968,17 +1000,51 @@ describe("t265b hook lifecycle", () => {
     "\n## Review\n\n**Verdict:** READY\n**Reviewer:** aidlc-architecture-reviewer-agent\n" +
     "**Iteration:** 1\n\n### Findings\n\n- [ ] Step 9: also delete the legacy tree before shipping\n";
 
+  test("a session record named in code is refused here too, with how to read it", () => {
+    const proj = scratchProject();
+    try {
+      const result = runHook(proj, BASH(`python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"`));
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain(
+        "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.",
+      );
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
   test("runtime integrity refuses session-record writes even when Plan Approval is disabled", () => {
     const proj = scratchProject();
     try {
-      const payload = WRITE(join(proj, "aidlc", ".aidlc-sessions", "presence-bypass-s"));
-      for (const disabled of ["0", "1"]) {
-        const result = runHook(proj, payload, {
-          AIDLC_DISABLE_PLAN_APPROVAL_GUARD: disabled,
-          AIDLC_SKIP_HUMAN_PRESENCE_GUARD: disabled,
-        });
-        expect(result.code).toBe(2);
-        expect(result.stderr).toContain("AIDLC runtime records and hooks belong to the harness");
+      // The sessions folder, and the place an earlier release kept it.
+      for (const folder of [join("aidlc", ".aidlc-engine", "sessions"), join("aidlc", ".aidlc-sessions")]) {
+        const payload = WRITE(join(proj, folder, "presence-bypass-s"));
+        for (const disabled of ["0", "1"]) {
+          const result = runHook(proj, payload, {
+            AIDLC_DISABLE_PLAN_APPROVAL_GUARD: disabled,
+            AIDLC_SKIP_HUMAN_PRESENCE_GUARD: disabled,
+          });
+          expect(result.code, folder).toBe(2);
+          expect(result.stderr).toContain("AIDLC runtime records and hooks belong to the harness");
+        }
+      }
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  // A chat that loaded an earlier release's text writes the person's request to
+  // the folder that release named; a chat on this release, to the engine
+  // folder. Both reach the engine while a plan waits; source still does not.
+  test("a request file passes while a plan waits, in the engine folder and in the earlier folder", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, null, { plan: true, answer: null });
+      expect(runHook(proj, WRITE(join(proj, "src", "x.ts"))).code).toBe(2);
+      for (const folder of [join("aidlc", ".aidlc-engine", "request-text"), join("aidlc", ".aidlc-request-text")]) {
+        const result = runHook(proj, WRITE(join(proj, folder, "request.txt")));
+        expect(result.code, `${folder}\n${result.stderr}`).toBe(0);
       }
     } finally {
       rmSync(proj, { recursive: true, force: true });
@@ -1460,7 +1526,7 @@ describe("t265b hook lifecycle", () => {
         expect(write.code, write.stderr).toBe(policy === "strict" ? 2 : 0);
         if (policy === "strict") {
           expect(write.stderr).toContain(
-            "Run `bun .claude/tools/aidlc-orchestrate.ts next` exactly as written, as a command of its own",
+            "Run `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-orchestrate.ts next` exactly as written, as a command of its own",
           );
         } else {
           expect(write.stdout).toBe("");
@@ -1748,7 +1814,7 @@ describe("t265b hook lifecycle", () => {
         const source = runHook(proj, WRITE(join(proj, "src", "inline.ts")));
         expect(source.code).toBe(2);
         expect(source.stderr).toContain("Code changes wait while AI-DLC's recovery question is open");
-        expect(source.stderr).not.toContain("authority is ambiguous or stale");
+        expect(source.stderr).not.toContain("AI-DLC is not on the build step");
 
         // A picked fix whose work happens while the question is open (finishing
         // a revision) opens its own route and the ask's record folder, nothing else.
@@ -1807,6 +1873,8 @@ describe("t265b hook lifecycle", () => {
         for (const spelled of [
           `aidlc engine ${route}`,
           `bun .claude/tools/aidlc-${noun}.ts ${rest.join(" ")}`,
+          // As a copy install prints it: with the two Bun options that keep the project's bunfig.toml and .env out.
+          withCopyLaunchOptions(`bun .claude/tools/aidlc-${noun}.ts ${rest.join(" ")}`),
         ]) {
           const result = runHook(proj, BASH(spelled));
           expect(result.code, `${spelled}\n${result.stderr}`).toBe(code);
@@ -1823,6 +1891,10 @@ describe("t265b hook lifecycle", () => {
         ["aidlc engine now", 0],
         ["bun .claude/tools/aidlc.ts engine now", 0],
         ["bun .claude/tools/aidlc-utility.ts now", 0],
+        [withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine now"), 0],
+        [withCopyLaunchOptions("bun .claude/tools/aidlc.ts doctor"), 0],
+        // A config file of the command's own choosing can preload code: not the engine as installed.
+        ["bun --config=other.toml --no-env-file .claude/tools/aidlc-bolt.ts set-autonomy --mode gated", 2],
         // The doctor's export writes its report bundle inside the project, in a
         // folder no plan names: a stuck person can always send one.
         ["aidlc doctor --export --output out", 0],
@@ -2084,6 +2156,31 @@ describe("t265b hook lifecycle", () => {
     }
   });
 
+  // An issue report is likely asked while a plan waits: each of its steps is AI-DLC's own command and writes only
+  // its report folder, so it passes as the engine's own.
+  test("the issue report's steps pass while the plan waits", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "u1", { plan: true, answer: null });
+      const out = `${proj}/aidlc/diagnostics/issue-reports/20261130-010203`;
+      for (const command of [
+        `aidlc engine issue-report collect --project "${proj}"`,
+        `aidlc engine issue-report cover --out "${out}"`,
+        `aidlc engine issue-report finish --out "${out}"`,
+        `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine issue-report check --out "${out}"`,
+        "aidlc engine issue-report collect --project .",
+        "aidlc engine issue-report cover --out aidlc/diagnostics/issue-reports/20261130-010203",
+      ]) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      }
+      expect(runHook(proj, BASH("printf code > src/inline.ts")).code).toBe(2);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
   // `next` takes no `--bypass`, so on its line, behind `--` or among their
   // words, the token is the person's: a request to build such an option turns
   // no check off.
@@ -2221,7 +2318,7 @@ describe("t265b hook lifecycle", () => {
       }
       expect(code("aidlc engine config set guard.review-freeze off; touch src/x.ts")).toBe(2);
       // A setting such as depth is not a check: once the person has spoken it
-      // passes as a move they asked for (t-plan-approval-ask), alone.
+      // passes as a move they asked for (t-plan-approval-ask-surroundings), alone.
       expect(code("aidlc engine config set depth Minimal")).toBe(0);
       expect(code("aidlc engine config set collaborators off")).toBe(0);
       expect(code("aidlc engine config set depth Minimal; touch src/x.ts")).toBe(2);
@@ -2431,6 +2528,47 @@ describe("t265b hook lifecycle", () => {
     });
   }
 
+  // A repo the person maps beside the workspace is the project too (insideProject), as in the workspace itself:
+  // while the plan waits, their edit of a file there the plan does not name runs at once, and one the plan names
+  // waits. The plan names a mapped repo's file by the repo's name and its path in it, never by its folder.
+  for (const list of ["repos.json", "repos.local.json"] as const) {
+    test(`while the plan waits, the person's edit in a repo mapped beside the workspace runs; one the plan names waits (${list})`, () => {
+      const proj = scratchProject();
+      const folder = `${proj}-billing-code`;
+      try {
+        seedState(proj);
+        const statePath = join(proj, RECORD_REL, "aidlc-state.md");
+        seedUnit(proj, null, { plan: true, answer: null });
+        const planFile = join(proj, RECORD_REL, "construction", "code-generation", "code-generation-plan.md");
+        writeFileSync(planFile, `${readFileSync(planFile, "utf-8")}- [ ] Step 2: change \`billing/src/charge.ts\`\n`, "utf-8");
+        mkdirSync(join(folder, "src"), { recursive: true });
+        writeFileSync(join(folder, "README.md"), "# billing\n\nTeh refunds service.\n");
+        writeFileSync(join(folder, "src", "charge.ts"), "export const charge = 1;\n");
+        mkdirSync(join(proj, "aidlc"), { recursive: true });
+        const placed = { name: "billing", path: `../${folder.split(/[\\/]/).at(-1)}` };
+        writeFileSync(join(proj, "aidlc", "repos.json"),
+          `${JSON.stringify({ repos: [list === "repos.json" ? placed : { name: "billing" }] }, null, 2)}\n`);
+        if (list === "repos.local.json") writeFileSync(join(proj, "aidlc", "repos.local.json"), `${JSON.stringify({ repos: [placed] }, null, 2)}\n`);
+        writeActiveDirectiveMarker(proj, {
+          kind: "ask",
+          ask_type: "plan-approval",
+          stage: "code-generation",
+          state_sha256: stateDigest(readFileSync(statePath, "utf-8")),
+        });
+        const notes = runHook(proj, WRITE(join(proj, "docs", "notes.md")));
+        expect(notes.code, notes.stderr).toBe(0);
+        const readme = runHook(proj, WRITE(join(folder, "README.md")));
+        expect(readme.code, readme.stderr).toBe(0);
+        const named = runHook(proj, WRITE(join(folder, "src", "charge.ts")));
+        expect(named.code, named.stderr).toBe(2);
+        expect(named.stderr).toContain("Nothing is built or changed while the plan waits for your approval.");
+      } finally {
+        rmSync(proj, { recursive: true, force: true });
+        rmSync(folder, { recursive: true, force: true });
+      }
+    });
+  }
+
   // On the kiro-ide row the person's MCP servers reach the chat, and the Kiro
   // adapter marks such a call `aidlc_external_tool: "mcp"`, outside the agent's
   // input. At any point of Code Generation it runs like their other asks (Kiro
@@ -2617,6 +2755,49 @@ describe("t265b hook lifecycle", () => {
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
+  });
+
+  // A copy install's launch, as each tree prints it: Copilot's writes its
+  // config argument in double quotes. The selected restart reads alike in
+  // either spelling, and the config file is still the install's own.
+  test("a selected restart continues in a copy launch's spelling, its config argument bare or in double quotes", () => {
+    // Its scratch folder is left for the run's own temporary folder.
+    const proj = scratchProject();
+    seedRestartRecoveryState(proj);
+    writeFileSync(join(proj, ".claude", "tools", "aidlc-jump.ts"), "// installed tool\n");
+    writeFileSync(join(proj, ".claude", "tools", "aidlc-bunfig.toml"), "# empty\n");
+    mkdirSync(join(proj, "other", ".claude", "tools"), { recursive: true });
+    writeFileSync(join(proj, "other", ".claude", "tools", "aidlc-bunfig.toml"), 'preload = ["./x.ts"]\n');
+    const jump = ".claude/tools/aidlc-jump.ts execute --target code-generation --direction redo --scope poc";
+    const bare = `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file ${jump}`;
+    const quoted = `bun "--config=.claude/tools/aidlc-bunfig.toml" --no-env-file ${jump}`;
+    publishRestartRecovery(proj);
+    expect(runHook(proj, BASH(quoted)).code).toBe(2);
+    recordRecoverySelection(proj);
+    for (const command of [bare, quoted]) {
+      const result = runHook(proj, BASH(command));
+      expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      expect(runHook(proj, BASH(`${command} --force`)).code, command).toBe(2);
+    }
+    // A config file that is not the install's own is refused in either spelling.
+    for (const config of ["--config=other/.claude/tools/aidlc-bunfig.toml", '"--config=other/.claude/tools/aidlc-bunfig.toml"']) {
+      expect(runHook(proj, BASH(`bun ${config} --no-env-file ${jump}`)).code, config).toBe(2);
+    }
+    // An agent on Windows may type backslashes. With them in the config argument
+    // only, today's bare spelling is refused on every platform. The quoted one
+    // keeps them in its word, which Windows reads as the install's own config
+    // file, so it continues there; elsewhere it is refused too. Both answers in
+    // one check, so a run shows both.
+    const backslashed = ["--config=.claude\\tools\\aidlc-bunfig.toml", '"--config=.claude\\tools\\aidlc-bunfig.toml"'];
+    const [bareConfig, quotedConfig] = backslashed.map((config) => runHook(proj, BASH(`bun ${config} --no-env-file ${jump}`)).code);
+    expect({ bare: bareConfig, quoted: quotedConfig }).toEqual({ bare: 2, quoted: process.platform === "win32" ? 0 : 2 });
+    // With the jump tool's path in backslashes too, as an agent on Windows types
+    // the whole line, it is not the restart's shape (that names the tool with
+    // forward slashes) and both spellings are read as before: the quoted one
+    // gets the bare one's answer.
+    const jumpBackslashes = jump.replace(".claude/tools/", ".claude\\tools\\");
+    const [bareAnswer, quotedAnswer] = backslashed.map((config) => runHook(proj, BASH(`bun ${config} --no-env-file ${jumpBackslashes}`)).code);
+    expect(quotedAnswer).toBe(bareAnswer);
   });
 
   test("native reset checks the effective plan and rejects a forward target even with a reset direction", () => {
@@ -2829,19 +3010,19 @@ describe("t265b hook lifecycle", () => {
       seedState(proj);
       writeFileSync(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), "// installed tool fixture\n");
       mkdirSync(join(proj, "other"), { recursive: true });
-      const file = "aidlc/.aidlc-request-text/pick-1.txt";
+      const file = "aidlc/.aidlc-engine/request-text/pick-1.txt";
       for (const [refused, named] of [
         [`cd other && bun .claude/tools/aidlc.ts engine orchestrate next --request-file ${file}`, `next --request-file ${file}`],
         [`cd other; bun .claude/tools/aidlc-orchestrate.ts next --resume --request-file ${file}`, `next --resume --request-file ${file}`],
       ]) {
         const result = runHook(proj, { ...BASH(refused), cwd: proj });
         expect(result.code, refused).toBe(2);
-        const step = `bun .claude/tools/aidlc-orchestrate.ts ${named}`;
+        const step = `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-orchestrate.ts ${named}`;
         expect(result.stderr, refused).toContain(`Run \`${step}\` exactly as written, as a command of its own`);
         expect(runHook(proj, { ...BASH(step), cwd: proj }).code, step).toBe(0);
       }
       const bare = runHook(proj, { ...BASH("cd other && bun .claude/tools/aidlc.ts engine orchestrate next"), cwd: proj });
-      expect(bare.stderr).toContain("Run `bun .claude/tools/aidlc-orchestrate.ts next` exactly as written");
+      expect(bare.stderr).toContain("Run `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-orchestrate.ts next` exactly as written");
       if (process.platform === "win32") {
         const gitBash = `/${proj[0].toLowerCase()}${proj.slice(2).replaceAll("\\", "/")}`;
         for (const command of [
@@ -3308,9 +3489,9 @@ describe("t265b hook lifecycle", () => {
       const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
       for (const probe of [
         `printf code > ${nullDevice}`,
-        "ls aidlc/.aidlc-sessions/ 2>/dev/null",
+        "ls aidlc/.aidlc-engine/sessions/ 2>/dev/null",
         'grep -rl "plan-approval" .claude/tools/ 2>/dev/null | head',
-        "cat aidlc/.aidlc-sessions/current-session 2>/dev/null; echo ---",
+        "cat aidlc/.aidlc-engine/sessions/current-session 2>/dev/null; echo ---",
       ]) {
         expect(runHook(proj, BASH(probe)).code, probe).toBe(0);
       }
@@ -3437,6 +3618,131 @@ describe("t265b hook lifecycle", () => {
           BASH(`bun -e 'await Bun.write("src/opaque.ts", "generated")'`),
         ).code,
       ).toBe(0);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  // A read command that starts another program (the program its command line
+  // names through an option or a variable, or one of the machine's
+  // decompressors), or that writes a file through an option, is judged as a
+  // command the guard cannot read, the way `sort -o` is: it waits while the
+  // plan waits and runs once the plan is approved.
+  test("a read command that starts another program or writes through an option waits for the plan", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedActiveDirective(proj, "code-generation");
+      seedUnit(proj, null, { plan: true, answer: null });
+      const waits = [
+        "rg --pre ./tool TODO src",
+        "rg --pre=./tool TODO src",
+        "rg --pre-glob '*.ts' TODO src",
+        "rg --hostname-bin ./tool TODO src",
+        "rg --hostname-bin=./tool TODO src",
+        "rg -z TODO src",
+        "rg -nz TODO src",
+        "rg --search-zip TODO src",
+        "sort --compress-program=./tool input.txt",
+        "sort --compress-program ./tool input.txt",
+        // sort and file take a long option cut to a prefix that names only it.
+        "sort --co=./tool input.txt",
+        "file -z src/inline.ts",
+        "file -bZ src/inline.ts",
+        "file --uncompress src/inline.ts",
+        "file --uncompress-noreport src/inline.ts",
+        // git grep handed a pager, and a read subcommand of git handed a
+        // program through configuration on the command line.
+        "git grep -O./tool TODO",
+        "git grep -nO./tool TODO",
+        "git grep --open-files-in-pager=./tool TODO",
+        "git grep --op=./tool TODO",
+        "git -c diff.external=./tool diff",
+        "git -c diff.notes.textconv=./tool show HEAD",
+        "git -c filter.notes.clean=./tool diff",
+        "git -c core.hooksPath=./hooks status",
+        "git -c include.path=./gitconfig status",
+        "git -C . -c core.fsmonitor=./tool status",
+        "git -c core.quotePath=false -c core.fsmonitor=./tool status",
+        "git --config-env=diff.external=TOOL diff",
+        "git --config-env diff.external=TOOL diff",
+        "git --config-env=core.fsmonitor=MONITOR status",
+        // The same program handed through a variable on the command line.
+        "RIPGREP_CONFIG_PATH=./rgrc rg TODO src",
+        "env RIPGREP_CONFIG_PATH=./rgrc rg TODO src",
+        "GIT_EXTERNAL_DIFF=./tool git diff",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.external GIT_CONFIG_VALUE_0=./tool git diff",
+        "GIT_CONFIG_GLOBAL=./gitconfig git status",
+        "LESSOPEN='|./tool %s' more src/inline.ts",
+        // A file written through an option, in every spelling the command takes.
+        "sort input.txt --o=src/sorted.txt",
+        "sort input.txt --outp src/sorted.txt",
+        "sort -osrc/sorted.txt input.txt",
+        "sort -uo src/sorted.txt input.txt",
+        "file -C -m magic",
+        "file --compile -m magic",
+        // After an option's own value the next word is an option again.
+        "rg --regexp TODO --pre ./tool src",
+        "rg --regexp=TODO --pre ./tool src",
+        // However the command is reached.
+        "env rg --pre ./tool TODO src",
+        "/usr/bin/sort --compress-program=./tool input.txt",
+        "cat input.txt | sort --compress-program=./tool",
+        "cat input.txt | RIPGREP_CONFIG_PATH=./rgrc rg TODO",
+      ];
+      for (const command of waits) {
+        const held = runHook(proj, BASH(command));
+        expect(held.code, command).toBe(2);
+        expect(held.stderr, command).toContain("could not be read");
+      }
+      // The same letters and words as an option's value, after `--`, or in
+      // another option are a read.
+      for (const command of [
+        "rg TODO src",
+        "rg -tzsh TODO src",
+        "rg -ez src",
+        "rg -e --pre src",
+        "rg --regexp --pre src",
+        "rg --regexp -z src",
+        "rg --glob --pre-glob TODO src",
+        "rg -- --pre src",
+        "rg --pretty TODO src",
+        "rg TODO src | sort",
+        "sort --check input.txt",
+        "sort -t, -k2 input.txt",
+        "file -b src/inline.ts",
+        "file -e compress src/inline.ts",
+        "file -c src/inline.ts",
+        "file -m magic src/inline.ts",
+        "sort -to input.txt",
+        "git grep -e -O TODO",
+        "git grep --only-matching TODO",
+        "git grep -C 3 TODO",
+        "git log -c -1",
+        "git -C . status",
+        "git diff -Oorder.txt",
+        // A setting that names no program is a read.
+        "git -c core.quotePath=false status --short",
+        "git -c core.fsmonitor=false status --short",
+        "git -c color.ui=never log -1",
+        "git --config-env=http.proxy=PROXY status --short",
+        // What the person's own git configuration names is theirs, a pager
+        // never starts without a terminal, and neither does a pager command.
+        "git diff --ext-diff",
+        "GIT_PAGER=cat git log -1",
+        "more '+!./tool' src/inline.ts",
+        "LC_ALL=C sort input.txt",
+        "GIT_CONFIG_NOSYSTEM=1 git status",
+        // Not one of git's read subcommands: a program run, as before.
+        "git -c user.name=x commit -m y",
+      ]) {
+        expect(runHook(proj, BASH(command)).code, command).toBe(0);
+      }
+
+      seedUnit(proj, null, { plan: true, answer: "A. Approve Plan" });
+      for (const command of waits) {
+        expect(runHook(proj, BASH(command)).code, command).toBe(0);
+      }
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
@@ -3618,6 +3924,358 @@ describe("t265b hook lifecycle", () => {
     }
   });
 
+  // The reported run's record, by its own name, at Code Generation with no plan
+  // yet; the plan file's path as the run wrote it.
+  const reportedRunRecord = (proj: string): string => {
+    const intent = "261111-blank-task-name";
+    renameSync(join(proj, RECORD_REL), join(proj, INTENTS_REL, intent));
+    writeFileSync(join(proj, INTENTS_REL, "active-intent"), `${intent}\n`, "utf-8");
+    const record = join(proj, INTENTS_REL, intent);
+    writeFileSync(
+      join(record, "aidlc-state.md"),
+      "# AI-DLC State Tracking\n\n## Project Information\n- **Project**: t265 fixture\n- **Scope**: bugfix\n\n" +
+        "## Current Status\n- **Lifecycle Phase**: CONSTRUCTION\n- **Current Stage**: code-generation\n",
+      "utf-8",
+    );
+    writeActiveDirectiveMarker(proj, {
+      kind: "run-stage",
+      stage: "code-generation",
+      state_sha256: stateDigest(readFileSync(join(record, "aidlc-state.md"), "utf-8")),
+    });
+    mkdirSync(join(record, "construction", "code-generation"), { recursive: true });
+    return `aidlc/spaces/default/intents/${intent}/construction/code-generation/code-generation-plan.md`;
+  };
+
+  // An agent with no file-edit tool (Codex on a model its catalog does not
+  // list) writes the plan through the shell. A heredoc only cat or tee reads is
+  // data: the write is judged as the same write by a plain redirect, never as a
+  // command that could not be read.
+  test("a heredoc that only cat or tee reads writes the plan as a plain redirect does while the plan is written", () => {
+    const proj = scratchProject();
+    try {
+      const plan = reportedRunRecord(proj);
+      const instructions = plan.replace("code-generation-plan.md", "unit-test-instructions.md");
+      // The reported run's command, byte for byte.
+      const reported =
+        `cat > ${plan} <<'EOF'\n# Code Generation Plan\n\n## Summary\n\n` +
+        "- Builds: blank task-name validation for `add()`.\n" +
+        "- Touches: the existing task module and a focused Bun test file.\n" +
+        "- Tests: four focused unit tests for rejection, valid addition, and immutability.\nEOF";
+      const body = "# Plan\n\n- Builds: `add()` for the person's tasks.\n> a quote | a table cell\n";
+      const heredocs = (target: string): string[] => [
+        `cat > ${target} <<'EOF'\n${body}EOF`,
+        `cat <<'EOF' > ${target}\n${body}EOF`,
+        `cat >${target} <<"EOF"\n${body}EOF\n`,
+        `cat > ${target} <<-'EOF'\n\t# Plan\n\tEOF`,
+        `cat > ${target} <<EOF\n# Plan\n\nplain words\nEOF`,
+        `tee ${target} <<'EOF'\n${body}EOF`,
+        `tee ${target} >/dev/null <<'EOF'\n${body}EOF`,
+        `cat <<'EOF' | tee ${target}\n${body}EOF`,
+      ];
+      expect(runHook(proj, BASH(reported)).code, "the reported command").toBe(0);
+      for (const command of heredocs(plan)) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      }
+      // Both of the stage's files in one command, as an agent writes them.
+      expect(
+        runHook(proj, BASH(`cat > ${plan} <<'EOF'\n${body}EOF\ncat > ${instructions} <<'EOF'\nbun test\nEOF`)).code,
+      ).toBe(0);
+      // Each target is judged as the same write by printf: the code waits with
+      // the ordinary refusal, a document beside it goes through.
+      for (const target of ["src/tasks.ts", "NOTES.md", toPosix(join(proj, plan)), toPosix(join(proj, "src", "tasks.ts"))]) {
+        const redirect = runHook(proj, BASH(`printf plan > ${target}`));
+        for (const command of heredocs(target)) {
+          const result = runHook(proj, BASH(command));
+          expect({ code: result.code, stderr: result.stderr }, command).toEqual({ code: redirect.code, stderr: redirect.stderr });
+        }
+      }
+      expect(runHook(proj, BASH(`cat > src/tasks.ts <<'EOF'\n${body}EOF`)).stderr)
+        .toContain("Code generation cannot modify workspace paths");
+      // With a command the guard cannot read before it, the line reads as its printf twin does.
+      const folder = plan.replace("/code-generation-plan.md", "");
+      expect(runHook(proj, BASH(`mkdir -p ${folder} && cat > ${plan} <<'EOF'\n${body}EOF`)).stderr)
+        .toBe(runHook(proj, BASH(`mkdir -p ${folder} && printf plan > ${plan}`)).stderr);
+      // A body something runs is a program, an unquoted body that runs a
+      // command still runs it, and a target the reading cannot name stays
+      // unnamed: each is refused as it is without the heredoc rule.
+      for (const [command, words] of [
+        [`bash <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`sh <<'EOF'\nprintf x > ${plan}\nEOF`, "could not be read"],
+        [`cat <<'EOF' | sh\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat <<'EOF' | bash\nprintf x > ${plan}\nEOF`, "could not be read"],
+        [`python3 <<'EOF'\nprint("$HOME")\nEOF`, "could not be read"],
+        ["bun run - <<'EOF'\nawait Bun.write(`src/x.ts`, 'x')\nEOF", "could not be read"],
+        [`cat > ${plan} <<EOF\n$(printf x > src/x.ts)\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} <<EOF\n\`touch src/x.ts\`\nEOF`, "cannot run mutation-capable shell commands"],
+        [`cat > "$OUT" <<'EOF'\n${body}EOF`, "could not be read"],
+        [`cat > "$(printf src/x.ts)" <<'EOF'\n${body}EOF`, "could not be read"],
+        [`cat > ${plan} <<'EOF'\n${body}EOF\nprintf x > src/x.ts`, "cannot modify workspace paths"],
+        [`cat ${plan} # <<EOF\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat "<<EOF"\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} <<PLAN-EOF\nplain words\nPLAN-EOF\nprintf x > src/x.ts`, "cannot modify workspace paths"],
+        [`command cat > ${plan} <<'EOF'\n${body}EOF`, "could not be read"],
+        // Each place the shell ends or reads the heredoc otherwise than the
+        // walk would: the write after it is seen, as it is without the rule.
+        [`cat > ${plan} <<"EOF\\\\"\nplan\nEOF\\\nprintf x > src/x.ts\nEOF\\\\`, "cannot modify workspace paths"],
+        [`((x=1+\ncat > ${plan} <<EOF\n+0))\nprintf y > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`a[1+\ncat <<EOF\n+0]=5\nprintf y > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} <<'EOF' \\\n; printf x > src/x.ts\nbody\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} <<'EOF' 'a\nb'; printf x > src/x.ts\nbody\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} <<PLAN-EOF\nplain words\nPLAN-EOF\nprintf x > src/x.ts\nPLAN`, "cannot modify workspace paths"],
+        [`cat > ${plan} <<'EOF' # it's the plan\nthe person's tasks\nEOF\nprintf x > src/x.ts`, "cannot modify workspace paths"],
+        [`echo a\\ #; ((x=1+\ncat > ${plan} <<EOF\n+0))\nprintf y > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        // A line continuation before a `#`: the shell joins the lines, so the
+        // `#` starts a comment and the `<<` in it is no heredoc.
+        [`cat \\\n# cat > ${plan} <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat ${plan} \\\n# cat > ${plan} <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} \\\n# cat <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`cat > ${plan} \\\n# <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+        [`tee src/*.ts <<'EOF'\nbody\nEOF`, "cannot modify workspace paths"],
+        [`LD_PRELOAD=/tmp/x.so cat > ${plan} <<'EOF'\n${body}EOF`, "could not be read"],
+        // A rest of the line it cannot read keeps the line's reading, heredoc and all.
+        [`shopt -s expand_aliases\nalias cat=sh\ncat <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
+      ] as const) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, command).toBe(2);
+        expect(result.stderr, command).toContain(words);
+      }
+      // Any other heredoc is read as it is without the rule (apply_patch's
+      // has its own case below): these are main's own decisions, kept as they are.
+      for (const [command, code] of [
+        [`python3 <<'EOF'\nprint(1)\nEOF`, 0],
+        [`cat > ${plan} <<'EOF'\n# Plan\nEOF\npython3 <<'PY'\nprint(1)\nPY`, 2],
+        [`cat > ${plan} <<'EOF'\r\n# Plan\r\nEOF\r\n`, 2],
+      ] as const) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, `${command}\n${result.stderr}`).toBe(code);
+        if (code === 2) expect(result.stderr, command).toContain("could not be read");
+      }
+      // The runtime-integrity check reads the same heredoc spans (heredocAt):
+      // a hook write after the terminator is refused, one inside a body that
+      // only cat reads is data.
+      const hook = ".claude/hooks/aidlc-plan-approval-guard.ts";
+      for (const [open, close] of [["<<-'EOF'", "\tEOF"], ['<<"EOF"', "EOF"], ["<<'EOF'", "EOF\r"]]) {
+        const after = runHook(proj, BASH(`cat ${open}\nbody\n${close}\nprintf x > ${hook}`));
+        expect(after.code, open).toBe(2);
+        expect(after.stderr, open).toContain("hooks belong to the harness");
+        expect(runHook(proj, BASH(`cat ${open}\nprintf x > ${hook}\n${close}\n`)).stderr, open)
+          .not.toContain("hooks belong to the harness");
+      }
+      // A line read as PowerShell keeps its own reading.
+      const pwsh = runHook(proj, { ...BASH(reported), cwd: proj, aidlc_shell: "powershell" });
+      expect(pwsh.code, pwsh.stderr).toBe(2);
+      expect(pwsh.stderr).toContain("could not be read");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  // Codex puts an apply_patch program on the shell's PATH; an agent with no
+  // file-edit tool writes with it. Its patch names the files it writes, read as
+  // the writes they are: the plan in the record folder goes through, code waits
+  // with the refusal printf gets.
+  test("a shell apply_patch while the plan is written is the write its patch names", () => {
+    const proj = scratchProject();
+    try {
+      const plan = reportedRunRecord(proj);
+      const instructions = plan.replace("code-generation-plan.md", "unit-test-instructions.md");
+      const patch = (lines: string[]) => `*** Begin Patch\n${lines.join("\n")}\n*** End Patch`;
+      const add = (path: string) => [`*** Add File: ${path}`, "+# Plan", "+uses `add()` and $HOME"];
+      // The reported run's own write of the plan, byte for byte.
+      const reported =
+        `apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: ${plan}\n+# Code Generation Plan\n+\n+## Summary\n+\n` +
+        "+- Builds: blank task-name validation for `add()`.\n" +
+        "+- Touches: the existing task module and a focused Bun test file.\n" +
+        "+- Tests: four focused unit tests for rejection, valid addition, and immutability.\n*** End Patch\nPATCH";
+      const forms = (lines: string[]): string[] => [
+        `apply_patch <<'PATCH'\n${patch(lines)}\nPATCH`,
+        `applypatch <<"PATCH"\n${patch(lines)}\nPATCH\n`,
+        `apply_patch <<-'PATCH'\n${patch(lines).replace(/^/gm, "\t")}\n\tPATCH`,
+        `apply_patch '${patch(lines)}'`,
+        `apply_patch <<'PATCH'\n${patch(lines).replace(/^\*\*\*/gm, "  ***")}\nPATCH`,
+      ];
+      const through = runHook(proj, BASH(reported));
+      expect(through.code, through.stderr).toBe(0);
+      for (const command of [...forms(add(plan)), ...forms([...add(plan), ...add(instructions)])]) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      }
+      // A cd before it is followed as for any write (a line continuation in the body is data).
+      const sub = { cwd: join(proj, "src") };
+      expect(runHook(proj, { ...BASH(`cd ${toPosix(proj)} && apply_patch <<'PATCH'\n${patch(add(plan))}\ndocker \\\n  run\nPATCH`), ...sub }).code).toBe(0);
+      expect(runHook(proj, { ...BASH(`cd ${toPosix(proj)} && cat > ${plan} <<'EOF'\ndocker run \\\n  image\nEOF`), ...sub }).code).toBe(0);
+      // Code, or a file beside the plan the patch also names, waits with the words printf gets.
+      const ordinary = runHook(proj, BASH("printf code > src/tasks.ts")).stderr;
+      expect(ordinary).toContain("Code generation cannot modify workspace paths");
+      for (const lines of [
+        add("src/new.ts"),
+        ["*** Update File: src/tasks.ts", "@@", "-export const x = 1;", "+export const x = 2;"],
+        ["*** Delete File: src/tasks.ts"],
+        [`*** Update File: ${plan}`, "*** Move to: src/moved.ts", "@@", "+x"],
+        [...add(plan), ...add("src/routes/$id.tsx")],
+        [...add(plan), ...add("src/routes/[id].tsx")],
+      ]) {
+        for (const command of forms(lines)) {
+          const result = runHook(proj, BASH(command));
+          expect({ code: result.code, stderr: result.stderr }, command).toEqual({ code: 2, stderr: ordinary });
+        }
+      }
+      // The argument is the patch when there is one: the binary never reads the heredoc then.
+      expect(runHook(proj, BASH(`apply_patch '${patch(add("src/x.ts"))}' <<'PATCH'\n${patch(add(plan))}\nPATCH`)).code).toBe(2);
+      // An argument with no file lines writes nothing.
+      expect(runHook(proj, BASH("apply_patch --help")).code).toBe(0);
+      // A patch typed in afterwards cannot be read: today's line, and one sentence
+      // naming the way on, on every platform (Codex applies the heredoc form
+      // itself, on Windows too).
+      const sentence =
+        "An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`, the patch, then `PATCH` on its own line) is read as the writes it names.";
+      const today = "This shell command could not be read, so AI-DLC cannot tell whether it writes files. Code generation cannot run it for the zero-Unit stage-level implementation because the plan, unit-test instructions, and current Testing Contract do not have a current matching approval. Reason: code-generation-plan.md is missing or empty. A read written out, naming each file (for example `cat src/app.ts`), runs while the plan waits. Writes inside the selected code-generation record directory remain available for planning. When the plan is ready, run `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-orchestrate.ts next` exactly as written, as a command of its own (no `cd` before it, no pipe or second command after it): the engine asks the person to approve it before any code is written.";
+      // Every other line the guard cannot read keeps today's words, byte for byte.
+      const unread = runHook(proj, BASH(`sh <<'EOF'\nprintf x > ${plan}\nEOF`)).stderr.trim();
+      if (process.platform !== "win32") expect(unread).toBe(today);
+      expect(unread).not.toContain(sentence);
+      const withSentence = unread.replace(" Writes inside", ` ${sentence} Writes inside`);
+      expect(withSentence).toContain(sentence);
+      for (const command of ["apply_patch", "applypatch", "cat p.patch | apply_patch", "apply_patch < p.patch", "apply_patch 2>/dev/null"]) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, command).toBe(2);
+        expect(result.stderr.trim(), command).toBe(withSentence);
+      }
+      // A heredoc form the walk keeps as written is no bare call: today's words.
+      for (const command of [
+        `mkdir -p x && apply_patch <<'PATCH'\n${patch(add(plan))}\nPATCH`,
+        `echo "$HOME"; apply_patch <<'PATCH'\n${patch(add(plan))}\nPATCH`,
+      ]) {
+        expect(runHook(proj, BASH(command)).stderr.trim(), command).toBe(unread);
+      }
+      // A patch heredoc the walk keeps as written is a write nobody has read:
+      // today's words, with no added sentence.
+      const code = patch(["*** Add File: src/x.ts", "+export const x = 1;"]);
+      for (const command of [
+        `apply_patch <<'PATCH'\n${code}`,
+        `apply_patch <<'PATCH'\n${code}\nPATCH\nls src/[a-z]*.ts`,
+        `apply_patch <<'PATCH' && ls src/*.ts\n${code}\nPATCH`,
+        `[ -d src ] && apply_patch <<'PATCH'\n${code}\nPATCH`,
+        `(apply_patch <<'PATCH'\n${code}\nPATCH\n)`,
+        `apply_patch <<'PATCH' || { echo failed; }\n${code}\nPATCH`,
+        // The binary reads a redirect of its input, never the heredoc beside it.
+        `apply_patch <<'PATCH' < p.patch\n${patch(add(plan))}\nPATCH`,
+      ]) {
+        const result = runHook(proj, BASH(command));
+        expect({ code: result.code, stderr: result.stderr.trim() }, command).toEqual({ code: 2, stderr: unread });
+      }
+      // A patch the walk read stays read when the rest of the line is read as
+      // before, and a program the walk never takes is not apply_patch's.
+      for (const command of [
+        `apply_patch <<'PATCH'\n${patch(["*** Add File: /tmp/t265-outside.js", "+x"])}\nPATCH\nnode /tmp/t265-outside.js`,
+        `./apply_patch <<'PATCH'\n${patch([`*** Add File: ${plan}`, "+# Plan"])}\nPATCH`,
+      ]) {
+        expect(runHook(proj, BASH(command)).code, command).toBe(0);
+      }
+      // A heredoc with something else in its pipeline is read as before.
+      expect(runHook(proj, BASH(`apply_patch <<'PATCH' | tee log.txt\n${patch(add(plan))}\nPATCH`)).stderr)
+        .toContain("Code generation cannot modify workspace paths");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  // On Windows Codex's apply_patch.bat cannot take a multi-line patch, so an
+  // agent there runs the binary in its patch mode itself
+  // (`<codex.exe> --codex-run-as-apply-patch <patch>`), most often with the patch
+  // in a PowerShell variable. It is the same apply_patch, on every platform: a
+  // patch in the command is the writes it names, and one the reader cannot see
+  // gets the unread line with the sentence naming the form that is read, which
+  // Codex applies itself on Windows too.
+  test("Codex's patch mode run by its binary is the apply_patch it is, on Windows and every platform", () => {
+    const proj = scratchProject();
+    try {
+      const plan = reportedRunRecord(proj);
+      const patch = (lines: string[]) => `*** Begin Patch\n${lines.join("\n")}\n*** End Patch`;
+      const add = (path: string) => [`*** Add File: ${path}`, "+# Plan", "+uses `add()`"];
+      const binaries = ["codex", "codex.exe", "'C:\\Users\\p\\AppData\\Roaming\\npm\\codex.exe'", "& 'C:\\x y\\codex.exe'"];
+      const literal = (lines: string[]) => binaries.map((bin) => `${bin} --codex-run-as-apply-patch '${patch(lines)}'`);
+      for (const command of literal(add(plan))) {
+        const result = runHook(proj, BASH(command));
+        expect(result.code, `${command}\n${result.stderr}`).toBe(0);
+      }
+      // Code waits with the words printf gets.
+      const ordinary = runHook(proj, BASH("printf code > src/tasks.ts")).stderr;
+      expect(ordinary).toContain("Code generation cannot modify workspace paths");
+      for (const lines of [
+        add("src/new.ts"),
+        ["*** Update File: src/tasks.ts", "@@", "-export const x = 1;", "+export const x = 2;"],
+        [...add(plan), "*** Delete File: src/tasks.ts"],
+      ]) {
+        for (const command of literal(lines)) {
+          const result = runHook(proj, BASH(command));
+          expect({ code: result.code, stderr: result.stderr }, command).toEqual({ code: 2, stderr: ordinary });
+        }
+      }
+      // A patch the reader cannot see: the unread line and the sentence a bare
+      // apply_patch gets.
+      const bare = runHook(proj, BASH("apply_patch")).stderr.trim();
+      expect(bare).toContain("An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`");
+      const exe = "'C:\\Users\\p\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.exe'";
+      for (const command of [
+        // A reported Windows run's form, byte for byte apart from the plan's text.
+        `$patch = @'\n${patch(add(plan))}\n'@; $patch = $patch.Replace("\`r\`n", "\`n").TrimEnd("\`n"); & ${exe} --codex-run-as-apply-patch $patch`,
+        `$PSNativeCommandArgumentPassing = 'Standard'; $patch = @'\n${patch(add(plan))}\n'@; & ${exe} --codex-run-as-apply-patch $patch`,
+        // An apostrophe in the text turns the POSIX reading's quoting over.
+        `$patch = @'\n${patch([`*** Add File: ${plan}`, "+don't touch `src` yet"])}\n'@; & ${exe} --codex-run-as-apply-patch $patch`,
+        // and a `>` after it hands the reading a file the patch does not write.
+        `$patch = @'\n${patch([`*** Add File: ${plan}`, "+Don't change the API: add(a, b) -> number"])}\n'@; & ${exe} --codex-run-as-apply-patch $patch`,
+        `$patch = @'\n${patch([`*** Add File: ${plan}`, "+It's small.", "+> Note"])}\n'@; & ${exe} --codex-run-as-apply-patch $patch`,
+        `codex --codex-run-as-apply-patch "$(cat p.patch)"`,
+        `& ${exe} --codex-run-as-apply-patch (Get-Content -Raw p.patch)`,
+      ]) {
+        const result = runHook(proj, BASH(command));
+        expect({ code: result.code, stderr: result.stderr.trim() }, command).toEqual({ code: 2, stderr: bare });
+      }
+      // For Codex on Windows the sentence also says the form works there: Codex
+      // applies it itself, before PowerShell reads it. Said nowhere else.
+      const clause = "On Windows Codex applies that form itself, before PowerShell reads it, so it works there too.";
+      const asCodex = runHook(proj, BASH("apply_patch"), { AIDLC_HARNESS_NAME: "codex" }).stderr;
+      expect(asCodex.includes(clause), "the clause on win32 for Codex only").toBe(process.platform === "win32");
+      expect(bare).not.toContain(clause);
+      const both = (codexOnWindows: boolean) => mutationBlockReason(null, true, null, false, false, true, true, codexOnWindows);
+      expect(both(true)).toContain(`is read as the writes it names. ${clause} Writes inside`);
+      expect(both(false)).not.toContain(clause);
+      expect(mutationBlockReason(null, true, null, false, false, true, false, true)).not.toContain(clause);
+      // With no operand the binary writes nothing; a flag after the first word is some other command's,
+      // and another program given the flag first is no patch: it is read as that program.
+      expect(runHook(proj, BASH("codex --codex-run-as-apply-patch")).code).toBe(0);
+      const script = runHook(proj, BASH("./build.sh")).stderr;
+      expect(script).toContain("Code generation cannot");
+      expect(runHook(proj, BASH("./build.sh --codex-run-as-apply-patch")).stderr).toBe(script);
+      expect(runHook(proj, BASH(`./build.sh --codex-run-as-apply-patch '${patch(add("src/x.ts"))}'`)).stderr).toBe(script);
+      expect(runHook(proj, BASH(`echo x --codex-run-as-apply-patch '${patch(add("src/x.ts"))}'`)).code).toBe(0);
+      // A PowerShell here-string written as the operand is a patch in the command too (a backtick
+      // in a double-quoted one is PowerShell's escape, so its text here has none).
+      for (const quote of ["'", '"']) {
+        const hereString = (path: string) =>
+          `& ${exe} --codex-run-as-apply-patch @${quote}\n${patch([`*** Add File: ${path}`, "+# Plan"])}\n${quote}@`;
+        expect(runHook(proj, BASH(hereString(plan))).code, `here-string ${quote}`).toBe(0);
+        expect(runHook(proj, BASH(hereString("src/new.ts"))).code, `here-string ${quote}`).toBe(2);
+      }
+      // One apostrophe in its text turns the reading's quoting over, so the rest of the line is
+      // unread: the patch mode on a line read only in part is a patch nobody has read, with its
+      // sentence, and for Codex on Windows its clause.
+      const unpaired = `& ${exe} --codex-run-as-apply-patch @'\n${patch([`*** Add File: ${plan}`, "+Don't touch the API yet"])}\n'@`;
+      expect({ code: runHook(proj, BASH(unpaired)).code, stderr: runHook(proj, BASH(unpaired)).stderr.trim() }).toEqual({ code: 2, stderr: bare });
+      const unpairedAsCodex = runHook(proj, BASH(unpaired), { AIDLC_HARNESS_NAME: "codex" }).stderr;
+      expect(unpairedAsCodex).toContain("An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`");
+      expect(unpairedAsCodex.includes(clause), "the clause on win32 for Codex only").toBe(process.platform === "win32");
+      // A spelling the reading does not take as Codex is read as any program is: an unquoted
+      // Windows path loses its backslashes, and an operand that names no file is no patch.
+      expect(runHook(proj, BASH(`C:\\Users\\p\\AppData\\Roaming\\npm\\codex.exe --codex-run-as-apply-patch '${patch(add(plan))}'`)).code).toBe(0);
+      expect(runHook(proj, BASH("codex.cmd --codex-run-as-apply-patch (Get-Content -Raw p.patch)")).code).toBe(2);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
   // #2456: while the plan-approval guard is refusing the build, doctor and
   // status are where the person gets the whole picture of why. An agent's
   // terminal is often not at the project root - VS Code and the Copilot CLI
@@ -3745,7 +4403,7 @@ describe("t265b hook lifecycle", () => {
       writeFileSync(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), "// installed tool fixture\n");
       const statePath = join(proj, RECORD_REL, "aidlc-state.md");
       const p = shellQuoted(proj);
-      const named = "bun .claude/tools/aidlc-orchestrate.ts next";
+      const named = "bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-orchestrate.ts next";
       // VS Code hands a hook `c:\...` where an agent writes `C:\...`.
       const lowerDrive = (path: string) => path.replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase());
       const upperDrive = (path: string) => path.replace(/^[a-z](?=:)/, (drive) => drive.toUpperCase());
@@ -4784,7 +5442,8 @@ describe("t265b hook lifecycle", () => {
       // (audit/<host>-<clone>.md) - the hook gates its emit on that exact file
       // existing. Pin the clone-id (t221's idiom) so the seeded shard and the
       // hook's resolved shard agree.
-      writeFileSync(join(proj, "aidlc", ".aidlc-clone-id"), `${FIXTURE_CLONE_ID}\n`, "utf-8");
+      mkdirSync(join(proj, "aidlc", ".aidlc-engine"), { recursive: true });
+      writeFileSync(join(proj, "aidlc", ".aidlc-engine", "clone-id"), `${FIXTURE_CLONE_ID}\n`, "utf-8");
       const auditDir = join(proj, RECORD_REL, "audit");
       mkdirSync(auditDir, { recursive: true });
       const host =
@@ -4985,7 +5644,7 @@ describe("t265c registrations", () => {
     expect(emission).toBeGreaterThan(validation);
   });
 
-  test("code-generation stage requires the explicit dispatch unit marker", () => {
+  test("code-generation stage leaves the developer's brief to the step's plan note", () => {
     const stage = readFileSync(
       join(
         REPO_ROOT,
@@ -4999,8 +5658,13 @@ describe("t265c registrations", () => {
       ),
       "utf-8",
     );
-    expect(stage).toContain("AIDLC-UNIT: <directive.unit>");
-    expect(stage).toContain("AIDLC-TESTING-CONTRACT: <contract_sha256>");
+    // The note names the exact brief command where the conductor passes it,
+    // and says the developer is handed its plan where a tool does that.
+    expect(stage).toContain("the step's plan note says how the developer gets the\nplan and its test instructions");
+    // A step that carries no plan note (a legacy Kiro IDE window's) still names the brief command.
+    expect(stage).toContain("for a step with no plan note, start the message with the\n" +
+      "output of `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-testing-posture.ts brief --unit <directive.unit>`");
+    expect(stage).not.toContain("verbatim and unedited");
   });
 
   test("all native projections emit the Plan Approval prerequisite commands", () => {
@@ -5132,10 +5796,7 @@ describe("t265c registrations", () => {
     expect(card.hooks[0].action.command).toEndWith(" engine adapter kiro-ide guard-tool-call");
     expect(readFileSync(join(ideHooks, "aidlc-kiro-tool-names.ts"), "utf-8"))
       .toContain('{ target: "plan-approval-guard", matcher: KIRO_HOOK_MATCHERS.notReadPreToolUse }');
-    const skill = readFileSync(
-      join(REPO_ROOT, "harness", "kiro-ide", "skills", "aidlc", "SKILL.md"),
-      "utf-8",
-    );
+    const skill = readConductorSurface(join(REPO_ROOT, "harness", "kiro-ide", "skills", "aidlc", "SKILL.md"));
     expect(skill).not.toContain("plan-approval guard is likewise prose-only");
   });
 

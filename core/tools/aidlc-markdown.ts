@@ -57,9 +57,7 @@ export function extractMarkdownSection(content: string, heading: string): string
   );
   const startMatch = headingRegex.exec(stripped);
   if (!startMatch) return "";
-  const afterHeading = startMatch.index + startMatch[0].length;
-  // Skip the newline immediately after the heading line, if any.
-  const bodyStart = stripped[afterHeading] === "\n" ? afterHeading + 1 : afterHeading;
+  const bodyStart = bodyStartAfter(stripped, startMatch);
   // Find the next `## ` heading at the same level (not `### ` or deeper).
   const nextHeading = /^## [^\n]*$/m;
   nextHeading.lastIndex = bodyStart;
@@ -67,6 +65,13 @@ export function extractMarkdownSection(content: string, heading: string): string
   const nextMatch = nextHeading.exec(remainder);
   const bodyEnd = nextMatch ? bodyStart + nextMatch.index : stripped.length;
   return stripped.slice(bodyStart, bodyEnd);
+}
+
+// A multiline `$` matches before the `\r` of a CRLF line, so the heading's line break may be two characters.
+function bodyStartAfter(content: string, heading: RegExpExecArray): number {
+  const end = heading.index + heading[0].length;
+  if (content.startsWith("\r\n", end)) return end + 2;
+  return content[end] === "\n" ? end + 1 : end;
 }
 
 // Replace fenced-code contents with blank lines while preserving all other
@@ -977,9 +982,19 @@ function classifyMarkdownLines(raw: string[]): MarkdownBlocks & { repairs: Map<n
 // Project parser-owned ranges without changing the historical line/marker API.
 // In particular, same-line code remains verbatim and retained digest input is
 // still raw source; these strings only select headings and control fields.
+// `omitDefinitions` drops link reference definitions, which render nowhere;
+// `keepHtmlBlockText` keeps the text of an HTML block that renders (CommonMark
+// types 6 and 7), without its comments, for a reader of what the page shows.
+export interface VisibleMarkdownOptions {
+	preserveIndentedCode?: boolean;
+	preserveCommentBoundaries?: boolean;
+	omitDefinitions?: boolean;
+	keepHtmlBlockText?: boolean;
+}
+
 export function visibleMarkdownLines(
 	content: string,
-	options: { preserveIndentedCode?: boolean; preserveCommentBoundaries?: boolean } = {},
+	options: VisibleMarkdownOptions = {},
 ): string[] {
 	return projectVisibleMarkdownLines(content, markdownBlocks(content), options);
 }
@@ -987,14 +1002,15 @@ export function visibleMarkdownLines(
 export function projectVisibleMarkdownLines(
 	content: string,
 	blocks: MarkdownBlocks,
-	options: { preserveIndentedCode?: boolean; preserveCommentBoundaries?: boolean },
+	options: VisibleMarkdownOptions,
 ): string[] {
 	const raw = content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
 	return raw.map((source, index) => {
 		const block = blocks.lines[index];
 		const line = source.replaceAll(INVISIBLE_COMMENT_MARKER, RAW_INVISIBLE_COMMENT_MARKER_ESCAPE);
 		if (block.kind === "codeFenced" || (block.kind === "codeIndented" && !options.preserveIndentedCode)) return "";
-		if (block.kind === "htmlFlow" && block.htmlKind !== 2) {
+		if (options.omitDefinitions && block.kind === "definition") return "";
+		if (block.kind === "htmlFlow" && block.htmlKind !== 2 && !(options.keepHtmlBlockText && block.htmlKind! > 5)) {
 			if (block.htmlKind! <= 5) return "";
 			return options.preserveCommentBoundaries ? INVISIBLE_LINE_MARKER + line : "";
 		}
@@ -1114,8 +1130,7 @@ export function appendUnderHeading(
   if (!startMatch) {
     throw new Error(`appendUnderHeading: heading not found: ${heading}`);
   }
-  const afterHeading = startMatch.index + startMatch[0].length;
-  const bodyStart = content[afterHeading] === "\n" ? afterHeading + 1 : afterHeading;
+  const bodyStart = bodyStartAfter(content, startMatch);
   const nextHeading = /^## [^\n]*$/m;
   const remainder = content.slice(bodyStart);
   const nextMatch = nextHeading.exec(remainder);
@@ -1131,6 +1146,20 @@ export function appendUnderHeading(
       ? "\n"
       : "";
   return content.slice(0, insertAt) + newContent + separator + content.slice(insertAt);
+}
+
+// Adds `heading` at the end of `content` when no line is that heading, so the
+// writers of a rule file (practices-promote, learnings persist) can replace or
+// append under a heading a file lacks: a space made by `space create` starts
+// team.md and project.md as one line, and a team may trim either by hand. It
+// matches the heading the way replaceSection and appendUnderHeading do. A
+// blank line goes above the added heading unless the text already ends in two
+// newlines.
+export function ensureHeading(content: string, heading: string): string {
+  const headingRe = new RegExp(`^${escapeRegex(heading)}[ \\t]*$`, "m");
+  if (headingRe.test(content)) return content;
+  const sep = content === "" || content.endsWith("\n\n") ? "" : content.endsWith("\n") ? "\n" : "\n\n";
+  return `${content}${sep}${heading}\n`;
 }
 
 export function replaceSection(
@@ -1150,8 +1179,7 @@ export function replaceSection(
   if (!startMatch) {
     throw new Error(`replaceSection: heading not found: ${heading}`);
   }
-  const afterHeading = startMatch.index + startMatch[0].length;
-  const bodyStart = content[afterHeading] === "\n" ? afterHeading + 1 : afterHeading;
+  const bodyStart = bodyStartAfter(content, startMatch);
   const nextHeading = /^## [^\n]*$/m;
   const remainder = content.slice(bodyStart);
   const nextMatch = nextHeading.exec(remainder);

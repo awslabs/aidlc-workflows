@@ -9,11 +9,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { insertJsoncSetting, jsoncRootMembers, jsoncSettingValue, replaceJsoncSetting } from "./aidlc-distribution.ts";
-import { installRoot } from "./aidlc-install-paths.ts";
+import { installRoot, windowsUninstallFencePath } from "./aidlc-install-paths.ts";
 import { setByDotenvFile } from "./aidlc-kiro-session.ts";
 import { insideKiroIde, kiroIdeUserSettingsPath } from "./aidlc-kiro-ide-workflows.ts";
 import { atATerminal, writeFileAtomic } from "./aidlc-lib.ts";
-import { isCompiledExecutable } from "./aidlc-runtime-paths.ts";
+import { bunLaunchFlags, isCompiledExecutable, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 
 export const KIRO_TERMINAL_SETTING = "terminal.integrated.defaultProfile.windows";
 const KIRO_TERMINAL_PROFILES = "terminal.integrated.profiles.windows";
@@ -258,7 +258,8 @@ export function readKiroTerminalShell(): "cmd" | "powershell" | null {
  * VSCODE_CODE_CACHE_PATH, so the shell comes from the last chat start's record
  * or, before any, from Kiro's default folder), for a person who kept Command
  * Prompt or was asked and did not act. Nothing is noted before the question
- * was asked, after the switch, or once warned.
+ * was asked, after the switch, once warned, or while a Windows uninstall is
+ * scheduled.
  */
 export function noteSlowReply(
   elapsedMs: number,
@@ -271,6 +272,9 @@ export function noteSlowReply(
   const root = installRoot();
   if (existsSync(join(root, KIRO_TERMINAL_WARNED_FILE))) return;
   try {
+    // A scheduled Windows uninstall planned this file with its contents, so a
+    // new note now (the uninstall run's own exit) would stop that cleanup.
+    if (existsSync(windowsUninstallFencePath())) return;
     mkdirSync(root, { recursive: true });
     writeFileAtomic(join(root, KIRO_TERMINAL_DROPPED_FILE), `${new Date().toISOString()}\n`);
   } catch {
@@ -371,7 +375,7 @@ export function rejoinCommandPromptQuotes(
 }
 
 export const KIRO_REPLY_TEE_ENV = "AIDLC_CMD_REPLY_TEE";
-export const KIRO_REPLY_DIR = join("aidlc", ".aidlc-sessions", "replies");
+export const KIRO_REPLY_DIR = join("aidlc", ".aidlc-engine", "sessions", "replies");
 const KIRO_REPLIES_KEPT = 20;
 
 /**
@@ -385,7 +389,7 @@ export function commandPromptChildCommand(
   execPath: string = process.execPath,
   compiled: boolean = isCompiledExecutable(),
 ): string[] {
-  return [execPath, ...argv.slice(compiled ? 2 : 1)];
+  return compiled ? [execPath, ...argv.slice(2)] : [execPath, ...bunLaunchFlags(), ...argv.slice(1)];
 }
 
 // Kiro reads the terminal one second after sending the command. The child's
@@ -438,7 +442,7 @@ export async function relayCommandPromptChild(
  * `aidlc/` folder, a tool prints one pointer line first, runs itself as a child
  * process (the engine writes its reply straight to fd 1, so nothing in-process
  * can copy it), relays the child's output and writes it to the file the pointer
- * names under `aidlc/.aidlc-sessions/` (gitignored, per-user scratch, the newest
+ * names under `aidlc/.aidlc-engine/sessions/` (gitignored, per-user scratch, the newest
  * twenty kept) when the child exits. When the result ends at the pointer or the
  * reply after it is cut off, the agent goes on from the file instead of running
  * the command again. Resolves false, having done nothing, everywhere else and
@@ -457,7 +461,7 @@ export async function commandPromptReplyTee(
   if (gap === null && !inCommandPromptTerminal(env, platform)) return false;
   const project = process.cwd();
   if (!existsSync(join(project, "aidlc"))) return false;
-  const replies = resolve(project, KIRO_REPLY_DIR);
+  const replies = resolve(workspaceEnginePath(project, "sessions", "replies"));
   const file = join(KIRO_REPLY_DIR, `${Date.now().toString(36)}-${process.pid}.txt`).replace(/\\/g, "/");
   const command = commandPromptChildCommand();
   let child: ReturnType<typeof Bun.spawn>;

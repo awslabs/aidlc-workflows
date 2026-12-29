@@ -372,8 +372,10 @@ describe("t340 grouped Plan Approval lifecycle and guard composition", () => {
   test.each(["missing all", "missing beta", "foreign Unit", "foreign project"] as const)(
     "swarm PreToolUse refuses missing approvals and foreign Unit or project targets in both command forms: %s",
     (condition) => {
-      // Independent approvals leave alpha valid when beta's receipt is absent,
-      // so prepare/finalize must inspect every named member.
+      // Independent approvals leave alpha valid when beta's approval is gone,
+      // so prepare/finalize must inspect every named member. Beta's goes as a
+      // withdrawn approval leaves it: its receipt cleared and a later answer on
+      // record (a committed approval alone stands in for a missing receipt).
       const pd = fixture({ grouped: condition !== "missing beta" });
       if (condition === "missing all" || condition === "missing beta") {
         const targets = condition === "missing all" ? UNITS : ["beta"];
@@ -385,6 +387,10 @@ describe("t340 grouped Plan Approval lifecycle and guard composition", () => {
         });
         for (const key of keys) clearPlanApprovalReceipt(pd, key);
         if (condition === "missing beta") {
+          appendAuditEntry("QUESTION_ANSWERED", {
+            Stage: STAGE, Checkpoint: "plan-approval", Details: "Request Changes", "Plan Target": keys[0].targetId,
+            "Approval Fingerprint": keys[0].fingerprint,
+          }, pd);
           expect(evaluateCodeGenerationApproval(pd, { unit: "alpha" }).ok).toBe(true);
         }
         expect(evaluateCodeGenerationApproval(pd, { unit: "beta" }).ok).toBe(false);
@@ -681,7 +687,7 @@ describe("t340 initial worktree approval preflight", () => {
     const pd = fixture({ dirty: true, legacy });
     const before = git(pd, ["worktree", "list", "--porcelain"]);
     const head = git(pd, ["rev-parse", "HEAD"]);
-    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("Commit the already-approved parent source before prepare");
+    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("some changes in your project aren't committed, and each Unit starts from your last commit");
     expect(git(pd, ["worktree", "list", "--porcelain"])).toBe(before);
     expect(git(pd, ["rev-parse", "HEAD"])).toBe(head);
     expect(readFileSync(join(pd, "src", "alpha.ts"), "utf-8")).toContain("= 2");
@@ -706,7 +712,7 @@ describe("t340 initial worktree approval preflight", () => {
     const before = git(pd, ["worktree", "list", "--porcelain"]);
     const head = git(pd, ["rev-parse", "HEAD"]);
     expect(git(pd, ["status", "--porcelain", "--", "config"])).toBe("M config/shared.json");
-    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("Commit the already-approved parent source before prepare");
+    expect(() => validateCodeGenerationForkApproval(pd, "alpha", pd, null, head)).toThrow("some changes in your project aren't committed, and each Unit starts from your last commit");
     expect(git(pd, ["worktree", "list", "--porcelain"])).toBe(before);
     expect(git(pd, ["rev-parse", "HEAD"])).toBe(head);
   });

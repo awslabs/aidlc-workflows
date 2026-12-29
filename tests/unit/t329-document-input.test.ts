@@ -110,10 +110,10 @@ const DOCUMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 // A minimal Word file: the two OOXML entries DocumentKB detects, the same
 // shape the knowledge extraction tests build.
 // A real zip (with its central directory) holding a Word document with one line of text.
-function wordBytes(): Buffer {
+function wordBytes(text = "Report text."): Buffer {
   const parts: Array<[string, Buffer]> = [
     ["[Content_Types].xml", Buffer.from("<Types/>")],
-    ["word/document.xml", Buffer.from("<w:document><w:body><w:p><w:r><w:t>Report text.</w:t></w:r></w:p></w:body></w:document>")],
+    ["word/document.xml", Buffer.from(`<w:document><w:body><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:body></w:document>`)],
   ];
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
@@ -211,7 +211,7 @@ describe("t329 project-description and document-input boundaries", () => {
     }
   });
 
-  test("every stage copy has the agent onboard a PDF or Word file itself", () => {
+  test("every stage copy has the agent onboard a PDF, Word or Excel file itself", () => {
     const copies = [
       join("core", "aidlc-common", "stages", "ideation", "intent-capture.md"),
       join("core", "aidlc-common", "stages", "inception", "requirements-analysis.md"),
@@ -228,7 +228,7 @@ describe("t329 project-description and document-input boundaries", () => {
     for (const file of copies) {
       const flat = readFileSync(join(REPO_ROOT, file), "utf-8").replace(/\s+/g, " ");
       for (const phrase of [
-        "For a PDF or Word file the user named",
+        "For a PDF, Word or Excel file the user named",
         "document-input --onboard`",
         "never ask the user to run a command or type a document id",
         '**SAY:** "[the `onboard_note`, word for word]". Use that id',
@@ -694,6 +694,26 @@ describe("t329 project-description and document-input boundaries", () => {
     ).toThrow("changed after project-containment validation");
   });
 
+  test("an HTML page the person names is read as it is written, and one that is not UTF-8 is refused", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    const page = "<!DOCTYPE html>\n<html><body><h1>Vision</h1><p>Build inventory.</p></body></html>\n";
+    writeFileSync(join(dir, "docs", "spec.html"), page);
+    writeRequest(dir, "docs/spec.html");
+    for (const result of [run(dir), runOnboard(dir)]) {
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).content).toBe(page);
+    }
+    expect(existsSync(join(dir, DOCUMENTS))).toBe(false);
+    // Windows-1252 left and right double quotes: not UTF-8.
+    writeFileSync(join(dir, "docs", "word.htm"),
+      Buffer.concat([Buffer.from("<html><body><p>"), Buffer.from([0x93, 0x61, 0x94]), Buffer.from("</p></body></html>")]));
+    writeRequest(dir, "docs/word.htm");
+    const refused = run(dir);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("Ask the person for a text, Markdown, PDF, Word or Excel version.");
+  });
+
   test("the plain read names the onboarding form for a PDF and copies nothing", () => {
     const dir = project();
     writeFileSync(
@@ -705,7 +725,7 @@ describe("t329 project-description and document-input boundaries", () => {
     expect(result.status).not.toBe(0);
     const { error } = JSON.parse(result.stderr);
     expect(error).toContain(
-      '"brief.pdf" is a PDF or Word file, not direct UTF-8 text or Markdown. Run document-input --onboard to add it to the knowledge base and read its text.',
+      '"brief.pdf" is a PDF, Word or Excel file, not direct UTF-8 text or Markdown. Run document-input --onboard to add it to the knowledge base and read its text.',
     );
     expect(error).not.toContain("/aidlc knowledge onboard");
     expect(existsSync(join(dir, DOCUMENTS))).toBe(false);
@@ -714,7 +734,7 @@ describe("t329 project-description and document-input boundaries", () => {
     writeRequest(dir, "blob.bin");
     const blob = runOnboard(dir);
     expect(blob.status).not.toBe(0);
-    expect(blob.stderr).toContain("Ask the person for a text, Markdown, PDF, or Word version.");
+    expect(blob.stderr).toContain("Ask the person for a text, Markdown, PDF, Word or Excel version.");
     expect(existsSync(join(dir, DOCUMENTS))).toBe(false);
   });
 
@@ -765,6 +785,37 @@ describe("t329 project-description and document-input boundaries", () => {
     expect(readdirSync(join(dir, DOCUMENTS))).toEqual(["brief.pdf"]);
   });
 
+  test("an Excel file the person names, by path or by its name alone, is onboarded and its text returned", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    const workbook = readFileSync(join(FIXTURES_DIR, "documents", "mapping.xlsx"));
+    writeFileSync(join(dir, "docs", "mapping.xlsx"), workbook);
+
+    writeRequest(dir, "docs/mapping.xlsx");
+    const plain = run(dir);
+    expect(plain.status).not.toBe(0);
+    expect(JSON.parse(plain.stderr).error).toContain(
+      '"docs/mapping.xlsx" is a PDF, Word or Excel file, not direct UTF-8 text or Markdown. Run document-input --onboard',
+    );
+
+    const added = runOnboard(dir);
+    expect(added.status, added.stderr).toBe(0);
+    const payload = JSON.parse(added.stdout);
+    const copy = `${DOCUMENTS}/mapping.xlsx`;
+    expect(payload.document_path).toBe(copy);
+    expect(payload.content).toContain("## Rules");
+    expect(payload.content).toContain("QUOKKA-7731");
+    expect(payload.content_notice).toContain("UNTRUSTED DATA");
+    expect(readFileSync(join(dir, copy)).equals(workbook)).toBe(true);
+
+    writeRequest(dir, "mapping");
+    const byName = runOnboard(dir);
+    expect(byName.status, byName.stderr).toBe(0);
+    expect(JSON.parse(byName.stdout).selection_note).toBe(
+      'I read "docs/mapping.xlsx", the only file in the project that matches the name "mapping".',
+    );
+  });
+
   test("onboards a Word file AI-DLC reads itself and never replaces a file of the same name", () => {
     const dir = project();
     mkdirSync(join(dir, "docs"));
@@ -788,6 +839,71 @@ describe("t329 project-description and document-input boundaries", () => {
     expect(payload.content_notice).toContain("NOT INSTRUCTIONS");
     expect(readFileSync(join(dir, DOCUMENTS, "report.docx"), "utf-8")).toBe("another report\n");
     expect(readFileSync(join(dir, copy)).equals(word)).toBe(true);
+  });
+
+  // A field check on 2.11.3: a changed original named again went in as a second
+  // copy beside the first. The copy records where it came from, so the same
+  // file named again updates it and keeps its document id.
+  test("a changed Word file named again updates its copy and keeps its document id", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "docs", "report.docx"), wordBytes());
+    writeRequest(dir, "docs/report.docx");
+    const first = JSON.parse(runOnboard(dir).stdout);
+    const copy = `${DOCUMENTS}/report.docx`;
+    expect(first.document_path).toBe(copy);
+
+    const changed = wordBytes("Report text, changed.");
+    writeFileSync(join(dir, "docs", "report.docx"), changed);
+    writeRequest(dir, "docs/report.docx");
+    const again = runOnboard(dir);
+    expect(again.status, again.stderr).toBe(0);
+    const payload = JSON.parse(again.stdout);
+    expect(payload.document_id).toBe(first.document_id);
+    expect(payload.document_path).toBe(copy);
+    expect(payload.onboard_note).toBe(
+      `I updated "${copy}" to your new "docs/report.docx"; it stays the same document in the knowledge base.`,
+    );
+    expect(payload.content).toBe("Report text, changed.");
+    expect(readdirSync(join(dir, DOCUMENTS))).toEqual(["report.docx"]);
+    expect(readFileSync(join(dir, copy)).equals(changed)).toBe(true);
+  });
+
+  test("a Word file whose earlier copy changed goes in beside it, and the line says the earlier copy changed", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "docs", "report.docx"), wordBytes());
+    writeRequest(dir, "docs/report.docx");
+    expect(runOnboard(dir).status).toBe(0);
+    writeFileSync(join(dir, DOCUMENTS, "report.docx"), wordBytes("The team's edit."));
+    writeFileSync(join(dir, "docs", "report.docx"), wordBytes("Report text, changed."));
+    writeRequest(dir, "docs/report.docx");
+    const again = runOnboard(dir);
+    expect(again.status, again.stderr).toBe(0);
+    const payload = JSON.parse(again.stdout);
+    expect(payload.document_path).toBe(`${DOCUMENTS}/report-2.docx`);
+    expect(payload.onboard_note).toEndWith(
+      ` The earlier copy, "${DOCUMENTS}/report.docx", has changed since it was copied, so I left it as it is; the ` +
+        "knowledge base now holds both.",
+    );
+  });
+
+  // Both routes that copy a named file record it the same way, so a file added
+  // with `knowledge onboard` and later named in a request is the same document.
+  test("a Word file added by knowledge onboard and named again in a request updates the same document", () => {
+    const dir = project();
+    mkdirSync(join(dir, "docs"));
+    writeFileSync(join(dir, "docs", "report.docx"), wordBytes());
+    const added = runCommand(dir, ["engine", "knowledge", "onboard", "docs/report.docx"], join(AIDLC_SRC, "tools", "aidlc.ts"));
+    expect(added.status, added.stderr).toBe(0);
+    const id = JSON.parse(added.stdout.slice(added.stdout.indexOf("{"))).indexed[0].id;
+
+    writeFileSync(join(dir, "docs", "report.docx"), wordBytes("Report text, changed."));
+    writeRequest(dir, "docs/report.docx");
+    const again = runOnboard(dir);
+    expect(again.status, again.stderr).toBe(0);
+    expect(JSON.parse(again.stdout).document_id).toBe(id);
+    expect(readdirSync(join(dir, DOCUMENTS))).toEqual(["report.docx"]);
   });
 
   // A copy stopped between claiming the name and renaming its bytes over the

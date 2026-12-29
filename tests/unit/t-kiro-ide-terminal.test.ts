@@ -11,7 +11,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 import { cleanupTestProject, REPO_ROOT } from "../harness/fixtures.ts";
+import { windowsUninstallFencePath } from "../../core/tools/aidlc-install-paths.ts";
 import {
   KIRO_TERMINAL_QUESTION,
   kiroIdeTerminalAsk,
@@ -299,7 +301,7 @@ describe("config trust and doctor", () => {
 
 describe("what the agent reads", () => {
   test("Command Prompt's constant exit code -1 is not read as an untrusted folder", () => {
-    const skill = readFileSync(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+    const skill = readConductorSurface(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"));
     expect(skill).toContain(
       "**When a result shows nothing the command printed, not its reply and not an `AI-DLC reply:` line, and ends with " +
         "exit code -1**, Kiro has not been allowed to run commands in this folder yet.",
@@ -312,7 +314,7 @@ describe("what the agent reads", () => {
   // them, or while Kiro's prompt to allow them waited for hours; the agent read it as a hung command
   // and the skill's one -1 rule sent it to the trust step.
   test("a -1 on a project command after AI-DLC's own commands ran is a declined or unanswered approval, not an untrusted folder", () => {
-    const skill = readFileSync(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+    const skill = readConductorSurface(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"));
     expect(skill).toContain(
       "After AI-DLC's own commands have run in this chat, such a result on one of the project's commands (a build, a test, " +
         "a probe) means Kiro did not run that command: the person declined it, or has not answered Kiro's prompt to allow it yet. " +
@@ -331,7 +333,7 @@ describe("what the agent reads", () => {
   // one sentence naming lock files as advice and went looking for them, and the
   // `next` exception fed a retry spiral on replies the terminal had dropped.
   test("after a timed-out command the next step is one short read-only command, never the same command again; no lock file and no rerun is named", () => {
-    const skill = readFileSync(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+    const skill = readConductorSurface(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"));
     expect(skill).toContain(
       "**When a command comes back with `Command timed out`**, run one short read-only command next (`bun --version` is one) " +
         "to see whether the terminal answers. Never run the timed-out command again to find out: its outcome is unknown, " +
@@ -348,7 +350,7 @@ describe("what the agent reads", () => {
   // Live on Windows (Kiro IDE 1.4.86, no shell integration): a long reply came back cut off after the pointer and the
   // agent went on from the cut-off part; another ended at the pointer and the agent went on without reading the file.
   test("a result that ends at an `AI-DLC reply:` line, or is cut off after it, is read from that file, and the command is not run again", () => {
-    const skill = readFileSync(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+    const skill = readConductorSurface(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"));
     expect(skill).toContain(
       "**When a result ends at an `AI-DLC reply:` line, or the reply after that line is cut off (a JSON that does not close, " +
         "a list or a sentence that stops mid-way)**, take the next step from the file that line names, not from the result: " +
@@ -487,6 +489,24 @@ describe("the warning once, at the first slow reply, for a person who kept Comma
     });
   });
 
+  // The uninstall run is itself a slow reply in that terminal. Once it has
+  // scheduled the Windows cleanup, which plans the dropped note with its
+  // contents, a fresh note at its exit would stop the cleanup as a changed file.
+  test("a slow reply notes nothing while an uninstall is scheduled", () => {
+    for (const before of [null, "2026-11-01T00:00:00.000Z\n"]) {
+      const m = machine(CMD_WITH_COMMENTS);
+      withEnv(inTerminal(m), () => {
+        recordKiroTerminalAnswer("kept");
+        if (before !== null) writeFileSync(dropped(m), before);
+        mkdirSync(join(windowsUninstallFencePath(), ".."), { recursive: true });
+        writeFileSync(windowsUninstallFencePath(), "{}\n");
+        noteSlowReply(1500, process.env);
+        if (before === null) expect(existsSync(dropped(m))).toBe(false);
+        else expect(readFileSync(dropped(m), "utf-8")).toBe(before);
+      });
+    }
+  });
+
   test("the chat's hook records which shell the running Kiro has, and the engine's own commands go by that record", () => {
     // The agent's commands carry no VSCODE_CODE_CACHE_PATH, so a portable Kiro or a custom user data folder
     // would be read from Kiro's default settings folder; the hook saw the running Kiro's settings.
@@ -615,7 +635,7 @@ describe("the setter when there is nothing to set", () => {
 // running the command again. Nowhere else does the tool behave differently.
 describe("the reply file and its pointer under Command Prompt", () => {
   const TOOL = join(REPO_ROOT, "core", "tools", "aidlc-utility.ts");
-  const POINTER = /^AI-DLC reply: (aidlc\/\.aidlc-sessions\/replies\/[a-z0-9-]+\.txt) \(Command Prompt shows a reply only when it is ready within a second; when this result ends here or its reply is cut off, go on from that file, which holds the whole reply once the command finishes; until it appears, the command is still running\)$/m;
+  const POINTER = /^AI-DLC reply: (aidlc\/\.aidlc-engine\/sessions\/replies\/[a-z0-9-]+\.txt) \(Command Prompt shows a reply only when it is ready within a second; when this result ends here or its reply is cut off, go on from that file, which holds the whole reply once the command finishes; until it appears, the command is still running\)$/m;
   function project(): string {
     const dir = temp("aidlc-t-kiro-terminal-tee-");
     mkdirSync(join(dir, "aidlc"), { recursive: true });
@@ -682,9 +702,12 @@ describe("the reply file and its pointer under Command Prompt", () => {
   // A compiled binary's argv is ["bun", "/$bunfs/root/<entry>", ...args], so
   // the respawn drops the embedded entry there and keeps the script path only
   // when bun runs the source (measured with `bun build --compile`, bun 1.3.14).
+  // Under bun the child also gets the launch's Bun options; this module is the
+  // source tree's, whose tools folder holds no launch config, so that is
+  // `--no-env-file` alone.
   test("the child command is the same tool again: the script under bun, the binary's own arguments when compiled", () => {
     expect(terminal.commandPromptChildCommand(["/usr/bin/bun", "/p/.kiro/tools/aidlc-utility.ts", "version"], "/usr/bin/bun", false))
-      .toEqual(["/usr/bin/bun", "/p/.kiro/tools/aidlc-utility.ts", "version"]);
+      .toEqual(["/usr/bin/bun", "--no-env-file", "/p/.kiro/tools/aidlc-utility.ts", "version"]);
     expect(terminal.commandPromptChildCommand(["bun", "/$bunfs/root/aidlc", "engine", "orchestrate", "next"], "C:\\aidlc\\bin\\aidlc.exe", true))
       .toEqual(["C:\\aidlc\\bin\\aidlc.exe", "engine", "orchestrate", "next"]);
   });
@@ -719,7 +742,7 @@ describe("the reply file and its pointer under Command Prompt", () => {
   test("a recorded Command Prompt without a settings file still tees, and the newest twenty replies are kept", () => {
     const m = machine();
     const dir = project();
-    const replies = join(dir, "aidlc", ".aidlc-sessions", "replies");
+    const replies = join(dir, "aidlc", ".aidlc-engine", "sessions", "replies");
     mkdirSync(replies, { recursive: true });
     for (let i = 10; i < 35; i++) writeFileSync(join(replies, `0000000${i}-1.txt`), "old\n");
     const r = run(["version"], dir, inTerminal(m, "cmd"));
@@ -806,7 +829,7 @@ describe("the quote pair Command Prompt left on the words", () => {
 // too, and doctor run in that terminal names what to check.
 describe("a PowerShell terminal whose shell integration did not run", () => {
   const TOOL = join(REPO_ROOT, "core", "tools", "aidlc-utility.ts");
-  const POINTER = /^AI-DLC reply: (aidlc\/\.aidlc-sessions\/replies\/[a-z0-9-]+\.txt) \(Kiro's terminal here runs without its shell integration, so it shows a reply only when it is ready within a second and every result ends with exit code -1; when this result ends here or its reply is cut off, go on from that file, which holds the whole reply once the command finishes; until it appears, the command is still running\)$/m;
+  const POINTER = /^AI-DLC reply: (aidlc\/\.aidlc-engine\/sessions\/replies\/[a-z0-9-]+\.txt) \(Kiro's terminal here runs without its shell integration, so it shows a reply only when it is ready within a second and every result ends with exit code -1; when this result ends here or its reply is cut off, go on from that file, which holds the whole reply once the command finishes; until it appears, the command is still running\)$/m;
   const BLOCKED = { VSCODE_NONCE: "05a79338-0192-4df2-9a5f-b69cc08579cd", VSCODE_INJECTION: "1", VSCODE_STABLE: "1", VSCODE_A11Y_MODE: "0" };
   const SETTING_OFF = { VSCODE_NONCE: "1ddc280d-fa22-4fd4-b0fd-b637a85c8660" };
   const LOADED = { VSCODE_INJECTION: "1" };
@@ -917,7 +940,7 @@ describe("a PowerShell terminal whose shell integration did not run", () => {
   });
 
   test("the agent reads an empty -1 there as cut off, not as trust or a declined command, and names the check once", () => {
-    const skill = readFileSync(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+    const skill = readConductorSurface(join(REPO_ROOT, "dist", "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"));
     expect(skill).toContain(
       "When an `AI-DLC reply:` line in this chat said Kiro's terminal here runs without its shell integration, every command " +
         "ends with exit code -1 in this terminal whatever its outcome (read a result that shows output by what it printed, " +

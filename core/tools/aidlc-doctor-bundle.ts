@@ -21,9 +21,9 @@
 //                      never artifact/contribution/question/memory bodies)
 //
 // Packaging is best-effort and dependency-free: the canonical directory is the
-// contract; a `.tar.gz` is produced when a system `tar` is available, else the
-// directory is retained with manual-share instructions. No bespoke tar writer,
-// no archive parser, no new package dependency.
+// contract; a `.tar.gz` of it is written with AI-DLC's own tar writer
+// (aidlc-archive.ts), else the directory is retained with manual-share
+// instructions. No new package dependency.
 //
 // SAFETY: redaction runs before any file is written. Home → ~, project root →
 // <project>, intent/unit ids → stable short hashes, and every emitted string is
@@ -74,8 +74,9 @@ import {
   stopHookDir,
 } from "./aidlc-lib.ts";
 import { SECRET_SHAPES } from "./aidlc-audit.ts";
-import { aidlcToolInvocation, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcToolInvocation, entrySkillInvocation, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
+import { type ArchiveEntry, createTarGz } from "./aidlc-archive.ts";
 
 // The bundle format version — bumped when the report/manifest/evidence SHAPE
 // changes so a maintainer reading an old bundle knows what to expect.
@@ -121,6 +122,7 @@ export interface LegacyDoctorResult {
   fix?: string;
   id?: string;
   severity?: Severity | "warn";
+  exportLabel?: string;
 }
 
 // Derive a stable, slug-shaped finding id from a legacy label. The label's
@@ -136,8 +138,9 @@ export function findingIdFromLabel(label: string): string {
 }
 
 // Lift a live row into the shared model. Explicit id/severity win; legacy rows
-// derive them from pass/label. A recovery-bypass remedy (names an AIDLC_DISABLE_*
-// env or "archive your workspace") is never safe to automate.
+// derive them from pass/label; a row's exportLabel replaces its label as the
+// summary. A recovery-bypass remedy (names an AIDLC_DISABLE_* env or "archive
+// your workspace") is never safe to automate.
 export function adaptLegacyResult(r: LegacyDoctorResult): DoctorFinding {
   const advisory = /\(advisory\)/i.test(r.label);
   const explicit: Severity | undefined =
@@ -148,7 +151,7 @@ export function adaptLegacyResult(r: LegacyDoctorResult): DoctorFinding {
   return {
     id: r.id ?? findingIdFromLabel(r.label),
     severity,
-    summary: r.label,
+    summary: r.exportLabel ?? r.label,
     evidence: {},
     remedy,
     safeToAutomate: !isRecoveryBypass(remedy),
@@ -353,10 +356,11 @@ export interface Timeline {
   workflowStartedRaw: string | typeof UNKNOWN;
   workflowStatus: string; // from state file, or "unknown"
   // True when the LATEST run (the scoped slice, not the whole buffer) recorded a
-  // WORKFLOW_COMPLETED that no later STAGE_STARTED reopened. Rule 3 (state/audit
-  // drift) reads this so it never fires on an old completion left in the buffer
-  // by a completed-then-restarted run, nor on finished work a scope change
-  // reopened at the stage it added (#2261).
+  // WORKFLOW_COMPLETED that nothing reopened since (a later STAGE_STARTED, or a
+  // Unit's reopen). Rule 3 (state/audit drift) reads this so it never fires on
+  // an old completion left in the buffer by a completed-then-restarted run, on
+  // finished work a scope change reopened at the stage it added (#2261), nor on
+  // a Unit's redo after the finish (#3608).
   workflowCompleted: boolean;
   notes: string[];
 }
@@ -492,8 +496,14 @@ export function reconstructTimeline(audit: string, stateContent: string): Timeli
     stages,
     workflowStartedRaw: workflowStarted?.timestampRaw ?? UNKNOWN,
     workflowStatus: status,
+    // Completed unless something reopened the run since: a stage started, or
+    // a Unit's step reopened (aidlc-jump reopen writes its GATE_REJECTED rows
+    // with Reopen and no STAGE_STARTED, so only those Units start it over).
     workflowCompleted: lastEventIndex(events, "WORKFLOW_COMPLETED") !== -1 &&
-      lastEventIndex(events, "WORKFLOW_COMPLETED") > lastEventIndex(events, "STAGE_STARTED"),
+      lastEventIndex(events, "WORKFLOW_COMPLETED") > Math.max(
+        lastEventIndex(events, "STAGE_STARTED"),
+        events.findLastIndex((e) => e.event === "GATE_REJECTED" && auditBlockField(e.block, "Reopen") !== null),
+      ),
     notes,
   };
 }
@@ -512,7 +522,8 @@ function extractStatus(stateContent: string): string {
 export const ARCHIVED_FROM_FIELD = "Archived From";
 
 // Whether the state agrees with a recorded WORKFLOW_COMPLETED: Completed, or a
-// completed workflow the person archived. Both doctor surfaces read it.
+// completed workflow the person archived. Both doctor surfaces read it, and so
+// does the finished-work window (keptSinceFinished), whose finish it picks.
 export function stateShowsCompletion(stateContent: string): boolean {
   const status = extractStatus(stateContent);
   if (status === "Completed") return true;
@@ -649,9 +660,10 @@ export interface MarkerSnapshot {
   stopHookDirExists: boolean;
 }
 
-// Freshness window past which a heartbeat is "frozen" relative to the newest
-// recorded work (newestWorkAuditMs). A hook that has not fired since well before the last
-// stage transition is the cold-hook signal (#571's rebuild-stage-graph case).
+// Freshness window past which the hooks read "frozen" relative to the newest
+// recorded work (newestWorkAuditMs): even the newest heartbeat across hooks is
+// older than this (#571's rebuild-stage-graph case). One hook's own old beat is
+// no signal, since hooks fire on different events (Rule 5).
 export const FROZEN_HEARTBEAT_MS = 24 * 60 * 60 * 1000;
 
 // Run every diagnosis rule. Order is severity-stable (errors first) only after
@@ -669,13 +681,15 @@ export function runDiagnosis(input: DiagnosisInput): DoctorFinding[] {
     audit,
   } = input;
 
-  // Rule 1 — open / unresolved gates. A stage whose gate never resolved is the
-  // single most common "it will not advance" cause.
+  // Rule 1 - open / unresolved gates. A stage waiting at its gate is waiting
+  // for the person, which the live report calls healthy waiting (the
+  // "Approval gate pending" row in collectDoctorReport), so it rides at info:
+  // the report keeps it beside the timeline, and no warning says otherwise.
   const unresolved = timeline.stages.filter((s) => s.gate === "unresolved");
   for (const s of unresolved) {
     findings.push({
       id: "gate-unresolved",
-      severity: "error",
+      severity: "info",
       summary: `Stage "${hashSlugForDisplay(s.slug)}" has an unresolved approval gate.`,
       evidence: {
         stage: hashSlugForDisplay(s.slug),
@@ -843,12 +857,15 @@ export function runDiagnosis(input: DiagnosisInput): DoctorFinding[] {
   if (
     !runtimeGraphExists &&
     (stateContent !== "" ||
-      timeline.stages.length > 0 ||
+      timeline.stages.some((s) => s.startedRaw !== UNKNOWN || s.completedRaw !== UNKNOWN) ||
       timeline.workflowStartedRaw !== UNKNOWN)
   ) {
-    // Only warn about a missing runtime graph when a workflow actually exists.
-    // A fresh install (no intent, no state, empty timeline) has no graph to
-    // compile yet, so the warning would be a false alarm (Arden round-3 #7).
+    // Only warn about a missing runtime graph when a workflow actually exists:
+    // a state file, a recorded start, or a stage the trail shows starting or
+    // ending. A row that only names a stage is no workflow: with no work in
+    // hand doctor reads the space's own audit, where handleIntentDelete
+    // (aidlc-utility.ts) records the stage the deleted work stood at. A fresh
+    // install (no intent, no state, empty timeline) has no graph to compile yet.
     findings.push({
       id: "runtime-graph-missing",
       severity: "warning",
@@ -861,8 +878,10 @@ export function runDiagnosis(input: DiagnosisInput): DoctorFinding[] {
     });
   }
 
-  // Rule 5 - frozen / missing hook heartbeats. A registered hook that has not
-  // fired since well before the latest recorded work is cold.
+  // Rule 5 - frozen / missing hook heartbeats. Hooks fire on different events
+  // (on Claude Code validate-state only before a compaction), so one hook's
+  // old beat says nothing while another beat since: the hooks are cold only
+  // when the newest beat is, as hookLiveness reads them for the live row.
   if (!hooksHealth.dirExists) {
     findings.push({
       id: "hooks-never-fired",
@@ -873,7 +892,9 @@ export function runDiagnosis(input: DiagnosisInput): DoctorFinding[] {
       safeToAutomate: true,
     });
   } else {
-    for (const hb of hooksHealth.heartbeats) {
+    const ages = hooksHealth.heartbeats.flatMap((hb) => hb.ageMs === null ? [] : [hb.ageMs]);
+    const cold = ages.length > 0 && Math.min(...ages) > FROZEN_HEARTBEAT_MS;
+    for (const hb of cold ? hooksHealth.heartbeats : []) {
       if (hb.ageMs !== null && hb.ageMs > FROZEN_HEARTBEAT_MS) {
         findings.push({
           id: "hook-heartbeat-frozen",
@@ -1045,8 +1066,12 @@ const AUDIT_EVENT_ALLOWLIST = new Set([
   "UNIT_COMPLETED",
   "UNIT_SKIPPED",
   "UNIT_MERGED",
+  "UNIT_SENT_BACK",
+  "UNIT_MERGE_TAKEN_BACK",
   "UNIT_OWNERSHIP_SET",
   "UNIT_GATE_RHYTHM_SET",
+  "LEAD_SIGN_OFF_SET",
+  "LEAD_HERE_SET",
   "AUTONOMY_MODE_SET",
   "CONSTRUCTION_POLICY_SET",
 ]);
@@ -1339,7 +1364,7 @@ export function buildBundle(
   writeBundleDir(bundleDir, staged);
 
   // Best-effort archive.
-  const { archivePath, manualShareNote } = tryArchive(bundleDir, outParentDir, tsToken, intentHash);
+  const { archivePath, manualShareNote } = tryArchive(bundleDir, outParentDir, tsToken, intentHash, staged);
 
   return { bundleDir, archivePath, findings, manualShareNote };
 }
@@ -1462,37 +1487,42 @@ function writeBundleDir(bundleDir: string, staged: StagedFile[]): void {
   }
 }
 
-// --- archive (best-effort, dependency-free) --------------------------------
+// --- archive ---------------------------------------------------------------
 
-// Package the canonical dir as a .tar.gz using the system tar (present on
-// macOS/Linux, and Windows 10+ ships bsdtar). No bespoke tar writer, no
-// package dependency. On any failure the directory is retained and a manual-
-// share note is returned instead.
+// Package the canonical dir as a .tar.gz with AI-DLC's own tar writer, so no
+// system tar is needed and no entry carries the OS account's user or group
+// name (a system tar writes both into every header). Entries are owner-only
+// (folders 0700, files 0600). On any failure the directory is retained and a
+// manual-share note is returned instead.
 function tryArchive(
   bundleDir: string,
   outParentDir: string,
   tsToken: string,
   intentHash: string,
+  staged: readonly StagedFile[],
 ): { archivePath: string | null; manualShareNote: string | null } {
   const archiveName = `aidlc-diagnostic-report-${tsToken}-${intentHash}.tar.gz`;
   const archivePath = join(outParentDir, archiveName);
   try {
     const dirName = basename(bundleDir);
-    const res = Bun.spawnSync(["tar", "-czf", archivePath, "-C", outParentDir, dirName], {
-      stdout: "ignore",
-      stderr: "pipe",
-    });
-    if (res.exitCode === 0 && existsSync(archivePath)) {
-      tryChmod(archivePath, 0o600);
-      return { archivePath, manualShareNote: null };
+    const dirs = new Set<string>([dirName]);
+    const entries: ArchiveEntry[] = [];
+    for (const f of staged) {
+      const parts = [dirName, ...f.relPath.split(/[\\/]/)];
+      for (let i = 2; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+      entries.push({ path: parts.join("/"), type: "file", mode: 0o600, data: Buffer.from(f.content, "utf-8") });
     }
+    for (const dir of dirs) entries.push({ path: dir, type: "directory", mode: 0o700, data: Buffer.alloc(0) });
+    writeFileSync(archivePath, createTarGz(entries), { mode: 0o600 });
+    tryChmod(archivePath, 0o600);
+    return { archivePath, manualShareNote: null };
   } catch {
     // fall through to the directory-retained path
   }
   return {
     archivePath: null,
     manualShareNote:
-      `Archiving is unavailable on this system. The diagnostic report directory was kept at:\n  ${bundleDir}\n` +
+      `The archive could not be written. The diagnostic report directory was kept at:\n  ${bundleDir}\n` +
       `Compress it yourself (zip or tar) before sharing.`,
   };
 }
@@ -1657,8 +1687,8 @@ function readMarkers(projectDir: string): NormalizedEvidence["markers"] {
     }
   }
   const stopDir = stopHookDir(projectDir);
-  const turnCounterPath = join(projectDir, "aidlc", ".aidlc-turn-counter");
-  const latchPath = join(projectDir, "aidlc", ".aidlc-readonly-latch");
+  const turnCounterPath = workspaceEngineFile(projectDir, "sessions/kiro-turn-counter");
+  const latchPath = workspaceEngineFile(projectDir, "sessions/kiro-readonly-latch");
   return {
     planExists,
     planParseable,

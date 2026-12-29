@@ -36,7 +36,7 @@ setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 const NO_GIT = "This project has no git, so AI-DLC can't undo the changes it makes to your files; " +
   "to get an undo, run `git init` and commit them.";
-const SAID = join("aidlc", ".aidlc-sessions", "no-git-said");
+const SAID = join("aidlc", ".aidlc-engine", "sessions", "no-git-said");
 const BUN = process.execPath;
 const AIDLC = join(AIDLC_SRC, "tools", "aidlc.ts");
 const SESSION = "01995000-7a11-7000-8000-00000000a0b1";
@@ -140,7 +140,7 @@ describe("t-no-git-said-once: a project with no git hears once, at its first gat
     const opened = await reportGate(proj);
     expect(opened.directive?.kind, opened.out).toBe("print");
     expect(said(opened.directive), JSON.stringify(opened.directive?.change_notices)).toHaveLength(1);
-    expect(opened.directive?.change_notices_note, opened.out).toStartWith("Say each change_notices line to the person once");
+    expect(opened.directive?.change_notices_note, opened.out).toStartWith("Say each notice listed beside this note to the person once");
     expect(String(opened.directive?.narration ?? "")).not.toContain("no git");
     expect(existsSync(join(proj, SAID))).toBe(true);
     const again = await next(proj, []);

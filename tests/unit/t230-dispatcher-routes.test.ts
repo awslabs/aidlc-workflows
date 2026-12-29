@@ -1,5 +1,5 @@
 // covers: hook:aidlc-continue-workflow
-// covers: tool:aidlc, function:renderCommandHelp, tool:aidlc-sensor, tool:aidlc-swarm, hook:aidlc-validate-state, hook:aidlc-review-freeze, hook:aidlc-statusline
+// covers: tool:aidlc, function:renderCommandHelp, function:typedHarnessHosts, tool:aidlc-sensor, tool:aidlc-swarm, hook:aidlc-validate-state, hook:aidlc-review-freeze, hook:aidlc-statusline
 // covers: function:kiroLayoutOf, function:kiroTreeLayout, function:installedKiroLayout
 import {
   NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS,
@@ -55,12 +55,13 @@ import {
   targetTriple,
 } from "../../core/tools/aidlc-install-paths.ts";
 import {
-  discoverableRuntimeHarnessDir,
+  discoverableRuntimeHarness,
   discoverProjectHarnesses,
   isCompiledModuleUrl,
   kiroLayoutOf,
   kiroTreeLayout,
   runtimeHarnessDir,
+  typedHarnessName,
 } from "../../core/tools/aidlc-runtime-paths.ts";
 import { installedKiroLayout } from "../../core/tools/aidlc-lib.ts";
 import { parseSensorManifest } from "../../core/tools/aidlc-sensor-schema.ts";
@@ -74,6 +75,7 @@ import {
   seedStateFile,
 } from "../harness/fixtures.ts";
 import { setupTuiProject } from "../harness/tui-fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -289,6 +291,15 @@ function expectSameRun(actual: RunResult, expected: RunResult, label: string): v
   expect(actual.stderr.equals(expected.stderr), `${label} stderr\nactual:\n${actual.stderr}\nexpected:\n${expected.stderr}`).toBe(true);
 }
 
+// The dev run names a projected tool's launch the way the copy tree prints it, and the
+// source dispatcher's own the way the source prints it.
+function asCompiledInvocation(result: RunResult): RunResult {
+  const named = (bytes: Buffer) => Buffer.from(bytes.toString("utf-8")
+    .replaceAll(withCopyLaunchOptions("bun .claude/tools/aidlc.ts"), "aidlc")
+    .replaceAll("bun .claude/tools/aidlc.ts", "aidlc"));
+  return { ...result, stdout: named(result.stdout), stderr: named(result.stderr) };
+}
+
 function entriesUnder(root: string): string[] {
   if (!existsSync(root)) return [];
   const out: string[] = [];
@@ -447,6 +458,21 @@ describe("t230 dispatcher route parity", () => {
       routerArgs: ["engine", "intent", "unarchive", "no-such-intent"],
       tool: "aidlc-utility.ts",
       toolArgs: ["intent", "unarchive", "no-such-intent"],
+      fixture: true,
+    },
+    {
+      name: "intent delete maps through workspace parser",
+      routerArgs: ["engine", "intent", "delete", "no-such-intent"],
+      tool: "aidlc-utility.ts",
+      toolArgs: ["intent", "delete", "no-such-intent"],
+      fixture: true,
+    },
+    {
+      // The yes is a global flag the dispatcher hands back to the utility.
+      name: "intent delete maps through workspace parser with its yes",
+      routerArgs: ["engine", "intent", "delete", "no-such-intent", "--yes"],
+      tool: "aidlc-utility.ts",
+      toolArgs: ["intent", "delete", "no-such-intent", "--yes"],
       fixture: true,
     },
     {
@@ -1251,6 +1277,71 @@ describe("t230 dispatcher route parity", () => {
     );
   });
 
+  // Every entry outside .git, each file with its bytes.
+  const folderListing = (dir: string): string[] =>
+    readdirSync(dir, { recursive: true }).map(String)
+      .filter((rel) => rel.split(/[\\/]/)[0] !== ".git")
+      .sort()
+      .map((rel) => statSync(join(dir, rel)).isDirectory() ? `${rel}/` : `${rel}: ${readFileSync(join(dir, rel), "utf-8")}`);
+
+  // A folder with no AI-DLC project in it is the person's own: the doctor
+  // reads it and leaves it as it was, on disk and in git.
+  test("doctor where there is no AI-DLC project leaves an empty folder and a git project as they were", () => {
+    const empty = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-empty-"));
+    const repo = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-repo-"));
+    tempProjects.add(empty);
+    tempProjects.add(repo);
+    const git = (...args: string[]) =>
+      spawnSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], {
+        cwd: repo,
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+    writeFileSync(join(repo, "README.md"), "hello\n");
+    for (const args of [["init", "-q"], ["add", "README.md"], ["commit", "-qm", "first"]]) {
+      expect(git(...args).status, args.join(" ")).toBe(0);
+    }
+    // As typed in a terminal: a chat's own variables would have it record that chat.
+    const terminal = {
+      CLAUDECODE: "",
+      CLAUDE_CODE_SESSION_ID: "",
+      CLAUDE_PID: "",
+      CODEX_SESSION_ID: "",
+      CODEX_THREAD_ID: "",
+      KIRO_SESSION_ID: "",
+      AIDLC_SESSION_OVERRIDE: "",
+    };
+    for (const dir of [empty, repo]) {
+      const before = folderListing(dir);
+      const doctor = viaDispatcher(["doctor"], dir, terminal);
+      expect(doctor.stdout.toString(), dir).toContain("AI-DLC doctor");
+      expect(folderListing(dir), dir).toEqual(before);
+    }
+    expect(git("status", "--porcelain", "--ignored").stdout).toBe("");
+  });
+
+  test("doctor in a fresh clone of a project still makes AI-DLC's own copy of the space's method, kept out of git", () => {
+    // What a clone holds: the committed aidlc/ and harness files, and none of
+    // the engine folder, which git never carries. The seed is copied here
+    // without one, since an earlier test in the same checkout can leave one in it.
+    const project = mkdtempSync(join(tmpdir(), "aidlc-t230-doctor-clone-"));
+    tempProjects.add(project);
+    const seed = join(REPO_ROOT, "dist", "claude", "aidlc");
+    cpSync(seed, join(project, "aidlc"), { recursive: true, filter: (src) => src !== join(seed, ".aidlc-engine") });
+    const dataDir = join(project, ".claude", "tools", "data");
+    mkdirSync(dataDir, { recursive: true });
+    cpSync(join(REPO_ROOT, "dist", "claude", ".claude", "tools", "data", "aidlc-stamp.json"), join(dataDir, "aidlc-stamp.json"));
+    const engine = join(project, "aidlc", ".aidlc-engine");
+    expect(existsSync(engine)).toBe(false);
+    const doctor = viaDispatcher(["doctor"], project);
+    expect(doctor.stdout.toString()).toContain("AI-DLC doctor");
+    expect(readFileSync(join(engine, ".gitignore"), "utf-8")).toBe("*\n");
+    const memory = join(project, "aidlc", "spaces", "default", "memory");
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { recursive: true }).map(String).filter((rel) => rel.endsWith(".md")).sort();
+    expect(files(join(engine, "active-memory"))).toEqual(files(memory));
+  });
+
   test("host hooks stand aside in a folder that holds the machine roots, and AI-DLC itself names the step", () => {
     const home = mkdtempSync(join(tmpdir(), "aidlc-t230-home-hooks-"));
     tempProjects.add(home);
@@ -1384,6 +1475,9 @@ describe("t230 dispatcher route parity", () => {
     } catch {
       cpSync(BUN, launcher);
     }
+    // The command under the name aidlc reads its data (the plans `next` lists
+    // for the words) from the runtime beside it, as an install lays it out.
+    cpSync(join(REPO_ROOT, "dist-release", "claude"), join(launcherDir, "runtime", "claude"), { recursive: true });
     const env = { AIDLC_DISPATCH_TOOLS_DIR: DIST_TOOLS_DIR };
     const payload = JSON.stringify({
       session_id: "t230-outside",
@@ -1583,6 +1677,69 @@ describe("t230 version-aware startup", () => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(readFileSync(marker, "utf-8")).toBe("reserved\n");
       expect(readdirSync(join(machine, "reservations"))).toEqual([]);
+    },
+  );
+
+  // A project pinned to another release runs that release, which reads its
+  // own files where it keeps them: the dispatcher hands every route over
+  // before anything of this release could move them into aidlc/.aidlc-engine/.
+  test.skipIf(process.platform === "win32")(
+    "a pinned project's hook, command, statusline and doctor move none of its engine files",
+    () => {
+      const project = makeProject();
+      const machine = mkdtempSync(join(tmpdir(), "aidlc-t230-pinned-layout-"));
+      const version = "9.9.7";
+      const root = join(machine, "versions", version);
+      const executable = join(root, "aidlc");
+      mkdirSync(root, { recursive: true });
+      cpSync(join(REPO_ROOT, "dist-release", "claude"), join(root, "runtime", "claude"), { recursive: true });
+      const runtimeStampPath = join(root, "runtime", "claude", ".claude", "tools", "data", "aidlc-stamp.json");
+      const runtimeStamp = JSON.parse(readFileSync(runtimeStampPath, "utf-8")) as { frameworkVersion: string };
+      runtimeStamp.frameworkVersion = version;
+      writeFileSync(runtimeStampPath, `${JSON.stringify(runtimeStamp, null, 2)}\n`);
+      writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      writeFileSync(
+        join(root, "version.json"),
+        `${JSON.stringify({
+          schemaVersion: 1,
+          version,
+          distributions: [{ name: "claude" }],
+          assets: [{
+            name: `aidlc-${targetTriple()}`,
+            sha256: createHash("sha256").update(readFileSync(executable)).digest("hex"),
+          }],
+        }, null, 2)}\n`,
+      );
+      writeFileSync(join(project, ".aidlc-version"), `${version}\n`);
+      registerPinFixture(project, machine, version, executable);
+      const earlier = {
+        ".aidlc-clone-id": "0a1b2c3d4e5f\nhost-one\n",
+        ".aidlc-sessions/s-one.binding.json": '{"space":"default"}\n',
+        ".aidlc-unit-scope.json": '{"version":1,"unit":"u1"}\n',
+      };
+      for (const [rel, bytes] of Object.entries(earlier)) writeFileSync(join(project, "aidlc", rel), bytes);
+      // The files the fixture's shell put in the engine folder: none is added.
+      const engineFolder = join(project, "aidlc", ".aidlc-engine");
+      const listed = (): string[] => existsSync(engineFolder)
+        ? readdirSync(engineFolder, { recursive: true }).map(String)
+          .filter((rel) => statSync(join(engineFolder, rel)).isFile()).sort()
+        : [];
+      const before = listed();
+      const env = { AIDLC_INSTALL_ROOT: machine, AIDLC_BIN_DIR: join(machine, "bin") };
+      for (const [argv, input] of [
+        [["engine", "hook", "validate-state"], JSON.stringify({ session_id: "s-one" })],
+        [["engine", "status"], undefined],
+        [["engine", "statusline"], JSON.stringify({ session_id: "s-one", workspace: { current_dir: project } })],
+        // Doctor runs this release's checks in the pinned project.
+        [["doctor"], undefined],
+      ] as const) {
+        const result = viaDispatcher([...argv], project, env, input);
+        if (argv[0] !== "doctor") expect(result.exitCode, `${argv.join(" ")}: ${result.stderr.toString()}`).toBe(0);
+        expect(listed(), argv.join(" ")).toEqual(before);
+        for (const [rel, bytes] of Object.entries(earlier)) {
+          expect(readFileSync(join(project, "aidlc", rel), "utf-8"), `${argv.join(" ")}: ${rel}`).toBe(bytes);
+        }
+      }
     },
   );
 
@@ -2233,7 +2390,9 @@ describe("t230 dispatcher dev and compiled in-process modes", () => {
       const compiled = viaImportedCompiledMain(argv, projectDir, env);
       expect(compiled.stderr.toString()).not.toContain("has no in-process delegate");
       expect(compiled.stderr.toString()).not.toContain("does not export main");
-      expectSameRun(compiled, dev, title);
+      // Each mode names the command its person types (aidlcInvocation): the
+      // compiled engine `aidlc`, the projected Bun tree its own dispatcher.
+      expectSameRun(compiled, asCompiledInvocation(dev), title);
     });
   }
 
@@ -2280,6 +2439,10 @@ describe("t230 dispatcher dev and compiled in-process modes", () => {
           AIDLC_HARNESS_NAME: "",
           AIDLC_INSTALL_ROOT: machine,
           CODEX_SESSION_ID: "",
+          CODEX_THREAD_ID: "",
+          // The shell these tests run in may be a Claude Code chat's.
+          CLAUDECODE: "",
+          CLAUDE_CODE_SESSION_ID: "",
           ...env,
         },
       );
@@ -2299,41 +2462,36 @@ describe("t230 dispatcher dev and compiled in-process modes", () => {
   });
 
   test("a Codex session picks the project's Codex install only when there is one and no harness is named", () => {
-    const saved = { dir: process.env.AIDLC_HARNESS_DIR, session: process.env.CODEX_SESSION_ID };
-    const restore = (key: "AIDLC_HARNESS_DIR" | "CODEX_SESSION_ID", value: string | undefined) => {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    };
-    const writeHarness = (projectDir: string, distribution: string): void => {
+    // Codex's mark, as its manifest declares it (hostShell).
+    const writeHarness = (projectDir: string, distribution: string, hostShell?: string[]): void => {
       const dataDir = join(projectDir, `.${distribution}`, "tools", "data");
       mkdirSync(dataDir, { recursive: true });
       writeFileSync(
         join(dataDir, "harness.json"),
-        `${JSON.stringify({ schemaVersion: 1, distribution, harnessDir: `.${distribution}` })}\n`,
+        `${JSON.stringify({
+          schemaVersion: 1,
+          name: distribution,
+          distribution,
+          harnessDir: `.${distribution}`,
+          ...(hostShell ? { hostShell: { env: hostShell } } : {}),
+        })}\n`,
       );
     };
-    try {
-      delete process.env.AIDLC_HARNESS_DIR;
-      const both = mkdtempSync(join(tmpdir(), "aidlc-t230-codex-session-both-"));
-      const claudeOnly = mkdtempSync(join(tmpdir(), "aidlc-t230-codex-session-claude-"));
-      tempProjects.add(both);
-      tempProjects.add(claudeOnly);
-      writeHarness(both, "claude");
-      writeHarness(both, "codex");
-      writeHarness(claudeOnly, "claude");
-      delete process.env.CODEX_SESSION_ID;
-      expect(discoverableRuntimeHarnessDir(both)).toBe(".claude");
-      process.env.CODEX_SESSION_ID = "  ";
-      expect(discoverableRuntimeHarnessDir(both)).toBe(".claude");
-      process.env.CODEX_SESSION_ID = "019a0000-0000-7000-8000-000000000231";
-      expect(discoverableRuntimeHarnessDir(both)).toBe(".codex");
-      expect(discoverableRuntimeHarnessDir(claudeOnly)).toBe(".claude");
-      process.env.AIDLC_HARNESS_DIR = ".claude";
-      expect(discoverableRuntimeHarnessDir(both)).toBe(".claude");
-    } finally {
-      restore("AIDLC_HARNESS_DIR", saved.dir);
-      restore("CODEX_SESSION_ID", saved.session);
-    }
+    const both = mkdtempSync(join(tmpdir(), "aidlc-t230-codex-session-both-"));
+    const claudeOnly = mkdtempSync(join(tmpdir(), "aidlc-t230-codex-session-claude-"));
+    tempProjects.add(both);
+    tempProjects.add(claudeOnly);
+    writeHarness(both, "claude");
+    writeHarness(both, "codex", ["CODEX_SESSION_ID", "CODEX_THREAD_ID"]);
+    writeHarness(claudeOnly, "claude");
+    const pick = (projectDir: string, env: NodeJS.ProcessEnv) => discoverableRuntimeHarness(projectDir, env)?.harnessDir;
+    expect(pick(both, {})).toBe(".claude");
+    expect(pick(both, { CODEX_SESSION_ID: "  " })).toBe(".claude");
+    expect(pick(both, { CODEX_SESSION_ID: "019a0000-0000-7000-8000-000000000231" })).toBe(".codex");
+    expect(pick(both, { CODEX_THREAD_ID: "019a0000-0000-7000-8000-000000000232" })).toBe(".codex");
+    expect(pick(claudeOnly, { CODEX_SESSION_ID: "019a0000-0000-7000-8000-000000000231" })).toBe(".claude");
+    expect(pick(both, { AIDLC_HARNESS_DIR: ".claude", CODEX_SESSION_ID: "019a0000-0000-7000-8000-000000000231" }))
+      .toBe(".claude");
   });
 
   test("a Kiro tree's layout comes from its declaration, then its row name, then its conductor", () => {
@@ -2488,7 +2646,7 @@ describe("t230 dispatcher dev and compiled in-process modes", () => {
       // Discovery itself stays strict for callers that need the project.
       expect(() => discoverProjectHarnesses(cwd)).toThrow("EACCES");
       expect(() => runtimeHarnessDir(cwd)).toThrow("EACCES");
-      expect(discoverableRuntimeHarnessDir(cwd)).toBeNull();
+      expect(discoverableRuntimeHarness(cwd)).toBeNull();
     } finally {
       chmodSync(cwd, 0o755);
     }
@@ -2501,7 +2659,7 @@ describe("t230 dispatcher dev and compiled in-process modes", () => {
       join(dataDir, "harness.json"),
       `${JSON.stringify({ schemaVersion: 1, distribution: "kiro", harnessDir: ".kiro" })}\n`,
     );
-    expect(discoverableRuntimeHarnessDir(project)).toBe(".kiro");
+    expect(discoverableRuntimeHarness(project)?.harnessDir).toBe(".kiro");
   });
 
   test("compiled main pins the Kiro harness name before unselected routing", () => {
@@ -2703,8 +2861,8 @@ describe("t230 native review-brief dispatch", () => {
           expect(output).toContain("**Stage:** Requirements Analysis");
           expect(output).toContain("**Review outcome:** Concerns remain for your decision.");
           expect(output).not.toContain("Why now");
-          expect(output).toContain("**Approve**");
-          expect(output).toContain("**Request Changes**");
+          // The gate's line says what a plain Approve leaves open, and its question lists the choices.
+          expect(output).not.toContain("**Decision options:**");
         }
       }
     }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -3037,7 +3195,7 @@ describe("t230 dispatcher route completeness", () => {
       ok: false,
       code: 2,
       status: "usage",
-      message: "unknown command or noun 'unknown-command'; try 'aidlc --help'",
+      message: "unknown command or noun 'unknown-command'; try 'bun .claude/tools/aidlc.ts --help'",
     });
   });
 
@@ -3271,15 +3429,37 @@ describe("t230 dispatcher help and errors", () => {
       ...PUBLIC_LIFECYCLE_GRAMMARS,
       ...SIMPLE_PUBLIC_GRAMMARS,
     };
+    // The `aidlc system` lifecycle verbs print their route's form for --help,
+    // so the form names every flag their grammar takes (--no-color as well
+    // as --project-dir is plumbing there).
+    const systemForms: Record<string, string> = {
+      rollback: "top-rollback",
+      "versions install": "versions-install",
+      "versions prune": "versions-prune",
+    };
     // Both parsers, so neither can gain a flag help does not name.
     expect(Object.keys(grammars).sort()).toEqual([
       "doctor",
+      "rollback",
       "uninstall",
       "update",
       "use",
       "version",
+      "versions install",
+      "versions prune",
     ]);
     for (const [command, grammar] of Object.entries(grammars)) {
+      if (systemForms[command]) {
+        const form = ROUTES.find((route) => route.id === systemForms[command])?.all?.[0] ?? "";
+        for (const flag of [...grammar.values, ...grammar.bare]) {
+          if (plumbing.has(flag) || flag === "--no-color") continue;
+          expect(
+            new RegExp(`[\\s\\[|]${flag}[\\s\\]|]`).test(` ${form} `),
+            `system ${command} usage omits the accepted flag ${flag}`,
+          ).toBe(true);
+        }
+        continue;
+      }
       const rendered = renderCommandHelp(
         command as (typeof PUBLIC_COMMANDS)[number],
       );
@@ -3487,7 +3667,7 @@ describe("t230 dispatcher help and errors", () => {
       .toBe("--download and --from are mutually exclusive");
   });
 
-  test("config help names top-level flags and section help still passes through", () => {
+  test("config help names top-level flags and section help still passes through", async () => {
     const projectDir = makeProject();
     const config = viaDispatcher(["config", "--help"], projectDir);
     expect(config.exitCode).toBe(0);
@@ -3528,6 +3708,28 @@ describe("t230 dispatcher help and errors", () => {
     ]) {
       expect(text).toContain(flag);
     }
+    // --harness and every name it takes: one harness/<name>/manifest.ts is one
+    // distribution of the release (what `aidlc versions list` shows), named as
+    // --harness takes it, in the words the setup picker shows for that tool.
+    expect(text).toMatch(/^ {2}--harness <name> {2}\S/m);
+    const lines = text.split("\n");
+    const start = lines.indexOf("HARNESSES");
+    expect(start, "config help has a HARNESSES list").toBeGreaterThan(0);
+    const rows = lines.slice(start + 1, lines.indexOf("", start)).map((line) => line.trim().split(/\s{2,}/));
+    const ids = readdirSync(join(REPO_ROOT, "harness"))
+      .filter((name) => existsSync(join(REPO_ROOT, "harness", name, "manifest.ts")))
+      .sort();
+    const expected: string[][] = [];
+    for (const id of ids) {
+      const manifest = (await import(join(REPO_ROOT, "harness", id, "manifest.ts"))).default as {
+        productName: string;
+        choiceName?: string;
+        choiceNote?: string;
+      };
+      const words = manifest.choiceName ?? manifest.productName;
+      expected.push([typedHarnessName(id), manifest.choiceNote ? `${words} (${manifest.choiceNote})` : words]);
+    }
+    expect(rows).toEqual(expected);
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   test("human help stays short and hides plumbing nouns", () => {
@@ -3577,7 +3779,7 @@ describe("t230 dispatcher help and errors", () => {
       type: "help",
       scope: "system",
     });
-    expect(text).toContain("aidlc system <noun> <verb> [args]");
+    expect(text).toContain("bun .claude/tools/aidlc.ts system <noun> <verb> [args]");
     expect(text).toContain(
       "Operations on this user's aidlc installation; never system-wide (root only with --allow-root):",
     );
@@ -3602,10 +3804,10 @@ describe("t230 dispatcher help and errors", () => {
     expect(expanded).toStartWith(defaultHelp.trimEnd());
     expect(expanded).toContain("Hidden namespaces:");
     expect(expanded).toContain(
-      "engine  Generated harness surfaces only; not for human scripts. Run: aidlc engine --help",
+      "engine  Generated harness surfaces only; not for human scripts. Run: bun .claude/tools/aidlc.ts engine --help",
     );
     expect(expanded).toContain(
-      "system  This user's installation; unsupported interface. Run: aidlc system --help",
+      "system  This user's installation; unsupported interface. Run: bun .claude/tools/aidlc.ts system --help",
     );
     expect(defaultHelp).not.toContain("Hidden namespaces:");
     expect(defaultHelp).not.toContain("aidlc engine --help");
@@ -3658,7 +3860,7 @@ describe("t230 dispatcher help and errors", () => {
     expect(res.exitCode).toBe(2);
     expect(res.stdout.toString("utf-8")).toBe("");
     expect(res.stderr.toString("utf-8")).toBe(
-      "aidlc: unknown verb 'bogus' for engine noun 'state'; try 'aidlc engine --help'\n",
+      "aidlc: unknown verb 'bogus' for engine noun 'state'; try 'bun .claude/tools/aidlc.ts engine --help'\n",
     );
   });
 
@@ -3666,19 +3868,20 @@ describe("t230 dispatcher help and errors", () => {
     const res = viaDispatcher(["system", "versions"], REPO_ROOT);
     expect(res.exitCode).toBe(2);
     expect(res.stderr.toString("utf-8")).toBe(
-      "aidlc: missing verb for system noun 'versions'; try 'aidlc system --help'\n",
+      "aidlc: missing verb for system noun 'versions'; try 'bun .claude/tools/aidlc.ts system --help'\n",
     );
   });
 
   test("plugin help and invalid plugin verbs use the shared noun grammar", () => {
     const help = viaDispatcher(["engine", "plugin", "help"], REPO_ROOT);
     expect(help.exitCode).toBe(0);
-    expect(help.stdout.toString("utf-8")).toContain("plugin: select [names]");
+    expect(help.stdout.toString("utf-8")).toMatch(/^ {2}plugin select \[names\] +set enabled plugins$/m);
+    expect(help.stdout.toString("utf-8")).not.toContain("Engine machinery");
 
     const invalid = viaDispatcher(["engine", "plugin", "remove"], REPO_ROOT);
     expect(invalid.exitCode).toBe(1);
     expect(invalid.stderr.toString("utf-8")).toBe(
-      "aidlc: unknown verb 'remove' for noun 'plugin'; try 'aidlc help --all'\n",
+      "`bun .claude/tools/aidlc.ts engine plugin remove` is not a plugin command; the plugin commands are select, list, sync, validate and build\n",
     );
   });
 
@@ -4172,5 +4375,52 @@ describe("t230 dispatcher hook routing", () => {
       existsSync(join(seededRecordDir(targetProject), ".aidlc-engine/hooks-health", "validate-state.last")) ||
         existsSync(join(dirname(seededRecordDir(targetProject)), ".aidlc-engine/hooks-health", "validate-state.last")),
     ).toBe(true);
+  });
+});
+
+// The issue report's steps are one engine command each, `engine issue-report <step>`, named as the skill's scripts
+// are. Doctor's policy where it applies, so a report is made wherever doctor runs: a project of another release or
+// none, and the active install, never a project's pin. A step runs the skill's own script of that name from the
+// dispatcher's own tree (the compiled engine's are pinned through the built program in t-copy-launch-project-config).
+describe("t230 the issue report's steps", () => {
+  const STEPS = ["collect", "set-version", "hide", "cover", "check", "finish"];
+
+  test("each step is one route with doctor's project and install policy", () => {
+    for (const step of STEPS) {
+      const route = routePolicyFor(["engine", "issue-report", step]);
+      expect(route, step).toEqual(expect.objectContaining({
+        id: "issue-report",
+        namespace: "engine",
+        visibility: "hidden",
+        projectRequirement: "optional",
+        pinPolicy: "active",
+      }));
+      expect(launcherRouteUsesPin(["engine", "issue-report", step]), step).toBe(false);
+    }
+  });
+
+  test("each step resolves to the skill's script of that name in the dispatcher's own tree, its flags as given", () => {
+    for (const step of STEPS) {
+      const action = resolveAction(["engine", "issue-report", step, "--out", "x y", "--tool", "claude"]);
+      expect(action, step).toEqual({
+        type: "issue-report",
+        step,
+        args: ["--out", "x y", "--tool", "claude"],
+        path: join(REPO_ROOT, "core", "skills", "aidlc-issue-report", "scripts", `${step}.ts`),
+      });
+    }
+  });
+
+  test("an unknown step is refused as an unknown verb, and help, of the noun or of a step, lists the six and runs nothing", () => {
+    const project = makeProject();
+    const unknown = viaDispatcher(["engine", "issue-report", "frobnicate"], project);
+    expect(unknown.exitCode).toBe(2);
+    expect(unknown.stderr.toString("utf-8")).toContain("unknown verb 'frobnicate' for engine noun 'issue-report'");
+    for (const args of [["--help"], ["-h"], ["collect", "--help"], ["finish", "-h"]]) {
+      const help = viaDispatcher(["engine", "issue-report", ...args], project);
+      expect(help.exitCode, args.join(" ")).toBe(0);
+      expect(help.stdout.toString("utf-8"), args.join(" ")).toContain(`verbs: ${STEPS.join(", ")}`);
+    }
+    expect(existsSync(join(project, "aidlc", "diagnostics"))).toBe(false);
   });
 });
