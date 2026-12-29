@@ -308,6 +308,15 @@ export function wholeMessageText(projectDir: string, message: StoredMessage): Pe
 }
 
 /**
+ * Whether the record cut what the person said. A box is marked `cut` for a long question too, its answers whole; an
+ * answer it cut has MESSAGE_PICKER_MAX_CHARS in `picker`, and more of it in `words`.
+ */
+export function saidIsCut(message: StoredMessage): boolean {
+  return message.cut === true &&
+    (message.picker === null || message.picker.some(({ reply }) => reply !== null && personsWordsText(reply).length >= MESSAGE_PICKER_MAX_CHARS));
+}
+
+/**
  * The latest message of `session` (null: a terminal message), or with `words`
  * the latest that carries the person's words. Nothing here reads what a
  * message answers.
