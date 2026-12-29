@@ -77,6 +77,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { oneLine } from "../harness/review-points-words.ts";
 import * as native from "../harness/swarm-checkpoint.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -1353,6 +1354,21 @@ if (invalid.ok) throw new Error("invalid manifest unexpectedly accepted");
       expect(approved.notices ?? []).toEqual([]);
       expect(pendingPersonLines(pd, chat).lines).toEqual([line]);
     }
+  });
+
+  // #4072: a Unit of the batch whose review left a Major point open goes on with
+  // the rest, and the person reads which one and where, once, with that reply.
+  test("under Continue automatically, a point a Unit's review left open is one line kept for the reply", () => {
+    const pd = fixture(true);
+    openFinding(pd);
+    converge(pd);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-chat"]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status: "Approved autonomously" }]]);
+    expect(pendingPersonLines(pd, "t343-chat").lines).toEqual([
+      oneLine(pd, { stage: STAGE, unit: "alpha" }, "1 major point", ["R-01 (Retry is not covered)"], 1),
+    ]);
   });
 
   test("later unrelated source and native batches do not reopen an approved batch", () => {
