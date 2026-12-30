@@ -1139,7 +1139,7 @@ function handlePersist(args: string[], projectDir: string): void {
       }
 
       for (const [path, content] of fileContent) {
-        writeRecordFileNoFollow(projectDir, practiceFiles.get(path)!.rel, content);
+        writeRecordFileNoFollow(projectDir, practiceFiles.get(path)!.rel, content, { keepMode: true });
       }
 
       // --- Sensors: two-write bind (manifest + stage frontmatter). ---

@@ -9,7 +9,7 @@
 // reads or writes either one (#4379).
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import {
@@ -484,5 +484,70 @@ describe("Practices Discovery's save through a link (#4379)", () => {
     expect(refused.status, refused.out).not.toBe(0);
     expect(refused.out).toContain(`${REFUSED}team.md is a link.`);
     expect(readFileSync(join(outside, "team.md"), "utf-8")).toBe("# Elsewhere\n");
+  });
+});
+
+// Approve puts a new file in the place of team.md and of project.md, and the
+// new file takes the permission bits of the one it replaces: a file kept at
+// 600 stays 600, and a read-only one is saved and is read-only again.
+describe("Practices Discovery's save keeps the mode of team.md and project.md", () => {
+  const modeOf = (path: string): number => statSync(path).mode & 0o777;
+
+  // A default-space project at the gate, with its two files.
+  function atGate(): { proj: string; draftDir: string; team: string; project: string } {
+    const proj = createTestProject();
+    created.push(proj);
+    seedAidlcMemory(proj);
+    const draftDir = practicesInProgress(proj, "default");
+    openGate(proj);
+    const memory = memoryOf(proj, "default");
+    return { proj, draftDir, team: join(memory, "team.md"), project: join(memory, "project.md") };
+  }
+
+  function expectSaved(saved: { status: number | null; out: string }, team: string, project: string): void {
+    expect(saved.status, saved.out).toBe(0);
+    expect(readFileSync(team, "utf-8")).toContain("Trunk-based, branches live a day.");
+    expect(readFileSync(project, "utf-8")).toContain("ALWAYS validate request bodies with zod");
+  }
+
+  // Windows keeps one part of a mode, a file's read-only mark: 600 and 640
+  // cannot be set or told apart there.
+  test.skipIf(process.platform === "win32")("a team.md set to 600 and a project.md set to 640 are 600 and 640 after Approve", () => {
+    const { proj, draftDir, team, project } = atGate();
+    chmodSync(team, 0o600);
+    chmodSync(project, 0o640);
+
+    expectSaved(promote(proj, draftDir), team, project);
+    expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: 0o600, project: 0o640 });
+  });
+
+  // Windows will not replace a file that carries the read-only mark: the save
+  // stops at such a file there, as it did before, so it has no mode to keep.
+  test.skipIf(process.platform === "win32")("a read-only team.md and project.md are saved at Approve and are read-only again", () => {
+    const { proj, draftDir, team, project } = atGate();
+    chmodSync(team, 0o444);
+    chmodSync(project, 0o440);
+    try {
+      // Neither file can be written before the save.
+      expect({ team: modeOf(team) & 0o222, project: modeOf(project) & 0o222 }).toEqual({ team: 0, project: 0 });
+
+      expectSaved(promote(proj, draftDir), team, project);
+      expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: 0o444, project: 0o440 });
+    } finally {
+      chmodSync(team, 0o644);
+      chmodSync(project, 0o644);
+    }
+  });
+
+  test("files with the mode a new file gets keep it at Approve", () => {
+    const { proj, draftDir, team, project } = atGate();
+    const beside = join(proj, "a-new-file");
+    writeFileSync(beside, "");
+    const plain = modeOf(beside);
+    chmodSync(team, plain);
+    chmodSync(project, plain);
+
+    expectSaved(promote(proj, draftDir), team, project);
+    expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: plain, project: plain });
   });
 });
