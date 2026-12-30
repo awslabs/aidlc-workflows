@@ -28,6 +28,9 @@ const manifest: HarnessManifest = {
   // in-flight ledger until its SubagentStop. Claude Code sets
   // CLAUDE_CODE_SESSION_ID in its agent's shell.
   agentFinishRecorded: { env: ["CLAUDE_CODE_SESSION_ID"] },
+  // AskUserQuestion takes four options besides its own "Type something" row
+  // (question-rendering.md, "Batching limits"), so a question is lettered A-D.
+  questionOptions: 4,
   // A Claude Code session open before setup has no /aidlc and runs none of
   // its hooks until it starts again.
   configNextStep:
@@ -50,7 +53,9 @@ const manifest: HarnessManifest = {
     agentStepEdits: ".claude/settings.local.json",
     // Measured live: Claude Code runs none of the hooks in a settings.json it
     // cannot parse as strict JSON, and config stops on such a file, so that
-    // case names the file. The restart matches what config itself says.
+    // case names the file. A file that registers none of AI-DLC's hooks gets
+    // them back from config, which keeps the person's own. The restart matches
+    // what config itself says.
     registration: {
       file: ".claude/settings.json",
       missing:
@@ -60,6 +65,10 @@ const manifest: HarnessManifest = {
       invalid:
         "Claude Code cannot read this project's .claude/settings.json because it is not valid JSON, so it runs " +
         "none of AI-DLC's hooks here. Correct the file, then exit Claude Code and start it again in this folder, " +
+        "and type <entry>.",
+      unwired:
+        ".claude/settings.json in this project does not register AI-DLC's hooks, so Claude Code runs none of them " +
+        "here. In a terminal in this folder, <repair>, then exit Claude Code and start it again in this folder, " +
         "and type <entry>.",
     },
     // The human-turn hook leaves a heartbeat on every message, before the
@@ -83,11 +92,39 @@ const manifest: HarnessManifest = {
       "Claude Code was open, exit Claude Code and start it again in this folder, then type <entry>. " +
       "If you started it with a setting that turns hooks off, start it again without that setting; " +
       'otherwise ask your Claude Code administrator to allow project hooks."',
+    // Measured live (2.1.278, 2.1.310): started in a folder inside the
+    // project, Claude Code offers /aidlc there but runs none of the project's
+    // hooks, whatever the settings say.
+    startedInsideProject:
+      "Claude Code runs this project's hooks only when it is started in the project folder. Exit Claude Code, " +
+      "start it again in <folder>, then type <entry>.",
   },
+  // Claude Code marks every command its agent runs (measured in its Bash tool,
+  // 2.1.318); a native engine with several tools set up reads this to know it
+  // runs for Claude Code.
+  hostShell: { env: ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID"] },
+  // A clean chat for new work started beside other work: /clear starts a new
+  // conversation and keeps the old one for /resume.
+  newChatStep: { text: "type /clear, then <entry>" },
   harnessDir: ".claude",
   orchestratorSkillPath: ".claude/skills/aidlc/SKILL.md",
   tierFlavor: "claude",
   rootIntegrations: [
+    // AI-DLC's part of .gitattributes for GitHub's and GitLab's request diffs;
+    // the one source is core/templates/dot-gitattributes.
+    {
+      path: ".gitattributes",
+      policy: "managed-block",
+      marker: "gitattributes",
+      shared: "union",
+      legacySignatures: {
+        wholeFileHashes: [
+          // The part 2.12.0 shipped, which folded the audit trail, the list of
+          // work and the state files too.
+          "sha256:ca91269f1b3ad2b7c6ba5b615caa1b49b052aa2f049051362734b41e07a39d79",
+        ],
+      },
+    },
     {
       path: ".gitignore",
       policy: "managed-block",
@@ -114,6 +151,12 @@ const manifest: HarnessManifest = {
           // The variant shipped before the block ignored aidlc/.aidlc-request-text/
           // (a request the engine has not read yet).
           "sha256:3cc1cbd212d2ca0dbf1e525eb9a40d4694a585eb7864d8b877f8fe8bd99122dc",
+          // The variant shipped before the block ignored repos.local.json (one
+          // person's own repo paths) or a Bolt worktree's metadata
+          // (.aidlc/worktree-meta.json, .aidlc/base-source-listing.tsv).
+          "sha256:839f98012dd457ed13dcf19547b992130a2c44ef7afa73fb3faf000137a087d7",
+          // The variant 2.11.4 shipped, before the block ignored repos.local.json.
+          "sha256:c4dbcd2ecd6243a4759c148f38bd764042f2563f6a679f732c25471cd308ec77",
         ],
       },
     },
@@ -160,6 +203,7 @@ const manifest: HarnessManifest = {
     { src: "skills/aidlc-session-cost", dst: "skills/aidlc-session-cost" },
     { src: "skills/aidlc-replay", dst: "skills/aidlc-replay" },
     { src: "skills/aidlc-outcomes-pack", dst: "skills/aidlc-outcomes-pack" },
+    { src: "skills/aidlc-issue-report", dst: "skills/aidlc-issue-report" },
     { src: "skills/aidlc-knowledge", dst: "skills/aidlc-knowledge" },
   ],
 

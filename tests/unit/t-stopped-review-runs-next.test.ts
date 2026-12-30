@@ -27,6 +27,7 @@ import {
   AIDLC_SRC, cleanupTestProject, createTestProject, resetAidlcEnv,
   runOrchestrateNext, seedAidlcMemory, seedBoltDag, seededAuditDir, seededRecordDir, seededStateFile, seedStateFile,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   artifactFilename, auditBlockField, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
@@ -36,6 +37,11 @@ import {
   hydrateReviewArtifactContexts, readReviewArtifactContexts, readReviewFindingDispositions,
   REVIEW_FINDING_DISPOSITIONS_FIELD,
 } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
+
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -51,7 +57,7 @@ const REVIEWER = findStageBySlug(CG)!.reviewer!;
 const SESSION = "01995000-7a11-7000-8000-00000000a516";
 const AS_IT_IS = "approve it as it is";
 const NOTE = "A review was asked for and has no verdict yet (it may have been stopped).";
-const CLAUDE_NEXT = "`bun .claude/tools/aidlc-orchestrate.ts next`";
+const CLAUDE_NEXT = `\`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next")}\``;
 const QUESTION = "Approve alpha? Its Code Generation review did not finish.";
 const NOTICE = "Approved. The Code Generation review for alpha did not finish.";
 const RA = "requirements-analysis";
@@ -230,6 +236,16 @@ function checkpoint(p: string, unit: string, action: string, extra: string[] = [
   return tool(p, "bolt", ["checkpoint", "--unit", unit, "--kind", "unit", "--action", action, "--session", SESSION, ...extra]);
 }
 
+// The approval over the unfinished review names the person's latest message
+// (--message), from the chat they said it in.
+function verifyOverReview(p: string, unit: string) {
+  const turn = readAuditShardEvents(p).filter((row) => row.event === "HUMAN_TURN" &&
+    auditBlockField(row.block, "Session") === SESSION && auditBlockField(row.block, "Message Id") !== null).at(-1);
+  const id = turn ? auditBlockField(turn.block, "Message Id") ?? "" : "";
+  return tool(p, "bolt", ["checkpoint", "--unit", unit, "--kind", "unit", "--action", "verify", "--session", SESSION,
+    "--over-unfinished-review", "--message", id], { ...agentEnv(), AIDLC_SESSION_OVERRIDE: SESSION });
+}
+
 const unitApprovals = (p: string, unit: string) => events(p, "GATE_APPROVED")
   .filter((row) => auditBlockField(row.block, "Checkpoint") === "construction-unit" && auditBlockField(row.block, "Unit") === unit);
 
@@ -313,7 +329,7 @@ describe("(a) the person writes while a review has no verdict: the agent hears t
     build(p, "alpha");
     review(p, "alpha");
     expect(says(p, AS_IT_IS)).toContain(NOTE);
-    const verified = checkpoint(p, "alpha", "verify", ["--over-unfinished-review"]);
+    const verified = verifyOverReview(p, "alpha");
     expect(verified.json?.verified, verified.out).toBe(true);
     // Their words are the approval: no question, no second yes.
     const approved = checkpoint(p, "alpha", "approve");
@@ -349,7 +365,7 @@ describe("(a) the person writes while a review has no verdict: the agent hears t
     });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain(NOTE);
-    expect(r.stdout).toContain("`bun .kiro/tools/aidlc-orchestrate.ts next`");
+    expect(r.stdout).toContain(`\`${withCopyLaunchOptions("bun .kiro/tools/aidlc-orchestrate.ts next")}\``);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
@@ -477,7 +493,7 @@ describe("a verdict that comes in after the person approved the Unit as it is", 
     const requested = tool(p, "log", reviewArgs("alpha", 1));
     expect(requested.status, requested.out).toBe(0);
     says(p, AS_IT_IS);
-    const verified = checkpoint(p, "alpha", "verify", ["--over-unfinished-review"]);
+    const verified = verifyOverReview(p, "alpha");
     expect(verified.json?.verified, verified.out).toBe(true);
     const approved = checkpoint(p, "alpha", "approve");
     expect(approved.json?.approved, approved.out).toBe(true);

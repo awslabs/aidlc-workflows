@@ -134,6 +134,32 @@ describe("structured guard recovery operations", () => {
     expect(ask.remedies.some((remedy) => remedy.op === "reconfirm-summary")).toBe(true);
   });
 
+  // With no questions file for some Units their answers were never summarized,
+  // so the way on offers a summary; a summary refusal over answers they gave
+  // keeps offering to confirm that summary again.
+  test("the summary way on names a summary of the answers only when the questions file exists", () => {
+    const summaryWayOn = (code: string) => guardRecoveryAskForRefusal(evaluateGuardRefusal({
+      code,
+      blockedAction: "complete",
+      stage: "functional-design",
+      unit: "alpha",
+      stateContent: "# State\n- [-] functional-design \u2014 EXECUTE\n",
+      invariant: "Completion requires the person's summary confirmation.",
+      userMessage: "The summary is not confirmed.",
+      attempt: { recovery: "spent", summaryCoverage: "missing", reviewCoverage: "missing", sourceCoverage: "current" },
+      humanAuthority: { freshTurn: true, unattended: false },
+    }))!.remedies.find((remedy) => remedy.op === "reconfirm-summary")!;
+    for (const code of ["SUMMARY_UNIT_EVIDENCE_MISSING"]) {
+      const remedy = summaryWayOn(code);
+      expect(remedy.label, code).toBe("Confirm a summary");
+      expect(remedy.description, code).toMatch(
+        /^I'll show you a summary of .+ for alpha to confirm, then save its documents again from it\.$/);
+    }
+    const answered = summaryWayOn("SUMMARY_RECEIPT_MISSING");
+    expect(answered.label).toBe("Confirm the summary again");
+    expect(answered.description).toContain("the current summary of your answers");
+  });
+
   test("native recovery admission is limited to the exact abort operation", () => {
     const args = [
       "engine", "bolt", "abort", "--name", "alpha", "--slug", "alpha",
@@ -205,9 +231,10 @@ describe("structured guard recovery operations", () => {
       else process.env.AIDLC_COMPILED_EXECUTABLE = previous;
     }
     // Source mode names Bun by absolute path, so the child resolves even when
-    // Bun's install directory is absent from the hook's PATH.
+    // Bun's install directory is absent from the hook's PATH. The source tools
+    // folder holds no launch config, so the child gets `--no-env-file` alone.
     expect(aidlcEngineCommand("runtime", ["compile"], "/source/aidlc-runtime.ts", null))
-      .toEqual([process.execPath, "/source/aidlc-runtime.ts", "compile"]);
+      .toEqual([process.execPath, "--no-env-file", "/source/aidlc-runtime.ts", "compile"]);
   });
 
   test("explicit source and native children ignore the compiled executable environment override", () => {
@@ -216,7 +243,7 @@ describe("structured guard recovery operations", () => {
     try {
       const args = ["approve", "code-generation", "--project-dir", "/workspace with spaces"];
       expect(aidlcEngineCommand("state", args, "/source/aidlc-state.ts", null))
-        .toEqual([process.execPath, "/source/aidlc-state.ts", ...args]);
+        .toEqual([process.execPath, "--no-env-file", "/source/aidlc-state.ts", ...args]);
       expect(aidlcEngineCommand("state", args, "/source/aidlc-state.ts", "/native install/aidlc"))
         .toEqual(["/native install/aidlc", "engine", "state", ...args]);
     } finally {
@@ -322,6 +349,50 @@ describe("the answers an open recovery ask admits", () => {
     expect(guardOperationMatchesEngineArgs(advisory, ["engine", "config", "set", "review", "none"])).toBe(false);
     expect(isGuardRecoveryEngineInvocation(reopenArgs)).toBe(false);
     expect(isGuardRecoveryEngineInvocation(["engine", "config", "set", "review", "advisory"])).toBe(false);
+  });
+
+  // A reopen that starts the step over carries the redo (`--via redo`), and
+  // only that spelling. It is another operation than the plain reopen wherever
+  // a reopen is compared, so neither one's command passes for the other.
+  test("a reopen that starts the step over carries the redo, and only its own command passes", () => {
+    const plain: GuardRecoveryOperation = { kind: "reopen-unit", stage: "code-generation", unit: "beta" };
+    const redo = { ...plain, via: "redo" } as GuardRecoveryOperation;
+    expect(isGuardRecoveryOperation(redo)).toBe(true);
+    for (const via of ["change", "", "redo ", undefined]) {
+      expect(isGuardRecoveryOperation({ ...plain, via }), String(via)).toBe(false);
+    }
+    expect(isGuardRecoveryOperation({ ...redo, stages: "code-generation" })).toBe(false);
+    expect(renderGuardOperation(redo, { mode: "native", shell: "posix" }))
+      .toBe("aidlc engine jump reopen --target code-generation --units beta --via redo");
+    expect(renderGuardOperation(redo, { mode: "source", harnessDir: ".claude", shell: "posix" }))
+      .toBe("bun .claude/tools/aidlc-jump.ts reopen --target code-generation --units beta --via redo");
+    expect(sameGuardOperation(redo, { ...redo })).toBe(true);
+    expect(sameGuardOperation(redo, plain)).toBe(false);
+    expect(sameGuardOperation(plain, redo)).toBe(false);
+    const redoArgs = ["engine", "jump", "reopen", "--target", "code-generation", "--units", "beta", "--via", "redo"];
+    const plainArgs = redoArgs.slice(0, -2);
+    expect(guardOperationMatchesEngineArgs(redo, redoArgs)).toBe(true);
+    expect(guardOperationMatchesEngineArgs(redo, plainArgs)).toBe(false);
+    expect(guardOperationMatchesEngineArgs(plain, redoArgs)).toBe(false);
+    const picked = (operation: GuardRecoveryOperation) => askMarker([{
+      op: "reopen-unit-step", action: "Start it again.", interaction: "command", operation,
+    }], "beta");
+    expect(guardRecoveryAnswerAdmits(picked(redo), redoArgs)).toBe(true);
+    expect(guardRecoveryAnswerAdmits(picked(redo), plainArgs)).toBe(false);
+    expect(guardRecoveryAnswerAdmits(picked(plain), redoArgs)).toBe(false);
+    const asked = (operation: GuardRecoveryOperation, command: string) => validateDirective({
+      kind: "ask", ask_type: "guard-recovery", response_route: "execute-remedy", question: "Which way on?",
+      stage: "code-generation", unit: "beta", reason_codes: ["SUMMARY_QUESTIONS_MISSING"],
+      remedies: [{
+        op: "reopen-unit-step", label: "Do this step again for the Unit", description: "I'll start it again.",
+        action: "Start it again.", operation, interaction: "command", command, requiresHuman: true, executableNow: true,
+      }],
+    }).valid;
+    const nativeRedo = renderGuardOperation(redo, { mode: "native", shell: "posix" });
+    const nativePlain = renderGuardOperation(plain, { mode: "native", shell: "posix" });
+    expect(asked(redo, nativeRedo)).toBe(true);
+    expect(asked(redo, nativePlain)).toBe(false);
+    expect(asked(plain, nativeRedo)).toBe(false);
   });
 
   test("only the answer the person picked, for the ask's own stage, Unit, and project", () => {
@@ -460,13 +531,20 @@ describe("recovery selection records the next interaction", () => {
     return { project, state };
   }
 
-  test("a later unrelated reply supersedes a command selection instead of becoming its feedback", () => {
+  // The hook keeps each reply as the reply to the recovery question and picks
+  // nothing from its words; the agent records the remedy it read
+  // (recordGuardRecoveryChoice, `log answer --checkpoint guard-recovery`).
+  test("a typed reply picks nothing; the agent's record selects the command, and a later reply supersedes it", () => {
     const operation: GuardRecoveryOperation = { kind: "restart-stage", stage: "requirements-analysis" };
     const { project, state } = publish("command", operation);
     expect(consumeSharedDirectiveAsk(project, "1")).toBe(true);
+    const kept = readActiveDirectiveMarker(project, state)!;
+    expect(kept.delivery).toBe("consumed");
+    expect(kept.guard_recovery_response?.selected_op ?? null).toBeNull();
+    recordGuardRecoveryChoice(project, "restart-stage", false);
     const selected = readActiveDirectiveMarker(project, state)!;
     expect(selected.remedies?.[0].operation).toEqual(operation);
-    expect(selected.guard_recovery_response?.status).toBe("ready");
+    expect(selected.guard_recovery_response).toMatchObject({ status: "ready", selected_op: "restart-stage", picked_by: "person" });
     expect(selected.guard_recovery_response?.feedback_sha256).toBeUndefined();
     expect(consumeSharedDirectiveAsk(project, "an unrelated later message")).toBe(true);
     const superseded = readActiveDirectiveMarker(project, state)!;
@@ -474,41 +552,60 @@ describe("recovery selection records the next interaction", () => {
     expect(superseded.guard_recovery_response?.selected_op).toBeNull();
     expect(superseded.guard_recovery_response?.feedback_sha256).toBeUndefined();
     expect(superseded.delivery).toBe("consumed");
-    expect(consumeSharedDirectiveAsk(project, "1")).toBe(true);
+    recordGuardRecoveryChoice(project, "restart-stage", false);
     const reselected = readActiveDirectiveMarker(project, state)!;
     expect(reselected.guard_recovery_response?.status).toBe("ready");
     expect(reselected.guard_recovery_response?.selected_op).toBe("restart-stage");
     expect(reselected.remedies).toEqual(selected.remedies);
   });
 
-  // #1290: with Request Changes the only choice, its question asks "What should
-  // change?", so a reply that is not the bare pick is the answer to it. That is
-  // structure, not a reading of their words: the agent still decides whether to
-  // submit, and its own record of the same remedy changes nothing.
-  test("with Request Changes the only choice, a reply that does not pick it is the feedback (#1290)", () => {
+  // The redo travels with the reopen through the stored step: a marker written
+  // with it reads back with it, and the person's pick is recorded on it.
+  test("a reopen that starts the step over is kept whole in the stored step", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, "state-mid-inception.md");
+    const state = readFileSync(seededStateFile(project), "utf8");
+    const operation = {
+      kind: "reopen-unit", stage: "requirements-analysis", unit: "alpha", via: "redo",
+    } as GuardRecoveryOperation;
+    writeActiveDirectiveMarker(project, {
+      kind: "ask",
+      stage: "requirements-analysis",
+      ask_type: "guard-recovery",
+      state_sha256: stateDigest(state),
+      remedies: [{ op: "reopen-unit-step", action: "Start it again.", interaction: "command", operation }],
+    });
+    expect(consumeSharedDirectiveAsk(project, "1")).toBe(true);
+    recordGuardRecoveryChoice(project, "reopen-unit-step", false);
+    const selected = readActiveDirectiveMarker(project, state)!;
+    expect(selected.remedies?.[0].operation).toEqual(operation);
+    expect(selected.guard_recovery_response).toMatchObject({ status: "ready", selected_op: "reopen-unit-step" });
+  });
+
+  // With Request Changes the only choice, a reply about something else is no
+  // longer taken as what should change: the agent reads it, and records the
+  // remedy with the words when the reply says what should change.
+  test("with Request Changes the only choice, the agent's record binds the reply it read as the feedback", () => {
     const { project, state } = publish("human-input");
     expect(consumeSharedDirectiveAsk(project, "Use Redis for the session store.")).toBe(true);
+    expect(readActiveDirectiveMarker(project, state)?.guard_recovery_response?.selected_op ?? null).toBeNull();
+    recordGuardRecoveryChoice(project, "Request Changes: Use Redis for the session store.", true);
     const response = readActiveDirectiveMarker(project, state)?.guard_recovery_response;
     expect(response).toMatchObject({ status: "ready", selected_op: "request-changes", picked_by: "person" });
     expect(response?.feedback_sha256).toMatch(/^[a-f0-9]{64}$/);
-    recordGuardRecoveryChoice(project, "Request Changes: Use Redis for the session store.", true);
-    expect(readActiveDirectiveMarker(project, state)?.guard_recovery_response).toEqual(response);
   });
 
-  test("with Request Changes the only choice, the latest reply is the feedback until it is submitted", () => {
+  test("the feedback the agent records is the person's latest reply", () => {
     const { project, state } = publish("human-input");
     expect(consumeSharedDirectiveAsk(project, "Why was this refused?")).toBe(true);
     const first = readActiveDirectiveMarker(project, state)?.guard_recovery_response;
     expect(consumeSharedDirectiveAsk(project, "Split the billing step in two.")).toBe(true);
+    recordGuardRecoveryChoice(project, "Request Changes: Split the billing step in two.", true);
     const latest = readActiveDirectiveMarker(project, state)?.guard_recovery_response;
     expect(latest).toMatchObject({ status: "ready", selected_op: "request-changes" });
-    expect(latest?.feedback_sha256).not.toBe(first?.feedback_sha256);
-    // Picking the option again, or a reply with no words, keeps the words given.
-    for (const kept of ["Request Changes", "   "]) {
-      consumeSharedDirectiveAsk(project, kept);
-      expect(readActiveDirectiveMarker(project, state)?.guard_recovery_response?.feedback_sha256)
-        .toBe(latest?.feedback_sha256);
-    }
+    expect(latest?.feedback_sha256).not.toBe(first?.selection_sha256);
+    expect(latest?.feedback_sha256).toBe(latest?.selection_sha256);
   });
 
   test("a reply with no words is not a reply; a cancellation word typed is one the conductor reads", () => {
@@ -519,15 +616,21 @@ describe("recovery selection records the next interaction", () => {
     // here is what the person typed, kept like any other words of theirs.
     expect(consumeSharedDirectiveAsk(project, "Cancelled")).toBe(true);
     expect(readActiveDirectiveMarker(project, state)?.guard_recovery_response)
-      .toMatchObject({ status: "ready", selected_op: "request-changes" });
+      .toMatchObject({ status: "awaiting-feedback", selected_op: null });
   });
 
-  test("Request Changes still needs separate human feedback", () => {
+  // The two-step Request Changes path: the agent records the remedy it read,
+  // asks what should change, and records once more on the person's next reply.
+  test("Request Changes still needs separate human feedback: one more record, no loop", () => {
     const { project, state } = publish("human-input");
     expect(consumeSharedDirectiveAsk(project, "Request Changes")).toBe(true);
-    expect(readActiveDirectiveMarker(project, state)?.guard_recovery_response?.status)
-      .toBe("awaiting-feedback");
+    const picked = recordGuardRecoveryChoice(project, "request-changes", false);
+    expect(picked.awaitingWords).toBe(true);
+    expect(readActiveDirectiveMarker(project, state)?.guard_recovery_response)
+      .toMatchObject({ status: "awaiting-feedback", selected_op: "request-changes", picked_by: "person" });
     expect(consumeSharedDirectiveAsk(project, "Add the missing acceptance criterion.")).toBe(true);
+    const words = recordGuardRecoveryChoice(project, "Request Changes: Add the missing acceptance criterion.", true);
+    expect(words.awaitingWords).toBe(false);
     const response = readActiveDirectiveMarker(project, state)?.guard_recovery_response;
     expect(response?.status).toBe("ready");
     expect(response?.feedback_sha256).toMatch(/^[a-f0-9]{64}$/);
@@ -537,6 +640,7 @@ describe("recovery selection records the next interaction", () => {
     const { project, state } = publish("human-input");
     const feedback = "Add the missing acceptance criterion.";
     expect(consumeSharedDirectiveAsk(project, feedback)).toBe(true);
+    recordGuardRecoveryChoice(project, `Request Changes: ${feedback}`, true);
     const current = readActiveDirectiveMarker(project, state)!;
     const markerPath = join(seededRecordDir(project), ".aidlc-engine", "active-directive.json");
     const legacy = JSON.parse(readFileSync(markerPath, "utf-8"));

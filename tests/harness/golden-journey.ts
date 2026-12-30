@@ -22,26 +22,37 @@
 // run) drives with driveTyped, its own turns checking the same.
 //
 // The person keeps stock settings: Claude Code's default permission mode and
-// the project's shipped settings. Every prompt is answered yes; a prompt for
-// AI-DLC's own command or record, or a write outside the project, is a
-// problem (stock-permissions.ts), and the other prompts are listed.
+// the project's shipped settings. Every prompt is answered yes; a file tool's
+// prompt inside AI-DLC's folders, a write outside the project, or a prompt for
+// a command that runs one of AI-DLC's own tools is a problem
+// (stock-permissions.ts). A shell command that only names AI-DLC's folders is
+// listed and counted under its own heading, and the other prompts are listed.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { hasPendingQuestion } from "../../dist/claude/.claude/hooks/aidlc-continue-workflow.ts";
-import { auditBlockField, readAuditShardEvents, stageDir } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import {
+  auditBlockField,
+  isLearningsNoteDecision,
+  readAuditShardEvents,
+  readBaselineSourceSnapshot,
+  sourceChangedOutsideAidlc,
+  stageDir,
+  workspaceSourceListing,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { parseDirectiveOutput } from "./directive-output.ts";
 import { declaredScope, expectedStages, sourceStages } from "./scope-run.ts";
 import type { AgentWords } from "./leg-evidence.ts";
 import { judgeFolder, judgeOpenQuestion } from "./live-corpus.ts";
-import { claudePromptProblems } from "./stock-permissions.ts";
+import { claudePromptProblems, folderCommandsBlock } from "./stock-permissions.ts";
 import {
   type AnswerSpec,
   type AskUserQuestionItem,
   type CapturedToolResult,
   type DriveOptions,
   type DriveResult,
+  numberedLists,
   plainChoice,
   readStateField,
   readStateFile,
@@ -117,6 +128,8 @@ export interface GoldenRun {
   ownWordsUsed: boolean;
   /** Prompts the person met that were theirs to decide (the project's own commands). */
   prompts: string[];
+  /** The person's files before their first line, as the engine lists its source; null when it could not. */
+  files: ReadonlyMap<string, string> | null;
 }
 
 function norm(text: string): string {
@@ -140,6 +153,14 @@ export function auditRows(proj: string): Row[] {
     return readAuditShardEvents(proj);
   } catch {
     return [];
+  }
+}
+
+export function sourceListing(proj: string): ReadonlyMap<string, string> | null {
+  try {
+    return workspaceSourceListing(proj);
+  } catch {
+    return null;
   }
 }
 
@@ -223,6 +244,65 @@ export function lastEngineStep(results: readonly CapturedToolResult[]): Record<s
 }
 
 /**
+ * The turn of each time the agent put the engine's question about new work
+ * beside open work to the person in chat, instead of in a question box. It is
+ * told from any other text by what the engine handed the agent, never by its
+ * words: the engine's last step is that question, and the text after it shows
+ * as many numbered choices as the question has. After a question box comes
+ * back, the rest of that turn is the reply to the box (the person may have
+ * picked "Chat about this"), so the choices in it are no second question,
+ * until the end-of-turn reminder or the engine's next step.
+ */
+export function newWorkAskedInChat(words: readonly AgentWords[]): number[] {
+  const lastStep = (results: readonly CapturedToolResult[]) => {
+    const step = lastEngineStep(results);
+    return step?.kind === "print" ? undefined : step;
+  };
+  const turns: number[] = [];
+  let choices = 0;
+  let leftBoxIn: number | undefined;
+  for (const { turn = 1, text, results = [], reminded } of words) {
+    const step = lastStep(results);
+    if (step) choices = step.ask_type === "new-work-routing" && Array.isArray(step.choices) ? step.choices.length : 0;
+    const box = results.findLastIndex((result) => result.toolName === "AskUserQuestion");
+    if (box >= 0 && !lastStep(results.slice(box + 1))) leftBoxIn = turn;
+    else if (step || reminded) leftBoxIn = undefined;
+    if (choices > 0 && leftBoxIn !== turn && putsChoices(text, choices)) turns.push(turn);
+  }
+  return turns;
+}
+
+/**
+ * A "?" above a list of `count` numbered choices, or one more (the question's
+ * Other row), in a quote block or not; or the engine's one-sentence form,
+ * "(1) ...; (2) ...; or (3) ...?".
+ */
+function putsChoices(text: string, count: number): boolean {
+  const rows = text.split("\n").map((row) => row.replace(/^(?:\s*>)+ ?/, "").replaceAll("**", ""));
+  if (numberedLists(rows)?.some(({ above, choices }) =>
+    (choices.length === count || choices.length === count + 1) && above.some((row) => row.includes("?")))) return true;
+  const marks = [...text.matchAll(/\((\d+)\)/g)];
+  return marks.length === count && marks.every((mark, at) => Number(mark[1]) === at + 1) &&
+    text.slice(marks[count - 1].index).includes("?");
+}
+
+/**
+ * Whether the person was asked before the work was created (the tool result
+ * that holds `created`; the whole drive when there is none): a question box came
+ * back before it, or the first turn ended on the question in chat with nothing
+ * created in it.
+ */
+export function askedBeforeCreation(
+  drive: Pick<DriveResult, "toolResults" | "turns" | "agentWords">, created: string,
+): boolean {
+  const at = drive.toolResults.findIndex((result) => result.toolName === "Bash" && result.resultText.includes(created));
+  const before = at < 0 ? drive.toolResults : drive.toolResults.slice(0, at);
+  if (before.some((result) => result.toolName === "AskUserQuestion" && !result.isError)) return true;
+  const first = drive.turns?.[0];
+  return first !== undefined && first.toolResults <= before.length && newWorkAskedInChat(drive.agentWords ?? []).includes(1);
+}
+
+/**
  * The person in one golden journey. The test drives with
  * `driveAidlc(journey.request, person.driveOptions())`, so the live-test
  * discovery sees the drive, then reads the outcome with `person.finish(drive)`.
@@ -236,6 +316,7 @@ export class GoldenPerson {
   private readonly reached = new Set<string>();
   private latest: readonly CapturedToolResult[] = [];
   private readonly start: number;
+  private readonly files: ReadonlyMap<string, string> | null;
   // Typed tools: every tool call, this session's calls, and the question left open for the day.
   private readonly all: CapturedToolResult[] = [];
   private session: CapturedToolResult[] = [];
@@ -251,6 +332,7 @@ export class GoldenPerson {
 
   constructor(private readonly j: GoldenJourney) {
     this.start = auditRows(j.proj).length;
+    this.files = sourceListing(j.proj);
   }
 
   driveOptions(): DriveOptions {
@@ -281,9 +363,10 @@ export class GoldenPerson {
     const prompts = claudePromptProblems(drive.permissionRequests ?? [], this.j.proj);
     problems.push(...prompts.problems);
     if (prompts.listed.length) console.log(`Prompts the person decided on stock settings:\n  ${prompts.listed.join("\n  ")}`);
+    console.log(folderCommandsBlock(prompts.folderCommands));
     return {
       toolResults: drive.toolResults, start: this.start, person: this.said, problems, planAsked: this.planAsked,
-      ownWordsUsed: this.ownWordsUsed, prompts: prompts.listed,
+      ownWordsUsed: this.ownWordsUsed, prompts: prompts.listed, files: this.files,
     };
   }
 
@@ -323,7 +406,7 @@ export class GoldenPerson {
     if (!approved(this.j.proj, this.j.lastStage)) problems.push(`${this.j.lastStage} was never approved (the journey ended at ${this.stageNow()})`);
     return {
       toolResults: this.all, start: this.start, person: this.said, problems, planAsked: this.planAsked,
-      ownWordsUsed: this.ownWordsUsed, prompts: [],
+      ownWordsUsed: this.ownWordsUsed, prompts: [], files: this.files,
     };
   }
 
@@ -483,7 +566,8 @@ export function driveTyped(
 /**
  * What the engine recorded against the scope's path, up to the journey's last
  * stage: the stages it ran, one approval each, the plan asked once where the
- * scope asks it, and its summary and learnings switches kept.
+ * scope asks it, its summary and learnings switches kept, and the person's
+ * files as they were until their pick started the work.
  */
 export function goldenPathProblems(j: GoldenJourney, run: GoldenRun): string[] {
   const problems: string[] = [];
@@ -535,15 +619,21 @@ export function goldenPathProblems(j: GoldenJourney, run: GoldenRun): string[] {
   if (count("PLAN_APPROVAL_RECORDED") !== plan) {
     problems.push(`PLAN_APPROVAL_RECORDED ${count("PLAN_APPROVAL_RECORDED")} times, ${j.scope} asks for the plan ${plan} times`);
   }
+  problems.push(...filesBeforePlanProblems(j.proj, run));
 
   // Summary confirmation and learnings, as the scope declares them.
   const summaries = count("SUMMARY_CONFIRMATION_RECORDED");
   const summarised = sourceStages().some((s) => s.summaryConfirmation && live.includes(s.slug));
   if (!declared.summaryConfirmation && summaries > 0) problems.push(`a summary was confirmed ${summaries} times; ${j.scope} turns summary confirmation off`);
   if (declared.summaryConfirmation && summarised && summaries === 0) problems.push(`no summary was confirmed; ${j.scope} turns summary confirmation on`);
-  const learnings = run.toolResults.filter((t) => t.toolName === "Bash" && String(t.input.command ?? "").includes("engine learnings surface")).length;
-  if (!declared.learnings && learnings > 0) problems.push(`the learnings question was raised ${learnings} times; ${j.scope} turns learnings off`);
-  if (declared.learnings && learnings === 0) problems.push(`the learnings question was never raised; ${j.scope} turns learnings on`);
+  // The learnings question comes only after a correction: at most at
+  // the stage where the person asked for their one change.
+  const learnings = rows.filter((r) => r.event === "DECISION_RECORDED" && isLearningsNoteDecision(r.block));
+  if (!declared.learnings && learnings.length > 0) problems.push(`the learnings question was raised ${learnings.length} times; ${j.scope} turns learnings off`);
+  const uncorrected = learnings.map(stageField).filter((s) => s !== j.changeRequest?.stage);
+  if (declared.learnings && uncorrected.length > 0) {
+    problems.push(`the learnings question was raised at ${uncorrected.join(", ")}, where the person corrected nothing`);
+  }
 
   // The person answered one question in their own words, where the stage asked
   // one: a stage may find the request clear and ask none. That every answer is
@@ -559,6 +649,35 @@ export function goldenPathProblems(j: GoldenJourney, run: GoldenRun): string[] {
       .some((words) => words !== null && norm(words).includes(norm(own.words))));
   if (own && run.ownWordsUsed && !kept) problems.push(`the person's own words at ${own.stage} are not on the record`);
   return problems;
+}
+
+/**
+ * Nothing of the person's changes before they pick a plan. Their pick starts
+ * the work: `intent create`, the agent's step after `next --scope` took their
+ * reply, writes WORKFLOW_STARTED, whose Source Baseline keeps the engine's
+ * listing of their files at that moment. That listing is compared with the one
+ * taken before their first line; with no pick in the journey, the files as
+ * they are now count. Which changed files are theirs is the engine's own
+ * reader, as Plan Approval reads it: AI-DLC's record, its install, the root
+ * files it shares (whole) and the host's own folder are not.
+ */
+export function filesBeforePlanProblems(proj: string, run: Pick<GoldenRun, "files" | "start">): string[] {
+  if (run.files === null) return ["the journey could not list the person's files before its first line, so it cannot tell whether they changed before a plan was picked"];
+  const rows = auditRows(proj);
+  // A plan picked before the journey began (a seeded leg) leaves nothing to check.
+  if (rows.slice(0, run.start).some((r) => r.event === "WORKFLOW_STARTED")) return [];
+  const started = rows.slice(run.start).find((r) => r.event === "WORKFLOW_STARTED");
+  const baseline = started && auditBlockField(started.block, "Source Baseline");
+  // The work's creation keeps the one listing under every stage it names, code-generation always among them.
+  const after = started ? (baseline ? readBaselineSourceSnapshot(proj, "code-generation", baseline) : null) : sourceListing(proj);
+  if (after === null) {
+    return [started
+      ? `the record keeps no list of the person's files from when their pick started the work (Source Baseline ${baseline || "missing"}), so the journey cannot tell whether they changed before it`
+      : "the journey could not list the person's files at its end, so it cannot tell whether they changed with no plan picked"];
+  }
+  const changed = sourceChangedOutsideAidlc(proj, run.files, after);
+  if (changed.length === 0) return [];
+  return [`the person's files changed ${started ? "before their pick started the work" : "and no plan was picked"}: ${changed.join(", ")}`];
 }
 
 /** Keep a journey's report beside its logs (the nightly keeps that folder) and print its one line. */

@@ -38,12 +38,12 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   AIDLC_SRC,
   cleanupTestProject,
   createOrchestrationTestProject,
   runOrchestrateNext,
+  seedAnsweredUnitQuestions,
   seedBoltDag,
   seededAuditDir,
   seededAuditShard,
@@ -53,7 +53,9 @@ import {
 import {
   activeUnitCheckpoint,
   artifactFilename,
+  auditBlockField,
   consumeSharedDirectiveAsk,
+  recordGuardRecoveryChoice,
   currentUnitLifecycleMode,
   latestMainWorkflowStageRunFloor,
   latestMainWorkflowStageRunFloorForProject,
@@ -65,8 +67,14 @@ import {
   swarmConvergedUnits,
   unitCompletedReceipts,
   unitLifecycleReceiptsInUse,
+  unitSkippedUnits,
   writeActiveDirectiveMarker,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -476,14 +484,16 @@ describe("t260 single active unit", () => {
     expect(unitVerb(proj, "complete", "unit-a").rc).not.toBe(0);
     // Picked for another Unit whose artifacts are missing: still checked.
     expect(consumeSharedDirectiveAsk(proj, "1")).toBe(true);
+    recordGuardRecoveryChoice(proj, "record-unit-completion", false);
     const missing = unitVerb(proj, "complete", "unit-b");
     expect(missing.rc).not.toBe(0);
     expect(missing.out).toContain("required artifacts are missing");
     publish("unit-a", [record("unit-a")]);
     // Offered but not yet picked: still refused.
     expect(unitVerb(proj, "complete", "unit-a").rc).not.toBe(0);
-    // The person picks it, as the human-turn hook records a reply.
+    // The person picks it: the hook keeps their reply, and the agent records the remedy it read.
     expect(consumeSharedDirectiveAsk(proj, "1")).toBe(true);
+    recordGuardRecoveryChoice(proj, "record-unit-completion", false);
     const done = unitVerb(proj, "complete", "unit-a");
     expect(done.rc, done.out).toBe(0);
     expect(done.out).toContain("UNIT_COMPLETED");
@@ -495,7 +505,8 @@ describe("t260 single active unit", () => {
     expect(unitVerb(proj, "start", "unit-a").rc).toBe(0);
     expect(unitVerb(proj, "pause", "unit-b", ["--reason", "r", "--next-action", "n"]).rc).not.toBe(0);
     expect(unitVerb(proj, "complete", "unit-b").rc).not.toBe(0);
-    expect(unitVerb(proj, "resume", "unit-a").rc).not.toBe(0);
+    expect(unitVerb(proj, "resume", "unit-b").rc).not.toBe(0);
+    expect(unitVerb(proj, "resume", "unit-a").rc).toBe(0);
   });
 
   // A refusal names the step that is true for the unit: a unit that is
@@ -725,6 +736,51 @@ describe("t260 pause carries the checkpoint and hard-stops the engine", () => {
     expect(state).not.toContain("- **Unit Pause Reason**:");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("a repeated resume acknowledges the unit already in progress (#4067)", () => {
+    constructionProject();
+    pauseUnitA();
+
+    expect(unitVerb(proj, "resume", "unit-a").rc).toBe(0);
+    const again = unitVerb(proj, "resume", "unit-a");
+    expect(again.rc, again.out).toBe(0);
+    const ack = JSON.parse(again.out) as {
+      already_active?: boolean;
+      state?: string;
+      warning?: string;
+    };
+    expect(ack.already_active).toBe(true);
+    expect(ack.state).toBe("in-progress");
+    expect(ack.warning).toContain("already in progress");
+    expect(readAuditShardEvents(proj).filter((row) => row.event === "UNIT_RESUMED")).toHaveLength(1);
+
+    const statePath = seededStateFile(proj);
+    writeFileSync(
+      statePath,
+      readFileSync(statePath, "utf-8")
+        .replace("- **Unit State**: in-progress", "- **Unit State**: paused")
+        .replace("- **Last Updated**:", "- **Unit Pause Reason**: stale\n- **Last Updated**:"),
+      "utf-8",
+    );
+    expect(unitVerb(proj, "resume", "unit-a").rc).toBe(0);
+    const repaired = readFileSync(statePath, "utf-8");
+    expect(repaired).toContain("- **Unit State**: in-progress");
+    expect(repaired).not.toContain("- **Unit Pause Reason**: stale");
+
+    const other = unitVerb(proj, "resume", "unit-b");
+    expect(other.rc).not.toBe(0);
+    expect(JSON.parse(other.out).error).toContain(
+      'Refusing to resume unit "unit-b" for "functional-design": it is not the paused unit (active: "unit-a", in-progress)',
+    );
+
+    writeUnitArtifacts(proj, "unit-a");
+    expect(unitVerb(proj, "complete", "unit-a").rc).toBe(0);
+    const notActive = unitVerb(proj, "complete", "unit-b");
+    expect(notActive.rc).not.toBe(0);
+    expect(JSON.parse(notActive.out).error).toContain(
+      'Refusing to complete unit "unit-b" for "functional-design": it is not the active unit',
+    );
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("`next` emits a paused-unit ask in plain words and names the checkpoint", () => {
     constructionProject();
     pauseUnitA();
@@ -735,11 +791,20 @@ describe("t260 pause carries the checkpoint and hard-stops the engine", () => {
       stage?: string;
       unit?: string;
       resume_command?: string;
+      question?: string;
+      choices?: Array<{ label: string; command?: string }>;
     };
     expect(r.rc).toBe(0);
     expect(r.out).toContain('"kind":"ask"');
-    expect(r.out).toContain('Unit \\"unit-a\\" of stage');
-    expect(r.out).toContain("is paused");
+    // The stage as the person knows it, and a question its two choices answer.
+    expect(directive.question).toBe(
+      'Unit "unit-a" is paused at Functional Design (blocked on auth contract). It was set to continue with: ' +
+        "confirm token flow, then finish rules.md. Do you want to pick it up again now?",
+    );
+    expect(directive.choices?.map((choice) => [choice.label, choice.command])).toEqual([
+      ["Resume", directive.resume_command],
+      ["Stop here for now", expect.stringMatching(/aidlc-orchestrate\.ts park --person-asked$/)],
+    ]);
     expect(r.out, "no engine control narration reaches the human").not.toContain("STOP until");
     expect(r.out).toContain("unit-a");
     expect(r.out).toContain("blocked on auth contract");
@@ -756,6 +821,59 @@ describe("t260 pause carries the checkpoint and hard-stops the engine", () => {
     });
     expect(resumed.status, resumed.stderr).toBe(0);
     expect(activeUnitCheckpoint(proj, SLUG)?.state).toBe("in-progress");
+  });
+
+  // The question's second choice runs its own command, as Resume does: the work
+  // stops here with everything saved, the Unit stays paused, and the way back
+  // asks the same question again. The person's "2" leads there and nowhere else.
+  const runChoice = (command: string, env: NodeJS.ProcessEnv = {}) =>
+    spawnSync("sh", ["-c", command], {
+      cwd: join(AIDLC_SRC, ".."),
+      env: { ...process.env, AIDLC_PROJECT_DIR: proj, ...env },
+      encoding: "utf-8",
+    });
+  const stopChoice = (out: string): string => {
+    const choices = (JSON.parse(out) as { choices?: Array<{ label: string; command?: string }> }).choices ?? [];
+    expect(choices.map((choice) => choice.label), out).toEqual(["Resume", "Stop here for now"]);
+    return choices[1].command ?? "";
+  };
+  const lastJson = (out: string): Record<string, unknown> =>
+    JSON.parse(out.trim().split("\n").findLast((line) => line.startsWith("{")) ?? "{}") as Record<string, unknown>;
+
+  test("Stop here for now stops the work with the Unit still paused, and the way back asks again", () => {
+    constructionProject();
+    pauseUnitA();
+    const stopped = runChoice(stopChoice(runNext(proj).out));
+    expect(stopped.status, `${stopped.stdout}${stopped.stderr}`).toBe(0);
+    const parked = lastJson(stopped.stdout);
+    expect(parked.kind).toBe("parked");
+    expect(String(parked.narration)).toStartWith("Paused with everything saved.");
+    expect(activeUnitCheckpoint(proj, SLUG)?.state).toBe("paused");
+    expect(readAllAuditShards(proj)).not.toContain("UNIT_RESUMED");
+    expect(run(STATE, ["unpark"], proj).rc).toBe(0);
+    expect(JSON.parse(runNext(proj).out)).toMatchObject({ kind: "ask", ask_type: "unit-paused", unit: "unit-a" });
+  });
+
+  test("under autonomous Construction the person's Stop here for now parks the work as theirs", () => {
+    constructionProject();
+    enableAutonomy();
+    pauseUnitA();
+    const stop = stopChoice(runNext(proj).out);
+    // Their pick reaches the record as their turn in this chat, through the shipped human-turn hook.
+    const chat = "01995000-7a11-7000-8000-0000000260a1";
+    const env = { AIDLC_SESSION_OVERRIDE: chat, AIDLC_UNATTENDED: "0", AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0" };
+    const turn = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      encoding: "utf-8",
+      env: { ...process.env, ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: chat, cwd: proj, prompt: "2" }),
+    });
+    expect(turn.status, `${turn.stdout}${turn.stderr}`).toBe(0);
+    const stopped = runChoice(stop, env);
+    expect(stopped.status, `${stopped.stdout}${stopped.stderr}`).toBe(0);
+    expect(lastJson(stopped.stdout).kind).toBe("parked");
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toMatch(/^- \*\*Parked By\*\*: person$/m);
+    expect(activeUnitCheckpoint(proj, SLUG)?.state).toBe("paused");
   });
 
   test("report --result awaiting-approval is refused while a unit is paused", () => {
@@ -995,6 +1113,48 @@ describe("t260 finished Units keep their receipts across a Construction policy c
     expect(next.out).toContain('"unit":"unit-b"');
   });
 
+  test("switching back to stage-major keeps a skipped Unit out of the wave", () => {
+    policyProject("unit-major");
+    const stateFile = seededStateFile(proj);
+    writeFileSync(stateFile, readFileSync(stateFile, "utf-8").replace(
+      "## Scope Configuration",
+      "## Scope Configuration\n- **Summary Confirmation**: off (set by you)",
+    ));
+    appendFileSync(
+      seededAuditShard(proj),
+      block("UNIT_SKIPPED", "2026-01-03T00:00:00Z", `**Stage**: ${SLUG}\n**Unit**: unit-a\n**Run floor**: WORKFLOW_STARTED:2026-01-01T00:00:00Z#1\n**Reason**: not needed\n`),
+    );
+    const person = spawnSync(BUN, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      cwd: proj,
+      env: { ...process.env, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj },
+      input: JSON.stringify({
+        hook_event_name: "UserPromptSubmit",
+        session_id: "t260-unit-skip",
+        prompt: "Switch Construction to stage-major.",
+      }),
+    });
+    expect(person.status, person.stderr).toBe(0);
+    const turn = readAuditShardEvents(proj).findLast((row) => row.event === "HUMAN_TURN")!;
+    const message = auditBlockField(turn.block, "Message Id")!;
+    const switched = run(STATE, ["set-construction-iteration", "stage-major", "--message", message], proj);
+    expect(switched.rc, switched.out).toBe(0);
+    expect(unitSkippedUnits(proj, SLUG).has("unit-a")).toBe(true);
+
+    const next = runNext(proj);
+    expect(next.rc, next.out).toBe(0);
+    expect(JSON.parse(next.out)).toMatchObject({ unit: "unit-b", questions_only: true });
+
+    seedAnsweredUnitQuestions(proj, SLUG, ["unit-b"]);
+    const wave = runNext(proj);
+    expect(wave.rc, wave.out).toBe(0);
+    expect(JSON.parse(wave.out), wave.out).toMatchObject({
+      unit: "unit-b",
+      wave: { entries: [expect.objectContaining({ unit: "unit-b" })] },
+    });
+  });
+
   test("turning Construction Checkpoints off while stage-major keeps a finished Unit", () => {
     policyProject("stage-major", "enabled");
     // Checkpoints on run this stage as a wave; its receipt carries the floor
@@ -1056,6 +1216,7 @@ describe("t260 finished Units keep their receipts across a Construction policy c
 
   test("a Unit reopened before the switch back still owes its redo", () => {
     policyProject("unit-major");
+    seedAnsweredUnitQuestions(proj, SLUG, ["unit-b"]);
     writeUnitArtifacts(proj, "unit-a");
     appendFileSync(
       seededAuditShard(proj),
@@ -1370,11 +1531,33 @@ describe("t260 finished Units keep their receipts across a Construction policy c
 
 // The receipt waits for the Unit's review: a request open with no verdict is a
 // finding still owed, so a completion over it would hand the walk on with the
-// finding lost. Only that case refuses; the person's words, their pick on a
-// recovery ask, and every freshness question stay outside this check.
+// finding lost. Only that case refuses; the person's message the agent names
+// (--message), their pick on a recovery ask, and every freshness question stay
+// outside this check.
 describe("t260 the receipt waits for the Unit's review", () => {
   const REVIEWER = "aidlc-architecture-reviewer-agent";
   const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
+  const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
+
+  // The person types `prompt`; the shipped human-turn hook keeps it. Returns
+  // the id of the message it kept.
+  function said(prompt: string): string {
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj };
+    delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    delete env.AIDLC_UNATTENDED;
+    const r = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      cwd: proj,
+      env,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t260-person", prompt }),
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+    expect(id).not.toBeNull();
+    return id as string;
+  }
 
   function review(args: string[], env: NodeJS.ProcessEnv = {}): { rc: number; out: string } {
     const r = spawnSync(
@@ -1427,7 +1610,9 @@ describe("t260 the receipt waits for the Unit's review", () => {
     expect(early.out).toContain("its review (iteration 1) is still waiting for a verdict. Record it with");
     expect(early.out).toContain(`review --stage ${SLUG} --reviewer ${REVIEWER} --unit unit-a --iteration 1 --verdict <READY|NOT-READY>`);
     expect(early.out).toContain("--retry-pending");
-    expect(early.out).toContain("If the person said to go on without this review");
+    expect(early.out).toContain(
+      "If the person says to go on without this review, run this completion again with --message <id>, the message they said it in.",
+    );
     expect(readAllAuditShards(proj)).not.toContain("UNIT_COMPLETED");
   });
 
@@ -1440,13 +1625,19 @@ describe("t260 the receipt waits for the Unit's review", () => {
     expect(unitCompletedReceipts(proj, SLUG).has("unit-a")).toBe(true);
   });
 
-  test("the person's words since the last question let the receipt record over the open review", () => {
+  test("the person's message, named, lets the receipt record over the open review", () => {
     constructionProject();
     startedAndRequested();
     // Their "approve it as it is": the Unit's checkpoint takes it with
     // --over-unfinished-review, and that checkpoint needs this receipt first.
-    appendAuditEntry("HUMAN_TURN", {}, proj);
-    const done = unitVerb(proj, "complete", "unit-a");
+    const id = said("approve it as it is, skip the rest of the review");
+    // Naming no message, the refusal leads with the retry that names theirs.
+    const unnamed = unitVerb(proj, "complete", "unit-a");
+    expect(unnamed.rc).not.toBe(0);
+    expect(unnamed.out).toContain(`If their message ${id} (sent `);
+    expect(unnamed.out).toContain("run the same command with --message <id>");
+    expect(readAllAuditShards(proj)).not.toContain("UNIT_COMPLETED");
+    const done = unitVerb(proj, "complete", "unit-a", ["--message", id]);
     expect(done.rc, done.out).toBe(0);
     expect(unitCompletedReceipts(proj, SLUG).has("unit-a")).toBe(true);
   });
@@ -1455,7 +1646,7 @@ describe("t260 the receipt waits for the Unit's review", () => {
   // where personMayApproveOverUnfinishedReview says so: a strict the team
   // locked in a memory layer keeps the review required for everyone on the
   // repo, so the receipt the checkpoint needs first stays refused there too.
-  test("a strict the team locked in memory keeps the receipt refused after the person spoke, and the refusal says so", () => {
+  test("a strict the team locked in memory keeps the receipt refused over the person's named message, and the refusal says so", () => {
     constructionProject();
     const reviewFile = startedAndRequested();
     const space = seededStateFile(proj).match(/^(.*[\\/]spaces[\\/][^\\/]+)[\\/]/)?.[1];
@@ -1467,8 +1658,8 @@ describe("t260 the receipt waits for the Unit's review", () => {
     writeFileSync(layer, existing.includes("## Guard Policy\n")
       ? existing.replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n")
       : `${existing.trimEnd()}\n\n## Guard Policy\n\nMode: strict\n`, "utf-8");
-    appendAuditEntry("HUMAN_TURN", {}, proj);
-    const refused = unitVerb(proj, "complete", "unit-a");
+    const id = said("approve it as it is, skip the rest of the review");
+    const refused = unitVerb(proj, "complete", "unit-a", ["--message", id]);
     expect(refused.rc).not.toBe(0);
     expect(refused.out).toContain("still waiting for a verdict");
     expect(refused.out).toContain(

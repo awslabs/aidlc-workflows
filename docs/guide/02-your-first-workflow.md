@@ -42,7 +42,7 @@ example `/aidlc Read ./vision.md and build what it describes`. Relative paths
 resolve from the project root. When nothing is at that path, the workflow looks
 for project files with that name: with one match it reads it and tells you which
 file (at the latest when it asks you to approve the stage), with several it offers a numbered pick, and with none it asks for the
-path. It finds only document files (Markdown, text, PDF, Word, and similar),
+path. It finds only document files (Markdown, text, PDF, Word, Excel, and similar),
 outside hidden folders such as `.docker` or `.aws` and outside any nested
 repository. It never lists git-ignored files, symlinks, or files that look like
 secrets (`.env`, `*.pem`, `*.key`, `id_*`, or a name with
@@ -74,19 +74,25 @@ your message. Multiline input is stored as one JSON string in committed
 the document, so Markdown lines resembling workflow fields cannot alter the
 selected scope or lifecycle state. A message that is only a document, with no
 words outside it, is taken as "Build what the pasted document describes.", and
-the plan question that follows says so.
+the plan question that follows says so. On Kiro CLI with its v2 engine, what
+you type or paste after `/aidlc` reaches AI-DLC without its line breaks and
+without the double quotes around a quoted word or phrase, so name a file there
+instead ([Kiro CLI (V2) usage](harnesses/kiro.md#kiro-cli-v2-usage)).
 
 You can also add a document yourself at any time with
-`/aidlc knowledge onboard <path>`, naming a file or folder anywhere in your
-project; one outside the knowledge folder is copied in and the line says where.
+`/aidlc knowledge onboard <path> ...`, naming one or more files or folders
+anywhere in your project; one outside the knowledge folder is copied in and the
+line says where.
 
-A PDF or Word file works the same way: name it, for example
+A PDF, Word or Excel (`.xlsx`) file works the same way: name it, for example
 `/aidlc Build what ./brief.pdf describes`. The workflow copies it into
 `aidlc/spaces/<space>/knowledge/documents/`, adds it to the
 [knowledge base](08-knowledge.md), tells you in one line where it copied it and
 its document id (at the latest when it asks you to approve the stage), and
 reads its text. You never run a command or type the id, and it never replaces a
-file already in that folder. When the file is git-ignored (or git cannot
+file already in that folder, except its own copy of that same file: name the file
+again after you change it and that copy takes your new version, keeping its id,
+as long as nobody has changed the copy. When the file is git-ignored (or git cannot
 say), it asks first whether you want it copied anyway, because the copy would be committed. When no
 text can be read (no extractor for that kind of file, or a scanned document),
 it says why and asks you for a text or Markdown version. Text over 200,000
@@ -213,9 +219,10 @@ Review outcome: Concerns remain for your decision.
 > R-03 Required action: Human should confirm at the gate that a single integration-adoption
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
-Decision options:
-- Approve - continue with the open findings accepted.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
+The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open; if one comes up while I build, I may choose an answer myself. Or type your approval and add
+which ones I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -223,12 +230,24 @@ Decision options:
    2. Request Changes
 ```
 
+In a project that is not in git, the first gate also says, once: "This project
+has no git, so AI-DLC can't undo the changes it makes to your files; to get an
+undo, run `git init` and commit them." Without a commit, a file of yours that the
+build changes cannot be put back.
+
 Each finding has an ID, a severity, where it is, and what would resolve it. The
 engine owns the stable finding list. Later checks report only what changed,
 while your decisions remain exactly as you made them. Choose **Approve** to
-continue with every open finding accepted, or **Request Changes** to return to
-the listed artifacts. When rejecting an open finding as inapplicable, give its
-ID and reason. If a reviewer marks one fixed and you disagree, request changes
+move on with the open points still open, or **Request Changes** to have the work
+changed first. When you approve you can also type, in your own words, what you
+want for any of them: "approve, fix R-03" (it is recorded as a fix you asked for
+and stays open; the agent is asked to make the change after your approval, and
+it is looked at again only if this stage is reviewed again, so choose **Request
+Changes** when you want to see the change before you move on), "approve, I'm fine
+with R-01" (it is settled as something you chose to live with), or "approve, R-02
+doesn't apply, we dropped that client" (it is settled as not applying, with your
+reason). A point you don't mention stays open. If
+a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a
 backward jump, Keep and Modify retain this list and its decisions. Redo from
@@ -272,9 +291,13 @@ During Delivery Planning, the conductor proposes a real project check, such as
 completed Unit?** with the actual command and **Approve** / **Request Changes**.
 Your approval is recorded before the intent's `Construction Verification Command`
 is set. That same command is reused at every Unit/batch checkpoint; changing it
-requires another recorded human approval. If a greenfield project has no runnable
+requires another recorded human approval. In another copy of the project (a
+teammate's, yours on another computer, or another checkout of it), AI-DLC shows
+you the command and asks once before running it there, because it would run on
+that computer; you can approve it or propose another. If a greenfield project has no runnable
 check yet, you may defer selection; the first checkpoint asks before running any
-verification. The conductor never invents or auto-approves a command.
+verification (on Kiro IDE and Kiro CLI v3, a side-by-side build asks once its plans
+are approved, before its workers start). The conductor never invents or auto-approves a command.
 
 With skeleton-on, the first DAG Unit is the smallest working integrated slice.
 It completes its design and code, including your Plan Approval and required
@@ -289,13 +312,35 @@ the build goes on without it and its approval says what was left out, for
 example "Left out of this build: AC2.1.1, AC2.1.2 and AC2.2.1." The Unit's
 `traceability.json` keeps each of those items as `Deferred`, with your words.
 
+Code Generation is told which files you had before the work started, and
+builds around them, changing one only when you ask for it or the work cannot
+be built without it. When the build changes or
+deletes a file you had before the work started (a
+README, LICENSE, docs or configs; on existing code, any file it deletes and the
+changed files AI-DLC does not read as code or a build file by their name, so a
+README or `.env` but not `package.json`, a `Dockerfile` or a YAML config), its
+approval says so once, with the
+command that puts each one back when git holds your copy, for example "The
+build changed README.md, a file you had before this work started. To put it
+back, run `git checkout HEAD -- README.md`.", or that there is no committed
+copy to put back. Built Unit by Unit, each Unit's approval names what that
+Unit changed and puts it back as that Unit found it. AI-DLC's own files, as its
+setup or a later `aidlc config` wrote them, are not among them, and neither is AI-DLC's marked part of a file
+it shares with you, such as AGENTS.md or `.gitignore`, committed or not: your
+part of that file still is. After a `git pull`, the files a
+teammate's commit brought, as your branch's remote branch holds them, are not
+among them either (in a submodule, once `git submodule update` checks out the
+commit that branch records for it), and neither is a change the build made once
+it is pushed to that branch; one only on your machine still is.
+
 If no autonomy choice is already recorded, the workflow then asks how to continue building the remaining work: **Continue automatically** or **Review each checkpoint**.
 
 Skeleton-off offers this choice at Construction entry instead. Your answer is
 recorded as `Construction Autonomy Mode` and respected on resume; explicit
 on-demand requests can change it later. **Continue automatically** skips routine
 completion questions, while Plan Approval, enabled summary confirmation,
-verification command selection, and failures still require your attention.
+verification command selection, and the failures Construction stops on
+([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still require your attention.
 Summary confirmation applies only when
 `directive.ceremony.summary_confirmation === "on"`. **Review each checkpoint**
 waits for your approval at each completed Unit.

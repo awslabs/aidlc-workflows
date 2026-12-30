@@ -100,7 +100,7 @@ Create a questions file at `<record>/construction/{unit-name}/nfr-requirements/n
 
 ### Step 4: Collect and Analyze Answers
 
-Collect answers following stage-protocol.md §3 question flow (offer interaction mode choice, collect answers, write back to file). Perform MANDATORY ambiguity analysis:
+Collect answers following stage-protocol.md §3 question flow (collect answers, write back to file). Perform MANDATORY ambiguity analysis:
 - Identify vague answers ("fast enough", "highly available", "secure")
 - Check for contradictions between NFR targets
 - Flag missing quantitative targets
@@ -180,6 +180,6 @@ per-Unit `NFRx.y` requirements.
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

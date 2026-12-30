@@ -78,11 +78,18 @@ export function toBuildAndTest(policy: Policy, at: "gate" | "work"): { run: Scop
 
 export function followPrint(agent: AgentStandIn, d: Directive): { ran: string; said: string; next: Directive } {
   const message = String(d.message ?? "");
-  const command = /`(bun \.claude\/tools\/[^`]+)`/.exec(message)?.[1];
+  const command = /`(bun (?:--config=\S+ --no-env-file )?\.claude\/tools\/[^`]+)`/.exec(message)?.[1];
   expect(command, message).toBeDefined();
   const res = agent.host.bash(command!);
   expect(res.status, res.stdout + res.stderr).toBe(0);
   return { ran: command!, said: message, next: agent.next() };
+}
+
+/** The targets of the stage-wide jumps recorded since the marks. */
+export function jumpedTo(agent: AgentStandIn, marks: Marks): string[] {
+  return auditEvents(agent.host.proj)
+    .filter((row) => row.event === "STAGE_JUMPED" && !marks.rows.has(rowKey(row)))
+    .map((row) => field(row.block, "Target") ?? "");
 }
 
 export function approved(agent: AgentStandIn, unit: string): boolean {

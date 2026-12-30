@@ -25,12 +25,12 @@ import {
   makeSeed,
   clone,
   prepareCandidate,
-  dispatchMerge,
   approveMerge,
   gateAndLand,
-  nextDirective,
   unitProgressRow,
+  nextPastPushOffer,
 } from "../harness/team-unit-merge.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 // The pinned merge cases are split across four files
 // (t326-team-unit-merge*.test.ts) so the integration tier runs them in
@@ -56,12 +56,6 @@ describe("t326 pinned team Unit merge", () => {
     );
     const alphaEvents = readAllAuditShards(seed).match(/\*\*Event\*\*: UNIT_MERGED/g) ?? [];
     expect(alphaEvents).toHaveLength(1);
-    expect(readAllAuditShards(seed)).toContain(
-      "**Event**: MERGE_DISPATCH_INVOKED",
-    );
-    expect(readAllAuditShards(seed)).toContain(
-      "**Event**: MERGE_DISPATCH_RETURNED",
-    );
     git(seed, ["push", "origin", "main"]);
 
     const status = runMergeTool(UNIT, ["status"], seed);
@@ -73,7 +67,8 @@ describe("t326 pinned team Unit merge", () => {
     expect(
       readAllAuditShards(seed).match(/\*\*Event\*\*: UNIT_MERGED/g) ?? [],
     ).toHaveLength(2);
-    expect(nextDirective(seed)).toMatchObject({
+    // The last landing is not on the remote yet: the push is offered first.
+    expect(nextPastPushOffer(seed)).toMatchObject({
       kind: "run-stage",
       stage: "build-and-test",
     });
@@ -152,10 +147,10 @@ describe("t326 pinned team Unit merge", () => {
   });
 
   // The engine's own approvals record the label the person chose, with or
-  // without an option letter, and every reader takes the label
-  // (planApprovalAnswerLabel, questionsFileApproved). The merge evidence read
-  // only the exact "A. Approve Plan" line, so a Unit whose plan the person had
-  // approved was held at the merge as if they had not.
+  // without an option letter, and the merge evidence reads the approval row
+  // that pins the file's bytes, never the line's label. It once read only the
+  // exact "A. Approve Plan" line, so a Unit whose plan the person had approved
+  // was held at the merge as if they had not.
   test.each(["[Answer]: Approve Plan", "[Answer]: a. Approve Plan"])(
     "an approved plan recorded as %s pins, gates and lands",
     (answerLine) => {
@@ -165,6 +160,15 @@ describe("t326 pinned team Unit merge", () => {
       expect(readAllAuditShards(seed).match(/\*\*Event\*\*: UNIT_MERGED/g) ?? []).toHaveLength(1);
     },
   );
+
+  // A Unit plan approved before the update carries its Testing Contract read
+  // the earlier way; while the posture text is the same it still pins.
+  test("a Unit plan approved before the update pins, gates and lands", () => {
+    const { seed, remote } = makeSeed();
+    prepareCandidate(remote, "alpha", "earlier-team", { earlierContract: true });
+    expect(gateAndLand(seed, "alpha").pinnedOid).toHaveLength(40);
+    expect(readAllAuditShards(seed).match(/\*\*Event\*\*: UNIT_MERGED/g) ?? []).toHaveLength(1);
+  });
 
   test("moved refs require re-pin", () => {
     const { seed, remote } = makeSeed();
@@ -184,16 +188,9 @@ describe("t326 pinned team Unit merge", () => {
       seed,
     );
     expect(movedGate.status).not.toBe(0);
-    expect(movedGate.out).toContain("run aidlc-unit pin alpha again");
+    expect(movedGate.out).toContain(`run ${withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit pin alpha")} again`);
     const repin = runMergeTool(UNIT, ["pin", "alpha"], seed);
     expect(repin.status, repin.out).toBe(0);
-    const repinPayload = JSON.parse(repin.stdout);
-    dispatchMerge(
-      seed,
-      "alpha",
-      repinPayload.pinned_oid,
-      repinPayload.generation,
-    );
     expect(
       runMergeTool(
         UNIT,

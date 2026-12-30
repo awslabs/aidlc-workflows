@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { envValue, resolveExecutableOnPath } from "./aidlc-executable-path.ts";
 import {
   errorMessage,
   harnessDir,
@@ -9,6 +11,7 @@ import {
   parseArgs,
   resolveProjectDir,
 } from "./aidlc-lib.ts";
+import { separateParentProject, separateParentProjectLine } from "./aidlc-separate-project.ts";
 import {
   adaptLegacyResult,
   buildBundle,
@@ -27,17 +30,22 @@ import {
   type UpdateState,
 } from "./aidlc-update.ts";
 import { collectPluginStatus } from "./aidlc-plugin.ts";
-import { isKiroPreset, kiroSessionDoctorFindings } from "./aidlc-kiro-session.ts";
+import { isKiroPreset, kiroAgentModelDoctorFindings, kiroSessionDoctorFindings } from "./aidlc-kiro-session.ts";
 import {
   describeWindowsUninstallFailure,
+  planPathKey,
   scanWindowsUninstallJournals,
   windowsUninstallContinuationState,
+  type WindowsUninstallJournal,
 } from "./aidlc-windows-uninstall.ts";
+import { transactionState } from "./aidlc-transaction.ts";
 import {
   aidlcInvocation,
   discoverProjectHarnesses,
+  typedHarnessName,
 } from "./aidlc-runtime-paths.ts";
 import { installRoot, windowsGitBashLauncherState } from "./aidlc-install-paths.ts";
+import { deepFolder } from "./aidlc-folder-depth.ts";
 import { versionChannel } from "./aidlc-channel.ts";
 import {
   configureColor,
@@ -52,6 +60,7 @@ import {
 import {
   HARNESS_PRODUCT_NAMES,
   isModelHarness,
+  kiroIdeAgentFileModels,
   modelPolicyDoctorIssues,
   modelPolicyIsEmpty,
   presetsChangeNothing,
@@ -64,6 +73,7 @@ import {
   kiroCliWorkflowsDoctorCheck,
   kiroIdeWorkflowsDoctorCheck,
   kiroIdeTerminalDoctorCheck,
+  otherFolderLine,
   providerDoctorCheck,
   settingsDoctorChecks,
   vscodeRequestCapDoctorCheck,
@@ -100,11 +110,33 @@ function windowsRecoveryCheck(): DoctorCheck | null {
     }`,
     // By full path: a failed PATH or final step can leave aidlc off PATH.
     fix: failed.length > 0
-      ? `resolve the reported problem, then run \`& '${failed[0].journal.commandPath.replaceAll("'", "''")}' uninstall${failed[0].journal.purge ? " --purge" : ""}\` to retry (or reinstall if that command is gone); a cleanup that stopped before removing files is planned again from what is on disk`
+      ? windowsUninstallRetryFix(failed[0].journal)
       : recovery.invalid.length > 0
-        ? "keep the listed journal, cleanup script, and fence for inspection; see Troubleshooting"
+        ? "the last uninstall stopped and its record is gone or unreadable: run `aidlc uninstall` or the installer; either one clears the listed files"
         : "finish active AI-DLC commands, then run `aidlc version` to resume cleanup",
   };
+}
+
+// The retry goes through bin\aidlc.exe while the uninstall plan lists it and
+// aidlc.cmd beside it, both unchanged: the plan took each only as the copy
+// AI-DLC wrote for this install, and the copy starts the active release only
+// beside that aidlc.cmd (startNativeLauncher). aidlc.cmd starts aidlc-shim.ps1,
+// which a Group Policy execution policy (AllSigned, Restricted) refuses.
+// Otherwise the recorded command is printed.
+export function windowsUninstallRetryFix(
+  journal: Pick<WindowsUninstallJournal, "commandPath" | "purge" | "files">,
+): string {
+  const unchanged = (path: string): boolean => {
+    const planned = journal.files?.find((file) => planPathKey(file.path) === planPathKey(path));
+    try {
+      return planned !== undefined && transactionState(path) === planned.expected;
+    } catch {
+      return false;
+    }
+  };
+  const exe = join(dirname(journal.commandPath), "aidlc.exe");
+  const command = unchanged(exe) && unchanged(journal.commandPath) ? exe : journal.commandPath;
+  return `resolve the reported problem, then run \`& '${command.replaceAll("'", "''")}' uninstall${journal.purge ? " --purge" : ""}\` to retry (or reinstall if that command no longer runs); a cleanup that stopped before removing files is planned again from what is on disk`;
 }
 
 // An earlier release's launcher helper forwards @args, so Windows PowerShell
@@ -133,7 +165,8 @@ async function windowsLauncherHelperCheck(): Promise<DoctorCheck | null> {
 }
 
 // Git Bash, where Claude Code runs its hooks on Windows, finds a bare `aidlc`
-// only through the extensionless launcher beside aidlc.cmd. Without it every
+// through aidlc.exe in bin or the extensionless launcher beside aidlc.cmd,
+// never aidlc.cmd itself. Without either every
 // hook that calls `aidlc` fails there, while PowerShell and CMD still find the
 // command, so the rest of doctor would read healthy.
 function windowsGitBashLauncherCheck(): DoctorCheck | null {
@@ -147,6 +180,147 @@ function windowsGitBashLauncherCheck(): DoctorCheck | null {
       : "Windows launcher (Git Bash): a bare `aidlc` does not run in Git Bash, so hooks that call it fail there",
     fix: state.fix,
   };
+}
+
+// How long this machine takes to start git, which AI-DLC starts many times
+// while it works. Judged by the fastest of a few starts, so one busy moment
+// cannot make it warn, and on the whole number the row prints, so it never says
+// 100 ms beside a pass. Advisory: what makes a start slow is the machine's, and
+// doctor changes nothing about it.
+const GIT_START_TRIES = 3;
+const GIT_START_SLOW_MS = 100;
+const GIT_START_LIMIT_MS = 5_000;
+
+export type GitStartTry = { ms: number; ok: boolean; timedOut: boolean; out: string };
+
+export type GitStartOptions = {
+  platform?: NodeJS.Platform;
+  pathValue?: string;
+  which?: (command: string, pathValue: string) => string | null;
+  start?: (file: string, args: readonly string[]) => GitStartTry;
+  isFile?: (path: string) => boolean;
+  sameProgram?: (a: string, b: string) => boolean;
+};
+
+// A start that did not finish counts as unanswered only once the clock reached
+// the limit: a Windows ETIMEDOUT can arrive early, and that start is a failed one.
+function startGit(file: string, args: readonly string[]): GitStartTry {
+  const started = performance.now();
+  const run = spawnSync(file, [...args], {
+    encoding: "utf-8",
+    timeout: GIT_START_LIMIT_MS,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const ms = performance.now() - started;
+  const ok = !run.error && run.status === 0;
+  return { ms, ok, timedOut: !ok && ms >= GIT_START_LIMIT_MS, out: run.stdout ?? "" };
+}
+
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// The folder git names for its own programs can hold a copy of the one PATH
+// finds (as when Git Bash puts git's own folders first): the same bytes are the
+// same program. When either cannot be read, it is taken as the same, so doctor
+// names no second git it cannot tell apart.
+function sameProgram(a: string, b: string): boolean {
+  try {
+    if (statSync(a).size !== statSync(b).size) return false;
+    return readFileSync(a).equals(readFileSync(b));
+  } catch {
+    return true;
+  }
+}
+
+// Windows: the git.exe in the folder git itself names for its own programs
+// (`git --exec-path`), when that is a different program from the one PATH found.
+// Git for Windows puts cmd\git.exe on PATH, a different and smaller program;
+// the folder is never taken from a layout, which changes between versions.
+export function gitOwnProgram(found: string, options: GitStartOptions = {}): string | null {
+  const printed = (options.start ?? startGit)(found, ["--exec-path"]);
+  const folder = printed.ok ? printed.out.trim() : "";
+  if (folder.length === 0) return null;
+  const own = win32.join(folder.replaceAll("/", "\\"), "git.exe");
+  if (own.toLowerCase() === found.toLowerCase()) return null;
+  if (!(options.isFile ?? isFile)(own)) return null;
+  return (options.sameProgram ?? sameProgram)(found, own) ? null : own;
+}
+
+function startTime(ms: number): string {
+  return ms === 0 ? "under 1 ms" : `${ms} ms`;
+}
+
+const GIT_START_SLOW_FIX =
+  "AI-DLC starts git many times while it works, and on this machine each start takes this long, so its steps take longer here. " +
+  "Doctor only asked git for its version, which reads nothing of your project, so the slowness comes from this machine, not from your project. " +
+  "If the machine was busy just now, run doctor again when it is quiet. " +
+  "If it still warns, show this line to whoever looks after this machine (your IT support, if you have one).";
+
+// No row when git is not found (the stale-branches row says git is missing) or
+// a start fails: there is no time to say.
+export function gitStartCheck(options: GitStartOptions = {}): DoctorCheck | null {
+  const platform = options.platform ?? process.platform;
+  const which = options.which ?? ((command: string, pathValue: string) =>
+    resolveExecutableOnPath(command, pathValue, platform));
+  const found = which("git", options.pathValue ?? envValue(process.env, "PATH") ?? "");
+  if (found === null) return null;
+  const start = options.start ?? startGit;
+  const fastestOf = (file: string): number | "no answer" | null => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let tried = 0; tried < GIT_START_TRIES; tried++) {
+      const run = start(file, ["--version"]);
+      if (run.timedOut) return "no answer";
+      if (!run.ok) return null;
+      fastest = Math.min(fastest, run.ms);
+    }
+    return Math.round(fastest);
+  };
+  const fast = fastestOf(found);
+  if (fast === null) return null;
+  if (fast === "no answer") {
+    return {
+      pass: false,
+      severity: "warn",
+      label: `Git start time: git had not answered after ${GIT_START_LIMIT_MS / 1000} seconds on this machine (${found}), so doctor stopped waiting`,
+      fix:
+        "Doctor only asked git for its version, which reads nothing of your project, so the wait comes from this machine, not from your project. " +
+        "AI-DLC starts git many times while it works, so if git is often this slow to answer, its steps wait on it each time. " +
+        "Run doctor again when the machine is quiet; if it happens again, show this line to whoever looks after this machine.",
+    };
+  }
+  if (fast < GIT_START_SLOW_MS) {
+    return { pass: true, label: `Git start time: git starts in ${startTime(fast)} here (${found}, the fastest of ${GIT_START_TRIES} tries)` };
+  }
+  let label = `Git start time: git takes ${fast} ms to start on this machine (${found}, the fastest of ${GIT_START_TRIES} tries), and doctor warns from ${GIT_START_SLOW_MS} ms, a tenth of a second`;
+  let fix = GIT_START_SLOW_FIX;
+  if (platform === "win32") {
+    const own = gitOwnProgram(found, options);
+    const ownFast = own === null ? null : fastestOf(own);
+    // Named only when clearly faster: a tenth is above what a quiet machine
+    // varies by from one start to the next.
+    if (own !== null && typeof ownFast === "number" && ownFast <= fast * 0.9) {
+      label += `; a second git.exe, ${own}, starts in ${startTime(ownFast)}${ownFast > GIT_START_SLOW_MS ? ` (also over ${GIT_START_SLOW_MS} ms)` : ""}`;
+      fix += ` Doctor also found a second git.exe, in the folder git says it keeps its own programs in, and it started ${fast - ownFast} ms sooner. ` +
+        "Doctor only timed it; it has not checked that the second one does everything the first does for you, so pass this on to whoever looks after this machine.";
+    }
+  }
+  return { pass: false, severity: "warn", label, fix };
+}
+
+// A Windows project folder too deep for AI-DLC's records: advisory, as config
+// says it; moving the folder is the person's call. Every harness installed in
+// the project counts, since one that refuses a long path on its own keeps it.
+function projectFolderDepthCheck(projectDir: string): DoctorCheck | null {
+  const deep = deepFolder(projectDir, process.platform, undefined, {
+    harnesses: discoverProjectHarnesses(projectDir).map((harness) => harness.distribution),
+  });
+  return deep && { pass: false, severity: "warn", label: `Project folder: ${deep.facts}`, fix: deep.fix };
 }
 
 export async function doctorUpdateState(
@@ -168,11 +342,13 @@ export async function doctorUpdateState(
   ) {
     // An automatic refresh is opportunistic UI work. Its short fallback keeps
     // doctor responsive; a requested --check-updates is required network work.
-    update = await refreshUpdateState(explicit ? DEFAULT_SUBPROCESS_TIMEOUT_MS : 750, {
+    const refreshed = await refreshUpdateState(explicit ? DEFAULT_SUBPROCESS_TIMEOUT_MS : 750, {
       offline: flags.offline === "true" ? true : undefined,
       baseUrl: flags["release-base-url"],
       caBundle: flags["ca-bundle"],
     });
+    const keepNeverChecked = !explicit && update.state === "absent" && refreshed.state === "unavailable";
+    if (!keepNeverChecked) update = refreshed;
   }
   return update;
 }
@@ -273,7 +449,7 @@ export function modelsPolicyCheck(projectDir: string, verbose: boolean): DoctorC
   const issues: string[] = [];
   for (const harness of harnesses) {
     if (!isModelHarness(harness.distribution)) {
-      issues.push(`unsupported harness policy surface: ${harness.distribution}`);
+      issues.push(`unsupported harness policy surface: ${typedHarnessName(harness.distribution)}`);
       continue;
     }
     try {
@@ -283,11 +459,11 @@ export function modelsPolicyCheck(projectDir: string, verbose: boolean): DoctorC
           harness.distribution,
           modelPolicyForHarness(resolved.models, harness.distribution),
         )
-          .map((issue) => `${harness.distribution}: ${issue}`),
+          .map((issue) => `${typedHarnessName(harness.distribution)}: ${issue}`),
       );
     } catch (error) {
       issues.push(
-        `${harness.distribution}: ${
+        `${typedHarnessName(harness.distribution)}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
@@ -360,9 +536,54 @@ export async function kiroSessionDoctorChecks(projectDir: string): Promise<Docto
   );
 }
 
-function humanReport(
+// On Kiro's row an agent's own model runs only when the account offers it.
+export function kiroAgentModelDoctorChecks(projectDir: string): DoctorCheck[] {
+  const harnesses = discoverProjectHarnesses(projectDir);
+  const kiro = harnesses.find((harness) => harness.distribution === "kiro-ide");
+  if (!kiro) return [];
+  let models: ReturnType<typeof kiroIdeAgentFileModels>;
+  try {
+    models = kiroIdeAgentFileModels(kiro.root);
+  } catch {
+    return [];
+  }
+  const harness = harnesses.length > 1 ? ` --harness ${typedHarnessName("kiro-ide")}` : "";
+  return kiroAgentModelDoctorFindings(models, `${aidlcInvocation()} config models${harness}`).map((finding) =>
+    finding.pass
+      ? { pass: true, label: finding.label }
+      : { pass: false, severity: "warn", label: finding.label, ...(finding.fix ? { fix: finding.fix } : {}) }
+  );
+}
+
+// The workflow findings, as warn rows after every check, so the human report,
+// --json and --quiet render and count one list. The export reads the findings
+// from the analysis itself (writeExport), so it is handed the report as
+// collected.
+function withWorkflowFindings(report: DoctorReport, analysis: DoctorAnalysis): DoctorReport {
+  const rows: DoctorCheck[] = analysis.findings
+    .filter((finding) => finding.severity !== "info")
+    .map((finding) => ({
+      pass: false,
+      severity: "warn",
+      label: `[${finding.id}] ${finding.summary}`,
+      fix: finding.remedy,
+    }));
+  return { ...report, checks: [...report.checks, ...rows], warnings: report.warnings + rows.length };
+}
+
+// The lines above the checks: the folder doctor reports when it is not the one
+// it ran from, and an AI-DLC project above a folder not set up that does not
+// list its repo, so that project's state is never read as this folder's (#4410).
+function doctorNotes(projectDir: string): string[] {
+  const parent = separateParentProject(projectDir);
+  return [
+    otherFolderLine(projectDir, "doctor"),
+    parent && separateParentProjectLine(parent, aidlcInvocation()),
+  ].filter((line): line is string => Boolean(line));
+}
+
+export function humanReport(
   report: DoctorReport,
-  analysis: DoctorAnalysis,
   projectDir: string,
   verbose: boolean,
 ): string {
@@ -370,7 +591,7 @@ function humanReport(
   const frameworkPattern =
     /^(?:Agent filename|Scope filename|Cycle detection|Orphan stage|Uncompiled stage|Enabled stage compile coverage|Scope validation|Schema validation|Graph references|Keyword overlap|Rule drift|Paired sensor coverage|Stage graph|Scope grid|Sensor |Required sections|Upstream coverage|Traceability|Linter|Type check)/i;
   const machinePattern =
-    /^(?:Update:|Windows uninstall|Windows launcher|Runtime hook PATH|Harness CLI|Installed runtime|Command pointer|Rollback target|Plugin marketplace|Project pin registry|Transaction staging|Transaction recovery|Settings global)/i;
+    /^(?:Update:|Windows uninstall|Windows launcher|Git start time|Runtime hook PATH|Harness CLI|Installed runtime|Command pointer|Rollback target|Plugin marketplace|Project pin registry|Transaction staging|Transaction recovery|Settings global)/i;
   const machine = report.checks.filter((check) => machinePattern.test(check.label));
   const framework = report.checks.filter((check) => frameworkPattern.test(check.label));
   const project = report.checks.filter((check) =>
@@ -403,29 +624,19 @@ function humanReport(
     }
     return row;
   };
-  const findings = analysis.findings.filter((finding) => finding.severity !== "info");
-  const findingRows = findings.map((finding) =>
-    `  ${warnVerdict("warn ", out)} [${finding.id}] ${finding.summary}\n` +
-    `        ${fixLabel("fix:", out)} ${finding.remedy ?? fallbackFix}\n`
-  );
-  const renderSection = (
-    checks: readonly DoctorCheck[],
-    extraAttentionRows: readonly string[] = [],
-  ): string => {
-    if (verbose) {
-      return `${checks.map(renderCheck).join("")}${extraAttentionRows.join("")}`;
-    }
+  const renderSection = (checks: readonly DoctorCheck[]): string => {
+    if (verbose) return checks.map(renderCheck).join("");
     const passing = checks.filter((check) => status(check) === "ok");
     const attention = checks.filter((check) => status(check) !== "ok");
     let rows = attention.map(renderCheck).join("");
-    rows += extraAttentionRows.join("");
     if (passing.length > 0) {
-      const allClean = attention.length === 0 && extraAttentionRows.length === 0;
-      rows += `  ${okVerdict("ok   ", out)} ${allClean ? "all " : ""}${passing.length} checks passed\n`;
+      const allClean = attention.length === 0;
+      rows += `  ${okVerdict("ok   ", out)} ${allClean && passing.length > 1 ? "all " : ""}${passing.length} ${passing.length === 1 ? "check" : "checks"} passed\n`;
     }
     return rows;
   };
   let output = `${heading("AI-DLC doctor", out)}\n\n`;
+  for (const note of doctorNotes(projectDir)) output += `${note}\n\n`;
   output += `${heading("Machine", out)}\n`;
   output += renderSection(machine);
   output += `\n${heading(`Project${
@@ -433,7 +644,7 @@ function humanReport(
       ? ` (${harness.harnessDir}, ${productName(harness.distribution)})`
       : ""
   }`, out)}\n`;
-  output += renderSection(project, findingRows);
+  output += renderSection(project);
   if (report.parked_attempts.length > 0) {
     output += `\n${heading("Parked attempts", out)}\n`;
     for (const attempt of report.parked_attempts) {
@@ -453,16 +664,15 @@ function humanReport(
   }
   output += `\n${heading("Framework integrity", out)}\n`;
   output += renderSection(framework);
-  const visibleWarnings = report.warnings + findings.length;
   const problems = `${report.failed} problem${report.failed === 1 ? "" : "s"}`;
-  const warnings = `${visibleWarnings} warning${visibleWarnings === 1 ? "" : "s"}`;
+  const warnings = `${report.warnings} warning${report.warnings === 1 ? "" : "s"}`;
   output += `\n${
     report.failed > 0 ? failVerdict(problems, out) : problems
-  }, ${visibleWarnings > 0 ? warnVerdict(warnings, out) : warnings}.\n`;
-  if (visibleWarnings > 0) {
+  }, ${report.warnings > 0 ? warnVerdict(warnings, out) : warnings}.\n`;
+  if (report.warnings > 0) {
     output += "Warnings are advisory - if everything works, ignore them.\n";
   }
-  if (report.failed === 0 && visibleWarnings === 0) {
+  if (report.failed === 0 && report.warnings === 0) {
     output += `${success("Your install is ready.", out)}\n`;
   }
   if (!verbose) {
@@ -606,11 +816,14 @@ export async function main(argv: string[]): Promise<void> {
   if (launcher) checks.push(launcher);
   const gitBashLauncher = windowsGitBashLauncherCheck();
   if (gitBashLauncher) checks.push(gitBashLauncher);
+  const gitStart = gitStartCheck();
+  if (gitStart) checks.push(gitStart);
   checks.push(updateCheck(update));
   checks.push(pluginCheck(projectDir, flags.verbose === "true"));
   checks.push(...settingsDoctorChecks(projectDir));
   checks.push(modelsPolicyCheck(projectDir, flags.verbose === "true"));
   checks.push(...await kiroSessionDoctorChecks(projectDir));
+  checks.push(...kiroAgentModelDoctorChecks(projectDir));
   const kiroWorkflows = kiroIdeWorkflowsDoctorCheck(projectDir, harnessDir());
   if (kiroWorkflows) checks.push(kiroWorkflows);
   const kiroCliWorkflows = kiroCliWorkflowsDoctorCheck(projectDir, harnessDir());
@@ -620,6 +833,8 @@ export async function main(argv: string[]): Promise<void> {
   checks.push(flagsDoctorCheck(projectDir, harnessDir(), switchesOffLines(projectDir, process.env, "command")));
   checks.push(providerDoctorCheck(projectDir, harnessDir()));
   checks.push(workspaceSiblingDoctorCheck(projectDir, harnessDir()));
+  const folderDepth = projectFolderDepthCheck(projectDir);
+  if (folderDepth) checks.push(folderDepth);
   checks.push(frameworkFilesDoctorCheck(projectDir, harnessDir()));
   const requestCap = vscodeRequestCapDoctorCheck(projectDir, harnessDir());
   if (requestCap) checks.push(requestCap);
@@ -637,26 +852,28 @@ export async function main(argv: string[]): Promise<void> {
     ? 1
     : 0;
 
+  const shown = withWorkflowFindings(report, analysis);
   if (flags.json === "true") {
+    const notes = doctorNotes(projectDir);
     process.stdout.write(`${JSON.stringify({
       schemaVersion: 1,
       ok: code === 0,
       code,
-      status: report.failed > 0
+      status: shown.failed > 0
         ? "failed"
-        : report.warnings > 0
+        : shown.warnings > 0
         ? "warning"
         : "ok",
-      message: `${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed`,
-      data: report,
+      message: `${shown.passed} passed, ${shown.warnings} warnings, ${shown.failed} failed`,
+      data: notes.length > 0 ? { ...shown, notes } : shown,
     })}\n`);
   } else if (flags.quiet === "true") {
     process.stdout.write(
-      `${report.passed} passed, ${report.warnings} warnings, ${report.failed} failed\n`,
+      `${shown.passed} passed, ${shown.warnings} warnings, ${shown.failed} failed\n`,
     );
   } else {
     process.stdout.write(
-      humanReport(report, analysis, projectDir, flags.verbose === "true"),
+      humanReport(shown, projectDir, flags.verbose === "true"),
     );
   }
   if (exportParent) writeExport(exportParent, report, analysis);

@@ -23,12 +23,14 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
+  BLOCKING_SENSOR_OVERRIDE_CHOICE,
   readAuditShardEvents,
+  personsWordsText,
   setGuardPolicyLine,
   turnEndMarkerPath,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -181,7 +183,7 @@ describe("t-gate-shown-again", () => {
         const args = shownBy === "next" ? ["next"] : ["report", "--stage", STAGE, "--result", "awaiting-approval"];
         const shown = step(proj, args);
         if (shownBy === "next") expect(shown).toMatchObject({ kind: "run-stage", gate_only: true });
-        else expect(shown.message).toBe(`Stage "${STAGE}" is already awaiting approval; gate evidence revalidated.`);
+        else expect(shown.message).toStartWith(`Stage "${STAGE}" is already awaiting approval; gate evidence revalidated.`);
         const transcript = evidence === "claude"
           ? claudeTranscript(proj, `bun .claude/tools/aidlc.ts engine orchestrate ${args.join(" ")}`)
           : undefined;
@@ -201,7 +203,8 @@ describe("t-gate-shown-again", () => {
           expect(owed.stdout).not.toContain(CARRY_ON);
           const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1)?.block ?? "";
           const id = /\*\*Message Id\*\*: (\S+)/.exec(turn)?.[1] ?? "";
-          expect(readMessage(proj, id)?.text).toBe("Approve");
+          const kept = readMessage(proj, id);
+          expect(kept && personsWordsText(kept.text)).toBe("Approve");
         }
       });
     }
@@ -235,6 +238,48 @@ describe("t-gate-shown-again", () => {
     await personSays(proj, "where are we?");
     expect(step(proj, ["next"])).toMatchObject({ kind: "run-stage", gate_only: true });
   });
+
+  // The yes is to putting the rules file back, never to the stage: with the
+  // file back the gate is shown again, still waiting on the person's answer.
+  test("a yes to putting back a missing rules file at the open gate shows the gate again, not approved", async () => {
+    const proj = project("off");
+    openGate(proj);
+    const org = join(proj, "aidlc", "spaces", "default", "memory", "org.md");
+    rmSync(org);
+    await personSays(proj, "where are we?");
+    const offered = step(proj, ["next"]);
+    expect(offered.kind).toBe("print");
+    expect(String(offered.message)).toContain("Want me to put AI-DLC's starting copy there?");
+    await personSays(proj, "yes");
+    cpSync(join(proj, ".claude", "tools", "data", "memory-seed", "org.md"), org);
+    expect(step(proj, ["next"])).toMatchObject({ kind: "run-stage", gate_only: true });
+  });
+
+  // A nightly Codex run: at the open gate the agent fixed a file for a check's
+  // finding and reported it `revised`, which re-enters only a gate a rejection
+  // closed. The engine's error named no step, so the turn ended with no
+  // question shown.
+  for (const override of [false, true]) {
+    test(`a change at the open gate reported as revised${override ? " with the person's override" : ""} names the report that checks the gate again`, async () => {
+      const proj = project("off");
+      openGate(proj);
+      await personSays(proj, "also make an empty name print hello there");
+      askedChange(proj);
+      const extra = override ? ["--override-blocking-sensors", "--user-input", BLOCKING_SENSOR_OVERRIDE_CHOICE] : [];
+      const revised = step(proj, ["report", "--stage", STAGE, "--result", "revised", ...extra]);
+      expect(revised.kind).toBe("print");
+      const recheck = ["report", "--stage", STAGE, "--result", "awaiting-approval"];
+      expect(revised.message).toContain(override
+        ? `${recheck.join(" ")} --override-blocking-sensors --user-input "${BLOCKING_SENSOR_OVERRIDE_CHOICE}"`
+        : `${recheck.join(" ")}\``);
+      const shown = step(proj, [...recheck, ...extra]);
+      expect(shown.message).toStartWith(`Stage "${STAGE}" is already awaiting approval; gate evidence revalidated.`);
+      const events = readAuditShardEvents(proj).map((row) => row.event);
+      expect(events).not.toContain("GATE_REJECTED");
+      expect(events).not.toContain("STAGE_REVISING");
+      expect(step(proj, ["next"])).toMatchObject({ kind: "run-stage", gate_only: true });
+    });
+  }
 
   test("strict: the changed work at the open gate gets what it got before, not the report step", async () => {
     const proj = project("strict");

@@ -79,7 +79,8 @@ Result prose is identical on both channels (`toolResult` on 0.12,
 | PostToolUse (shell) | `execute_bash` | `{}` (empty) | `Output:\n<stdout>\n\nExit Code: 0` | command: **not** recoverable (only stdout) |
 
 When UserPromptSubmit carries a typed fence or Guard Policy switch, the adapter forwards it to the core human-turn hook, which records the message under the payload session and applies nothing; the agent runs the setter `next` names, and shell setters are not run inside the adapter.
-When the person's line is `/aidlc` alone, or `/aidlc` followed by words only (no flag or verb the engine takes) while this chat's workflow has no record yet, the `verb-intercept` member prints one context line naming the first step, `engine orchestrate next`, so Kiro's Default agent, which loads the aidlc skill on its own judgement only, starts AI-DLC instead of answering the line itself; the engine's `next` reads the recorded line (takePersonsOwnLine). A plan's name typed alone (`/aidlc bugfix`) gets the same line naming `engine orchestrate next <plan>`, the step the aidlc agent's skill takes for it, because a bare `next` does not read a plan named alone; that step asks what the work is for. A utility the member runs itself (`/aidlc --status`), a line with flags, a `/aidlc-<runner>` entry, plain words, and words typed while the chat's workflow is on record (a bare `next` would then be the work's continuation and read no recorded line; the aidlc agent's skill passes the words itself) get no such line.
+When the person's line is an `/aidlc` entry that is no utility the member runs itself (`/aidlc` alone, or `/aidlc` followed by anything: words, a plan's name, flags, with or without work on record), the `verb-intercept` member prints one context line naming the first step, `engine orchestrate next --entry`, so Kiro's Default agent, which loads the aidlc skill on its own judgement only, starts AI-DLC instead of answering the line itself; that call carries none of the person's words, and the engine reads the recorded line (entryLine). A utility the member runs itself (`/aidlc --status`), a `/aidlc-<runner>` entry and plain words get no such line.
+On an `/aidlc` line that is no utility the member runs itself, in a chat whose own record (`~/.kiro/sessions/<workspace>/<session>/session.json`, the payload's session) says `agentMode` `vibe` or `default-v2` (Kiro's Default and Default v2 agents, where Kiro asks the person to approve AI-DLC's commands), the `verb-intercept` member also prints once per chat (a `default-agent-noted` marker in the chat's terminal folder) a line for the agent to tell the person: the chat is on Kiro's Default agent, and picking aidlc in Kiro IDE's agent menu (in Kiro CLI on its v3 engine, `/agent`) stops those approval cards for AI-DLC's own commands. It says nothing on any other agent or without a readable record, and nothing when Kiro does not ask the person about AI-DLC's commands: the person chose Always allow for them, a plain `{capability: shell, effect: allow, match: [...]}` rule whose pattern covers `<invoke> engine orchestrate next --entry` (the call its first-step line names) in Kiro's `permissions.yaml` or `permissions.json` under `~/.kiro/workspace-roots/<workspace>/` (This workspace) or `~/.kiro/settings/` (All workspaces); or Approve for me is on, which Kiro IDE 1.4.154 records as `approveForMe: true` in the chat's record and Kiro CLI 3.2.0, whose chat record has no `approveForMe`, as `approve-for-me` under `policies:` in the workspace's `permissions.yaml` or `permissions.json` (read only when the chat's record has no `approveForMe` true or false: a record with `approveForMe: false` is not silenced by that policy, only by an Always allow). A request it says nothing on leaves the marker unwritten, so a later request in the chat checks again. Those files are only read, never written.
 A prompt Kiro made is not the person's turn: a message Kiro's own chat record (`~/.kiro/sessions/<workspace>/<session>/messages.jsonl`, the payload's session) marks with `_meta.kiro.syntheticUserMessageReason`, or a Workflows brief, which Kiro leaves unmarked, by its opening sentence whole and anchored, is forwarded with `origin: {kind: "host"}`: the core hook records `HOST_TURN` and nothing of the person's, and the adapter starts no session, remembers no chat and opens no turn for it; once the chat's turn has closed, it ends a terminal command's same-turn hold (see below). A message the record tags `_meta.kiro.userMessageTag` is the person's whatever its words, and so is anything unknown, including a payload `session_id` other than the chat's `KIRO_SESSION_ID` on its own (that variable named the chat even for a step's prompt, so it may not name the tab a message came from).
 On empty-prompt builds such as IDE 1.0.242, the per-turn `prompt-empty` marker makes the adapter refuse lowering shell commands (exit 2 with stderr), including environment-prefixed invocations and summary confirmation `off`, and `verb-intercept` emits a once-per-session capability note explaining that active work cannot be lowered on that build and directing the person to update to a prompt-capable IDE or start new work from a lower-default scope; for summary confirmation and for plan approval both also name the person's project-wide terminal command `<invoke> config flags --bypass AIDLC_DISABLE_SUMMARY_CONFIRMATION --local --yes` or `--bypass AIDLC_DISABLE_PLAN_APPROVAL_GUARD` (`--clear-bypass` undoes it), which also works while the work runs. Raising to `strict` or turning a fence or summary confirmation `on` remains available.
 Before forwarding an empty prompt, the adapter renames a sole retired
@@ -159,7 +160,7 @@ table); nothing a `PostToolUse` hook prints reaches the agent or the person. So
 the work AI-DLC did after a write (the audit row and the sensors) and after a
 command (the two audit-tail hooks below) has no card of its own. When
 `aidlc-guard-tool-call` lets a call through, it notes it under
-`aidlc/.aidlc-sessions/kiro-ide-pending/`: for an audited write, the target file
+`aidlc/.aidlc-engine/sessions/kiro-ide-pending/`: for an audited write, the target file
 as it was (size, time, content hash); for a command, the command and the record
 folders in every space. The next card that runs anyway (the next guard, the
 person's next message, or the turn's end) does that work first, in `catch-up`:
@@ -173,6 +174,20 @@ folder that appeared while it ran handed to the rebuild as
 renaming its file, so two chats' cards never do it twice. A project whose hook
 files still register `aidlc-write-audit-log` or `aidlc-after-shell` keeps those
 cards doing the work, and the guard notes nothing for them.
+
+Kiro CLI v3 runs no `UserPromptSubmit` hook for a message the person types while
+the agent works (measured on 3.0.0). Kiro writes it to the chat's record
+(`~/.kiro/sessions/<workspace id>/<session id>/messages.jsonl`) as it is typed,
+as a `steer-<id>` row with `source: "steer"`, and names its id in the
+`steeringConsumedIds` of a `steering-injection` row once it hands it to the
+agent. In the guard card, after its own work, `catch-up` records each such
+message of this turn (after its latest `turn_start` row) that Kiro has handed on
+as the person's turn through the core human-turn hook, in their words, once by
+Kiro's id, and moves the chat's turn on as a typed prompt does; the Stop card
+does the same before the Stop hook judges the turn. Kiro's envelope, a
+workflow's notices (a `notification` mark) and the turn-end `steering_boundary_`
+row are not read as theirs. A message that a prompt hook did receive is noted
+there, so it is not recorded again.
 
 ## Consequences for each hook
 
@@ -198,9 +213,19 @@ cards doing the work, and the guard notes nothing for them.
   stage from the latest `STAGE_STARTED` in the audit tail. This is a
   **forward-only** mirror: it never rewinds `Current Stage` to a completed or
   skipped stage, and never fires when the workflow is not `Running` (guards
-  against resurrecting a finished workflow). Both audit-tail hooks match
-  `execute_bash`, Windows `execute_pwsh`, and the `shell` alias — the
-  IDE surfaces no task event the sync could parse.
+  against resurrecting a finished workflow). It also leaves `Current Stage`
+  alone when a Unit reopen moved the work back to it after that
+  `STAGE_STARTED`, or in the same second in another clone's audit file (the
+  reopen's rows carry `Moved From`): the move writes no start of its own, so
+  the last start names the stage the work left. It is also a no-op while the
+  step the engine issued is still current (`statusSyncLeavesCursor`, the
+  same rule as the task path's): `Current Stage` is where the engine put it
+  for that step. A checkout that claimed a Unit rests the cursor on the Unit's
+  stage, and a Unit step writes `UNIT_STARTED`, no `STAGE_STARTED`, so the
+  last start names another stage, and moving to it would retire the issued
+  step after every command. Both
+  audit-tail hooks match `execute_bash`, Windows `execute_pwsh`, and the
+  `shell` alias — the IDE surfaces no task event the sync could parse.
 - **front gate for the two audit-tail hooks**: they run once for every shell
   command, in the next card's `catch-up` (or, in a project whose hook files are
   older, as the `aidlc-after-shell` card), so `catch-up` and the dispatcher's
@@ -272,7 +297,7 @@ cards doing the work, and the guard notes nothing for them.
   the adapter owns both tags; `unbindable` when the workspace has no source
   fingerprint), and invokes the reserved decision or answer tool itself. A
   write of the stage's learnings diary, the composer's proposal, a person's
-  answer text, or a person's request directly in `aidlc/.aidlc-request-text/`
+  answer text, or a person's request directly in `aidlc/.aidlc-engine/request-text/`
   (the record files the shared guard admits while the plan waits)
   is not a planning write: the adapter clears its write window and records no
   violation. Kiro discards PostToolUse stdout, so a successful write hook remains silent; when
@@ -290,8 +315,11 @@ cards doing the work, and the guard notes nothing for them.
   label; unrelated prompts receive no capability. Ownership is global for the
   active intent/revision rather than looked up through the incoming session.
   Recovery is human-gated: the owning window first receives a typed recovery
-  ask and must record the exact `Recover Plan Approval` response before a later
-  `next` rotates any offer or challenge. Another live window is refused. A
+  ask, which the agent asks in plain words; the agent records the person's yes,
+  in any words, with `log answer --checkpoint plan-approval --details
+  'Recover Plan Approval'` (the engine writes the response from its own choice
+  once a reply of theirs came after the ask) before a later `next` rotates any
+  offer or challenge. Another live window is refused. A
   replacement window can request the same human recovery only after the
   recorded owner PID is gone, or after an IPC-only owner's endpoint disappears.
   Takeover rotates any pending challenge and clears its prior response. The
@@ -299,8 +327,8 @@ cards doing the work, and the guard notes nothing for them.
   Missing or corrupt offer/challenge files do not make authority disappear:
   the pre-write window itself is an orphan-recovery latch if PostToolUse never
   arrives, and a matching write violation continues that latch when PostToolUse
-  does run. Fresh publication remains blocked until the exact human recovery
-  response. The adapter preserves a recovery ask and, after success, clears only
+  does run. Fresh publication remains blocked until the person's recovery yes
+  is recorded. The adapter preserves a recovery ask and, after success, clears only
   the violation/write window rather than deleting the replacement offer. Before each
   write, a latch is created; authoritative `toolSuccess: false` and recognized
   failure prose clear it because no mutation occurred, while unknown outcomes
@@ -324,7 +352,7 @@ cards doing the work, and the guard notes nothing for them.
   and attempt does not. Generation start re-baselines the source the plan is bound
   to, and refuses rather than deletes if the workspace source moved first.
   Shared `ask_type: "guard-recovery"` directives have a separate contract from
-  the legacy `Recover Plan Approval` capability handshake: follow the selected
+  the legacy recovery ask: follow the selected
   remedy's `interaction`, run a `command` exactly as returned after the required
   human choice, and collect separate exact feedback for a `human-input` Request
   Changes remedy. Native restart/abort commands come from structured operations;
@@ -462,11 +490,20 @@ cards doing the work, and the guard notes nothing for them.
   or the adapter has no record of starting that session, the adapter runs the
   core session-start first (`resume` when it started the session before or the
   session already has a binding or intent stamp, else `startup`) and prints its
-  context ahead of the prompt hook's own, so a new chat still gets its
+  context after the prompt hook's own, so a new chat still gets its
   `AIDLC Runtime Session:` line and switching back to an earlier chat rebinds
-  it. The record is a `session-started` file in the
-  session's hashed turn/latch directory, written only after session-start
-  succeeds, from this route or from a SessionStart hook that did run. The
+  it. The prompt hook's own lines (the id of the person's message among them)
+  come first because Kiro CLI 3.10.2 hands the agent a hook's output whole only
+  up to 3000 characters and keeps the head of a longer one. In the
+  `person-message` card the context goes after the first step `verb-intercept`
+  names for an `/aidlc` line. Around the answer to a command the person typed it
+  goes in two parts, which the adapter asks session-start for
+  (`wants_context_rest`, answered in the line's `contextRest` key): where the
+  work stands and the lines the context says once before the answer, so they
+  and the answer stay in what Kiro keeps, and the guidance after it. The record is a
+  `session-started` file in the session's hashed turn/latch directory, written
+  only after session-start succeeds, from this route or from a SessionStart hook
+  that did run. The
   retained id alone is no evidence of a start: earlier adapters retained every
   prompt's id without starting it, so a chat open across the upgrade starts on
   its next prompt. A later prompt from a started, retained session starts

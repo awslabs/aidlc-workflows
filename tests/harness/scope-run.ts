@@ -22,17 +22,25 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { AuditShardEvent } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { PREVIEW_POLICY_TAG } from "../../dist/claude/.claude/tools/aidlc-artifact-resolution.ts";
 import { afterAll, describe, expect, test } from "bun:test";
-import { cleanupTestProject, REPO_ROOT, setupIntegrationProject } from "./fixtures.ts";
+import { cleanupTestProject, proposalFollowUp, REPO_ROOT, setupIntegrationProject } from "./fixtures.ts";
+import { COPY_LAUNCH_CONFIG } from "./copy-launch.ts";
 import { PersonTurnLedger } from "./person-turns.ts";
+import { lookedAgain, looksAgainIn, type Taken } from "./look-again.ts";
 import { testGuardEnvironment } from "./runner-profile.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
+import kiroManifest from "../../harness/kiro/manifest.ts";
+import { LAUNCHER_ENV, LAUNCHER_PATH } from "../../core/tools/aidlc-launcher-voucher.ts";
+
+const KIRO_HOOK_SUFFIX = kiroManifest.hookCommandSuffix ?? "";
 
 export type Directive = Record<string, unknown> & { kind?: string };
 
 type AuditReader = Pick<
   typeof import("../../dist/claude/.claude/tools/aidlc-lib.ts"),
   "auditBlockField" | "readAuditShardEvents" | "classifyRuntimeCompileCommand" | "findStageBySlug" | "summaryConfirmationOwed"
+  | "personsWordsText"
 >;
 let reader: AuditReader | undefined;
 function lib(): AuditReader {
@@ -40,6 +48,13 @@ function lib(): AuditReader {
   return reader;
 }
 export const field = (block: string, name: string): string | null => lib().auditBlockField(block, name);
+
+type MessageStore = Pick<typeof import("../../dist/claude/.claude/tools/aidlc-message-store.ts"), "listMessages">;
+let store: MessageStore | undefined;
+function messageStore(): MessageStore {
+  store ??= require("../../dist/claude/.claude/tools/aidlc-message-store.ts") as MessageStore;
+  return store;
+}
 
 // ---------------------------------------------------------------------------
 // Expectations, read from the source
@@ -236,11 +251,16 @@ export class ScopeHost {
    */
   launcher: readonly string[] | null = null;
 
-  /** `base` is the environment the person's machine gives the tool; this process's by default. */
-  constructor(readonly proj: string, base: NodeJS.ProcessEnv = process.env) {
+  /**
+   * `base` is the environment the person's machine gives the tool; this process's by default. The tool's own profile
+   * clears AIDLC_UNATTENDED; an unattended driver (`unattended`) sets it on the tool it starts, so every process the
+   * tool starts has it, a plugin started with the tool included.
+   */
+  constructor(readonly proj: string, base: NodeJS.ProcessEnv = process.env, opts: { unattended?: boolean } = {}) {
     const env = testGuardEnvironment({ ...base, CLAUDE_PROJECT_DIR: proj }, "production");
     delete env.AWS_AIDLC_DEFAULT_SCOPE;
     delete env.AIDLC_UNATTENDED;
+    if (opts.unattended === true) env.AIDLC_UNATTENDED = "1";
     env.GIT_AUTHOR_NAME = "Scope Run";
     env.GIT_AUTHOR_EMAIL = "scope-run@example.invalid";
     env.GIT_COMMITTER_NAME = "Scope Run";
@@ -289,9 +309,19 @@ export class ScopeHost {
 
   /** The argv for an AI-DLC command line, as the agent's shell or the tool's hook runner would run it. */
   argv(line: string): string[] {
-    const [first, ...rest] = commandWords(line);
+    // A Kiro CLI hook line ends with its row's exit shape, which hands back the
+    // command's own status in the shell Kiro starts it in: running the command is the same.
+    const command = KIRO_HOOK_SUFFIX !== "" && line.trimEnd().endsWith(KIRO_HOOK_SUFFIX)
+      ? line.trimEnd().slice(0, -KIRO_HOOK_SUFFIX.length)
+      : line;
+    const [first, ...rest] = commandWords(command);
     if (first === "bun" && this.launcher === null) return [process.execPath, ...rest];
     if (first === "aidlc" && this.launcher !== null) return [...this.launcher, ...rest];
+    // Copilot CLI's line for AI-DLC's own launcher runs the engine under the
+    // launcher's name, as the shipped file does (t-copilot-engine-launcher.test.ts).
+    if (first === LAUNCHER_PATH && process.platform !== "win32") {
+      return ["/usr/bin/env", `${LAUNCHER_ENV}=${first}`, ...(this.launcher ?? [process.execPath, `${this.dir}/tools/aidlc.ts`]), "engine", ...rest];
+    }
     throw new Error(`the stand-in runs only ${this.launcher === null ? "bun" : "aidlc"} commands, got: ${line}`);
   }
 
@@ -325,9 +355,20 @@ export class ScopeHost {
     rmSync(abs, { force: true });
   }
 
+  /**
+   * The words a tree's command starts with before its script: `bun` with the
+   * copy launch's two options when the tree holds its config file, as the
+   * tree prints its commands.
+   */
+  bunWords(): string[] {
+    return existsSync(join(this.proj, this.dir, "tools", COPY_LAUNCH_CONFIG))
+      ? ["bun", `--config=${this.dir}/tools/${COPY_LAUNCH_CONFIG}`, "--no-env-file"]
+      : ["bun"];
+  }
+
   /** `bun <dir>/tools/aidlc.ts engine <args>`, the skill's dispatcher form, or `aidlc engine <args>` on an installed project. */
   engine(...args: string[]): RunResult {
-    const head = this.launcher === null ? ["bun", `${this.dir}/tools/aidlc.ts`] : ["aidlc"];
+    const head = this.launcher === null ? [...this.bunWords(), `${this.dir}/tools/aidlc.ts`] : ["aidlc"];
     return this.bash([...head, "engine", ...args].map(shellQuote).join(" "));
   }
 
@@ -571,7 +612,7 @@ export function recoveryAsk(said: string): Directive | null {
  * Any other remedy (request-changes needs feedback the scope run never gives)
  * stops the run as the stand-in's limit, never as the engine's deadlock.
  */
-const REMEDY_PREFERENCE = [
+export const REMEDY_PREFERENCE = [
   "finish-unit-step", "produce-stage-output", "present-findings-at-gate", "present-approval-gate",
   "start-recovery-review", "request-review",
 ];
@@ -594,7 +635,10 @@ export interface PersonAnswers {
   questionMode(stage: string): string;
   question(stage: string): string;
   summary(stage: string): string;
+  /** Their answer to the learnings question, asked only after a correction. */
   learnings(stage: string): string;
+  /** A correction they made in the stage that would apply next time: unset, the learnings step asks nothing. */
+  correction?(stage: string): string | undefined;
   plan(unit: string | null): string;
   autonomy(): "Continue automatically" | "Review each checkpoint";
   verificationCommand(): string;
@@ -612,7 +656,7 @@ export const PLAIN_ANSWERS: PersonAnswers = {
   questionMode: () => "Guide me",
   question: () => "A",
   summary: () => "Looks correct",
-  learnings: () => "Nothing to add",
+  learnings: () => "No",
   plan: () => "Approve Plan",
   autonomy: () => "Review each checkpoint",
   verificationCommand: () => "Approve",
@@ -636,6 +680,14 @@ export interface StandInOptions {
   afterApproval?: (stage: string, agent: AgentStandIn) => Directive | undefined;
   /** Extra writes during a Unit's code generation; returns the paths to claim in its manifest. */
   onCode?: (unit: string, agent: AgentStandIn) => string[];
+  /**
+   * The code repos a Unit's code goes in: each repo's name in repos.json and
+   * its folder relative to the project (the name, unless mapped elsewhere).
+   * Unset writes the code in the workspace.
+   */
+  codeRepo?: (unit: string) => Array<{ repo: string; folder?: string }> | undefined;
+  /** The manifest gives each repo's files by their path from the workspace (a live agent's slip), not from the repo. */
+  manifestFromWorkspace?: boolean;
   /** After the person approves a Unit's checkpoint. */
   afterCheckpoint?: (unit: string, kind: string, agent: AgentStandIn) => void;
   /** After a stage's review verdict is recorded, before its completion. */
@@ -646,6 +698,12 @@ export interface StandInOptions {
   atGate?: (stage: string, unit: string | null, agent: AgentStandIn) => void;
   /** Follow each refusal's named step instead of stopping (the guard matrix). */
   followRefusals?: boolean;
+  /**
+   * Take a step whose look at the team's repositories did not come back once more, after the person's /aidlc
+   * (look-again.ts): on unless false, and never on an unattended host. False for a case that keeps a repository
+   * unreachable, broken or slow on purpose, reads an offer or a question the engine puts once, or counts the looks.
+   */
+  lookAgain?: boolean;
   /** The drive returns when the person stops for the day, before their next chat; `resume` carries on from there. */
   pauseAtStop?: boolean;
   /** The drive returns at the first directive this picks, before the stand-in acts on it. */
@@ -691,9 +749,11 @@ export class AgentStandIn {
   readonly units: string[];
   answers: PersonAnswers;
   readonly afterApproval?: StandInOptions["afterApproval"];
-  readonly hooks: Pick<StandInOptions, "onCode" | "afterCheckpoint" | "afterReview" | "beforePlanAnswer" | "atGate" | "artifactText">;
+  readonly hooks: Pick<StandInOptions, "onCode" | "codeRepo" | "manifestFromWorkspace" | "afterCheckpoint" | "afterReview" | "beforePlanAnswer" | "atGate" | "artifactText">;
   /** Each time an engine step sent the agent to repair the units block: where, and how many questions came before. */
   readonly unitsBlockRepairs: { where: string; asked: number }[] = [];
+  // Each time the stage's checks handed the agent their findings first.
+  readonly checksSteps: { stage: string; where: string }[] = [];
   private steps = 0;
   /** A directive a person move produced, acted on before the next `next`. */
   private pending: Directive | undefined;
@@ -705,6 +765,7 @@ export class AgentStandIn {
   private readonly pauseAtStop: boolean;
   private readonly until?: StandInOptions["until"];
   private paused = false;
+  private readonly lookAgain: boolean;
 
   constructor(
     readonly host: ScopeHost,
@@ -715,13 +776,15 @@ export class AgentStandIn {
     this.units = options.units ?? ["core"];
     this.afterApproval = options.afterApproval;
     this.hooks = {
-      onCode: options.onCode, afterCheckpoint: options.afterCheckpoint,
+      onCode: options.onCode, codeRepo: options.codeRepo, manifestFromWorkspace: options.manifestFromWorkspace,
+      afterCheckpoint: options.afterCheckpoint,
       afterReview: options.afterReview, beforePlanAnswer: options.beforePlanAnswer, atGate: options.atGate,
       artifactText: options.artifactText,
     };
     this.followRefusals = options.followRefusals ?? false;
     this.pauseAtStop = options.pauseAtStop ?? false;
     this.until = options.until;
+    this.lookAgain = options.lookAgain ?? true;
   }
 
   /**
@@ -730,13 +793,16 @@ export class AgentStandIn {
    * project up.
    */
   private named(dev: string, installed = dev): RegExp {
-    const [prefix, rest] = this.host.launcher === null ? [`bun ${this.host.dir}/tools/`, dev] : ["aidlc ", installed];
-    return new RegExp(`\`(${prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${rest})\``);
+    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    const prefix = this.host.launcher === null
+      ? `bun (?:--config=\\S+ --no-env-file |"--config=[^"\\s]+" --no-env-file )?${literal(`${this.host.dir}/tools/`)}${dev}`
+      : `${literal("aidlc ")}${installed}`;
+    return new RegExp(`\`(${prefix})\``);
   }
 
   /** One of the agent's own tool calls, as the stage names it: the tool's file on a tree, its dispatcher route on an install. */
   private tool(file: string, route: string, args: string): RunResult {
-    const head = this.host.launcher === null ? `bun ${this.host.dir}/tools/${file}` : `aidlc engine ${route}`;
+    const head = this.host.launcher === null ? `${this.host.bunWords().join(" ")} ${this.host.dir}/tools/${file}` : `aidlc engine ${route}`;
     return this.host.bash(args ? `${head} ${args}` : head);
   }
 
@@ -794,6 +860,19 @@ export class AgentStandIn {
     }
     const first = /Your first tool call is exactly the call below[^\n]*\n\n([^\n]+)\n/.exec(told)?.[1];
     return first === undefined ? null : this.follow(this.host.bash(first.trim()));
+  }
+
+  /**
+   * The id of the person's latest message, as the human-turn hook's context
+   * line names it to the agent: what a setter or a review they asked for names
+   * (--message).
+   */
+  latestMessageId(): string {
+    const turn = auditEvents(this.host.proj)
+      .filter((e) => e.event === "HUMAN_TURN" && field(e.block, "Message Id") !== null).at(-1);
+    const id = turn === undefined ? null : field(turn.block, "Message Id");
+    if (id === null) this.fail("no message of the person's is on record for the setter to name");
+    return id;
   }
 
   fail(message: string, directive?: Directive): never {
@@ -865,24 +944,63 @@ export class AgentStandIn {
     if (res.status !== 0 || !out || (out.kind !== "print" && out.kind !== "done")) {
       this.refused(`report ${stage} ${args.join(" ")}`, `${res.stdout}${res.stderr}`);
     }
+    // The stage's checks found something before its gate opened: the agent
+    // leaves the stand-in's documents as they are and runs the same report.
+    if (this.checksStepIfNamed(out, stage, "gate")) return this.report(stage, ...args);
     this.heard(out);
     return out;
   }
 
-  /** `next`, following load-steering continuations as the skill does. */
+  /**
+   * The step the stage's checks hand the agent before the review or the gate
+   * (completionChecksStep): the stand-in's documents are what its scope run
+   * means them to be, so it runs the same command again, which goes on. True
+   * when the reply was that step.
+   */
+  checksStepIfNamed(reply: Record<string, unknown> | null, stage: string, where: string): boolean {
+    if (reply?.kind !== "print" || !/^Before the (review|approval), this stage's checks ran on its documents\./.test(String(reply.message ?? ""))) {
+      return false;
+    }
+    this.checksSteps.push({ stage, where });
+    return true;
+  }
+
+  /**
+   * `next`, following load-steering continuations as the skill does. A step whose look at the team's repositories
+   * did not come back is taken once more after the person's /aidlc (look-again.ts), unless the stand-in was made with
+   * `lookAgain: false` or its host runs unattended.
+   */
   next(...args: string[]): Directive {
-    return this.follow(this.host.engine("orchestrate", "next", ...args));
+    const first = this.taken(() => this.follow(this.host.engine("orchestrate", "next", ...args)));
+    if (!this.lookAgain || !looksAgainIn(this.host.env)) return first.step;
+    return lookedAgain(first, () => this.taken(() =>
+      this.fromTurn(this.person.say("/aidlc")) ?? this.follow(this.host.engine("orchestrate", "next", ...args))), args, this.host.proj);
+  }
+
+  /** A step, and every directive it printed on the way to it, that one last. */
+  private taken(step: () => Directive): Taken<Directive> {
+    const from = this.directives.length;
+    const d = step();
+    return { step: d, passed: this.directives.slice(from) };
   }
 
   /** The directive a `next` printed, after its load-steering continuations. */
   private follow(first: RunResult): Directive {
     let res = first;
+    let drafted = false;
     for (let i = 0; i < 50; i++) {
       const d = parseJson(res.stdout) as Directive | null;
       if (!d) this.fail(`next printed no directive (${res.status}): ${clip(res.stdout + res.stderr, 1200)}`);
       if (d.kind !== "load-steering") {
         this.directives.push(d);
         this.heard(d);
+        // The agent's draft of a commit message, said to nobody, before the question that ends in the
+        // commit: it leaves the message the file holds and runs next, as the step says.
+        if (d.kind === "print" && typeof d.commit_message_file === "string" && !drafted) {
+          drafted = true;
+          res = this.host.engine("orchestrate", "next");
+          continue;
+        }
         return d;
       }
       const cont = typeof d.next === "string" ? d.next : null;
@@ -906,7 +1024,7 @@ export class AgentStandIn {
       const message = String(d.message ?? "");
       const create = this.named("aidlc\\.ts engine intent create [^`]+", "engine intent create [^`]+").exec(message);
       if (!create) break;
-      const line = create[1].replace(/--label "[^"]*"/, '--label "scope run"');
+      const line = create[1].replace(/--label (?:"[^"]*"|'[^']*')/, '--label "scope run"');
       let res = this.host.bash(line);
       const said = res.stdout + res.stderr;
       // Plan approval off is the person's own call: create refuses the flag and
@@ -935,7 +1053,8 @@ export class AgentStandIn {
     while (true) {
       if (this.until?.(d)) return d;
       if (++this.steps > 600) this.fail("over 600 directives without done", d);
-      const key = `${String(d.kind)} ${String(d.stage ?? d.ask_type ?? "")} ${String(d.unit ?? "")} ${JSON.stringify(d.construction_checkpoint ?? d.plan_approval ?? d.gate ?? "")}`;
+      // A Unit's question step before the wave is a step of its own, not the Unit's build.
+      const key = `${String(d.kind)} ${String(d.stage ?? d.ask_type ?? "")} ${String(d.unit ?? "")} ${JSON.stringify(d.construction_checkpoint ?? d.plan_approval ?? d.gate ?? "")}${d.questions_only === true ? " questions" : ""}`;
       const times = (seen.get(key) ?? 0) + 1;
       seen.set(key, times);
       if (times > 3) {
@@ -1066,6 +1185,9 @@ export class AgentStandIn {
             break;
           }
           if (!this.named("[^`]+").test(message)) this.fail("a print mid-run named no step to take", d);
+          // The learnings step the step names comes first, when the person corrected the agent.
+          const learningsAt = /take the learnings step[\s\S]*?report --stage (\S+) /.exec(message)?.[1];
+          if (learningsAt !== undefined) this.learnings({ kind: "run-stage", stage: learningsAt });
           // The agent's own work the step names: the units block, from the Units it wrote.
           const repaired = this.repairUnitsBlockIfNamed(message, "next");
           if (!repaired || !/orchestrate(?:\.ts)? next`\.$/.test(message)) this.actOnPrint(d);
@@ -1093,7 +1215,10 @@ export class AgentStandIn {
     const unit = typeof d.unit === "string" ? d.unit : null;
     if (!this.started.includes(stage)) this.started.push(stage);
     const policy = d.construction_policy as Record<string, unknown> | undefined;
-    if (d.unit_gate) this.fail("a team-owned Unit gate is outside what the scope run drives", d);
+    if (d.unit_gate) {
+      this.unitGate(d);
+      return;
+    }
     if (d.swarm_checkpoint) this.fail("a swarm checkpoint is outside what the scope run drives", d);
     if (d.construction_checkpoint) {
       this.checkpoint(d);
@@ -1108,7 +1233,10 @@ export class AgentStandIn {
       const choice = this.answers.autonomy();
       this.askPerson("autonomy", stage, "How should I continue building the remaining work?",
         ["Continue automatically", "Review each checkpoint"], choice);
-      this.must("bolt", "set-autonomy", "--mode", choice === "Continue automatically" ? "autonomous" : "gated");
+      // The grant names the message the person chose in; going back to gated needs none.
+      this.must("bolt", "set-autonomy", ...(choice === "Continue automatically"
+        ? ["--mode", "autonomous", "--message", this.latestMessageId()]
+        : ["--mode", "gated"]));
       return;
     }
     if (d.gate === "unresolved") {
@@ -1134,15 +1262,17 @@ export class AgentStandIn {
     const listed = produces.find((p) => p.endsWith(`${stage}-questions.md`));
     const summaryStage = sourceStage(stage)?.summaryConfirmation === true;
     const questions = listed ?? (summaryStage && produces[0] ? `${dirname(produces[0])}/${stage}-questions.md` : undefined);
+    if (d.questions_only === true) {
+      // A Unit's questions before the stage's wave builds it: asked here; the
+      // wave writes its documents.
+      if (questions) this.askQuestions(d, questions);
+      return;
+    }
     const work = () => {
       if (stage === "code-generation") this.writeCode(d);
       for (const p of produces) {
         if (p === questions || existsSync(join(this.host.proj, p))) continue;
         this.host.write(p, this.hooks.artifactText?.(p, stage) ?? unitArtifactText(p, this.units) ?? artifactText(p, stage));
-      }
-      if (stage === "practices-discovery") {
-        this.must("state", "practices-event", "--type", "discovered", "--field", "Sources Scanned: none",
-          "--field", "Drafts: team-practices.md, discovered-rules.md");
       }
     };
     if (d.gate_only === true || (d.gate === true && d.build_settled === true)) {
@@ -1162,6 +1292,11 @@ export class AgentStandIn {
       else work();
     }
     this.contributions(d);
+    // The conductor records the discovery once the helpers' turns are back (practices-discovery.md, Step 5).
+    if (stage === "practices-discovery") {
+      this.must("state", "practices-event", "--type", "discovered", "--field", "Sources Scanned: none",
+        "--field", "Drafts: team-practices.md, discovered-rules.md");
+    }
     if (typeof d.reviewer === "string") this.review(d);
     if (unit) {
       this.must("state", "unit", "complete", "--stage", stage, "--unit", unit);
@@ -1195,7 +1330,10 @@ export class AgentStandIn {
       // What this entry wrote, for the matrix's changes: an entry reads as the Unit's own body.
       this.worked.push({ ...d, unit, produces, wave: undefined });
       if (entry.build_required === true) {
-        const questions = produces.find((p) => p.endsWith(`${stage}-questions.md`));
+        // As for a stage run alone: a stage that requires summary confirmation
+        // interviews the person even when produces does not list the file.
+        const questions = produces.find((p) => p.endsWith(`${stage}-questions.md`)) ??
+          (sourceStage(stage)?.summaryConfirmation === true && produces[0] ? `${dirname(produces[0])}/${stage}-questions.md` : undefined);
         if (questions) this.askQuestions({ ...d, unit, wave: undefined }, questions);
         for (const p of produces) {
           if (p === questions || existsSync(join(this.host.proj, p))) continue;
@@ -1232,15 +1370,19 @@ export class AgentStandIn {
       return;
     }
     if (cp.ready !== true) {
-      // The protocol's repair for stale review evidence is one recovery review
-      // at the next pass; anything else, or a second time, is the engine's.
+      // The protocol's repair for stale review evidence is one recovery review,
+      // at the pass the checkpoint's re-review names (else the next one);
+      // anything else, or a second time, is the engine's.
       const errors = (cp.errors as string[] | undefined) ?? [];
       const said = JSON.stringify({ error: `Construction checkpoint is not ready: ${errors.join(" ")}` });
       const stale = errors.filter((e) => /review evidence/.test(e)).map((e) => e.split(":")[0]);
       const repair = `${unit} ${errors.join(" ")}`;
       if (stale.length === 0 || this.repaired.has(repair)) this.refused(`the ${unit} checkpoint`, said);
       this.repaired.add(repair);
-      for (const reviewed of stale) this.reviewAgain(reviewed, unit);
+      const named = cp.rereview as { stage?: string; iteration?: number } | null | undefined;
+      for (const reviewed of stale) {
+        this.reviewAgain(reviewed, unit, false, named?.stage === reviewed ? named.iteration : undefined);
+      }
       return;
     }
     if (cp.verified !== true) {
@@ -1346,15 +1488,38 @@ export class AgentStandIn {
     const path = join(this.host.proj, questions);
     if (existsSync(path) && /^\[Answer\]:[ \t]*\S/m.test(readFileSync(path, "utf-8"))) return;
     this.host.write(questions, questionsText(stage, ""));
-    this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
-      "--options", "Guide me,I'll edit the file,Chat", ...unit);
-    const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
-      ["Guide me", "I'll edit the file", "Chat"], this.answers.questionMode(stage));
-    this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
-    this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
-    const answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
-    this.host.write(questions, questionsText(stage, answer));
-    this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+    let answer: string;
+    if (String(d.answer_mode_note ?? "").includes("choosing for them")) {
+      // The person left the questions to the agent for the later stages too:
+      // the step says to choose for them, and the answer stands on that.
+      answer = "A";
+      this.host.write(questions, questionsText(stage, answer));
+      this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+    } else {
+      this.must("log", "decision", "--stage", stage, "--decision", "How would you like to answer the questions?",
+        "--options", "Guide me,I'll edit the file,Chat", ...unit);
+      const words = this.answers.questionMode(stage);
+      const mode = this.askPerson("question mode", stage, "How would you like to answer the questions?",
+        ["Guide me", "I'll edit the file", "Chat"], words);
+      // The stand-in's reading of their own words, where a live agent reads
+      // them: words that name the later stages leave the questions to it.
+      if (/later stages/i.test(words)) {
+        const theirs = messageStore().listMessages(this.host.proj)
+          .filter((message) => lib().personsWordsText(message.words ?? message.text) === words).at(-1);
+        if (!theirs) this.fail(`no message record holds the person's words: ${words}`, d);
+        this.must("log", "answer", "--stage", stage, "--details", "Use your recommendations", "--later-stages",
+          "--on-instruction", "--message", theirs.id, ...unit);
+        answer = "A";
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", `Q1: ${answer}`, "--on-instruction", ...unit);
+      } else {
+        this.must("log", "answer", "--stage", stage, "--details", mode, ...unit);
+        this.must("log", "decision", "--stage", stage, "--decision", "Question 1", "--options", "A,B,X", ...unit);
+        answer = this.askPerson("question", stage, "Which option fits?", ["A", "B", "X"], this.answers.question(stage));
+        this.host.write(questions, questionsText(stage, answer));
+        this.must("log", "answer", "--stage", stage, "--details", answer, ...unit);
+      }
+    }
     const ceremony = d.ceremony as Record<string, string> | undefined;
     if (ceremony?.summary_confirmation === "on" && sourceStage(stage)?.summaryConfirmation) {
       this.host.write(questions, questionsText(stage, answer, ""));
@@ -1391,27 +1556,28 @@ export class AgentStandIn {
   }
 
   /**
-   * Another review pass after the last one: the repair a stale receipt asks
-   * for, or a second look the person asked for (`personAsked`, which the
-   * request says as the skill's row does).
+   * Another review pass after the last one, or at the pass the engine names:
+   * the repair a stale receipt asks for, or a second look the person asked for
+   * (`personAsked`, which the request says as the skill's row does).
    */
-  reviewAgain(stage: string, unit: string | null, personAsked = false): void {
+  reviewAgain(stage: string, unit: string | null, personAsked = false, iteration?: number): void {
     const last = this.reviews.get(`${stage} ${unit ?? ""}`);
     if (!last) this.fail(`${stage} needs a fresh review, but it was never reviewed`);
-    this.reviewPass(stage, unit, last.reviewer, last.iteration + 1, personAsked);
+    this.reviewPass(stage, unit, last.reviewer, iteration ?? last.iteration + 1, personAsked);
   }
 
   private reviewPass(stage: string, unit: string | null, reviewer: string, iteration: number, personAsked = false): void {
     const forUnit = unit === null ? [] : ["--unit", unit];
     const pass = String(iteration);
     const requestArgs = ["log", "review", "--stage", stage, "--reviewer", reviewer, "--iteration", pass, ...forUnit,
-      ...(personAsked ? ["--person-asked"] : [])];
+      ...(personAsked ? ["--person-asked", "--message", this.latestMessageId()] : [])];
     let request = this.must(...requestArgs);
     // A units block the engine cannot read comes back as the agent's step, a
-    // print: write the block, then ask again. A failed command over it would
-    // have the agent tell the person a step instead, so that stops the run.
-    if (request.kind === "print") {
-      if (!this.repairUnitsBlockIfNamed(String(request.message ?? ""), "review")) {
+    // print: write the block, then ask again; so does what the stage's checks
+    // found first. A failed command over it would have the agent tell the
+    // person a step instead, so that stops the run.
+    for (let round = 0; request.kind === "print" && round < 3; round++) {
+      if (!this.checksStepIfNamed(request, stage, "review") && !this.repairUnitsBlockIfNamed(String(request.message ?? ""), "review")) {
         this.fail(`the ${stage} review request printed a step the stand-in has no repair for: ${String(request.message)}`);
       }
       request = this.must(...requestArgs);
@@ -1428,15 +1594,33 @@ export class AgentStandIn {
     this.reviews.set(`${stage} ${unit ?? ""}`, { reviewer, iteration });
   }
 
+  /** Each correction the learnings step asked about, by stage: it is asked once. */
+  private readonly learned = new Set<string>();
+
+  /** The learnings step (stage-protocol-learnings.md): a question only about a correction the person made. */
   learnings(d: Directive): void {
     const stage = String(d.stage);
+    const correction = this.answers.correction?.(stage);
+    if (correction === undefined || this.learned.has(`${stage} ${correction}`)) return;
+    this.learned.add(`${stage} ${correction}`);
     const unit = typeof d.unit === "string" ? ["--unit", d.unit] : [];
-    this.must("learnings", "surface", "--slug", stage);
-    this.must("log", "decision", "--stage", stage, "--decision", "Anything to add for next time?",
-      "--options", "Nothing to add,Add a note", ...unit);
-    const words = this.answers.learnings(stage);
-    this.askPerson("learnings", stage, "Anything to add for next time?", ["Nothing to add", "Add a note"], words);
-    this.must("log", "answer", "--stage", stage, "--details", "Nothing to add", ...unit);
+    const surfaced = this.must("learnings", "surface", "--slug", stage, "--correction", correction);
+    const asked = (surfaced.questions as Array<{ question: string; options: string[] }> | undefined)?.[0];
+    if (asked === undefined) this.fail(`learnings surface printed no question for the correction "${correction}"`, d);
+    this.must("log", "decision", "--stage", stage, "--decision", asked.question,
+      "--options", `|${asked.options.join("|")}`, "--question-kind", "learnings-note", ...unit);
+    const choice = this.askPerson("learnings", stage, asked.question, asked.options, this.answers.learnings(stage));
+    this.must("log", "answer", "--stage", stage, "--details", choice, ...unit);
+    if (!choice.startsWith("Yes")) return;
+    const file = String(surfaced.selections_file);
+    this.host.write(file, `${JSON.stringify({
+      stage_slug: stage, space: surfaced.space, intent: surfaced.intent,
+      selections: [{
+        candidate_id: "c1", type: "learning", scope: choice === "Yes, for the team" ? "team" : "project",
+        heading: "Corrections", text: correction, source: "user_addition",
+      }],
+    })}\n`);
+    this.must("learnings", "persist", "--slug", stage, "--selections-json", file);
   }
 
   gate(d: Directive): void {
@@ -1450,9 +1634,11 @@ export class AgentStandIn {
       const revising = new RegExp(`^- \\[R\\] ${stage} `, "m").test(readFileSync(activeRecord(this.host.proj).state, "utf-8"));
       const opened = this.report(stage, "--result", revising ? "revised" : "awaiting-approval");
       // The gate does not open over a units block the engine cannot read: the
-      // agent repairs it and runs the same report again.
+      // agent repairs it and runs the same report again, following the step the
+      // stage's checks may hand it first, so the gate opens before the person is
+      // asked.
       if (opened.kind === "print" && this.repairUnitsBlockIfNamed(String(opened.message ?? ""), "gate")) {
-        this.actOnPrint(opened as Directive);
+        this.report(stage, "--result", revising ? "revised" : "awaiting-approval");
       }
     }
     this.hooks.atGate?.(stage, typeof d.unit === "string" ? d.unit : null, this);
@@ -1468,6 +1654,22 @@ export class AgentStandIn {
     if (stage === "practices-discovery") this.promotePractices(d);
     this.report(stage, "--result", "approved", "--user-input", choice);
     this.pending = this.afterApproval?.(stage, this);
+  }
+
+  /**
+   * A team-owned Unit gate (`unit_gate`), as stage-protocol-construction.md
+   * says: the body and its review are settled, so learnings when listed, then
+   * the approval, each report naming the Unit.
+   */
+  unitGate(d: Directive): void {
+    const stage = String(d.stage);
+    const unit = String(d.unit);
+    if ((d.protocol_modules as string[] | undefined)?.includes("learnings")) this.learnings(d);
+    this.report(stage, "--result", "awaiting-approval", "--unit", unit);
+    const choice = this.askPerson("approval", stage, `${stage} for ${unit} is ready for your review. How would you like to proceed?`,
+      ["Approve", "Request Changes"], this.answers.approve(stage, unit));
+    if (choice !== "Approve") this.fail(`the person chose ${choice} at ${stage} for ${unit}; the scope run only approves`, d);
+    this.report(stage, "--result", "approved", "--user-input", choice, "--unit", unit);
   }
 
   /**
@@ -1530,13 +1732,16 @@ export class AgentStandIn {
     const produces = (d.produces as string[] | undefined) ?? [];
     const unit = typeof d.unit === "string" ? d.unit : null;
     const name = unit ?? "scope-run";
+    const repos = (unit ? this.hooks.codeRepo?.(unit) : undefined) ?? [];
     const source = `src/${name}.ts`;
     const test = `test/${name}.test.ts`;
-    this.host.write(source, `export const ${camel(name)} = (): number => 42;\n`);
-    this.host.write(
-      test,
-      `import { expect, test } from "bun:test";\nimport { ${camel(name)} } from "../${source}";\n\ntest("${name}", () => expect(${camel(name)}()).toBe(42));\n`,
-    );
+    for (const at of repos.length > 0 ? repos.map((entry) => `${entry.folder ?? entry.repo}/`) : [""]) {
+      this.host.write(`${at}${source}`, `export const ${camel(name)} = (): number => 42;\n`);
+      this.host.write(
+        `${at}${test}`,
+        `import { expect, test } from "bun:test";\nimport { ${camel(name)} } from "../${source}";\n\ntest("${name}", () => expect(${camel(name)}()).toBe(42));\n`,
+      );
+    }
     const summary = produces.find((p) => p.endsWith("code-summary.md"));
     const trace = produces.find((p) => p.endsWith("traceability.json"));
     if (summary) this.host.write(summary, `# Code Summary\n\n## Files\n\n- ${source} (created)\n- ${test} (created)\n`);
@@ -1550,7 +1755,11 @@ export class AgentStandIn {
     if (unit) {
       const extra = this.hooks.onCode?.(unit, this) ?? [];
       const { intent, space } = activeRecord(this.host.proj);
-      const writes = [source, test, ...extra].map((path) => ({ path }));
+      const paths = [source, test, ...extra];
+      const writes = repos.length > 0
+        ? repos.flatMap(({ repo, folder }) =>
+          paths.map((path) => ({ repo, path: this.hooks.manifestFromWorkspace ? `${folder ?? repo}/${path}` : path })))
+        : paths.map((path) => ({ path }));
       this.host.write(
         `aidlc/spaces/${space}/intents/${intent}/construction/${unit}/code-generation/source-manifest.json`,
         `${JSON.stringify({ stage: "code-generation", unit, version: 1, writes }, null, 2)}\n`,
@@ -1567,8 +1776,11 @@ export class AgentStandIn {
       const question = String(d.question ?? d.prompt ?? "Approve the code plan?");
       const offered = ((d.options as { label?: string }[] | undefined) ?? []).map((o) => String(o.label ?? o));
       this.hooks.beforePlanAnswer?.(unit, this);
-      this.askPerson("plan approval", "code-generation", question,
+      const choice = this.askPerson("plan approval", "code-generation", question,
         offered.length ? offered : ["Approve Plan", "Request Changes"], this.answers.plan(unit));
+      // The agent records the choice it read; a pick in a question box is on
+      // record already, and recording the same choice again changes nothing.
+      this.must("log", "answer", "--stage", "code-generation", "--checkpoint", "plan-approval", "--details", choice);
       return;
     }
     if (type === "construction-staffing") {
@@ -1602,8 +1814,21 @@ export class AgentStandIn {
       const named = scopes.find((c) => new RegExp(`\\b${c.scope}\\b`, "i").test(words));
       const command = named?.command ?? String(d.new_intent_command ?? "");
       const res = this.host.bash(command);
-      const out = parseJson(res.stdout) as Directive | null;
+      let out = parseJson(res.stdout) as Directive | null;
       if (!out) this.fail(`${command} printed no directive: ${clip(res.stdout + res.stderr)}`, d);
+      // A question that named no plan leaves it to the person: its separate-work
+      // answer reaches the plan step, the agent proposes the plan their words
+      // name, and they go ahead with it on the plan question.
+      const plans = /Plans: (.*)$/s.exec(String(out.kind === "print" ? out.message ?? "" : ""))?.[1]
+        .split(" / ").map((entry) => entry.split(" ")[0].replace(/:$/, "")) ?? [];
+      const plan = plans.find((name) => new RegExp(`\\b${name}\\b`, "i").test(words));
+      const propose = plan === undefined ? null : proposalFollowUp(out, plan);
+      if (propose !== null) {
+        const offer = this.next(...propose);
+        if (offer.ask_type !== "scope-confirm") this.fail(`the plan step for ${plan} asked no plan question`, offer);
+        this.askPerson("plan", "", String(offer.question ?? ""), ["Go ahead", "A different plan", "Tailor one"], "Go ahead");
+        out = this.follow(this.host.bash(String(offer.confirm_command)));
+      }
       this.pending = this.createFromPrint(out);
       return;
     }
@@ -1682,6 +1907,10 @@ function artifactText(path: string, stage: string): string {
   const name = path.split("/").pop() ?? path;
   if (SHAPED_ARTIFACTS[name]) return SHAPED_ARTIFACTS[name];
   if (name.endsWith(".json")) return "{}\n";
+  // Refined Mockups' preview, as the stage says to write it: the policy tag first in its head.
+  if (name.endsWith(".html")) {
+    return `<!doctype html><html><head>${PREVIEW_POLICY_TAG}<title>${stage}</title></head><body>Written by the scope run.</body></html>\n`;
+  }
   return `# ${name.replace(/\.md$/, "")}\n\n## Overview\n\nWritten by the scope run for ${stage}.\n\n## Details\n\n- Covers FR1.\n`;
 }
 
@@ -1806,7 +2035,7 @@ export function runScope(scope: string, options: ScopeRunOptions = {}): ScopeRun
  * Hand-offs the shared Stop hook is known to block today. Each one has a
  * test.todo named after it; the fix that lets the turn end removes it here.
  */
-export const KNOWN_STOP_BLOCKS: readonly string[] = ["autonomy"];
+export const KNOWN_STOP_BLOCKS: readonly string[] = [];
 
 const STATE_LINE = /^- \[(.)\] ([a-z0-9-]+) \u2014 (EXECUTE|SKIP)/;
 

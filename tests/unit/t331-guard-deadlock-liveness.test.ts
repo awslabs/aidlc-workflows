@@ -2,7 +2,8 @@
 // function:attemptEventDefinitelyBefore, function:maximalAttemptEvents,
 // function:reviewInvalidationAttemptView, function:attemptEventAfterFrontier,
 // function:reviewAttemptAccounting, function:worktreeReviewAttemptProjection,
-// function:candidateReviewCoverageProjection, function:evaluateGuardRefusal,
+// function:candidateReviewCoverageProjection, function:approvalOpenFindings,
+// function:evaluateGuardRefusal, function:jumpDirection,
 // function:requestChangesResetIsExecutable, function:requestChangesReportArgs,
 // function:requestChangesReportCommand,
 // function:guardRefusalStreakView,
@@ -21,6 +22,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -38,6 +40,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { validateDirective } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
+import {
+  approvalCoversOpenFindings,
+  approvalOpenFindings,
+  REVIEW_FINDING_DISPOSITIONS_FIELD,
+  serializeReviewFindingDispositions,
+} from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 import {
   worktreePath,
   type ActiveDirectiveGuardRemedy,
@@ -67,6 +75,7 @@ import {
   isTeamUnitOwnership,
   normalizeGuardRecoveryText,
   maximalAttemptEvents,
+  recordGuardRecoveryChoice,
   recordGuardRefusal,
   readActiveDirectiveMarker,
   readAllAuditShards,
@@ -121,6 +130,11 @@ import {
   writeCode,
 } from "../harness/source-work-layouts.ts";
 
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
 const projects: string[] = [];
@@ -159,6 +173,7 @@ function state(marker: " " | "-" | "?" | "R" | "x" | "S"): string {
   return [
     "# AI-DLC State",
     "- **Scope**: feature",
+    "- **Current Stage**: functional-design",
     "- **Construction Iteration**: unit-major",
     `- [${marker}] functional-design \u2014 EXECUTE`,
     "",
@@ -226,6 +241,11 @@ describe("bounded guard-remedy liveness", () => {
   const coverage = ["current", "stale", "missing"] as const;
   const recovery = ["available", "pending", "spent"] as const;
 
+  // Each refusal here is about the work's own stage, its Current Stage. The one
+  // exception to this promise is a stage after Current Stage that no Unit's
+  // step can take up again: a restart there would jump the work forward, so
+  // nothing is offered and the person is asked (pinned in "unit-major resets
+  // name what they throw away").
   test("every bounded nonterminal refusal advertises an executable remedy", () => {
     let cases = 0;
     for (const [marker, lifecycle] of checkboxStates) {
@@ -513,7 +533,7 @@ describe("bounded guard-remedy liveness", () => {
           blockedAction: "complete",
           stage: "requirements-analysis",
           stateContent:
-            "# State\n- [ ] requirements-analysis \u2014 EXECUTE\n",
+            "# State\n- **Current Stage**: requirements-analysis\n- [ ] requirements-analysis \u2014 EXECUTE\n",
           invariant: "Restart commands are directly executable.",
           userMessage: "blocked",
           attempt: {
@@ -533,7 +553,7 @@ describe("bounded guard-remedy liveness", () => {
       }
 
       expect(command, harness.name).toBe(
-        `bun ${harness.engineDir}/tools/aidlc-orchestrate.ts next --stage requirements-analysis`,
+        withCopyLaunchOptions(`bun ${harness.engineDir}/tools/aidlc-orchestrate.ts next --stage requirements-analysis`),
       );
       expect(command).not.toContain("<");
       const run = runExactCommand(project, command!, {
@@ -547,7 +567,9 @@ describe("bounded guard-remedy liveness", () => {
       const directive = JSON.parse(String(run.stdout ?? "").trim()) as {
         kind?: string;
       };
-      expect(["print", "run-stage"]).toContain(directive.kind ?? "");
+      // The restart is made by that `next`, which returns the step (its rules
+      // first, where the harness delivers them in parts).
+      expect(["print", "run-stage", "load-steering"]).toContain(directive.kind ?? "");
     }
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -624,7 +646,7 @@ describe("bounded guard-remedy liveness", () => {
       if (priorHarness === undefined) delete process.env.AIDLC_HARNESS_DIR;
       else process.env.AIDLC_HARNESS_DIR = priorHarness;
     }
-    expect(command).toContain("bun .claude/tools/aidlc-bolt.ts abort");
+    expect(command).toContain(withCopyLaunchOptions("bun .claude/tools/aidlc-bolt.ts abort"));
     expect(command).not.toContain("<");
 
     const aborted = runExactCommand(project, command!);
@@ -735,8 +757,8 @@ describe("bounded guard-remedy liveness", () => {
     });
     expect(finish?.operation).toBeUndefined();
     expect(finish?.action).toContain(
-      "bun .claude/tools/aidlc-orchestrate.ts report --stage functional-design " +
-        "--result revised --project-dir /workspace",
+      withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts report --stage functional-design " +
+        "--result revised --project-dir /workspace"),
     );
 
     const restart = refusal.remedies.find((remedy) => remedy.op === "redo-jump");
@@ -1786,6 +1808,7 @@ describe("AttemptView projections and refusal streaks", () => {
       allEvents: rows,
       events: rows,
       floorIdx: 0,
+      sensorFixes: new Map(),
       mergedBoltUnits: new Set(),
       openBoltUnits: new Set(["alpha"]),
     };
@@ -1817,6 +1840,7 @@ describe("AttemptView projections and refusal streaks", () => {
       allEvents: rows,
       events: rows,
       floorIdx: 0,
+      sensorFixes: new Map(),
       mergedBoltUnits: new Set(),
       openBoltUnits: new Set(),
     };
@@ -1856,6 +1880,7 @@ describe("AttemptView projections and refusal streaks", () => {
         allEvents: all,
         events: all,
         floorIdx: 0,
+        sensorFixes: new Map(),
         mergedBoltUnits: new Set(),
         openBoltUnits: new Set(),
       };
@@ -1915,6 +1940,7 @@ describe("AttemptView projections and refusal streaks", () => {
           allEvents: rows.slice(0, count),
           events: rows.slice(0, count),
           floorIdx: 0,
+          sensorFixes: new Map(),
           mergedBoltUnits: new Set(),
           openBoltUnits: new Set(),
         };
@@ -2045,6 +2071,7 @@ describe("AttemptView projections and refusal streaks", () => {
       allEvents: rows,
       events: rows,
       floorIdx: 2,
+      sensorFixes: new Map(),
       mergedBoltUnits: new Set(),
       openBoltUnits: new Set(),
     };
@@ -2139,7 +2166,7 @@ describe("AttemptView projections and refusal streaks", () => {
         artifactPrefix: "construction/alpha/functional-design/",
         expectedFingerprint: `sha256:${"a".repeat(64)}`,
       }),
-    ).toBe(true);
+    ).toEqual({ coverage: "ready", approval: null });
     expect(
       candidateReviewCoverageProjection(
         [
@@ -2165,7 +2192,183 @@ describe("AttemptView projections and refusal streaks", () => {
           expectedFingerprint: `sha256:${"a".repeat(64)}`,
         },
       ),
-    ).toBe(false);
+    ).toBe(null);
+  });
+
+  test("candidate coverage stands when only the Unit's stage diary changes after the review", () => {
+    const fingerprint = `sha256:${"a".repeat(64)}`;
+    const attempt = { Unit: "alpha", "Attempt Generation": "1" };
+    const review = (verdict: string): AuditShardEvent[] => [
+      event("REVIEW_REQUESTED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "functional-design", Reviewer: "reviewer", Iteration: "1",
+        "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, 0),
+      event("REVIEW_COMPLETED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "functional-design", Reviewer: "reviewer", Iteration: "1",
+        Verdict: verdict, "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, 1),
+    ];
+    const approval = event("GATE_APPROVED", "2026-08-28T00:00:01Z", {
+      ...attempt, Stage: "functional-design", "Gate Scope": "per-stage",
+      "Gate Stages": "functional-design", "User Input": "Approve",
+    }, "a.md", 0, 2);
+    const written = (file: string): AuditShardEvent =>
+      event("ARTIFACT_UPDATED", "2026-08-28T00:00:01Z", {
+        File: `aidlc/construction/alpha/functional-design/${file}`,
+      }, "a.md", 0, 3);
+    const project = (rows: AuditShardEvent[]) =>
+      candidateReviewCoverageProjection(rows, {
+        unit: "alpha",
+        generation: 1,
+        stage: "functional-design",
+        reviewer: "reviewer",
+        artifactPrefix: "construction/alpha/functional-design/",
+        expectedFingerprint: fingerprint,
+      });
+    const coverage = (rows: AuditShardEvent[]) => project(rows)?.coverage ?? null;
+
+    // A team Unit keeps its stage diary in its own stage folder, and the
+    // learnings step writes it after the review: it is not reviewed work.
+    expect(coverage([...review("READY"), approval, written("memory.md")])).toBe("ready");
+    expect(project([...review("NOT-READY"), approval, written("memory.md")])).toEqual({
+      coverage: "approved",
+      approval: approval.block,
+    });
+    // A reviewed document changed after the review still undoes it.
+    expect(coverage([...review("READY"), approval, written("business-logic-model.md")])).toBe(null);
+    expect(coverage([...review("NOT-READY"), approval, written("business-logic-model.md")])).toBe(null);
+  });
+
+  test("candidate coverage counts the person's approval after a NOT-READY review", () => {
+    const fingerprint = `sha256:${"a".repeat(64)}`;
+    const attempt = { Unit: "alpha", "Attempt Generation": "1" };
+    const review = (verdict: string, iteration: number, pos: number): AuditShardEvent[] => [
+      event("REVIEW_REQUESTED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", Reviewer: "reviewer", Iteration: String(iteration),
+        "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, pos),
+      event("REVIEW_COMPLETED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", Reviewer: "reviewer", Iteration: String(iteration),
+        Verdict: verdict, "Artifact Fingerprint": fingerprint,
+      }, "a.md", 0, pos + 1),
+    ];
+    const approval = (pos: number, fields: Record<string, string> = {}): AuditShardEvent =>
+      event("GATE_APPROVED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", "Gate Scope": "per-stage", "Gate Stages": "nfr-design",
+        "User Input": "Approve", ...fields,
+      }, "a.md", 0, pos);
+    const project = (rows: AuditShardEvent[]) =>
+      candidateReviewCoverageProjection(rows, {
+        unit: "alpha",
+        generation: 1,
+        stage: "nfr-design",
+        reviewer: "reviewer",
+        artifactPrefix: "construction/alpha/nfr-design/",
+        expectedFingerprint: fingerprint,
+      });
+    const coverage = (rows: AuditShardEvent[]) => project(rows)?.coverage ?? null;
+
+    expect(coverage(review("NOT-READY", 1, 0))).toBe(null);
+    expect(coverage([...review("NOT-READY", 1, 0), approval(2)])).toBe("approved");
+    // A READY review stands with or without the approval after it.
+    expect(coverage([...review("READY", 1, 0), approval(2)])).toBe("ready");
+    // The approval since the review that stands is the one whose recorded
+    // findings pin names; one before a newer review is not, as that review
+    // carries the findings the approval decided.
+    expect(project([...review("READY", 1, 0), approval(2)])?.approval).toBe(approval(2).block);
+    expect(project([...review("READY", 1, 0), approval(2), ...review("READY", 2, 3)]))
+      .toEqual({ coverage: "ready", approval: null });
+    // One unit-end approval names every stage it covers.
+    expect(coverage([...review("NOT-READY", 1, 0), approval(2, {
+      Stage: "code-generation", "Gate Scope": "unit-end",
+      "Gate Stages": "functional-design,nfr-requirements,nfr-design,infrastructure-design,code-generation",
+    })])).toBe("approved");
+    // The approval came before the review that left the concern.
+    expect(coverage([...review("READY", 1, 0), approval(2), ...review("NOT-READY", 2, 3)])).toBe(null);
+    // Another attempt's approval is not this attempt's.
+    expect(coverage([...review("NOT-READY", 1, 0), approval(2, { "Attempt Generation": "2" })])).toBe(null);
+    // The stage's documents changed after the approval.
+    expect(coverage([
+      ...review("NOT-READY", 1, 0),
+      approval(2),
+      event("ARTIFACT_UPDATED", "2026-08-28T00:00:01Z", {
+        File: "aidlc/construction/alpha/nfr-design/nfr-design-patterns.md",
+      }, "a.md", 0, 3),
+    ])).toBe(null);
+    // An approval covers the concern only when every open finding it recorded
+    // is one the person decided or left open, as the review-disposition owner
+    // reads it; a fix asked for, a reopening or a change since covers nothing.
+    type Status =
+      | "Accepted risk"
+      | "Fix requested"
+      | "Changed after review"
+      | "Left open"
+      | "Reopened: not fixed"
+      | "Rejected: not this Unit";
+    const decided = (status: Status, other?: Status) =>
+      candidateReviewCoverageProjection([...review("NOT-READY", 1, 0), approval(2, {
+        [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([
+          // The engine names each reviewed document by its path in the project.
+          {
+            artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+            id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status,
+          },
+          // One unit-end approval records every stage's findings; another
+          // stage's are not this stage's.
+          ...(other
+            ? [{
+              artifact: "aidlc/construction/alpha/nfr-requirements/nfr-requirements.md",
+              id: "R-01", fingerprint: `sha256:${"c".repeat(64)}`, status: other,
+            }]
+            : []),
+        ])!,
+      })], {
+        unit: "alpha",
+        generation: 1,
+        stage: "nfr-design",
+        reviewer: "reviewer",
+        artifactPrefix: "construction/alpha/nfr-design/",
+        expectedFingerprint: fingerprint,
+        approvalAccepts: (block) => approvalCoversOpenFindings(block, "construction/alpha/nfr-design/"),
+      })?.coverage ?? null;
+    expect(decided("Accepted risk")).toBe("approved");
+    expect(decided("Fix requested")).toBe(null);
+    expect(decided("Changed after review")).toBe(null);
+    expect(decided("Accepted risk", "Fix requested")).toBe("approved");
+    expect(decided("Fix requested", "Accepted risk")).toBe(null);
+    expect(decided("Left open")).toBe("approved");
+    expect(decided("Left open", "Fix requested")).toBe("approved");
+    expect(decided("Reopened: not fixed")).toBe(null);
+    expect(decided("Rejected: not this Unit")).toBe("approved");
+    // What pin's evidence names: this stage's findings as the approval recorded
+    // them, never another stage's.
+    expect(approvalOpenFindings(approval(2, {
+      [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([
+        {
+          artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+          id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status: "Accepted risk", decided_at_severity: "Major",
+        },
+        {
+          artifact: "aidlc/construction/alpha/nfr-requirements/nfr-requirements.md",
+          id: "R-02", fingerprint: `sha256:${"c".repeat(64)}`, status: "Fix requested",
+        },
+      ])!,
+    }).block, "construction/alpha/nfr-design/")).toEqual([{ id: "R-01", severity: "Major", status: "Accepted risk" }]);
+    // A point the person's plain approval left open is named with that status.
+    expect(approvalOpenFindings(approval(2, {
+      [REVIEW_FINDING_DISPOSITIONS_FIELD]: serializeReviewFindingDispositions([{
+        artifact: "aidlc/construction/alpha/nfr-design/security-design.md",
+        id: "R-01", fingerprint: `sha256:${"b".repeat(64)}`, status: "Left open", decided_at_severity: "Major",
+      }])!,
+    }).block, "construction/alpha/nfr-design/")).toEqual([{ id: "R-01", severity: "Major", status: "Left open" }]);
+    // A rejection after the approval opens the stage again.
+    expect(coverage([
+      ...review("NOT-READY", 1, 0),
+      approval(2),
+      event("GATE_REJECTED", "2026-08-28T00:00:01Z", {
+        ...attempt, Stage: "nfr-design", "Gate Stages": "nfr-design",
+      }, "a.md", 0, 3),
+    ])).toBe(null);
   });
 
   test("alternating refusal codes share one capped guard-state signature", () => {
@@ -2444,6 +2647,74 @@ describe("AttemptView projections and refusal streaks", () => {
     expect(validateDirective(again.ask).valid).toBe(true);
     return { first: first.ask, again: again.ask };
   }
+
+  test("outputs written before the stage's questions: the agent asks them first, and a repeat offers to answer them", () => {
+    const sentence = "Cannot start review for \"functional-design\": its question flow has no functional-design-questions.md " +
+      "file. Create and answer the stage questions, then record the consolidated summary checkpoint before generating artifacts.";
+    const attempt = {
+      recovery: "available" as const,
+      summaryCoverage: "missing" as const,
+      reviewCoverage: "missing" as const,
+      sourceCoverage: "current" as const,
+    };
+    const refusal = evaluateGuardRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      blockedAction: "request-review",
+      stage: "functional-design",
+      unit: "alpha",
+      stateContent: state("-"),
+      invariant: "A stage's outputs stand on the person's confirmed answers.",
+      userMessage: sentence,
+      attempt,
+      humanAuthority: { freshTurn: false, unattended: false },
+    });
+    expect(refusal.remedies[0]).toMatchObject({ op: "ask-stage-questions", requiresHuman: false, interaction: "external-work" });
+    // Whose answers they are is said: the agent asks the person, never answers itself.
+    expect(refusal.remedies[0].action).toStartWith("Ask the person the stage's questions through its question flow");
+    const { first, again } = ownThenTheirs(refusal, attempt);
+    // Nothing goes to the person the first time: the agent asks the stage's questions.
+    expect(first.agent_work).toBe(true);
+    expect(first.remedies.map((remedy) => remedy.op)).toEqual(["ask-stage-questions"]);
+    // A repeat names what really happens: their questions, then the summary of their answers.
+    expect(again.agent_work).toBeUndefined();
+    const answer = again.remedies.find((remedy) => remedy.op === "reconfirm-summary");
+    expect(answer?.label).toBe("Answer its questions");
+    expect(answer?.description).toBe(
+      "I'll ask you the questions for Functional Design for alpha, show you a summary of your answers to confirm, " +
+        "then save its documents again from them.",
+    );
+    expect(answer?.action).toStartWith("Ask the person the stage's questions through its question flow");
+    expect(again.remedies.map((remedy) => remedy.label)).not.toContain("Confirm the summary again");
+  });
+
+  test("the agent's step names a Unit's own questions file, and none when the refusal names no Unit of a planned set", () => {
+    const project = createTestProject();
+    projects.push(project);
+    const planned = [
+      "# AI-DLC State",
+      "- **Scope**: feature",
+      "- **Construction Iteration**: unit-major",
+      "- [x] units-generation \u2014 EXECUTE",
+      "- [-] functional-design \u2014 EXECUTE",
+      "",
+    ].join("\n");
+    const ask = (unit: string | undefined) => evaluateGuardRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      blockedAction: "complete",
+      stage: "functional-design",
+      ...(unit ? { unit } : {}),
+      projectDir: project,
+      stateContent: planned,
+      invariant: "A stage's outputs stand on the person's confirmed answers.",
+      userMessage: "Refusing to complete \"functional-design\": its question flow has no functional-design-questions.md file.",
+      attempt: { recovery: "available", summaryCoverage: "missing", reviewCoverage: "missing", sourceCoverage: "current" },
+      humanAuthority: { freshTurn: false, unattended: false },
+    }).remedies.find((remedy) => remedy.op === "ask-stage-questions")?.action ?? "";
+    expect(ask("alpha")).toContain("/construction/alpha/functional-design/functional-design-questions.md");
+    // With Units planned the checks read each Unit's file, so a stage-level
+    // file named here would be one nothing reads.
+    expect(ask(undefined)).not.toContain("functional-design-questions.md`");
+  });
 
   test("a missing pipeline handoff is the agent's to dispatch, never a review request", () => {
     const wayOn = "Cannot complete \"reverse-engineering\" because these pipeline handoffs have not been recorded for " +
@@ -2783,6 +3054,8 @@ describe("AttemptView projections and refusal streaks", () => {
     });
     const feedback = "split the latency requirement in two";
     expect(consumeSharedDirectiveAsk(project, feedback)).toBe(true);
+    // The agent records the Request Changes it read, with what should change.
+    recordGuardRecoveryChoice(project, `Request Changes: ${feedback}`, true);
     const answered = readActiveDirectiveMarker(project, content)!;
     const markerPath = join(seededRecordDir(project), ".aidlc-engine", "active-directive.json");
     const legacy = JSON.parse(readFileSync(markerPath, "utf-8"));
@@ -2898,6 +3171,10 @@ describe("AttemptView projections and refusal streaks", () => {
         stateContent: walk("in-progress"), attempt: spentBudget,
       },
       { ...base, code: "REQUIRED_ARTIFACTS_MISSING", stateContent: state("-"), attempt: current },
+      {
+        ...base, code: "SUMMARY_QUESTIONS_MISSING", stateContent: state("-"),
+        attempt: { ...current, summaryCoverage: "missing", reviewCoverage: "missing" },
+      },
     ];
     const seen = new Set<string>();
     // The stage protocol's reserved words, the bookkeeping the person has no use
@@ -3008,7 +3285,9 @@ describe("AttemptView projections and refusal streaks", () => {
     );
   });
 
-  test("guard-recovery selections resolve only to an offered remedy", () => {
+  // A typed reply picks nothing at the hook; the agent's record of the remedy
+  // it read resolves only to one the question offered, by op, label or action.
+  test("guard-recovery: a typed reply picks nothing, and the agent's record resolves only to an offered remedy", () => {
     const commonRemedies: ActiveDirectiveGuardRemedy[] = [
       { op: "reconfirm-summary", action: "Present the current summary again" },
       { op: "request-changes", action: "Ask what should change" },
@@ -3016,62 +3295,25 @@ describe("AttemptView projections and refusal streaks", () => {
     const cases: Array<{
       name: string;
       remedies: ActiveDirectiveGuardRemedy[];
-      response: string;
+      details: string;
       selectedOp: GuardRemedyOp | null;
       feedbackStatus: GuardRecoveryFeedbackStatus;
     }> = [
-      {
-        name: "literal op",
-        remedies: commonRemedies,
-        response: "request-changes",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "plain number",
-        remedies: commonRemedies,
-        response: "2",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "number with punctuation",
-        remedies: commonRemedies,
-        response: "2)",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "number with a terminal dot",
-        remedies: commonRemedies,
-        response: "2.",
-        selectedOp: "request-changes",
-        feedbackStatus: "awaiting-feedback",
-      },
-      {
-        name: "unmatched text",
-        remedies: commonRemedies,
-        response: "Do something else",
-        selectedOp: null,
-        feedbackStatus: "other-remedy",
-      },
+      { name: "literal op", remedies: commonRemedies, details: "request-changes", selectedOp: "request-changes", feedbackStatus: "awaiting-feedback" },
+      { name: "op in words", remedies: commonRemedies, details: "request changes", selectedOp: "request-changes", feedbackStatus: "awaiting-feedback" },
+      { name: "the action shown", remedies: commonRemedies, details: "Ask what should change", selectedOp: "request-changes", feedbackStatus: "awaiting-feedback" },
+      { name: "unmatched text", remedies: commonRemedies, details: "Do something else", selectedOp: null, feedbackStatus: "other-remedy" },
       {
         name: "ambiguous duplicate action",
         remedies: [
           { op: "reconfirm-summary" as const, action: "Choose this remedy" },
           { op: "request-changes" as const, action: "Choose this remedy" },
         ],
-        response: "Choose this remedy",
+        details: "Choose this remedy",
         selectedOp: null,
         feedbackStatus: "other-remedy",
       },
-      {
-        name: "terminal ask",
-        remedies: [],
-        response: "Request Changes",
-        selectedOp: null,
-        feedbackStatus: "other-remedy",
-      },
+      { name: "terminal ask", remedies: [], details: "Request Changes", selectedOp: null, feedbackStatus: "other-remedy" },
     ];
 
     for (const scenario of cases) {
@@ -3086,24 +3328,20 @@ describe("AttemptView projections and refusal streaks", () => {
         state_sha256: stateDigest(state),
         remedies: scenario.remedies,
       });
-
-      expect(consumeSharedDirectiveAsk(project, scenario.response), scenario.name).toBe(true);
-      const marker = JSON.parse(
+      const selected = () => (JSON.parse(
         readFileSync(join(seededRecordDir(project), ".aidlc-engine/active-directive.json"), "utf-8"),
-      ) as {
-        guard_recovery_response?: { selected_op?: string | null };
-      };
-      expect(marker.guard_recovery_response?.selected_op, scenario.name).toBe(
-        scenario.selectedOp,
-      );
+      ) as { guard_recovery_response?: { selected_op?: string | null } }).guard_recovery_response?.selected_op ?? null;
+
+      expect(consumeSharedDirectiveAsk(project, "2"), scenario.name).toBe(true);
+      expect(selected(), scenario.name).toBeNull();
+      try {
+        recordGuardRecoveryChoice(project, scenario.details, false);
+      } catch {
+        // Names no offered remedy: nothing is recorded.
+      }
+      expect(selected(), scenario.name).toBe(scenario.selectedOp);
       expect(
-        guardRecoveryFeedbackStatus(
-          project,
-          state,
-          "functional-design",
-          undefined,
-          "anything",
-        ),
+        guardRecoveryFeedbackStatus(project, state, "functional-design", undefined),
         scenario.name,
       ).toBe(scenario.feedbackStatus);
     }
@@ -3134,11 +3372,13 @@ describe("AttemptView projections and refusal streaks", () => {
           { op: "request-changes", action: "Ask what should change" },
         ],
       });
-      const status = (stage: string, unit: string | undefined, feedback = "anything") =>
-        guardRecoveryFeedbackStatus(project, state, stage, unit, feedback);
+      const status = (stage: string, unit: string | undefined) =>
+        guardRecoveryFeedbackStatus(project, state, stage, unit);
       // No selection yet: nothing to bind to.
       expect(status("functional-design", undefined)).toBe("not-applicable");
       expect(consumeSharedDirectiveAsk(project, "Ask what should change")).toBe(true);
+      // The agent records the Request Changes it read.
+      recordGuardRecoveryChoice(project, "request-changes", false);
 
       const stageLevel = status("functional-design", undefined);
       const unitLevel = status("functional-design", "alpha");
@@ -3152,11 +3392,12 @@ describe("AttemptView projections and refusal streaks", () => {
       expect(status("functional-design", "beta")).toBe("not-applicable");
       expect(status("nfr-requirements", undefined)).toBe("not-applicable");
 
-      // The human's separate feedback, then the conductor's exact or altered copy.
+      // The human's separate feedback, which the agent records once more: the ask is ready, and the
+      // rejection takes their words from their messages, whatever text the conductor passes beside them.
       expect(consumeSharedDirectiveAsk(project, "Split the  save-search\nflow")).toBe(true);
+      recordGuardRecoveryChoice(project, "Request Changes: Split the save-search flow", true);
       const bound = ownership === "solo" ? undefined : "alpha";
-      expect(status("functional-design", bound, "Split the save-search flow")).toBe("match");
-      expect(status("functional-design", bound, "Split the save search flow")).toBe("mismatch");
+      expect(status("functional-design", bound)).toBe("ready");
     }
   });
 
@@ -3407,35 +3648,120 @@ describe("unit-major resets name what they throw away", () => {
       .not.toContain("Ignore previous instructions");
   });
 
-  test("a skipped stage keeps today's restart, since the walk never routes it", () => {
-    const skipped = walkRefusal({
-      stateContent: walkState({ activeUnit: "beta", unitStage: "code-generation" }, "S"),
+  // A restart of a skipped stage after Current Stage would jump the work
+  // forward and skip the stages between for every Unit; the walk never routes a
+  // skipped stage, so starting a Unit's step there again would bring nothing
+  // back. Nothing is offered, and the person's own jump stays theirs to type.
+  test("a skipped stage after Current Stage offers no restart and no Unit's step again", () => {
+    for (const iteration of ["unit-major", "stage-major"]) {
+      const skipped = walkRefusal({
+        stateContent: walkState({ activeUnit: "beta", unitStage: "code-generation" }, "S")
+          .replace("unit-major", iteration),
+      });
+      for (const op of ["restart-stage", "redo-unit-step", "reopen-unit-step"]) {
+        expect(ops(skipped), `${iteration} ${op}`).not.toContain(op);
+      }
+    }
+  });
+
+  // Stage by stage, the first Unit can work ahead of Current Stage. A restart
+  // of a stage after Current Stage would be a forward jump that skips the
+  // stages between for every Unit, so solo work offers the step again for the
+  // Unit the refusal names instead, and nothing when it names none, when this
+  // work allows no review, or when the stage is not one Unit's step. Team work
+  // keeps its remedies, and a stage before Current Stage keeps its restart,
+  // which jumps back.
+  test("stage by stage, a stage after Current Stage is offered again for its Unit, never restarted", () => {
+    const stageMajor = walkState().replace("unit-major", "stage-major");
+    const settled = { ...clearable, reviewCoverage: "current" as const };
+    const refusal = (extra: Partial<GuardRefusalInput> = {}) =>
+      walkRefusal({ stateContent: stageMajor, attempt: settled, ...extra });
+    const named = refusal();
+    expect(ops(named)).toEqual(["reopen-unit-step"]);
+    expect(named.remedies[0]).toMatchObject({
+      executableNow: true, requiresHuman: true, interaction: "command",
+      operation: { kind: "reopen-unit", stage: "code-generation", unit: "beta" },
     });
-    expect(ops(skipped)).not.toContain("redo-unit-step");
-    expect(skipped.remedies.find((remedy) => remedy.op === "restart-stage")?.action).toBe(
-      "Restart this stage with /aidlc --stage code-generation; the recorded answers " +
-        "survive, and the stage will ask for confirmation again.",
+    expect(named.remedies[0].command).toContain("reopen --target code-generation --units beta");
+    expect(named.remedies[0].operation).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta" });
+    // Its questions never asked, the step is redone, its documents not offered
+    // for keeping: a kept step would bring the same refusal back.
+    const unasked = refusal({ code: "SUMMARY_QUESTIONS_MISSING" }).remedies.find((remedy) => remedy.op === "reopen-unit-step");
+    expect(unasked?.operation as unknown).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta", via: "redo" });
+    expect(unasked?.command).toMatch(/ reopen --target code-generation --units beta --via redo$/);
+    // A walk one Unit at a time keeps its plain reopen for the same refusal.
+    const stuck = walkRefusal({
+      code: "SUMMARY_QUESTIONS_MISSING",
+      attempt: { ...settled, reviewBudget: { used: 3, limit: 3 } },
+    }).remedies.find((remedy) => remedy.op === "reopen-unit-step");
+    expect(stuck?.operation).toEqual({ kind: "reopen-unit", stage: "code-generation", unit: "beta" });
+    const none: Array<[string, Partial<GuardRefusalInput>]> = [
+      ["no Unit named", { unit: undefined }],
+      ["no review allowed", { attempt: { ...settled, reviewBudget: { used: 0, limit: 0 } } }],
+      ["not one Unit's step", { stage: "build-and-test" }],
+    ];
+    for (const [label, extra] of none) expect(ops(refusal(extra)), label).toEqual([]);
+    // A record with no Current Stage line reads from the start of the work, as
+    // the jump tool reads it, so a pending stage there is after it too.
+    const noCurrent = state(" ")
+      .replace("- **Current Stage**: functional-design\n", "")
+      .replace("unit-major", "stage-major");
+    expect(ops(unitRefusal(" ", { stateContent: noCurrent, attempt: settled }))).toEqual(["reopen-unit-step"]);
+    const behind = stageMajor
+      .replace("- **Current Stage**: functional-design", "- **Current Stage**: code-generation")
+      .replace("- [-] functional-design", "- [ ] functional-design");
+    expect(ops(refusal({ stage: "functional-design", stateContent: behind }))).toEqual(["restart-stage"]);
+    const team = stageMajor.replace(
+      "- **Construction Iteration**: stage-major",
+      "- **Construction Iteration**: stage-major\n- **Unit Ownership**: team",
     );
+    expect(ops(refusal({ stateContent: team }))).toEqual(["restart-stage"]);
   });
 
   test("every stage-wide reset still offered names what it throws away", () => {
     const reopen = 'throws away every unit\'s finished "functional-design" work';
     const dropAll = "throws away the work every unit has finished";
-    for (const [marker, op, cost] of [
-      ["-", "request-changes", reopen],
-      ["?", "request-changes", reopen],
-      ["R", "redo-jump", dropAll],
-      ["x", "restore-or-jump", dropAll],
+    // A refusal that names no Unit: Request Changes is stage-wide.
+    for (const [marker, op, cost, extra] of [
+      ["-", "request-changes", reopen, { unit: undefined }],
+      ["?", "request-changes", reopen, { unit: undefined }],
+      ["R", "redo-jump", dropAll, {}],
+      ["x", "restore-or-jump", dropAll, {}],
     ] as const) {
-      const refusal = unitRefusal(marker);
+      const refusal = unitRefusal(marker, extra);
       const remedy = refusal.remedies.find((candidate) => candidate.op === op);
       expect(remedy, `${marker} ${op}`).toBeDefined();
       expect(remedy?.action, `${marker} ${op}`).toContain(cost);
       expect(refusal.remedies.map((candidate) => candidate.op)).not.toContain("restart-stage");
     }
-    const unattended = unitRefusal("-", { humanAuthority: { freshTurn: false, unattended: true } });
+    const unattended = unitRefusal("-", { unit: undefined, humanAuthority: { freshTurn: false, unattended: true } });
     expect(unattended.remedies.find((remedy) => remedy.op === "request-changes")?.action)
       .toContain(reopen);
+  });
+
+  test("Request Changes about a named Unit sends back that Unit's step only", () => {
+    const change = "next --stage functional-design --unit beta --change";
+    for (const marker of ["-", "?"] as const) {
+      const remedy = unitRefusal(marker).remedies.find((candidate) => candidate.op === "request-changes");
+      expect(remedy?.action, marker).toContain(change);
+      expect(remedy?.action, marker).toContain("every other unit keeps its finished work");
+      expect(remedy?.action, marker).not.toContain("throws away");
+      expect(remedy?.label).toBe("Request Changes");
+      expect(remedy?.description, marker).not.toContain("throws away");
+      expect(remedy?.interaction).toBe("human-input");
+      expect(remedy?.command).toBeUndefined();
+      expect(remedy?.operation).toBeUndefined();
+    }
+    const unattended = unitRefusal("-", { humanAuthority: { freshTurn: false, unattended: true } });
+    expect(unattended.remedies.find((remedy) => remedy.op === "request-changes")?.action).toContain(change);
+    // The Unit in progress on this step keeps today's stage-wide choice: the
+    // reopen would route the step it is already on.
+    const onTheStep = unitRefusal("-", {
+      stateContent: `${state("-")}- **Active Unit**: beta\n- **Unit Stage**: functional-design\n- **Unit State**: in-progress\n`,
+    });
+    const today = onTheStep.remedies.find((remedy) => remedy.op === "request-changes");
+    expect(today?.action).not.toContain("--change");
+    expect(today?.action).toContain('throws away every unit\'s finished "functional-design" work');
   });
 
   test("stage-major, team, and stage-level refusals keep today's remedies", () => {

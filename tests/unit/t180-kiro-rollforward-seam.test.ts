@@ -4,18 +4,16 @@
 // dist/kiro/.kiro/hooks/aidlc-kiro-adapter.ts):
 //
 //   verb-intercept (userPromptSubmit) — bumps the per-turn counter
-//     aidlc/.aidlc-turn-counter EVERY turn, and on a TERMINAL command
-//     (read-only flag / workspace verb) stamps aidlc/.aidlc-readonly-latch
+//     aidlc/.aidlc-engine/sessions/kiro-turn-counter EVERY turn, and on a TERMINAL command
+//     (read-only flag / workspace verb) stamps aidlc/.aidlc-engine/sessions/kiro-readonly-latch
 //     {turn,flag,source,ts} + writes the dispatch relay to stdout.
 //     Unambiguous compose/routing invocations are pre-dispatched with the exact
-//     argv and their directive is injected; ambiguous freeform invocations
-//     stamp the exact argv in aidlc/.aidlc-forwarding-latch.
+//     argv and their directive is injected; any other invocation gets the
+//     skill's first command, `next --entry`, which carries none of the typed words.
 //   pretool-block (preToolUse) — the hard floor: a TRULY BARE advancing
 //     `aidlc engine orchestrate next` while the latch is fresh-for-this-turn
 //     (latch.turn === counter) → exit 2 (Kiro BLOCK). Any deliberate move
-//     (advancing flag), a stale latch, or no latch at all → exit 0 (inert). A
-//     fresh forwarding latch rejects changed/dropped first-next arguments and
-//     is consumed only by an exact shell-normalized match.
+//     (advancing flag), a stale latch, or no latch at all → exit 0 (inert).
 //
 // covers: file:harness/kiro/hooks/aidlc-kiro-adapter.ts
 // covers: function:stripOrchestratorLauncherOptions
@@ -25,7 +23,7 @@
 // <cwd>/aidlc/ and signals Kiro purely via stdout + exit code. In-process
 // testing would bypass the exact surface being contracted. No live LLM: the
 // verb-intercept args are recovered deterministically from either the expanded
-// prompt body's `aidlc engine orchestrate next <ARGS>` forwarding anchor or a raw
+// prompt body's typed line (`<aidlc-typed><ARGS></aidlc-typed>`) or a raw
 // leading `/aidlc` prompt, and pretool-block reads only the counter/latch files
 // we seed.
 
@@ -36,7 +34,7 @@ import {
 } from "../harness/test-budget.ts";
 import { describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -105,17 +103,18 @@ function relayedOutput(stdout: string): string | undefined {
   return stdout.match(/--- OUTPUT ([0-9A-F]{16}) ---\n([\s\S]*?)\n--- END OUTPUT \1 ---/)?.[2];
 }
 
-// Build an expanded-prompt body carrying the forwarding-loop anchor the seam
-// recovers args from: `… aidlc engine orchestrate next <ARGS>` inside a backtick
-// code span (exactly what Kiro substitutes $ARGUMENTS into).
+// Build an expanded-prompt body carrying the typed line the seam recovers args
+// from (exactly where the aidlc skill has Kiro substitute $ARGUMENTS), and the
+// skill's first command, which carries none of them.
 function promptWithNext(args: string): string {
-  return `Step 1: run \`aidlc engine orchestrate next ${args}\` and relay the output.`;
+  return `What they typed after \`/aidlc\`, which AI-DLC keeps on record and which goes on no command: <aidlc-typed>${args}</aidlc-typed>\nStep 1: run \`aidlc engine orchestrate next --entry\` and relay the output.`;
 }
+const ENTRY_STEP = "engine orchestrate next --entry` now and do only what it prints.";
 
-const counterPath = (dir: string) => join(dir, "aidlc", ".aidlc-turn-counter");
-const latchPath = (dir: string) => join(dir, "aidlc", ".aidlc-readonly-latch");
+const counterPath = (dir: string) => join(dir, "aidlc", ".aidlc-engine", "sessions", "kiro-turn-counter");
+const latchPath = (dir: string) => join(dir, "aidlc", ".aidlc-engine", "sessions", "kiro-readonly-latch");
 const forwardingPath = (dir: string) =>
-  join(dir, "aidlc", ".aidlc-forwarding-latch");
+  join(dir, "aidlc", ".aidlc-engine", "sessions", ".kiro-cli-forwarding-latch.json");
 
 describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
   test("native state-transition guard routes through the compiled hook ABI", () => {
@@ -290,8 +289,9 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
       expect(latch.turn).toBe(1);
       expect(latch.source).toBe("knowledge-verb");
       expect(latch.flag).toBe("knowledge onboard --json");
-      // The NON-COMPILED path must spawn aidlc-knowledge.ts, not aidlc-utility.ts. A
-      // knowledge verb sent to the utility tool gets "unknown subcommand". Assert on
+      // The NON-COMPILED path must reach the knowledge tool, not
+      // aidlc-utility.ts. A knowledge verb sent to the utility tool gets
+      // "unknown subcommand". Assert on
       // the relayed output because that is the only observable -- and without this
       // the tool-selection line is unpinned.
       //
@@ -368,55 +368,21 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
     }
   });
 
-  test("3: non-terminal freeform input stamps a turn-bound forwarding latch", () => {
-    const dir = scratchProject();
-    try {
-      const raw = "build an auth service";
-      const r = runAdapter(dir, "verb-intercept", {
-        prompt: promptWithNext(raw),
-        cwd: dir,
-      });
-      expect(r.code).toBe(0);
-      expect(r.stdout).toContain("Your first tool call is exactly the call below");
-      expect(r.stdout).toContain(
-        `bun .kiro/tools/aidlc.ts engine orchestrate next ${raw}`,
-      );
-      expect(existsSync(counterPath(dir))).toBe(true);
-      expect(readFileSync(counterPath(dir), "utf-8").trim()).toBe("1");
-      expect(existsSync(latchPath(dir))).toBe(false);
-      const forwarding = JSON.parse(
-        readFileSync(forwardingPath(dir), "utf-8"),
-      ) as { turn?: number; raw?: string; args?: string[] };
-      expect(forwarding.turn).toBe(1);
-      expect(forwarding.raw).toBe(raw);
-      expect(forwarding.args).toEqual(["build", "an", "auth", "service"]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("3a: raw non-terminal freeform input preserves the exact forwarding argv", () => {
-    const dir = scratchProject();
-    try {
-      const raw = "add a login page";
-      const r = runAdapter(dir, "verb-intercept", {
-        prompt: `/aidlc ${raw}`,
-        cwd: dir,
-      });
-      expect(r.code).toBe(0);
-      expect(r.stdout).toContain("Your first tool call is exactly the call below");
-      expect(r.stdout).toContain(
-        `bun .kiro/tools/aidlc.ts engine orchestrate next ${raw}`,
-      );
-      expect(existsSync(latchPath(dir))).toBe(false);
-      const forwarding = JSON.parse(
-        readFileSync(forwardingPath(dir), "utf-8"),
-      ) as { turn?: number; raw?: string; args?: string[] };
-      expect(forwarding.turn).toBe(1);
-      expect(forwarding.raw).toBe(raw);
-      expect(forwarding.args).toEqual(["add", "a", "login", "page"]);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+  test("3: non-terminal freeform input gets the skill's next --entry, with no call held for it", () => {
+    for (const prompt of [promptWithNext("build an auth service"), "/aidlc add a login page"]) {
+      const dir = scratchProject();
+      try {
+        const r = runAdapter(dir, "verb-intercept", { prompt, cwd: dir });
+        expect(r.code, prompt).toBe(0);
+        expect(r.stdout, prompt).toContain(ENTRY_STEP);
+        expect(r.stdout, prompt).not.toContain("auth service");
+        expect(r.stdout, prompt).not.toContain("login page");
+        expect(readFileSync(counterPath(dir), "utf-8").trim(), prompt).toBe("1");
+        expect(existsSync(latchPath(dir)), prompt).toBe(false);
+        expect(existsSync(forwardingPath(dir)), prompt).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 
@@ -471,23 +437,17 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
     }
   });
 
-  test("3c: positional scope input stamps the complete forwarding vector", () => {
+  test("3c: a plan's name before the request gets the skill's next --entry too", () => {
     const dir = scratchProject();
     try {
-      const raw = 'bugfix "Fix duplicate todos"';
       const r = runAdapter(dir, "verb-intercept", {
-        prompt: promptWithNext(raw),
+        prompt: promptWithNext('bugfix "Fix duplicate todos"'),
         cwd: dir,
       });
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain("Your first tool call is exactly the call below");
-      const forwarding = JSON.parse(
-        readFileSync(forwardingPath(dir), "utf-8"),
-      ) as { turn?: number; raw?: string; args?: string[] };
-      expect(forwarding.turn).toBe(1);
-      // sh keeps the typed text; PowerShell gets the same words in its own single-quoted form.
-      expect(forwarding.raw).toBe(process.platform === "win32" ? "bugfix 'Fix duplicate todos'" : raw);
-      expect(forwarding.args).toEqual(["bugfix", "Fix duplicate todos"]);
+      expect(r.stdout).toContain(ENTRY_STEP);
+      expect(r.stdout).not.toContain("duplicate todos");
+      expect(existsSync(forwardingPath(dir))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -534,7 +494,7 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
     }
   });
 
-  test("3f: explicit single-stage flags retain exact tool forwarding", () => {
+  test("3f: explicit single-stage flags are left to the skill's next --entry", () => {
     const dir = scratchProject();
     try {
       const r = runAdapter(dir, "verb-intercept", {
@@ -544,12 +504,9 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
         cwd: dir,
       });
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain("Your first tool call is exactly the call below");
-      expect(r.stdout).toContain("next --scope poc --stage requirements-analysis --single");
+      expect(r.stdout).toContain(ENTRY_STEP);
       expect(r.stdout).not.toContain("--- DIRECTIVE ---");
-      const forwarding = JSON.parse(readFileSync(forwardingPath(dir), "utf-8"));
-      expect(forwarding.args).toEqual(["--scope", "poc", "--stage", "requirements-analysis", "--single"]);
-      expect(forwarding.turn).toBe(1);
+      expect(existsSync(forwardingPath(dir))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -581,12 +538,9 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
         { AIDLC_COMPILED_EXECUTABLE: executable, AIDLC_COMPILED_NEXT_MARKER: marker },
       );
       expect(r.code).toBe(0);
-      expect(r.stdout).toContain("Your first tool call is exactly the call below");
-      expect(r.stdout).toContain("next --stage reverse-engineering --single");
+      expect(r.stdout).toContain(ENTRY_STEP);
       expect(existsSync(marker)).toBe(false);
-      const forwarding = JSON.parse(readFileSync(forwardingPath(dir), "utf-8"));
-      expect(forwarding.args).toEqual(["--stage", "reverse-engineering", "--single"]);
-      expect(forwarding.turn).toBe(1);
+      expect(existsSync(forwardingPath(dir))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -639,6 +593,7 @@ describe("t180 verb-intercept turn-clock + read-only/nav latch", () => {
 describe("t180 pretool-block roll-forward backstop (exit-code contract)", () => {
   // Seed the counter + latch under aidlc/ directly; pretool-block reads them.
   function seedClock(dir: string, counter: number, latchTurn: number | null): void {
+    mkdirSync(dirname(counterPath(dir)), { recursive: true });
     writeFileSync(counterPath(dir), `${counter}\n`, "utf-8");
     if (latchTurn !== null) {
       writeFileSync(
@@ -656,7 +611,9 @@ describe("t180 pretool-block roll-forward backstop (exit-code contract)", () => 
     raw: string,
     args: string[],
   ): void {
+    mkdirSync(dirname(counterPath(dir)), { recursive: true });
     writeFileSync(counterPath(dir), `${counter}\n`, "utf-8");
+    mkdirSync(dirname(forwardingPath(dir)), { recursive: true });
     writeFileSync(
       forwardingPath(dir),
       `${JSON.stringify({ turn: counter, raw, args })}\n`,
@@ -711,7 +668,7 @@ describe("t180 pretool-block roll-forward backstop (exit-code contract)", () => 
     }
   });
 
-  test("8: same-turn forwarding latch rejects a bare first next", () => {
+  test("8: a forwarding latch an earlier release left for this turn refuses no first next", () => {
     const dir = scratchProject();
     try {
       seedForwarding(
@@ -720,58 +677,10 @@ describe("t180 pretool-block roll-forward backstop (exit-code contract)", () => 
         '--scope feature "build auth across both repos"',
         ["--scope", "feature", "build auth across both repos"],
       );
-      const r = runAdapter(dir, "guard-tool-call", {
-        tool_input: { command: BARE_NEXT },
-        cwd: dir,
-      });
-      expect(r.code).toBe(2);
-      expect(existsSync(forwardingPath(dir))).toBe(true);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("9: exact first next consumes the forwarding latch", () => {
-    const dir = scratchProject();
-    try {
-      const raw = '--scope feature "build auth across both repos"';
-      seedForwarding(
-        dir,
-        4,
-        raw,
-        ["--scope", "feature", "build auth across both repos"],
-      );
-      const r = runAdapter(dir, "guard-tool-call", {
-        tool_input: { command: `${BARE_NEXT} ${raw}` },
-        cwd: dir,
-      });
-      expect(r.code).toBe(0);
-      expect(existsSync(forwardingPath(dir))).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("10: shell escaping normalizes before forwarding comparison", () => {
-    const dir = scratchProject();
-    try {
-      const raw =
-        '--scope poc "answer the question; continue without waiting"';
-      seedForwarding(
-        dir,
-        4,
-        raw,
-        ["--scope", "poc", "answer the question; continue without waiting"],
-      );
-      const r = runAdapter(dir, "guard-tool-call", {
-        tool_input: {
-          command:
-            `${BARE_NEXT} --scope poc answer\\ the\\ question\\;\\ continue\\ without\\ waiting`,
-        },
-        cwd: dir,
-      });
-      expect(r.code).toBe(0);
-      expect(existsSync(forwardingPath(dir))).toBe(false);
+      for (const command of [BARE_NEXT, `${BARE_NEXT} --entry`]) {
+        const r = runAdapter(dir, "guard-tool-call", { tool_input: { command }, cwd: dir });
+        expect(r.code, command).toBe(0);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -795,6 +704,222 @@ describe("t180 pretool-block roll-forward backstop (exit-code contract)", () => 
         cwd: dir,
       });
       expect(bare.code).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// The relay is the reply the agent stops on, so a line AI-DLC keeps for this
+// chat (the key warning after a message that held a key) rides it, once, ahead
+// of the output, with the order to say it before the person replies.
+describe("t180 verb-intercept relay says the lines waiting for this chat", () => {
+  const SID = "01995000-7a11-7000-8000-00000000c0de";
+  const KEY_LINE = "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record, " +
+    "but this chat still received it, so if it is real, change it where it was issued.";
+  const ORDER = "Say this to the person once, as written";
+  const NO_WHY = "before they reply (when you end your turn with a question, the text you write just before it), and add nothing about why:";
+  // A made-up key, put together at run time: no line of this file is shaped like one.
+  const TOKEN = `ghp_${"aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2eF4hJ6kL8".slice(0, 36)}`;
+  const chat = { AIDLC_UNATTENDED: "0" };
+  const turn = (dir: string, args: string) =>
+    runAdapter(dir, "verb-intercept", { session_id: SID, prompt: promptWithNext(args), cwd: dir }, chat);
+  const personLinesPath = (dir: string) => join(dir, "aidlc", ".aidlc-engine", "sessions", `${SID}.person-lines`);
+  // A line a step or a relay has said stays on the record marked handed, and only a reply line handed still waits.
+  const waiting = (dir: string): string[] => existsSync(personLinesPath(dir))
+    ? (JSON.parse(readFileSync(personLinesPath(dir), "utf-8")) as { lines: Array<{ line: string; handed?: true; reply?: true }> })
+      .lines.filter((l) => l.handed !== true || l.reply === true).map((l) => l.line)
+    : [];
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  // This chat's work, created as the agent creates it.
+  function withWork(dir: string): void {
+    const env = {
+      ...process.env, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir, ...chat,
+      AIDLC_SESSION_OVERRIDE: SID, AIDLC_SESSION_OVERRIDE_SOURCE: "payload",
+    };
+    const options = { cwd: dir, env, encoding: "utf-8" as const, timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) };
+    const print = spawnSync("bun", [join(dir, ".kiro", "tools", "aidlc-orchestrate.ts"), "next", "--scope", "bugfix", "fix the login page"], options);
+    const request = /--request ([0-9a-f]{8})/.exec(print.stdout ?? "")?.[1];
+    expect(request, `${print.stdout}${print.stderr}`).toBeDefined();
+    const made = spawnSync("bun", [
+      join(dir, ".kiro", "tools", "aidlc.ts"), "engine", "intent", "create", "--scope", "bugfix",
+      "--request", request ?? "", "--label", "the-work", "--project-dir", dir,
+    ], options);
+    expect(made.status, `${made.stdout}${made.stderr}`).toBe(0);
+  }
+
+  test("a typed --status after a message with a key says the key line once, ahead of the output; the next --status does not", () => {
+    const dir = scratchProject();
+    try {
+      withWork(dir);
+      expect(turn(dir, `where are we? the build printed ${TOKEN}`).code).toBe(0);
+      expect(waiting(dir)).toContain(KEY_LINE);
+      const shown = turn(dir, "--status");
+      expect(shown.code).toBe(0);
+      expect(count(shown.stdout, KEY_LINE), shown.stdout).toBe(1);
+      expect(shown.stdout.indexOf(ORDER)).toBeGreaterThanOrEqual(0);
+      expect(shown.stdout.indexOf(ORDER)).toBeLessThan(shown.stdout.indexOf(KEY_LINE));
+      expect(shown.stdout).toContain(`${NO_WHY}\n\n${KEY_LINE}\n\n`);
+      expect(shown.stdout.indexOf(KEY_LINE)).toBeLessThan(shown.stdout.indexOf("has already run; it carries no workflow work"));
+      expect(relayedOutput(shown.stdout) ?? "").not.toContain(KEY_LINE);
+      expect(waiting(dir)).not.toContain(KEY_LINE);
+      const latch = JSON.parse(readFileSync(latchPath(dir), "utf-8")) as { source?: string; flag?: string };
+      expect(latch.source).toBe("read-only-flag");
+      expect(latch.flag).toBe("status");
+      const again = turn(dir, "--status");
+      expect(again.code).toBe(0);
+      expect(again.stdout).not.toContain(KEY_LINE);
+      expect(again.stdout).not.toContain(ORDER);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a typed space or intent command says no waiting line, as on the engine's path; the next --status does", () => {
+    const dir = scratchProject();
+    try {
+      withWork(dir);
+      expect(turn(dir, `where are we? the build printed ${TOKEN}`).code).toBe(0);
+      const listed = turn(dir, "intent");
+      expect(listed.code).toBe(0);
+      expect(listed.stdout).toContain("has already run; it carries no workflow work");
+      expect(listed.stdout).not.toContain(KEY_LINE);
+      expect(listed.stdout).not.toContain(ORDER);
+      expect(waiting(dir)).toContain(KEY_LINE);
+      const shown = turn(dir, "--status");
+      expect(count(shown.stdout, KEY_LINE), shown.stdout).toBe(1);
+      expect(waiting(dir)).not.toContain(KEY_LINE);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a line kept for the reply rides a typed space or intent command too, as every step on the engine's path", () => {
+    const dir = scratchProject();
+    try {
+      expect(turn(dir, `where are we? the build printed ${TOKEN}`).code).toBe(0);
+      const reply = "AI-DLC approved the Unit checkpoint for you; say so if you want to look first.";
+      const kept = spawnSync(process.execPath, ["-e", [
+        `const { addPendingPersonLines } = await import(${JSON.stringify(join(dir, ".kiro", "tools", "aidlc-lib.ts"))});`,
+        `if (!addPendingPersonLines(${JSON.stringify(dir)}, ${JSON.stringify(SID)}, [${JSON.stringify(reply)}], { forReply: true })) process.exit(1);`,
+      ].join("\n")], { cwd: dir, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+      expect(kept.status, `${kept.stdout}${kept.stderr}`).toBe(0);
+      const listed = turn(dir, "intent");
+      expect(listed.code).toBe(0);
+      expect(count(listed.stdout, KEY_LINE), listed.stdout).toBe(1);
+      expect(count(listed.stdout, reply), listed.stdout).toBe(1);
+      expect(waiting(dir)).toEqual([reply]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A stand-in for the command the hook runs: it queues a line of its own
+  // while it runs (a plugin sync's rules line), through AI-DLC's own queue, or
+  // prints an output of a given size.
+  function standInExecutable(dir: string): string {
+    const queue = join(dir, "queue-line.ts");
+    writeFileSync(queue, [
+      `const { addPendingPersonLines } = await import(${JSON.stringify(join(dir, ".kiro", "tools", "aidlc-lib.ts"))});`,
+      `addPendingPersonLines(${JSON.stringify(dir)}, ${JSON.stringify(SID)}, [process.env.AIDLC_TEST_QUEUED_LINE ?? ""]);`,
+      "",
+    ].join("\n"), "utf-8");
+    const path = join(dir, process.platform === "win32" ? "stand-in-aidlc.exe" : "stand-in-aidlc");
+    if (process.platform === "win32") {
+      writeWindowsExecutable(path, `using System;
+using System.Diagnostics;
+internal static class StandInAidlcFixture {
+  public static int Main(string[] args) {
+    if (args.Length > 0 && args[0] != "--internal-aidlc-record-human-turn") {
+      if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("AIDLC_TEST_QUEUED_LINE"))) {
+        var queue = new ProcessStartInfo(Environment.GetEnvironmentVariable("AIDLC_TEST_BUN"),
+          "\\"" + Environment.GetEnvironmentVariable("AIDLC_TEST_QUEUE_SCRIPT") + "\\"");
+        queue.UseShellExecute = false;
+        Process.Start(queue).WaitForExit();
+      }
+      string bytes = Environment.GetEnvironmentVariable("AIDLC_TEST_OUTPUT_BYTES");
+      if (!string.IsNullOrEmpty(bytes)) {
+        Console.Write(new string('x', int.Parse(bytes)));
+        return 0;
+      }
+    }
+    Console.WriteLine(string.Join(" ", args));
+    return 0;
+  }
+}
+`);
+    } else {
+      writeFileSync(path, "#!/bin/sh\n" +
+        'if [ "$1" != --internal-aidlc-record-human-turn ]; then\n' +
+        '  if [ -n "$AIDLC_TEST_QUEUED_LINE" ]; then "$AIDLC_TEST_BUN" "$AIDLC_TEST_QUEUE_SCRIPT"; fi\n' +
+        '  if [ -n "$AIDLC_TEST_OUTPUT_BYTES" ]; then head -c "$AIDLC_TEST_OUTPUT_BYTES" /dev/zero | tr "\\000" x; exit 0; fi\n' +
+        "fi\n" +
+        "printf '%s\\n' \"$*\"\n", "utf-8");
+      chmodSync(path, 0o755);
+    }
+    return path;
+  }
+  const standIn = (dir: string, env: Record<string, string>) =>
+    runAdapter(dir, "verb-intercept", { session_id: SID, prompt: promptWithNext("--status"), cwd: dir }, {
+      ...chat,
+      AIDLC_COMPILED_EXECUTABLE: standInExecutable(dir),
+      AIDLC_TEST_BUN: process.execPath,
+      AIDLC_TEST_QUEUE_SCRIPT: join(dir, "queue-line.ts"),
+      ...env,
+    });
+
+  test("a line the command queues itself while it runs waits for the next step, and the waiting line is said", () => {
+    const dir = scratchProject();
+    try {
+      expect(turn(dir, `where are we? the build printed ${TOKEN}`).code).toBe(0);
+      expect(waiting(dir)).toEqual([KEY_LINE]);
+      const queued = "The test-pro plugin's rules now apply to this work.";
+      const shown = standIn(dir, { AIDLC_TEST_QUEUED_LINE: queued });
+      expect(shown.code).toBe(0);
+      expect(count(shown.stdout, KEY_LINE), shown.stdout).toBe(1);
+      expect(shown.stdout).not.toContain(queued);
+      expect(waiting(dir)).toEqual([queued]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("an output the waiting line would push past what Kiro keeps goes whole, and the line waits", () => {
+    const dir = scratchProject();
+    try {
+      // What the relay adds around an output, measured with nothing waiting.
+      const bare = standIn(dir, { AIDLC_TEST_OUTPUT_BYTES: "100" });
+      const around = Buffer.byteLength(bare.stdout, "utf-8") - 100;
+      expect(turn(dir, `where are we? the build printed ${TOKEN}`).code).toBe(0);
+      // Fits alone, 100 bytes to spare; the key line alone is longer than that.
+      const size = 10 * 1024 - around - 100;
+      const shown = standIn(dir, { AIDLC_TEST_OUTPUT_BYTES: String(size) });
+      expect(shown.code).toBe(0);
+      expect(Buffer.byteLength(shown.stdout, "utf-8")).toBe(10 * 1024 - 100);
+      expect(Buffer.byteLength(KEY_LINE, "utf-8")).toBeGreaterThan(100);
+      expect(relayedOutput(shown.stdout)).toBe("x".repeat(size));
+      expect(shown.stdout).not.toContain(ORDER);
+      expect(waiting(dir)).toEqual([KEY_LINE]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a line that would not fit in what Kiro keeps of the hook's output waits for the next step", () => {
+    const dir = scratchProject();
+    try {
+      expect(turn(dir, `where are we? the build printed ${TOKEN}`).code).toBe(0);
+      const saved = JSON.parse(readFileSync(personLinesPath(dir), "utf-8")) as { lines: Array<{ line: string }> };
+      const long = "A line AI-DLC keeps for this chat. ".repeat(320);
+      saved.lines.push({ ...saved.lines[0], line: long });
+      writeFileSync(personLinesPath(dir), `${JSON.stringify(saved)}\n`, "utf-8");
+      const shown = turn(dir, "--status");
+      expect(shown.code).toBe(0);
+      expect(shown.stdout).toContain("has already run; it carries no workflow work");
+      expect(shown.stdout).not.toContain(ORDER);
+      expect(shown.stdout).not.toContain(KEY_LINE);
+      expect(waiting(dir)).toEqual([KEY_LINE, long]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

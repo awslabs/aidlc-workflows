@@ -101,8 +101,8 @@ outputs: requirements.md, requirements-analysis-questions.md, traceability.json 
   returns `matches` instead: offer them as a numbered pick, quoting each path
   as data, write the chosen path to the same file, and run it again. With none
   it says so: ask the user for the path.
-- For a PDF or Word file the user named, write its path the same way and run
-  the fixed command
+- For a PDF, Word or Excel file the user named, write its path the same way and
+  run the fixed command
   `bun {{HARNESS_DIR}}/tools/aidlc-utility.ts document-input --onboard`
   instead. It copies the file into the active space's `knowledge/documents/`
   folder, adds it to the knowledge base, and returns its `document_id`, an
@@ -127,11 +127,6 @@ Assess the user's request for:
 - **Complexity**: Simple, standard, complex
 
 ### Step 3: Determine Depth
-
-Based on complexity assessment:
-- **Minimal**: Clear request, narrow scope, well-understood domain
-- **Standard**: Moderate scope, some unknowns, multiple stakeholders
-- **Comprehensive**: Large scope, significant unknowns, complex domain
 
 ### Step 4: Assess Current Requirements
 
@@ -165,9 +160,9 @@ know.
 
 PROACTIVE: Always generate clarifying questions unless requirements are exceptionally clear and complete across all six dimensions.
 
-Create `<record>/inception/requirements-analysis/requirements-analysis-questions.md` using the [Answer]: tag format from stage-protocol.md. Include context-appropriate questions with A-E options. Every ordinary clarifying question MUST end with `X. Other (please specify)` as the final option; the later Consolidated Summary Confirmation is the unlettered exception. Leave all [Answer]: tags blank.
+Create `<record>/inception/requirements-analysis/requirements-analysis-questions.md` using the [Answer]: tag format from stage-protocol.md. Include context-appropriate questions with {{OPTION_LETTERS}} options. Every ordinary clarifying question MUST end with `X. Other (please specify)` as the final option; the later Consolidated Summary Confirmation is the unlettered exception. Leave all [Answer]: tags blank.
 
-Then follow the unified question flow from stage-protocol.md section 3: offer the user a choice between guided (interactive) and self-guided (file edit) modes. In either case, ensure all answers are written to the file before proceeding.
+Then follow the unified question flow from stage-protocol.md section 3.
 
 ### Step 7: Collect and Analyze Answers
 
@@ -176,7 +171,7 @@ After all answers are collected:
 2. Confirm ALL `[Answer]:` tags are filled in. If any are blank, present the unanswered questions as structured questions and write answers back. Do NOT proceed with partial answers.
 3. Then proceed with ambiguity detection and contradiction analysis on the full answer set.
 
-- MANDATORY ambiguity detection: scan ALL responses for vague language ("mix of", "not sure", "depends", "probably", "maybe")
+- MANDATORY ambiguity detection: scan ALL responses for vague language ("mix of", "not sure", "depends")
 - Check for contradictions between answers
 - Identify missing details needed for requirements generation
 
@@ -185,46 +180,11 @@ After all answers are collected:
 If ANY ambiguity, vagueness, or contradictions found in Step 7:
 - Create follow-up questions targeting the specific ambiguities
 - Resolve all ambiguities before proceeding
-- When in doubt, ask. Incomplete answers lead to poor designs.
+- Incomplete answers lead to poor designs.
 
 ### Step 9: Confirm the Consolidated Summary
 
 This step applies only when `directive.ceremony.summary_confirmation === "on"`. When it is `"off"`, proceed directly to Step 10 with no summary-confirmation prompt, entry, or receipt.
-
-MANDATORY PRE-GENERATION STOP when enabled: After every original and follow-up answer is
-filled, append or update a `## Consolidated Summary Confirmation` entry in
-`<record>/inception/requirements-analysis/requirements-analysis-questions.md`.
-The entry MUST contain:
-
-- An unordered bullet list summarizing every answer (never number these summary
-  items; the following structured question starts its own response keys at 1)
-- `Does this all look correct before I generate the requirements artifact?`
-- `Looks correct` and `Request changes` options
-- A blank `[Answer]:` tag
-
-Before presenting it, record the prompt with the checkpoint flags; a plain
-`decision` or `answer` is an ordinary question and never counts:
-
-```bash
-{{INVOKE}} engine log decision --stage requirements-analysis --checkpoint summary-confirmation --questions-file "<this questions-file path>" --decision "Does this all look correct before I generate the requirements artifact?" --options "Looks correct,Request changes"
-```
-
-Present that prompt as a structured question using the
-`Looks correct` / `Request changes` options from `stage-protocol.md`, then end
-the turn and wait for the user's response. After they respond, fill the
-confirmation `[Answer]:` with their exact choice, then record the receipt:
-
-```bash
-{{INVOKE}} engine log answer --stage requirements-analysis --checkpoint summary-confirmation --questions-file "<this questions-file path>" --details '<Looks correct or Request changes>'
-```
-
-If the user requests changes and their reply already says what should
-change, those words are the feedback. Otherwise ask **"What should change?"**
-and end the turn again, and do not update any answer until the user supplies
-that feedback. Then record the feedback, update the affected answers, reset the
-confirmation `[Answer]:` to blank, and repeat this step. Do NOT create
-`requirements.md` until the confirmation entry contains the user's explicit
-`Looks correct` answer and the receipt command succeeds.
 
 ### Step 10: Generate Requirements
 
@@ -313,6 +273,6 @@ Upstream targets: `intent-statement`, `scope-document`, `business-overview`, `ar
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

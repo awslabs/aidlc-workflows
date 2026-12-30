@@ -1,4 +1,5 @@
-// UserPromptSubmit hook: record a HUMAN_TURN event (human-presence gate).
+// UserPromptSubmit and question-box PostToolUse hook: record a HUMAN_TURN event
+// (human-presence gate).
 //
 // On every real human prompt, append a HUMAN_TURN event to the active intent's
 // audit shard (the state machine's own append-only ledger). The approval /
@@ -7,11 +8,14 @@
 // started). The hook records presence and order;
 // it does not authenticate who launched the dispatcher.
 //
-// Presence remains the gate signal; the prompt payload also answers the single
-// active protected challenge (plan, verification command, policy, or checkpoint).
-// The hook records the person's message whole and applies nothing: a setting
-// typed as a flag is the agent's to read and the setter's to apply, once the
-// agent runs the command `next` names.
+// Presence remains the gate signal; the reply is also kept as the reply to the
+// engine's open question (the code plan, a verification command, a policy, a
+// checkpoint, guard recovery), with no choice read from its words: the agent
+// reads it and records the choice through the question's own command. Only a
+// pick in a question box, the host's own structure, is recorded as a choice
+// here, and a legacy Kiro IDE window's nonce label, its one way to pick. The hook records the person's message whole, as typed, and applies
+// nothing: a setting typed as a flag is the agent's to read and the setter's to
+// apply, once the agent runs the command `next` names.
 // appendAuditEntryUnlocked uses the workflow selection enterHookWorkflow pins
 // for this chat. No workflow state means nothing to gate, so the hook skips
 // ledger writes (same self-gate as aidlc-session-start.ts) - otherwise every
@@ -71,14 +75,14 @@ import {
   freshReviewReceipts,
   getField,
   hookStandsOutside,
+  isolatedRunWithoutWork,
+  selectedRecordIsFinished,
   hostEnvelopeTurnText,
-  clearPlanApprovalChallenge,
   planApprovalChallengeRelativePath,
-  protectedQuestionRelativePath,
-  withdrawProtectedQuestions,
   COMMAND_TURN_REPLY,
+  OPEN_QUESTION_FIELD,
+  clearEngineAskMark,
   consumeSharedDirectiveAsk,
-  forgetGateWords,
   hookContextLine,
   hooksHealthDir,
   hostTemplateOrigin,
@@ -93,17 +97,18 @@ import {
   sortAttemptEvents,
   splitKiroCommandArgs,
   stateFilePath,
-  stripRecommendedDecorator,
   suppliedTurnOrigin,
   swarmWorkerWorktreeMeta,
   terminalCommandRelay,
   type TurnOrigin,
   validSessionId,
   withAuditLock,
+  withTypedSpacing,
   writeProjectHookStatusFile,
 } from "../tools/aidlc-lib.ts";
-import { appendAuditEntryUnlocked } from "../tools/aidlc-audit.ts";
-import { aidlcToolInvocation } from "../tools/aidlc-runtime-paths.ts";
+import { appendAuditEntryUnlocked, maskSecretShapes, saySecretMaskedOnce } from "../tools/aidlc-audit.ts";
+import { aidlcToolInvocation, runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
+import { readStdinText } from "../tools/aidlc-stdin.ts";
 import { normalizeRetiredGuardPolicyField } from "../tools/aidlc-guard-switch.ts";
 import {
   type PlanApprovalPickerQuestion,
@@ -111,12 +116,21 @@ import {
   recordProtectedHumanResponse,
 } from "../tools/aidlc-testing-posture.ts";
 import {
-  engineQuestionHoldsReplies,
+  gateNoticeBoxShown,
+  handedEngineQuestion,
   notePlanApprovalAskReply,
-  notePlanApprovalFileAnswer,
+  openEngineQuestion,
+  planApprovalTakesReplies,
+  planQuestionBoxAsAsked,
 } from "../tools/aidlc-plan-approval-ask.ts";
-import { aidlcEntryWords, isAidlcCommandPrompt } from "../tools/aidlc-reply-reader.ts";
-import { MESSAGE_PICKER_MAX_CHARS, MESSAGE_TEXT_MAX_CHARS, saveMessage, type StoredMessage } from "../tools/aidlc-message-store.ts";
+import { updateCommitAskedMark } from "../tools/aidlc-unit-teams.ts";
+import { claudeTurnKey, noteClaudeTurnPending } from "../tools/aidlc-claude-turn-origin.ts";
+import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
+import { openPlanQuestion } from "../tools/aidlc-question-store.ts";
+import { clearRefusalStreak } from "../tools/aidlc-refusal-streak.ts";
+import { boxQuestionId, QUESTION_ID_FIELD, turnQuestionFields } from "../tools/aidlc-questions.ts";
+import { aidlcEntryWords, isAidlcCommandPrompt, recommendedChoices } from "../tools/aidlc-reply-reader.ts";
+import { MESSAGE_PICKER_MAX_CHARS, MESSAGE_TEXT_MAX_CHARS, type NewMessage, saveMessage } from "../tools/aidlc-message-store.ts";
 
 // The one parse of a typed line, for the message record (aidlc-message-store.ts)
 // and for the turn's Reply mark: flags are syntax, read by the engine's own
@@ -129,7 +143,7 @@ import { MESSAGE_PICKER_MAX_CHARS, MESSAGE_TEXT_MAX_CHARS, saveMessage, type Sto
 // AIDLC and no reply to an open question; any line with words after the entry
 // ("/aidlc approve the plan", "/aidlc --guard-policy off approve the plan") is a
 // reply the agent may record. Nothing here reads what the words mean.
-interface MessageParse extends Pick<StoredMessage, "words" | "settings" | "route"> {
+interface MessageParse extends Pick<NewMessage, "words" | "settings" | "route"> {
   command: boolean;
 }
 
@@ -148,6 +162,8 @@ async function messageParse(typedPrompt: string): Promise<MessageParse> {
     if (flags.parseError) return { words, settings: [], route, command: true };
     // What they said, not what the engine acts on: a flag-shaped token `next`
     // does not take is still one of their words (personWords in the parse).
+    // The parse joins the words with one space; the record keeps the spacing
+    // they typed between them.
     const said = (flags.personWords ?? flags.intent)?.trim() || null;
     const modifiers = typedSettingModifiers(flags);
     const routed = {
@@ -165,7 +181,7 @@ async function messageParse(typedPrompt: string): Promise<MessageParse> {
     const routes = routed.newIntent || routed.scope !== null || routed.projectType !== null ||
       routed.skip.length > 0 || routed.add.length > 0;
     return {
-      words: said,
+      words: said === null ? null : withTypedSpacing(said, entryWords),
       settings: modifiers.map((modifier) => {
         const space = modifier.indexOf(" ");
         return { key: modifier.slice(0, space), value: modifier.slice(space + 1) };
@@ -221,6 +237,10 @@ function extractResponseText(value: unknown): string {
     const text = extractResponseText(record[key]);
     if (text) return text;
   }
+  // A question box's result: the person's picks are under `answers`. The
+  // questions Claude Code echoes beside them are the box's own words, so a box
+  // submitted with nothing picked is no text, never its first question.
+  if ("answers" in record) return "";
   for (const entry of Object.values(record)) {
     const text = extractResponseText(entry);
     if (text) return text;
@@ -372,12 +392,64 @@ function stoppedReviewNote(projectDir: string): string | null {
   return null;
 }
 
-// The words a person typed into a single-choice picker's free-text field. A
-// pick of one of the offered labels is the conductor's wording, not theirs.
-function pickerFreeText(text: string, picker: PlanApprovalPickerQuestion | undefined): string {
-  if (!picker || !text || picker.severalPicks || picker.options === null) return "";
-  const typed = stripRecommendedDecorator(text).toLowerCase();
-  return picker.options.some((label) => stripRecommendedDecorator(label).toLowerCase() === typed) ? "" : text;
+// The questions a question box asked, as the tool's input lists them.
+function boxQuestions(toolInput: unknown): unknown[] {
+  return toolInput !== null && typeof toolInput === "object" &&
+      Array.isArray((toolInput as Record<string, unknown>).questions)
+    ? (toolInput as { questions: unknown[] }).questions
+    : [];
+}
+
+// The answers a question box carried back (the adapter's raw box, or the
+// tool's own result), keyed as the host keys them; null when it holds none the
+// hook can read.
+function boxAnswers(response: unknown): Record<string, unknown> | null {
+  let value = response;
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return null; }
+  }
+  const answers = value !== null && typeof value === "object" ? (value as Record<string, unknown>).answers : null;
+  return answers !== null && typeof answers === "object" && !Array.isArray(answers)
+    ? answers as Record<string, unknown>
+    : null;
+}
+
+// Where a question's answer is: Claude Code keys answers by the question text,
+// Codex by the question id. Null when the box carried none for it.
+function answerKey(question: Record<string, unknown>, answers: Record<string, unknown>): string | null {
+  if (typeof question.id === "string" && question.id in answers) return question.id;
+  return typeof question.question === "string" && question.question in answers ? question.question : null;
+}
+
+// A box that asked several questions, each read as a box asking it alone would
+// be: its words, its choices, whether it takes several picks, and the reply the
+// person gave it (null when they left it blank). The engine's plan question
+// keeps its own reply from here, never another question's
+// (notePlanApprovalAskReply). Undefined for a box of one question.
+function questionsAlone(
+  toolInput: unknown,
+  toolResponse: unknown,
+  pickerReply: unknown,
+): PlanApprovalPickerQuestion["questions"] {
+  const asked = boxQuestions(toolInput);
+  if (asked.length < 2) return undefined;
+  // The reply from where pickerReplies reads it (the adapter's raw box first),
+  // taken as a box of one takes it (its first pick, a Codex note left out); the
+  // picks from where carriesSeveralPicks reads them (the tool's own result).
+  const replies = boxAnswers(pickerReply ?? toolResponse) ?? {};
+  const picks = boxAnswers(toolResponse) ?? {};
+  return asked.map((entry) => {
+    const question = entry !== null && typeof entry === "object" ? entry as Record<string, unknown> : {};
+    const alone = { questions: [entry] };
+    const replyKey = answerKey(question, replies);
+    const pickKey = answerKey(question, picks);
+    return {
+      question: extractQuestionText(alone),
+      options: extractOptionLabels(alone),
+      severalPicks: carriesSeveralPicks(alone, { answers: pickKey === null ? {} : { [pickKey]: picks[pickKey] } }),
+      reply: (replyKey === null ? "" : extractResponseText(replies[replyKey])) || null,
+    };
+  });
 }
 
 // What a question box carried back, one entry per question it asked: the
@@ -404,11 +476,8 @@ function pickerReplies(
     const payload = JSON.parse(input) as {
       tool_input?: unknown; toolInput?: unknown; tool_response?: unknown; toolResponse?: unknown; picker_reply?: unknown;
     };
-    let response = payload.picker_reply ?? payload.tool_response ?? payload.toolResponse;
-    if (typeof response === "string") response = JSON.parse(response);
-    const answers = response !== null && typeof response === "object" ? (response as Record<string, unknown>).answers : null;
-    if (answers === null || typeof answers !== "object" || Array.isArray(answers)) return { entries: [], cut };
-    const picks = answers as Record<string, unknown>;
+    const picks = boxAnswers(payload.picker_reply ?? payload.tool_response ?? payload.toolResponse);
+    if (picks === null) return { entries: [], cut };
     const replyOf = (value: unknown): string | null => {
       const chosen = value !== null && typeof value === "object" && !Array.isArray(value)
         ? (value as Record<string, unknown>).answers
@@ -418,20 +487,12 @@ function pickerReplies(
         .join(", ");
       return reply === "" ? null : kept(reply);
     };
-    const toolInput = payload.tool_input ?? payload.toolInput;
-    const asked = toolInput !== null && typeof toolInput === "object" &&
-        Array.isArray((toolInput as Record<string, unknown>).questions)
-      ? (toolInput as { questions: unknown[] }).questions
-      : [];
     const entries: Array<{ question: string; reply: string | null }> = [];
     const used = new Set<string>();
-    for (const entry of asked) {
+    for (const entry of boxQuestions(payload.tool_input ?? payload.toolInput)) {
       const question = entry !== null && typeof entry === "object" ? entry as Record<string, unknown> : {};
       if (typeof question.question !== "string") continue;
-      // Claude Code keys answers by the question text, Codex by the question id.
-      const key = typeof question.id === "string" && question.id in picks
-        ? question.id
-        : question.question in picks ? question.question : null;
+      const key = answerKey(question, picks);
       if (key !== null) used.add(key);
       entries.push({ question: kept(question.question), reply: key === null ? null : replyOf(picks[key]) });
     }
@@ -444,6 +505,29 @@ function pickerReplies(
   } catch {
     return { entries: [], cut };
   }
+}
+
+// The choices each question of a question box offered, keyed by the question
+// as shown, for the record. A question whose choices the hook cannot read is
+// left out.
+function pickerOptions(input: string): Map<string, string[]> {
+  const options = new Map<string, string[]>();
+  try {
+    const payload = JSON.parse(input) as { tool_input?: unknown; toolInput?: unknown };
+    const toolInput = payload.tool_input ?? payload.toolInput;
+    const asked = toolInput !== null && typeof toolInput === "object" &&
+        Array.isArray((toolInput as Record<string, unknown>).questions)
+      ? (toolInput as { questions: unknown[] }).questions
+      : [];
+    for (const entry of asked) {
+      const question = entry !== null && typeof entry === "object" ? (entry as Record<string, unknown>).question : null;
+      const labels = extractOptionLabels(entry);
+      if (typeof question === "string" && labels !== null) options.set(question, labels);
+    }
+  } catch {
+    // A payload that does not parse offers nothing to record.
+  }
+  return options;
 }
 
 // Every pick a picker reply reports, in its order: one label per question, or
@@ -506,7 +590,14 @@ async function helpRelay(typedPrompt: string, projectDir: string, sessionId: str
 async function run(input: string): Promise<number> {
   const notes: string[] = [];
   const forThePerson: Array<() => void> = [];
-  const handover: { help: string | null } = { help: null };
+  // Besides the notes, respond hands back the help line and the event the host
+  // fired: a host takes a hook's context only under its own event (a box
+  // answer's line named UserPromptSubmit is dropped on Claude Code). And, for an
+  // adapter that asked for it (wants_first_step_note), the first-step note in
+  // its own key, which it says its own way (opencode).
+  const handover: {
+    help: string | null; event: "UserPromptSubmit" | "PostToolUse"; firstStepNote: string | null;
+  } = { help: null, event: "UserPromptSubmit", firstStepNote: null };
   try {
     return await respond(input, notes, forThePerson, handover);
   } finally {
@@ -520,18 +611,29 @@ async function run(input: string): Promise<number> {
     if (handover.help !== null && [...notes, handover.help].join("\n").length <= PROMPT_CONTEXT_MAX_CHARS) {
       notes.push(handover.help);
     }
-    if (notes.length > 0) process.stdout.write(hookContextLine("UserPromptSubmit", notes.join("\n")));
+    if (notes.length > 0 || handover.firstStepNote !== null) {
+      process.stdout.write(hookContextLine(handover.event, notes.join("\n"), { firstStepNote: handover.firstStepNote ?? undefined }));
+    }
   }
 }
 
 async function respond(
-  input: string,
+  received: string,
   notes: string[],
   forThePerson: Array<() => void>,
-  handover: { help: string | null },
+  handover: { help: string | null; event: "UserPromptSubmit" | "PostToolUse"; firstStepNote: string | null },
 ): Promise<number> {
 try {
   const projectDir = resolveProjectDirFromHook(import.meta.url);
+  // Claude Code's box for the code plan question showed the plan's lines under
+  // the agent's question (planQuestionBoxInput); everything below reads the box
+  // as the agent asked it.
+  const input = runtimeHarnessName() === "claude" ? planQuestionBoxAsAsked(projectDir, received) : received;
+  // Before the turn moves the kept lines on (gateNoticeBoxShown).
+  gateNoticeBoxShown(projectDir, received);
+  // A turn Claude Code started itself before this one is settled first, so
+  // nothing below reads it as the person's (aidlc-claude-turn-origin.ts).
+  settleClaudeTurnsFirst(projectDir);
   let sessionId = "";
   let promptSubmitted = false;
   let humanResponseText = "";
@@ -545,15 +647,24 @@ try {
   // harness reports it under, so it pairs only with the recorded question.
   let pickerQuestion: PlanApprovalPickerQuestion | undefined;
   let pickerUnanswered = false;
-  // Every pick a picker reply carried, for the record (pickerAnswerNote).
+  // Every pick a picker reply carried, for the record.
   let picked: string[] = [];
   // Who sent this turn. An adapter that read its host's own signals says so in
   // `origin`; Claude Code's transcript is read here; anything unknown is a
   // person (kiroTurnOrigin, claudeTranscriptOrigin in aidlc-lib.ts).
   let turnOrigin: TurnOrigin = { kind: "person" };
+  // Claude Code's key for a turn recorded as the person's only because nothing
+  // said otherwise yet: settleClaudeTurns reads the turn's own row by it.
+  let claudeKey: { transcript: string; promptId: string } | null = null;
   // An adapter whose own prompt hook runs a command the person typed and hands
   // the agent its output (Kiro's) says so; the help is then left to it.
   let relaysTerminalOutput = false;
+  // An adapter whose host may show the person this hook's context line says
+  // so; the message-id line is then left to the steps of `next`.
+  let contextMayReachPerson = false;
+  // An adapter that says the first-step note its own way asks for it in its
+  // own key (opencode); no other output changes.
+  let wantsFirstStepNote = false;
   try {
     const parsed = JSON.parse(input) as {
       hook_event_name?: unknown;
@@ -574,8 +685,12 @@ try {
       prompt_id?: unknown;
       transcript_path?: unknown;
       relays_terminal_output?: unknown;
+      context_may_reach_person?: unknown;
+      wants_first_step_note?: unknown;
     };
     relaysTerminalOutput = parsed.relays_terminal_output === true;
+    contextMayReachPerson = parsed.context_may_reach_person === true;
+    wantsFirstStepNote = parsed.wants_first_step_note === true;
     if (typeof parsed.session_id === "string") sessionId = validSessionId(parsed.session_id.trim()) ?? "";
     questionText = extractQuestionText(parsed.tool_input ?? parsed.toolInput);
     // A host that wraps the person's turn in its own context (Kiro Crew) hands
@@ -586,16 +701,19 @@ try {
     const prompt = ownTurn(parsed.prompt);
     const userPrompt = ownTurn(parsed.user_prompt);
     const message = ownTurn(parsed.message);
-    for (const candidate of [
-      prompt,
-      userPrompt,
-      message,
-      parsed.tool_response,
-      parsed.toolResponse,
-    ]) {
-      const extracted = extractResponseText(candidate);
-      if (extracted) {
-        humanResponseText = extracted;
+    // What the person typed is kept as they typed it, whatever it looks like;
+    // only a question box's payload (the host's own structure) is unwrapped.
+    for (const typed of [prompt, userPrompt, message]) {
+      const text = typeof typed === "string" ? typed.trim() : extractResponseText(typed);
+      if (text) {
+        humanResponseText = text;
+        break;
+      }
+    }
+    for (const payload of humanResponseText ? [] : [parsed.tool_response, parsed.toolResponse]) {
+      const text = extractResponseText(payload);
+      if (text) {
+        humanResponseText = text;
         break;
       }
     }
@@ -620,9 +738,13 @@ try {
       // `severalPicks` keep reading `tool_response`/`toolResponse`: in the raw
       // Codex box a note the person added is a second answer beside their
       // pick, which is still one pick.
+      handover.event = "PostToolUse";
       const pickerResult = parsed.picker_reply ?? parsed.tool_response ?? parsed.toolResponse;
       pickerUnanswered = emptyPickerResult(pickerResult);
       picked = pickerUnanswered ? [] : pickedLabels(parsed.tool_response ?? parsed.toolResponse);
+      const several = questionsAlone(
+        parsed.tool_input ?? parsed.toolInput, parsed.tool_response ?? parsed.toolResponse, parsed.picker_reply,
+      );
       pickerQuestion = {
         question: questionText,
         options: extractOptionLabels(parsed.tool_input ?? parsed.toolInput),
@@ -630,6 +752,7 @@ try {
           parsed.tool_input ?? parsed.toolInput,
           parsed.tool_response ?? parsed.toolResponse,
         ),
+        ...(several !== undefined ? { questions: several } : {}),
       };
     }
     const supplied = suppliedTurnOrigin(parsed.origin);
@@ -637,11 +760,14 @@ try {
       turnOrigin = supplied;
     } else if (promptSubmitted && typedPrompt && typeof parsed.transcript_path === "string") {
       // Claude Code hands its transcript to the hook: its row for this prompt
-      // names who started the turn. With no row, only the whole notice
-      // sentence counts as the host's.
-      turnOrigin = claudeTranscriptOrigin(parsed.transcript_path, parsed.prompt_id, typedPrompt) ??
-        hostTemplateOrigin(typedPrompt, CLAUDE_HOST_TEMPLATES) ??
-        { kind: "person" };
+      // names who started the turn. With no row (Claude Code writes it only
+      // after this hook returns), only the host's whole notice or message block
+      // counts as the host's here, and the turn is settled from its row at the
+      // next engine entry (aidlc-claude-turn-origin.ts).
+      const decided = claudeTranscriptOrigin(parsed.transcript_path, parsed.prompt_id, typedPrompt) ??
+        hostTemplateOrigin(typedPrompt, CLAUDE_HOST_TEMPLATES);
+      turnOrigin = decided ?? { kind: "person" };
+      if (decided === null) claudeKey = claudeTurnKey(parsed.transcript_path, parsed.prompt_id);
     }
   } catch { /* presence still records without identity on legacy payloads */ }
   // A new prompt starts a new turn: a one-shot stop left from an earlier turn
@@ -650,6 +776,10 @@ try {
   if (promptSubmitted && sessionId) {
     try { clearSessionIntentHandoff(projectDir, sessionId); } catch { /* per-user runtime state */ }
   }
+  // The person wrote: the agent's run of identical refusals starts over, so its
+  // first try after their answer is never the one that stops the turn (#1344).
+  // An answer in a question box already did: the box's own call went through.
+  if (promptSubmitted && sessionId && turnOrigin.kind !== "host") clearRefusalStreak(projectDir, sessionId);
   // A conversation that has not joined the selected workflow is not a human at
   // its gates: it mints nothing there.
   // What the person said in it is still theirs: its message record (the chat's
@@ -666,6 +796,15 @@ try {
   // the conversational marker still land, as under AIDLC_UNATTENDED=1.
   const workerWorktree = swarmWorkerWorktreeMeta(projectDir) !== null;
   const personHere = mintAllowed && !workerWorktree;
+  // Their message held what looks like a key: the committed record never
+  // keeps it whole, and they hear that once, with the engine's next step. A
+  // shape check only (SECRET_SHAPES), never a reading of the words.
+  const sayIfKeyShaped = (): void => {
+    const theirText = [humanResponseText, ...picked].join("\n");
+    if (!sessionId || !personHere || turnOrigin.kind === "host" || maskSecretShapes(theirText) === theirText) return;
+    const session = sessionId;
+    forThePerson.push(() => saySecretMaskedOnce(projectDir, session, true));
+  };
   // A help request the person typed is answered here, before any work exists
   // or this chat joins one, on every host that hands this hook's line to the
   // agent (Claude Code, Codex). A host's own turn never gets it.
@@ -691,10 +830,10 @@ try {
   const keepMessage = (): string | null => {
     if (!personHere || pickerUnanswered || !(promptSubmitted || pickerQuestion !== undefined)) return null;
     try {
-      const noWords: Pick<StoredMessage, "words" | "settings" | "route"> = {
+      const noWords: Pick<NewMessage, "words" | "settings" | "route"> = {
         words: null, settings: [], route: { scope: null, newIntent: false, skip: [], add: [], projectType: null },
       };
-      const parsed: Pick<StoredMessage, "words" | "settings" | "route"> = typedParse !== null
+      const parsed: Pick<NewMessage, "words" | "settings" | "route"> = typedParse !== null
         ? { words: typedParse.words, settings: typedParse.settings, route: typedParse.route }
         : promptSubmitted
         ? noWords
@@ -703,10 +842,20 @@ try {
       // Every stored string is cut (#2107: uncut words once put a record past the
       // reader's cap).
       const picker = promptSubmitted ? null : pickerReplies(input, MESSAGE_PICKER_MAX_CHARS);
-      const words = parsed.words !== null && parsed.words.length > MESSAGE_TEXT_MAX_CHARS
-        ? parsed.words.slice(0, MESSAGE_TEXT_MAX_CHARS)
-        : parsed.words;
-      const cut = full.length > MESSAGE_TEXT_MAX_CHARS || words !== parsed.words || picker?.cut === true;
+      // A box's words are every reply it carried, one per question in the order
+      // shown, each whole: several questions answered, or one answered with a
+      // pick and the note Codex keeps beside it. Its first value alone was
+      // kept as their reply to each question the box asked. Read at the words'
+      // own cap, so a long answer keeps what a typed message would.
+      const replies = promptSubmitted ? null : pickerReplies(input, MESSAGE_TEXT_MAX_CHARS);
+      const picks = replies?.entries.flatMap(({ reply }) => (reply === null ? [] : [reply])) ?? [];
+      const said = picks.length > 0 ? picks.join("\n") : parsed.words;
+      const words = said !== null && said.length > MESSAGE_TEXT_MAX_CHARS
+        ? said.slice(0, MESSAGE_TEXT_MAX_CHARS)
+        : said;
+      const cut = full.length > MESSAGE_TEXT_MAX_CHARS || words !== said || picker?.cut === true;
+      // A typed prompt the record cuts is also kept whole beside it, so `next`
+      // takes the person's line as they typed it (wholeMessageText).
       return saveMessage(projectDir, {
         session: sessionId || null,
         at: isoTimestamp(),
@@ -716,17 +865,90 @@ try {
         picker: picker === null ? null : picker.entries,
         ...parsed,
         words,
-      }).id;
+      }, cut && promptSubmitted ? full : undefined).id;
     } catch {
       // The record is a convenience here; the turn and its row stand without it.
       return null;
     }
   };
+  // A typed `/aidlc` line kept whole beyond the record's cut: the agent hears
+  // that AI-DLC has it, so it runs `next` with nothing after it instead of
+  // typing it all again (firstStepNote). A Kiro adapter says its own first
+  // step (relays_terminal_output), so it gets no line of this unless it asks.
+  // A prompt no longer than the record keeps has no whole copy to read, so it
+  // loads no engine module here.
+  const sayFirstStep = async (messageId: string | null): Promise<void> => {
+    if (!messageId || !sessionId || !promptSubmitted || typedPrompt.length <= MESSAGE_TEXT_MAX_CHARS) return;
+    try {
+      const { firstStepNote } = await import("../tools/aidlc-orchestrate.ts");
+      const note = firstStepNote(projectDir, sessionId, typedPrompt, messageId);
+      if (note === "") return;
+      if (!relaysTerminalOutput) notes.push(note);
+      if (wantsFirstStepNote) handover.firstStepNote = note;
+    } catch {
+      // Without the note the agent passes the words, as it always has.
+    }
+  };
+  // A Claude Code prompt still to be settled from its own row
+  // (aidlc-claude-turn-origin.ts) keeps Claude Code's key beside its message
+  // wherever the message is kept: before any work exists the message is the
+  // plan question's proof of a reply. `onRecord`: its HUMAN_TURN is on the work.
+  const keepClaudeKey = (messageId: string | null, onRecord: boolean): void => {
+    const key = claudeKey;
+    const session = sessionId;
+    if (key === null || !messageId || !session) return;
+    try {
+      withAuditLock(projectDir, () =>
+        noteClaudeTurnPending(projectDir, session, { message: messageId, ...key, ...(onRecord ? { onRecord: true as const } : {}) }));
+    } catch {
+      // Unsettled, the turn stays the person's, as every turn was.
+    }
+  };
+  // The agent learns the id of the message it can name with --message, never
+  // its words: a reply typed or given in a question box, or a check the person
+  // asks in chat to change with nothing waiting on them (without the id, every
+  // such request met the setter's refusal first, and a setting asked in a box
+  // answer was recorded on the message typed before it). On the work, every
+  // such message gets it, and so does one in a chat that took part in work now
+  // finished, where the message is their turn (standingPersonTurn); outside the
+  // work or before any exists, only a reply to this chat's plan question for
+  // new work, so a setting asked beside the plan pick is recorded as theirs and
+  // no other prompt in a project with no AI-DLC work open carries the line.
+  // Once a turn. The setter's proof of the message still decides.
+  let idSaid = false;
+  const sayMessageId = (messageId: string | null, notAReply: boolean, onTheWork: boolean): void => {
+    if (idSaid || !(promptSubmitted || pickerQuestion !== undefined) || !messageId || notAReply || contextMayReachPerson) {
+      return;
+    }
+    try {
+      if (!onTheWork && (!sessionId || openPlanQuestion(projectDir, sessionId) === null)) return;
+    } catch {
+      return;
+    }
+    idSaid = true;
+    notes.push(`This message of the person's is on record as ${messageId}: a decision you record from it can ` +
+      `name it with --message ${messageId}.`);
+  };
   if (outside) {
     // A turn the host made (its notice or brief) is nobody's words here either:
     // kept, it would read as the person's prompt where their message is the
     // proof before any work exists (intent creation).
-    if (turnOrigin.kind !== "host") keepMessage();
+    if (turnOrigin.kind !== "host") {
+      const kept = keepMessage();
+      keepClaudeKey(kept, false);
+      await sayFirstStep(kept);
+      const tookPart = workflow.participation === "participant" && selectedRecordIsFinished(projectDir, workflow.selection);
+      sayMessageId(kept, typedParse?.command === true, tookPart);
+      // The person wrote after work they took part in finished: a line kept for
+      // their reply that its last steps carried was said there, so it goes, as
+      // on open work (that carry, below, never runs here).
+      if (tookPart && personHere && sessionId) {
+        const session = sessionId;
+        const afterPrompt = pickerQuestion === undefined;
+        forThePerson.push(() => carryPendingPersonLines(projectDir, session, { afterPrompt }));
+      }
+    }
+    sayIfKeyShaped();
     return 0;
   }
   // A field-only rename preserves the stored and effective value, so it carries
@@ -749,13 +971,17 @@ try {
   // where doctor and `next` look then, so a tool that runs no hooks is known
   // from the person's first message, before any work.
   recordPreWorkflowHeartbeat(projectDir, "record-human-turn");
+  // The rows below go in the work's record, or with no work in the space's own
+  // while a stage run on its own is open there (its start is there).
+  const inRecord = existsSync(stateFilePath(projectDir)) ||
+    (workflow.selection !== null && isolatedRunWithoutWork(projectDir, workflow.selection));
   // A turn the host made (its notice or brief, not the person's words): none of
   // the person's authority rides on it. No turn, no kept words, no reply, no
   // switch, no conversational marker. The record keeps that it happened and why,
   // with no text, so a turn that stopped counting is visible there.
   if (turnOrigin.kind === "host") {
     const host = turnOrigin;
-    if (existsSync(stateFilePath(projectDir))) {
+    if (inRecord) {
       try {
         writeProjectHookStatusFile(projectDir, hooksHealthDir(projectDir), "record-human-turn.last", isoTimestamp());
       } catch {
@@ -779,8 +1005,11 @@ try {
   // The message record (keepMessage above). A setting typed on the line is in
   // it as the engine's own parser read it; nothing is applied here.
   const messageId = keepMessage();
-  if (existsSync(stateFilePath(projectDir))) {
-    // Inside a workflow it lands in the record, before the mint branch and
+  if (!inRecord) keepClaudeKey(messageId, false);
+  sayIfKeyShaped();
+  await sayFirstStep(messageId);
+  if (inRecord) {
+    // With a record it lands in the record, before the mint branch and
     // apart from it, so a hook that ran but withheld its mint (AIDLC_UNATTENDED=1,
     // or a turn with no pending question) is never mistaken for one that never
     // ran. Best-effort: a heartbeat failure never blocks the person's turn.
@@ -809,6 +1038,8 @@ try {
       })}\n`);
       return 0;
     }
+    // Whether the box they answered asked a question the agent logged first.
+    let boxLogged = false;
     if (personHere) {
       // A command to AIDLC (an `/aidlc` line with no words after its flags, or
       // with its words behind `--`) is an instruction to the framework, not an
@@ -823,12 +1054,17 @@ try {
         ? typedParse.words
         : null;
       const replyText = entryReply ?? humanResponseText;
-      // Another engine question on top (where the work belongs, which plan)
-      // takes this reply: it answers no question beneath it, so no
-      // checkpoint, verification command, gate, or legacy plan question keeps
-      // it, and decisions on those skip it as they skip a command.
-      const answersEngineQuestion = replyText !== "" && engineQuestionHoldsReplies(projectDir);
-      let keptWordsOffset: number | null = null;
+      // Another engine question on top (where the work belongs, a new-work
+      // offer, which record, the question after an update put to this chat)
+      // was on screen when this came: the row names it, and no question
+      // beneath keeps the message unless the agent names it for one with
+      // --message. Structure only: which question it answers is the agent's
+      // to read.
+      // While the code plan question is the open step it takes this message as its reply, as it always has: the row
+      // names no question, and the one put to this chat still comes off screen below.
+      const handed = replyText !== "" && !notAReply ? handedEngineQuestion(projectDir, sessionId) : null;
+      const marked = handed !== null && !planApprovalTakesReplies(projectDir) ? handed : null;
+      const openQuestion = replyText !== "" && !notAReply ? openEngineQuestion(projectDir) ?? marked : null;
       try {
         withAuditLock(projectDir, () => {
           // A turn that is only a command to AIDLC is no reply to an open
@@ -839,46 +1075,52 @@ try {
             ...(sessionId ? { Session: sessionId } : {}),
             Origin: "person",
             ...(promptSubmitted ? { Source: "typed" } : pickerQuestion !== undefined ? { Source: "picker" } : {}),
-            ...(notAReply || answersEngineQuestion ? { Reply: COMMAND_TURN_REPLY } : {}),
+            ...(notAReply ? { Reply: COMMAND_TURN_REPLY } : {}),
+            ...(openQuestion !== null ? { [OPEN_QUESTION_FIELD]: openQuestion } : {}),
             ...(picked.length > 0 ? { Picked: JSON.stringify(picked) } : {}),
             ...(messageId ? { "Message Id": messageId } : {}),
+            // The questions open where they replied, and what the stage's
+            // questions file said then (aidlc-questions.ts): facts of this
+            // moment, read from one small file. Nothing decides on them here.
+            ...turnQuestionFields(projectDir, sessionId),
           }, projectDir);
+          // That reply has come: the question put to this chat is no longer on screen.
+          const handedMark = handed === null ? null : updateCommitAskedMark(sessionId);
+          if (handedMark !== null) clearEngineAskMark(projectDir, handedMark);
+          keepClaudeKey(messageId, true);
           // Keep what the person typed in this chat (recordGateWords in
-          // aidlc-lib.ts). A command to AIDLC instructs the framework; of a
-          // picker reply, free text typed into it counts. Never blocks the turn.
-          const typedWords = answersEngineQuestion ? "" : typedPrompt
+          // aidlc-lib.ts). A command to AIDLC instructs the framework; the one
+          // answer a single-choice box carried back counts, since the host
+          // gives no mark between a pick and text typed into it (several picks
+          // are the row's Picked). Never blocks the turn.
+          const typedWords = openQuestion !== null ? "" : typedPrompt
             ? (notAReply ? "" : entryReply ?? typedPrompt)
-            : pickerFreeText(humanResponseText, pickerQuestion);
+            : pickerQuestion === undefined || pickerQuestion.severalPicks || pickerQuestion.options === null
+            ? "" : humanResponseText;
           if (sessionId && typedWords) {
             try {
-              keptWordsOffset = recordGateWords(projectDir, sessionId, typedWords);
+              recordGateWords(projectDir, sessionId, typedWords);
             } catch {
               // The words are a convenience; the turn and its HUMAN_TURN stand.
             }
           }
-          // An open question keeps that the person replied to it and their
-          // exact words. The conductor reads them and records the choice the
-          // person made; nothing here reads meaning into them. The engine's own
-          // Plan Approval question takes the reply from whichever chat it
-          // arrives in.
-          const engineQuestionOwnsReply = replyText !== "" && !notAReply &&
-            notePlanApprovalAskReply(projectDir, sessionId, replyText, pickerQuestion);
-          if (!engineQuestionOwnsReply && sessionId && replyText && !answersEngineQuestion) {
+          // Each open question keeps that the person replied to it and their
+          // exact words: the engine's own Plan Approval question (from whichever
+          // chat the reply arrives in), this chat's question that needs their
+          // own reply (a checkpoint, the verification command), or with none
+          // here the one another chat asked, and the older plan question; a
+          // message sent while another engine question was on screen only the
+          // code plan's own record keeps. Nothing here pairs the reply with one
+          // of them or reads meaning into it: the conductor reads it and records
+          // the choice on the question it answers.
+          if (replyText !== "" && !notAReply) {
+            notePlanApprovalAskReply(projectDir, sessionId, replyText, pickerQuestion, messageId || undefined);
+          }
+          if (sessionId && replyText && !notAReply && openQuestion === null) {
             const plan = existsSync(join(projectDir, planApprovalChallengeRelativePath(projectDir, sessionId)));
-            const protectedQuestion = existsSync(join(projectDir, protectedQuestionRelativePath(projectDir, sessionId)));
-            if (plan && protectedQuestion) {
-              clearPlanApprovalChallenge(projectDir, sessionId);
-              withdrawProtectedQuestions(projectDir, sessionId);
-            } else if (protectedQuestion) {
-              if (!notAReply) recordProtectedHumanResponse(projectDir, sessionId, replyText, questionText, pickerQuestion);
-            } else if (!notAReply) {
-              // With no question of its own here, a question another chat asked
-              // that needs the person's own reply (a checkpoint, the verification
-              // command) takes this one: the person may answer it in any chat.
-              if (plan || !recordProtectedHumanResponse(projectDir, sessionId, replyText, questionText, pickerQuestion).recorded) {
-                recordPlanApprovalHumanResponse(projectDir, sessionId, replyText, pickerQuestion);
-              }
-            }
+            const kept = recordProtectedHumanResponse(projectDir, sessionId, replyText, questionText, pickerQuestion,
+              messageId || undefined).recorded;
+            if (plan || !kept) recordPlanApprovalHumanResponse(projectDir, sessionId, replyText, pickerQuestion);
           }
           // What the question box carried back goes on the record, question
           // by question, so the person's reply stands even when no answer is
@@ -886,12 +1128,22 @@ try {
           // after the turn's words, which are kept at the shard's size just
           // after its row.
           if (pickerQuestion !== undefined && !notAReply) {
+            const offered = pickerOptions(input);
             for (const { question, reply } of pickerReplies(input).entries) {
               if (reply === null) continue; // a question left blank carried no pick
+              const options = offered.get(question);
+              // The question it answered, by its id, when the box asked one
+              // open here in the question's own words.
+              const id = boxQuestionId(projectDir, sessionId, question);
+              if (id !== null) boxLogged = true;
+              const recommended = options === undefined ? [] : recommendedChoices(options);
               appendAuditEntryUnlocked("QUESTION_REPLIED", {
                 ...(sessionId ? { Session: sessionId } : {}),
                 Question: question,
+                ...(id !== null ? { [QUESTION_ID_FIELD]: id } : {}),
                 Reply: reply,
+                ...(options !== undefined ? { Options: JSON.stringify(options) } : {}),
+                ...(recommended.length > 0 ? { Recommended: JSON.stringify(recommended) } : {}),
               }, projectDir);
             }
           }
@@ -899,35 +1151,12 @@ try {
       } catch {
         // Authority bookkeeping remains fail-open for the human's turn.
       }
+      sayMessageId(messageId, notAReply, true);
       try {
-        // The questions file invites the person to answer on its `[Answer]:`
-        // line and say done. Their turn and their words are on record now, so
-        // an exact choice they wrote there is recorded the way an exact pick
-        // typed in chat is, and anything else they wrote is named for the
-        // agent to read. Never blocks the turn.
-        // Another engine question on screen owns the reply, and the plan
-        // question's own record is bound to its own marker, so this reads the
-        // file only while the plan question is the open step.
-        if (!notAReply && !answersEngineQuestion && replyText) {
-          const fileAnswer = notePlanApprovalFileAnswer(projectDir, sessionId, replyText);
-          if (fileAnswer !== null) notes.push(fileAnswer);
-        }
-      } catch {
-        // Their words stay on the line; the agent reads them.
-      }
-      try {
-        // A reply the engine's guard-recovery ask took as its answer is that
-        // ask's, not revision feedback for a stage gate.
-        const offset = keptWordsOffset;
-        // A command, or several picks, is no one remedy.
-        const recoveryReply = notAReply || pickerQuestion?.severalPicks ? "" : replyText;
-        if (consumeSharedDirectiveAsk(projectDir, recoveryReply) && offset !== null) {
-          try {
-            withAuditLock(projectDir, () => forgetGateWords(projectDir, sessionId, offset));
-          } catch {
-            // The words are a convenience; the turn stands.
-          }
-        }
+        // The engine's guard-recovery ask keeps that the person replied; a
+        // pick in a question box that offered its remedies is the host's own
+        // structure. A command is no reply.
+        if (!notAReply) consumeSharedDirectiveAsk(projectDir, replyText, pickerQuestion);
       } catch {
         // Non-authority marker consumption is independently best-effort.
       }
@@ -941,12 +1170,18 @@ try {
     // This turn is now the one lines are keyed to. Anything the person has not
     // heard yet follows them into it: a line queued for the turn before is still
     // about what they asked for, and they may have answered a question the agent
-    // asked of its own accord in between.
+    // asked of its own accord in between. A line kept for their reply that a
+    // step carried in the turn they now answer was said there, so it goes;
+    // after a box the agent showed without logging it, no step stood just
+    // before the box, so the line rides on to the reply that ends the turn.
     if (sessionId) {
       const session = sessionId;
-      forThePerson.push(() => carryPendingPersonLines(projectDir, session));
+      const afterPrompt = pickerQuestion === undefined || boxLogged;
+      forThePerson.push(() => carryPendingPersonLines(projectDir, session, { afterPrompt }));
     }
   }
+  // Before any work exists: the reply to this chat's plan question.
+  sayMessageId(messageId, typedParse?.command === true, false);
 } catch {
   // Non-fatal — a mint failure must never block the human's turn.
 }
@@ -961,5 +1196,5 @@ if (
   process.argv.includes("--internal-aidlc-record-human-turn") &&
   (process.env.AIDLC_INTERNAL_HUMAN_TURN_TOKEN ?? "") !== ""
 ) {
-  process.exit(await run(await Bun.stdin.text()));
+  process.exit(await run(await readStdinText()));
 }

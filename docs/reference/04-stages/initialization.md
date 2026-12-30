@@ -2,7 +2,7 @@
 
 ## Phase Overview
 
-The Initialization phase is the first of five phases in the AI-DLC workflow. It runs stages 0.1 through 0.3, **creating the intent**, minting its record dir at `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/` (written `<record>/` below) with state files, one directory per in-scope phase, workspace classification, and routing configuration. There is no separate scaffold command: the workspace shell ships pre-built in the installed or versioned `runtime/<harness>/` projection, and the engine creates the intent once the person describes what to build and picks the plan it proposes, or names a scope with a description (`/aidlc --scope <name> "<description>"` or `/aidlc <name> "<description>"`). A bare `/aidlc` in a project with no work says so and names both ways to start.
+The Initialization phase is the first of five phases in the AI-DLC workflow. It runs stages 0.1 through 0.3, **creating the intent**, minting its record dir at `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/` (written `<record>/` below) with state files, one directory per in-scope phase, workspace classification, and routing configuration. There is no separate scaffold command: the workspace shell ships pre-built in the installed or versioned `runtime/<harness>/` projection, and the engine creates the intent once the person describes what to build and picks the plan it proposes, or names a scope with a description (`/aidlc --scope <name> "<description>"` or `/aidlc <name> "<description>"`). A bare `/aidlc` in a project with no work asks what to build.
 
 All 3 stages in this phase execute for EVERY scope — there are no conditional stages. All stages auto-proceed with no approval gates.
 
@@ -130,7 +130,7 @@ The record dir name is the creation date and the label (`<YYMMDD>-<label>`); the
 - Never counts files in `.claude/`, `.kiro/`, `.codex/`, `.opencode/`, `.aidlc/`, `.cursor/`, `node_modules/`, `.git/`, `dist/`, `build/`, `.next/`, `target/` or `vendor/`; the `aidlc/` tree is not counted either (the top-level count reads only the project folder's own files, and the container walk skips `aidlc/`)
 - `package.json` with only `devDependencies` is treated as tooling/scaffolding and does not alone cause brownfield classification
 - A parseable `.gitmodules` with at least one submodule path entry is a brownfield signal (repo metadata declares code even when the submodule dirs are uninitialized). When submodule paths are uninitialized, the scan warns and names `git submodule update --init --recursive` - surfaced in the `WORKSPACE_SCANNED` event (`Submodules` field + `Details` remedy) and on creation stdout so the conductor can relay it; languages stay as scanned
-- The person's word wins over the scan: `intent-create --project-type <greenfield|brownfield>` sets `Project Type` and writes `Project Type Source: you` (otherwise `workspace scan`). Later, `workspace reclassify --project-type <t>` rescans and records the type as theirs, and `next` asks once when work the scan set up as greenfield gains code before Construction (see `/aidlc --project-type` in the [CLI guide](../../guide/12-cli-commands.md))
+- The person's word wins over the scan: `intent-create --project-type <greenfield|brownfield>` sets `Project Type` and writes `Project Type Source: you`, or `the plan you approved` when the type is the one the approved composed plan chose over the scan's and the request carried none; without the flag it writes `workspace scan`. Later, `workspace reclassify --project-type <t>` rescans and records the type as theirs, and `next` asks once when work the scan set up as greenfield gains code before Construction (see `/aidlc --project-type` in the [CLI guide](../../guide/12-cli-commands.md)); never at a home whose teams were chosen (`Home Location`), where the code is what the teams' Units merged, nor in a Unit's build (`Project Type Source: the home`)
 
 ---
 
@@ -198,12 +198,11 @@ itself ships pre-built and is never re-scaffolded. A second `/aidlc` over an
 existing intent resumes it rather than re-initialising. To start over, set the
 work aside with `/aidlc intent archive <name>` and describe the new work with
 `/aidlc "<what to build>"`; the new work gets its own `<record>/`. Archiving
-keeps the old record and its audit trail on disk (the arrow in the first line
-is shown here as `->`):
+keeps the old record and its audit trail on disk:
 
 ```text
 $ aidlc engine intent archive tagged-notes --reason "starting over with a smaller first step"
-Archived intent -> 261013-tagged-notes (space: default). Its record and audit trail stay on disk; /aidlc intent list --all shows it and /aidlc intent unarchive 261013-tagged-notes brings it back.
+`tagged-notes` is archived. Its record and audit trail stay on disk; `/aidlc intent list --all` shows it and `/aidlc intent unarchive tagged-notes` brings it back.
 $ aidlc engine intent list --all
 Intents in space "default":
   261013-tagged-notes  [archived]

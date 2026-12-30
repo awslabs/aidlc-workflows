@@ -83,6 +83,11 @@ import {
   summaryConfirmationContentHash,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
 const BUN = process.execPath;
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -1408,18 +1413,18 @@ X. Other (please specify)
         "reset the existing consolidated-summary `[Answer]:` tag to blank",
       );
       expect(result.out).toContain(
-        'decision --checkpoint summary-confirmation --stage \\"feasibility\\"',
+        "decision --checkpoint summary-confirmation --stage feasibility",
       );
       expect(result.out).toContain(
-        'answer --checkpoint summary-confirmation --stage \\"feasibility\\"',
+        "answer --checkpoint summary-confirmation --stage feasibility",
       );
       expect(result.out).toContain("retry the stage completion command");
       expect(result.out).toContain("If a completion gate is already open");
       expect(result.out).toContain(
-        'report --stage \\"feasibility\\" --result rejected',
+        "report --stage feasibility --result rejected",
       );
       expect(result.out).toContain(
-        "--user-input \\\"Request Changes\\\" --reason '<requested changes>'",
+        "--user-input 'Request Changes' --reason '<requested changes>'",
       );
       expect(result.out).toContain("Re-save each generated artifact");
       expect(result.out).toContain("rerun the section-12a reviewer");
@@ -1966,7 +1971,8 @@ X. Other (please specify)
       const r = guarded(proj, ["approve", "reverse-engineering", "--user-input", "ok"]);
       expect(r.rc).not.toBe(0);
       expect((JSON.parse(r.out) as { error: string }).error).toContain(
-        'Cannot complete "reverse-engineering": none of its declared artifacts exist',
+        `Cannot complete "reverse-engineering": required artifacts are missing (${basename(proj)}: all 9 files). ` +
+          "Write them, then run the same report again.",
       );
     });
 
@@ -1992,7 +1998,26 @@ X. Other (please specify)
       const r = guarded(proj, ["gate-start", "reverse-engineering"]);
       expect(r.rc).not.toBe(0);
       expect((JSON.parse(r.out) as { error: string }).error).toContain(
-        'Cannot present "reverse-engineering" for approval: none of its declared artifacts exist',
+        'Cannot present "reverse-engineering" for approval: required artifacts are missing (repo-b: dependencies.md). ' +
+          "Write them, then run the same report again.",
+      );
+    });
+
+    test("REFUSES many repos naming the first five repositories' missing files, then how many more", () => {
+      const repos = ["repo-a", "repo-b", "repo-c", "repo-d", "repo-e", "repo-f", "repo-g", "repo-h"];
+      rewriteIntentRepos(proj, repos);
+      guarded(proj, ["set", "Current Stage=reverse-engineering"]);
+      guarded(proj, ["checkbox", "reverse-engineering=in-progress"]);
+      writeCodekbSet(proj, "repo-a");
+      for (const repo of repos.slice(1)) writeCodekbSet(proj, repo, "architecture");
+      completePipelineReceipts(proj, repos);
+
+      const r = guarded(proj, ["gate-start", "reverse-engineering"]);
+      expect(r.rc).not.toBe(0);
+      expect((JSON.parse(r.out) as { error: string }).error).toContain(
+        'Cannot present "reverse-engineering" for approval: required artifacts are missing (' +
+          "repo-b: architecture.md; repo-c: architecture.md; repo-d: architecture.md; repo-e: architecture.md; " +
+          "repo-f: architecture.md; and 2 more repositories). Write them, then run the same report again.",
       );
     });
 

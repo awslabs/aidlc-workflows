@@ -17,16 +17,19 @@ collaborators: off
 
 `classic` is the implicit default scope - used when neither the user nor
 `AWS_AIDLC_DEFAULT_SCOPE` names one - and restores v1-style ceremony through
-Inception and Construction, with one human approval per stage. Ideation is
-skipped and Operation remains a placeholder. Stage-declared execution modes
+Inception and Construction: one human approval per Inception stage. In
+Construction, built Unit by Unit, the human approves each Unit's code plan and,
+under "Review each checkpoint", its checkpoint, so a Unit's design stages run
+without a stop of their own; team-owned Units keep their own per-stage or
+end-of-Unit gates. Ideation is skipped and Operation remains a placeholder. Stage-declared execution modes
 are unchanged; collaborators are off, so each stage runs with its lead agent
 only (`/aidlc --collaborators on` brings the support agents in).
 
 Guard Policy defaults to off: changed inputs are recorded and announced in one line, and plan approval, review freeze, state transition, and reviewer read scope are lowered for undirected work. Human presence stays up.
 
 Reviews are advisory: one pass per stage whose findings reach the human at
-the approval gate, with no refute-and-repair loop; explicit autonomy keeps the
-single pre-merge review. Walking-skeleton ceremony and summary confirmation
+the approval gate, with no refute-and-repair loop; reviews of Units a
+swarm builds keep the stage's own class. Walking-skeleton ceremony and summary confirmation
 are off. Sensors run and the learnings ritual runs. Under off, Plan Approval,
 review freeze, state transition, and reviewer read scope stand aside for
 undirected work and record a `GUARD_STOOD_ASIDE` row each time; the approval

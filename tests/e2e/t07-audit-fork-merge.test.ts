@@ -16,7 +16,7 @@
 //     acquire audit lock", the slug-length message)
 //   - the literal bytes the tool copies / appends to audit.md on disk
 //   - the AIDLC_AUDIT_LOCK_RETRIES / _RETRY_MS env-var seam
-//   - the planted-mkdir-lock contention path (auditLockDir = md5(projectDir)[0:8]) [aidlc-lib.ts]
+//   - the planted-mkdir-lock contention path (auditLockDir = md5(projectDir)[0:8]) [aidlc-locks.ts]
 //   - the chmod-readonly post-emit failure path -> ERROR_LOGGED [fork-emitted:<ts>]
 // An in-process twin would lose the process.exit shell, the env seam, the
 // JSON-on-stdout contract, and the cross-process lock contention.
@@ -94,7 +94,8 @@ function shardName(): string {
  *  shard name is deterministic and shared with the main checkout. */
 function seedCloneId(cloneRoot: string): void {
   mkdirSync(join(cloneRoot, "aidlc"), { recursive: true });
-  writeFileSync(join(cloneRoot, "aidlc", ".aidlc-clone-id"), `${FIXED_CLONE_ID}\n`, "utf-8");
+  mkdirSync(join(cloneRoot, "aidlc", ".aidlc-engine"), { recursive: true });
+  writeFileSync(join(cloneRoot, "aidlc", ".aidlc-engine", "clone-id"), `${FIXED_CLONE_ID}\n`, "utf-8");
 }
 
 const BUN = process.execPath;
@@ -203,7 +204,7 @@ function makeFixture(): string {
     join(p, ".gitignore"),
     [
       "aidlc/active-space",
-      "aidlc/.aidlc-clone-id",
+      "aidlc/.aidlc-engine/clone-id",
       "aidlc/spaces/*/intents/active-intent",
       "aidlc/spaces/*/intents/*/runtime-graph.json",
       "aidlc/spaces/*/intents/*/.aidlc-*",

@@ -33,7 +33,7 @@ import {
   resolveCodeGenerationAuthority,
   resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
-import { stateDigest, workspaceSourceFingerprint, writeActiveDirectiveMarker } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { MESSAGE_SLOT, stateDigest, workspaceSourceFingerprint, writeActiveDirectiveMarker } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { resolveAction } from "../../dist/claude/.claude/tools/aidlc.ts";
 import { SWITCHABLE_GUARD_FENCES } from "../../dist/claude/.claude/tools/aidlc-guard-fences.ts";
 import { guardOperationInvocation } from "../../dist/claude/.claude/tools/aidlc-guard-operation.ts";
@@ -51,9 +51,10 @@ afterAll(() => {
   for (const dir of dirs) cleanupTestProject(dir);
 });
 
-// The slots a refusal may leave: the person's reply, a reviewer's verdict, and
-// a scope the same refusal names in prose.
-const FILL_IN_SLOTS = ["<their words>", "<READY|NOT-READY>", "<scope>"];
+// The slots a refusal may leave: the person's reply, the id of the message they
+// asked in (MESSAGE_SLOT, filled from the ids the refusal lists), a reviewer's
+// verdict, and a scope the same refusal names in prose.
+const FILL_IN_SLOTS = ["<their words>", MESSAGE_SLOT, "<READY|NOT-READY>", "<scope>"];
 const PERMITTED_OPERATION = /\b(?:use the files|keep (?:searches|reads)|make that change|write (?:it|them) )|\bend (?:the|your) turn\b|\bask (?:the person|them)\b|\bwait for\b/i;
 
 interface ContractBreak {
@@ -90,6 +91,9 @@ const dispatches = (argv: string[], tool?: string): boolean => {
 // recovery operation's source spelling, and the script must be in the tree.
 function engineCommand(command: string): "runs" | "does-not-run" | "not-a-command" {
   const words = command.split(/\s+/);
+  // A copied tree launches its tools with Bun's own options first (its config
+  // and --no-env-file): they are the launcher's, not the command's route.
+  if (words[0] === "bun") while (words[1]?.startsWith("--")) words.splice(1, 1);
   if (/^aidlc(?:\.exe)?$/.test(words[0] ?? "") && words[1] === "engine") {
     return dispatches(words.slice(1)) ? "runs" : "does-not-run";
   }

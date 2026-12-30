@@ -1,7 +1,7 @@
 // t255-workspace-sync: aidlc-workspace-sync reconciles a workspace root against
 // an optional repos.json manifest, idempotently and without ever destroying work.
 //
-// covers: file:core/tools/aidlc-workspace-sync.ts
+// covers: file:core/tools/aidlc-workspace-sync.ts, function:renameRetryingOnWindows
 //
 // The orphan-safety coverage is the load-bearing part: a reconcile tool that
 // clones and removes sibling repos must never delete unrecoverable work.
@@ -26,7 +26,7 @@ import {
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -39,6 +39,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -46,9 +47,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveAction } from "../../core/tools/aidlc.ts";
 import { parseWorkspaceManifest } from "../../core/tools/aidlc-workspace-manifest.ts";
-import { maskUserinfo } from "../../core/tools/aidlc-workspace-sync.ts";
+import { maskUserinfo, renameRetryingOnWindows, withoutExtTransport } from "../../core/tools/aidlc-workspace-sync.ts";
+import { extMarkerAddress } from "../harness/git-ext-marker.ts";
 
 // Real git repos + bare remotes + a shimmed sleep 1 per case exceed bun's 5s default under load.
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -639,9 +642,25 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     const gi = readFileSync(join(ws, ".gitignore"), "utf-8");
     expect(gi).toContain("# >>> aidlc workspace-sync managed");
     expect(gi).toContain("\n/.aidlc-workspace-sync-recovery-*/\n");
+    // The staging folder a clone cut off by a host timeout leaves behind.
+    expect(gi).toContain("\n/.aidlc-workspace-sync-txn-*/\n");
     expect(gi).toContain("\n/checkout-api/\n");
     expect(gi).toContain("\n/checkout-web/\n");
     expect(gi).toContain("# <<< aidlc workspace-sync managed <<<");
+  });
+
+  test("a repo folder named with a space gets its own managed line, which git reads as that folder", () => {
+    const ws = freshWorkspace('{ "org": "acme", "repos": [{ "name": "my lib" }] }', ["my lib"]);
+    expect(runSync(ws).status).toBe(0);
+    expect(readFileSync(join(ws, ".gitignore"), "utf-8")).toContain("\n/my lib/\n");
+    git(ws, "init", "-q");
+    writeFileSync(join(ws, "my lib", "a.txt"), "x\n", "utf-8");
+    writeFileSync(join(ws, "my libs.txt"), "x\n", "utf-8");
+    const ignored = (path: string) => spawnSync("git", ["-C", ws, "check-ignore", "-q", path], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    }).status;
+    expect(ignored("my lib/a.txt")).toBe(0);
+    expect(ignored("my libs.txt")).toBe(1);
   });
 
   test("is idempotent and preserves hand-owned lines outside the gates", () => {
@@ -706,9 +725,11 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
   });
 
   test("fails clearly when a child dir exists but is not a git checkout", () => {
-    // Present dir with NO .git - a broken state sync must not silently accept.
+    // Present dir with files and NO .git - a broken state sync must not
+    // silently accept. (An empty folder is a place to clone into.)
     const ws = freshWorkspace(MANIFEST, []);
     mkdirSync(join(ws, "checkout-api"), { recursive: true });
+    writeFileSync(join(ws, "checkout-api", "notes.txt"), "not a repo\n", "utf-8");
     const r = runSync(ws);
     expect(r.status).not.toBe(0);
     expect(r.out).toContain("not a git checkout");
@@ -764,6 +785,23 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     expect(gi).not.toContain("/checkout-web/");
     const cw = JSON.parse(readFileSync(join(ws, "aidlc.code-workspace"), "utf-8"));
     expect(cw.folders).toEqual([{ path: "." }, { path: "checkout-api" }]);
+  });
+
+  test("a large tracked-file listing still lets a clean pushed orphan move to recovery", () => {
+    const ws = freshRealWorkspace('{"repos":[]}');
+    const repo = makeRepo(ws, "large");
+    // Repeat the paths in Git's output without requiring thousands of loose objects.
+    const prefix = "tracked-".repeat(15);
+    for (let i = 0; i < 9000; i++) writeFileSync(join(repo, prefix + i), "");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "large tracked index");
+    git(repo, "push", "-q");
+
+    const result = runSync(ws, ["--force"]);
+    expect(result.status, result.out).toBe(0);
+    const recovery = readdirSync(ws).find((name) => name.startsWith(".aidlc-workspace-sync-recovery-"));
+    expect(recovery).toBeDefined();
+    expect(existsSync(join(ws, recovery!, "large", prefix + 8999))).toBe(true);
   });
 
   test("dirty orphan BLOCKS even with --force", () => {
@@ -1179,11 +1217,11 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     const cases = [
       {
         repos: [{ name: "../escaped", url: "/does/not/matter" }],
-        message: "single path segment",
+        message: "its name is not one folder's name",
       },
       {
         repos: [{ name: "nested/repo", url: "/does/not/matter" }],
-        message: "single path segment",
+        message: "its name is not one folder's name",
       },
       {
         repos: [{ name: "same" }, { name: "same" }],
@@ -1408,11 +1446,32 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     });
     expect(result.out).not.toContain("FAKE-TOKEN");
     expect(result.out).toContain(
-      "staging clone checkout-api from https://***@example.invalid/fake-org/checkout-api.git (branch main)",
+      "cloning checkout-api from https://***@example.invalid/fake-org/checkout-api.git (branch main) into " +
+        `${join(ws, "checkout-api").replaceAll("\\", "/")} ...`,
     );
-    expect(result.out).toContain(`staging clone checkout-web from ${plainRemote} (branch main)`);
+    expect(result.out).toContain(`cloning checkout-web from ${plainRemote} (branch main) into ${join(ws, "checkout-web").replaceAll("\\", "/")} ...`);
     expect(result.status).toBe(0);
     expect(git(join(ws, "checkout-api"), "config", "--get", "remote.origin.url")).toBe(tokenUrl);
+  });
+
+  // The org makes no address: a repo listed by name alone is not cloned, and
+  // git never hears of github.com under the org. The rewrite sends that address
+  // to a real repo, so a clone of it would go through.
+  test("a repo listed by name alone under an org is not cloned, and one line asks for its url", () => {
+    const sourceWs = freshRealWorkspace('{ "repos": [] }');
+    const remote = git(makeRepo(sourceWs, "source"), "remote", "get-url", "origin");
+    const ws = freshRealWorkspace(JSON.stringify({ org: "acme", repos: [{ name: "checkout-api" }] }));
+    const result = runSync(ws, [], {
+      ...GIT_ENV,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.${remote}.insteadOf`,
+      GIT_CONFIG_VALUE_0: "git@github.com:acme/checkout-api.git",
+    });
+    expect(result.status, result.out).toBe(2);
+    expect(result.out).toContain('repos.json gives it no "url" to clone it from: add its "url" in repos.json, or in ');
+    expect(result.out).not.toContain('"org"');
+    expect(result.out).not.toContain("github.com");
+    expect(existsSync(join(ws, "checkout-api"))).toBe(false);
   });
 
   test("clone-failure text from git hides userinfo; addresses without it print unchanged", () => {
@@ -1764,9 +1823,10 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
   });
 
   test("per-entry url override is accepted (validated, not derived from org)", () => {
-    // A non-empty "url" is valid and does not trip validation; an empty "url"
-    // is rejected before any git call. The clone path itself is covered with
-    // local bare remotes, so we only assert the validation contract here.
+    // A non-empty "url" is valid and does not trip validation; a blank "url"
+    // counts as not set, so the org default applies. The clone path itself is
+    // covered with local bare remotes, so we only assert the validation
+    // contract here.
     const GOOD = `{
   "org": "acme",
   "repos": [
@@ -1782,10 +1842,371 @@ describe("t255 workspace-sync - reconcile checkout against repos.json", () => {
     { "name": "checkout-api", "url": "" }
   ]
 }`;
-    const wsBad = freshWorkspace(BAD, ["checkout-api"]);
-    const r = runSync(wsBad);
-    expect(r.status).toBe(1);
-    expect(r.out).toContain("url");
-    expect(r.out).toContain("checkout-api");
+    const wsBlank = freshWorkspace(BAD, ["checkout-api"]);
+    expect(parseWorkspaceManifest(BAD).repos).toEqual([{ name: "checkout-api" }]);
+    expect(runSync(wsBlank).status).toBe(0);
+  });
+});
+
+// Windows refuses to rename a folder while another program has a file in it
+// open; the move waits a few seconds for it to let go, and never over a target
+// that is already there.
+describe("t255 workspace-sync - a folder move on Windows", () => {
+  test.skipIf(process.platform !== "win32")(
+    "on Windows a move waits for a program holding a file inside to let go, and never retries over an existing target",
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "aidlc-t255-move-"));
+      tmpRoots.push(root);
+      const held = join(root, "staged");
+      mkdirSync(join(held, "src"), { recursive: true });
+      const file = join(held, "src", "api.ts");
+      writeFileSync(file, "export const api = 1;\n", "utf-8");
+      const opened = join(root, "opened");
+      const holder = (path: string, ms: number) => {
+        const child = spawn("powershell", [
+          "-NoProfile",
+          "-Command",
+          `$f = [IO.File]::Open('${path}', 'Open', 'Read', 'Read'); New-Item -ItemType File '${opened}' | Out-Null; ` +
+            `Start-Sleep -Milliseconds ${ms}; $f.Close()`,
+        ]);
+        return new Promise<void>((done) => child.on("exit", () => done()));
+      };
+
+      const released = holder(file, 1_000);
+      await waitForPath(opened);
+      expect(() => renameSync(held, join(root, "plain"))).toThrow();
+      renameRetryingOnWindows(held, join(root, "installed"));
+      expect(existsSync(join(root, "installed", "src", "api.ts"))).toBe(true);
+      await released;
+
+      rmSync(opened, { force: true });
+      const target = join(root, "taken");
+      mkdirSync(join(target, "kept"), { recursive: true });
+      const releasedAgain = holder(join(root, "installed", "src", "api.ts"), 2_000);
+      await waitForPath(opened);
+      const started = Date.now();
+      expect(() => renameRetryingOnWindows(join(root, "installed"), target)).toThrow();
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(existsSync(join(target, "kept"))).toBe(true);
+      await releasedAgain;
+    },
+  );
+});
+
+// Another sync, a second chat or another computer can put a file or a clone at
+// a name between this sync's look and its install. Nothing of theirs is
+// replaced; this sync rolls back and says what happened in one line.
+describe("t255 workspace-sync - another writer at the moment of install", () => {
+  // Runs the tool in a child whose node:fs puts the other writer's file or
+  // folder in place at the named moment, then lets the real call meet it.
+  function syncWithWriter(ws: string, moment: "claim" | "clone-move"): { status: number; out: string } {
+    const r = spawnSync(BUN, ["--eval", `
+      import { mock } from "bun:test";
+      import { basename, join } from "node:path";
+      const fs = { ...await import("node:fs") };
+      let done = false;
+      const other = (path, write) => {
+        if (done) return;
+        done = true;
+        write(String(path));
+      };
+      mock.module("node:fs", () => ({
+        ...fs,
+        openSync(path, flags, ...rest) {
+          if (${JSON.stringify(moment)} === "claim" && flags === "wx" && basename(String(path)) === ".gitignore") {
+            other(path, (p) => fs.writeFileSync(p, "# theirs\\n"));
+          }
+          return fs.openSync(path, flags, ...rest);
+        },
+        linkSync(from, to) {
+          if (${JSON.stringify(moment)} === "claim" && basename(String(to)) === ".gitignore") {
+            other(to, (p) => fs.writeFileSync(p, "# theirs\\n"));
+          }
+          return fs.linkSync(from, to);
+        },
+        renameSync(from, to) {
+          if (${JSON.stringify(moment)} === "clone-move" && basename(String(to)) === "checkout-api" &&
+              String(from).includes("clones")) {
+            other(to, (p) => { fs.mkdirSync(p); fs.writeFileSync(join(p, "theirs"), "x"); });
+          }
+          return fs.renameSync(from, to);
+        },
+      }));
+      const sync = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)});
+      sync.main(["--project-dir", ${JSON.stringify(ws)}]);
+    `], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      cwd: ws,
+      encoding: "utf-8",
+      env: GIT_ENV,
+    });
+    return { status: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+  }
+
+  test("a generated file another writer makes as this sync installs it is kept, and this sync rolls back", () => {
+    const ws = freshWorkspace(MANIFEST);
+    const result = syncWithWriter(ws, "claim");
+    expect(result.status, result.out).toBe(1);
+    expect(result.out).toContain(
+      `${join(realpathSync(ws), ".gitignore")} changed while workspace-sync was staging; no generated files were replaced`,
+    );
+    expect(result.out).not.toContain("EEXIST");
+    expect(readFileSync(join(ws, ".gitignore"), "utf-8")).toBe("# theirs\n");
+    expect(existsSync(join(ws, CODE_WORKSPACE_NAME))).toBe(false);
+  });
+
+  test("a clone another sync puts in place after this sync's look is kept, and this sync rolls back", () => {
+    const sourceWs = freshRealWorkspace('{ "org": "acme", "repos": [] }');
+    const source = makeRepo(sourceWs, "source");
+    const remote = git(source, "remote", "get-url", "origin");
+    const ws = freshRealWorkspace(
+      JSON.stringify({ org: "acme", repos: [{ name: "checkout-api", branch: "main", url: remote }] }),
+    );
+    const result = syncWithWriter(ws, "clone-move");
+    expect(result.status, result.out).toBe(1);
+    expect(result.out).toContain("checkout-api appeared while sync was staging; no changes were applied");
+    expect(result.out).not.toMatch(/ENOTEMPTY|EPERM|EEXIST/);
+    expect(readdirSync(join(ws, "checkout-api"))).toEqual(["theirs"]);
+    expect(existsSync(join(ws, ".gitignore"))).toBe(false);
+    expect(existsSync(join(ws, CODE_WORKSPACE_NAME))).toBe(false);
+  });
+
+  // A sync stopped between claiming a generated file's name and renaming its
+  // bytes over the claim leaves that file empty. The next sync renders from
+  // the empty file, as from a missing one, and keeps the empty one with its
+  // recovery files; the person's own lines from before the stopped sync are in
+  // that sync's .aidlc-workspace-sync-txn-* folder.
+  for (const name of [".gitignore", CODE_WORKSPACE_NAME]) {
+    test(`an empty ${name} a stopped sync left is written whole by the next sync`, () => {
+      const ws = freshWorkspace(MANIFEST);
+      writeFileSync(join(ws, name), "");
+      const result = runSync(ws);
+      expect(result.status, result.out).toBe(0);
+      expect(result.out).toContain("prior generated files retained at");
+      expect(readFileSync(join(ws, ".gitignore"), "utf-8")).toContain("/checkout-api/");
+      expect(JSON.parse(readFileSync(join(ws, CODE_WORKSPACE_NAME), "utf-8")).folders).toEqual([
+        { path: "." }, { path: "checkout-api" }, { path: "checkout-web" },
+      ]);
+      const recovery = readdirSync(ws).find((entry) => entry.startsWith(".aidlc-workspace-sync-recovery-"));
+      const kept = join(ws, recovery!, "generated-file-backups", name === ".gitignore" ? "gitignore" : name);
+      expect(readFileSync(kept, "utf-8")).toBe("");
+    });
+  }
+
+  test("an empty repos.json an add-repo left is never read as no repos, and nothing changes", () => {
+    const ws = freshWorkspace("");
+    const result = runSync(ws);
+    expect(result.status, result.out).toBe(1);
+    expect(result.out).toContain("repos.json is not valid JSON");
+    expect(readdirSync(ws).sort()).toEqual(["checkout-api", "checkout-web", "repos.json"]);
+  });
+});
+
+// An agent asks a tool for its usage out of habit: `--help`, a guessed
+// `--dry-run` or `status`, or a mistyped flag must never run the sync. Each
+// case uses a workspace whose repos.json lists a repo on a local bare remote, so a sync
+// would clone it and write .gitignore and aidlc.code-workspace: anything but a
+// sync leaves only repos.json.
+describe("t255 workspace-sync - its own flags", () => {
+  const USAGE_TAIL = " system workspace-sync [--force] [--project-dir <path>]";
+
+  function workspaceASyncWouldChange(): string {
+    const sourceWs = freshRealWorkspace('{ "org": "acme", "repos": [] }');
+    const remote = git(makeRepo(sourceWs, "source"), "remote", "get-url", "origin");
+    return freshRealWorkspace(
+      JSON.stringify({ org: "acme", repos: [{ name: "checkout-api", url: remote }] }),
+    );
+  }
+
+  function runTool(args: string[], cwd: string): { status: number; stdout: string; stderr: string } {
+    const r = spawnSync(BUN, [SCRIPT, ...args], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      cwd,
+      encoding: "utf-8",
+      env: GIT_ENV,
+    });
+    return { status: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  }
+
+  for (const help of ["--help", "-h", "help"]) {
+    test(`${help} prints the usage and changes nothing`, () => {
+      const ws = workspaceASyncWouldChange();
+      const result = runTool(["--project-dir", ws, help], ws);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      const lines = result.stdout.trimEnd().split("\n");
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toStartWith("usage: ");
+      expect(lines[0]).toEndWith(USAGE_TAIL);
+      expect(result.stderr).toBe("");
+      expect(readdirSync(ws)).toEqual(["repos.json"]);
+    });
+  }
+
+  // A word is refused as a flag is, quoted as typed; `/?` is the Windows help
+  // habit, and a folder typed without --project-dir keeps its backslashes.
+  for (const [token, named] of [
+    ["--dry-run", "--dry-run"],
+    ["--forse", "--forse"],
+    ["status", '"status"'],
+    ["/?", '"/?"'],
+    ["C:\\work\\shop", '"C:\\work\\shop"'],
+  ]) {
+    test(`${token}, which it does not take, is refused by name and changes nothing`, () => {
+      const ws = workspaceASyncWouldChange();
+      const result = runTool(["--project-dir", ws, token], ws);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      const lines = result.stderr.trimEnd().split("\n");
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toBe(`✗ workspace-sync does not take ${named}; nothing was changed`);
+      expect(lines[1]).toStartWith("usage: ");
+      expect(lines[1]).toEndWith(USAGE_TAIL);
+      expect(result.stdout).toBe("");
+      expect(readdirSync(ws)).toEqual(["repos.json"]);
+    });
+  }
+
+  test("a made-up flag with a value is refused by its name alone, and the value is never printed", () => {
+    const ws = workspaceASyncWouldChange();
+    const result = runTool(["--project-dir", ws, "--api-token=sk-not-a-real-value"], ws);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr.split("\n")[0]).toBe("✗ workspace-sync does not take --api-token=; nothing was changed");
+    expect(result.stdout + result.stderr).not.toContain("sk-not-a-real-value");
+    expect(readdirSync(ws)).toEqual(["repos.json"]);
+  });
+
+  // A token whose own text ends in `=`, as a padded one does, is hidden before
+  // the name is cut at its first `=`.
+  for (const token of ["sk-not-a-real-token", "not-a-real-token=="]) {
+    test(`an address typed as a word is refused with its userinfo (${token}) hidden, as everything the sync prints`, () => {
+      const ws = workspaceASyncWouldChange();
+      const result = runTool(["--project-dir", ws, `https://someone:${token}@example.com/org/repo.git`], ws);
+      expect(result.status, result.stdout + result.stderr).toBe(1);
+      expect(result.stderr.split("\n")[0]).toBe(
+        '✗ workspace-sync does not take "https://***@example.com/org/repo.git"; nothing was changed',
+      );
+      expect(result.stdout + result.stderr).not.toContain(token.replace(/=+$/, ""));
+      expect(readdirSync(ws)).toEqual(["repos.json"]);
+    });
+  }
+
+  test("--help beside a flag it does not take prints the usage", () => {
+    const ws = workspaceASyncWouldChange();
+    const result = runTool(["--forse", "--help", "--project-dir", ws], ws);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.trimEnd()).toEndWith(USAGE_TAIL);
+    expect(readdirSync(ws)).toEqual(["repos.json"]);
+  });
+
+  test("--help or -h after another flag and before -- prints the usage; after -- it is not read", () => {
+    for (const help of ["--help", "-h"]) {
+      const ws = workspaceASyncWouldChange();
+      const result = runTool(["--project-dir", ws, "--force", help, "--", "--dry-run"], ws);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout.trimEnd()).toEndWith(USAGE_TAIL);
+      expect(readdirSync(ws)).toEqual(["repos.json"]);
+
+      const after = workspaceASyncWouldChange();
+      const synced = runSync(after, ["--force", "--", help]);
+      expect(synced.status, synced.out).toBe(0);
+      expect(existsSync(join(after, "checkout-api", ".git"))).toBe(true);
+    }
+  });
+
+  test("a plain sync through the dispatcher, with the dispatcher's own flags handed on, still runs", () => {
+    for (const line of [
+      ["system", "workspace-sync", "--quiet"],
+      ["--json", "system", "workspace-sync", "--force"],
+    ]) {
+      const ws = workspaceASyncWouldChange();
+      const action = resolveAction([...line, "--project-dir", ws]);
+      if (action.type !== "delegate") throw new Error(`${line.join(" ")}: ${JSON.stringify(action)}`);
+      expect(action.tool).toBe("aidlc-workspace-sync.ts");
+      const result = runTool(action.args, ws);
+      expect(result.status, `${action.args.join(" ")}\n${result.stdout}${result.stderr}`).toBe(0);
+      expect(existsSync(join(ws, "checkout-api", ".git"))).toBe(true);
+    }
+  });
+
+  test("every flag the launcher hands on is taken, and the sync runs", () => {
+    const ws = workspaceASyncWouldChange();
+    const result = runSync(ws, ["--quiet", "--json", "--no-color", "--yes", "--verbose"]);
+    expect(result.status, result.out).toBe(0);
+    expect(existsSync(join(ws, "checkout-api", ".git"))).toBe(true);
+  });
+
+  // The launcher refuses --offline for this command before it reaches the
+  // tool, so a direct run with it is refused as a flag the tool does not take.
+  test("the tool run directly with --offline is refused and clones nothing", () => {
+    const ws = workspaceASyncWouldChange();
+    const result = runTool(["--project-dir", ws, "--offline"], ws);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    const lines = result.stderr.trimEnd().split("\n");
+    expect(lines[0]).toBe("✗ workspace-sync does not take --offline; nothing was changed");
+    expect(lines[1]).toEndWith(USAGE_TAIL);
+    expect(readdirSync(ws)).toEqual(["repos.json"]);
+  });
+
+  test("nothing after -- is read, so the sync runs", () => {
+    const ws = workspaceASyncWouldChange();
+    const result = runSync(ws, ["--", "--dry-run"]);
+    expect(result.status, result.out).toBe(0);
+    expect(existsSync(join(ws, "checkout-api", ".git"))).toBe(true);
+  });
+
+  test("an empty argument, as a script hands on an empty quoted variable, is passed over and the sync runs", () => {
+    const ws = workspaceASyncWouldChange();
+    const result = runSync(ws, ["", "--force"]);
+    expect(result.status, result.out).toBe(0);
+    expect(existsSync(join(ws, "checkout-api", ".git"))).toBe(true);
+  });
+});
+
+describe("t255 workspace-sync - git's ext transport is never used", () => {
+  // git reads GIT_ALLOW_PROTOCOL over every protocol setting, so ext leaves
+  // that list too; the rest of the person's setup is kept as it is.
+  test("the person's command-scope settings and protocol list are kept, and ext is set to never after them", () => {
+    const theirs = {
+      PATH: "p",
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_0: "a.b",
+      GIT_CONFIG_VALUE_0: "1",
+      GIT_CONFIG_KEY_1: "c.d",
+      GIT_CONFIG_VALUE_1: "2",
+    };
+    expect(withoutExtTransport({ ...theirs, GIT_ALLOW_PROTOCOL: "file:ext:https:codecommit" })).toEqual({
+      ...theirs,
+      GIT_CONFIG_COUNT: "3",
+      GIT_CONFIG_KEY_2: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_2: "never",
+      GIT_ALLOW_PROTOCOL: "file:https:codecommit",
+    });
+    expect(withoutExtTransport({ PATH: "p" })).toEqual({
+      PATH: "p",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "protocol.ext.allow",
+      GIT_CONFIG_VALUE_0: "never",
+    });
+    // A list of only ext stays set, and empty: it refuses every transport, as it refused all but ext.
+    expect(withoutExtTransport({ GIT_ALLOW_PROTOCOL: "ext" }).GIT_ALLOW_PROTOCOL).toBe("");
+  });
+
+  test("git then refuses an ext address and runs nothing, reads a local repository, and hands a named helper's address to that helper", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-t255-ext-"));
+    tmpRoots.push(root);
+    const ext = extMarkerAddress(root);
+    const bare = join(root, "plans.git");
+    expect(spawnSync("git", ["init", "-q", "--bare", bare], { env: GIT_ENV }).status).toBe(0);
+    const env = withoutExtTransport({ ...GIT_ENV, GIT_ALLOW_PROTOCOL: "file:ext:aidlcnone" });
+    const lsRemote = (address: string) => spawnSync("git", ["ls-remote", address], { cwd: root, env, encoding: "utf-8" });
+    const refused = lsRemote(ext.address);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain("transport 'ext' not allowed");
+    expect(existsSync(ext.marker)).toBe(false);
+    const local = lsRemote(bare);
+    expect(local.status, local.stderr).toBe(0);
+    // No helper of that name is installed: git looks for one, which it never does for a transport it refuses.
+    const helper = lsRemote("aidlcnone::x");
+    expect(helper.stderr).not.toContain("not allowed");
+    expect(helper.stderr).toContain("remote-aidlcnone");
   });
 });

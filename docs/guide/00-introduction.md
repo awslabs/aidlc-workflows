@@ -52,7 +52,7 @@ To reshape *how* AI-DLC behaves — add a stage or an agent, define a scope, aut
 | Scopes | 11 (enterprise through express, plus workshop) + a plan the agent proposes from your words |
 | Depth levels | 3 (Minimal, Standard, Comprehensive) |
 | Test strategy levels | 3 (Minimal, Standard, Comprehensive) |
-| Audit event types | 123 |
+| Audit event types | 145 |
 
 ## Guide Map
 
@@ -66,6 +66,7 @@ To reshape *how* AI-DLC behaves — add a stage or an agent, define a scope, aut
 | [Spaces and Intents](03-spaces-and-intents.md) | The workspace layout: running many pieces of work across spaces and intents |
 | [Phases and Stages](04-phases-and-stages.md) | The 5 phases and 33 stages explained |
 | [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) | How to choose and override scope/depth/test strategy |
+| [Interactive Composer](05-1-interactive-composer.md) | Generate the `/aidlc` command that starts a piece of work, for any scope, settings and stages |
 | [Agents](06-agents.md) | The 14-agent roster: 11 domain experts, 2 reviewers, and the composer |
 | [Agent deep dives](agents/README.md) | Per-agent reference pages: responsibilities, stages, knowledge |
 | [Interaction Modes](07-interaction-modes.md) | Guide Me / Edit File / Chat and approval gates |
@@ -80,6 +81,7 @@ To reshape *how* AI-DLC behaves — add a stage or an agent, define a scope, aut
 | [Worked Examples](16-worked-examples.md) | Full bugfix and feature walkthroughs |
 | [Skills and Runner Commands](17-skills.md) | The `/aidlc-*` stage- and scope-runner commands and the author-your-own-runner path |
 | [Install and Lifecycle](18-install-and-lifecycle.md) | Native install, init, upgrades, rollback, pins, offline packages, uninstall, and removing AI-DLC from a project |
+| [Working as a Team](team-collaboration.md) | Roles per phase, async handoffs with git, and where team rules live |
 | [Multi-Team Construction and Workshop Mode](workshop-mode.md) | Claim, build, pinned merge-back, release, and workshop flow for clone and sibling-worktree teams |
 | [Running on other harnesses](harnesses/README.md) | Install and run on Kiro CLI, Kiro IDE, Codex CLI, Cursor, opencode, or GitHub Copilot, and what differs per harness |
 | [Glossary](glossary.md) | All terminology defined |

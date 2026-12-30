@@ -110,7 +110,7 @@ function wtFragment(proj: string, slug: string): string {
   );
 }
 
-/** Worktree directory for a Bolt slug (worktreePath, aidlc-lib.ts). */
+/** Worktree directory for a Bolt slug (worktreePath, aidlc-record-core.ts). */
 function wtDir(proj: string, slug: string): string {
   return worktreePath(proj, fixtureIntentId8(proj), slug);
 }
@@ -139,7 +139,7 @@ function makeBoltFixture(): string {
     join(proj, ".gitignore"),
     [
       "aidlc/active-space",
-      "aidlc/.aidlc-clone-id",
+      "aidlc/.aidlc-engine/clone-id",
       "aidlc/spaces/*/intents/active-intent",
       "aidlc/spaces/*/intents/*/runtime-graph.json",
       "aidlc/spaces/*/intents/*/.aidlc-*",

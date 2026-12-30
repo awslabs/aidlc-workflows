@@ -16,6 +16,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -46,6 +47,7 @@ import { isCompiledExecutable } from "../../core/tools/aidlc-runtime-paths.ts";
 import { VERSION_ID_PATTERN } from "../../core/tools/aidlc-channel.ts";
 import { AIDLC_VERSION } from "../../dist/claude/.claude/tools/aidlc-version.ts";
 import {
+  cleanupTestProject,
   createTestProject,
   seedStateFile,
   seededStateFile,
@@ -206,7 +208,7 @@ describe("t238 build-binaries release builder", () => {
   }
   afterEach(() => {
     for (const path of tempDirs.splice(0)) {
-      rmSync(path, { recursive: true, force: true });
+      cleanupTestProject(path);
     }
   });
 
@@ -380,6 +382,8 @@ describe("t238 build-binaries release builder", () => {
       const registry = join(pluginFixture, "installed_plugins.json");
       const settings = join(pluginFixture, "settings.json");
       writeFileSync(join(pluginFixture, "package.json"), "{}\n");
+      // Plugin sync runs only in an AI-DLC project; a spaces folder is the least that makes one.
+      mkdirSync(join(pluginFixture, "aidlc", "spaces"), { recursive: true });
       writeFileSync(registry, '{"version":2,"plugins":{}}\n');
       writeFileSync(settings, '{"enabledPlugins":{}}\n');
       const pluginSync = spawnSync(native.artifact, ["engine", "plugin", "sync"], {
@@ -398,7 +402,7 @@ describe("t238 build-binaries release builder", () => {
       expect(`${pluginSync.stdout ?? ""}${pluginSync.stderr ?? ""}`).not.toContain("Cannot find module");
       expect(`${pluginSync.stdout ?? ""}${pluginSync.stderr ?? ""}`).not.toContain("/$bunfs/");
     } finally {
-      rmSync(pluginFixture, { recursive: true, force: true });
+      cleanupTestProject(pluginFixture);
     }
 
     // Reuse this build to exercise orchestrate's compiled sibling dispatch.
@@ -667,7 +671,7 @@ describe("t238 build-binaries release builder", () => {
       expect(JSON.parse(copySettingsText).statusLine).toBeUndefined();
       expect(JSON.parse(nativeSettingsText).statusLine).toBeUndefined();
       expect(shippedStatusLine(copyRoot).command).toBe(
-        'bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine statusline',
+        withCopyLaunchOptions('bun "$CLAUDE_PROJECT_DIR/.claude/tools/aidlc.ts" engine statusline'),
       );
       expect(copySettingsText).not.toContain('"command": "aidlc engine');
       expect(shippedStatusLine(nativeRoot).command).toBe("aidlc engine statusline");
@@ -789,7 +793,7 @@ describe("t238 build-binaries release builder", () => {
         /uv_spawn ['"]aidlc['"]|aidlc: (?:command )?not found|ENOENT.*aidlc/,
       );
     } finally {
-      rmSync(runtimeChannels, { recursive: true, force: true });
+      cleanupTestProject(runtimeChannels);
     }
     writeFileSync(
       join(releaseDir, "aidlc-release.intoto.jsonl"),
@@ -1048,7 +1052,7 @@ describe("t238 build-binaries release builder", () => {
       expect((quietDoctor.stdout ?? "").trim().split("\n")).toHaveLength(1);
       expect(quietDoctor.stdout ?? "").toMatch(/^\d+ passed, \d+ warnings, 0 failed\n$/);
     } finally {
-      rmSync(installFixture, { recursive: true, force: true });
+      cleanupTestProject(installFixture);
     }
     // Publish only after every applicable native-layout check has passed.
     retainVerifiedNativeLayout(native.artifact);
@@ -1130,7 +1134,7 @@ describe("t238 build-binaries release builder", () => {
       expect(existsSync(join(copy, "plugins", ".agents", "plugins", "marketplace.json"))).toBe(true);
       expect(existsSync(join(copy, "plugins", "test-pro", "claude", ".claude-plugin", "marketplace.json"))).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanupTestProject(root);
     }
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -1190,7 +1194,7 @@ describe("t238 build-binaries release builder", () => {
       );
       expect(result.stderr).toContain("delegate-doctor-data gate failed");
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanupTestProject(root);
     }
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 });

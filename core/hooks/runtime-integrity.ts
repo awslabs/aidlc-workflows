@@ -15,22 +15,29 @@ import {
   runtimeProjectDir,
 } from "../tools/aidlc-runtime-paths.ts";
 import {
+  heredocAt,
+  heredocPipeline,
   shellCommandInvocationDetails,
   shellDirectoryChanges,
+  shellHomes,
+  shellPatchPaths,
   shellWriteTargets,
   writeTargets,
 } from "./review-freeze-command.ts";
 
-// Session records, Plan Approval records, and the words the human-turn hook
-// keeps for a stage gate (`<record>/.aidlc-engine/gate-words/`, the Feedback a
-// Request Changes records as the person's own). Only the hooks and the engine
-// write them; the rest of `.aidlc-engine/` stays writable. Case-insensitive, like
+// Session records (`aidlc/.aidlc-engine/sessions/`, and `aidlc/.aidlc-sessions/`
+// where an earlier release kept them), Plan Approval records, and the words the
+// human-turn hook keeps for a stage gate (`<record>/.aidlc-engine/gate-words/`,
+// the Feedback a Request Changes records as the person's own). Only the hooks
+// and the engine write them; the rest of `.aidlc-engine/` stays writable, the
+// request files the agent writes for `next --request-file` included. Case-insensitive, like
 // AUDIT_TRAIL_PATH, because Windows resolves any casing to the same record.
-const RUNTIME_RECORD_PATH = /(?:^|[\\/])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+gate-words)(?:[\\/]|$)/i;
-const RUNTIME_RECORD_MENTION = /(?:^|[\\/'"`\s])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+gate-words)(?=[\\/'"`\s]|$)/i;
-// The audit trail: per-intent shards under `aidlc/spaces/<space>/intents/<record>/audit/`
-// and the bare space shard directory `aidlc/spaces/<space>/intents/audit/` (see
-// auditFilePath in aidlc-lib.ts). Worktree mirrors repeat the same relative layout
+const RUNTIME_RECORD_PATH = /(?:^|[\\/])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+(?:gate-words|sessions))(?:[\\/]|$)/i;
+const RUNTIME_RECORD_MENTION = /(?:^|[\\/'"`\s])\.(?:aidlc-sessions|aidlc-plan-approval|aidlc-engine[\\/]+(?:gate-words|sessions))(?=[\\/'"`\s]|$)/i;
+// The audit trail: per-intent shards under `aidlc/spaces/<space>/intents/<record>/audit/`,
+// a claimed team Unit's local record under `<record>/.aidlc-engine/audit/`, and the
+// bare space shard directory `aidlc/spaces/<space>/intents/audit/` (see
+// auditFilePath in aidlc-record-core.ts). Worktree mirrors repeat the same relative layout
 // under the worktree root. Every row is appended by an owning tool or hook through
 // appendAuditBlockAtPath; a direct write from the model's tools would let prose forge
 // or damage evidence, so it is refused regardless of fences. The match is anchored on
@@ -38,7 +45,7 @@ const RUNTIME_RECORD_MENTION = /(?:^|[\\/'"`\s])\.(?:aidlc-sessions|aidlc-plan-a
 // `src/audit/` is untouched; it is case-insensitive and accepts either separator so
 // Windows spellings classify like POSIX ones.
 const AUDIT_TRAIL_PATH =
-  /(?:^|[\\/])aidlc[\\/]spaces[\\/][^\\/]+[\\/]intents[\\/](?:[^\\/]+[\\/])?audit(?:[\\/]|$)/i;
+  /(?:^|[\\/])aidlc[\\/]spaces[\\/][^\\/]+[\\/]intents[\\/](?:[^\\/]+[\\/])?(?:\.aidlc-engine[\\/])?audit(?:[\\/]|$)/i;
 const HOOK_FILE = /(?:^|[\\/])hooks[\\/]aidlc-[a-z-]+\.ts$|(?:^|[\\/])aidlc-(?:kiro|codex|copilot|cursor)-adapter\.ts$/;
 const HOOK_MODULE = /(?:^|[\\/])(?:hooks[\\/]aidlc-[a-z-]+|aidlc-(?:record-human-turn|guard-switch))(?:\.ts)?$/;
 // The variables that carry AI-DLC's authority or turn a guard off: the session
@@ -803,56 +810,18 @@ function interpreterReadsCode(name: string, args: string[]): boolean {
   return true;
 }
 
-// Limit stdin consumers to this command and its downstream pipeline, excluding
-// earlier/later independent commands. Redirection filenames are not script argv.
-function heredocPipeline(header: string, herePosition: number): { raw: string; execution: string } {
-  let quote = "";
-  let start = 0;
-  let end = header.length;
-  const redirects: Array<[number, number]> = [];
-  for (let index = 0; index < header.length; index++) {
-    const ch = header[index];
-    if (ch === "\\" && quote !== "'") { index++; continue; }
-    if (quote) { if (ch === quote) quote = ""; continue; }
-    if (ch === "'" || ch === '"') { quote = ch; continue; }
-    const redirect = /^(?:\d*)?(?:>>?|<|&>)(?:&)?[ \t]*/.exec(header.slice(index));
-    if (redirect && (ch === "<" || ch === ">" || ch === "&" ||
-      index === 0 || /\s|[;|&]/.test(header[index - 1]))) {
-      const begin = index;
-      index += redirect[0].length;
-      let targetQuote = "";
-      while (index < header.length) {
-        const current = header[index];
-        if (current === "\\" && targetQuote !== "'") { index += 2; continue; }
-        if (targetQuote) {
-          if (current === targetQuote) targetQuote = "";
-        } else if (current === "'" || current === '"') targetQuote = current;
-        else if (/\s|[;|&<>]/.test(current)) break;
-        index++;
-      }
-      redirects.push([begin, index]);
-      index--;
-      continue;
-    }
-    if (!";|&\n".includes(ch)) continue;
-    const pair = header.slice(index, index + 2);
-    const width = ["&&", "||", "|&"].includes(pair) ? 2 : 1;
-    if (index < herePosition) start = index + width;
-    else if (ch !== "|" || pair === "||") { end = index; break; }
-    index += width - 1;
-  }
-  const execution = header.split("");
-  for (const [begin, after] of redirects) {
-    for (let index = begin; index < after; index++) execution[index] = " ";
-  }
-  return { raw: header.slice(start, end), execution: execution.slice(start, end).join("") };
-}
-
 function protectedHeredoc(body: string, header: string, herePosition: number, stdin: boolean, cwd: string, depth: number): boolean {
   const pipeline = heredocPipeline(header, herePosition);
   const kinds = new Set<"shell" | "python" | "javascript">();
   if (stdin) {
-    for (const call of shellCommandInvocationDetails(pipeline.execution)) {
+    const calls = shellCommandInvocationDetails(pipeline.execution);
+    // apply_patch with no operand writes the files its patch names, as printf
+    // to each would.
+    if (
+      calls.length === 1 && (calls[0].name === "apply_patch" || calls[0].name === "applypatch") && calls[0].args.length === 0 &&
+      shellPatchPaths(body, cwd).some((path) => protectedWriteTarget(path, cwd))
+    ) return true;
+    for (const call of calls) {
       const kind = interpreter(call.name);
       if (kind && interpreterReadsCode(call.name, call.args)) kinds.add(kind);
     }
@@ -871,21 +840,74 @@ function protectedHeredoc(body: string, header: string, herePosition: number, st
     : protectedContent(body, cwd, depth + 1, kind === "python"));
 }
 
+// `$$` is the shell's process id, so only an unescaped `$` left over from those pairs opens `${`.
+function parameterBraceAt(command: string, index: number, escaped: number): boolean {
+  let dollars = 0;
+  while (command[index - 1 - dollars] === "$" && escaped !== index - 1 - dollars) dollars++;
+  return dollars % 2 === 1;
+}
+
+// `[[` is a reserved word only where a command starts; `echo [[` is a plain word.
+function conditionalCommandAt(command: string, index: number): boolean {
+  let end = index;
+  while (end > 0 && (command[end - 1] === " " || command[end - 1] === "\t")) end--;
+  if (command[end - 1] === "(" && /[<>=@!+*?]/.test(command[end - 2] ?? "")) return false;
+  return /(?:^|[\n;|&(){]|(?:^|[ \t\n;|&(){}])(?:if|then|else|elif|while|until|do|time|!))$/
+    .test(command.slice(Math.max(0, end - 6), end));
+}
+
+// The quote mark that opens a quote still open at the end of command[start, end), or -1; marks already left out
+// are passed over.
+function openQuote(command: string, start: number, end: number, left: Uint8Array): number {
+  let quote = "";
+  let opened = -1;
+  for (let at = start; at < end; at++) {
+    if (left[at]) continue;
+    const ch = command[at];
+    if (ch === "\\" && quote !== "'") at++;
+    else if (quote) {
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      opened = at;
+    }
+  }
+  return quote ? opened : -1;
+}
+
 // Shell quoting has different semantics from source strings: substitutions
 // execute inside double quotes, and interpreter -c/-e arguments become code.
 // Strip comments/heredoc bodies before asking the shared invocation parser
 // about executable positions. Do not search arbitrary argv text for hook names.
-function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly = false): boolean {
+function protectedShell(
+  command: string,
+  cwd: string,
+  depth = 0,
+  expansionsOnly = false,
+  skipped: Array<[number, number]> = [],
+  joins: number[] = [],
+): boolean {
   if (depth > MAX_EXECUTION_DEPTH) return false;
   let quote = "";
   let visible = "";
   // Open `${` parameter expansions: their braces are part of a word, not a group.
   let parameter = 0;
+  let joined = -1;
+  // The shell drops a backslash newline, so a `#` after one follows the character before it.
+  const continued = new Set<number>();
+  // Inside `[[ ... ]]` parentheses and `<` `>` are part of the test's words.
+  let test = 0;
+  let nextJoin = 0;
+  const wordParens: boolean[] = [];
+  // This walk's own heredoc bodies: data, so they are cut from the written reading.
+  const heredocBodies: Array<[number, number]> = [];
   for (let index = 0; index < command.length; index++) {
     const ch = command[index];
     if (ch === "\\" && quote !== "'") {
       visible += command.slice(index, index + 2);
       index++;
+      if (command[index] === "\n") continued.add(index);
+      else joined = index;
       continue;
     }
     if (quote === "'") {
@@ -895,8 +917,30 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
     }
     if (!expansionsOnly && ch === "'" && !quote) { quote = ch; visible += ch; continue; }
     if (!expansionsOnly && ch === '"') { quote = quote ? "" : ch; visible += ch; continue; }
-    if (!quote && !expansionsOnly && ch === "#" && (index === 0 || /\s|[;|&]/.test(command[index - 1]))) {
+    let before = index - 1;
+    while (continued.has(before)) before -= 2;
+    // Inside `${...}` a `#` is part of the word, and only space, tab and newline are blanks to the shell.
+    if (!quote && !expansionsOnly && ch === "#" && parameter === 0 &&
+      (before < 0 || joined !== before && (test > 0 ? /[ \t\n;|&]/ : /[ \t\n;|&()<>]/).test(command[before]))) {
       const end = command.indexOf("\n", index);
+      // A comment ends at its own line even where the caller removed a continuation (`\` at its end).
+      while (nextJoin < joins.length && joins[nextJoin] <= index) nextJoin++;
+      const join = joins[nextJoin];
+      const stop = join !== undefined && (end < 0 || join < end) ? join : end < 0 ? command.length : end;
+      // After ( ) < > a `#` can still be part of a word (a zsh glob, or where the walk's own paren or [[ tracking is
+      // wrong), so the walk reads on.
+      if (before >= 0 && /[()<>]/.test(command[before])) {
+        skipped.push([index, stop]);
+        visible += ch;
+        continue;
+      }
+      // PowerShell ends a `<#` block comment at `#>` and runs the rest of the line.
+      if (!command.slice(index, stop).includes("#>")) skipped.push([index, stop]);
+      if (stop === join) {
+        visible += "\n";
+        index = join - 1;
+        continue;
+      }
       index = end < 0 ? command.length : end - 1;
       continue;
     }
@@ -911,45 +955,42 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
         }
       } else end = shellSubstitutionEnd(command, index + 1);
       const body = command.slice(start, end);
-      if (protectedShell(body, cwd, depth + 1)) return true;
+      const bodySkipped: Array<[number, number]> = [];
+      if (protectedShell(body, cwd, depth + 1, false, bodySkipped)) return true;
+      skipped.push(...bodySkipped.map(([from, to]): [number, number] => [start + from, start + to]));
       const output = literalShellOutput(body) ?? "__substitution__";
       visible += quote === '"' ? output.replace(/["\\]/g, "\\$&")
         : output.split(/\s+/).map(shellQuote).join(" ");
       index = end;
+      joined = end;
       continue;
     }
-    if (!quote && !expansionsOnly && command.startsWith("<<", index) && command[index + 2] !== "<") {
-      const here = /^<<(-)?[ \t]*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))/.exec(command.slice(index));
-      if (here) {
-        const delimiter = here[2] ?? here[3] ?? here[4];
-        const newline = command.indexOf("\n", index + here[0].length);
-        if (newline >= 0) {
-          let end = newline + 1;
-          const bodyStart = end;
-          while (end < command.length) {
-            const nextLine = command.indexOf("\n", end);
-            const lineEnd = nextLine < 0 ? command.length : nextLine;
-            const line = command.slice(end, lineEnd).replace(/\r$/, "");
-            if ((here[1] ? line.replace(/^\t+/, "") : line) === delimiter) break;
-            end = nextLine < 0 ? command.length : nextLine + 1;
-          }
-          const body = command.slice(bodyStart, end);
-          const descriptor = /(?:^|[ \t])(\d+)$/.exec(visible);
-          const prefix = descriptor ? visible.slice(0, -descriptor[1].length) : visible;
-          const header = prefix + command.slice(index + here[0].length, newline);
-          if (protectedHeredoc(body, header, prefix.length, !descriptor || descriptor[1] === "0", cwd, depth) ||
-            protectedShell(header, cwd, depth + 1) ||
-            here[4] !== undefined && protectedShell(body, cwd, depth + 1, true)) return true;
-          const after = command.indexOf("\n", end);
-          visible = `${header}\n`;
-          index = after < 0 ? command.length : after;
-          continue;
-        }
-      }
+    const heredoc = !quote && !expansionsOnly && ch === "<" ? heredocAt(command, index) : null;
+    if (heredoc) {
+      const descriptor = /(?:^|[ \t])(\d+)$/.exec(visible);
+      const prefix = descriptor ? visible.slice(0, -descriptor[1].length) : visible;
+      const line = prefix + command.slice(heredoc.operatorEnd, heredoc.newline);
+      const lineSkipped: Array<[number, number]> = [];
+      if (protectedShell(line, cwd, depth + 1, false, lineSkipped)) return true;
+      // A comment inside a substitution on the line ends with its body; a `#` glued to the delimiter is
+      // part of that word.
+      const comment = lineSkipped.find(([from, to]) => from > prefix.length && to === line.length)?.[0];
+      const header = line.slice(0, comment);
+      // The header leaves the line's own comment out, so a write to a runtime record or hook there is looked
+      // for on the whole line.
+      if (comment !== undefined && shellWriteTargets(line, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
+      if (protectedHeredoc(heredoc.body, header, prefix.length, !descriptor || descriptor[1] === "0", cwd, depth) ||
+        !heredoc.quoted && protectedShell(heredoc.body, cwd, depth + 1, true)) return true;
+      if (comment !== undefined) skipped.push([heredoc.operatorEnd + comment - prefix.length, heredoc.newline]);
+      const after = command.indexOf("\n", heredoc.bodyEnd);
+      heredocBodies.push([heredoc.newline, after < 0 ? command.length : after]);
+      visible = `${header}\n`;
+      index = after < 0 ? command.length : after;
+      continue;
     }
     // `${ cmd; }` and `${| cmd; }` (bash 5.3) run a command, as `$(...)` does,
     // so their braces stay separators.
-    if (!quote && ch === "{" && visible.endsWith("$") && !/[\s|]/.test(command[index + 1] ?? "")) {
+    if (!quote && ch === "{" && parameterBraceAt(command, index, joined) && !/[\s|]/.test(command[index + 1] ?? "")) {
       parameter++;
       visible += ch;
       continue;
@@ -959,12 +1000,37 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
       visible += ch;
       continue;
     }
+    if (!quote && !expansionsOnly && ch === "[" && command[index + 1] === "[" && conditionalCommandAt(command, index)) test++;
+    if (!quote && !expansionsOnly && ch === "]" && command[index + 1] === "]" && test > 0 &&
+      /^(?:$|[ \t\n;|&(){}])/.test(command[index + 2] ?? "")) test--;
+    if (!quote && ch === "(") wordParens.push(/[<>=@!+*?]/.test(command[index - 1] ?? ""));
+    if (!quote && ch === ")" && wordParens.pop()) joined = index;
     visible += !quote && !expansionsOnly && "(){}".includes(ch) ? ";" : ch;
   }
   if (expansionsOnly) return false;
   if (HARNESS_CONTROL_ASSIGNMENTS.some((pattern) => pattern.test(visible)) ||
     shellWriteTargets(visible, cwd).some((path) => protectedWriteTarget(path, cwd))) return true;
-  if (unresolvedAuditTrailWrite(visible, command, cwd)) {
+  // Comments stay in the written reading, with only a quote mark a comment leaves open left out: an apostrophe in
+  // a comment opens no quote, and a `#` the walk takes for a comment where the shell does not hides no audit-trail
+  // write later on its line.
+  const left = new Uint8Array(command.length);
+  for (const [start, end] of skipped) {
+    for (let at = openQuote(command, start, end, left); at >= 0; at = openQuote(command, start, end, left)) left[at] = 1;
+  }
+  for (const [start, end] of heredocBodies) left.fill(1, start, end);
+  let written = "";
+  for (let at = 0; at < command.length; at++) if (!left[at]) written += command[at];
+  let withoutBodies = "";
+  let from = 0;
+  for (const [start, end] of heredocBodies) {
+    withoutBodies += command.slice(from, start);
+    from = end;
+  }
+  withoutBodies += command.slice(from);
+  // Leaving out a quote mark after a misread `#` can change how the rest of its line reads, so a write that
+  // resolves into the trail is also looked for in the command as written with every comment kept.
+  if (unresolvedAuditTrailWrite(visible, written, cwd) ||
+    skipped.length > 0 && unresolvedAuditTrailWrite(visible, withoutBodies, cwd, true)) {
     auditTrailMatched = true;
     return true;
   }
@@ -988,10 +1054,11 @@ function protectedShell(command: string, cwd: string, depth = 0, expansionsOnly 
 export const RUNTIME_INTEGRITY_REFUSAL =
   "AIDLC runtime records and hooks belong to the harness: hooks write them when the person acts, and the engine reads them. " +
   "A tool call cannot invoke a hook, choose a session, set a bypass, edit those records, or replace installed enforcement files. " +
+  "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c. " +
   "Use the engine commands for workflow work. For intentional installed-file maintenance, use the official updater or an external terminal outside the running agent workflow.";
 
 export const AUDIT_TRAIL_REFUSAL =
-  "The audit trail under aidlc/spaces/<space>/intents/<intent>/audit/ is written only by the framework's own tools: " +
+  "The audit trail under aidlc/spaces/<space>/intents/<intent>/audit/ and <intent>/.aidlc-engine/audit/ is written only by the framework's own tools: " +
   "record the event through the owning engine command (engine log decision and engine log answer for a question and its response, " +
   "engine audit append-raw for a free-form note, engine orchestrate report for a gate) instead of writing a shard directly.";
 
@@ -1018,10 +1085,12 @@ function protectedAuditTrailPath(path: unknown, cwd: string): boolean {
 // result is checked against the anchored audit-trail path, so a project's own
 // `src/audit/` stays writable. When a word still cannot be decided (an unknown
 // variable, a glob, a computed cd), it is refused if the command could be aiming
-// at the audit trail at all: the word or the command names an `audit` segment. A
+// at the audit trail at all: the word names an `audit` segment, or the command
+// names an `audit` directory (AUDIT_DIRECTORY_TEXT) or the AIDLC workspace. A
 // backslash `\audit\` spelling, which a PowerShell host resolves but the POSIX
-// parser does not, is refused outright. A false refusal only points at the
-// owning commands.
+// parser does not, is refused outright. The folders the shell stands in and
+// above are cut out first (withoutOwnFolders): a project under a folder named
+// audit is the person's path, not the trail.
 const AUDIT_SEGMENT = /(?:^|[\\/])audit(?:[\\/]|$)/i;
 // protectedShell replaces a command substitution it cannot evaluate with this
 // placeholder, so it marks a computed word as surely as `$` does.
@@ -1122,16 +1191,19 @@ function expandWord(word: string, values: Map<string, Array<string | null>>): Ar
   });
 }
 
-function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string): boolean {
+function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string, resolvedOnly = false): boolean {
   // The walk's `visible` text has rewritten what it evaluated (a substitution
   // as its literal output or a placeholder, a heredoc as its header, unquoted
   // parentheses and braces as separators), so words, assignments and directory
-  // changes are also read from the command as written.
+  // changes are also read from the command as written, minus its heredoc
+  // bodies and any quote mark a comment leaves open. With resolvedOnly, a word
+  // the command cannot decide does not count.
   const words: string[] = [];
   shellWriteTargets(visible, cwd, words);
   shellWriteTargets(command, cwd, words);
   if (words.length === 0) return false;
-  if (/\\audit\\/i.test(command)) return true;
+  const outside = withoutOwnFolders(command, cwd);
+  if (/\\audit\\/i.test(outside)) return true;
   const values = literalAssignments(command, cwd);
   const roots = [cwd];
   let computedRoot = false;
@@ -1149,13 +1221,69 @@ function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string
   // command substitution can assemble it (`$(printf au)dit`), which no text
   // test sees. An undecided word therefore also fails closed whenever the
   // command reaches into the AIDLC workspace or already runs inside it.
-  const plain = command.replace(/["'\\]/g, "");
-  const namesAudit = /audit/i.test(plain) || AIDLC_WORKSPACE.test(plain) || AIDLC_WORKSPACE.test(cwd);
+  const plain = outside.replace(/["'\\]/g, "");
+  // A Windows spelling keeps its backslashes as separators (`...\audit;`), so
+  // the folder tests also read the text with only its quotes removed. That
+  // reading never refuses more than the substring rule it replaces: its
+  // workspace clause also needs audit named as a word.
+  const spelled = outside.replace(/["']/g, "");
+  const namesAudit = AUDIT_DIRECTORY_TEXT.test(plain) || AIDLC_WORKSPACE.test(plain) ||
+    AUDIT_DIRECTORY_TEXT.test(spelled) || (AIDLC_WORKSPACE.test(spelled) && AUDIT_WORD.test(spelled)) ||
+    AIDLC_WORKSPACE.test(cwd);
   return words.some((word) => expandWord(word, values).some((expanded) => {
-    if (expanded === null) return AUDIT_SEGMENT.test(word) || namesAudit;
+    if (expanded === null) {
+      if (resolvedOnly) return false;
+      if (authoredScriptText) {
+        const spelled = word.replace(/["']/g, "");
+        if (!protectedAuditTrailPath(spelled, cwd)) return false;
+        integrityTargetMatched ??= spelled;
+        return true;
+      }
+      if (!AUDIT_SEGMENT.test(withoutOwnFolders(word, cwd)) && !namesAudit) return false;
+      integrityTargetMatched ??= word;
+      return true;
+    }
     if (roots.some((root) => protectedAuditTrailPath(resolve(root, expanded), cwd))) return true;
     return computedRoot && !isAbsolute(expanded) && AUDIT_SEGMENT.test(expanded);
   }));
+}
+
+// `audit` named as a directory in a command's text (`x/audit`, `audit/x`),
+// not as a word of its own (`npm audit`), a variable's name (`$AUDIT/x`) or
+// part of a longer name (`audit-service`, `audit.md`).
+const AUDIT_DIRECTORY_TEXT = /(?:^|[^\w.$-])audit[\\/]|[\\/]audit(?![\w.-])/i;
+// `audit` as a word or a folder of its own, not part of a longer name.
+const AUDIT_WORD = /(?:^|[^\w.-])audit(?![\w.-])/i;
+
+// The folders the shell stands in and above are the person's own path, so an
+// `audit` in their names (a project under ~/audit/) is never the trail, which
+// lies inside the project under aidlc/spaces; a cwd inside that workspace
+// fails closed on its own. Each spelling is cut only as a whole folder where a
+// word starts (a quote counts only when it opens the word), so `/audit` inside
+// `$R/audit/` or `"$R"/audit` is never taken for `/audit`.
+function withoutOwnFolders(text: string, cwd: string): string {
+  const fold = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+  const homes = shellHomes(false).map((home) => fold(home.replaceAll("\\", "/").replace(/\/+$/, ""))).filter(Boolean);
+  let out = text;
+  for (let folder = cwd; folder && folder !== "." && dirname(folder) !== folder; folder = dirname(folder)) {
+    const forward = folder.replaceAll("\\", "/");
+    const spellings = new Set([folder, forward, folder.replaceAll("/", "\\")]);
+    // `~`, `$HOME` and `${HOME}` spell the same folders from the home folder
+    // the shell expands them to (shellHomes).
+    for (const home of homes) {
+      if (fold(forward) !== home && !fold(forward).startsWith(`${home}/`)) continue;
+      const rest = forward.slice(home.length);
+      for (const prefix of ["~", "$HOME", `\${HOME}`]) {
+        spellings.add(`${prefix}${rest}`);
+        spellings.add(`${prefix}${rest.replaceAll("/", "\\")}`);
+      }
+    }
+    for (const spelling of spellings) {
+      const escaped = spelling.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`(?<=(?:^|[\\s=;&|(<>])["']?)${escaped}(?=[\\\\/\\s"';&|)]|$)`, "gi"), () => ".");
+    }
+  }
+  return out;
 }
 
 // The shell walk answers one boolean through several recursive sites, so the
@@ -1165,6 +1293,17 @@ function unresolvedAuditTrailWrite(visible: string, command: string, cwd: string
 // ended the walk was an audit-trail target.
 let auditTrailMatched = false;
 let integrityTargetMatched: string | null = null;
+let authoredScriptText = false;
+// One walk per script per tool call. Without a visited record, the script-runs-script
+// walk would be bounded only by MAX_EXECUTION_DEPTH, and a script many parents reach
+// would be re-walked once per path to it: exponential in depth, cycle or not. A verdict
+// is pure per tool call (cwd is fixed), so a clean walk is cached with the depth
+// it was walked at, and reused only at that depth or deeper: a deeper walk may
+// have stopped at MAX_EXECUTION_DEPTH before reaching a protected write. A script
+// still on the stack returns at once, ending cycles without the depth cap. Only
+// clean verdicts are cached (a protected verdict ends the walk); both reset per call.
+const cleanScriptWalks = new Map<string, number>();
+const scriptWalksInProgress = new Set<string>();
 
 function protectedWriteTarget(path: string, cwd: string): boolean {
   if (protectedRuntimePath(path, cwd) || protectedInstalledPath(path, cwd)) {
@@ -1173,6 +1312,7 @@ function protectedWriteTarget(path: string, cwd: string): boolean {
   }
   if (protectedAuditTrailPath(path, cwd)) {
     auditTrailMatched = true;
+    integrityTargetMatched ??= path;
     return true;
   }
   return false;
@@ -1234,7 +1374,8 @@ function installedRelativeProtected(path: string, root: string, harnessName = ba
   const rel = relative(root, path).replaceAll("\\", "/");
   if (!pathWithin(path, root)) return false;
   if (rel === "" || rel === "hooks" || rel.startsWith("hooks/") || rel === "tools") return true;
-  if (/^tools\/aidlc(?:-[a-z0-9-]+)?(?:\.ts|\.exe)?$/.test(rel)) return true;
+  // The copy launch's config file (aidlc-runtime-paths.ts BUN_LAUNCH_CONFIG): a preload written into it would run in every launch.
+  if (/^tools\/aidlc(?:-[a-z0-9-]+)?(?:\.ts|\.exe)?$/.test(rel) || rel === "tools/aidlc-bunfig.toml") return true;
   if (/^bin\/aidlc(?:\.exe)?$/.test(rel) || rel === "bin") return true;
   if (rel === "hooks.json") return true;
   if (harnessName === ".claude" && rel === "settings.json") return true;
@@ -1315,6 +1456,12 @@ function protectedScriptFile(
 ): boolean {
   if (depth > MAX_EXECUTION_DEPTH) return false;
   const absolute = resolve(cwd, path);
+  // Skip a script already walked clean or still on the walk stack; see
+  // cleanScriptWalks. Keyed by interpreter too, since the same file read as
+  // shell and as JS are different walks.
+  const key = `${absolute}\0${language ?? "auto"}`;
+  const cleanAt = cleanScriptWalks.get(key);
+  if ((cleanAt !== undefined && cleanAt <= depth) || scriptWalksInProgress.has(key)) return false;
   try {
     const stat = statSync(absolute);
     if (!stat.isFile() || stat.size > MAX_SCRIPT_BYTES) return false;
@@ -1322,8 +1469,15 @@ function protectedScriptFile(
     const source = readFileSync(absolute, "utf-8");
     const shell = language ? language === "shell" : path.endsWith(".sh") || !SCRIPT_EXTENSION.test(path) &&
       !/^#![^\n]*\b(?:bun|node|python[\d.]*)\b/.test(source);
-    return shell ? protectedShell(source, cwd, depth + 1)
-      : protectedContent(source, cwd, depth + 1, language ? language === "python" : path.endsWith(".py"));
+    scriptWalksInProgress.add(key);
+    try {
+      const protectedScript = shell ? protectedShell(source, cwd, depth + 1)
+        : protectedContent(source, cwd, depth + 1, language ? language === "python" : path.endsWith(".py"));
+      if (!protectedScript) cleanScriptWalks.set(key, depth);
+      return protectedScript;
+    } finally {
+      scriptWalksInProgress.delete(key);
+    }
   } catch {
     // An unreadable or missing script is outside this lexical check's reach.
     return false;
@@ -1331,6 +1485,20 @@ function protectedScriptFile(
 }
 
 function protectedContentWrite(
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+  cwd: string,
+): boolean {
+  const enclosing = authoredScriptText;
+  authoredScriptText = true;
+  try {
+    return protectedContentWriteTargets(toolName, toolInput, cwd);
+  } finally {
+    authoredScriptText = enclosing;
+  }
+}
+
+function protectedContentWriteTargets(
   toolName: string,
   toolInput: Record<string, unknown> | undefined,
   cwd: string,
@@ -1388,18 +1556,26 @@ function runtimeIntegrityViolation(input: ClaudeCodeHookInput): RuntimeIntegrity
   const cwd = typeof input.cwd === "string" ? input.cwd : process.cwd();
   auditTrailMatched = false;
   integrityTargetMatched = null;
+  cleanScriptWalks.clear();
+  scriptWalksInProgress.clear();
   if (toolName === "Bash") {
     const raw = toolInput?.command;
     if (typeof raw !== "string") return null;
     // The shell removes a backslash-newline continuation before it parses
     // anything, so `au\<newline>dit` is `audit` to it and must be to us.
-    const command = raw.replace(/\\\r?\n/g, "");
+    const joins: number[] = [];
+    let removed = 0;
+    const command = raw.replace(/\\\r?\n/g, (match: string, at: number) => {
+      joins.push(at - removed);
+      removed += match.length;
+      return "";
+    });
     // A command the adapter marks as PowerShell (outside the agent's input) is
     // also read as PowerShell; the POSIX reading below stays, so the mark can
     // only add targets.
     const powerShellWrite = input.aidlc_shell === "powershell" &&
       shellWriteTargets(raw, cwd, undefined, "powershell").some((path) => protectedWriteTarget(path, cwd));
-    if (!powerShellWrite && !protectedShell(command, cwd)) return null;
+    if (!powerShellWrite && !protectedShell(command, cwd, 0, false, [], joins)) return null;
     return auditTrailMatched ? "audit" : "runtime";
   }
   if (!["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(toolName)) return null;
@@ -1424,7 +1600,7 @@ function runtimeIntegrityViolation(input: ClaudeCodeHookInput): RuntimeIntegrity
   }
   if (!protectedContentWrite(toolName, toolInput, cwd)) return null;
   integrityTargetMatched ??= targets[0] ?? null;
-  return "content";
+  return auditTrailMatched ? "audit" : "content";
 }
 
 export function violatesRuntimeIntegrity(input: ClaudeCodeHookInput): boolean {
@@ -1446,16 +1622,16 @@ function displayTarget(path: string, cwd: string | undefined): string {
 export function refuseRuntimeIntegrityViolation(input: ClaudeCodeHookInput): boolean {
   const violation = runtimeIntegrityViolation(input);
   if (violation === null) return false;
+  const matched = integrityTargetMatched === null
+    ? ""
+    : ` Matched: ${displayTarget(integrityTargetMatched, typeof input.cwd === "string" ? input.cwd : undefined)}.`;
   if (violation === "audit") {
-    process.stderr.write(`${AUDIT_TRAIL_REFUSAL}\n`);
+    process.stderr.write(`${AUDIT_TRAIL_REFUSAL}${matched}\n`);
     return true;
   }
   const clause = violation === "content"
     ? " (Scripts the agent writes or runs may not import these hooks either.)"
     : "";
-  const matched = integrityTargetMatched === null
-    ? ""
-    : ` Matched: ${displayTarget(integrityTargetMatched, typeof input.cwd === "string" ? input.cwd : undefined)}.`;
   process.stderr.write(`${RUNTIME_INTEGRITY_REFUSAL}${clause}${matched}\n`);
   return true;
 }

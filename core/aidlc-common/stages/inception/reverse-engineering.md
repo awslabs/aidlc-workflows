@@ -45,15 +45,15 @@ which each link advances the work product directly. The links are exactly
 `directive.pipeline.links` — the engine builds them from the directive's
 effective `support_agents`, so the collaborators switch governs the chain. With
 the full roster the chain is two links: the developer lead (link 1) scans and
-returns structured results; the architect (link 2, the final link) synthesizes
+returns structured results; the architect (link 2, the last) synthesizes
 those results and writes the 9 artifacts.
 
 **When the architect is switched off (collaborators off for this scope),
-`directive.pipeline.links` is just the developer lead, and the lead is then the
-sole and final link: it both scans AND synthesizes the results into the 9
-artifacts itself** (§5 lead-only rule). Either way, the FINAL link leaves the
-`produces[]` artifacts complete; that plus the tool-owned link receipt(s) for
-the links actually dispatched is the pipeline contract — no contribution files
+`directive.pipeline.links` is just the developer lead, and the developer then
+works alone: it both scans AND synthesizes the results into the 9 artifacts
+itself** (stage-protocol-ensemble.md section 5). Either way, the last link leaves the
+`produces[]` artifacts complete; that plus the recorded link for each agent
+actually dispatched is the pipeline contract: no contribution files
 on pipeline stages. On resume, read `directive.pipeline.completed` and dispatch
 only the first missing link; multi-repo entries are qualified as
 `<repo>:<agent>`. The store checks,
@@ -68,7 +68,7 @@ Read `<record>/aidlc-state.md` to confirm:
 - Project type is brownfield
 
 If the project is not brownfield, run
-`{{INVOKE}} engine orchestrate report --stage reverse-engineering --result skipped --reason "<reason>"`.
+`{{INVOKE}} engine orchestrate report --stage reverse-engineering --result skipped --reason '<reason>'`.
 The engine records the skip and advances to the next in-scope stage. The
 project type is the person's call, not the scan's: when they have said this is
 existing code, do not skip; run `{{INVOKE}} engine orchestrate next --project-type brownfield`
@@ -82,14 +82,16 @@ from the intent's registry row before making any reuse or scan decision:
 1. Read the active intent's `repos` array from
    `aidlc/spaces/<active-space>/intents/intents.json` (the row whose `uuid`/`slug`
    matches the active intent). This is the set captured at intent creation (an explicit
-   `--repos a,b` or sibling auto-discovery).
+   `--repos a,b` or auto-discovery).
 2. **Unrecorded project-root repo:** if `repos` is absent or empty, RE runs once
    against the workspace root. Its handoff and receipts omit repo qualification.
 3. **Registered repos (one or more):** resolve the Step 1 guard decision for
    every recorded repo, then run Steps 2-3 once for each repo selected for a
-   scan. Scan that repo's sibling directory (`<workspace>/<repo>/`), qualify its
-   handoff and both receipts with that exact repo identity, and write its 9
-   artifacts to the directory `codekb-path --repo <repo>` prints (the
+   scan. Scan that repo's folder inside the workspace root (`<workspace>/<repo>/`,
+   unless `repos.json` or `repos.local.json` gives it another `path` from the
+   workspace root), qualify its handoff and every receipt with that exact repo
+   identity, and write its 9 artifacts to the directory
+   `codekb-path --repo <repo>` prints (the
    space-level `aidlc/spaces/<active-space>/codekb/<repo>/`; see Step 3). Each
    repo's codekb is independent, so selected scans may run as parallel subagents.
 
@@ -97,7 +99,7 @@ In the steps below, `<repo>` is the repository whose decision or scan is being
 processed.
 
 For each repo selected for scanning, Steps 2-3 are one independent receipt
-chain. Add `--repo <repo>` to both receipt commands whenever the intent records
+chain. Add `--repo <repo>` to every receipt command whenever the intent records
 that repo identity, including an exactly-one repo set. Omit it only for an
 unrecorded project-root repo.
 
@@ -120,6 +122,9 @@ read-only check:
 - **STALE / UNVERIFIED / UNKNOWN_SCOPE** - the store's knowledge is out of
   date, unverifiable, or predates scope tracking. Present the rescan question
   below WITHOUT the reuse option.
+- **SCANNED** - this run already scanned the repo and published the store: ask
+  nothing and record nothing for it; when no repo is left to scan, go on to
+  Step 4.
 
 Reuse question (CURRENT + coverage fits the intent) - fold the tool's output
 (store intent, analyzed paths) into the prompt so the human decides on
@@ -208,9 +213,9 @@ Only after every repository decision has been resolved:
   `report --single --stage "reverse-engineering" --result completed`.
 - If any repo needs scanning, do not report a skip. Proceed to Steps 2-3 for
   only the full/focused scan repos; leave each reused repo's store unchanged.
-  The reuse rows exempt those repos while scanned repos still require both
-  links. On an isolated run, the link commands in `directive.pipeline.record`
-  carry `--single`.
+  The reuse rows exempt those repos while scanned repos still require each
+  link in `directive.pipeline.links`. On an isolated run, the link commands in
+  `directive.pipeline.record` carry `--single`.
 
 ### Step 2: Developer Code Scan
 
@@ -235,12 +240,16 @@ what was left out unopened. Include the repo's snapshot `paths`; the deeply
 analyzed result MUST stay within that set.
 
 For each repo selected for scanning, the developer scans `<repo>`'s codebase
-(the sibling dir `<workspace>/<repo>/`; for a single-repo intent this is the
-whole codebase) for:
+(its folder inside the workspace root, `<workspace>/<repo>/` unless `repos.json`
+or `repos.local.json` gives it another `path` from the workspace root; for a
+single-repo intent this is the whole codebase) for:
 - All packages, modules, and their purposes
 - Build systems, configuration, and dependency relationships
 - External and internal APIs (endpoints, contracts, methods)
 - Frameworks, libraries, and their versions
+- The user interface, when the code has one: UI library and version, shared
+  components and where they are used, recurring screen patterns, and theme
+  tokens and where they are defined
 - Test directories, test frameworks, coverage configuration
 - Code quality indicators (linting, CI/CD, documentation)
 - Technical debt signals
@@ -280,7 +289,7 @@ Developer writes the structured scan results following the Developer Code Scan
 Template in `{{HARNESS_DIR}}/knowledge/aidlc-developer-agent/re-artifacts.md`:
 
 - Unrecorded project-root repo (no repo is registered, and `codekb-path`
-  prints the project folder's own name):
+  prints the name it gives the project folder):
   `<record>/inception/reverse-engineering/developer-scan.md`, also when you
   pass that name as `--repo`, so a rescan replaces the earlier handoff
 - Registered repo (including an exactly-one repo set):
@@ -297,18 +306,16 @@ contains `## Developer Code Scan Results`, `### Scan Coverage`, and
 Record it from the handoff this attempt wrote, at the path above, and never
 rename, move, or edit the handoff afterwards. Under Guard Policy strict, a
 rejection or resume cannot reuse an older file, and any change to the handoff
-means the developer and the architect run again.
+means every link in `directive.pipeline.links` runs again.
 
 ### Step 3: Architect Synthesis
 
-**Run this step only when `aidlc-architect-agent` is in `directive.pipeline.links`.**
-When the chain is lead-only (collaborators off, so the links are just the
-developer lead), do NOT dispatch an architect. Instead, the developer lead is
-the sole and final link and must itself produce the complete 9-artifact
+When the developer works alone (collaborators off, so the links are just the
+developer lead), do NOT dispatch an architect. Instead, the developer lead
+must itself produce the complete 9-artifact
 candidate described in this step: dispatch the developer with a brief that
 covers both the Step 2 scan AND this step's synthesis spec (same write-behavior
-rules, same staging-directory contract below), then mint only the developer
-link and continue to Step 4. The rest of this step is the full-roster path.
+rules, same staging-directory contract below).
 
 Delegate to Task tool with aidlc-architect-agent:
 - subagent_type="aidlc-architect-agent"
@@ -318,6 +325,8 @@ Delegate to Task tool with aidlc-architect-agent:
   the architect writes the nine artifacts and the Scope of Analysis block from it
 - Include workspace state from aidlc-state.md
 - Pass the snapshot's `head_commit` for the Run Record
+- Pass `{{INVOKE}} engine workspace codekb --repo <repo> --json` for the staging
+  directory (`stage`), what is staged in it (`staged`) and the intent's slug (`intent`)
 - Tell the architect that when it checks the project's source it follows the
   developer's rule: it leaves AI-DLC's own install and every folder the "What
   to Skip" section of
@@ -330,7 +339,7 @@ Architect synthesizes scan results into a complete 9-artifact candidate:
 2. **architecture.md** — System architecture, patterns, component relationships (with Mermaid diagrams). MUST include Interaction Diagrams section depicting how business transactions are implemented across components (sequence or flow diagrams).
 3. **code-structure.md** — Package/module organization, file classification, code patterns
 4. **api-documentation.md** — External and internal API surfaces, endpoints, contracts
-5. **component-inventory.md** — Complete component list with responsibilities and dependencies
+5. **component-inventory.md** — Complete component list with responsibilities and dependencies. When the code has a user interface, end it with a `## User Interface` section from the developer's scan: UI library and version, shared components and where they are used, screen patterns, and theme tokens with the file that defines them. It records what the code uses, not what the company approved, and it is not a component: leave it out of the Scope of Analysis `components` list.
 6. **technology-stack.md** — Languages, frameworks, libraries with versions
 7. **dependencies.md** — External dependencies, internal cross-package dependencies
 8. **code-quality-assessment.md** — Test coverage, linting, CI/CD, documentation quality, tech debt
@@ -364,7 +373,10 @@ The architect MUST write the candidate into
 `<record>/.aidlc-engine/codekb-stage-<repo>/`, not into the
 shared CodeKB. The staging directory contains exactly the nine filenames above
 and no other entries. It is temporary transaction input, not a durable stage
-artifact.
+artifact. `{{INVOKE}} engine workspace codekb --repo <repo> --json` prints that
+directory as `stage`, the files already in it as `staged`, and the active
+record and its intent's slug as `record` and `intent`. Once the candidate is
+written, run it again: `staged` must list exactly the nine names.
 
 For the block's `fingerprint:` line, run the mint command with the final
 `analyzed.paths` from the merged or replaced block (comma-separated) and paste
@@ -398,8 +410,10 @@ yourself.** Run the read-only tool
 (omit `--repo` only for an unrecorded project-root repo; pass it for every
 registered repo identity, including an exactly-one repo set).
 It prints ONE line: the exact final directory, e.g.
-`aidlc/spaces/<active-space>/codekb/<repo>/`. Read an existing store from this
-directory for a merge, but do not write the candidate there directly.
+`aidlc/spaces/<active-space>/codekb/<repo>/`; with `--json` it prints
+`{space, repo, dir, record, intent, stage, staged}`, every path relative to the
+project. Read an existing store from this directory for a merge, but do not
+write the candidate there directly.
 
 **Coverage backstop - run BEFORE writing (the compare needs the prior store
 unchanged).** When the Step 1 guard found an existing store (any verdict but
@@ -460,13 +474,13 @@ directory remains the durable per-repo code knowledge base shared across every
 intent in the space.
 
 After the architect return has been read and all 9 artifacts for that repo are
-present, record the final link with its command in `directive.pipeline.record`
-(full-roster path only: on a lead-only run the developer already wrote the
-artifacts and its link is the final one).
+present, record the architect's link with its command in `directive.pipeline.record`
+(full-roster path only: when the developer works alone it already wrote the
+artifacts and its link is the only one).
 
 Do not report completion until every selected repo's chain has a receipt for
 each link in `directive.pipeline.links` — both links on the full-roster path,
-the developer link alone on a lead-only run.
+the developer's link alone when it works alone.
 
 ### Step 4: Completion Handoff
 
@@ -475,8 +489,9 @@ completion sequence in this order:
 
 1. Present Step 5's announcement and per-repo summary, including any NARROWER
    warning.
-2. When `directive.protocol_modules` lists `learnings`, ask its questions and
-   end the turn; continue once the answer is logged.
+2. When `directive.protocol_modules` lists `learnings`, take the learnings
+   step: when it has a question for the person, ask it and end the turn;
+   continue once the answer is logged.
 3. Open the approval gate exactly once with
    `{{INVOKE}} engine orchestrate report --stage reverse-engineering --result awaiting-approval`.
 4. Ask Step 5's approval question.
@@ -513,7 +528,7 @@ Use stage-protocol.md completion template:
   fingerprint covers, what would make it out of date): the person has nothing
   to do about it.
 - Review path: `aidlc/spaces/<active-space>/codekb/<repo>/` for each repo in the set
-- Structured approval question with options: Approve (continue to Requirements Analysis) / Request Changes. If any repo returned NARROWER, the Approve option's description must say which stores now have narrower verified coverage (e.g. "Accept the narrower verified coverage for <repos>; continue to Requirements Analysis").
+- Structured approval question with options: Approve / Request Changes. If any repo returned NARROWER, the Approve option's description must say which stores now have narrower verified coverage (e.g. "Accept the narrower verified coverage for <repos>").
 
 ## Sensors
 
@@ -527,6 +542,6 @@ Upstream targets: none.
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

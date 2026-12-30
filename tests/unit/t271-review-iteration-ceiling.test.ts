@@ -37,6 +37,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -73,6 +74,7 @@ import {
   latestReviewRecordRefs,
   markEngineTouch,
   markHumanTurn,
+  MESSAGE_FILL,
   mergeReviewRecordsFromDelta,
   REVIEW_RECORD_MAX_BYTES,
   turnMarkersShowConversational,
@@ -85,9 +87,15 @@ import {
   reviewRecordRelativePath,
   resolveStage,
   serializeReviewRecord,
+  setGuardPolicyLine,
   toPosix,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { readReviewArtifactContexts } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
+
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
@@ -282,7 +290,7 @@ function seedProject(scope: "bugfix" | "feature" | "classic" | "express"): strin
         "- **Scope**: bugfix",
         `- **Scope**: ${scope}`
       ).replace(
-        "- [S] units-generation — SKIP (bugfix scope)",
+        "- [ ] units-generation — SKIP (bugfix scope)",
         "- [ ] units-generation — EXECUTE",
       ),
     );
@@ -563,21 +571,23 @@ describe("t271 review iteration ceiling", () => {
       expect(turnMarkersShowConversational(proj)).toBe(false);
     });
 
-    test("with the learnings ceremony on, the learnings question comes first and is the only step", () => {
+    // The learnings step asks only after a correction, which is the agent's to
+    // read, so the step names it before the gate's own report.
+    test("with the learnings ceremony on, the learnings step comes first, then the gate's report", () => {
       const { step } = verdictNote("-", "READY");
-      expect(step).toContain("learnings ritual");
-      expect(step).not.toContain("--result");
-      verifiesFirst(step, "completion summary", "learnings ritual", BRIEF_FIRST);
+      expect(step).toContain("take the learnings step");
+      expect(step).toContain("report --stage requirements-analysis --result awaiting-approval");
+      verifiesFirst(step, "completion summary", "take the learnings step", "report --stage", BRIEF_FIRST);
     });
 
-    test("an open gate is shown again, and a revision's gate with --result revised", () => {
+    test("an open gate is shown again, and a revision's gate with --result revised after the learnings step", () => {
       const open = verdictNote("?", "READY").step;
       expect(open).toContain("report --stage requirements-analysis --result awaiting-approval");
       verifiesFirst(open, "report --stage", BRIEF_FIRST);
       const revised = verdictNote("R", "READY").step;
       expect(revised).toContain("report --stage requirements-analysis --result revised");
-      verifiesFirst(revised, "report --stage", "aidlc-review-brief.ts review --stage requirements-analysis --why revision");
-      expect(revised).not.toContain("learnings");
+      verifiesFirst(revised, "take the learnings step", "report --stage",
+        "aidlc-review-brief.ts review --stage requirements-analysis --why revision");
     });
 
     // The step's brief command runs as named: it prints the gate's brief, adds
@@ -587,9 +597,14 @@ describe("t271 review iteration ceiling", () => {
       const named = [...(step ?? "").matchAll(/`([^`]+)`/g)].map((m) => m[1]).find((c) => c.includes("aidlc-review-brief.ts"));
       expect(named, step).toBeDefined();
       const words = (named as string).split(" ");
-      expect(words.slice(0, 2)).toEqual(["bun", ".claude/tools/aidlc-review-brief.ts"]);
+      const launch = withCopyLaunchOptions("bun .claude/tools/aidlc-review-brief.ts").split(" ");
+      expect(words.slice(0, launch.length)).toEqual(launch);
       const before = (readAllAuditShards(proj).match(/\*\*Event\*\*: ERROR_LOGGED/g) ?? []).length;
-      const ran = spawnSync(process.execPath, [join(dirname(LOG_TOOL), "aidlc-review-brief.ts"), ...words.slice(2)], {
+      // The tree this file's tools run from holds the config file beside the script, as the project's would.
+      const tools = dirname(LOG_TOOL);
+      const ran = spawnSync(process.execPath, [
+        `--config=${join(tools, COPY_LAUNCH_CONFIG)}`, "--no-env-file", join(tools, "aidlc-review-brief.ts"), ...words.slice(launch.length),
+      ], {
         cwd: proj,
         encoding: "utf-8",
         env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
@@ -658,7 +673,8 @@ describe("t271 review iteration ceiling", () => {
         input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t271-asked", prompt: "please have it reviewed" }),
       });
       expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
-      const requested = runReview(proj, [...RA, "--person-asked"], NO_LEARNINGS);
+      const message = auditBlockField(auditBlocks(proj, "HUMAN_TURN").at(-1)!, "Message Id")!;
+      const requested = runReview(proj, [...RA, "--person-asked", "--message", message], NO_LEARNINGS);
       expect(requested.status, requested.stderr).toBe(0);
       expect(readAllAuditShards(proj)).toContain("**Person Asked**: true");
       const recorded = runReview(proj, [...RA, "--verdict", "NOT-READY"], NO_LEARNINGS);
@@ -688,7 +704,7 @@ describe("t271 review iteration ceiling", () => {
         // earlier design stage was approved by the person.
         let state = readFileSync(sf, "utf-8").replace("- [ ] code-generation", "- [-] code-generation");
         if (autonomous) {
-          state = `${state.replace("- [S] functional-design — SKIP (bugfix scope)", "- [x] functional-design — EXECUTE")}\n` +
+          state = `${state.replace("- [ ] functional-design — SKIP (bugfix scope)", "- [x] functional-design — EXECUTE")}\n` +
             "- **Construction Autonomy Mode**: autonomous\n";
         }
         writeFileSync(sf, state);
@@ -1411,7 +1427,7 @@ describe("t271 review iteration ceiling", () => {
     expect(spent.stderr).toContain("Do not put autonomous Unit");
     expect(spent.stderr).toContain("do not run finalize or merge");
     expect(spent.stderr).toContain("aidlc-bolt.ts abort");
-    expect(spent.stderr).toContain("aidlc-swarm.ts prepare");
+    expect(spent.stderr).toContain("engine swarm prepare");
     expect(spent.stderr).not.toContain("approval gate");
   });
 
@@ -2978,6 +2994,12 @@ describe("t271 review iteration ceiling", () => {
       "list continuation code cannot open a fake HTML comment",
       "blockquote continuation code cannot open a fake HTML comment",
     ]);
+    // A review file is its request's own slot, so a reviewer that writes
+    // another round than the request's (the count starts again after a
+    // rejection or a jump) still records, with the request's round. The
+    // appended section has no slot: its Iteration line is what ties it to the
+    // request, and it is still refused.
+    const ownRoundInAReviewFile = "wrong iteration";
     for (const scenario of cases) {
       for (const path of ["record", "embedded"] as const) {
         const proj = seedProject("feature");
@@ -3004,6 +3026,11 @@ describe("t271 review iteration ceiling", () => {
           }
           if (scenario.name === "duplicate review section") {
             expectedError = "the review has two Review sections; keep one and write it whole";
+          }
+          // A review file signed by another agent is that agent's review: the
+          // refusal names the requested reviewer to dispatch, not a line to fix.
+          if (scenario.name === "forged reviewer") {
+            expectedError = "is signed by aidlc-architecture-reviewer-agent, and this review was requested from aidlc-product-lead-agent";
           }
         } else {
           appendFileSync(artifact, scenario.suffix, "utf-8");
@@ -3034,6 +3061,18 @@ describe("t271 review iteration ceiling", () => {
             ),
             `${scenario.name} (${path})`,
           ).toEqual([]);
+          continue;
+        }
+        if (path === "record" && scenario.name === ownRoundInAReviewFile) {
+          expect(completed.status, `${scenario.name} (${path}): ${completed.stderr}`).toBe(0);
+          const recorded = auditBlocks(proj, "REVIEW_COMPLETED");
+          expect(recorded, `${scenario.name} (${path})`).toHaveLength(1);
+          expect(auditBlockField(recorded[0], "Verdict"), `${scenario.name} (${path})`).toBe("READY");
+          expect(auditBlockField(recorded[0], "Iteration"), `${scenario.name} (${path})`).toBe("1");
+          const { reviewRecord } = JSON.parse(completed.stdout) as { reviewRecord: string };
+          expect((JSON.parse(
+            readFileSync(join(seededRecordDir(proj), reviewRecord), "utf-8"),
+          ) as ReviewRecord).iteration, `${scenario.name} (${path})`).toBe(1);
           continue;
         }
         expect(completed.status, `${scenario.name} (${path})`).not.toBe(0);
@@ -4232,18 +4271,22 @@ describe("t271 review iteration ceiling", () => {
 });
 
 // A message of the person's after the review is not, by itself, a request for
-// another pass: the agent says the person asked (--person-asked), and the
-// record proves they spoke since the review was last requested. Each message
-// goes through the real human-turn hook, as a typed prompt.
+// another pass: the agent says the person asked (--person-asked) and names the
+// message they asked in (--message), which the engine proves theirs and sent
+// after the review was last requested. Each message goes through the real
+// human-turn hook, as a typed prompt.
 describe("a pass past the cap runs only when the person asked for it", () => {
   const ENTRY = join(import.meta.dir, "..", "..", "dist", "claude", ".claude", "tools", "aidlc.ts");
   const REVIEWER = "aidlc-product-lead-agent";
   const pass = (n: number) => ["--stage", "requirements-analysis", "--reviewer", REVIEWER, "--iteration", String(n)];
-  const FLAG_STEP =
-    "If the person asked for this review, run the same command again with --person-asked. " +
-    "Otherwise do not ask the reviewer again; include the findings in the approval summary for the human.";
+  const FLAG_STEP = `If the person asked for this review, run the same command again with --person-asked --message <id>${MESSAGE_FILL}`;
+  const OTHERWISE = "Otherwise do not ask the reviewer again; include the findings in the approval summary for the human.";
+  // The engine's times are to the second, and a message in the same second as
+  // the review's request is not sent after it.
+  const tick = () => Bun.sleepSync(1100);
 
-  function typed(proj: string, prompt: string): void {
+  // Returns the id of the message the hook kept for the turn.
+  function typed(proj: string, prompt: string): string {
     const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj };
     delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
     delete env.AIDLC_UNATTENDED;
@@ -4253,13 +4296,17 @@ describe("a pass past the cap runs only when the person asked for it", () => {
       input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t271-person", prompt }),
     });
     expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+    const id = auditBlockField(auditBlocks(proj, "HUMAN_TURN").at(-1) ?? "", "Message Id");
+    expect(id).not.toBeNull();
+    return id as string;
   }
 
-  // Classic: one advisory pass, NOT-READY.
+  // Classic: one advisory pass, NOT-READY; the next message comes a second later.
   function reviewedOnce(): string {
     const proj = seedProject("classic");
     expect(runReview(proj, pass(1)).status).toBe(0);
     expect(runReview(proj, [...pass(1), "--verdict", "NOT-READY"]).status).toBe(0);
+    tick();
     return proj;
   }
 
@@ -4271,6 +4318,7 @@ describe("a pass past the cap runs only when the person asked for it", () => {
         const own = runReview(proj, pass(2));
         expect(own.status).not.toBe(0);
         expect(own.stderr).toContain(FLAG_STEP);
+        expect(own.stderr).toContain(OTHERWISE);
         expect(own.stderr).not.toContain("guard-recovery");
         expect(auditBlocks(proj, "REVIEW_REQUESTED")).toHaveLength(1);
       } finally {
@@ -4279,12 +4327,16 @@ describe("a pass past the cap runs only when the person asked for it", () => {
     });
   }
 
-  test("a review the person asks for runs with --person-asked, and its row records that they asked, in their words", () => {
+  test("a review the person asks for runs with --person-asked and their message, and its row records that they asked, in their words", () => {
     const proj = reviewedOnce();
     try {
       const words = "Please have the reviewer look at the requirements again";
-      typed(proj, words);
-      const asked = runReview(proj, [...pass(2), "--person-asked"]);
+      const message = typed(proj, words);
+      // The flag alone names no message: the step names the one to add.
+      const unnamed = runReview(proj, [...pass(2), "--person-asked"], { AIDLC_SESSION_OVERRIDE: "t271-person" });
+      expect(unnamed.status).not.toBe(0);
+      expect(unnamed.stderr).toContain(`${FLAG_STEP} (${message}, sent `);
+      const asked = runReview(proj, [...pass(2), "--person-asked", "--message", message], { AIDLC_SESSION_OVERRIDE: "t271-person" });
       expect(asked.status, asked.stderr).toBe(0);
       const row = auditBlocks(proj, "REVIEW_REQUESTED").at(-1)!;
       expect(auditBlockField(row, "Iteration")).toBe("2");
@@ -4294,12 +4346,16 @@ describe("a pass past the cap runs only when the person asked for it", () => {
       const verdict = runReview(proj, [...pass(2), "--person-asked", "--verdict", "NOT-READY"]);
       expect(verdict.status, verdict.stderr).toBe(0);
       expect(auditBlocks(proj, "REVIEW_COMPLETED")).toHaveLength(2);
-      // Nothing said since: the flag lifts nothing, and today's refusal stands.
-      const again = runReview(proj, [...pass(3), "--person-asked"]);
-      expect(again.status).not.toBe(0);
-      expect(again.stderr).toContain("this stage allows 1 review pass");
-      expect(again.stderr).toContain("guard-recovery");
-      expect(again.stderr).not.toContain("--person-asked");
+      // Nothing said since: the flag lifts nothing, and today's refusal stands,
+      // whether it names no message or the one sent before this review.
+      for (const named of [[], ["--message", message]]) {
+        const again = runReview(proj, [...pass(3), "--person-asked", ...named]);
+        expect(again.status).not.toBe(0);
+        expect(again.stderr).toContain("this stage allows 1 review pass");
+        expect(again.stderr).toContain("guard-recovery");
+        expect(again.stderr).not.toContain("--person-asked");
+      }
+      expect(auditBlocks(proj, "REVIEW_REQUESTED")).toHaveLength(2);
     } finally {
       cleanupTestProject(proj);
     }
@@ -4311,12 +4367,12 @@ describe("a pass past the cap runs only when the person asked for it", () => {
   test("a request missing the flag and naming the wrong pass is answered in one step that names both", () => {
     const proj = reviewedOnce();
     try {
-      typed(proj, "Please have the reviewer look at the requirements again");
+      const message = typed(proj, "Please have the reviewer look at the requirements again");
       const own = runReview(proj, pass(3));
       expect(own.status).not.toBe(0);
-      const step = /run the same command again with (--person-asked(?: --iteration (\d+))?)\./.exec(own.stderr);
-      expect(step?.[1], own.stderr).toBe("--person-asked --iteration 2");
-      const followed = runReview(proj, [...pass(Number(step?.[2] ?? 3)), "--person-asked"]);
+      const step = /run the same command again with (--person-asked --message <id>(?: --iteration (\d+))?),/.exec(own.stderr);
+      expect(step?.[1], own.stderr).toBe("--person-asked --message <id> --iteration 2");
+      const followed = runReview(proj, [...pass(Number(step?.[2] ?? 3)), "--person-asked", "--message", message]);
       expect(followed.status, followed.stderr).toBe(0);
       expect(auditBlockField(auditBlocks(proj, "REVIEW_REQUESTED").at(-1)!, "Person Asked")).toBe("true");
     } finally {
@@ -4341,9 +4397,333 @@ describe("a pass past the cap runs only when the person asked for it", () => {
   test("within the stage's passes the flag lifts nothing, so the row does not say the person asked", () => {
     const proj = seedProject("classic");
     try {
-      typed(proj, "Review the requirements");
-      expect(runReview(proj, [...pass(1), "--person-asked"]).status).toBe(0);
+      const message = typed(proj, "Review the requirements");
+      expect(runReview(proj, [...pass(1), "--person-asked", "--message", message]).status).toBe(0);
       expect(auditBlockField(auditBlocks(proj, "REVIEW_REQUESTED").at(-1)!, "Person Asked")).toBeNull();
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
+});
+
+// The agent's own fixes before the gate (stage-protocol-reviewer.md, "Your own
+// points before the gate"). Under Guard Policy relaxed or off, a stage's review
+// that left a point open names one re-check of the agent's own fixes first in
+// its step. The engine admits that re-check as the one recovery pass after the
+// kept change, as a Unit's, writes no CHANGE_ACCEPTED for the change it reviews,
+// opens the plain brief after it, and refuses a request after it to the agent
+// alone, with `next` as its step. Strict, a Unit's own review and a review the
+// person asked for name no re-check.
+describe("the agent's own fixes before the gate", () => {
+  const RA = ["--stage", "requirements-analysis", "--reviewer", "aidlc-product-lead-agent"];
+  const NO_LEARNINGS = { AIDLC_DISABLE_LEARNINGS: "1" };
+  const POINT = "| Minor | requirements.md > Sources | A source the requirements cite is missing from Sources | Add it to Sources |";
+  const RECHECK_FIRST = "No further review pass follows, with one exception to take first: ";
+  const RECHECK = 'if an open point is yours to fix (stage-protocol-reviewer.md, "Your own points before the gate")';
+  const ACCEPTED_REFUSAL =
+    'Cannot start another review for "requirements-analysis": its review receipt stands and the change is accepted, ' +
+    "so no further review is owed.";
+  const lastJson = (stdout: string): { agent_note?: string; change_notices?: string[] } =>
+    JSON.parse(stdout.trim().split("\n").at(-1) ?? "{}");
+  const stepOf = (stdout: string): string => String(lastJson(stdout).agent_note ?? "");
+  // A refusal's words as the agent reads them: the error of its JSON line, unescaped.
+  const refusalWords = (stderr: string): string =>
+    String((JSON.parse(stderr.split("\n").find((line) => line.startsWith("{")) ?? "{}") as { error?: string }).error ?? "");
+  const slot = (proj: string, iteration: number): string =>
+    reviewSlots.get(`${proj}\u0000requirements-analysis\u0000\u0000${iteration}`) ?? "";
+
+  function onPolicy(policy: "off" | "relaxed" | "strict", guardsOn = false): string {
+    const proj = seedProject("bugfix");
+    const sf = seededStateFile(proj);
+    let state = setGuardPolicyLine(readFileSync(sf, "utf-8"), `${policy} (set by you)`);
+    if (guardsOn) state = state.replace(/^(- \*\*Guard Policy\*\*:.*)$/m, "$1\n- **Guards On**: review-freeze (set by you)");
+    writeFileSync(sf, state);
+    return proj;
+  }
+
+  function reviewText(iteration: number, rows: readonly string[], prior: readonly string[] = []): string {
+    return `## Review\n\n**Verdict:** READY\n**Reviewer:** aidlc-product-lead-agent\n**Date:** 2026-01-01T00:00:00Z\n` +
+      `**Iteration:** ${iteration}\n\n### Findings\n\n**Prior findings**\n\n| ID | Now | Severity | Note |\n|---|---|---|---|\n` +
+      prior.map((row) => `${row}\n`).join("") +
+      "\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
+      rows.map((row) => `${row}\n`).join("") + "\n### Summary\n\nReady.\n";
+  }
+
+  // The reviewer's file for the pass the request opened, then its verdict.
+  function verdictOf(proj: string, iteration: number, rows: readonly string[], prior: readonly string[] = [],
+    env: Record<string, string> = NO_LEARNINGS) {
+    const file = slot(proj, iteration);
+    expect(file, `no review file for pass ${iteration}`).not.toBe("");
+    writeFileSync(join(proj, file), reviewText(iteration, rows, prior), "utf-8");
+    const recorded = runReview(proj, [...RA, "--iteration", String(iteration), "--verdict", "READY"],
+      { ...env, AIDLC_TEST_NO_REVIEW_FILE: "1" });
+    expect(recorded.status, recorded.stderr).toBe(0);
+    return recorded;
+  }
+
+  function firstPass(proj: string, rows: readonly string[] = [POINT], env: Record<string, string> = NO_LEARNINGS) {
+    const requested = runReview(proj, [...RA, "--iteration", "1"], env);
+    expect(requested.status, requested.stderr).toBe(0);
+    return verdictOf(proj, 1, rows, [], env);
+  }
+
+  // The agent's own fix: a write to the reviewed document after its verdict.
+  function fixOwnPoint(proj: string, words = "\nSources: the reporter's issue.\n"): void {
+    const path = join(seededRecordDir(proj), "inception", "requirements-analysis", "requirements.md");
+    appendFileSync(path, words, "utf-8");
+    appendAuditEntry("ARTIFACT_UPDATED", {
+      File: path, Tool: "Edit", Context: "inception > requirements-analysis > requirements.md",
+    }, proj);
+  }
+
+  // Pass 1 with a point open, the agent's fix, and the re-check with its verdict.
+  function throughRecheck(proj: string) {
+    firstPass(proj);
+    fixOwnPoint(proj);
+    const recheck = runReview(proj, [...RA, "--iteration", "2"], NO_LEARNINGS);
+    expect(recheck.status, recheck.stderr).toBe(0);
+    const rechecked = verdictOf(proj, 2, [], ["| R-01 | Fixed | Minor | Sources names it now |"]);
+    return { recheck, rechecked };
+  }
+
+  function nextStep(proj: string, env: Record<string, string> = NO_LEARNINGS): { kind?: string; message?: string } {
+    seedAidlcMemory(proj);
+    const result = spawnSync(process.execPath, [ORCHESTRATE_TOOL, "next", "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      cwd: proj,
+      env: { ...process.env, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj, ...env },
+    });
+    expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+    return JSON.parse((result.stdout ?? "").trim().split("\n").at(-1) ?? "{}");
+  }
+
+  for (const policy of ["off", "relaxed"] as const) {
+    test(`${policy}: a point left open names one re-check of the agent's own fixes first, and the engine admits it once`, () => {
+      const proj = onPolicy(policy);
+      try {
+        const step = stepOf(firstPass(proj).stdout);
+        expect(step.startsWith(RECHECK_FIRST), step).toBe(true);
+        expect(step).toContain(`${RECHECK}, fix only those and request one re-check of your fixes with \``);
+        expect(step).toContain("`, then follow its verdict's step instead. Otherwise run stage-completion verification, then ");
+        expect(step).toContain("--iteration 2");
+        expect(step.indexOf("--iteration 2")).toBeLessThan(
+          step.indexOf("report --stage requirements-analysis --result awaiting-approval"));
+        fixOwnPoint(proj);
+        const recheck = runReview(proj, [...RA, "--iteration", "2"], NO_LEARNINGS);
+        expect(recheck.status, recheck.stderr).toBe(0);
+        expect(recheck.stdout).toContain('"recovery":"stale-receipt"');
+        const request = auditBlocks(proj, "REVIEW_REQUESTED").at(-1)!;
+        expect(auditBlockField(request, "Recovery")).toBe("stale-receipt");
+        expect(auditBlockField(request, "Recovery Cause")).toBe("artifact");
+        // The re-check reviews the change: it is not recorded or said as kept.
+        expect(auditBlocks(proj, "CHANGE_ACCEPTED")).toHaveLength(0);
+        expect(lastJson(recheck.stdout).change_notices).toBeUndefined();
+        const after = stepOf(verdictOf(proj, 2, [], ["| R-01 | Fixed | Minor | Sources names it now |"]).stdout);
+        expect(after).toContain("aidlc-review-brief.ts review --stage requirements-analysis --why first");
+        expect(after).not.toContain("--why stale");
+        expect(after).not.toContain(RECHECK);
+        expect(auditBlocks(proj, "CHANGE_ACCEPTED")).toHaveLength(0);
+      } finally {
+        cleanupTestProject(proj);
+      }
+    });
+
+    test(`${policy}: a request after the re-check is refused to the agent alone, with next as its step`, () => {
+      for (const editedAgain of [true, false]) {
+        const proj = onPolicy(policy);
+        try {
+          throughRecheck(proj);
+          if (editedAgain) fixOwnPoint(proj, "\nOne more line after the re-check.\n");
+          const again = runReview(proj, [...RA, "--iteration", "3"], NO_LEARNINGS);
+          expect(again.status, `edited again: ${editedAgain}`).not.toBe(0);
+          const words = refusalWords(again.stderr);
+          expect(words).toContain(ACCEPTED_REFUSAL);
+          expect(words).toMatch(/orchestrate(?:\.ts)? next/);
+          // No guard streak: a repeat never turns into the person's question.
+          expect(words).not.toContain('{"kind":"ask"');
+          const repeated = runReview(proj, [...RA, "--iteration", "3"], NO_LEARNINGS);
+          expect(repeated.status).not.toBe(0);
+          const repeatedWords = refusalWords(repeated.stderr);
+          expect(repeatedWords).toContain(ACCEPTED_REFUSAL);
+          expect(repeatedWords).not.toContain('{"kind":"ask"');
+          expect(readAllAuditShards(proj)).not.toContain("REVIEW_BUDGET_EXHAUSTED");
+          // A change kept after the re-check is said on the refusal, once.
+          if (editedAgain) expect(words).toContain("carrying on.");
+          else expect(words).not.toContain("carrying on.");
+        } finally {
+          cleanupTestProject(proj);
+        }
+      }
+    });
+
+    test(`${policy}: a re-check asked again because its reviewer did not run records the change and says it`, () => {
+      const proj = onPolicy(policy);
+      try {
+        firstPass(proj);
+        fixOwnPoint(proj);
+        const recheck = runReview(proj, [...RA, "--iteration", "2"], NO_LEARNINGS);
+        expect(recheck.status, recheck.stderr).toBe(0);
+        expect(auditBlocks(proj, "CHANGE_ACCEPTED")).toHaveLength(0);
+        const retried = runReview(proj, [...RA, "--iteration", "2", "--retry-pending"], NO_LEARNINGS);
+        expect(retried.status, retried.stderr).toBe(0);
+        // The slot is spent at the first request, so an unfinished re-check never hides the change.
+        expect(auditBlocks(proj, "CHANGE_ACCEPTED")).toHaveLength(1);
+        expect((lastJson(retried.stdout).change_notices ?? []).join(" ")).toContain("carrying on.");
+      } finally {
+        cleanupTestProject(proj);
+      }
+    });
+  }
+
+  test("off: with nothing changed, a second pass is refused for the budget", () => {
+    const proj = onPolicy("off");
+    try {
+      firstPass(proj);
+      const again = runReview(proj, [...RA, "--iteration", "2"], NO_LEARNINGS);
+      expect(again.status).not.toBe(0);
+      const words = refusalWords(again.stderr);
+      expect(words).toContain('Cannot request review pass 2 for "requirements-analysis" because this stage allows 1 review pass.');
+      expect(words).toContain("Do not ask the reviewer again; include the findings in the approval summary for the human.");
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
+
+  test("no clause: nothing open, the review freeze switched back on, an open gate, Guard Policy strict", () => {
+    const cases: Array<[string, () => string, readonly string[]]> = [
+      ["nothing open", () => onPolicy("off"), []],
+      ["the review freeze switched on under off", () => onPolicy("off", true), [POINT]],
+      ["strict", () => onPolicy("strict"), [POINT]],
+    ];
+    for (const [label, make, rows] of cases) {
+      const proj = make();
+      try {
+        const step = stepOf(firstPass(proj, rows).stdout);
+        expect(step, label).not.toContain(RECHECK);
+        expect(step.startsWith("No further review pass follows: run stage-completion verification, then "), `${label}: ${step}`).toBe(true);
+      } finally {
+        cleanupTestProject(proj);
+      }
+    }
+    // A verdict at an open gate is the gate shown again, never the re-check.
+    const proj = onPolicy("off");
+    try {
+      const requested = runReview(proj, [...RA, "--iteration", "1"], NO_LEARNINGS);
+      expect(requested.status, requested.stderr).toBe(0);
+      const sf = seededStateFile(proj);
+      writeFileSync(sf, readFileSync(sf, "utf-8").replace("- [-] requirements-analysis", "- [?] requirements-analysis"));
+      const step = stepOf(verdictOf(proj, 1, [POINT]).stdout);
+      expect(step).toContain("report --stage requirements-analysis --result awaiting-approval");
+      expect(step).not.toContain(RECHECK);
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
+
+  test("a Unit's own review names next as its step, with no re-check", () => {
+    const proj = onPolicy("off");
+    try {
+      const sf = seededStateFile(proj);
+      writeFileSync(sf, `${readFileSync(sf, "utf-8").replace("- [ ] code-generation", "- [-] code-generation")}\n` +
+        "- **Construction Checkpoints**: enabled\n");
+      writeReviewedArtifact(proj, "code-generation", "plan\n", "unit-alpha");
+      const pass = ["--stage", "code-generation", "--reviewer", "aidlc-architecture-reviewer-agent", "--unit", "unit-alpha",
+        "--iteration", "1"];
+      expect(runReview(proj, pass).status).toBe(0);
+      const file = reviewSlots.get(`${proj}\u0000code-generation\u0000unit-alpha\u00001`) ?? "";
+      expect(file).not.toBe("");
+      writeFileSync(join(proj, file), reviewText(1, ["| Minor | code-summary.md | Step 4 is done but not ticked | Tick it |"])
+        .replace("aidlc-product-lead-agent", "aidlc-architecture-reviewer-agent"), "utf-8");
+      const recorded = runReview(proj, [...pass, "--verdict", "READY"], { AIDLC_TEST_NO_REVIEW_FILE: "1" });
+      expect(recorded.status, recorded.stderr).toBe(0);
+      const step = stepOf(recorded.stdout);
+      expect(step).toMatch(/^No further review pass follows: run `[^`]*orchestrate next` and follow the step it returns/);
+      expect(step).not.toContain(RECHECK);
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
+
+  test("off: next between the verdict and the gate names the re-check first, until it has run", () => {
+    const proj = onPolicy("off");
+    try {
+      firstPass(proj);
+      const replay = nextStep(proj);
+      expect(String(replay.message ?? "").startsWith(RECHECK_FIRST), JSON.stringify(replay)).toBe(true);
+      expect(String(replay.message)).toContain("--iteration 2");
+      fixOwnPoint(proj);
+      const recheck = runReview(proj, [...RA, "--iteration", "2"], NO_LEARNINGS);
+      expect(recheck.status, recheck.stderr).toBe(0);
+      // The re-check spent the one recovery: a point it leaves open goes to the gate.
+      const rechecked = stepOf(verdictOf(proj, 2, [POINT], ["| R-01 | Still applies | Minor | Sources still lacks it |"]).stdout);
+      expect(rechecked).not.toContain(RECHECK);
+      expect(rechecked).toContain("report --stage requirements-analysis --result awaiting-approval");
+      expect(String(nextStep(proj).message ?? "")).not.toContain(RECHECK);
+      // The person asks for one more review, and gets it; the step after it offers no re-check.
+      const asked = spawnSync(process.execPath, [join(dirname(LOG_TOOL), "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        cwd: proj, encoding: "utf-8", env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_UNATTENDED: "" },
+        input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t271-own-fixes", prompt: "have it reviewed once more" }),
+      });
+      expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
+      const message = auditBlockField(auditBlocks(proj, "HUMAN_TURN").at(-1)!, "Message Id")!;
+      const third = runReview(proj, [...RA, "--iteration", "3", "--person-asked", "--message", message], NO_LEARNINGS);
+      expect(third.status, third.stderr).toBe(0);
+      verdictOf(proj, 3, [POINT], ["| R-01 | Still applies | Minor | Sources still lacks it |"]);
+      const later = nextStep(proj);
+      expect(String(later.message ?? ""), JSON.stringify(later)).not.toContain(RECHECK);
+      expect(String(later.message)).toContain("report --stage requirements-analysis --result awaiting-approval");
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
+
+  test("off: a review the person asks for, with the one re-check unspent, names no re-check in its step", () => {
+    const proj = onPolicy("off");
+    try {
+      firstPass(proj);
+      const asked = spawnSync(process.execPath, [join(dirname(LOG_TOOL), "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        cwd: proj, encoding: "utf-8", env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_UNATTENDED: "" },
+        input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "t271-own-fixes", prompt: "have it reviewed again" }),
+      });
+      expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
+      const message = auditBlockField(auditBlocks(proj, "HUMAN_TURN").at(-1)!, "Message Id")!;
+      const second = runReview(proj, [...RA, "--iteration", "2", "--person-asked", "--message", message], NO_LEARNINGS);
+      expect(second.status, second.stderr).toBe(0);
+      expect(auditBlockField(auditBlocks(proj, "REVIEW_REQUESTED").at(-1)!, "Recovery")).toBeNull();
+      const step = stepOf(verdictOf(proj, 2, [POINT], ["| R-01 | Still applies | Minor | Sources still lacks it |"]).stdout);
+      expect(step).not.toContain(RECHECK);
+      expect(step).toContain("report --stage requirements-analysis --result awaiting-approval");
+    } finally {
+      cleanupTestProject(proj);
+    }
+  });
+
+  test("off: once the learnings question is answered, next goes on to the gate with no re-check", () => {
+    const proj = onPolicy("off");
+    try {
+      // The stage's start, from which `next` reads its learnings question and answer.
+      appendAuditEntry("STAGE_STARTED", { Stage: "requirements-analysis" }, proj);
+      firstPass(proj, [POINT], {});
+      const decision = spawnSync(process.execPath, [LOG_TOOL, "decision", "--stage", "requirements-analysis",
+        "--decision", "Anything to add for next time?", "--options", "Nothing to add,Add a note",
+        "--question-kind", "learnings-note", "--project-dir", proj], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
+        env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
+      });
+      expect(decision.status, `${decision.stdout}${decision.stderr}`).toBe(0);
+      const answer = spawnSync(process.execPath, [LOG_TOOL, "answer", "--stage", "requirements-analysis",
+        "--details", "Nothing to add", "--project-dir", proj], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8",
+        env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
+      });
+      expect(answer.status, `${answer.stdout}${answer.stderr}`).toBe(0);
+      const step = nextStep(proj, {});
+      const message = String(step.message ?? "");
+      expect(message, JSON.stringify(step)).not.toContain(RECHECK);
+      // It goes on to the gate's report, not to the learnings question again.
+      expect(message).toContain("report --stage requirements-analysis --result awaiting-approval");
+      expect(message).not.toContain("take the learnings step");
     } finally {
       cleanupTestProject(proj);
     }

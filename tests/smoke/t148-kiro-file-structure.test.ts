@@ -15,6 +15,8 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, wri
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   HARNESS_MATRIX,
   manifestGrantsIdeAgentTools,
@@ -22,6 +24,8 @@ import {
 import { delegatedLifecycleCommand } from "../../core/hooks/aidlc-state-transition-guard.ts";
 import { CONFIG_SECTIONS } from "../../core/tools/aidlc-command.ts";
 import { copyChannelDispatcherCommands, ROUTES } from "../../core/tools/aidlc.ts";
+import { RISKY_SHELL_FORMS } from "../../harness/kiro-ide/delegate-shell-deny.ts";
+import kiroManifest from "../../harness/kiro/manifest.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const KIRO = join(REPO_ROOT, "dist", "kiro");
@@ -131,7 +135,7 @@ describe("t148 dist/kiro file structure", () => {
     // The AIDLC method lives at the workspace root, aidlc/spaces/default/memory/:
     // one hand-editable source of truth, identical on every harness, read by Kiro
     // via the agent JSON `resources` globs of the engine's git-ignored copy of the
-    // active space (file://aidlc/active-memory/**/*.md). It sits beside .kiro/, so
+    // active space (file://aidlc/.aidlc-engine/active-memory/**/*.md). It sits beside .kiro/, so
     // resolve from KIRO, not K.
     const mem = (...parts: string[]) =>
       join(KIRO, "aidlc", "spaces", "default", "memory", ...parts);
@@ -185,13 +189,18 @@ describe("t148 dist/kiro file structure", () => {
       "phases/operation.md",
     ]) {
       // Kiro IDE does not expand file references in steering, so the file
-      // carries each memory file's text.
-      expect(steering).toContain(
-        `<memory-file path="aidlc/spaces/default/memory/${file}">\n${
-          readFileSync(join(REPO_ROOT, "dist", "kiro-ide", "aidlc", "spaces", "default", "memory", file), "utf-8")
-        }`,
-      );
+      // carries each memory file's text. org.md's block leaves out the copy of
+      // AI-DLC's own rules the shipped file carries: it is the authored file,
+      // and the block ends there.
+      const text = file === "org.md"
+        ? `${readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8")}</memory-file>`
+        : readFileSync(join(REPO_ROOT, "dist", "kiro-ide", "aidlc", "spaces", "default", "memory", file), "utf-8");
+      expect(steering).toContain(`<memory-file path="aidlc/spaces/default/memory/${file}">\n${text}`);
     }
+    // AI-DLC's own rules come in a block of their own, before org.md's.
+    const rules = steering.indexOf('<memory-file path=".kiro/aidlc-common/protocols/stage-protocol.md#rules-every-agent-follows">');
+    expect(rules).toBeGreaterThan(-1);
+    expect(rules).toBeLessThan(steering.indexOf('<memory-file path="aidlc/spaces/default/memory/org.md">'));
   });
 
   test("conductor agent: allowedCommands-only shell grant (findings 0.9b)", () => {
@@ -345,13 +354,13 @@ describe("t148 dist/kiro file structure", () => {
       expect(fm).toContain("  rules:");
       expect(fm).toContain("    - capability: shell");
       expect(fm).toContain("      effect: allow");
-      expect(fm).toContain(`        - "bun .kiro/tools/aidlc-*"`);
+      expect(fm).toContain(`        - "${withCopyLaunchOptions("bun .kiro/tools/aidlc-*")}"`);
       expect(fm).toContain("    - capability: fs_read");
       // Engine-owned trees are denied to every persona, the composer too: it
       // writes only its grid proposal, never a scope or the scope grid.
       const deny = fm.slice(fm.indexOf("    - capability: fs_write\n      effect: deny"));
       expect(deny, file).toContain(`        - ".kiro/**"`);
-      expect(deny, file).toContain(`        - "aidlc/.aidlc-sessions/**"`);
+      expect(deny, file).toContain(`        - "aidlc/.aidlc-engine/sessions/**"`);
       expect(deny, file).toContain(`        - "aidlc/spaces/*/intents/*/.aidlc-engine/gate-words/**"`);
       expect(deny, file).not.toContain("exclude:");
       if (file === "aidlc-composer-agent.md") {
@@ -379,6 +388,26 @@ describe("t148 dist/kiro file structure", () => {
       for (const f of readdirSync(tree).filter((n) => n.endsWith(".md"))) {
         expect(fmToolsOf(join(tree, f))).toBeUndefined();
       }
+    }
+  });
+
+  test("a plugin's agent gets the dispatch lines a persona without a role of its own carries, in both channels", () => {
+    // Compose adds tools/data/plugin-agent.md's lines to every agent a plugin
+    // ships (#2892). The quality persona has no role-only verbs, so its lines
+    // (its agent file's frontmatter after the persona copy's) are a plugin
+    // agent's: the same tools, MCP opt-in, allows, asks and deny.
+    for (const { tree } of KIRO_IDE_CHANNELS) {
+      const kiroIde = join(REPO_ROOT, tree, "kiro-ide", ".kiro");
+      const persona = frontmatter(join(kiroIde, "agents", "aidlc-quality-agent.md"));
+      const copy = frontmatter(join(kiroIde, "aidlc-common", "personas", "aidlc-quality-agent.md"));
+      expect(persona.startsWith(`${copy}\n`), tree).toBe(true);
+      const template = readFileSync(join(kiroIde, "tools", "data", "plugin-agent.md"), "utf-8");
+      expect(template, tree).toBe(`---\n${persona.slice(copy.length + 1)}\n---\n`);
+      expect(template, tree).toContain("      effect: deny");
+      const kiro = join(REPO_ROOT, tree, "kiro", ".kiro");
+      expect(readFileSync(join(kiro, "tools", "data", "plugin-agent.md"), "utf-8"), tree).toBe(
+        `---\ntools: ["read", "write", "shell"]\nincludeMcpJson: true\n---\n`,
+      );
     }
   });
 
@@ -640,9 +669,17 @@ describe("t148 dist/kiro file structure", () => {
     // namespace, so its persona deny covers the native channel's routes
     // spelled through the copy dispatcher.
     const [copy, native] = channels;
+    // The copy tree starts every AI-DLC launch, a nested one included, with
+    // its two Bun options, so its allow and deny entries carry them too.
+    const copyLaunch = (command: string): string =>
+      command.replaceAll("bun .kiro/tools/", withCopyLaunchOptions("bun .kiro/tools/"));
+    for (const list of ["allows", "refused", "unadmitted", "roleOnly", "hostOnly", "allowed"] as const) {
+      copy[list] = copy[list].map(copyLaunch);
+    }
+    copy.foreign = copyLaunch(copy.foreign);
     const viaDispatcher = (commands: string[]): string[] =>
       commands.filter((command) => command.startsWith("aidlc engine"))
-        .map((command) => command.replaceAll("aidlc engine", "bun .kiro/tools/aidlc.ts engine"));
+        .map((command) => command.replaceAll("aidlc engine", copyLaunch("bun .kiro/tools/aidlc.ts engine")));
     copy.refused.push(...viaDispatcher(native.refused));
     copy.unadmitted.push(...viaDispatcher(native.unadmitted));
     copy.roleOnly.push(...viaDispatcher(native.roleOnly));
@@ -694,7 +731,14 @@ describe("t148 dist/kiro file structure", () => {
     const markdown = readFileSync(join(KI, "agents", "aidlc-aidlc.md"), "utf-8");
     const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n+/, "").trim();
     expect(typeof cliConductor.prompt).toBe("string");
-    expect(body).toBe(cliConductor.prompt as string);
+    // The one difference: the Kiro row's skill goes on in workflow.md, which
+    // the Kiro CLI (V2) row does not ship.
+    expect(body).toBe(
+      (cliConductor.prompt as string).replace(
+        "and the two files beside it (question-rendering.md and composer.md)",
+        "and the three files beside it (workflow.md, question-rendering.md and composer.md)",
+      ),
+    );
     // Kiro's / menu turns a bare /aidlc + Enter into a specialist's name; the
     // conductor reads that whole message as /aidlc.
     expect(body).toContain(
@@ -710,7 +754,7 @@ describe("t148 dist/kiro file structure", () => {
     // Settings changes and the per-harness hook entry ask the person even
     // though the tool grant allows the rest (ask outranks allow in Kiro IDE).
     expect(fm).toContain(
-      `      effect: ask\n      match:\n        - "bun .kiro/tools/aidlc.ts engine config set *"\n        - "bun .kiro/tools/aidlc.ts engine adapter *"\n`,
+      `      effect: ask\n      match:\n        - "${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts engine config set *")}"\n        - "${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts engine adapter *")}"\n`,
     );
     // Every delegation target is pre-approved by name, so a routine dispatch
     // does not stop for an approval prompt; toolsSettings.subagent.trustedAgents
@@ -720,9 +764,10 @@ describe("t148 dist/kiro file structure", () => {
       expect(subagentRule).toContain(`        - "${agent.replace(/\.md$/, "")}"`);
     }
     expect(fm).not.toContain("toolsSettings");
-    expect(fm).toContain(`        - "aidlc/.aidlc-compose-pending"`);
-    // The request file a request after `next` goes through on Windows (next --request-file).
-    expect(fm).toContain(`        - "aidlc/.aidlc-request-text/**"`);
+    // The engine keeps the in-flight compose question itself: no file to allow.
+    expect(fm).not.toContain(".aidlc-compose-pending");
+    // The request file words that would ask go to `next` through (next --request-file).
+    expect(fm).toContain(`        - "aidlc/.aidlc-engine/request-text/**"`);
   });
 
   // Kiro's documented shell matching (kiro.dev/docs/permissions): a command
@@ -757,7 +802,7 @@ describe("t148 dist/kiro file structure", () => {
       .reduce((worst, effect) => EFFECT_ORDER.indexOf(effect) < EFFECT_ORDER.indexOf(worst) ? effect : worst, "allow");
   }
   const KIRO_IDE_CHANNELS = [
-    { tree: "dist", invoke: "bun .kiro/tools/aidlc.ts" },
+    { tree: "dist", invoke: withCopyLaunchOptions("bun .kiro/tools/aidlc.ts") },
     { tree: "dist-release", invoke: "aidlc" },
   ];
   // A project's own commands as a build or a probe writes them, redirects and
@@ -812,7 +857,7 @@ describe("t148 dist/kiro file structure", () => {
       ROUTES.filter((route) => route.mutationScope === "machine" || route.mutationScope === "project-and-machine")
         .flatMap((route) => route.tool === undefined ? [] : [route.tool]),
     ),
-  ].flatMap((tool) => [`bun .kiro/tools/${tool}`, `bun .kiro/tools/${tool} use 2.10.0`]);
+  ].flatMap((tool) => [`bun .kiro/tools/${tool}`, `bun .kiro/tools/${tool} use 2.10.0`].map((command) => withCopyLaunchOptions(command)));
 
   test("the Kiro IDE conductor runs AI-DLC's own engine commands as printed, in both channels", () => {
     // Every engine command goes through the dispatcher's engine namespace; a
@@ -821,7 +866,7 @@ describe("t148 dist/kiro file structure", () => {
     for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
       // The conductor, and every brief it dispatches, keep those forms out of
       // its own text, so the ask stays rare.
-      const skill = readFileSync(join(REPO_ROOT, tree, "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"), "utf-8");
+      const skill = readConductorSurface(join(REPO_ROOT, tree, "kiro-ide", ".kiro", "skills", "aidlc", "SKILL.md"));
       expect(skill).toContain("use plain words on one line in single quotes, with no `$`, backtick, `>`, `<`, `&`, `@(`, or `@{`");
       expect(skill).toContain("Every agent brief you dispatch carries these two sentences as written.");
       const fm = frontmatter(join(REPO_ROOT, tree, "kiro-ide", ".kiro", "agents", "aidlc-aidlc.md"));
@@ -834,7 +879,7 @@ describe("t148 dist/kiro file structure", () => {
         `${invoke} engine orchestrate report --stage requirements-analysis --result approved --user-input 'Approve (Recommended)'`,
         `${invoke} engine orchestrate continue AbC-12_x`,
         `${invoke} engine log decision --stage delivery-planning --checkpoint verification-command --command-file verification-command.txt --decision "Use this command to verify each completed Unit?" --options "Approve,Request Changes"`,
-        ...(tree === "dist" ? ["bun .kiro/tools/aidlc-utility.ts codekb-path"] : []),
+        ...(tree === "dist" ? [withCopyLaunchOptions("bun .kiro/tools/aidlc-utility.ts codekb-path")] : []),
       ]) {
         expect(kiroShellEffect(fm, command), `${tree} conductor: ${command}`).toBe("allow");
       }
@@ -905,7 +950,7 @@ describe("t148 dist/kiro file structure", () => {
       }
       expect(kiroShellEffect(fm, `${invoke} engine orchestrate next && echo x`), `${tree} conductor: && echo x`).not.toBe("allow");
       const prefixes = [`${invoke} engine log decision --stage s --decision`, `${invoke} engine now`];
-      if (tree === "dist") prefixes.push("bun .kiro/tools/aidlc-utility.ts codekb-path --repo");
+      if (tree === "dist") prefixes.push(withCopyLaunchOptions("bun .kiro/tools/aidlc-utility.ts codekb-path --repo"));
       for (const prefix of prefixes) {
         for (const tail of SHELL_FORM_TAILS) {
           expect(kiroShellEffect(fm, `${prefix} ${tail}`), `${tree} conductor: ${prefix} ${tail}`).not.toBe("allow");
@@ -922,6 +967,79 @@ describe("t148 dist/kiro file structure", () => {
     }
   });
 
+  test("the Kiro IDE conductor sends words that would ask to next in a file on every shell", () => {
+    const FILE = "aidlc/.aidlc-engine/request-text/request.txt";
+    for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
+      const dir = join(REPO_ROOT, tree, "kiro-ide", ".kiro");
+      // A request with a backtick or a `<` on the line hits the conductor's own
+      // ask for those forms; the same request through the file runs as allowed.
+      const fm = frontmatter(join(dir, "agents", "aidlc-aidlc.md"));
+      const inline = `${invoke} engine orchestrate next -- 'Add a \`tag\` command; list --tag <label> shows those notes'`;
+      expect(kiroShellEffect(fm, inline), `${tree} conductor: ${inline}`).toBe("ask");
+      // Every form the rule names asks on the line (RISKY_SHELL_FORMS).
+      for (const form of RISKY_SHELL_FORMS.map((f) => (f === "\\n" ? "\n" : f))) {
+        const command = `${invoke} engine orchestrate next -- 'add a${form}b page'`;
+        expect(kiroShellEffect(fm, command), `${tree} conductor: ${JSON.stringify(command)}`).toBe("ask");
+      }
+      for (const command of [
+        `${invoke} engine orchestrate next --request-file ${FILE}`,
+        `${invoke} engine orchestrate next compose --unit-plan --request-file ${FILE}`,
+        `${invoke} engine orchestrate next --project-type brownfield --request-file ${FILE}`,
+        `${invoke} engine orchestrate next --scope feature --request 1a2b3c4d --request-file ${FILE}`,
+      ]) {
+        expect(kiroShellEffect(fm, command), `${tree} conductor: ${command}`).toBe("allow");
+      }
+      const skill = readConductorSurface(join(dir, "skills", "aidlc", "SKILL.md"));
+      const rule = skill.indexOf("\n**Words that would ask go to `next` in a file.** Kiro asks the person to approve an AI-DLC command holding `$`, a backtick, `>`, `<`, `&`, `@(`, `@{` or a line break");
+      expect(rule, `${tree} SKILL`).toBeGreaterThan(-1);
+      expect(rule, `${tree} SKILL`).toBeLessThan(skill.indexOf("\n**Free text through `execute_pwsh`.**"));
+      expect(skill, `${tree} SKILL`).toContain(`keep them off the command line, on every shell: write them exactly as they are (the person's exactly as they typed them) with your file tool to \`${FILE}\`, then run the same \`next\` with \`--request-file ${FILE}\``);
+    }
+  });
+
+  // An answer on the line meets the same ask as a request, so the SKILL's
+  // answer-file instruction names every form the rule asks about.
+  test("the Kiro IDE conductor records an answer that would ask through the answer file", () => {
+    const FILE = ".aidlc-engine/answer-text/answer.txt";
+    const named = (form: string): string =>
+      form === "`" ? "a backtick" : form === "\\n" ? "a line break" : `\`${form}\``;
+    for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
+      const dir = join(REPO_ROOT, tree, "kiro-ide", ".kiro");
+      const fm = frontmatter(join(dir, "agents", "aidlc-aidlc.md"));
+      for (const form of RISKY_SHELL_FORMS.map((f) => (f === "\\n" ? "\n" : f))) {
+        const command = `${invoke} engine log answer --stage requirements-analysis --details 'keep a${form}b'`;
+        expect(kiroShellEffect(fm, command), `${tree} conductor: ${JSON.stringify(command)}`).toBe("ask");
+      }
+      const fromFile = `${invoke} engine log answer --stage requirements-analysis --details-file ${FILE}`;
+      expect(kiroShellEffect(fm, fromFile), `${tree} conductor: ${fromFile}`).toBe("allow");
+      const skill = readConductorSurface(join(dir, "skills", "aidlc", "SKILL.md"));
+      const start = skill.indexOf("An answer whose text holds any of ");
+      expect(start, `${tree} SKILL`).toBeGreaterThan(-1);
+      const end = skill.indexOf("When they ask for a review of a stage", start);
+      expect(end, `${tree} SKILL`).toBeGreaterThan(start);
+      const passage = skill.slice(start, end);
+      expect(passage, `${tree} SKILL`).toContain(`pass \`--details-file ${FILE}\``);
+      for (const form of RISKY_SHELL_FORMS) {
+        expect(passage, `${tree} SKILL answer-file instruction: ${form}`).toContain(named(form));
+      }
+    }
+  });
+
+  // Kiro asks about a git command the person has not allowed; AI-DLC's own
+  // lookup, which the SKILL names for a Unit's source-manifest.json, asks nothing.
+  test("the Kiro IDE conductor checks a Unit's changed files with AI-DLC, a command it runs without asking", () => {
+    for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
+      const dir = join(REPO_ROOT, tree, "kiro-ide", ".kiro");
+      const fm = frontmatter(join(dir, "agents", "aidlc-aidlc.md"));
+      const command = `${invoke} engine state lookup source-changes u1-tagging`;
+      expect(kiroShellEffect(fm, command), `${tree} conductor: ${command}`).toBe("allow");
+      const skill = readFileSync(join(dir, "skills", "aidlc", "SKILL.md"), "utf-8");
+      expect(skill, `${tree} SKILL`).toContain(
+        `To check that account, run \`${invoke} engine state lookup source-changes <directive.unit>\` rather than \`git status\` or \`git diff\``,
+      );
+    }
+  });
+
   test("no Kiro IDE persona runs a shell form or a machine-changing command without the person", () => {
     // The persona's shell deny (above) refuses what only the conductor runs;
     // its asks cover the shell forms on any command it is allowed.
@@ -932,7 +1050,7 @@ describe("t148 dist/kiro file structure", () => {
       for (const persona of personas) {
         const fm = frontmatter(join(agentsDir, persona));
         const prefixes = [`${invoke} engine now`, `${invoke} engine log answers --stage x --details`];
-        if (tree === "dist") prefixes.push("bun .kiro/tools/aidlc-log.ts answers --stage x --details");
+        if (tree === "dist") prefixes.push(withCopyLaunchOptions("bun .kiro/tools/aidlc-log.ts answers --stage x --details"));
         for (const prefix of prefixes) {
           for (const tail of SHELL_FORM_TAILS) {
             expect(kiroShellEffect(fm, `${prefix} ${tail}`), `${tree} ${persona}: ${prefix} ${tail}`).not.toBe("allow");
@@ -951,7 +1069,7 @@ describe("t148 dist/kiro file structure", () => {
         // among them) is refused outright, whatever ask Kiro applies to the
         // call; the plain command still runs.
         const admitted = [`${invoke} engine log answers --stage x`, `${invoke} engine now`];
-        if (tree === "dist") admitted.push("bun .kiro/tools/aidlc-log.ts answers --stage x");
+        if (tree === "dist") admitted.push(withCopyLaunchOptions("bun .kiro/tools/aidlc-log.ts answers --stage x"));
         for (const command of admitted) {
           expect(kiroShellEffect(fm, command), `${tree} ${persona}: ${command}`).not.toBe("deny");
           for (const tail of ["$HOME", "`id`", "x > out.txt", "x < in.txt", "x & y", "@(1)", "@{a=1}", "x\ny", "x\r\ny"]) {
@@ -982,6 +1100,12 @@ describe("t148 dist/kiro file structure", () => {
       }
     }
     const agents: { path: string; rules: KiroRule[] }[] = [];
+    // The lines compose gives a plugin's agent are a built agent's rules too.
+    for (const path of agentDirs.map((dir) => join(dir, "..", "tools", "data", "plugin-agent.md"))) {
+      if (!existsSync(path)) continue;
+      const rules = (Bun.YAML.parse(frontmatter(path)) as { permissions?: { rules?: unknown } } | null)?.permissions?.rules;
+      if (Array.isArray(rules)) agents.push({ path, rules: rules as KiroRule[] });
+    }
     for (const dir of agentDirs.filter((candidate) => existsSync(candidate))) {
       for (const name of readdirSync(dir)) {
         const path = join(dir, name);
@@ -1106,7 +1230,7 @@ describe("t148 dist/kiro file structure", () => {
     // Default.
     const readme = readFileSync(join(REPO_ROOT, "README.md"), "utf-8");
     expect(readme.split("\n").find((line) => line.startsWith("| Kiro: Kiro IDE >= 1.1.70 / Kiro CLI >= 2.24.1 (v3) |"))).toContain(
-      "| Open the project in Kiro IDE and choose **aidlc** in the chat panel's agent picker, or run `kiro-cli` |",
+      "| Open the project in Kiro IDE and choose **aidlc** in the chat panel's agent picker, or run `kiro-cli --v3` (when Kiro asks whether you trust the folder and you know what is in it, choose **Trust, continue**) |",
     );
     expect(readme).toContain("In Kiro IDE, first choose **aidlc**\nin the chat panel's agent picker.");
     const read = (...parts: string[]) => readFileSync(join(REPO_ROOT, "docs", "guide", ...parts), "utf-8");
@@ -1117,9 +1241,12 @@ describe("t148 dist/kiro file structure", () => {
       .find((line) => line.startsWith("| Kiro IDE |"));
     expect(lifecycleRow).toBe(`| Kiro IDE | ${next[0].toUpperCase()}${next.slice(1)} |`);
     const gettingStarted = read("01-getting-started.md");
-    expect(gettingStarted).toContain("| Kiro (Kiro IDE, Kiro CLI on v3) | `kiro-ide` | Open the project, then choose **aidlc** in the chat panel's agent picker, or run `kiro-cli` in the project | `/aidlc` |");
-    expect(gettingStarted).toContain("| Kiro (Kiro IDE, Kiro CLI on v3) | Open the configured project, then choose **aidlc** in the chat panel's agent picker, or start `kiro-cli` in the project |");
-    const doctorSteps = read("harnesses", "kiro-ide.md").split(/\n\s*\n/).filter((paragraph) => /\brun\s+`\/aidlc --doctor`/.test(paragraph));
+    expect(gettingStarted).toContain("| Kiro (Kiro IDE, Kiro CLI on v3) | `kiro` | Open the project, then choose **aidlc** in the chat panel's agent picker, or run `kiro-cli --v3` in the project (when Kiro asks whether you trust the folder and you know what is in it, choose **Trust, continue**) | `/aidlc` |");
+    expect(gettingStarted).toContain("| Kiro (Kiro IDE, Kiro CLI on v3) | Open the configured project, then choose **aidlc** in the chat panel's agent picker, or start `kiro-cli --v3` in the project (when Kiro asks whether you trust the folder and you know what is in it, choose **Trust, continue**) |");
+    // The guide's Kiro CLI (V2) section is another distribution, with no agent picker.
+    const [kiroPart, v2Part] = read("harnesses", "kiro.md").split("\n## Kiro CLI (V2)\n");
+    expect(v2Part).toBeDefined();
+    const doctorSteps = kiroPart.split(/\n\s*\n/).filter((paragraph) => /\brun\s+`\/aidlc --doctor`/.test(paragraph));
     expect(doctorSteps.length).toBeGreaterThanOrEqual(2);
     for (const paragraph of doctorSteps) expect(paragraph).toContain("agent picker");
     const conductor = readFileSync(join(KI, "agents", "aidlc-aidlc.md"), "utf-8");
@@ -1141,7 +1268,7 @@ describe("t148 dist/kiro file structure", () => {
       const ide = run(KIRO_IDE);
       expect(ide).toContain("ok    agents/aidlc.json or agents/aidlc-aidlc.md present (conductor wiring)");
       expect(ide).not.toContain("settings/cli.json present");
-      const pin = 'settings/cli.json pins "chat.agentEngine": "v3" and "chat.defaultAgent": "aidlc"';
+      const pin = 'settings/cli.json sets "chat.agentEngine": "v3" and "chat.defaultAgent": "aidlc"';
       expect(ide).toContain(`ok    ${pin}`);
       // A missing, malformed, or changed pin leaves Kiro CLI on an engine that
       // runs no project hooks, so each must fail rather than report clean.
@@ -1213,8 +1340,8 @@ describe("t148 dist/kiro file structure", () => {
       .map((h) => h.command)
       .sort();
     expect(subagentCommands).toEqual([
-      "bun .kiro/tools/aidlc.ts engine adapter kiro deliver-stage-rules",
-      "bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard",
+      withCopyLaunchOptions(`bun .kiro/tools/aidlc.ts engine adapter kiro deliver-stage-rules${kiroManifest.hookCommandSuffix}`),
+      withCopyLaunchOptions(`bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard${kiroManifest.hookCommandSuffix}`),
     ]);
     const matchers = (hooks.postToolUse ?? []).map((h) => h.matcher).sort();
     expect(matchers).toEqual(["execute_bash", "fs_write", "subagent", "todo_list"]);
@@ -1337,7 +1464,8 @@ describe("t148 dist/kiro file structure", () => {
 
   test("kiro skills carry the kiro tool prefix, never the claude one", () => {
     const skill = readFileSync(join(K, "skills", "aidlc", "SKILL.md"), "utf-8");
-    expect(skill).toContain("bun .kiro/tools/");
+    expect(skill).toContain(withCopyLaunchOptions("bun .kiro/tools/"));
+    expect(skill).not.toContain(withCopyLaunchOptions("bun .claude/tools/"));
     expect(skill).not.toContain("bun .claude/tools/");
     expect(skill).not.toContain("AskUserQuestion");
   });

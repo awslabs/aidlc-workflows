@@ -11,7 +11,7 @@ Contributions to this implementation are welcome. This guide covers prerequisite
 ## Prerequisites
 
 - **Claude Code** -- native install (recommended, auto-updates): macOS/Linux/WSL `curl -fsSL https://claude.ai/install.sh | bash`; Windows PowerShell `irm https://claude.ai/install.ps1 | iex`. Or `brew install --cask claude-code`. (see [Claude Code docs](https://code.claude.com/docs/en/quickstart))
-- **bun** -- Required to build, package, test, directly run authored TypeScript sources, and use locally generated `dist/<harness>/` projections. Native release runtimes use the installed `aidlc` command. Install via `curl -fsSL https://bun.sh/install | bash`; on Windows use `powershell -c "irm bun.sh/install.ps1 | iex"`.
+- **bun 1.4.4 or newer** -- Required to build, package, test, directly run authored TypeScript sources, and use locally generated `dist/<harness>/` projections. Bun 1.4.4 includes the Brotli decoder fix for CVE-2026-111497. Native release runtimes use the installed `aidlc` command. Install via `curl -fsSL https://bun.sh/install | bash`; on Windows use `powershell -c "irm bun.sh/install.ps1 | iex"`.
 - **timeout** (GNU coreutils) -- Required by the test suite for LLM test timeouts (L2/L3). Pre-installed on Linux. macOS: `brew install coreutils` then add gnubin to PATH: `export PATH="/opt/homebrew/opt/coreutils/libexec/gnubin:$PATH"` (in `~/.zshenv` or `~/.zshrc`).
 - **Bash** -- Optional for the POSIX compatibility wrapper (`tests/run-tests.sh`). The primary test runner is `bun tests/run-tests.ts`; at runtime, none of the distributable hooks require Bash.
 - **Bedrock access** -- Required for running live integration and e2e tests (L2/L3). Not needed for L1 protocol tests.
@@ -121,7 +121,7 @@ Security](19-supply-chain-security.md).
 
 ## Markdown structure
 
-Use `markdownBlocks` in `core/tools/aidlc-lib.ts` for block visibility,
+Use `markdownBlocks` in `core/tools/aidlc-markdown.ts` for block visibility,
 containers, link reference definitions, and claim splitting. It is backed by
 the built-in `Bun.markdown` renderer; its `visibleMarkdownLines` projection
 preserves consumer-specific visibility options. Do not add a Markdown
@@ -130,6 +130,20 @@ dependency, a hand-rolled block scanner, or a reference-definition grammar.
 do not fold that security boundary into the block adapter. See
 [Markdown structure](01-architecture.md#markdown-structure) for how the adapter
 recovers source lines from the renderer.
+
+## Where new tool code goes
+
+`core/tools/aidlc-lib.ts` takes no new code: a new function, type or constant
+goes in its area's module under `core/tools/` (an existing `aidlc-<area>.ts`, or
+a new one), never in `aidlc-lib.ts`. Code moves out of it one area at a time,
+byte for byte, and stays importable from it through one `export ... from` line,
+so nothing that imports `aidlc-lib.ts` changes; a module split out of it never
+imports `aidlc-lib.ts`. `tests/unit/t-aidlc-lib-only-shrinks.test.ts` fails on a
+name `aidlc-lib.ts` declares that is not on
+`tests/fixtures/aidlc-lib-declarations.txt`, and on a module it imports that
+imports it back (the ones that did before this rule are listed in the test); a
+move deletes its names from that list and lowers the file's size cap in
+`biome.json`, and neither is ever raised.
 
 ## Testing
 
@@ -180,8 +194,10 @@ behavior accidentally:
    `{{TOOL_PREFIX}}` so copy and native projections stay distinct. Regenerate
    both local channels and run the package determinism guard.
 6. Declare `mutationScope` and `networkPolicy` truthfully: they also decide
-   whether VS Code runs the command with no Allow prompt. The Copilot adapter
-   answers `allow` in VS Code for an `engine` or `public` route whose
+   whether Copilot runs the command with no Allow prompt. The Copilot adapter
+   answers `allow` in VS Code, and on the Copilot CLI outside a Windows
+   terminal sends the command on AI-DLC's `.aidlc/bin/aidlc-engine` launcher
+   that the skill allows, for an `engine` or `public` route whose
    `mutationScope` is `none` or `project` and whose `networkPolicy` is
    `forbidden`, after every guard passes; hook, adapter, and statusline routes
    never qualify. A route that changes the machine or reaches the network keeps
@@ -244,9 +260,11 @@ The intent-configuration handlers share a single mutation path:
 | `aidlc engine config get <key>` | `config-get` | Read one of `depth`, `test-strategy`, `review`, `guard-policy`, `sensors`, `learnings`, `summary-confirmation`, `collaborators`, or one of the four `guard.<fence>` keys; the retired key `change-control` resolves to `guard-policy` |
 | `aidlc engine config list [--json]` | `config-list` | Read all thirteen settings in that order; Guard Policy, fence, and ceremony values include effective sources |
 | `aidlc engine config set <key> <value> [--key value ...]` | `config-change --<key> <value> ...` | Apply all supplied setting flags in one transaction; every key uses this route |
-| `aidlc engine scope change --scope <name> [--key value ...] [--person-words '<their words>']` | `scope-change --scope <name> ...` | Re-plan scope and apply any of the same twelve settings in the same transaction, including when the requested scope is already current |
+| `aidlc engine config kept --intent <record> --space <space>` | `config-kept` | A Unit's take and carry-on only: put what the chat kept for its next work on the build, through the same transaction, and print one JSON line (`kept`, `became`, `refused` when the setter would not apply it) |
+| `aidlc engine scope change --scope <name> [--key value ...] [--message <id>] [--skip <slug,...>]` | `scope-change --scope <name> ...` | Re-plan scope and apply any of the same twelve settings in the same transaction, including when the requested scope is already current; on finished work `--skip` takes off the plan the stages the switch would reopen it at |
 
-`config-change` accepts only the twelve setting flags plus `--intent`, `--space`,
+`config-change` accepts only the twelve setting flags plus `--message` (and the
+`--person-words` forms from before it, which prove nothing), `--intent`, `--space`,
 and `--project-dir`, and requires at least one setting. Reject unknown flags by
 name and validate all values before any mutation. A shared utility applier
 returns candidate content, `AuditEntryInput[]`, and output lines in canonical
@@ -264,7 +282,8 @@ Memory continues to control the effective value.
 Preserve state and event contracts: `review adversarial` stores an empty
 `Review Override`; explicit Guard Policy and ceremony values use `(set by you)`
 when `settingTheirs` finds the person behind them (a typed switch, their own
-terminal, or `--person-words` equal to a reply of theirs on record) and
+terminal, or the message of theirs the agent names with `--message <id>`, once
+`proveMessage` proves it) and
 `(set by a command)` otherwise, while inherited scope defaults retain scope provenance. A
 scope change preserves explicit overrides and absent legacy Guard
 Policy/ceremony rows. Only real stored field or source changes produce setting
@@ -319,7 +338,7 @@ matches for a numbered pick. When git fails inside a repository or the walk
 hits its cap, it chooses nothing and asks for the path. `project-description` splits a pasted
 document from the person's directions, so no stage splits it by itself. Successful reads emit the same inline untrusted-path and
 untrusted-content notices as DocumentKB. `document-input --onboard` is the one
-form that writes: for a PDF or Word file it copies the bytes it read into the
+form that writes: for a PDF, Word or Excel file it copies the bytes it read into the
 active space's `knowledge/documents/` (a staged file published with `link()`, so
 no existing file is replaced) and calls the knowledge tool's `onboard` and
 `showDocument` in-process. A git-ignored source, or one git cannot check, returns
@@ -347,7 +366,7 @@ A scope is authored as a file (its identity) plus a per-stage membership tag. Th
    - `keywords` (optional): hint words the agent reads when it proposes a plan for `/aidlc <freeform text>`; no tool matches them. Flat string lists may use block (`- item`) or flow (`[item, item]`) form. An empty list carries no hints. See [the agent proposes the plan](../guide/05-scopes-and-depth.md#the-agent-proposes-the-plan).
    - `description` (optional): one-line summary rendered in `/aidlc --help` and in the compiled scope table in `tables.md`, beside the orchestrator skill.
    - `testStrategy` (optional): override test strategy independent of depth. Defaults to matching depth.
-   - `review_cap` (optional): `adversarial` | `advisory` | `none`. Caps stage review classes for this scope; absence means no scope-level lowering. The cap can lower but never raise a stage declaration. Autonomous swarm reviews are exempt.
+   - `review_cap` (optional): `adversarial` | `advisory` | `none`. Caps stage review classes for this scope; absence means no scope-level lowering. The cap can lower but never raise a stage declaration. Swarm reviews are exempt.
    - `runner` (optional): set `true` to include the scope in the default generated runner set.
    - `existing_code` (optional): `true` | `false`, absent means false. `true` marks a scope that changes code that already exists (`bugfix`, `refactor`, `security-patch`): a new project's custom plan runs on another scope when one fits, and creation in a folder that scans as a new project notes it when it drops the scope's Reverse Engineering. The loader rejects any other value.
    - `freeform_default` (optional): set `true` to nominate this scope when the preferred core default (`classic`) is not enabled. At most one enabled scope may claim it; graph compilation rejects ambiguous selected plugin sets. Unknown explicit `AWS_AIDLC_DEFAULT_SCOPE` values still fail validation.
@@ -355,8 +374,9 @@ A scope is authored as a file (its identity) plus a per-stage membership tag. Th
    - `sensors` (optional): `on` | `off`, absent means on. Controls sensor execution and sensor gate checks. Per-intent flag: `/aidlc --sensors on|off`; global kill switch: `AIDLC_DISABLE_SENSORS=1`.
    - `learnings` (optional): `on` | `off`, absent means on. Controls the stage learnings ritual. Per-intent flag: `/aidlc --learnings on|off`; global kill switch: `AIDLC_DISABLE_LEARNINGS=1`.
    - `summary_confirmation` (optional): `on` | `off`, absent means on. Controls the separate pre-output summary confirmation, not stage approval. Per-intent flag: `/aidlc --summary-confirmation on|off`; global kill switch: `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`. Scope values are distinct from the stage's `required` | `if-present` declaration.
+   - `collaborators` (optional): `on` | `off`, absent means on. Controls whether a stage runs with its support agents. Per-intent flag: `/aidlc --collaborators on|off`; global kill switch: `AIDLC_DISABLE_COLLABORATORS=1`.
 
-   Ceremony keys reject values other than on/off. Resolution is global kill switch (`1`) → valid intent state line → scope default → on. Every shipped scope declares all three explicitly: classic enables sensors and learnings and disables summary confirmation, bugfix enables sensors and disables learnings and summary confirmation, express disables all three, and the other eight enable all three. The kill switches are recordable with `aidlc config flags --bypass <NAME>`.
+   Ceremony keys reject values other than on/off. Resolution is global kill switch (`1`) → valid intent state line → scope default → on. Every shipped scope declares sensors, learnings, and summary confirmation explicitly: classic enables sensors and learnings and disables summary confirmation, bugfix enables sensors and disables learnings and summary confirmation, express disables all three, and the other eight enable all three. The kill switches are recordable with `aidlc config flags --bypass <NAME>`.
 
    The body is prose intent — "why these stages, why skip those". `validScopes()` derives from `.claude/scopes/*.md` presence, so the scope is valid the moment the file lands. Run `/aidlc --doctor` after editing to catch structural issues.
 
@@ -384,7 +404,7 @@ A scope is authored as a file (its identity) plus a per-stage membership tag. Th
 
 5. **Verify `doctor` accepts it as an env default** — `AWS_AIDLC_DEFAULT_SCOPE=hotfix aidlc doctor` should report the env var as valid.
 
-6. **Check the plan's hints read well** (if `keywords` populated) - the engine no longer matches them; the agent reads them in the plan proposal step (`next "<a request your plan is for>" --project-dir /tmp/scope-smoke` prints every plan with its hints). Make sure the line for yours says what the plan is for in plain words.
+6. **Check the plan's hints read well** (if `keywords` populated) - the engine no longer matches them; the agent reads them in the plan proposal step (`next '<a request your plan is for>' --project-dir /tmp/scope-smoke` prints every plan with its hints). Make sure the line for yours says what the plan is for in plain words.
 
 7. **Verify plan parity (optional but recommended)** — `AIDLC_GRAPH_RESOLVE=1 aidlc engine graph resolve hotfix --stdout` emits the scope's plan; eyeball that the EXECUTE set matches what you tagged.
 
@@ -452,13 +472,13 @@ Agent metadata (display name, example knowledge files) is read from each agent's
      - example-knowledge-file-one.md
      - example-knowledge-file-two.md
    description: >
-     One-paragraph description of the agent's responsibilities and which stages it leads or supports.
+     One-paragraph description of the agent's role and responsibilities.
    disallowedTools: Task
    tier: judgment
    ---
    ```
 
-   The `name` field must match the filename stem exactly. `display_name` is the human-facing label used by the statusline. `examples` lists suggested knowledge filenames documented in the agent→examples table — they're suggestions for the user, not loaded at runtime and not written to disk. `tier` (`judgment` | `balanced` | `templated`) is the authored dial the packager projects into each harness's model/effort keys — never author raw `model:`/`effort:` in core frontmatter (see [Agent System](05-agent-system.md)).
+   The `description` names the role only; which stages the agent works in is set by each stage file's `lead_agent` / `support_agents`. The `name` field must match the filename stem exactly. `display_name` is the human-facing label used by the statusline. `examples` lists suggested knowledge filenames documented in the agent→examples table — they're suggestions for the user, not loaded at runtime and not written to disk. `tier` (`judgment` | `balanced` | `templated`) is the authored dial the packager projects into each harness's model/effort keys — never author raw `model:`/`effort:` in core frontmatter (see [Agent System](05-agent-system.md)).
 
 2. **Verify the agent is discovered** — `bun -e "import { loadAgents } from 'core/tools/aidlc-lib.ts'; console.log(loadAgents().find(a => a.slug === '<slug>-agent'));"` should print the new agent's metadata.
 
@@ -481,7 +501,7 @@ Agent metadata (display name, example knowledge files) is read from each agent's
 
 - **Stage-graph participation**. Stage frontmatter references agents by slug in its `lead_agent` / `support_agents` fields, and `aidlc-graph.ts compile` carries those into `stage-graph.json`. Adding a new agent without naming it in any stage's frontmatter means the agent exists but never runs. Stage-graph schema validation (`core/tools/aidlc-stage-schema.ts`) is wired in: `aidlc-graph.ts compile` validates every stage's frontmatter (and `compile --check` is the CI drift guard), and `/aidlc --doctor` re-runs the same `validateStageFrontmatter` plus a "Graph references" check that every `lead_agent` / `support_agents` slug resolves.
 - **Knowledge file existence**. `examples` is a list of suggested filenames documented in the agent→examples table — they're not created or validated. Users place the actual content in `aidlc/knowledge/<agent>/` (the space-level knowledge dir).
-- **Doc tables listing agents**. The Phase Participation matrix at `docs/reference/05-agent-system.md:119-131` and the agent→examples table at `core/knowledge/aidlc-shared/knowledge-readme-template.md:16-29` are maintained by hand. Update them in the same PR that adds the agent (see Documentation Policy below).
+- **Doc tables listing agents**. The matrix under [Phase Participation](05-agent-system.md#phase-participation) in `docs/reference/05-agent-system.md` and the agent→examples table under [Directory Structure](../../core/knowledge/aidlc-shared/knowledge-readme-template.md#directory-structure) in `core/knowledge/aidlc-shared/knowledge-readme-template.md` are maintained by hand. Update them in the same PR that adds the agent (see Documentation Policy below).
 - **`.claude/agents/<new-agent>.md` body content**. Only the frontmatter is parsed. The body prose (Core Responsibilities, Collaboration, optional Memory Focus, Key Principles) is read by the agent itself when activated — write it to match the existing agent files' structure.
 
 ## Documentation Policy

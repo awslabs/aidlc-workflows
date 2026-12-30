@@ -7,7 +7,7 @@ import {
   fixLabel,
   heading,
 } from "./aidlc-color.ts";
-import { aidlcInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcInvocation, bunLaunchFor } from "./aidlc-runtime-paths.ts";
 
 export const ROUTE_NAMESPACE_DECLARATIONS = {
   public: { trustedPrefix: false },
@@ -91,7 +91,10 @@ export function cursorTrustedShell(): string {
 // expression over the tool name, so a tool reaches exactly the checks it
 // reached before: reads and searches go to the three that read, while only a
 // write, a shell command or a dispatch reaches the plan-approval guard. The
-// group is a registration, not a check: it decides nothing itself.
+// group is a registration, not a check: it decides nothing itself. On Claude
+// Code the row also carries the question box (AskUserQuestion), which no member
+// matches, so the code plan question's box can show the plan's lines
+// (runGroupMembers in aidlc.ts).
 //
 // The doctor reads this table too (aidlc-utility.ts), to check that every
 // member's hook file ships and to treat drift on the row as flow-altering, so
@@ -103,19 +106,24 @@ export interface HookGroupMember {
   readonly hook: string;
   /** The tools this member runs for. */
   readonly matcher: string;
+  /** The matcher of the member's own row as 2.8.0 to 2.11.0 shipped it. */
+  readonly releasedRow: string;
 }
 
-const READ_WRITE_OR_SHELL =
-  "^(?:Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash)$";
-const WRITE_SHELL_OR_DISPATCH =
-  "^(?:Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent)$";
+const READ_WRITE_OR_BASH = "Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash";
+const WRITE_BASH_OR_DISPATCH = "Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent";
+// Claude Code on Windows also runs shell commands through its PowerShell tool,
+// which the group hands its members as a Bash call read as PowerShell
+// (runGroupMembers in aidlc.ts).
+const READ_WRITE_OR_SHELL = `^(?:${READ_WRITE_OR_BASH}|PowerShell)$`;
+const WRITE_SHELL_OR_DISPATCH = `^(?:${WRITE_BASH_OR_DISPATCH}|PowerShell)$`;
 
 const HOOK_GROUPS: Readonly<Record<string, ReadonlyArray<HookGroupMember>>> = {
   [PRE_TOOL_USE_GROUP_TARGET]: [
-    { hook: "state-transition-guard", matcher: READ_WRITE_OR_SHELL },
-    { hook: "reviewer-scope", matcher: READ_WRITE_OR_SHELL },
-    { hook: "review-freeze", matcher: READ_WRITE_OR_SHELL },
-    { hook: "plan-approval-guard", matcher: WRITE_SHELL_OR_DISPATCH },
+    { hook: "state-transition-guard", matcher: READ_WRITE_OR_SHELL, releasedRow: READ_WRITE_OR_BASH },
+    { hook: "reviewer-scope", matcher: READ_WRITE_OR_SHELL, releasedRow: READ_WRITE_OR_BASH },
+    { hook: "review-freeze", matcher: READ_WRITE_OR_SHELL, releasedRow: READ_WRITE_OR_BASH },
+    { hook: "plan-approval-guard", matcher: WRITE_SHELL_OR_DISPATCH, releasedRow: WRITE_BASH_OR_DISPATCH },
   ],
 };
 
@@ -129,6 +137,22 @@ export function hookGroupMembers(
 /** The hook names every group stands for, for a reader that checks files. */
 export function hookGroupMemberNames(target: string): string[] {
   return (hookGroupMembers(target) ?? []).map((member) => member.hook);
+}
+
+/**
+ * Whether a settings.json row is the one 2.8.0 to 2.11.0 shipped for a check
+ * this group runs since: that check, on that event, for the tools it named. The
+ * same check on another event or for other tools is a row the person wrote.
+ */
+export function replacedByHookGroup(
+  target: string,
+  hook: string,
+  event: string,
+  matcher: unknown,
+): boolean {
+  return event === "PreToolUse" && (hookGroupMembers(target) ?? []).some((member) =>
+    member.hook === hook && member.releasedRow === matcher
+  );
 }
 
 export const PINNED_TOP_LEVEL_ROUTES = [
@@ -148,8 +172,227 @@ export const PINNED_TOP_LEVEL_ROUTES = [
 
 export const PINNED_SYSTEM_GROUPS = ["workspace-sync"] as const;
 
+// The engine nouns that run on the active install, as doctor does, never on a project's pin.
+const ACTIVE_ENGINE_GROUPS: readonly string[] = ["issue-report"];
+
+/**
+ * The words AI-DLC's own commands answer to as the first word of `aidlc <word>`
+ * or `/aidlc <word>`: the dispatcher's public verbs and nouns, its namespaces,
+ * and the chat's own leading words (aidlc-lib.ts WORKSPACE_VERBS,
+ * ORCHESTRATOR_VERBS, the knowledge, plugin and unit nouns). A plugin command
+ * with one of these names is skipped, so core's command always keeps it. A
+ * literal list, as aidlc-lib.ts imports this module; t-plugin-named-commands
+ * pins it against ROUTES and those sets.
+ */
+export const CORE_COMMAND_WORDS: ReadonlySet<string> = new Set([
+  "next", "continue", "report", "park", "unpark", "team-board", "compose",
+  "doctor", "version", "help", "config", "update", "use", "uninstall", "status",
+  "unit", "attest", "plugin", "knowledge", "engine", "system",
+  "space", "space-create", "intent",
+]);
+
+/** A plugin command's name, and its script: one .ts file directly in tools/. */
+export const PLUGIN_COMMAND_NAME_RE = /^[a-z][a-z0-9-]{0,39}$/;
+export const PLUGIN_COMMAND_SCRIPT_RE = /^tools\/[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/;
+
 // The sections `aidlc config <section>` takes (aidlc-init.ts reads them).
 export const CONFIG_SECTIONS = ["models", "runtime", "providers", "trust", "flags", "project"] as const;
+
+/**
+ * The flags `next` takes with no value. NEXT_FLAGS in aidlc-lib.ts takes them
+ * from here, and the dispatcher, which does not load that module, reads the
+ * same list where it finds the person's words on a `next` line.
+ */
+export const NEXT_VALUELESS_FLAGS: ReadonlySet<string> = new Set([
+  "--resume",
+  "--single",
+  "--new-intent",
+  "--new-scope",
+  "--continue",
+  "--change",
+  "--every-unit",
+  "--unit-plan",
+  "--units",
+  // Retired, still taken so the token never becomes task text.
+  "--init",
+  "--force",
+]);
+
+/**
+ * Whether the token after a flag on a `next` line is that flag's value rather
+ * than a word of the person's: the next token that is not flag-shaped, unless
+ * `next` takes the flag with no value.
+ */
+export function nextFlagTakesFollowing(flag: string, following: string | undefined): boolean {
+  return following !== undefined && !following.startsWith("-") && !NEXT_VALUELESS_FLAGS.has(flag);
+}
+
+export type UnitGrammar = {
+  /** The verb takes the Unit's name, its one word that is not an option. */
+  name: boolean;
+  /** The one word it takes that is not a Unit's name, as its usage shows it (`lead-sign-off on|off`). */
+  word?: string;
+  /** The options the verb reads that take a value, as aidlc-lib.ts parseArgs keys them. */
+  options: readonly string[];
+  /** The options it reads that take none, so the word after one is never its value. */
+  switches?: readonly string[];
+  /** Its usage after the invocation, the line `--help` prints. */
+  usage: string;
+};
+
+/**
+ * The `unit` noun's verbs as the Unit tool runs them (aidlc-unit.ts main): whether
+ * each takes the Unit's name, the options it reads and its usage. The Unit tool
+ * checks a command's words against it before the verb runs, the dispatcher's
+ * `unit` route takes its usage forms from it, and UNIT_VERBS is read from it.
+ */
+export const UNIT_GRAMMAR: Readonly<Record<string, UnitGrammar>> = {
+  adopt: { name: true, options: [], usage: "unit adopt <unit>" },
+  amend: {
+    name: true,
+    options: ["input", "answer", "proposal", "file", "message", "request-file", "person-words"],
+    usage: "unit amend <unit> --input <file> --answer <approve|reject> [--proposal <revision>] [--file <text the lead approves>] " +
+      "[--message <id>] (--request-file <file> | --person-words <text>), or unit amend --input <file> " +
+      "[--file <file with the lead's new text>] [--message <id>] (--request-file <file> | --person-words <text>) " +
+      "for the lead's own change",
+  },
+  assign: {
+    name: false,
+    options: ["here", "request-file", "person-words"],
+    usage: "unit assign --here <unit>[,<unit>...] [--request-file <file> | --person-words <text>]",
+  },
+  "catch-up": { name: false, options: [], usage: "unit catch-up" },
+  claim: {
+    name: true,
+    options: ["team", "request-file", "rhythm", "message"],
+    usage: "unit claim <unit> [--team <label> | --request-file <file>] [--rhythm per-stage|unit-end] [--message <id>]",
+  },
+  "commit-record": {
+    name: false,
+    options: ["commit-message-file", "leave"],
+    switches: ["update"],
+    usage: "unit commit-record [--update [--leave <path>]...] [--commit-message-file <file>]",
+  },
+  gate: {
+    name: true,
+    options: ["decision", "user-input", "request-file"],
+    usage: "unit gate <unit> --decision <approve|reject> (--user-input <text> | --request-file <file>)",
+  },
+  land: {
+    name: true,
+    options: ["step", "target", "strategy", "user-input"],
+    switches: ["accept-released-attempt"],
+    usage: "unit land <unit> [--step git|state|audit|all] [--target <branch>] [--strategy merge] " +
+      "[--accept-released-attempt --user-input <acknowledgment>]",
+  },
+  "lead-here": {
+    name: false,
+    options: ["message", "request-file", "person-words"],
+    switches: ["off"],
+    usage: "unit lead-here [--off] [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  "lead-sign-off": {
+    name: false,
+    word: "on|off",
+    // The two word options are taken and left unread, so a script or an older step's line still runs: the row's
+    // words come only from the message --message names.
+    options: ["message", "request-file", "person-words"],
+    usage: "unit lead-sign-off on|off [--message <id>] [--request-file <file> | --person-words <text>]",
+  },
+  "merge-status": { name: true, options: [], usage: "unit merge-status <unit>" },
+  merged: {
+    name: true,
+    options: ["repo", "pull-request", "message", "request-file", "person-words"],
+    usage: "unit merged <unit> --repo <repo> [--pull-request <n>] [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  participate: { name: false, options: [], usage: "unit participate" },
+  pin: { name: true, options: [], usage: "unit pin <unit>" },
+  "plan-change": { name: false, word: "keep|take-out", options: ["tip"], usage: "unit plan-change keep|take-out --tip <plan commit>" },
+  propose: {
+    name: false,
+    options: ["input", "file", "request-file", "person-words"],
+    usage: "unit propose --input <file it was approved with> [--file <changed text>] " +
+      "[--request-file <file> | --person-words <text>]",
+  },
+  publish: {
+    name: true,
+    options: ["include"],
+    switches: ["commit"],
+    usage: "unit publish <unit> [--commit [--include <path>]...]",
+  },
+  push: {
+    name: false,
+    options: ["branch", "remote", "commit-message-file"],
+    switches: ["later", "finish-merge", "merge-main", "undo-merge", "put-aside", "replace", "to-fork"],
+    usage: "unit push [--branch <name>] [--remote <repo>=<remote>[,<repo>=<remote>...]] [--commit-message-file <file>] " +
+      "[--later] [--finish-merge] [--merge-main [--put-aside]] [--undo-merge] [--replace] [--to-fork]",
+  },
+  rebase: { name: false, options: [], usage: "unit rebase" },
+  release: { name: true, options: ["expect-nonce"], usage: "unit release <unit> [--expect-nonce <claim-nonce>]" },
+  "send-back": {
+    name: true,
+    options: ["message", "request-file", "person-words"],
+    usage: "unit send-back <unit> [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  share: {
+    name: false,
+    options: ["commit-message-file", "repo", "tip", "stands"],
+    switches: ["plan", "branch", "back", "carry-words", "off-branch", "visible", "main"],
+    usage: "unit share [--plan [--repo <name or address>] [--carry-words] [--stands <unit>=here|plan[,<unit>=here|plan...]] " +
+      "[--visible | --off-branch [--tip <plan commit>]] [--main]] [--branch | --back] [--commit-message-file <file>]",
+  },
+  "sign-off": {
+    name: true,
+    options: ["message", "request-file", "person-words"],
+    usage: "unit sign-off <unit> [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+  status: { name: false, options: [], usage: "unit status" },
+  take: {
+    name: true,
+    options: ["plan", "home", "space", "home-space", "from", "request-file", "person-words"],
+    switches: ["early", "lead-rules"],
+    usage: "unit take <unit> (--plan <work id> --from <plan repository address> | --home <record> [--home-space <space>]) [--space <name>] " +
+      "[--early] [--lead-rules] [--request-file <file> | --person-words <text>]",
+  },
+  "turned-down": {
+    name: true,
+    options: ["repo", "message", "request-file", "person-words"],
+    usage: "unit turned-down <unit> --repo <repo> [--message <id>] (--request-file <file> | --person-words <text>)",
+  },
+};
+
+/**
+ * The `unit` noun's verbs, each with whether it takes one word that is not an
+ * option (the Unit's name, or the verb's own word). The dispatcher's `unit`
+ * route and the `next` line both read this list.
+ */
+export const UNIT_VERBS: ReadonlyMap<string, boolean> = new Map(
+  Object.entries(UNIT_GRAMMAR).map(([verb, grammar]) => [verb, grammar.name || grammar.word !== undefined]),
+);
+
+/**
+ * The Unit tool's argv when a `next` line is the person's Unit command, else
+ * null. It is one by its shape alone: `unit`, one of UNIT_VERBS, and at most
+ * the one Unit name that verb takes, as the Unit tool itself reads the rest
+ * (`parse`: aidlc-lib.ts parseArgs, which aidlc-unit.ts uses). A word more,
+ * the words behind the `--` mark included, is the person's, so the whole line
+ * stays theirs (`unit tests for the parser`, `unit pin alpha -- why first`).
+ * Kiro IDE's PowerShell hands the whole line over as one argument, which
+ * `split` (aidlc-lib.ts splitKiroCommandArgs) reads as a shell would, quotes
+ * included. readNextLine is the one caller and hands both readers in, since
+ * this module does not load aidlc-lib.ts.
+ */
+export function unitCommandArgv(
+  args: readonly string[],
+  split: (line: string) => string[],
+  parse: (args: string[]) => { positional: string[] },
+): string[] | null {
+  const tokens = args.length === 1 ? split(args[0]) : [...args];
+  if (tokens[0] !== "unit") return null;
+  const takesName = UNIT_VERBS.get(tokens[1] ?? "");
+  if (takesName === undefined) return null;
+  return parse(tokens.slice(2)).positional.length <= (takesName ? 1 : 0) ? tokens.slice(1) : null;
+}
 
 const LAUNCHER_FLAG_VALUES = new Set(["--project-dir"]);
 // The dispatcher's global flags: `aidlc` drops them wherever they appear
@@ -176,7 +419,7 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
   }
   const [head, noun] = route;
   if (head === "engine") {
-    return Boolean(noun && noun !== "--help" && noun !== "-h");
+    return Boolean(noun && noun !== "--help" && noun !== "-h" && !ACTIVE_ENGINE_GROUPS.includes(noun));
   }
   if (head === "system") {
     return PINNED_SYSTEM_GROUPS.includes(
@@ -190,12 +433,16 @@ export function launcherRouteUsesPin(argv: readonly string[]): boolean {
 
 type DispatcherWorkspaceNoun = "intent" | "space";
 
-const DISPATCHER_INTENT_VERBS = new Set([
+// The intent verbs: the one list the engine's parser here and the library's
+// parseWorkspaceCommand both read. A verb is grammar, so it is also a name no
+// record or space may take (RESERVED_RECORD_NAME_LIST).
+export const INTENT_VERBS: ReadonlySet<string> = new Set([
   "list",
   "switch",
   "create",
   "archive",
   "unarchive",
+  "delete",
   "add-repo",
   "remove-repo",
   "set-repos",
@@ -204,13 +451,22 @@ const DISPATCHER_INTENT_VERBS = new Set([
 ]);
 const DISPATCHER_SPACE_VERBS = new Set(["list", "switch", "create"]);
 
-type DispatcherIntentLifecycleVerb = "archive" | "unarchive";
+// The two verbs that retire and revive a record without touching its files:
+// `archive` moves an in-flight or completed intent to `archived`, `unarchive`
+// brings it back to the status it had. `delete`, which takes archived work out
+// of the project, is not one of them.
+export type IntentLifecycleVerb = "archive" | "unarchive";
+
+export function isIntentLifecycleVerb(token: string | undefined): token is IntentLifecycleVerb {
+  return token === "archive" || token === "unarchive";
+}
+
 type DispatcherIntentRepoVerb = "add-repo" | "remove-repo" | "set-repos" | "add-checkout" | "remove-checkout";
 
 export type DispatcherWorkspaceCommand =
   | { kind: "list"; noun: DispatcherWorkspaceNoun; json: boolean; all?: true }
   | {
-      kind: DispatcherIntentLifecycleVerb | DispatcherIntentRepoVerb;
+      kind: IntentLifecycleVerb | "delete" | DispatcherIntentRepoVerb;
       noun: "intent";
       name: string;
       rest: string[];
@@ -233,7 +489,7 @@ export type DispatcherWorkspaceCommand =
 
 function missingDispatcherWorkspaceName(
   noun: DispatcherWorkspaceNoun,
-  verb: "switch" | "create" | "space-create" | DispatcherIntentLifecycleVerb | DispatcherIntentRepoVerb,
+  verb: "switch" | "create" | "space-create" | IntentLifecycleVerb | "delete" | DispatcherIntentRepoVerb,
 ): DispatcherWorkspaceCommand {
   const usage = verb === "space-create"
     ? "space-create <name>"
@@ -243,7 +499,7 @@ function missingDispatcherWorkspaceName(
   return {
     kind: "error",
     noun,
-    message: `Usage: aidlc ${usage}`,
+    message: `Usage: ${aidlcInvocation()} engine ${usage}`,
   };
 }
 
@@ -251,12 +507,6 @@ function isDispatcherWorkspaceNoun(
   token: string | undefined,
 ): token is DispatcherWorkspaceNoun {
   return token === "intent" || token === "space";
-}
-
-function isDispatcherIntentLifecycleVerb(
-  token: string | undefined,
-): token is DispatcherIntentLifecycleVerb {
-  return token === "archive" || token === "unarchive";
 }
 
 function isDispatcherIntentRepoVerb(
@@ -316,7 +566,7 @@ export function parseDispatcherWorkspaceCommand(
     if (verbOrName === "create") {
       return { kind: "create-intent", noun, rest: tokens.slice(2) };
     }
-    if (isDispatcherIntentLifecycleVerb(verbOrName) || isDispatcherIntentRepoVerb(verbOrName)) {
+    if (isIntentLifecycleVerb(verbOrName) || verbOrName === "delete" || isDispatcherIntentRepoVerb(verbOrName)) {
       const name = tokens[2];
       return name === undefined || (name.startsWith("--") && !(verbOrName === "set-repos" && name === "--all"))
         ? missingDispatcherWorkspaceName(noun, verbOrName)
@@ -341,7 +591,7 @@ export function parseDispatcherWorkspaceCommand(
     }
   }
   if (
-    (noun === "intent" && DISPATCHER_INTENT_VERBS.has(verbOrName)) ||
+    (noun === "intent" && INTENT_VERBS.has(verbOrName)) ||
     (noun === "space" && DISPATCHER_SPACE_VERBS.has(verbOrName))
   ) {
     return { kind: "error", noun, message: `invalid ${noun} command` };
@@ -362,6 +612,7 @@ export function dispatcherWorkspaceUtilityArgv(
     }
     case "archive":
     case "unarchive":
+    case "delete":
     case "add-repo":
     case "remove-repo":
     case "set-repos":
@@ -397,7 +648,7 @@ export function parseDispatcherPluginCommand(
 ): DispatcherPluginCommand {
   if (args[0] !== "plugin") return { kind: "not-plugin" };
   const verb = args[1];
-  if (verb === "help" || verb === "-h" || verb === "--help") {
+  if (verb === undefined || verb === "help" || verb === "-h" || verb === "--help") {
     return { kind: "help" };
   }
   const target = verb === "select"
@@ -414,10 +665,9 @@ export function parseDispatcherPluginCommand(
   if (target !== undefined) {
     return { kind: "run", argv: [target, ...args.slice(2)] };
   }
-  const detail = verb ? `unknown verb '${verb}'` : "missing verb";
   return {
     kind: "error",
-    message: `aidlc: ${detail} for noun 'plugin'; try 'aidlc help --all'`,
+    message: `\`${aidlcInvocation()} engine plugin ${verb}\` is not a plugin command; the plugin commands are select, list, sync, validate and build`,
   };
 }
 
@@ -675,7 +925,7 @@ export function readTerminalLine(
 // was projected for (native `aidlc`, or the copy channel's bun dispatcher).
 export function projectInvocationTokens(text: string, harnessDir: string): string {
   const invoke = aidlcInvocation();
-  const toolPrefix = invoke === "aidlc" ? `${TRUSTED_COMMAND_PREFIX} ` : `bun ${harnessDir}/tools/`;
+  const toolPrefix = invoke === "aidlc" ? `${TRUSTED_COMMAND_PREFIX} ` : `${bunLaunchFor(harnessDir)} ${harnessDir}/tools/`;
   // Token names are assembled, not written whole: the packager would otherwise
   // project the literals in this file's own source.
   const token = (name: string): string => `{{${name}}}`;

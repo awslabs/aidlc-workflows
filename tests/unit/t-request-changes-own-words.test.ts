@@ -10,16 +10,25 @@
 //
 //   - every reply of theirs in this chat since the last decision is the
 //     Feedback, word for word and in order, quotes and punctuation kept: a
-//     bare pick ("2", "Request Changes"), a question, a remark before the gate
-//     and an answer to another question included, since nothing they said is
-//     dropped for what it means; the conductor's --reason is kept beside them
-//     as the Conductor Summary, and the row names the latest message;
-//   - the report's step says their words are on the record, never repeating them;
+//     bare pick ("2", "Request Changes"), a question and a remark before the
+//     gate included, since nothing they said is dropped for what it means; a
+//     reply an answer on record already names is that answer's, unless it is
+//     the latest; the conductor's --reason is kept beside them as the
+//     Conductor Summary, and the row names the latest message;
+//   - a question box's pick of Request Changes alone, its label as the box
+//     offered it, is not yet a change request: with no reason of the
+//     conductor's own, nothing is recorded and the step asks what should change
+//     and ends the turn; a typed reply is the conductor's to read, recorded as
+//     typed;
+//   - the report's step says their words are on the record, never repeating
+//     them, only when their words say more than the box's pick;
 //   - with no recorded words (no prompt text, no session, a slash command or
 //     guard switch, another chat's words, a message over the bound) the row is
 //     the conductor's text;
 //   - a decision (an approval, a Construction checkpoint's, a unit merge
-//     gate's, an earlier change request) ends what the next one stands on;
+//     gate's, an earlier change request, a grant of autonomous Construction)
+//     ends what the next one stands on, and an answer under autonomous
+//     Construction names the reply it stood on, as one outside it does;
 //   - the words the hook keeps for a Unit's checkpoint are cleared once a gate
 //     is presented or answered.
 
@@ -44,8 +53,10 @@ import {
   forgetGateWords,
   GATE_WORDS_SPENT_BY,
   GUARD_RECOVERY_ASK_TYPE,
+  guardRecoveryFeedbackStatus,
   readAuditShardEvents,
   recordGateWords,
+  recordGuardRecoveryChoice,
   stateDigest,
   writeActiveDirectiveMarker,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -162,6 +173,17 @@ describe("Request Changes records the person's own words", () => {
   });
   afterEach(() => cleanupTestProject(proj));
 
+  // The person's answer in the gate's question box: one of the labels it
+  // offered, or words they typed into it.
+  const BOX_QUESTION = "Requirements Analysis is ready. How would you like to proceed?";
+  const boxPick = (answer: string, labels: string[]) => typed(proj, {
+    hook_event_name: "PostToolUse",
+    session_id: SESSION,
+    tool_name: "AskUserQuestion",
+    tool_input: { questions: [{ question: BOX_QUESTION, options: labels.map((label) => ({ label })) }] },
+    tool_response: { answers: { [BOX_QUESTION]: answer } },
+  });
+
   test.each([TYPED, PUNCTUATED])("the typed words are the Feedback; the paraphrase is the Conductor Summary: %s", (words) => {
     says(proj, words);
     const directive = rejectWith(proj, slug, ["--reason", PARAPHRASE]);
@@ -203,11 +225,14 @@ describe("Request Changes records the person's own words", () => {
     expect(field(proj, "GATE_REJECTED", "Feedback")).toBe("2\\nRename the list command to todo ls.\\nAnd keep done as it is.");
   });
 
-  test("a conductor that passes the same words adds no Conductor Summary", () => {
+  // Nothing compares the agent's text with their words: the record keeps both,
+  // whatever the agent's text says.
+  test("a conductor that passes the same words: their words are the Feedback, its text the Conductor Summary", () => {
     says(proj, TYPED);
-    rejectWith(proj, slug, ["--reason", `  ${TYPED.replace(/ /g, "  ")} `]);
+    const passed = `  ${TYPED.replace(/ /g, "  ")} `;
+    rejectWith(proj, slug, ["--reason", passed]);
     expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
-    expect(field(proj, "GATE_REJECTED", "Conductor Summary")).toBeNull();
+    expect(field(proj, "GATE_REJECTED", "Conductor Summary")).not.toBeNull();
   });
 
   test("with no recorded words the row is the conductor's text, beside the message it stands on", () => {
@@ -324,7 +349,7 @@ describe("Request Changes records the person's own words", () => {
     expect(field(proj, "GATE_REJECTED", "Feedback")).toBe("can you show me the diff first?");
   });
 
-  // The agent read the pick and asks what should change while it revises.
+  // A typed reply is the agent's to read: the report records it as typed.
   test("a bare pick with nothing said, and no --reason, is the feedback as they typed it", () => {
     says(proj, "Request Changes");
     const recorded = rejectWith(proj, slug, []);
@@ -332,6 +357,65 @@ describe("Request Changes records the person's own words", () => {
     expect(recorded.message).toStartWith(`Recorded rejected for "${slug}".`);
     expect(field(proj, "GATE_REJECTED", "Feedback")).toBe("Request Changes");
     expect(field(proj, "GATE_REJECTED", "Conductor Summary")).toBeNull();
+  });
+
+  // A question box's pick of Request Changes alone, its label as the box
+  // offered it, says nothing about what to change: nothing is recorded yet,
+  // the step asks what should change and ends the turn, and their answer is
+  // then the feedback, with the pick.
+  test.each(["Request Changes", "Request Changes (Recommended)"])(
+    "a question box's pick of Request Changes alone is not recorded yet: the step asks what should change: %s",
+    (label) => {
+      boxPick(label, ["Approve", label]);
+      const step = rejectWith(proj, slug, []) as { kind: string; message?: string; ends_turn?: boolean };
+      expect(step.kind, JSON.stringify(step)).toBe("print");
+      expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+      expect(step.message).not.toContain("is still open");
+      expect(step.ends_turn).toBe(true);
+      expect(rows(proj, "GATE_REJECTED")).toHaveLength(0);
+      says(proj, TYPED);
+      const recorded = rejectWith(proj, slug, []) as { kind: string; message?: string; ends_turn?: boolean };
+      expect(recorded.message).toStartWith(`Recorded rejected for "${slug}".`);
+      // What they described is never asked again.
+      expect(recorded.message).not.toContain("What should change?");
+      expect(recorded.ends_turn).not.toBe(true);
+      expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`${label}\\n${TYPED}`);
+    },
+  );
+
+  // Words typed into the question box are their reply, not the box's pick.
+  test.each(["2", "2. Request Changes"])("words typed into the question box are their reply, recorded as typed: %s", (said) => {
+    boxPick(said, ["Approve", "Request Changes"]);
+    const recorded = rejectWith(proj, slug, []);
+    expect(recorded.message, JSON.stringify(recorded)).toStartWith(`Recorded rejected for "${slug}".`);
+    expect(recorded.message).not.toContain("What should change?");
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(said);
+  });
+
+  // With no words of theirs on record and no reason, the refusal keeps its own
+  // words; its step ends the turn and never sends the agent to show the gate again.
+  test("no words of theirs on record and no reason: the same refusal's words, with nothing shown again", () => {
+    says(proj, TYPED);
+    const step = rejectWith(proj, slug, [], null) as { kind: string; message?: string; ends_turn?: boolean };
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain("Request Changes requires nonblank revision feedback");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.message).not.toContain("is still open");
+    expect(step.message).not.toContain("Show the question again");
+    expect(step.ends_turn).toBe(true);
+    expect(rows(proj, "GATE_REJECTED")).toHaveLength(0);
+  });
+
+  // With the presence guard off the report passes its own Request Changes on
+  // as the reason; with no words of theirs beside it, that is the feedback.
+  test("the presence guard off and no words of theirs on record: the report's Request Changes is the feedback", () => {
+    says(proj, TYPED);
+    const r = run(ORCHESTRATE, ["report", "--stage", slug, "--result", "rejected", "--user-input", "Request Changes",
+      "--project-dir", proj], null, { AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" });
+    const line = r.out.split("\n").find((entry) => entry.startsWith("{"));
+    expect(line, r.out).toBeDefined();
+    expect((JSON.parse(line as string) as { message?: string }).message).toStartWith(`Recorded rejected for "${slug}".`);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe("Request Changes");
   });
 
   test("a question rides along with the change it led to", () => {
@@ -421,8 +505,8 @@ describe("Request Changes records the person's own words", () => {
     expect(auditBlockField(stageRows[0].block, "Feedback")).toBe(TYPED);
   });
 
-  // An answer uses no reply up: it rides along, and the agent revises from what they asked for.
-  test("an answer logged to a clarifying question rides along with the gate's feedback", () => {
+  // An answer uses no reply up, but its words stay on its own row: the change request keeps what they said for it.
+  test("an answer logged to a clarifying question stays on its own row, not the gate's feedback", () => {
     const log = (args: string[]) => run(LOG, [...args, "--project-dir", proj], SESSION);
     expect(log(["decision", "--stage", slug, "--decision", "Which output name?", "--options", "todo.json,out.json"]).rc).toBe(0);
     says(proj, "use todo.json for the name");
@@ -430,10 +514,13 @@ describe("Request Changes records the person's own words", () => {
     expect(answered.rc, answered.out).toBe(0);
     says(proj, TYPED);
     rejectWith(proj, slug, ["--reason", PARAPHRASE]);
-    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`use todo.json for the name\\n${TYPED}`);
+    expect(field(proj, "QUESTION_ANSWERED", "Person Reply")).toBe("use todo.json for the name");
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+    expect(field(proj, "GATE_REJECTED", "Message Ids")).toBeNull();
   });
 
-  test("a reply to a guard-recovery ask for another stage is not kept for a checkpoint, and rides along here", () => {
+  // Every open question keeps a reply as typed; the agent reads which one it answers.
+  test("a reply to a guard-recovery ask for another stage is kept as typed, and rides along here", () => {
     const state = readFileSync(seededStateFile(proj), "utf-8");
     writeActiveDirectiveMarker(proj, {
       kind: "ask", ask_type: GUARD_RECOVERY_ASK_TYPE, stage: "functional-design", state_sha256: stateDigest(state),
@@ -443,11 +530,29 @@ describe("Request Changes records the person's own words", () => {
       ],
     });
     says(proj, "split the save-search flow into two steps");
-    expect(keptTexts(proj)).toEqual([]);
+    expect(keptTexts(proj)).toEqual(["split the save-search flow into two steps"]);
     rmSync(join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json"), { force: true });
     says(proj, TYPED);
     rejectWith(proj, slug, ["--reason", PARAPHRASE]);
     expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`split the save-search flow into two steps\\n${TYPED}`);
+  });
+
+  // On the guard-recovery road the recovery record holds what should change,
+  // in the agent's reading ("Request Changes: <their words>"): the rejection
+  // there records with the box's bare pick in this chat's window.
+  test("the guard-recovery road with what should change on its record: a box's bare pick in the window is recorded", () => {
+    const content = readFileSync(seededStateFile(proj), "utf-8");
+    writeActiveDirectiveMarker(proj, {
+      kind: "ask", ask_type: GUARD_RECOVERY_ASK_TYPE, stage: slug, state_sha256: stateDigest(content),
+      remedies: [{ op: "request-changes", action: "Ask what should change" }],
+    });
+    boxPick("Request Changes", ["Approve", "Request Changes"]);
+    recordGuardRecoveryChoice(proj, "Request Changes: split the save-search flow into two steps", true);
+    expect(guardRecoveryFeedbackStatus(proj, content, slug, undefined)).toBe("ready");
+    const recorded = rejectWith(proj, slug, []);
+    expect(recorded.message, JSON.stringify(recorded)).toStartWith(`Recorded rejected for "${slug}".`);
+    expect(recorded.message).not.toContain("What should change?");
+    expect(rows(proj, "GATE_REJECTED")).toHaveLength(1);
   });
 
   test("after a change request, the next one stands on every reply since it", () => {
@@ -461,6 +566,107 @@ describe("Request Changes records the person's own words", () => {
     expect(rejected).toHaveLength(2);
     expect(auditBlockField(rejected[0].block, "Feedback")).toBe("Rename the list command.");
     expect(auditBlockField(rejected[1].block, "Feedback")).toBe(`While you revise: also check the help text.\\n${TYPED}`);
+  });
+});
+
+// Issue #4562, observed on 2.12.0: at a Unit's gate under "Continue
+// automatically", a Request Changes recorded the autonomy answer and the "done"
+// replies to the questions files as part of the change request. The grant uses
+// up the message it was set on, and an answer under autonomy names the reply it
+// stood on, so neither is the gate's.
+describe("under Continue automatically, a reply that answered something is not the gate's feedback", () => {
+  let proj: string;
+  const STAGE = "functional-design";
+  const AUTONOMY = "1 - Continue automatically.";
+  const DONE = "done. The functional-design questions file is answered.";
+  const log = (args: string[]) => run(LOG, [...args, "--project-dir", proj], SESSION);
+  const grant = () => {
+    says(proj, AUTONOMY);
+    const granted = run(join(AIDLC_SRC, "tools", "aidlc-bolt.ts"),
+      ["set-autonomy", "--mode", "autonomous", "--message", latestMessageId(proj) as string, "--project-dir", proj], SESSION);
+    expect(granted.rc, granted.out).toBe(0);
+  };
+  const answerInTheFile = (said: string) => {
+    expect(log(["decision", "--stage", STAGE, "--decision", "Which store?", "--options", "A,B"]).rc).toBe(0);
+    says(proj, said);
+    const answered = log(["answer", "--stage", STAGE, "--details", "Answered in the file: A"]);
+    expect(answered.rc, answered.out).toBe(0);
+  };
+
+  beforeEach(() => {
+    resetAidlcEnv();
+    proj = createTestProject();
+    seedStateFile(proj, "state-construction.md");
+    state(proj, ["checkbox", `${STAGE}=in-progress`]);
+  });
+  afterEach(() => cleanupTestProject(proj));
+
+  test("the autonomy answer and a \"done\" reply stay out; the change request is the Feedback", () => {
+    grant();
+    answerInTheFile(DONE);
+    const done = latestMessageId(proj);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBe(done);
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+    expect(field(proj, "GATE_REJECTED", "Message Id")).toBe(latestMessageId(proj));
+    expect(field(proj, "GATE_REJECTED", "Message Ids")).toBeNull();
+  });
+
+  test("the autonomy answer alone before the change request stays out", () => {
+    grant();
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+    expect(field(proj, "GATE_REJECTED", "Message Ids")).toBeNull();
+  });
+
+  test("a remark after the last reply that answered something rides along with the change request", () => {
+    grant();
+    answerInTheFile(DONE);
+    says(proj, "While you are at it: keep the names short.");
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`While you are at it: keep the names short.\\n${TYPED}`);
+  });
+
+  test("a remark before a question the agent answers by itself is not that answer's: it rides along", () => {
+    grant();
+    answerInTheFile(DONE);
+    says(proj, "rename the store to Ledger");
+    expect(log(["decision", "--stage", STAGE, "--decision", "Which queue?", "--options", "A,B"]).rc).toBe(0);
+    const answered = log(["answer", "--stage", STAGE, "--details", "A"]);
+    expect(answered.rc, answered.out).toBe(0);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBeNull();
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(`rename the store to Ledger\\n${TYPED}`);
+  });
+
+  test("a \"done\" answered with no question logged is that answer's, not the gate's", () => {
+    grant();
+    says(proj, DONE);
+    const done = latestMessageId(proj);
+    const answered = log(["answer", "--stage", STAGE, "--details", "Answered in the file: A"]);
+    expect(answered.rc, answered.out).toBe(0);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBe(done);
+    state(proj, ["gate-start", STAGE]);
+    says(proj, TYPED);
+    rejectWith(proj, STAGE, []);
+    expect(field(proj, "GATE_REJECTED", "Feedback")).toBe(TYPED);
+  });
+
+  test("an answer under autonomy with no reply since its question names none", () => {
+    grant();
+    answerInTheFile(DONE);
+    expect(log(["decision", "--stage", STAGE, "--decision", "Which queue?", "--options", "A,B"]).rc).toBe(0);
+    const answered = log(["answer", "--stage", STAGE, "--details", "A"]);
+    expect(answered.rc, answered.out).toBe(0);
+    expect(field(proj, "QUESTION_ANSWERED", "Message Id")).toBeNull();
   });
 });
 

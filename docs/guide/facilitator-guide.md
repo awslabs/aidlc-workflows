@@ -71,6 +71,11 @@ less.
    - Not ready: a `Hook failures, the latest within the last day` warning
      means a hook ran into a failure it could not report at the time; the row
      names the reasons.
+   - Not ready (GitHub Copilot): a `Steps not passed to the agent` warning means steps AI-DLC worked out did
+     not reach the agent; the row says how many times, when, what can cause it, and what to do.
+   - Slow, not broken: a `Git start time` warning means this machine takes long to start git, so AI-DLC's steps
+     take longer on it. Run doctor again when the machine is quiet; if it still warns, allow more time on this
+     machine and show the row to whoever looks after it.
    - Not ready: a `Your replies are not being recorded: ...` warning means
      your answers are not reaching AI-DLC, so approvals will be refused later.
      Its fix line names the step for this tool.
@@ -158,9 +163,10 @@ to `Minimal`. `classic`, `feature`, and `workshop` default to `Standard`. See
 
 ## Fewer stops: learnings and summary confirmation
 
-`workshop` keeps two checks at every stage: the "Anything to add for next
-time?" learnings question and the `Looks correct` summary confirmation. In a
-room that is often more stops than the group needs. Turn both off when the
+`workshop` keeps two checks at every stage: the `Looks correct` summary
+confirmation, and the "Keep that for next time?" learnings question after the
+group corrects the agent. In a room that is often more stops than the group
+needs. Turn both off when the
 work starts:
 
 ```
@@ -208,6 +214,15 @@ unit at a time"): the agent switches it at once and says how to undo it, and
 the Units already finished keep their work. See
 [Construction order and execution](12-cli-commands.md#construction-order-and-execution).
 
+When a participant opens the facilitator's solo work in their own clone while
+the facilitator builds it, AI-DLC offers them an open Unit to take as their
+own, the whole work to carry on, or to follow along. When they take one, the
+facilitator's next step says so in one line ("<name> took checkout-ui; this
+session carries on with the rest, one Unit at a time, and you can ask to sign
+off each taken Unit's result yourself before it counts as done.") and
+the work carries on as team work, with nothing asked again. See
+[A second person on solo work](workshop-mode.md#a-second-person-on-solo-work-and-the-leads-sign-off).
+
 ---
 
 ## Recovery playbook
@@ -249,8 +264,8 @@ it before anything else.
 |---|---|
 | The workflow waits and does not move on | If it shows a question or an approval gate, it is waiting for you: answer what it shows, one of the options it lists, or **Approve** / **Request Changes** at a gate. If it shows neither and the agent says work is still running in the background, let that finish. `/aidlc --status` shows where it is. To leave a stage, jump with `/aidlc --stage <slug>`. |
 | Answers or approvals are not recorded, or the doctor says hooks have never executed | The host is not running AI-DLC's hooks. Fix what the doctor names (PATH, folder trust, hook approval, the chosen agent), restart the harness, and run the readiness pass mark again. |
-| The agent's `aidlc` commands are refused during Code Generation, and they start with `cd <path>;` | Ask the agent to run each `aidlc` command on its own, with nothing before it. The check refuses a `cd` in front of a command unless it can tell the `cd` stays in the current folder, and it cannot tell that for an unquoted Windows path such as `cd C:\path`. `aidlc --status`, `aidlc doctor`, and `aidlc engine orchestrate next` on their own are allowed. Older builds also refuse plain `aidlc --status` and `aidlc doctor` in this state; go to the next row. |
-| Code Generation work is refused with `Code generation cannot start because` and what it found (no Code Generation directive on record, a directive out of date, or another stage's directive; under Guard Policy `off`: `cannot select one approval target`) even after the plan was approved | First let the agent run the command the refusal names, exactly as written and on its own. The refusal spells it the way this install runs it: `aidlc engine orchestrate next` in a native install, `bun <harness-dir>/tools/aidlc-orchestrate.ts next` in a copied one. When the refusal says the plan is already approved, nobody needs to approve it again. If the same refusal comes back, use the last resort below. `/aidlc --plan-approval off` and Guard Policy `off` do not release this refusal, with three exceptions. Under Guard Policy `off` a build step the chat compaction set aside goes on by itself when its plan was approved, so this refusal does not appear there; nor does it at the open Code Generation gate under Guard Policy `relaxed` or `off`, where the work goes on from the approved plan. While Units build in parallel a lowered fence lets the write through with the stand-aside line, and with the fence on a Unit's code belongs in its prepared worktree under `.aidlc/worktrees/`, where it passes. |
+| The agent's `aidlc` commands are refused during Code Generation, and they start with `cd <path>;` | Ask the agent to run each `aidlc` command on its own, with nothing before it. The check reads a `cd` in front of a command when it names an existing folder by its full path, and judges the command as run in that folder (on Windows, Git Bash's `cd /c/path` counts as a full path); it refuses a `cd` it cannot read, such as a relative path, a variable, or an unquoted Windows path such as `cd C:\path` (read only in a PowerShell line joined with `;`). `aidlc --status`, `aidlc doctor`, and `aidlc engine orchestrate next` on their own are allowed. Older builds refuse every `cd` that leaves the current folder, and some also refuse plain `aidlc --status` and `aidlc doctor` in this state; go to the next row. |
+| Code Generation work is refused with `AI-DLC is not on the build step` or `the Code Generation step went out of date` (while Units are built in parallel: `a change goes through only inside one Unit's own prepared worktree`) even after the plan was approved | First let the agent run the command the refusal names, exactly as written and on its own. The refusal spells it the way this install runs it: `aidlc engine orchestrate next` in a native install, `bun <harness-dir>/tools/aidlc-orchestrate.ts next` in a copied one. When the refusal says the plan is already approved, nobody needs to approve it again. If the same refusal comes back, use the last resort below. `/aidlc --plan-approval off` and Guard Policy `off` do not release this refusal, with three exceptions. Under Guard Policy `off` a build step the chat compaction set aside goes on by itself when its plan was approved, so this refusal does not appear there; nor does it at the open Code Generation gate under Guard Policy `relaxed` or `off`, where the work goes on from the approved plan. While Units build in parallel a lowered fence lets the write through with the stand-aside line, and with the fence on a Unit's code belongs in its prepared worktree under `.aidlc/worktrees/`, where it passes. |
 | The conversation is long or confused | Open a new chat and type `/aidlc --resume`. The workflow continues from the files on disk, not from the old conversation. |
 
 ### Last resort: switch the Plan Approval check off
@@ -351,7 +366,7 @@ day:
   The doctor cannot see either, so check both in VS Code.
 - **Run `aidlc` commands on their own.** At the start of the session, tell
   the agent: "Run each aidlc command on its own, without cd in front." During
-  Code Generation, a command such as `cd C:\path; aidlc --status` is refused,
+  Code Generation, a command such as `cd C:\path && aidlc --status` is refused,
   while `aidlc --status` alone is allowed.
 - **Answer by typing.** Type the number or your answer in the chat. Picker
   answers are refused while a workflow runs.

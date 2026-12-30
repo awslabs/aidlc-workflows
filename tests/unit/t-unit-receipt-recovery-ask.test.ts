@@ -1,4 +1,4 @@
-// covers: subcommand:aidlc-orchestrate:next, subcommand:aidlc-state:unit, function:evaluateGuardRefusal, function:guardRecoveryAskForRefusal, function:validateDirective, audit:UNIT_COMPLETED
+// covers: subcommand:aidlc-orchestrate:next, function:evaluateGuardRefusal, function:guardRecoveryAskForRefusal, function:validateDirective
 //
 // CLI-contract test: a Unit whose work is on disk but whose completion was
 // never recorded is offered "record its completion" in a question the engine
@@ -7,13 +7,13 @@
 // What the person sees: Units owned by the team, a Unit's design written
 // without its start and completion receipts. Before, every `next` stopped with
 // "refusing to emit a malformed directive" and nothing else; recording the
-// completion by hand was refused too, so the work could not go on. After, the
-// agent asks which way on, recording the Unit's completion from the work on
-// disk first, and once the person picks it the completion is recorded.
+// completion by hand was refused too, so the work could not go on. Now the
+// step comes to its own gate for approval once its review is recorded, with no
+// question about its receipts (t-team-unit-never-started-gate).
 //
 // Pinned here:
-//   1. team-owned Units: `next` sends the question, recording the completion
-//      first, and the person's pick records it;
+//   1. team-owned Units: `next` brings the step's own gate, with no question
+//      about its receipts;
 //   2. every remedy that runs a command waits for the person's pick, so each
 //      Unit-receipt question the engine builds passes the directive check
 //      (the team gate's, and finishing a Unit's step with the review it has,
@@ -40,10 +40,8 @@ import {
 } from "../harness/fixtures.ts";
 import {
   artifactFilename,
-  consumeSharedDirectiveAsk,
   evaluateGuardRefusal,
   guardRecoveryAskForRefusal,
-  unitCompletedReceipts,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { validateDirective } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import {
@@ -52,13 +50,17 @@ import {
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
 
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 resetAidlcEnv();
 
 const BUN = process.execPath;
 const ORCH = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
-const STATE = join(AIDLC_SRC, "tools", "aidlc-state.ts");
 const SLUG = "functional-design";
 const UNITS = ["alpha", "beta"];
 const PRODUCES = ["entities", "rules", "functional-spec", "frontend-components", "traceability"];
@@ -119,8 +121,10 @@ const runOpts = () => ({
   encoding: "utf-8" as const,
 });
 
-// Each Unit's design written and reviewed READY, with no `unit start` or
-// `unit complete` for it: the work is on disk, the receipts are not.
+// Each Unit's design written with no `unit start` or `unit complete` for it:
+// the work is on disk, the receipts are not. A review for a Unit never started
+// is refused until the engine's recovery ask is open (t-unit-start-receipt), so
+// the reviews are recorded once `next` has asked.
 function seedTeamProject(): string {
   const proj = createTestProject();
   tempDirs.push(proj);
@@ -131,60 +135,58 @@ function seedTeamProject(): string {
     const dir = join(seededRecordDir(proj), "construction", unit, SLUG);
     mkdirSync(dir, { recursive: true });
     for (const name of PRODUCES) writeFileSync(join(dir, artifactFilename(name)), `# ${name} for ${unit}\n`);
-    const args = [
-      LOG, "review", "--stage", SLUG, "--reviewer", REVIEWER, "--unit", unit,
-      "--iteration", "1", "--project-dir", proj,
-    ];
-    const request = spawnSync(BUN, args, runOpts());
-    expect(request.status, `${request.stdout}${request.stderr}`).toBe(0);
-    appendFileSync(
-      join(dir, artifactFilename("functional-spec")),
-      `\n## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`,
-    );
-    const verdict = spawnSync(BUN, [...args, "--verdict", "READY"], runOpts());
-    expect(verdict.status, `${verdict.stdout}${verdict.stderr}`).toBe(0);
   }
   return proj;
 }
 
+function reviewUnitReady(proj: string, unit: string): void {
+  const dir = join(seededRecordDir(proj), "construction", unit, SLUG);
+  const args = [
+    LOG, "review", "--stage", SLUG, "--reviewer", REVIEWER, "--unit", unit,
+    "--iteration", "1", "--project-dir", proj,
+  ];
+  const request = spawnSync(BUN, args, { ...runOpts(), env: engineEnv() });
+  expect(request.status, `${request.stdout}${request.stderr}`).toBe(0);
+  appendFileSync(
+    join(dir, artifactFilename("functional-spec")),
+    `\n## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`,
+  );
+  const verdict = spawnSync(BUN, [...args, "--verdict", "READY"], { ...runOpts(), env: engineEnv() });
+  expect(verdict.status, `${verdict.stdout}${verdict.stderr}`).toBe(0);
+}
+
 function engineEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_SKIP_SOURCE_FRESHNESS: "1" };
+  // The stage's summary confirmation is not under test here, so its check is off.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    AIDLC_SKIP_SOURCE_FRESHNESS: "1",
+    AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
+  };
   delete env.AWS_AIDLC_DEFAULT_SCOPE;
   return env;
 }
 
 describe("a Unit done without its receipts is offered recording them", () => {
-  test("1: team-owned Units: next asks, and the person's pick records the completion", () => {
+  test("1: team-owned Units: a step done without its receipts comes to its own gate, with no question about them", () => {
     const proj = seedTeamProject();
-    const r = runOrchestrateNext(ORCH, proj, [], { env: engineEnv() });
-    expect(r.stderr).not.toContain("malformed directive");
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.directive).toMatchObject({
+    // The first `next` takes the missing review as the agent's own step; once it
+    // is recorded, the next `next` brings the step's own gate.
+    const first = runOrchestrateNext(ORCH, proj, [], { env: engineEnv() });
+    expect(first.stderr).not.toContain("malformed directive");
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.directive).toMatchObject({
       kind: "ask",
       ask_type: "guard-recovery",
       stage: SLUG,
       unit: "alpha",
-      reason_codes: ["UNIT_COMPLETION_MISSING"],
+      reason_codes: ["REVIEW_EVIDENCE_MISSING"],
+      agent_work: true,
     });
-    const remedies = (r.directive?.remedies ?? []) as Record<string, unknown>[];
-    expect(remedies[0]).toMatchObject({
-      op: "record-unit-completion",
-      interaction: "command",
-      requiresHuman: true,
-      operation: { kind: "record-unit-completion", stage: SLUG, unit: "alpha" },
-    });
-
-    // The person picks it, as the human-turn hook records their reply.
-    expect(consumeSharedDirectiveAsk(proj, "1")).toBe(true);
-    const env = engineEnv();
-    delete env.AIDLC_SKIP_ARTIFACT_GUARD;
-    const done = spawnSync(
-      BUN,
-      [STATE, "unit", "complete", "--stage", SLUG, "--unit", "alpha", "--project-dir", proj],
-      { ...runOpts(), env },
-    );
-    expect(done.status, `${done.stdout}${done.stderr}`).toBe(0);
-    expect(unitCompletedReceipts(proj, SLUG).has("alpha")).toBe(true);
+    reviewUnitReady(proj, "alpha");
+    const r = runOrchestrateNext(ORCH, proj, [], { env: engineEnv() });
+    expect(r.stderr).not.toContain("malformed directive");
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.directive).toMatchObject({ kind: "run-stage", stage: SLUG, unit: "alpha", gate_only: true });
   });
 
   test("2: each Unit-receipt question the engine builds passes the directive check", () => {
@@ -237,6 +239,13 @@ describe("a Unit done without its receipts is offered recording them", () => {
         reviewBudget: { used: 1, limit: 1 },
       },
       humanAuthority: { freshTurn: false, unattended: false },
+    });
+    // The team gate's choice names the stage it records, never the whole Unit as finished.
+    expect(teamGate.remedies.find((remedy) => remedy.op === "record-unit-completion")).toMatchObject({
+      label: "Mark Code Generation done",
+      description:
+        "The Code Generation documents for billing are already in place. I'll record Code Generation as " +
+        "done for it and bring it to you for approval.",
     });
     // Mid-step, finishing with the review it has is first the agent's own step
     // (no command, no pick); the same way on with its command follows.

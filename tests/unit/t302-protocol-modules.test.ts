@@ -1,4 +1,4 @@
-// covers: file:aidlc-common/protocols/stage-protocol-reviewer.md, file:aidlc-common/protocols/stage-protocol-swarm.md, file:aidlc-common/protocols/stage-protocol-ensemble.md, file:aidlc-common/protocols/stage-protocol-construction.md, file:aidlc-common/protocols/stage-protocol-learnings.md, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:report
+// covers: file:aidlc-common/protocols/stage-protocol-reviewer.md, file:aidlc-common/protocols/stage-protocol-swarm.md, file:aidlc-common/protocols/stage-protocol-ensemble.md, file:aidlc-common/protocols/stage-protocol-construction.md, file:aidlc-common/protocols/stage-protocol-units.md, file:aidlc-common/protocols/stage-protocol-learnings.md, subcommand:aidlc-orchestrate:next, subcommand:aidlc-orchestrate:report
 
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -32,6 +32,7 @@ const MODULES = [
   "swarm",
   "ensemble",
   "construction",
+  "units",
   "learnings",
   "checkpoint",
   "loopback",
@@ -42,6 +43,9 @@ const MODULES = [
   "summary",
   "sensors",
 ] as const;
+
+// How the person's "continue automatically" is put on record.
+const GRANT = "engine bolt set-autonomy --mode autonomous --message <id>";
 
 let project = "";
 beforeAll(() => {
@@ -132,6 +136,55 @@ function reportSingleRequirements(): Record<string, unknown> {
     },
   );
   return JSON.parse(result.stdout.trim()) as Record<string, unknown>;
+}
+
+// A main-workflow Construction step: the Units Generation line and a Unit DAG
+// only when the work has Units.
+function constructionDirective(scope: string, stage: string, units: boolean): Record<string, unknown> {
+  project = createOrchestrationTestProject();
+  const stages = units
+    ? ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", "code-generation", "build-and-test"]
+    : ["code-generation", "build-and-test"];
+  const at = stages.indexOf(stage);
+  writeFileSync(
+    seededStateFile(project),
+    `# AI-DLC State Tracking
+
+## Project Information
+- **Project**: protocol module units test
+- **Project Type**: Greenfield
+- **Scope**: ${scope}
+- **Skeleton Stance**: off
+- **State Version**: 8
+
+## Scope Configuration
+- **Stages to Execute**: all
+- **Stages to Skip**: none
+- **Depth**: Minimal
+- **Test Strategy**: Minimal
+
+## Stage Progress
+
+### INCEPTION PHASE
+- [x] requirements-analysis — EXECUTE
+${units ? "- [x] units-generation — EXECUTE\n" : ""}
+### CONSTRUCTION PHASE
+${stages.map((slug, i) => `- [${i < at ? "x" : i === at ? "-" : " "}] ${slug} — EXECUTE`).join("\n")}
+
+## Current Status
+- **Lifecycle Phase**: CONSTRUCTION
+- **Current Stage**: ${stage}
+- **Status**: Running
+`,
+  );
+  if (units) seedBoltDagBatches(project, [["alpha"]]);
+  const result = runOrchestrateNext(ORCHESTRATE, project, [], {
+    cwd: project,
+    env: { ...process.env, AWS_AIDLC_DEFAULT_SCOPE: undefined },
+  });
+  expect(result.status).toBe(0);
+  expect(result.directive?.kind).toBe("run-stage");
+  return result.directive as Record<string, unknown>;
 }
 
 function swarmDirective(): Record<string, unknown> {
@@ -394,11 +447,51 @@ describe("t302 conditional protocol modules", () => {
       "reviewer-unit",
       "reviewer-repair",
       "construction",
+      "units",
       "checkpoint",
       "loopback",
       "swarm",
       "sensors",
     ]);
+  });
+
+  // #1330: the per-Unit walk and the autonomy choice are half of the Construction rules, and work without Units (express, poc,
+  // bugfix, refactor, infra, security-patch) never takes them.
+  test("a Construction step names units only on work with Units", () => {
+    for (const stage of ["code-generation", "build-and-test"]) {
+      const zeroUnit = constructionDirective("express", stage, false);
+      expect(zeroUnit.unit, stage).toBeUndefined();
+      expect(moduleList(zeroUnit), stage).toContain("construction");
+      expect(moduleList(zeroUnit), stage).not.toContain("units");
+      cleanupTestProject(project);
+      project = "";
+    }
+    const unit = constructionDirective("feature", "code-generation", true);
+    expect(unit.unit).toBe("alpha");
+    const modules = moduleList(unit);
+    expect(modules[modules.indexOf("construction") + 1]).toBe("units");
+    cleanupTestProject(project);
+    project = "";
+    expect(moduleList(constructionDirective("feature", "build-and-test", true))).toEqual(
+      ["construction", "units", "loopback", "learnings", "sensors"],
+    );
+    // An isolated run builds the zero-Unit target.
+    cleanupTestProject(project);
+    project = "";
+    expect(moduleList(directiveFor("code-generation", "classic"))).not.toContain("units");
+  });
+
+  // The person can ask at any point of Construction for the work to go on by
+  // itself. The command that records it stood on the units module alone, which
+  // work without Units never reads, so on a repair their request was dropped.
+  test("work without Units reads how to record that the work goes on automatically", () => {
+    for (const stage of ["code-generation", "build-and-test"]) {
+      const holders = moduleList(constructionDirective("bugfix", stage, false)).filter((module) =>
+        readFileSync(join(AIDLC_SRC, "aidlc-common", "protocols", `stage-protocol-${module}.md`), "utf-8").includes(GRANT));
+      expect(holders, stage).toEqual(["construction"]);
+      cleanupTestProject(project);
+      project = "";
+    }
   });
 
   // A step reads only the Construction branches it can take: the checkpoint
@@ -458,28 +551,24 @@ describe("t302 conditional protocol modules", () => {
   });
 });
 
-// A multi-select with nothing ticked read as unanswered: Claude Code's review
-// screen warned "You have not answered all questions" when the person kept no
-// note (a live run). Keeping none is a choice of its own; `learnings surface`
-// lists it first (t97), and the module says how to read it.
-describe("t302 learnings: keeping no note is a pick", () => {
+// The learnings step asks only about a correction the person made:
+// the questions `surface` printed, each with its three choices, and their pick
+// is the only thing asked of them (no diary-heading pick after a Yes).
+describe("t302 learnings: the one question after a correction", () => {
   const learnings = readFileSync(
     join(import.meta.dir, "../../core/aidlc-common/protocols/stage-protocol-learnings.md"),
     "utf8",
   );
 
-  test("the agent asks the questions surface printed, Keep none of these first in every call", () => {
+  test("the agent asks the questions surface printed, and routes the heading itself", () => {
     expect(learnings).toContain("3. **Ask the structured questions `surface` printed.**");
     expect(learnings).toContain("Ask each as its own structured question with every option it lists, also when there is only one");
     expect(learnings).toContain("never fold one into another");
-    // Every call: a keep question split across calls (more notes than the
-    // tool's option limit) starts each call with it too.
-    expect(learnings).toContain(
-      "Put **Keep none of these** first in every call of this question, so keeping no note is a pick of its own " +
-        "(some tools read a multi-select with nothing ticked as unanswered); picked alone it keeps no note, and " +
-        "beside other picks the notes picked are kept.",
-    );
-    expect(learnings).not.toMatch(/[Ll]eave (them )?all unticked/);
+    expect(learnings).toContain("--option 'Yes, for this project' --option 'Yes, for the team' --option 'No' --question-kind learnings-note");
+    expect(learnings).toContain("The person never picks a heading or a diary heading");
+    expect(learnings).not.toContain("pick one of the four diary headings");
+    expect(learnings).not.toContain("Keep none of these");
+    expect(learnings).toContain("Otherwise the step asks nothing");
   });
 });
 
@@ -506,6 +595,16 @@ describe("t302 construction branches live in their own modules", () => {
     ["sensors", "--decision \"Blocking gate sensor failure\""],
     ["loopback", "**Autonomous failure loop-back**"],
     ["loopback", "**Gated failure loop-back**"],
+    ["units", "### Unit and skeleton checkpoints"],
+    ["units", "### Autonomy choice"],
+    ["units", "### Per-Unit iteration"],
+    ["units", "**Pinned Unit merge-back.**"],
+    // An ask carries no modules: the claim and grouped plan asks keep their
+    // rules in the Construction module.
+    ["construction", "**Team Unit claims and scoped checkouts.**"],
+    ["construction", "### Grouped Plan Approval"],
+    ["construction", "### Halt-and-ask on failure"],
+    ["construction", GRANT],
   ];
   const roots = [join(REPO_ROOT, "core"), ...HARNESS_MATRIX.map((harness) => harness.engineRoot)];
   test.each(roots)("each moved section is in exactly one protocol file under %s", (root) => {
@@ -537,6 +636,21 @@ describe("t302 construction branches live in their own modules", () => {
       "**Enforcement:** State file updates happen automatically",
     ]) expect(main, cut).not.toContain(cut);
   });
+});
+
+// #1330: every Construction step of work without Units reads the Construction
+// module and nothing of the per-Unit walk. As Claude Code shipped it, the module
+// was 36,246 bytes with the Unit-only sections; without them it is 20,596. The
+// ceiling keeps them from coming back into the module every such step reads.
+describe("t302 the Construction module a zero-Unit step reads stays small", () => {
+  const CEILING_BYTES = 21_500;
+  test.each(HARNESS_MATRIX.map((harness) => [harness.name, harness.engineRoot] as const))(
+    "%s: stage-protocol-construction.md is under the ceiling",
+    (_name, root) => {
+      const bytes = readFileSync(join(root, "aidlc-common", "protocols", "stage-protocol-construction.md")).byteLength;
+      expect(bytes).toBeLessThan(CEILING_BYTES);
+    },
+  );
 });
 
 // A tool line that sends the agent to a moved part names the file it is in.

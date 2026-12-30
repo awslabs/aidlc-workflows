@@ -132,8 +132,9 @@ aidlc/spaces/default/intents/261013-inventory-api/
 level up, in the space-level per-repo CodeKB —
 `aidlc/spaces/<space>/codekb/<repo>/` — one store per repo rather than a copy
 per intent. When the project folder is itself the repo, `<repo>` starts as the
-folder's name (the main checkout's name in a linked git worktree) and stays with
-the store: a moved, renamed or copied project folder keeps reading the same
+folder's name (the main checkout's name in a linked git worktree), with each
+character other than a letter, a digit, `.`, `_` or `-` made a hyphen (`portal app` is `portal-app`;
+the folder keeps its name), and stays with the store: a moved, renamed or copied project folder keeps reading the same
 store. The exception is a space holding two or more stores that no intent
 records as its repo: there the current folder name is used, and the next step
 can warn that completed stage results have drifted. On each applicable
@@ -168,16 +169,19 @@ under an optional `aidlc-shared/` and per-agent subdirectories. See
 also keeps a committed `memory.md` alongside its artifacts (e.g.
 `<record>/inception/requirements-analysis/memory.md`). It is the
 stage's observation diary — created by the engine from a template when it emits
-the run-stage directive, maintained by the orchestrator during the stage, and
-read by the §13 Learnings Ritual at the approval gate. It is never hand-edited.
-See [Rules and the Learning Loop](09-rules-and-the-learning-loop.md) for how the
-diary feeds the learning loop.
+the run-stage directive and maintained by the orchestrator during the stage, as
+the stage's record of the agent's reasoning; nothing in it is offered to you as
+something to keep. It is never hand-edited. See
+[Rules and the Learning Loop](09-rules-and-the-learning-loop.md) for the
+learning loop, which keeps the corrections you make.
 
 **Code lives in sibling repos, not the record dir.** The `aidlc/` tree holds only
 method, state, audit, and artifacts — never application code. Generated code lands
 in the workspace's **code repos**: in the common single-repo case, the project dir
 itself; in a multi-repo workspace, the sibling repo directories that are immediate
-children of the workspace root (each with its own `.git`). An intent records the
+children of the workspace root (each with its own `.git`; a git submodule of a
+project with code of its own is not one, so that project is the single-repo
+case). An intent records the
 repos it touches at creation - auto-discovered, or scoped with `--repos a,b` - in its
 `intents.json` row (`repos: [...]`); Construction anchors each git operation to one
 of them. An intent with no recorded `repos` is the single-repo default. See
@@ -248,7 +252,7 @@ The welcome message is rendered at session start via `companyAnnouncements` in `
 | 2.2 Practices Discovery | `team-practices.md`, `discovered-rules.md`, `evidence.md`, `practices-discovery-timestamp.md`, plus quality/developer/devsecops contribution files (promoted to `aidlc/spaces/<active-space>/memory/team.md` and `project.md` after approval) | Conditional |
 | 2.3 Requirements Analysis | `requirements.md` | Always |
 | 2.4 User Stories | `stories.md`, `personas.md` | User-facing features |
-| 2.5 Refined Mockups | `mockups.md`, `interaction-spec.md`, `accessibility-checklist.md` | UI projects |
+| 2.5 Refined Mockups | `mockups.md`, `interaction-spec.md`, `design-system-mapping.md`, `accessibility-checklist.md`, and `mockups-preview.html` when there are screens to show | UI or API projects |
 | 2.6 Domain Design | `components.md` (consolidated component catalogue), `decisions.md` (ADR log) | When new components needed |
 | 2.7 Units Generation | `unit-of-work.md`, `unit-of-work-dependency.md`, `unit-of-work-story-map.md` | Always |
 | 2.8 Contract Design | `contract-summary.md` (inter-unit contracts and public or external APIs) | More than one unit, or a unit with an API used outside the system |
@@ -288,7 +292,7 @@ The four design stages (3.1-3.4) prune their artifacts to each unit's **kind** (
 
 ## Question Files
 
-Every stage that collects user input produces a co-located question file named `{stage-name}-questions.md`. Questions use lettered options (A-E) plus a mandatory `X. Other (please specify)` option, with `[Answer]:` tags for recording responses. In a file the agent creates, each ordinary question's heading names who would usually answer it (`## Q3. [Developer] ...`), and each person's questions are kept together unless one has to wait for another person's answer. A question added later goes at the end. Confirmation, change-request and approval sections carry no label. An existing file keeps its questions as they were, unless you ask to redo the stage from scratch, which replaces it with a new one.
+Every stage that collects user input produces a co-located question file named `{stage-name}-questions.md`. Questions use lettered options (A-E, or A-D on Claude Code and A-C on Codex, whose question boxes show four and three) plus a mandatory `X. Other (please specify)` option, with `[Answer]:` tags for recording responses. In a file the agent creates, each ordinary question's heading names who would usually answer it (`## Q3. [Developer] ...`), and each person's questions are kept together unless one has to wait for another person's answer. A question added later goes at the end. Confirmation, change-request and approval sections carry no label. An existing file keeps its questions as they were, unless you ask to redo the stage from scratch, which replaces it with a new one.
 
 You choose how to answer at each stage:
 
@@ -297,6 +301,8 @@ You choose how to answer at each stage:
 | **Guide me** | The agent asks the questions here, in batches (Claude Code shows up to four at a time) |
 | **I'll edit the file** | Edit the question file directly, then tell the agent you are done |
 | **Chat** | Freeform conversation; decisions are extracted and written to the file |
+
+You can also leave the questions to the agent for the later stages too: say so in your own words, and it chooses the recommended answers at each later stage and tells you what it chose.
 
 Later stages reuse the way you chose, and you can switch mid-stage. The question file is always the source of truth. See [Interaction Modes](07-interaction-modes.md).
 
@@ -313,12 +319,18 @@ settings, and machine-local derived state are ignored.
 | `aidlc-state.md` | `aidlc/active-space`, `intents/active-intent` (per-user cursors) |
 | `audit/*.md` (per-clone shards) | `.aidlc-engine/` (framework state) |
 | All stage artifacts | `runtime-graph.json` (re-derivable from the audit shards) |
-| `verification/` phase check results | `aidlc/.aidlc-clone-id` (names this clone's shard; must stay machine-local) |
-| Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map) |
+| `verification/` phase check results | `aidlc/.aidlc-engine/clone-id` (names this clone's shard; must stay machine-local) |
+| Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map, `refusal-streak/` per-chat counts of the same refused call) |
 | Per-stage `memory.md` diaries; space `memory/` layer | `.aidlc-engine/hooks-health/`, `.aidlc-engine/sensors/` (heartbeats, advisory findings) |
 | Each reviewed stage's `reviews/` copies | `.claude/settings.local.json`, `aidlc.settings.local.json` (your own settings) |
-| | `aidlc/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh) |
-| | `aidlc/.aidlc-request-text/` (a request the agent wrote to a file for the engine to read; removed once the command goes ahead, left there when it did not) |
+| `repos.json` (the workspace's repos and where they live) | `aidlc/repos.local.json` (where your own clones of them live) |
+| A Unit's build: `approved-inputs.md` (what it was approved with by the lead) and `aidlc-intent.json` (its registry entry, kept in its own folder) | |
+| | `aidlc/.aidlc-engine/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh; its copy of `org.md` starts with AI-DLC's own rules for every agent, which come with AI-DLC itself) |
+| | `aidlc/.aidlc-engine/request-text/` (a request the agent wrote to a file for the engine to read; removed once the command goes ahead, left there when it did not) |
+| | `aidlc/.aidlc-engine/approved-check-commands` (a fingerprint of each check command you said yes to in this copy of the project; your yes counts for this copy only) |
+| | `aidlc/.aidlc-engine/source-files/` (AI-DLC's notes on the files in your project it has already read, so it does not spend time reading again a file that has not changed; safe to delete: AI-DLC reads every file again the next time it needs to and writes the folder again; a program that is running, such as a database or a search index, can change one of its files without changing the size or the date and time shown for that file, and AI-DLC may miss the change until they do change; to have AI-DLC leave such a file or folder out altogether, add it to the `exclude` list in `.aidlc-source-paths.json` at the top of the repo it is in, or of your project folder when the project is one repo) |
+| | `aidlc/.aidlc-engine/setup-writes.json` (what `aidlc config`, or on a copy install the session start, wrote to `.gitignore`, `.gitattributes` and AGENTS.md, so the build's approval does not count AI-DLC's own refresh as the build's change) |
+| | `.aidlc/worktree-meta.json`, `.aidlc/base-source-listing.tsv` (the metadata inside a side-by-side Unit's checkout; machine-local, and never carried by a Unit's landing) |
 
 ---
 

@@ -31,7 +31,7 @@ and gate counts; named alone, it first asks what the work is for.
 | **Proof of concept** | Testing feasibility with the smallest useful implementation path | 5 / 30 | Minimal | Minimal | `/aidlc poc` |
 | **Bugfix** | A known defect that needs a focused fix and regression test | 6 / 30 | Minimal | Minimal | `/aidlc bugfix` |
 | **Refactor** | Improving existing code without changing product behavior | 7 / 30 | Minimal | Minimal | `/aidlc refactor` |
-| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 10 / 30 | Standard | Standard | `/aidlc infra` |
+| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 12 / 30 | Standard | Standard | `/aidlc infra` |
 | **Security patch** | A CVE or focused vulnerability response | 7 / 30 | Minimal | Minimal | `/aidlc security-patch` |
 | **Workshop** | A facilitated training or group delivery session | 23 / 30 | Standard | Minimal | `/aidlc workshop` |
 
@@ -44,8 +44,11 @@ greenfield project. For the exact stage-by-profile matrix, see
 
 ## `classic`
 
-**Choose Classic when:** you want v1-style ceremony: Inception and Construction
-with one human approval per stage. It skips Ideation and leaves Operation as a
+**Choose Classic when:** you want v1-style ceremony: Inception with one human
+approval per stage, and Construction built Unit by Unit, where you approve each
+Unit's code plan and, if you chose **Review each checkpoint**, its checkpoint (a
+Unit's design stages have no stop of their own; team-owned Units keep their own
+per-stage or end-of-Unit gates). It skips Ideation and leaves Operation as a
 placeholder. Stage-declared execution modes and support agents are unchanged.
 
 Classic is the implicit engine default when neither you nor
@@ -53,18 +56,19 @@ Classic is the implicit engine default when neither you nor
 flow, a rich task description may still receive an adaptive compose offer before
 anything is created. Classic uses Standard artifacts and tests. Walking-skeleton
 ceremony and summary confirmation are off. Sensors run and the learnings ritual runs.
-Reviews are advisory (one pass per stage, findings at the approval gate);
-explicit autonomy keeps the single pre-merge review. Guard Policy defaults to off:
+Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once);
+reviews of Units a swarm builds keep the stage's own class. Guard Policy defaults to off:
 plan re-approval, review freeze, state transition, and reviewer read scope stand aside
 for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approval is
 still asked, by the engine. Human-turn authority and audit remain in force.
 
 Use `/aidlc --sensors on|off`, `/aidlc --learnings on|off`,
-`/aidlc --summary-confirmation on|off`, or `/aidlc --plan-approval on|off` to
-override the scope for an intent (only you turn plan approval off).
-`AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, and `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`
-force the respective ceremony off, even when the intent says on.
+`/aidlc --summary-confirmation on|off`, `/aidlc --plan-approval on|off`, or
+`/aidlc --collaborators on|off` to override the scope for an intent (only you turn
+plan approval off). `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
+`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`, and
+`AIDLC_DISABLE_COLLABORATORS=1` force the respective ceremony off, even when the
+intent says on.
 
 Do not choose Classic when the problem itself is still unclear and would benefit
 from market research, feasibility analysis, or explicit scope discovery; choose
@@ -142,8 +146,8 @@ Bugfix uses 6 stages at Minimal depth. It preserves workspace understanding,
 requirements, Code Generation, Build and Test, and the deployment path while
 dropping discovery, broad design, and unrelated Operation work.
 
-Bugfix also turns learnings and summary confirmation off, so no stage ends
-with "Anything to add for next time?". Sensors, stage approvals, and plan
+Bugfix also turns learnings and summary confirmation off, so no stage keeps a
+diary or asks "Keep that for next time?" after a correction. Sensors, stage approvals, and plan
 approval stay on.
 
 ## `refactor`
@@ -161,9 +165,11 @@ Feature instead if the work changes user-visible behavior.
 **Choose Infrastructure when:** the outcome is an environment, IaC change,
 deployment foundation, platform capability, or cost optimization.
 
-Infrastructure uses 10 stages at Standard depth. It removes user-facing product
+Infrastructure uses 12 stages at Standard depth. It removes user-facing product
 ceremony and concentrates on requirements, NFRs, infrastructure design, CI/CD,
-deployment, and observability.
+deployment, and observability. Code Generation writes the IaC under Plan
+Approval, and Build and Test runs its checks (for example `terraform validate`
+or `cdk synth`) before Environment Provisioning applies it.
 
 ## `security-patch`
 
@@ -218,7 +224,9 @@ and explicit iteration choices are not converted by the new defaults.
 
 With skeleton-on, the first Unit is planned as the smallest working integrated
 slice. Its applicable design work and Code Generation finish, a real integrated
-check passes, and you approve the skeleton before later Units start. A first
+check runs, and you approve the skeleton before later Units start (also over a
+check that ran to its end and did not pass, unless your team has locked Guard
+Policy to strict). A first
 design document is not a working skeleton. Skeleton-off offers **Continue
 automatically** / **Review each checkpoint** at Construction entry; skeleton-on
 offers it after the skeleton checkpoint. A recorded choice is not repeated,
@@ -227,11 +235,12 @@ and you can explicitly grant or revoke autonomy during Construction.
 Approval policy and execution are separate. To fan out eligible Code Generation
 batches, explicitly choose stage-major order and swarm execution; guided and
 automatic batch completion are both supported. Unit-major stays serial.
-Plan Approval for every Unit, verification command selection, and pre-generation
-summary confirmation still need your answer; eligible swarm plans can share one
-**Approve Plans** presentation with individual receipts. The recorded,
+Verification command selection and, when it is on, pre-generation summary
+confirmation still need your answer, and so does Plan Approval for every Unit
+while [plan approval](13-customization.md#plan-approval) is on; eligible swarm plans can share one question with
+**Approve all**, with individual receipts. The recorded,
 human-authorized verification command is reused at every Unit/batch checkpoint;
-changing it requires a new human receipt. Failures still halt. Existing workflows retain their
+changing it requires a new human receipt. The failures Construction stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still halt. Existing workflows retain their
 recorded iteration and legacy behavior when the new checkpoint/execution fields
 are absent. See [Construction commands](12-cli-commands.md#construction-order-and-execution).
 
@@ -244,7 +253,8 @@ The workflow profile chooses the route and defaults. You can independently tune:
 - **Review cap** with `--review adversarial|advisory|none`. The effective class
   is the stage's own declared class, lowered by this per-run cap when set,
   otherwise by the profile cap; neither ceiling can raise a stage past what it
-  declares, and a set per-run cap replaces the profile cap.
+  declares, and a set per-run cap replaces the profile cap. Reviews of Units a
+  swarm builds keep the stage's own class.
 
 These overrides do not turn one profile into another; they adjust the selected
 profile. See [Scopes, Depth, and Test Strategy](05-scopes-and-depth.md) for the

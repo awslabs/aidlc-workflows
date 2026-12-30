@@ -27,6 +27,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { saveMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
   artifactFilename,
   auditBlockField,
@@ -65,9 +66,27 @@ import {
   seededRecordDir,
   seededStateFile,
   seedStateFile,
+  SYNC_FOLDER_WORDS,
+  syncedFolderEnv,
   WORKER_BRIEF_SECTIONS_FIXTURE,
 } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
+
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
+// The person's message, kept as the prompt hook keeps it: its id is what a
+// review they asked for names (--person-asked --message <id>).
+function personAsks(proj: string, words: string): string {
+  const kept = saveMessage(proj, {
+    session: null, at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), source: "prompt", text: words, picker: null,
+    words, settings: [], route: { scope: null, newIntent: false, skip: [], add: [], projectType: null },
+  });
+  appendAuditEntry("HUMAN_TURN", { "Message Id": kept.id }, proj);
+  return kept.id;
+}
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -176,18 +195,18 @@ function expectValidationError(stderr: string, path: string): void {
   );
 }
 
-function recordReadyReview(proj: string): void {
+function recordReadyReview(proj: string, iteration = 1): void {
   const dir = stageDir(proj);
   for (const name of ["requirements.md", `${STAGE}-questions.md`]) {
     const path = join(dir, name);
     if (!existsSync(path)) writeFileSync(path, `# ${name}\n`);
   }
-  const base = ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "1"];
+  const base = ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", String(iteration)];
   const requested = run(LOG_TOOL, base, proj);
   expect(requested.status, requested.stderr).toBe(0);
   appendFileSync(
     join(dir, "requirements.md"),
-    `\n## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`,
+    `\n## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** ${iteration}\n\n### Findings\n\nNo blocking findings.\n`,
     "utf-8",
   );
   const completed = run(LOG_TOOL, [...base, "--verdict", "READY"], proj);
@@ -284,8 +303,8 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(readAllAuditShards(proj)).not.toContain("Recovery: stale-receipt");
   });
 
-  // The change is said once, by the gate's report; the brief after it names
-  // the reviewed file only as the review it shows.
+  // The change is said once, by the gate's report; the brief after it, whose
+  // review found nothing, does not name the file.
   test("the gate presentation names what changed after the review, once", () => {
     const proj = project("relaxed");
     recordReadyReview(proj);
@@ -300,8 +319,9 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(brief.status, brief.stderr).toBe(0);
     expect(brief.stdout).not.toContain("Changed after review");
     expect(brief.stdout).not.toContain("Reviewed content differs");
-    expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(1);
-    expect(brief.stdout).toContain("**Decision options:**");
+    expect(brief.stdout.split(artifactRelative(proj)).length - 1).toBe(0);
+    // With nothing open the brief ends at its findings, and no line of it says the change.
+    expect(brief.stdout).toEndWith("| - | - | - | No findings |\n");
   });
 
   // A live run (Codex, E15-X): the person took the offer, the re-check reviewed
@@ -314,8 +334,8 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     editReviewedArtifact(proj);
     expect(run(STATE_TOOL, ["gate-start", STAGE], proj).status).toBe(0);
     expect(acceptedRows(proj)).toHaveLength(1);
-    appendAuditEntry("HUMAN_TURN", {}, proj);
-    const again = ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "2", "--person-asked"];
+    const asked = personAsks(proj, "review it again");
+    const again = ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "2", "--person-asked", "--message", asked];
     const requested = run(LOG_TOOL, again, proj);
     expect(requested.status, requested.stderr).toBe(0);
     appendFileSync(
@@ -339,8 +359,8 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     expect(run(STATE_TOOL, ["gate-start", STAGE], proj).status).toBe(0);
     editReviewedArtifact(proj);
     expect(run(STATE_TOOL, ["gate-start", STAGE], proj).status).toBe(0);
-    appendAuditEntry("HUMAN_TURN", {}, proj);
-    const again = ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "2", "--person-asked"];
+    const asked = personAsks(proj, "review it again");
+    const again = ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "2", "--person-asked", "--message", asked];
     for (const args of [again, [...again, "--retry-pending"], [...again, "--verdict", "NOT-READY"]]) {
       const logged = run(LOG_TOOL, args, proj);
       expect(logged.status, logged.stderr).toBe(0);
@@ -417,11 +437,47 @@ describe("t335 (1) review receipt: relaxed keeps the verdict and carries the cha
     const receipts = freshReviewReceipts(proj, state, stage());
     expect(receipts.stageVerdict).toBeNull();
     expect(receipts.stageStale).toBe(true);
+    expect(receipts.stageWrittenPaths).toEqual([artifactRelative(proj)]);
     expect(receipts.acceptedChanges).toEqual([]);
     const refused = run(STATE_TOOL, ["approve", STAGE], proj);
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain(`output document changed after ${REVIEWER} reviewed it`);
+    expect(refused.stderr).toContain(`Files written after that review: ${artifactRelative(proj)}.`);
+    expect(refused.stderr).not.toContain("sync can change files");
+    const home = createTestProject();
+    tempDirs.push(home);
+    const synced = run(STATE_TOOL, ["approve", STAGE], proj, { ...TEST_ENV, ...syncedFolderEnv(proj, home) });
+    expect(synced.status).not.toBe(0);
+    expect(synced.stderr).toContain(`${artifactRelative(proj)}. This project is in a`);
+    expect(synced.stderr).toContain(`${SYNC_FOLDER_WORDS} Run one recovery review pass`);
     expect(acceptedRows(proj)).toHaveLength(0);
+  });
+
+  test("strict names only the files written after the newest review, not those the recovery review covered", () => {
+    const proj = project("strict");
+    recordReadyReview(proj);
+    expect(run(STATE_TOOL, ["gate-start", STAGE], proj).status).toBe(0);
+    editReviewedArtifact(proj);
+    recordReadyReview(proj, 2);
+    const trace = join(stageDir(proj), "traceability.json");
+    writeFileSync(trace, "{}\n", "utf-8");
+    appendAuditEntry(
+      "ARTIFACT_CREATED",
+      { File: trace, Tool: "Write", Context: `inception > ${STAGE} > traceability.json` },
+      proj,
+    );
+    const receipts = freshReviewReceipts(proj, readFileSync(seededStateFile(proj), "utf-8"), stage());
+    expect(receipts.stageStale).toBe(true);
+    expect(receipts.stageWrittenPaths).toEqual([relative(proj, trace).replaceAll("\\", "/")]);
+    const spent = run(STATE_TOOL, ["approve", STAGE], proj);
+    expect(spent.status).not.toBe(0);
+    expect(spent.stderr).toContain(`changed again after the one recovery review by ${REVIEWER}.`);
+    expect(spent.stderr).not.toContain("sync can change files");
+    const home = createTestProject();
+    tempDirs.push(home);
+    const synced = run(STATE_TOOL, ["approve", STAGE], proj, { ...TEST_ENV, ...syncedFolderEnv(proj, home) });
+    expect(synced.stderr).toContain(`changed again after the one recovery review by ${REVIEWER}.`);
+    expect(synced.stderr).toContain(SYNC_FOLDER_WORDS);
   });
 
   test("the review-freeze fence holds under strict and stands aside, logged, under relaxed and off", () => {
@@ -1256,7 +1312,8 @@ describe("t335 (3) never relaxed: the human gate, the plan stop, and an in-progr
     const selfAnswered = run(LOG_TOOL, ["answer", ...identity, "--details", "Approve Plan"], proj, env);
     expect(selfAnswered.status, selfAnswered.stdout).not.toBe(0);
     expect(selfAnswered.stderr).toContain("requires the person's reply to this prompt, in this session");
-    assertBlocked("Plan Approval");
+    // The answer line written in the file approves nothing: the engine's receipt decides.
+    assertBlocked("the plan is not approved yet");
     const human = runHook(join(TOOLS, "aidlc.ts"), proj, {
       hook_event_name: "UserPromptSubmit", session_id: session, cwd: proj, prompt: "Approve Plan",
     }, env, ["engine", "hook", "record-human-turn"]);
@@ -1287,7 +1344,7 @@ describe("t335 (3) never relaxed: the human gate, the plan stop, and an in-progr
     expect(continuation.code, continuation.stderr).toBe(mode === "strict" ? 2 : 0);
     if (mode === "relaxed") {
       expect(continuation.stdout).toContain(
-        "Continuing past the plan-approval check because it is off for this piece of work (guard policy relaxed (set by you)). Recorded in the audit trail: dispatch of aidlc-developer-agent",
+        "Continuing past the plan re-approval check because it is off for this piece of work (guard policy relaxed (set by you)). Recorded in the audit trail: dispatch of aidlc-developer-agent",
       );
     } else if (mode === "off") {
       // Off means off: the row records the pass and nothing is said.
@@ -1413,4 +1470,91 @@ describe("t335 (6) the review command takes no workflow selector", () => {
       expect(existsSync(join(seededRecordDir(proj), ".aidlc-engine/reviews"))).toBe(false);
     });
   }
+});
+
+// The agent's own fixes before the gate (stage-protocol-reviewer.md, "Your own
+// points before the gate"). The one re-check after them covers the change, so
+// the gate says nothing about it and shows the point the reviewer found fixed.
+// A re-check that did not finish covers nothing: the change was recorded and
+// said when it was asked again. A review the person asks for after a change
+// stays theirs, never the agent's re-check.
+describe("t335 the agent's own fixes before the gate", () => {
+  const POINT = "| Minor | requirements.md > Sources | A source the requirements cite is missing from Sources | Add it to Sources |";
+  const OFFER = "Do you want me to have the new approach checked before you decide?";
+  const pass = (iteration: number) => ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", String(iteration)];
+
+  function embeddedReview(iteration: number, rows: readonly string[], prior: readonly string[] = []): string {
+    return `\n## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** ${iteration}\n\n### Findings\n\n` +
+      "**Prior findings**\n\n| ID | Now | Severity | Note |\n|---|---|---|---|\n" + prior.map((row) => `${row}\n`).join("") +
+      "\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n" +
+      rows.map((row) => `${row}\n`).join("");
+  }
+
+  function reviewWithPoint(proj: string): void {
+    const dir = stageDir(proj);
+    for (const name of ["requirements.md", `${STAGE}-questions.md`]) {
+      const path = join(dir, name);
+      if (!existsSync(path)) writeFileSync(path, `# ${name}\n`);
+    }
+    expect(run(LOG_TOOL, pass(1), proj).status).toBe(0);
+    appendFileSync(artifact(proj), embeddedReview(1, [POINT]), "utf-8");
+    const completed = run(LOG_TOOL, [...pass(1), "--verdict", "READY"], proj);
+    expect(completed.status, completed.stderr).toBe(0);
+  }
+
+  test("off: after the re-check the gate says nothing about the change, and the fixed point reads as fixed by the reviewer", () => {
+    const proj = project("off");
+    reviewWithPoint(proj);
+    editReviewedArtifact(proj);
+    const requested = run(LOG_TOOL, pass(2), proj);
+    expect(requested.status, requested.stderr).toBe(0);
+    appendFileSync(artifact(proj), embeddedReview(2, [], ["| R-01 | Fixed | Minor | Sources names it now |"]), "utf-8");
+    const completed = run(LOG_TOOL, [...pass(2), "--verdict", "READY"], proj);
+    expect(completed.status, completed.stderr).toBe(0);
+    const reported = run(ORCHESTRATE_TOOL, ["report", "--stage", STAGE, "--result", "awaiting-approval"], proj);
+    expect(reported.status, reported.stderr).toBe(0);
+    const said = printedNotices(reported.stdout).join(" ");
+    expect(said).not.toContain("carrying on");
+    expect(reported.stdout).not.toContain(OFFER);
+    expect(acceptedRows(proj)).toHaveLength(0);
+    const brief = run(BRIEF_TOOL, ["review", "--stage", STAGE, "--why", "first"], proj);
+    expect(brief.status, brief.stderr).toBe(0);
+    expect(brief.stdout).not.toContain("Changed after review");
+    expect(brief.stdout).not.toContain("**Changed upstream:**");
+    expect(brief.stdout).toContain("Resolved (reviewer)");
+  });
+
+  test("off: a re-check that did not finish covers nothing, and the change was said when it was asked again", () => {
+    const proj = project("off");
+    reviewWithPoint(proj);
+    editReviewedArtifact(proj);
+    expect(run(LOG_TOOL, pass(2), proj).status).toBe(0);
+    expect(acceptedRows(proj)).toHaveLength(0);
+    const retried = run(LOG_TOOL, [...pass(2), "--retry-pending"], proj);
+    expect(retried.status, retried.stderr).toBe(0);
+    expect(acceptedRows(proj)).toHaveLength(1);
+    expect(printedNotices(retried.stdout).join(" ")).toContain("changed after the Requirements Analysis review; carrying on.");
+    const fallback = run(LOG_TOOL, [...pass(2), "--verdict", "NOT-READY"], proj);
+    expect(fallback.status, fallback.stderr).toBe(0);
+    // No finished review saw the change, so the gate offers to have it checked.
+    const reported = run(ORCHESTRATE_TOOL, ["report", "--stage", STAGE, "--result", "awaiting-approval"], proj);
+    expect(reported.status, reported.stderr).toBe(0);
+    expect(reported.stdout).toContain(OFFER);
+    const brief = run(BRIEF_TOOL, ["review", "--stage", STAGE, "--why", "first"], proj);
+    expect(brief.status, brief.stderr).toBe(0);
+    expect(brief.stdout).toContain("The review did not finish");
+    expect(brief.stdout).not.toContain("Resolved (reviewer)");
+  });
+
+  test("off: a review the person asks for after the change stays theirs, with their words on its row", () => {
+    const proj = project("off");
+    reviewWithPoint(proj);
+    editReviewedArtifact(proj);
+    const asked = personAsks(proj, "review it again");
+    const requested = run(LOG_TOOL, [...pass(2), "--person-asked", "--message", asked], proj);
+    expect(requested.status, requested.stderr).toBe(0);
+    const row = readAuditShardEvents(proj).filter((entry) => entry.event === "REVIEW_REQUESTED").at(-1)!;
+    expect(auditBlockField(row.block, "Person Asked")).toBe("true");
+    expect(auditBlockField(row.block, "Recovery")).toBeNull();
+  });
 });

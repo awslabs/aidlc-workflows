@@ -12,10 +12,17 @@ import {
   getField,
   intentRepos,
   isPerUnitStage,
+  KEPT_OUTPUTS_FIELD,
+  keptSummaryOutputs,
+  offeredChoiceLabel,
+  QUESTION_KIND_FIELD,
+  readStateFile,
   recordDir,
   assertNoSymlinkInChainOrThrow,
   readRegularFileNoFollowOrThrow,
   resolveBoltDag,
+  SUMMARY_AUTHORIZATION_FIELD,
+  auditBlockField,
   toPosix,
   usesStageLevelPerUnitArtifacts,
 } from "./aidlc-lib.js";
@@ -25,6 +32,7 @@ export interface ArtifactOwnerNode {
   phase: string;
   for_each?: string;
   produces?: readonly string[];
+  optional_produces?: readonly string[];
   produces_kinds?: Readonly<Record<string, readonly string[]>>;
 }
 
@@ -66,6 +74,63 @@ export interface RequiredArtifactInspection {
 
 export function isCodekbArtifactOwner(owner: { slug: string }): boolean {
   return KNOWN_CODEKB_STAGES.has(owner.slug);
+}
+
+/** The Question Kind of the keep, modify or redo question a stage asks when its documents are already there, written
+ * by the `log decision` command stage-protocol.md's Artifact Re-use section names. */
+export const ARTIFACT_REUSE_QUESTION_KIND = "artifact-reuse";
+const ARTIFACT_REUSE_DECISIONS: Readonly<Record<string, "keep" | "modify" | "redo">> = {
+  Keep: "keep", Modify: "modify", "Redo from scratch": "redo",
+};
+export const ARTIFACT_REUSE_CHOICES = Object.keys(ARTIFACT_REUSE_DECISIONS);
+
+/** True when a DECISION_RECORDED block is that question: its Question Kind says so, and nothing else does. */
+export function isArtifactReuseDecision(block: string): boolean {
+  return auditBlockField(block, QUESTION_KIND_FIELD) === ARTIFACT_REUSE_QUESTION_KIND;
+}
+
+/** Whether the answer to that question, asked at `stageSlug`, also records the choice for the stage's documents: a
+ * question with no checkpoint of its own, and not at a code knowledge base stage, whose reuse keeps `state
+ * reuse-artifact` and its own checks. The answer and the step that names it both ask here. */
+export function reuseAnswerRecordsChoice(stageSlug: string, block: string): boolean {
+  return isArtifactReuseDecision(block) && auditBlockField(block, "Checkpoint") === null &&
+    !isCodekbArtifactOwner({ slug: stageSlug });
+}
+
+/** The decision an answer to that question names: only a whole label (its "(Recommended)" mark or leading number
+ * aside), never a reading of the person's own sentence, which the agent passes when it is not one of them. */
+export function artifactReuseDecision(details: string): "keep" | "modify" | "redo" | null {
+  const picked = offeredChoiceLabel(details, ARTIFACT_REUSE_CHOICES);
+  return picked === null || picked.rest !== "" ? null : ARTIFACT_REUSE_DECISIONS[picked.choice] ?? null;
+}
+
+/** The fields of an ARTIFACT_REUSED row, for `state reuse-artifact` and for the answer to the keep, modify or redo
+ * question alike. Keep also records what it keeps under the current summary confirmation, so the kept documents need
+ * no save the host may not record; anything it cannot read leaves the row as it was. */
+export function artifactReusedFields(
+  projectDir: string,
+  stage: Parameters<typeof keptSummaryOutputs>[1],
+  reuse: { decision: string; artifacts: string; unit?: string; repo?: string; single?: boolean },
+): Record<string, string> {
+  const fields: Record<string, string> = { Stage: stage.slug, Decision: reuse.decision, Artifacts: reuse.artifacts };
+  if (reuse.repo) fields.Repo = reuse.repo;
+  if (reuse.single) fields.Workflow = `single-stage:${stage.slug}`;
+  if (reuse.decision !== "keep") return fields;
+  if (reuse.unit) fields.Unit = reuse.unit;
+  try {
+    const kept = keptSummaryOutputs(projectDir, stage, {
+      stateContent: readStateFile(projectDir),
+      ...(reuse.unit ? { unit: reuse.unit } : {}),
+      ...(reuse.single ? { single: true } : {}),
+    });
+    if (kept !== null && kept.outputs.length > 0) {
+      fields[SUMMARY_AUTHORIZATION_FIELD] = kept.authorization;
+      fields[KEPT_OUTPUTS_FIELD] = kept.outputs.join("; ");
+    }
+  } catch {
+    // Unreadable: the row holds the pick alone.
+  }
+  return fields;
 }
 
 function safeStageUnitDirectories(
@@ -290,6 +355,59 @@ export function resolveArtifactInstances(
       unitKind: null,
     },
   ];
+}
+
+/**
+ * The one Content-Security-Policy the Refined Mockups preview carries. The
+ * preview is written partly from document text and opened in a browser; with
+ * this policy first in its head, the browser runs no script and loads nothing
+ * from elsewhere, whatever the rest of the file holds.
+ */
+export const PREVIEW_CONTENT_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+export const PREVIEW_POLICY_TAG = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CONTENT_POLICY}">`;
+
+// A tag as a formatter may lay it out: attributes in either order, any
+// whitespace between them, an optional closing `/>`. Names are matched as
+// HTML writes them, and the policy value itself is compared exactly.
+const CHARSET_TAG = String.raw`<meta\s+charset="[^"<>]*"\s*/?>`;
+const POLICY_VALUE = PREVIEW_CONTENT_POLICY.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const POLICY_TAG = String.raw`<meta\s+(?:http-equiv="Content-Security-Policy"\s+content="${POLICY_VALUE}"` +
+  String.raw`|content="${POLICY_VALUE}"\s+http-equiv="Content-Security-Policy")\s*/?>`;
+// The policy before anything else in the head: a browser applies a meta
+// policy only to what follows it.
+const OPENS_WITH_POLICY = new RegExp(
+  String.raw`^\uFEFF?\s*(?:<!(?:doctype|DOCTYPE) html>\s*)?<html(?:\s[^<>]*)?>\s*<head>\s*(?:${CHARSET_TAG}\s*)?${POLICY_TAG}`,
+);
+
+export function opensWithPreviewPolicy(html: string): boolean {
+  return OPENS_WITH_POLICY.test(html);
+}
+
+/**
+ * Why a Refined Mockups preview that exists does not open its head with the
+ * policy tag, or null when it does or there is none. The preview is optional:
+ * only a written one is checked.
+ */
+export function previewPolicyProblem(
+  projectDir: string,
+  owner: ArtifactOwnerNode,
+  options: ArtifactResolutionOptions = {},
+): string | null {
+  if (![...(owner.produces ?? []), ...(owner.optional_produces ?? [])].includes("mockups-preview")) return null;
+  for (const instance of resolveArtifactInstances(projectDir, "mockups-preview", owner, options)) {
+    if (!existsSync(instance.absolutePath)) continue;
+    let html: string;
+    try {
+      html = readRegularFileNoFollowOrThrow(instance.absolutePath, `preview "${instance.relativePath}"`).toString("utf-8");
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    if (!opensWithPreviewPolicy(html)) {
+      return `${instance.relativePath} must open its <head> with ${PREVIEW_POLICY_TAG} ` +
+        "(after an optional <meta charset>), so the browser runs no script and loads nothing from elsewhere.";
+    }
+  }
+  return null;
 }
 
 /**

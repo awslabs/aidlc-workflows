@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -40,6 +41,7 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 // Every case spawns several tool processes plus real git remotes; bun's 5s default is too tight under --parallel 4.
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -278,11 +280,11 @@ function boardFixture(): { project: string; intentUuid: string } {
 function snapshotFiles(project: string): Record<string, string> {
   const roots = [
     seededStateFile(project),
-    join(project, "aidlc", ".aidlc-claim-registry.json"),
-    join(project, "aidlc", ".aidlc-claim-generations.json"),
-    join(project, "aidlc", ".aidlc-unit-scope.json"),
+    join(project, "aidlc", ".aidlc-engine", "units", "claim-registry.json"),
+    join(project, "aidlc", ".aidlc-engine", "units", "claim-generations.json"),
+    join(project, "aidlc", ".aidlc-engine", "units", "claimed.json"),
     seededAuditDir(project),
-    join(project, "aidlc", ".aidlc-unit-merges"),
+    join(project, "aidlc", ".aidlc-engine", "units", "merges"),
   ];
   const snapshot: Record<string, string> = {};
   const visit = (path: string): void => {
@@ -519,24 +521,34 @@ describe("t327 team construction dispatcher", () => {
       readOnly: true,
     });
     const rendered = renderTeamConstructionBoard(board, "dispatcher");
+    // The board is the person's, printed as written at every stop: where the
+    // Units stand in their words, never the dispatcher's own terms.
+    const BOARD_TERMS = /Dispatcher|dispatcher|Turn-terminal|Claim Registry|transaction|pinned OID|ref movement|state fold|audit finalization|claim refs|blockers|remote push time/;
+    for (const view of [rendered, renderTeamConstructionBoard(board, "snapshot")]) {
+      expect(view.replace(/`[^`]*`/g, "`x`")).not.toMatch(BOARD_TERMS);
+    }
+    expect(rendered).toStartWith("# Team Construction Board\n_Last activity is what this checkout has seen, not when someone pushed._");
+    expect(rendered).toContain("## Claims\n| unit | status | owner | attempt | last activity |");
+    expect(rendered).toContain("| unit | step | commit | what is next |");
+    expect(rendered).toContain("| unit | waits on |");
     const mergedRow = rendered
       .split(/\r?\n/)
       .find((line) => line.startsWith("| merged |"))!;
     expect(mergedRow).toContain("| merged | main | [ ] |");
     expect(mergedRow).toEndWith("| [ ] | [x] |");
     expect(rendered).toContain("| awaiting | claimed | awaiting-team | 1 |");
-    expect(rendered).toContain("pinned and ready for merge gate");
+    expect(rendered).toContain("ready for the merge decision");
     expect(rendered).toContain("- claimable");
     expect(rendered).toContain("| blocked | awaiting |");
-    expect(rendered).toContain("last observed ref movement 2026-08-19T12:00:00Z");
+    expect(rendered).toContain("no move seen since 2026-08-19T12:00:00Z");
     expect(rendered).toContain("`/aidlc --claim claimable`");
-    expect(rendered).toContain("`aidlc unit gate awaiting`");
+    expect(rendered).toContain(`\`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit gate awaiting")}\``);
 
     const actual = run(ORCH, ["next"], project);
     expect(actual.status, actual.out).toBe(0);
     const directive = JSON.parse(actual.stdout);
     expect(directive.kind).toBe("notice");
-    expect(directive.message).toContain("# Team Construction Dispatcher");
+    expect(directive.message).toContain("# Team Construction Board");
     const beforeProbe = snapshotFiles(project);
     const probe = run(
       ORCH,
@@ -571,10 +583,10 @@ describe("t327 team construction dispatcher", () => {
     const pendingAudit = nextDirective(project);
     expect(pendingAudit.kind).toBe("notice");
     expect(pendingAudit.message as string).toContain(
-      "state folded; audit finalization pending",
+      "merged; the audit record is not finished yet",
     );
     expect(pendingAudit.message as string).toContain(
-      "`aidlc unit land awaiting`",
+      `\`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit land awaiting")}\``,
     );
   });
 
@@ -589,7 +601,7 @@ describe("t327 team construction dispatcher", () => {
         ),
     );
     writeFileSync(
-      join(participant.project, "aidlc", ".aidlc-unit-participant"),
+      join(participant.project, "aidlc", ".aidlc-engine", "units", "participant"),
       "participant\n",
     );
     const participantDirective = nextDirective(participant.project);
@@ -602,14 +614,14 @@ describe("t327 team construction dispatcher", () => {
     );
 
     const released = boardFixture();
-    rmSync(join(released.project, "aidlc", ".aidlc-unit-merges"), {
+    rmSync(join(released.project, "aidlc", ".aidlc-engine", "units", "merges"), {
       recursive: true,
       force: true,
     });
     const cachePath = join(
       released.project,
       "aidlc",
-      ".aidlc-claim-registry.json",
+      ".aidlc-engine", "units", "claim-registry.json",
     );
     const cache = JSON.parse(readFileSync(cachePath, "utf-8"));
     for (const claim of Object.values(cache.claims) as Array<
@@ -634,7 +646,7 @@ describe("t327 team construction dispatcher", () => {
     const raceCachePath = join(
       race.project,
       "aidlc",
-      ".aidlc-claim-registry.json",
+      ".aidlc-engine", "units", "claim-registry.json",
     );
     const raceCache = JSON.parse(readFileSync(raceCachePath, "utf-8"));
     raceCache.claims.awaiting.status = "released";
@@ -659,8 +671,44 @@ describe("t327 team construction dispatcher", () => {
     const recoveryBoard = nextDirective(race.project);
     expect(recoveryBoard.kind).toBe("notice");
     expect(recoveryBoard.message as string).toContain(
-      'aidlc unit land awaiting --accept-released-attempt --user-input "<human acknowledgment>"',
+      withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit land awaiting --accept-released-attempt --user-input '<human acknowledgment>'"),
     );
+  });
+
+  test("an unscoped checkout with every Unit claimed says nothing runs there and names each claim", () => {
+    const fixture = boardFixture();
+    rmSync(join(fixture.project, "aidlc", ".aidlc-engine", "units", "merges"), {
+      recursive: true,
+      force: true,
+    });
+    writeFileSync(
+      unitDependencyPath(fixture.project),
+      dependencyBody().replace(
+        "  - name: claimable\n    depends_on: [merged]",
+        "  - name: claimable\n    depends_on: [awaiting]",
+      ),
+    );
+    writeFileSync(
+      join(fixture.project, "aidlc", ".aidlc-engine", "units", "participant"),
+      "participant\n",
+    );
+    const statePath = seededStateFile(fixture.project);
+    const stateBefore = readFileSync(statePath, "utf-8");
+
+    for (const nextArgs of [[], ["--resume"]]) {
+      const directive = nextDirective(fixture.project, {}, nextArgs);
+      expect(directive.kind).toBe("notice");
+      const board = directive.message as string;
+      expect(board).toContain("Nothing runs from this checkout");
+      expect(board).not.toContain("may resume the normal Construction walk");
+      expect(board).toContain(
+        "`awaiting` is claimed by awaiting-team (attempt 1): in a checkout not on this machine, or a separate clone.",
+      );
+      expect(board).toContain(
+        "`claimed` is claimed by claimed-team (attempt 2): in a checkout not on this machine, or a separate clone.",
+      );
+    }
+    expect(readFileSync(statePath, "utf-8")).toBe(stateBefore);
   });
 
   test("--status appends the same read-only board in unscoped and scoped checkouts", () => {
@@ -707,9 +755,17 @@ describe("t327 team construction dispatcher", () => {
     const scopedCheckoutBefore = snapshotFiles(scopedDir);
     const scoped = run(UTILITY, ["status"], scopedDir);
     expect(scoped.status, scoped.out).toBe(0);
-    expect(scoped.stdout).toBe(unscoped.stdout);
     expect(snapshotFiles(project)).toEqual(scopedBefore);
     expect(snapshotFiles(scopedDir)).toEqual(scopedCheckoutBefore);
+    // Both checkouts now see the claim's worktree, and say so the same way.
+    const unscopedWithWorktree = run(UTILITY, ["status"], project);
+    expect(scoped.stdout).toBe(unscopedWithWorktree.stdout);
+    expect(scoped.stdout).toContain(
+      `\`claimed\` is claimed by claimed-team (attempt 2): worktree \`${realpathSync(scopedDir)}\` on branch \`scoped-claimed\`.`,
+    );
+    expect(scoped.stdout.replace(/\n {2}- `claimed` is claimed by .*$/m, "")).toBe(
+      unscoped.stdout.replace(/\n {2}- `claimed` is claimed by .*$/m, ""),
+    );
 
     const routed = run(
       DISPATCHER,
@@ -735,7 +791,7 @@ describe("t327 team construction dispatcher", () => {
     const expected = `${renderTeamConstructionBoard(directBoard, "snapshot")}\n`;
     expect(expected).toContain("| secondary-alpha | secondary-team |");
     expect(expected).toContain("secondary-beta waits on secondary-alpha");
-    expect(expected).toContain("`aidlc unit gate secondary-alpha`");
+    expect(expected).toContain(`\`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts unit gate secondary-alpha")}\``);
     expect(expected).not.toContain("awaiting-team");
 
     const bySpace = run(
@@ -831,10 +887,10 @@ describe("t327 team construction dispatcher", () => {
     expect(teamPicker).toMatchObject({ kind: "ask" });
     const question = teamPicker.question as string;
     expect(question).toContain(
-      "`team-work` (record: `team-work-11111111`) (team construction, 2 units claimable)",
+      "`team-work` (record: `team-work-11111111`) (built by teams, 2 Units open to take)",
     );
     expect(question).toContain(
-      "`parked-work` (record: `parked-work-22222222`) (parked at code-generation)",
+      "`parked-work` (record: `parked-work-22222222`) (paused in Construction)",
     );
     // Finished work has nothing to carry on: not listed, not counted.
     expect(question).not.toContain("done-work-33333333");
@@ -856,9 +912,7 @@ describe("t327 team construction dispatcher", () => {
       validParked.replace(/^- \*\*Parked\*\*:.*\n/m, ""),
     );
     const markerMissing = nextDirective(team, {}, ["--scope", "feature"]);
-    expect(markerMissing.question as string).not.toContain(
-      "`parked-work` (record: `parked-work-22222222`) (parked at",
-    );
+    expect(markerMissing.question as string).not.toContain("(paused");
     writeFileSync(
       parkedPath,
       validParked.replace(
@@ -867,9 +921,7 @@ describe("t327 team construction dispatcher", () => {
       ),
     );
     const staleByProgress = nextDirective(team, {}, ["--scope", "feature"]);
-    expect(staleByProgress.question as string).not.toContain(
-      "`parked-work` (record: `parked-work-22222222`) (parked at",
-    );
+    expect(staleByProgress.question as string).not.toContain("(paused");
 
     const solo = pickerFixture(false, 3);
     const soloQuestion = nextDirective(
@@ -884,8 +936,8 @@ describe("t327 team construction dispatcher", () => {
     );
     expect(soloQuestion).not.toContain("done-work-33333333");
     expect(soloQuestion).toContain("2 pieces of work in progress");
-    expect(soloQuestion).not.toContain("team construction");
-    expect(soloQuestion).not.toContain("parked at");
+    expect(soloQuestion).not.toContain("built by teams");
+    expect(soloQuestion).not.toContain("(paused");
     // Stage by stage, Current Stage is where the work is, so it is named.
     for (const record of ["team-work-11111111", "parked-work-22222222"]) {
       const statePath = join(solo, "aidlc", "spaces", "default", "intents", record, "aidlc-state.md");
@@ -901,7 +953,68 @@ describe("t327 team construction dispatcher", () => {
       kind: "run-stage",
       stage: "functional-design",
     });
-    expect(JSON.stringify(singleDirective)).not.toContain("team construction");
+    expect(JSON.stringify(singleDirective)).not.toContain("built by teams");
+  });
+
+  test("picker notes for team work and paused work: one Unit, none, unreadable plan, stage by stage, and the new-work question", () => {
+    const uuid = "00000000-0000-0000-0000-000011111111";
+    const id8 = "11111111";
+    const teamRecord = "team-work-11111111";
+    const parkedPath = (project: string) =>
+      join(project, "aidlc", "spaces", "default", "intents", "parked-work-22222222", "aidlc-state.md");
+    const claimed = (unit: string) => ({
+      status: "claimed" as const,
+      owner: `${unit}-team`,
+      generation: 1,
+      nonce: `${unit}-nonce`,
+      ref: `refs/heads/claim/${id8}/${unit}`,
+      oid: "c".repeat(40),
+      observed_at: "2026-08-20T12:00:00Z",
+    });
+    const questionOf = (project: string) => nextDirective(project, {}, ["--scope", "feature"]).question as string;
+
+    // Beta is claimed, so one Unit is open (alpha).
+    const oneOpen = pickerFixture(true, 3);
+    writeUnitClaimRegistryCache(oneOpen, { version: 1, space: "default", intent_uuid: uuid, claims: { beta: claimed("beta") } });
+    expect(questionOf(oneOpen)).toContain("`team-work` (record: `team-work-11111111`) (built by teams, 1 Unit open to take)");
+
+    // Both claimed: no Unit is open.
+    const noneOpen = pickerFixture(true, 3);
+    writeUnitClaimRegistryCache(noneOpen, {
+      version: 1,
+      space: "default",
+      intent_uuid: uuid,
+      claims: { alpha: claimed("alpha"), beta: claimed("beta") },
+    });
+    expect(questionOf(noneOpen)).toContain("(built by teams, no Unit open to take)");
+
+    // The unit-dependency file is missing, so the plan cannot be read.
+    const unreadable = pickerFixture(true, 3);
+    rmSync(join(unreadable, "aidlc", "spaces", "default", "intents", teamRecord, "inception", "units-generation", "unit-of-work-dependency.md"));
+    expect(questionOf(unreadable)).toContain("(built by teams, cannot tell which Units are open to take)");
+
+    // Parked at a stage run stage by stage: the paused note names the stage.
+    const stageByStage = pickerFixture(true, 3);
+    writeFileSync(
+      parkedPath(stageByStage),
+      readFileSync(parkedPath(stageByStage), "utf-8").replace(
+        "- **Construction Iteration**: unit-major",
+        "- **Construction Iteration**: stage-major",
+      ),
+    );
+    expect(questionOf(stageByStage)).toContain("`parked-work` (record: `parked-work-22222222`) (paused at Code Generation)");
+
+    // The new-work question lists the same rows, in the same words.
+    // The engine's own option rides ahead of the request's words on a `next` line.
+    const newWorkRun = spawnSync(
+      process.execPath,
+      [ORCH, "next", "--project-dir", oneOpen, "--scope", "feature", "a brand new standalone thing"],
+      { cwd: oneOpen, encoding: "utf-8" },
+    );
+    const newWork = JSON.parse(newWorkRun.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1)!) as Record<string, unknown>;
+    expect(newWork.ask_type).toBe("new-work-routing");
+    expect(newWork.question as string).toContain("(built by teams, 1 Unit open to take)");
+    expect(newWork.question as string).toContain("(paused in Construction)");
   });
 
   test("doctor detects stale stamps, inactive claims, and orphan refs and stays silent when clean", () => {
@@ -925,7 +1038,7 @@ describe("t327 team construction dispatcher", () => {
     const cachePath = join(
       stale.project,
       "aidlc",
-      ".aidlc-claim-registry.json",
+      ".aidlc-engine", "units", "claim-registry.json",
     );
     const cache = JSON.parse(readFileSync(cachePath, "utf-8"));
     cache.claims.awaiting.status = "released";
@@ -975,7 +1088,7 @@ describe("t327 team construction dispatcher", () => {
     const cleanCachePath = join(
       clean.project,
       "aidlc",
-      ".aidlc-claim-registry.json",
+      ".aidlc-engine", "units", "claim-registry.json",
     );
     const cleanCache = JSON.parse(readFileSync(cleanCachePath, "utf-8"));
     cleanCache.claims.awaiting.observed_at = new Date().toISOString();
@@ -990,7 +1103,7 @@ describe("t327 team construction dispatcher", () => {
     const upgradeCachePath = join(
       upgrade.project,
       "aidlc",
-      ".aidlc-claim-registry.json",
+      ".aidlc-engine", "units", "claim-registry.json",
     );
     const upgradeCache = JSON.parse(
       readFileSync(upgradeCachePath, "utf-8"),
@@ -1017,12 +1130,17 @@ describe("t327 team construction dispatcher", () => {
     );
     const unrelated = run(UTILITY, ["doctor", "--verbose"], clean.project);
     expect(unrelated.out).not.toContain("Orphan Unit claim refs");
+    // A team record of no work here, kept in AI-DLC's own ref rather than a branch, is one too.
+    const record = boardFixture();
+    git(record.project, ["update-ref", "refs/aidlc/claims/deadbeef/orphan", "HEAD"]);
+    const recordDoctor = run(UTILITY, ["doctor", "--verbose"], record.project);
+    expect(recordDoctor.out).toContain("Orphan Unit claim refs: 1 ref(s) match no local intent (refs/aidlc/claims/deadbeef/orphan)");
 
     const moved = boardFixture();
     const movedCachePath = join(
       moved.project,
       "aidlc",
-      ".aidlc-claim-registry.json",
+      ".aidlc-engine", "units", "claim-registry.json",
     );
     const movedCache = JSON.parse(readFileSync(movedCachePath, "utf-8"));
     movedCache.claims.awaiting.status = "released";
@@ -1062,7 +1180,7 @@ describe("t327 team construction dispatcher", () => {
     const movedBoard = nextDirective(moved.project);
     expect(movedBoard.kind).toBe("notice");
     expect(movedBoard.message as string).toContain(
-      "observed ref movement since 2026-08-18T00:00:00Z",
+      "branch moved since 2026-08-18T00:00:00Z",
     );
     const refreshedCache = JSON.parse(
       readFileSync(movedCachePath, "utf-8"),
@@ -1108,7 +1226,7 @@ describe("t327 team construction dispatcher", () => {
     expect(legacy.stdout).not.toContain("Team Construction Snapshot");
     const picker = nextDirective(project, {}, ["--scope", "feature"]);
     expect(picker).toMatchObject({ kind: "run-stage" });
-    expect(JSON.stringify(picker)).not.toContain("team construction");
+    expect(JSON.stringify(picker)).not.toContain("built by teams");
 
     const board = run(ORCH, ["team-board", "--snapshot"], project);
     expect(board.status).not.toBe(0);

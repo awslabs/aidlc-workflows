@@ -13,13 +13,19 @@
 //     include reads the engine's copy of the active space's memory
 //     (aidlc-includes.ts ACTIVE_MEMORY_DIR), so the proof also needs that copy
 //     to be the memory files now; a step that finds it behind sends the text
-//     and brings the copy up to date for the next request.
+//     and brings the copy up to date for the next request. The stage-rules
+//     hook reads the same proof before it adds the rules to an opencode
+//     helper's start (includeHoldsRules).
 //   - Claude Code (the `.claude/rules/aidlc.md` @-import) loads them at startup,
 //     resume, clear, compact and fork, but not after a mid-chat edit, and it can
 //     clear old tool results with no hook. The proof is that each file of the
 //     step's rules still has the hash the session start recorded for this chat.
 //     A resume may also carry older copies of a file edited since the chat's
-//     last load, so that file proves nothing; after a fork none does.
+//     last load, so that file proves nothing; after a fork none does. An agent
+//     the chat starts holds what the chat last loaded (live on 2.1.278 and
+//     2.1.346, after a compaction too), so the stage-rules hook reads the same
+//     proof, file by file, before it repeats a file in an agent's start
+//     (rulesHeldAsLoaded).
 //   - Codex has no include and a compaction drops every tool result. The proof
 //     is that this thread was handed the bundle, that no session start or
 //     compaction hook ran since, and that its rollout shows no compaction after.
@@ -48,7 +54,16 @@ import { dirname, join, relative, resolve } from "node:path";
 import { isoTimestamp, isStopHookProbe, sessionsDir, toPosix, validSessionId, writeFileAtomic } from "./aidlc-lib.ts";
 import { rootIntegrationTarget } from "./aidlc-distribution.ts";
 import { runtimeHarnessDir, runtimeHarnessName } from "./aidlc-runtime-paths.ts";
-import { ACTIVE_MEMORY_DIR, activeMemoryCopyDrift, KIRO_IDE_STEERING, kiroIdeSteering } from "./aidlc-includes.ts";
+import { CHAT_NAMING_HOSTS } from "./aidlc-record-core.ts";
+import {
+  ACTIVE_MEMORY_DIR,
+  activeMemoryCopyDrift,
+  agentRulesUnder,
+  EARLIER_ACTIVE_MEMORY_DIR,
+  installedAgentRules,
+  KIRO_IDE_STEERING,
+  kiroIdeSteering,
+} from "./aidlc-includes.ts";
 
 type LoadRecord = {
   v: 1;
@@ -155,8 +170,15 @@ function sha256File(path: string): string {
   }
 }
 
+// A rule path's hash. AI-DLC's own rules are a section of the stage protocol,
+// held by a chat as the text they had, so theirs is the section's text.
+function ruleHash(projectDir: string, rel: string): string {
+  const rules = agentRulesUnder(projectDir, rel);
+  return rules === null ? sha256File(join(projectDir, rel)) : sha256Text(rules.text);
+}
+
 function fileHashes(projectDir: string, rels: string[]): Record<string, string> {
-  return Object.fromEntries(rels.map((rel) => [rel, sha256File(join(projectDir, rel))]));
+  return Object.fromEntries(rels.map((rel) => [rel, ruleHash(projectDir, rel)]));
 }
 
 // Each file of a step's rules is as the chat loaded it. The other files the
@@ -164,7 +186,7 @@ function fileHashes(projectDir: string, rels: string[]): Record<string, string> 
 // decide what this step needs.
 function filesUnchanged(projectDir: string, files: Record<string, string> | undefined, paths: string[]): boolean {
   return files !== undefined &&
-    paths.every((path) => Object.hasOwn(files, path) && files[path] === sha256File(join(projectDir, path)));
+    paths.every((path) => Object.hasOwn(files, path) && files[path] === ruleHash(projectDir, path));
 }
 
 // AI-DLC's own records are plain JSON; the team's opencode.jsonc may hold
@@ -181,19 +203,24 @@ function memoryDirRel(space: string): string {
   return `aidlc/spaces/${space}/memory/`;
 }
 
-// The copy of the active space's memory that every include reads.
+// The copy of the active space's memory that every include reads, and where
+// an earlier release's include reads it.
 const COPY_DIR_REL = `${ACTIVE_MEMORY_DIR}/`;
+const EARLIER_COPY_DIR_REL = `${EARLIER_ACTIVE_MEMORY_DIR}/`;
 
 // The memory file of `space` a path the host reads stands for: the same file
-// under the copy, or the file itself (an include from before the copy).
+// under either copy, or the file itself (an include from before the copy).
 function memoryFileFor(rel: string, space: string): string {
-  return rel.startsWith(COPY_DIR_REL) ? `${memoryDirRel(space)}${rel.slice(COPY_DIR_REL.length)}` : rel;
+  const copy = [COPY_DIR_REL, EARLIER_COPY_DIR_REL].find((dir) => rel.startsWith(dir));
+  return copy === undefined ? rel : `${memoryDirRel(space)}${rel.slice(copy.length)}`;
 }
 
 // The memory files the Claude @-import stub names, as project-relative paths.
 // The stub lives at .claude/rules/aidlc.md and imports each file of the copy
 // by a path relative to itself; the copy was made the memory files of `space`
-// before this is read.
+// before this is read. A copy of org.md that is as the files make it now starts
+// with AI-DLC's own rules, so they are imported too; one the session start
+// could not write, or an import of org.md itself, holds org.md without them.
 function claudeImportedFiles(projectDir: string, harnessDir: string, space: string): string[] {
   const stub = join(projectDir, harnessDir, "rules", "aidlc.md");
   let text: string;
@@ -207,7 +234,13 @@ function claudeImportedFiles(projectDir: string, harnessDir: string, space: stri
     const match = /^@(\S+\.md)\s*$/.exec(line.trim());
     if (!match) continue;
     const rel = toPosix(relative(projectDir, resolve(dirname(stub), match[1])));
-    if (!rel.startsWith("..")) files.push(memoryFileFor(rel, space));
+    if (rel.startsWith("..")) continue;
+    files.push(memoryFileFor(rel, space));
+    const copy = [COPY_DIR_REL, EARLIER_COPY_DIR_REL].find((dir) => rel === `${dir}org.md`);
+    const rules = copy === undefined ? null : installedAgentRules(projectDir);
+    if (copy !== undefined && rules !== null && !activeMemoryCopyDrift(projectDir, space, copy.slice(0, -1)).includes("org.md")) {
+      files.push(rules.rel);
+    }
   }
   return files;
 }
@@ -216,7 +249,7 @@ function claudeImportedFiles(projectDir: string, harnessDir: string, space: stri
 // the copy or for the files of `space` themselves; null for neither.
 function includedMemoryDir(globs: unknown, space: string, prefix: string): string | null {
   if (!Array.isArray(globs)) return null;
-  for (const dir of [COPY_DIR_REL, memoryDirRel(space)]) {
+  for (const dir of [COPY_DIR_REL, EARLIER_COPY_DIR_REL, memoryDirRel(space)]) {
     if (globs.includes(`${prefix}${dir}**/*.md`)) return dir;
   }
   return null;
@@ -331,7 +364,7 @@ function hostRunsThisChat(harness: string, sessionId: string): boolean {
     isStopHookProbe() && env.AIDLC_SESSION_OVERRIDE_SOURCE === "payload" &&
     env.AIDLC_SESSION_OVERRIDE === sessionId
   ) {
-    return ["claude", "kiro", "opencode", "codex"].includes(harness);
+    return CHAT_NAMING_HOSTS.has(harness);
   }
   switch (harness) {
     case "claude":
@@ -583,6 +616,91 @@ function rolloutHolds(transcript: string, bundle: string): { holds: boolean; com
   }
 }
 
+// The include a per-request host recorded at the chat's start covers `paths`.
+// The host reads the copy with each request: it holds the exact text only
+// while each file of the bundle is in the copy as the memory file is now.
+function includeCovers(projectDir: string, record: LoadRecord, space: string, paths: string[]): boolean {
+  const dir = record.dir ?? "";
+  // An earlier release's copy goes once the includes are re-pointed: a chat
+  // whose host reads it may read nothing, so it gets the full text.
+  if (dir === "" || dir === EARLIER_COPY_DIR_REL) return false;
+  const memory = memoryDirRel(space);
+  if (dir === COPY_DIR_REL) {
+    // AI-DLC's own rules are in the copy of org.md, which starts with them.
+    const behind = new Set(activeMemoryCopyDrift(projectDir, space));
+    const orgCopied = sha256File(join(projectDir, `${memory}org.md`)) !== "" && !behind.has("org.md");
+    return paths.every((path) =>
+      agentRulesUnder(projectDir, path) !== null
+        ? orgCopied
+        : path.startsWith(memory) && path.endsWith(".md") &&
+          sha256File(join(projectDir, path)) !== "" && !behind.has(path.slice(memory.length))
+    );
+  }
+  // An include of the memory files themselves holds org.md without AI-DLC's own rules.
+  return paths.every((path) => path.startsWith(dir) && path.endsWith(".md"));
+}
+
+/**
+ * True only when the host's own include, as it stood when chat `sessionId`
+ * started, puts the exact text of `paths` into every request that chat sends
+ * now (Kiro CLI, opencode), and on opencode into a helper's it starts too. The
+ * stage-rules hook reads it before it adds the rules to an opencode helper's
+ * start; chatHoldsRules adds what the chat itself was handed.
+ */
+export function includeHoldsRules(
+  projectDir: string,
+  sessionId: string | undefined,
+  space: string,
+  paths: string[],
+): boolean {
+  try {
+    const sid = validSessionId(sessionId);
+    if (sid === null || paths.length === 0) return false;
+    const record = readJson<LoadRecord>(loadRecordPath(projectDir, sid));
+    if (record?.v !== 1 || record.harness !== runtimeHarnessName(projectDir) || record.space !== space) return false;
+    return record.refresh === "per-request" && includeCovers(projectDir, record, space, paths);
+  } catch {
+    return false;
+  }
+}
+
+// The files of `paths` a Claude Code chat's last load holds as they are now:
+// a current at-load record of that chat, each file's sha256 unchanged since. A
+// hash recorded empty (a file that could not be read at the load) never counts.
+function heldAsLoaded(projectDir: string, record: LoadRecord | null, space: string, paths: string[]): string[] {
+  if (
+    record?.v !== 1 || record.harness !== "claude" || record.harness !== runtimeHarnessName(projectDir) ||
+    record.space !== space || record.refresh !== "at-load" || record.stale === true
+  ) {
+    return [];
+  }
+  const files = record.files ?? {};
+  return paths.filter((path) =>
+    Object.hasOwn(files, path) && files[path] !== "" && files[path] === ruleHash(projectDir, path)
+  );
+}
+
+/**
+ * The files of `paths` that an agent Claude Code starts in chat `sessionId`
+ * already holds: the ones that chat loaded and still holds as they are now.
+ * The stage-rules hook leaves those out of an agent's start when its rules
+ * would not fit inline. Anything missing or unreadable: none.
+ */
+export function rulesHeldAsLoaded(
+  projectDir: string,
+  sessionId: unknown,
+  space: string,
+  paths: string[],
+): string[] {
+  try {
+    const sid = typeof sessionId === "string" ? validSessionId(sessionId) : null;
+    if (sid === null || paths.length === 0) return [];
+    return heldAsLoaded(projectDir, readJson<LoadRecord>(loadRecordPath(projectDir, sid)), space, paths);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * True only when the chat this command runs in provably holds the exact text
  * of `paths` (the stage's bundle, `bundle` its digest) right now.
@@ -615,24 +733,8 @@ export function chatHoldsRules(
       if (sha256File(join(projectDir, KIRO_IDE_STEERING)) !== sha256Text(text)) return false;
       return process.env.KIRO_SESSION_ID ? true : openTurnsHold(projectDir, sid, space, paths);
     }
-    if (record.refresh === "per-request") {
-      const dir = record.dir ?? "";
-      if (dir === "") return false;
-      const memory = memoryDirRel(space);
-      // The host reads the copy with each request: it holds the exact text only
-      // while each file of the bundle is in the copy as the memory file is now.
-      if (dir === COPY_DIR_REL) {
-        const behind = new Set(activeMemoryCopyDrift(projectDir, space));
-        return paths.every((path) =>
-          path.startsWith(memory) && path.endsWith(".md") &&
-          sha256File(join(projectDir, path)) !== "" && !behind.has(path.slice(memory.length))
-        );
-      }
-      return paths.every((path) => path.startsWith(dir) && path.endsWith(".md"));
-    }
-    if (record.refresh === "at-load") {
-      return record.stale !== true && filesUnchanged(projectDir, record.files, paths);
-    }
+    if (record.refresh === "per-request") return includeCovers(projectDir, record, space, paths);
+    if (record.refresh === "at-load") return heldAsLoaded(projectDir, record, space, paths).length === paths.length;
     if (harness === "codex") {
       const full = delivered?.full;
       if (full === undefined || full.bundle !== bundle || !record.transcript) return false;

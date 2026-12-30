@@ -1,4 +1,5 @@
-// covers: function:codeGenerationIssuance, function:codeGenerationRulesArrivingReason
+// covers: function:codeGenerationIssuance, function:codeGenerationRulesArrivingReason, function:nextOnItsOwn,
+// function:stepNextCommand, function:recordHandedOverBuild
 //
 // Every refusal from the plan-approval guard names the step that ends it, in
 // the spelling this install runs, under every Guard Policy. The journeys run
@@ -37,13 +38,18 @@
 //     runs as printed, and whose output is a handoff the guard lets through;
 //   - no plan yet with Guard Policy off: the refusal names the plan files and
 //     the command, as it does with the fence on;
-//   - a native release names `aidlc engine orchestrate next`.
+//   - a native release names `aidlc engine orchestrate next`;
+//   - an isolated Code Generation run with the workflow at another stage: a
+//     write, the developer handoff, the rules still arriving and a build that
+//     cannot be shown name that run's own `next`, on every tool's hook, and
+//     running it brings back that run's step, never the workflow's.
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  addTeamRules,
   AIDLC_SRC,
   cleanupTestProject,
   createOrchestrationTestProject,
@@ -54,6 +60,8 @@ import {
   seededRecordDir,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { namedCommands, respell, SESSION as SHAPE_SESSION, SHAPES } from "../harness/code-generation-states.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   AS_ITS_OWN_COMMAND,
   codeGenerationRulesArrivingReason,
@@ -80,13 +88,15 @@ const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
 const GUARD = join(AIDLC_SRC, "hooks", "aidlc-plan-approval-guard.ts");
 const RELEASE_GUARD = join(REPO_ROOT, "dist-release", "claude", ".claude", "hooks", "aidlc-plan-approval-guard.ts");
 const SESSION = "01995000-7a11-7000-8000-0000000000a1";
-const SOURCE_NEXT = "bun .claude/tools/aidlc-orchestrate.ts next";
+const SOURCE_NEXT = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next");
 const ON_ITS_OWN = "exactly as written, as a command of its own (no `cd` before it, no pipe or second command after it)";
 const ALREADY_APPROVED = "is already approved: do not ask the person to approve it again yourself";
-const SOURCE_BRIEF = "bun .claude/tools/aidlc-testing-posture.ts brief --stage-level";
+const SOURCE_BRIEF = withCopyLaunchOptions("bun .claude/tools/aidlc-testing-posture.ts brief --stage-level");
 
 interface Emitted {
   kind: string;
+  stage?: string;
+  message?: string;
   ask_type?: string;
   plan_approval?: { status?: string };
 }
@@ -167,13 +177,13 @@ function stageDir(proj: string, unit: string | null): string {
   return join(seededRecordDir(proj), "construction", ...(unit ? [unit] : []), "code-generation");
 }
 
-function writePlan(proj: string, unit: string | null = null): void {
+function writePlan(proj: string, unit: string | null = null, contract = resolveTestingPosture(proj)): void {
   mkdirSync(stageDir(proj, unit), { recursive: true });
   writeFileSync(
     join(stageDir(proj, unit), "code-generation-plan.md"),
     "# Code Generation Plan\n\n## Summary\n\n- Builds: slugify for titles\n- Touches: src/slugify.ts\n" +
       "- Tests: 3 unit tests\n\n## Steps\n\n- [ ] Step 1: write slugify\n\n" +
-      renderTestingContract(resolveTestingPosture(proj)),
+      renderTestingContract(contract),
     "utf-8",
   );
   writeFileSync(
@@ -184,8 +194,8 @@ function writePlan(proj: string, unit: string | null = null): void {
 }
 
 // `next` as the project's own tools run it (the spelling refusals name).
-function next(proj: string): Emitted {
-  const result = runOrchestrateNext(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), proj, [], {
+function next(proj: string, args: string[] = []): Emitted {
+  const result = runOrchestrateNext(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), proj, args, {
     cwd: proj,
     env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
   });
@@ -275,6 +285,16 @@ function said(refusal: { code: number; stderr: string }): string {
   return text.startsWith("{") ? (JSON.parse(text) as { error: string }).error : text;
 }
 
+// The refusal is the person's line on Codex, which shows it as written: it
+// says where the work stands, never the guard's own terms, and every sentence
+// starts as a sentence. A command or a path in backticks may say anything.
+const GUARD_TERMS = /\bv2\b|active directive|directive kind|authority|ambiguous|approval target|failed closed/i;
+function inPlainWords(words: string): void {
+  const prose = words.replace(/`[^`]*`/g, "`x`");
+  expect(prose, words).not.toMatch(GUARD_TERMS);
+  expect(prose, words).not.toMatch(/\. [a-z]/);
+}
+
 function namedCommand(words: string): string {
   const command = /[Rr]un `([^`]+)` exactly as written, as a command of its own/.exec(words)?.[1];
   expect(command, words).toBeDefined();
@@ -290,7 +310,7 @@ function namedBrief(words: string): string {
 // Runs a command a refusal named, the way the conductor would, from the
 // project's own copy of the tools.
 function runInstalled(proj: string, command: string): string {
-  expect(command).toMatch(/^bun \.claude\/tools\/[\w.-]+\.ts( [\w-]+)+$/);
+  expect(command).toMatch(/^bun (?:--config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file )?\.claude\/tools\/[\w.-]+\.ts( [\w-]+)+$/);
   const [, ...args] = command.split(" ");
   const result = spawnSync(BUN, args, {
     cwd: proj,
@@ -332,16 +352,18 @@ describe("a stale build step after approval: the refusal names the way back", ()
     approveBuildAndCompact(proj, null);
 
     const write = said(writeSource(proj));
-    const why = /directive kind "error": the Code Generation step went out of date at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC when the chat was compacted\. /;
+    const why = /cannot start: the Code Generation step went out of date at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC when the chat was compacted\. /;
     expect(write).toMatch(why);
+    expect(write).toStartWith(policy === "strict" ? "Code generation cannot start: " : "Code Generation cannot start: ");
+    inPlainWords(write);
     expect(write).toContain(`The plan for the zero-Unit stage-level implementation ${ALREADY_APPROVED}`);
     expect(write).toContain(`Run \`${SOURCE_NEXT}\` ${ON_ITS_OWN}, and follow the step it prints.`);
-    if (policy === "strict") expect(write).toContain("Code generation cannot start because workspace mutation cannot select one approval target");
-    else expect(write).toContain("The plan-approval setting is unchanged.");
+    if (policy !== "strict") expect(write).toContain("The plan-approval setting is unchanged.");
 
     // The developer handoff gets the same way back, not "not approved yet".
     const dispatched = said(handoff(proj));
     expect(dispatched).toMatch(why);
+    inPlainWords(dispatched);
     expect(dispatched).toContain(ALREADY_APPROVED);
     expect(namedCommand(dispatched)).toBe(SOURCE_NEXT);
     expect(dispatched).not.toContain("not approved yet");
@@ -384,7 +406,7 @@ describe("a stale build step after approval: the refusal names the way back", ()
     expect(next(proj).kind).toBe("run-stage");
     inherit();
     const refused = said(twoTargetHandoff(proj));
-    expect(namedBrief(refused)).toBe("bun .claude/tools/aidlc-testing-posture.ts brief --unit unit-2");
+    expect(namedBrief(refused)).toBe(withCopyLaunchOptions("bun .claude/tools/aidlc-testing-posture.ts brief --unit unit-2"));
   });
 
   test.each([false, true])("plan approval off (plan edited after it was built: %p): no approval is needed, nobody approved", (edited) => {
@@ -469,8 +491,9 @@ describe("the person answered the plan question another way, and the agent write
     const proj = project("off");
     writePlan(proj);
     expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
-    // "I'll edit the files" is the question's own choice: the hook records it as typed.
+    // The person says they will edit the files; the agent records that choice.
     say(proj, "I'll edit the files");
+    expect(answer(proj, "I'll edit the files")).toContain("Recorded");
     const write = said(guard(proj, "Write", { file_path: join(stageDir(proj, null), "code-generation-plan.md"), content: "x\n" }));
     expect(write).toContain("The person is editing the plan files themselves: leave those files to them.");
     expect(write).not.toContain("Show them the question from the last");
@@ -573,7 +596,112 @@ describe("while the rules arrive in parts", () => {
       continue_token: "abcdEFGH", state_sha256: "0".repeat(64),
     } as Parameters<typeof codeGenerationRulesArrivingReason>[0]);
     expect(reason).toContain(`Run each command named here ${AS_ITS_OWN_COMMAND}.`);
-    expect(reason).toContain("`bun .claude/tools/aidlc-orchestrate.ts continue abcdEFGH`");
+    expect(reason).toContain(`\`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts continue abcdEFGH")}\``);
+  });
+});
+
+// An isolated Code Generation run (`next --stage code-generation --single`)
+// while the workflow sits at Requirements Analysis: its step's marker says
+// `single`, and every refusal over it names that run's own `next` with the
+// scope it started with, since a bare `next` routes the main workflow and hands
+// the agent Requirements Analysis.
+describe("an isolated Code Generation run, the workflow at another stage: the refusal names that run's own next", () => {
+  const SINGLE = ["--stage", "code-generation", "--single"];
+  const ISOLATED_NEXT = `${SOURCE_NEXT} --stage code-generation --single --scope poc`;
+
+  function isolated(policy: "strict" | "relaxed" | "off", planApproval: "on" | "off" = "on"): string {
+    const proj = project(policy, planApproval);
+    const stateFile = seededStateFile(proj);
+    writeFileSync(stateFile, readFileSync(stateFile, "utf-8")
+      .replace(/^- \*\*Current Stage\*\*:.*$/m, "- **Current Stage**: requirements-analysis"), "utf-8");
+    return proj;
+  }
+
+  // The named command, run as printed (its rule parts followed as the agent follows them).
+  function follow(proj: string, command: string): Emitted {
+    const words = command.split(" ");
+    const head = SOURCE_NEXT.split(" ");
+    expect(words.slice(0, head.length)).toEqual(head);
+    return next(proj, words.slice(head.length));
+  }
+
+  test.each(["strict", "relaxed", "off"] as const)("no plan yet, Guard Policy %s: a write and the handoff name it, and it brings back the plan step", (policy) => {
+    const proj = isolated(policy);
+    const planning = next(proj, SINGLE);
+    expect(planning, JSON.stringify(planning)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "plan" } });
+    const state = readFileSync(seededStateFile(proj), "utf-8");
+
+    const write = said(writeSource(proj));
+    expect(namedCommand(write)).toBe(ISOLATED_NEXT);
+    const dispatched = said(handoff(proj));
+    expect(namedCommand(dispatched)).toBe(ISOLATED_NEXT);
+    expect(dispatched).toContain("and that command again after their answer hands over the build.");
+
+    const admitted = shell(proj, ISOLATED_NEXT);
+    expect(admitted.code, admitted.stderr).toBe(0);
+    expect(follow(proj, ISOLATED_NEXT)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "plan" } });
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(state);
+  });
+
+  test("every tool's hook names it, in that tool's spelling", async () => {
+    const proj = isolated("relaxed");
+    next(proj, SINGLE);
+    const named: string[] = [];
+    for (const shape of SHAPES) {
+      shape.install(proj);
+      const verdict = await shape.call(proj, SHAPE_SESSION, { tool: "Write", path: join(proj, "src", "slugify.ts") });
+      const nexts = namedCommands(verdict.said).filter((command) => / next\b/.test(command));
+      named.push(`${shape.name} ${verdict.code} ${nexts.map((command) => respell(command, ".claude")).join(" | ")}`);
+    }
+    expect(named).toEqual(SHAPES.map((shape) => `${shape.name} 2 ${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next", shape.name)} --stage code-generation --single --scope poc`));
+  });
+
+  test("the rules still arriving: the refusal and the brief name it when the earlier parts are gone", () => {
+    const proj = isolated("relaxed");
+    // A few rules of the team's own, so the rules come in parts.
+    addTeamRules(proj);
+    const part = JSON.parse(runInstalled(proj, `${SOURCE_NEXT} --stage code-generation --single`)) as Emitted;
+    expect(part, JSON.stringify(part)).toMatchObject({ kind: "load-steering", stage: "code-generation" });
+    const fallback = `If you do not have the earlier parts, run \`${ISOLATED_NEXT}\` instead.`;
+    expect(said(writeSource(proj))).toContain(fallback);
+    const brief = spawnSync(BUN, SOURCE_BRIEF.split(" ").slice(1), {
+      cwd: proj,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(brief.status, brief.stdout).not.toBe(0);
+    expect(brief.stderr).toContain(fallback);
+  });
+
+  test("plan approval off and the build cannot be recorded, its rules in parts: the line names it, and it brings back the build", () => {
+    const proj = isolated("relaxed", "off");
+    // A few rules of the team's own: the build is handed over by the continue that ends its rules parts.
+    addTeamRules(proj);
+    next(proj, SINGLE);
+    writePlan(proj);
+    const state = readFileSync(seededStateFile(proj), "utf-8");
+    // A folder where the record's file goes: the fixture's stand-in for a folder another program holds.
+    const questions = join(stageDir(proj, null), "code-generation-questions.md");
+    mkdirSync(questions);
+    const notShown = next(proj, SINGLE);
+    expect(notShown.kind, JSON.stringify(notShown)).toBe("error");
+    expect(notShown.message).toBe(
+      "The plan could not be recorded as built without asking yet, so the build is not shown. " +
+        `Run \`${ISOLATED_NEXT}\` to receive it.`,
+    );
+    rmdirSync(questions);
+    expect(follow(proj, ISOLATED_NEXT)).toMatchObject({ kind: "run-stage", stage: "code-generation", plan_approval: { status: "approved" } });
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(state);
+  });
+
+  test("the workflow's own Code Generation keeps the bare next", () => {
+    const proj = project("relaxed");
+    expect(next(proj)).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    expect(namedCommand(said(writeSource(proj)))).toBe(SOURCE_NEXT);
+    const dispatched = said(handoff(proj));
+    expect(namedCommand(dispatched)).toBe(SOURCE_NEXT);
+    expect(dispatched).toContain("and the `next` after their answer hands over the build.");
   });
 });
 
@@ -611,7 +739,7 @@ describe("a lowered fence never refuses because its audit row could not be writt
     if (mode === "relaxed") {
       expect(write.stdout).toContain(
         "Not recorded in the audit trail, which was busy or could not be written; " +
-          "`bun .claude/tools/aidlc.ts doctor` lists it",
+          `\`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts doctor")}\` lists it`,
       );
     } else {
       // Off says nothing; the doctor still lists the row it could not write.
@@ -664,6 +792,8 @@ describe("no refusal names a step the install cannot run", () => {
 const markerFile = (proj: string) => join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json");
 const markerOf = (proj: string) => JSON.parse(readFileSync(markerFile(proj), "utf-8")) as Record<string, unknown>;
 const asideRows = (proj: string) => readAuditShardEvents(proj).filter((row) => row.event === "GUARD_STOOD_ASIDE");
+
+const memoryDir = (proj: string) => join(proj, "aidlc", "spaces", "default", "memory");
 
 function underHeading(proj: string, file: string, heading: string, line: string): void {
   const path = join(proj, "aidlc", "spaces", "default", "memory", file);
@@ -889,12 +1019,75 @@ describe("the plan's Testing Contract changed after the person approved it", () 
     const relaxed = approvedBuildThenPostureEdit("relaxed").proj;
     const write = guardOut(relaxed, "Write", { file_path: join(relaxed, "src", "slugify.ts"), content: "x\n" });
     expect(write.code, write.stderr).toBe(0);
-    expect(write.stdout).toContain("Continuing past the plan-approval check");
+    expect(write.stdout).toContain("Continuing past the plan re-approval check");
     expect(contractRows(relaxed)).toHaveLength(0);
     const strict = approvedBuildThenPostureEdit("strict").proj;
     expect(said(writeSource(strict))).toContain("the approved Testing Contract is stale");
     expect(contractRows(strict)).toHaveLength(0);
-    expect(next(strict).plan_approval?.status).toBe("plan");
+    // The person's memory is theirs: putting a file back is not refused.
+    const memory = join(memoryDir(strict), "project.md");
+    expect(shell(strict, `git checkout -- ${memory}`).code).toBe(0);
+    expect(shell(strict, `git restore ${memory}`).code).toBe(0);
+    // The engine writes the moved contract into the plan and asks again, and
+    // leaves their edit as it is; their approval builds.
+    const edited = readFileSync(memory, "utf-8");
+    expect(next(strict).ask_type).toBe("plan-approval");
+    expect(readFileSync(memory, "utf-8")).toBe(edited);
+    reply(strict, "approve");
+    expect(next(strict).plan_approval?.status).toBe("approved");
+    expect(writeSource(strict).code).toBe(0);
+  });
+
+  // A blank line, trailing spaces or a comment line in a Testing Posture
+  // section changes nothing the agent is handed or a person sees.
+  const FORMATTING: Array<[string, (text: string) => string]> = [
+    ["a blank line", (text) => text.replace("- Methodology: tdd\n", "- Methodology: tdd\n\n\n")],
+    ["trailing spaces", (text) => text.replace("- Methodology: tdd\n", "- Methodology: tdd   \n")],
+    ["a comment line", (text) => text.replace("## Testing Posture\n", "## Testing Posture\n<!-- reviewed with the team -->\n")],
+  ];
+  for (const [name, edit] of FORMATTING) {
+    test(`strict: ${name} in the posture after the approval, and the build goes on with nothing asked`, () => {
+      const proj = project("strict");
+      underHeading(proj, "project.md", "## Testing Posture", "- Methodology: tdd");
+      writePlan(proj);
+      expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
+      reply(proj, "approve");
+      expect(next(proj).kind).toBe("run-stage");
+      const path = join(memoryDir(proj), "project.md");
+      writeFileSync(path, edit(readFileSync(path, "utf-8")), "utf-8");
+      const write = guardOut(proj, "Write", { file_path: join(proj, "src", "slugify.ts"), content: "x\n" });
+      expect(write.code, write.stderr).toBe(0);
+      expect(write.stdout).toBe("");
+      expect(guard(proj, "Task", { subagent_type: "aidlc-developer-agent", prompt: runInstalled(proj, SOURCE_BRIEF) }).code)
+        .toBe(0);
+      expect(next(proj).plan_approval).toEqual({ status: "approved" });
+      expect(contractRows(proj)).toHaveLength(0);
+      expect(readAuditShardEvents(proj).filter((row) => row.event === "PLAN_APPROVAL_BLOCKED")).toHaveLength(0);
+    });
+  }
+
+  // The update: a plan approved before it carries the contract read the
+  // earlier way (the raw section text). It still holds for that text, with
+  // nothing rewritten, and only for that text.
+  test("strict: a plan approved before the update builds after it, and a blank line then brings it back", () => {
+    const proj = project("strict");
+    underHeading(proj, "project.md", "## Testing Posture", "- Methodology: tdd");
+    writePlan(proj, null, resolveTestingPosture(proj, "raw"));
+    const planPath = join(stageDir(proj, null), "code-generation-plan.md");
+    expect(next(proj)).toMatchObject({ kind: "ask", ask_type: "plan-approval" });
+    reply(proj, "approve");
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
+    const approvedPlan = readFileSync(planPath, "utf-8");
+    expect(approvedPlan).toContain(resolveTestingPosture(proj, "raw").contract_sha256);
+    expect(writeSource(proj).code).toBe(0);
+    const brief = runInstalled(proj, SOURCE_BRIEF);
+    expect(brief).toContain(`AIDLC-TESTING-CONTRACT: ${resolveTestingPosture(proj, "raw").contract_sha256}`);
+    expect(guard(proj, "Task", { subagent_type: "aidlc-developer-agent", prompt: brief }).code).toBe(0);
+    expect(readFileSync(planPath, "utf-8")).toBe(approvedPlan);
+    const path = join(memoryDir(proj), "project.md");
+    writeFileSync(path, readFileSync(path, "utf-8").replace("- Methodology: tdd\n", "- Methodology: tdd\n\n\n"), "utf-8");
+    expect(said(writeSource(proj))).toContain("the approved Testing Contract is stale");
+    expect(next(proj).ask_type).toBe("plan-approval");
   });
 });
 

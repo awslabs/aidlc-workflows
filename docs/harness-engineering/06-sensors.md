@@ -32,22 +32,50 @@ before you author anything:
 - **`fire_on: gate` runs once per deliverable.** Immediately before
   `gate-start` opens its state transaction, the state tool fires each gate-bound
   sensor once for every existing declared deliverable path (`upstream-coverage` and `claim-sources`, which read
-  the whole stage's output, once per output folder); a gate the engine
+  the whole stage's output, once per output folder). At Reverse Engineering,
+  whose files repeat in every repository's code knowledge base folder,
+  `required-sections` and `upstream-coverage` fire once for the stage over every
+  repository's files, and a failing file is named with its repository
+  (`service-007/dependencies.md`). A gate the engine
   approves itself under Construction autonomy fires only blocking sensors, since
   advisory evidence has no reader there. The dispatch stays outside the
   transaction because the sensor dispatcher takes the audit lock.
+- **Advisory gate checks run once before the gate, too.** When the stage's
+  documents are written and handed on, the first hand-off of the attempt (the
+  review request, or the report that opens the gate when no review took them
+  first) fires the advisory gate checks on those documents. When one reports
+  findings, the hand-off records nothing and comes back to the agent as its
+  step, naming the findings and the same command; the agent fixes what is its
+  own and runs it again, and it goes on. So the review sees the tidied
+  documents, and the gate, which fires every check again, names only what is
+  left. Blocking checks run only at the gate. A review the person asks for, an
+  isolated `--single` run, Units built in a swarm worker's checkout and a gate
+  the engine approves itself skip this step (`completionChecksStep` in
+  `aidlc-state.ts`).
 - **Severity controls gate enforcement.** `advisory` outcomes are recorded and
   the gate still opens. A `blocking` binding requires a verified pass: findings,
   unavailable tools, script/dispatcher errors, malformed verdicts, and timeouts
   stop gate entry. An override is a separate logged human decision, not a bare
   flag, and is forbidden in autonomous mode; a successful override records ids,
-  optional detail paths, and reasons on `STAGE_AWAITING_APPROVAL`. Blocking
+  optional detail paths, and reasons on `STAGE_AWAITING_APPROVAL`. In work
+  built Unit by Unit with checkpoints, a stage's blocking checks run on each
+  Unit's own outputs at that Unit's checkpoint, before the person is asked to
+  approve it, and the Fix or Override is for that Unit; the stage gate after
+  the last Unit checks again only a file changed since its Unit's checkpoint,
+  a check added since or whose severity, match or timing changed, and a Unit
+  approved without one. There the agent asks Fix or Override in plain words,
+  as at a checkpoint; the person's reply counts when it came after the check
+  refused, and once they override, the gate is settled and not asked again.
+  What an advisory check still finds on the Unit's files
+  is said once beside its checkpoint question, with no new stop. Guard Policy
+  never softens a blocking check, at any value. Blocking
   enforcement applies only to `fire_on: gate` in this release. A write-fired
   sensor may declare `blocking`, but its result remains advisory.
 
 Each fire leaves a row in the intent's `audit/` shards. The event names — exact casing
 matters when you grep the log — are **`SENSOR_FIRED`** when a sensor starts,
-**`SENSOR_PASSED`** when it clears, and **`SENSOR_FAILED`** when it finds a gap.
+**`SENSOR_PASSED`** when it clears, **`SENSOR_FAILED`** when it finds a gap, and
+**`SENSOR_COULD_NOT_RUN`** when its script crashed or could not start.
 A failed row links to a detail file under
 `<record>/.aidlc-engine/sensors/<stage-slug>/` (in the intent's record dir) that names the specific gap: the
 missing headings, the unreferenced upstream artifact, the lint error. The
@@ -64,9 +92,9 @@ Six manifests ship under `.claude/sensors/`, each prefixed `aidlc-`:
 | Manifest | Dispatch | Checks |
 |----------|----------|--------|
 | `aidlc-claim-sources.md` | Gate | Every Intent Capture claim carries a resolvable source tag; registered description, scope, and memory values match authoritative inputs; retained assumptions exactly match explicit human confirmation |
-| `aidlc-required-sections.md` | Gate | The output carries the `##` headings of its template, when a team template applies; with no template nothing is required. A failure says in one sentence what is missing |
+| `aidlc-required-sections.md` | Gate | The output carries the `##` headings of its template, when a team template applies (hand-authored, or shipped by a plugin — the team's own file wins); with no template nothing is required. A failure says in one sentence what is missing |
 | `aidlc-upstream-coverage.md` | Gate | The stage's deliverables (evaluated as a set) reference each upstream artifact the stage declares it requires (`required: true`) or marks `cited: true`, by slug, wikilink, or the producing stage's directory path |
-| `aidlc-traceability.md` | Gate: `**/traceability.json` | Validates stable upstream IDs, statuses, deterministic targets, and derived business-rule orphans |
+| `aidlc-traceability.md` | Gate: `**/{traceability.json,interaction-spec.md}` | Validates stable upstream IDs, statuses, deterministic targets, and derived business-rule orphans; on Refined Mockups' `interaction-spec.md`, that each `UX` ID names a story `stories.md` has |
 | `aidlc-linter.md` | Write: `.ts` / `.js` | Wraps your configured linter (ESLint by default) |
 | `aidlc-type-check.md` | Write: `.ts` / `.tsx` | Wraps your configured type-checker (`tsc` by default) |
 
@@ -74,7 +102,7 @@ All six are gated by a `matches:` glob (more on that below): the provenance
 check and two document-shape checks scope to the artifact tree (the shipped manifests carry
 `**/{aidlc-docs,intents}/**` — the per-intent record tree, with the legacy
 `aidlc-docs/` arm kept for a pre-migration project), traceability scopes to
-`**/traceability.json`, and the two code-quality checks to their language globs
+`**/{traceability.json,interaction-spec.md}`, and the two code-quality checks to their language globs
 (`**/*.{ts,js}`, `**/*.{ts,tsx}`). The two document-shape checks add a third
 `codekb` arm so they also reach the space-level CodeKB that reverse-engineering
 writes.
@@ -284,9 +312,9 @@ and the audit shard gets the failed row:
 ```
 
 After the line is fixed, the next fire reports `"result":"passed"` and the
-earlier detail file is removed. A worker that exits non-zero is recorded as a
-pass with a note such as `"note":"script-error: exit-1"`, so check that note
-when a new sensor never fails.
+earlier detail file is removed. A worker that exits non-zero is recorded as
+`"result":"could-not-run"` with a note such as `"note":"script-error: exit-1"`,
+and the gate says the check could not run.
 
 ---
 
@@ -309,7 +337,7 @@ existing declared deliverable and dispatches only matching files; omitting
 code-quality sensors set it to code globs (`aidlc-linter.md` uses
 `**/*.{ts,js}`; `aidlc-type-check.md` uses `**/*.{ts,tsx}`) so they fire only on
 code writes and stay quiet on prose; the document-shape sensors scope to the
-artifact tree so they fire on any markdown artifact a stage writes.
+artifact tree so they check a stage's deliverables there at its gate.
 Decide the file shape your check is meaningful for, and write the narrowest glob
 that covers it. An empty `matches: ""` is rejected at parse time. A write-fired
 sensor must name the shape; a gate-fired sensor may omit the field to accept
