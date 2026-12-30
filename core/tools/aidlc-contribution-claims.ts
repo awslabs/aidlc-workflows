@@ -19,6 +19,11 @@
 // SESSION_RESUMED row naming that chat's session) also counts as its finish:
 // no helper of that chat's earlier process is still at work
 // (completeHelpersOfEarlierProcess in aidlc-session-start.ts reads it so too).
+// A helper the host or the agent ended in a chat that goes on sends no
+// completion either, and the record cannot tell it from one still at work. Its
+// file goes on the person's turn: their latest message in that chat, and the
+// agent sent again on it (sentAgainOnTurn), with the row the hook leaves. And
+// Guard Policy off lowers the check for all of these (contributionPass there).
 // Three cases let the write go because the record cannot order it: a writer
 // with no finish on record and no write for SUBAGENT_INFLIGHT_TTL_MS (a
 // dispatch that died), a host that records no dispatch of the agent at all,
@@ -149,12 +154,35 @@ function holderLetGo(holder: ContributionClaim, agentType: string, events: Reado
 }
 
 /**
+ * Whether the agent was sent again on the person's `turn`: the turn is of the
+ * chat that sent `holder`, and every dispatch of the agent since it came after
+ * the holder's last write, so the holder itself was sent before the person
+ * spoke. Dispatch rows name no dispatch, so this says that one was sent, not
+ * that it is the one now writing. A row in the second of the write does not
+ * count, as in holderChatRestarted.
+ */
+export function sentAgainOnTurn(
+  holder: ContributionClaim,
+  agentType: string,
+  turn: AuditShardEvent,
+  events: ReadonlyArray<AuditShardEvent>,
+): boolean {
+  if (!holder.sessionId || (auditBlockField(turn.block, "Session") ?? "").trim() !== holder.sessionId) return false;
+  const agent = (agentType || holder.agentType).toLowerCase();
+  const since = events.filter((row) =>
+    row.event === "SUBAGENT_DISPATCHED" && agentsNamed(row).includes(agent) && !attemptEventDefinitelyBefore(row, turn));
+  return since.some((row) => attemptEventDefinitelyBefore(turn, row)) &&
+    since.every((row) => Date.parse(row.timestamp) > holder.atMs);
+}
+
+/**
  * Record dispatch `agentId`, sent from the chat with session `sessionId`, as
  * the writer of contribution file `file`, read against the record's helper and
  * session rows `events`. Refused, naming the writer it
  * would replace, when another dispatch wrote the file and the record does not
  * show this one sent after that writer finished. Whether the writer had
- * finished is said too.
+ * finished is said too. `letGo` is the agent id of a writer the caller lets
+ * go; another that took the file since is judged as any other.
  */
 export function claimContribution(
   projectDir: string,
@@ -164,6 +192,7 @@ export function claimContribution(
   events: ReadonlyArray<AuditShardEvent>,
   nowMs = Date.now(),
   sessionId: string | null = null,
+  letGo: string | null = null,
 ): { ok: true } | { ok: false; holder: ContributionClaim; finished: boolean } {
   const key = canonicalPath(file);
   return withAuditLock(projectDir, () => {
@@ -172,7 +201,10 @@ export function claimContribution(
     const claims = Object.fromEntries(Object.entries(readClaims(projectDir))
       .filter(([path, claim]) => existsSync(path) || nowMs - claim.atMs <= SUBAGENT_INFLIGHT_TTL_MS));
     const holder = claims[key];
-    if (holder && holder.agentId !== agentId && existsSync(key) && !holderLetGo(holder, agentType, events, nowMs)) {
+    if (
+      holder && holder.agentId !== agentId && holder.agentId !== letGo && existsSync(key) &&
+      !holderLetGo(holder, agentType, events, nowMs)
+    ) {
       const finished = events.some((row) =>
         row.event === "SUBAGENT_COMPLETED" && (auditBlockField(row.block, "Agent ID") ?? "").trim() === holder.agentId);
       return { ok: false as const, holder, finished };

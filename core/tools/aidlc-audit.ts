@@ -228,7 +228,8 @@ const VALID_EVENT_TYPES = new Set([
   "SYSTEM_INSTALL_ALLOWED",
   // Where nothing is built at Code Generation (a Unit's approved build, the
   // lead's project waiting on the teams), a change let through on the person's
-  // turn, naming their message (hook-emitted).
+  // turn, naming their message (hook-emitted); and a collaborator sent again on
+  // it that replaced the file of one that had not reported back.
   "ASKED_CHANGE_ALLOWED",
   "SYSTEM_INSTALL_REQUESTED",
   // The message the agent named as asking for a change to a Unit built and

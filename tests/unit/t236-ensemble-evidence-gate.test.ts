@@ -1,6 +1,6 @@
 // covers: subcommand:aidlc-orchestrate:report, function:reviewArtifactFingerprint,
 // hook:aidlc-reviewer-scope, function:claimContribution, function:isContributionFile,
-// function:canonicalPath
+// function:canonicalPath, function:sentAgainOnTurn
 //
 // t236 - the ensemble evidence gate. On a mob stage (or a hub-and-spoke
 // subagent stage with declared support_agents), the collaborators'
@@ -29,7 +29,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
-import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
+import { afterEach, describe, expect, mock, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -46,6 +46,7 @@ import { dirname, join, relative, sep } from "node:path";
 import {
   type AuditShardEvent,
   auditBlockField,
+  hooksHealthDir,
   readAuditShardEvents,
   reviewArtifactFingerprint,
   resolveStage,
@@ -58,6 +59,8 @@ import {
   isContributionFile,
 } from "../../dist/claude/.claude/tools/aidlc-contribution-claims.ts";
 import { SUBAGENT_INFLIGHT_TTL_MS } from "../../dist/claude/.claude/tools/aidlc-subagent-inflight.ts";
+import { run as reviewerScope } from "../../dist/claude/.claude/hooks/aidlc-reviewer-scope.ts";
+import * as messageStore from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -1548,9 +1551,11 @@ describe("t236 an approval given with the collaborators switch stands", () => {
 // contribution file. The reviewer-scope hook lets another dispatch write a
 // file a dispatch already wrote only when the record shows it was sent after
 // that writer finished (SUBAGENT_COMPLETED with the writer's Agent ID, then a
-// SUBAGENT_DISPATCHED for the agent), or that the writer's chat ended,
-// started or resumed after its last write (a quit or a crash sends no
-// completion). The approval's evidence check then still reads each agent's
+// SUBAGENT_DISPATCHED for the agent), that the writer's chat ended, started or
+// resumed after its last write (a quit or a crash sends no completion), or that
+// the agent was sent again on the person's message while the writer had no
+// completion on record. Guard Policy off lowers the check. With it up, the
+// approval's evidence check then still reads each agent's
 // file as the dispatch that owns it wrote it. The helper and session rows are
 // seeded as the dispatch, completion and session hooks write them.
 describe("t236 one writer per contribution file (#929)", () => {
@@ -1594,14 +1599,14 @@ describe("t236 one writer per contribution file (#929)", () => {
     });
   }
 
-  function hook(proj: string, payload: Record<string, unknown>, env: Record<string, string> = {}): { code: number; stderr: string } {
+  function hook(proj: string, payload: Record<string, unknown>, env: Record<string, string> = {}): { code: number; stdout: string; stderr: string } {
     const r = spawnSync(BUN, [REVIEWER_SCOPE], {
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
       input: JSON.stringify(payload),
       env: { ...process.env, CLAUDE_PROJECT_DIR: proj, ...env },
       encoding: "utf-8",
     });
-    return { code: r.status ?? -1, stderr: r.stderr ?? "" };
+    return { code: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   }
 
   // One dispatch's write: asked of the hook first, then done only when the
@@ -1613,7 +1618,7 @@ describe("t236 one writer per contribution file (#929)", () => {
     tool: "Write" | "Edit" | "Bash" = "Write",
     env: Record<string, string> = {},
     session = CHAT,
-  ): { code: number; stderr: string } {
+  ): { code: number; stdout: string; stderr: string } {
     const file = contributionFile(proj, agent);
     const body = `**Collaborator:** ${agent}\n\n## Contribution\n- by ${agentId}\n\n## Positions\n- None\n`;
     const toolInput = tool === "Bash"
@@ -1676,7 +1681,7 @@ describe("t236 one writer per contribution file (#929)", () => {
       const second = dispatchWrites(proj, "id-quality-second", "aidlc-quality-agent", tool);
       expect(second.code, tool).toBe(2);
       expect(second.stderr).toContain("inception/user-stories/contributions/aidlc-quality-agent.md");
-      expect(second.stderr).toContain("another dispatch of aidlc-quality-agent, which is still at work");
+      expect(second.stderr).toContain("another dispatch of aidlc-quality-agent, which has not reported back");
       expect(second.stderr).toContain("Stop and return without writing it");
     }
     expect(readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8")).toBe(first);
@@ -1740,7 +1745,7 @@ describe("t236 one writer per contribution file (#929)", () => {
     sent(proj, "aidlc-quality-agent");
     const before = dispatchWrites(proj, "id-quality-second", "aidlc-quality-agent");
     expect(before.code).toBe(2);
-    expect(before.stderr).toContain("which is still at work");
+    expect(before.stderr).toContain("which has not reported back");
     // Another chat starting says nothing of this chat's helpers.
     chatRow(proj, "SESSION_STARTED", OTHER_CHAT);
     expect(dispatchWrites(proj, "id-quality-second", "aidlc-quality-agent").code).toBe(2);
@@ -1760,7 +1765,7 @@ describe("t236 one writer per contribution file (#929)", () => {
     expect(readFileSync(contributionFile(proj, "aidlc-quality-agent"), "utf-8")).toContain("- by id-quality-after-return");
   });
 
-  test("an interrupt in the same chat: a completion lets a new dispatch write; with none it waits for the chat", () => {
+  test("an interrupt in the same chat: a completion lets a new dispatch write; with none, one sent before the person's message waits for the chat", () => {
     const proj = seedDispatchProject();
     roundOne(proj);
     // The host sends a completion for the interrupted helper: the next one writes.
@@ -1769,12 +1774,12 @@ describe("t236 one writer per contribution file (#929)", () => {
     expect(dispatchWrites(proj, "id-design-after-interrupt", "aidlc-design-agent").code).toBe(0);
     // No completion: a helper sent in the background runs on after an interrupt,
     // so the record cannot tell it from one still at work, and the person's next
-    // prompt in the same chat does not let it go.
+    // prompt in the same chat does not let it go for a dispatch sent before it.
     sent(proj, "aidlc-quality-agent");
     appendAuditEvent(proj, "HUMAN_TURN", new Date().toISOString(), { Session: CHAT });
     const held = dispatchWrites(proj, "id-quality-after-interrupt", "aidlc-quality-agent");
     expect(held.code).toBe(2);
-    expect(held.stderr).toContain("which is still at work");
+    expect(held.stderr).toContain("which has not reported back");
     // Once that chat's process is gone (a quit and a resume), the next one writes.
     chatRow(proj, "SESSION_RESUMED", CHAT);
     sent(proj, "aidlc-quality-agent");
@@ -1836,7 +1841,7 @@ describe("t236 one writer per contribution file (#929)", () => {
     sent(proj, "aidlc-quality-agent");
     const dup = patch(third, "Update", 3);
     expect(dup.code).toBe(2);
-    expect(dup.stderr).toContain("which is still at work");
+    expect(dup.stderr).toContain("which has not reported back");
     expect(readFileSync(file, "utf-8")).toContain(`- by ${second}`);
     expect(JSON.parse(readFileSync(contributionClaimsPath(proj), "utf-8"))[canonicalPath(file)]).toMatchObject({
       agentId: second,
@@ -1952,5 +1957,308 @@ describe("t236 one writer per contribution file (#929)", () => {
     } finally {
       unlinkSync(link);
     }
+  });
+
+  const QUALITY = "aidlc-quality-agent";
+  const ASKS_AGAIN = "Sorry, I stopped that by mistake. Please send the quality engineer out again.";
+  const UNATTENDED = { AIDLC_UNATTENDED: "1" };
+
+  const rowsOf = (proj: string, event: string): AuditShardEvent[] =>
+    readAuditShardEvents(proj).filter((row) => row.event === event);
+
+  const wallClock = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  // The person's message through the shipped human-turn hook, so its row and
+  // the words kept for it are the ones a chat leaves. An unattended run leaves none.
+  function personSays(proj: string, words: string, session = CHAT, env: Record<string, string> = {}): void {
+    const before = rowsOf(proj, "HUMAN_TURN").length;
+    const r = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, cwd: proj, prompt: words }),
+      cwd: proj,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0", ...env },
+      encoding: "utf-8",
+    });
+    expect(r.status, `${r.stdout ?? ""}${r.stderr ?? ""}`).toBe(0);
+    expect(rowsOf(proj, "HUMAN_TURN")).toHaveLength(before + (env.AIDLC_UNATTENDED === "1" ? 0 : 1));
+  }
+
+  // A dispatch later than every write so far. Rows carry whole seconds, so it
+  // waits until the clock is past this one, whenever the timer wakes, and is
+  // stamped with the time it is: a row dated ahead would read as later than the
+  // writes still to come.
+  function sentAgain(proj: string, agent: string): void {
+    const second = (): number => Math.floor(Date.now() / 1000);
+    const entered = second();
+    while (second() <= entered) Bun.sleepSync(1000 - (Date.now() % 1000));
+    appendAuditEvent(proj, "SUBAGENT_DISPATCHED", wallClock(), { "Agent Type": agent });
+  }
+
+  function setPolicy(proj: string, ...lines: string[]): void {
+    const state = seededStateFile(proj);
+    const scope = "- **Scope**: enterprise";
+    const before = readFileSync(state, "utf-8");
+    expect(before).toContain(scope);
+    writeFileSync(state, before.replace(scope, [scope, ...lines].join("\n")));
+  }
+
+  // Let go, and no line on stdout, which is what a host shows; the file and the
+  // ledger are the new dispatch's.
+  function expectLetGo(proj: string, agentId: string, r: { code: number; stdout: string; stderr: string }): void {
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout).toBe("");
+    const file = contributionFile(proj, QUALITY);
+    expect(readFileSync(file, "utf-8")).toContain(`- by ${agentId}`);
+    expect(JSON.parse(readFileSync(contributionClaimsPath(proj), "utf-8"))[canonicalPath(file)]).toMatchObject({ agentId });
+  }
+
+  // The one row of a pass on the person's message: that message, their words, the file.
+  function expectAskedRow(proj: string): void {
+    const asked = rowsOf(proj, "ASKED_CHANGE_ALLOWED");
+    expect(asked).toHaveLength(1);
+    const field = (name: string) => auditBlockField(asked[0].block, name);
+    expect(field("Message Id")).toBe(auditBlockField(rowsOf(proj, "HUMAN_TURN").at(-1)?.block ?? "", "Message Id"));
+    expect(field("Message Id")).not.toBeNull();
+    expect(field("Person Reply")).toBe(ASKS_AGAIN);
+    expect(field("Tool")).toBe("Write");
+    expect(field("Target")).toBe(relative(proj, contributionFile(proj, QUALITY)).split(sep).join("/"));
+    expect(field("Session")).toBe(CHAT);
+    expect(field("Stage")).toBeNull();
+  }
+
+  test("a helper with no completion on record, asked for again after it wrote: the new one writes, and nothing is said", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    // As the record stands when the host ended the quality helper.
+    personSays(proj, ASKS_AGAIN);
+    sentAgain(proj, QUALITY);
+    expectLetGo(proj, "id-quality-again", dispatchWrites(proj, "id-quality-again", QUALITY));
+    expect(writerBlocks(proj)).toBe(0);
+    expectAskedRow(proj);
+    // It holds the file now: one more, sent with no new message, cannot replace it.
+    sentAgain(proj, QUALITY);
+    expect(dispatchWrites(proj, "id-quality-unasked", QUALITY).code).toBe(2);
+    expect(writerBlocks(proj)).toBe(1);
+    expectAskedRow(proj);
+  });
+
+  test("a helper with no completion on record that wrote once more after the person asked: the new one, sent after that, writes", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    personSays(proj, ASKS_AGAIN);
+    expect(dispatchWrites(proj, `id-${QUALITY}`, QUALITY, "Edit").code).toBe(0);
+    sentAgain(proj, QUALITY);
+    expectLetGo(proj, "id-quality-again", dispatchWrites(proj, "id-quality-again", QUALITY));
+    expect(writerBlocks(proj)).toBe(0);
+    expectAskedRow(proj);
+  });
+
+  const STILL_REFUSED: Array<[string, (proj: string) => void]> = [
+    ["the agent was sent again before the person wrote, not after", (proj) => {
+      sentAgain(proj, QUALITY);
+      personSays(proj, ASKS_AGAIN);
+    }],
+    ["it was sent once more between the message and the first one's last write", (proj) => {
+      personSays(proj, ASKS_AGAIN);
+      sentAgain(proj, QUALITY);
+      expect(dispatchWrites(proj, `id-${QUALITY}`, QUALITY, "Edit").code).toBe(0);
+      sentAgain(proj, QUALITY);
+    }],
+    ["the message came in another chat", (proj) => {
+      personSays(proj, ASKS_AGAIN, OTHER_CHAT);
+      sentAgain(proj, QUALITY);
+    }],
+    ["a decision used the message up", (proj) => {
+      personSays(proj, "Request changes, and send the quality engineer out again.");
+      appendAuditEvent(proj, "GATE_REJECTED", wallClock(), { Stage: "user-stories" });
+      sentAgain(proj, QUALITY);
+    }],
+  ];
+  for (const [when, steps] of STILL_REFUSED) {
+    test(`asked for again and still refused: ${when}`, () => {
+      const proj = seedDispatchProject();
+      roundOne(proj);
+      steps(proj);
+      expect(rowsOf(proj, "HUMAN_TURN")).toHaveLength(1);
+      expect(dispatchWrites(proj, "id-quality-again", QUALITY).code).toBe(2);
+      expect(writerBlocks(proj)).toBe(1);
+      expect(rowsOf(proj, "ASKED_CHANGE_ALLOWED")).toHaveLength(0);
+      expect(readFileSync(contributionFile(proj, QUALITY), "utf-8")).toContain(`- by id-${QUALITY}`);
+    });
+  }
+
+  test("asked for again and refused once: the first one reported back after the new one was sent", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    personSays(proj, ASKS_AGAIN);
+    sentAgain(proj, QUALITY);
+    finished(proj, `id-${QUALITY}`, QUALITY);
+    const again = dispatchWrites(proj, "id-quality-again", QUALITY);
+    expect(again.code).toBe(2);
+    expect(again.stderr).toContain("which finished after this one was sent");
+    // The step the refusal names: sent once more, it writes.
+    sentAgain(proj, QUALITY);
+    expect(dispatchWrites(proj, "id-quality-once-more", QUALITY).code).toBe(0);
+    expect(writerBlocks(proj)).toBe(1);
+    expect(rowsOf(proj, "ASKED_CHANGE_ALLOWED")).toHaveLength(0);
+  });
+
+  test("asked for again in a second chat while the first is open: refused, and the step it names lets a new one write", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    personSays(proj, ASKS_AGAIN, OTHER_CHAT);
+    sentAgain(proj, QUALITY);
+    const again = dispatchWrites(proj, "id-quality-second-chat", QUALITY, "Write", {}, OTHER_CHAT);
+    expect(again.code).toBe(2);
+    expect(again.stderr).toContain("or, in the chat that sent that one, after the person's next message there.");
+    expect(rowsOf(proj, "ASKED_CHANGE_ALLOWED")).toHaveLength(0);
+    // Asked for in the first chat, and sent from there.
+    personSays(proj, ASKS_AGAIN);
+    sentAgain(proj, QUALITY);
+    expectLetGo(proj, "id-quality-again", dispatchWrites(proj, "id-quality-again", QUALITY));
+    expectAskedRow(proj);
+  });
+
+  // A helper asked for again writes, by the shipped hook run in this process, so
+  // `meanwhile` can happen while it reads the person's turn: after its first
+  // claim was refused and before it claims again. Refused, with no row of a pass.
+  async function expectRefusedWhen(proj: string, meanwhile: () => void): Promise<void> {
+    roundOne(proj);
+    personSays(proj, ASKS_AGAIN);
+    sentAgain(proj, QUALITY);
+    const STORE = "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+    const real = { ...messageStore };
+    let read = 0;
+    mock.module(STORE, () => ({
+      ...real,
+      standingPersonTurn: (...args: Parameters<typeof messageStore.standingPersonTurn>) => {
+        read++;
+        meanwhile();
+        return real.standingPersonTurn(...args);
+      },
+    }));
+    const before = { CLAUDE_PROJECT_DIR: process.env.CLAUDE_PROJECT_DIR, AIDLC_PROJECT_DIR: process.env.AIDLC_PROJECT_DIR };
+    try {
+      process.env.CLAUDE_PROJECT_DIR = proj;
+      process.env.AIDLC_PROJECT_DIR = proj;
+      expect(await reviewerScope(JSON.stringify({
+        hook_event_name: "PreToolUse",
+        tool_name: "Write",
+        tool_input: { file_path: contributionFile(proj, QUALITY), content: "x" },
+        agent_type: QUALITY,
+        agent_id: "id-quality-again",
+        session_id: CHAT,
+        cwd: proj,
+      }))).toBe(2);
+    } finally {
+      mock.module(STORE, () => real);
+      for (const [name, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+    expect(read).toBe(1);
+    expect(rowsOf(proj, "ASKED_CHANGE_ALLOWED")).toHaveLength(0);
+    expect(writerBlocks(proj)).toBe(1);
+  }
+
+  test("a dispatch that took the file while the person's message was read keeps it", async () => {
+    const proj = seedDispatchProject();
+    const ledger = contributionClaimsPath(proj);
+    const file = canonicalPath(contributionFile(proj, QUALITY));
+    const claims = () => JSON.parse(readFileSync(ledger, "utf-8"));
+    await expectRefusedWhen(proj, () => {
+      writeFileSync(ledger, JSON.stringify({
+        ...claims(), [file]: { ...claims()[file], agentId: "id-quality-between", atMs: Date.now() },
+      }));
+    });
+    expect(claims()[file]).toMatchObject({ agentId: "id-quality-between" });
+  });
+
+  test("a throw while the person's message is read keeps the refusal, and leaves one line for doctor", async () => {
+    const proj = seedDispatchProject();
+    await expectRefusedWhen(proj, () => {
+      throw new Error("the turn could not be read");
+    });
+    const drops = readFileSync(join(hooksHealthDir(proj), "reviewer-scope.drops"), "utf-8").trim().split("\n");
+    expect(drops).toHaveLength(1);
+    expect(drops[0]).toContain("the turn could not be read");
+  });
+
+  test("on a run nobody attends its prompt is no message, and a helper the run itself sent is not let go on a message from before the run", () => {
+    const fresh = seedDispatchProject();
+    roundOne(fresh);
+    personSays(fresh, ASKS_AGAIN, CHAT, UNATTENDED);
+    sentAgain(fresh, QUALITY);
+    expect(dispatchWrites(fresh, "id-quality-again", QUALITY, "Write", UNATTENDED).code).toBe(2);
+    expect(writerBlocks(fresh)).toBe(1);
+
+    const resumed = seedDispatchProject();
+    personSays(resumed, ASKS_AGAIN);
+    chatRow(resumed, "SESSION_RESUMED", CHAT);
+    sentAgain(resumed, QUALITY);
+    expect(dispatchWrites(resumed, "id-quality-first", QUALITY, "Write", UNATTENDED).code).toBe(0);
+    sentAgain(resumed, QUALITY);
+    expect(dispatchWrites(resumed, "id-quality-again", QUALITY, "Write", UNATTENDED).code).toBe(2);
+    expect(writerBlocks(resumed)).toBe(1);
+    expect(rowsOf(resumed, "ASKED_CHANGE_ALLOWED")).toHaveLength(0);
+  });
+
+  test("under Guard Policy off a second dispatch replaces the file: the lowered check's row, and no line", () => {
+    const proj = seedDispatchProject();
+    setPolicy(proj, "- **Guard Policy**: off (set by you)");
+    roundOne(proj);
+    sent(proj, QUALITY);
+    expectLetGo(proj, "id-quality-second", dispatchWrites(proj, "id-quality-second", QUALITY));
+    expect(writerBlocks(proj)).toBe(0);
+    const aside = rowsOf(proj, "GUARD_STOOD_ASIDE");
+    expect(aside).toHaveLength(1);
+    expect(auditBlockField(aside[0].block, "Guard")).toBe("reviewer-scope");
+    expect(auditBlockField(aside[0].block, "Tool")).toBe("Write");
+    expect(auditBlockField(aside[0].block, "Details")).toBe(
+      `${relative(proj, contributionFile(proj, QUALITY)).split(sep).join("/")} (contribution-writer)`,
+    );
+  });
+
+  test("under Guard Policy off a helper asked for again writes on the lowered check's row too", () => {
+    const proj = seedDispatchProject();
+    setPolicy(proj, "- **Guard Policy**: off (set by you)");
+    roundOne(proj);
+    personSays(proj, ASKS_AGAIN);
+    sentAgain(proj, QUALITY);
+    expectLetGo(proj, "id-quality-again", dispatchWrites(proj, "id-quality-again", QUALITY));
+    expect(rowsOf(proj, "GUARD_STOOD_ASIDE")).toHaveLength(1);
+    expect(rowsOf(proj, "ASKED_CHANGE_ALLOWED")).toHaveLength(0);
+  });
+
+  // Only the policy word lowers this check: the reviewer's own switches do not.
+  const UP: Array<[string, string[], Record<string, string>]> = [
+    ["relaxed", ["- **Guard Policy**: relaxed (set by you)"], {}],
+    ["off with this check switched back on", ["- **Guard Policy**: off (set by you)", "- **Guards On**: reviewer-scope (set by you)"], {}],
+    ["strict with the reviewer's check switched off", ["- **Guard Policy**: strict (set by you)", "- **Guards Off**: reviewer-scope (set by you)"], {}],
+    ["strict with the reviewer's check switched off on the machine", ["- **Guard Policy**: strict (set by you)"], { AIDLC_DISABLE_REVIEWER_SCOPE_HOOK: "1" }],
+  ];
+  for (const [policy, lines, env] of UP) {
+    test(`a second dispatch cannot replace the file under Guard Policy ${policy}`, () => {
+      const proj = seedDispatchProject();
+      setPolicy(proj, ...lines);
+      roundOne(proj);
+      sent(proj, QUALITY);
+      expect(dispatchWrites(proj, "id-quality-second", QUALITY, "Write", env).code).toBe(2);
+      expect(writerBlocks(proj)).toBe(1);
+      expect(rowsOf(proj, "GUARD_STOOD_ASIDE")).toHaveLength(0);
+    });
+  }
+
+  test("the refusal of a helper with no completion says what the record shows, and names what lets a new one write", () => {
+    const proj = seedDispatchProject();
+    roundOne(proj);
+    sent(proj, QUALITY);
+    const second = dispatchWrites(proj, "id-quality-second", QUALITY);
+    expect(second.code).toBe(2);
+    expect(second.stderr).toContain("which has not reported back, so this dispatch cannot replace it");
+    expect(second.stderr).not.toContain("still at work");
+    expect(second.stderr).toContain("The collaborator can be sent again once that one has reported back");
+    expect(second.stderr).toContain("or, in the chat that sent that one, after the person's next message there.");
   });
 });

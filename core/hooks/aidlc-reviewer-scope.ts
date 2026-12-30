@@ -45,13 +45,20 @@
 
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { claimContribution, isContributionFile } from "../tools/aidlc-contribution-claims.ts";
 import {
+  claimContribution,
+  type ContributionClaim,
+  isContributionFile,
+  sentAgainOnTurn,
+} from "../tools/aidlc-contribution-claims.ts";
+import {
+  type AuditShardEvent,
   hookOutsideGate,
   enterHookWorkflow,
   type ClaudeCodeHookInput,
   decideFence,
   errorMessage,
+  fencesLoweredByPolicy,
   guardStandAsideSpeaks,
   guardStoodAsideLine,
   hooksHealthDir,
@@ -1031,6 +1038,52 @@ function perUnitReviewOwed(projectDir: string, stateContent: string | null): boo
 // --- Main ---------------------------------------------------------------------
 
 /**
+ * What lets a write go although `held` has the file, as the row it leaves once
+ * the file is claimed: Guard Policy lowering this fence, else the person's turn
+ * behind a writer with no completion on record. The fence counts only where the
+ * policy word lowers it: its own switches say how far a reviewer reads. Neither
+ * says a line: under the policy that lowers it a lowered fence is silent
+ * (guardStandAsideSpeaks), and the other leaves the person's message and words
+ * in its row, which says that their turn stood, never what they asked. Null
+ * keeps the refusal, and so does a fault in asking.
+ */
+function contributionPass(
+  projectDir: string,
+  parsed: ClaudeCodeHookInput,
+  held: { holder: ContributionClaim; finished: boolean },
+  agentType: string,
+  events: ReadonlyArray<AuditShardEvent>,
+  row: { tool: string; target: string; session: string | null },
+): (() => void) | null {
+  try {
+    const gate = decideFence(projectDir, "reviewer-scope", { hookInput: parsed });
+    if (gate.decision === "stand-aside" && fencesLoweredByPolicy(gate.policy).includes("reviewer-scope")) {
+      return () => {
+        recordGuardStoodAside(projectDir, {
+          fence: "reviewer-scope",
+          authority: gate.authority,
+          tool: row.tool,
+          details: `${row.target} (contribution-writer)`,
+        });
+      };
+    }
+    if (held.finished) return null;
+    // Loaded here: only a refused contribution write reads the person's turn.
+    const { recordStandingTurnRow, standingPersonTurn } =
+      require("../tools/aidlc-message-store.ts") as typeof import("../tools/aidlc-message-store.ts");
+    const turn = standingPersonTurn(projectDir, "plain", { requests: true });
+    if (turn === null || !sentAgainOnTurn(held.holder, agentType, turn, events)) return null;
+    return () =>
+      recordStandingTurnRow(projectDir, HOOK_NAME, "ASKED_CHANGE_ALLOWED", turn, {
+        Tool: row.tool, Target: row.target, ...(row.session ? { Session: row.session } : {}),
+      });
+  } catch (e) {
+    recordHookDrop(projectDir, HOOK_NAME, `contribution writer kept, what lets it go could not be read: ${errorMessage(e)}`);
+    return null;
+  }
+}
+
+/**
  * Whether this write would replace a collaborator's contribution file that
  * another dispatch of the agent wrote, from a dispatch sent before that one
  * finished (#929, aidlc-contribution-claims.ts). Only a helper's call carries
@@ -1038,7 +1091,7 @@ function perUnitReviewOwed(projectDir: string, stateContent: string | null): boo
  * reason is on stderr and the row in the audit. Any doubt (no record, a target
  * that does not read, a ledger that cannot be locked) lets the write go, as the
  * read scope does. AIDLC_DISABLE_ENSEMBLE_EVIDENCE=1, the ensemble evidence's
- * own escape hatch, turns it off.
+ * own escape hatch, turns it off; contributionPass says what else lets a write go.
  */
 function contributionWriteRefused(
   projectDir: string,
@@ -1064,16 +1117,26 @@ function contributionWriteRefused(
     const events = readAuditShardEvents(projectDir);
     const session = validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined);
     for (const target of contributions) {
-      const claim = claimContribution(projectDir, target, agentId, agentType, events, Date.now(), session);
+      const claimLetting = (letGo: string | null) =>
+        claimContribution(projectDir, target, agentId, agentType, events, Date.now(), session, letGo);
+      let claim = claimLetting(null);
       if (claim.ok) continue;
       const shown = toPosix(relative(projectDir, target));
+      const pass = contributionPass(projectDir, parsed, claim, agentType, events, { tool: toolName, target: shown, session });
+      if (pass !== null) {
+        claim = claimLetting(claim.holder.agentId);
+        if (claim.ok) {
+          pass();
+          continue;
+        }
+      }
       const who = claim.holder.agentType || agentType || "this collaborator";
       process.stderr.write(
         `"${shown}" holds the work of another dispatch of ${who}, ` +
-          `${claim.finished ? "which finished after this one was sent" : "which is still at work"}, ` +
+          `${claim.finished ? "which finished after this one was sent" : "which has not reported back"}, ` +
           "so this dispatch cannot replace it. Each dispatch keeps its own work. Stop and return without " +
-          "writing it. Send a collaborator again only after its earlier dispatch has returned; a file's " +
-          "size or time does not show that.\n",
+          "writing it. The collaborator can be sent again once that one has reported back (a file's size or " +
+          "time does not show that), or, in the chat that sent that one, after the person's next message there.\n",
       );
       recordGuardBlockedRow(projectDir, {
         eventType: "REVIEWER_SCOPE_BLOCKED",
