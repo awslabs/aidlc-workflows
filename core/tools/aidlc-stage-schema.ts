@@ -101,7 +101,8 @@ export interface StageFrontmatter {
   summary_confirmation?: "required" | "if-present";
   // when — structured activation predicate (plugin mechanism, Layer 4). A
   // single-key map; the one predicate is `producer-in-plan: <artifact-slug>`.
-  // Accepted for shape here; no engine pass evaluates it yet.
+  // Accepted for shape here; aidlc-graph.ts unmetProducerInPlan holds it
+  // against the plan.
   when?: { "producer-in-plan"?: string };
   // ars — composer screening prior: the frontmatter twin of one
   // tools/data/ars-priors.json stage entry, for stages that file does not name
@@ -172,10 +173,6 @@ export const RESERVED_KEYS: Readonly<Record<string, string>> = {
 };
 
 // Allowed predicate keys for the stage `when:` map (plugin mechanism, Layer 4).
-// Today only `producer-in-plan`. `when` is an active (shape-validated)
-// structured predicate that no engine pass evaluates yet (see the Activation
-// note in docs/reference/18-plugin-mechanism.md). Adding a predicate is one
-// entry here + one case in that pass when it lands.
 export const WHEN_PREDICATE_KEYS = ["producer-in-plan"] as const;
 
 // Composer screening prior a stage may carry in its own frontmatter (`ars:`).
@@ -483,7 +480,7 @@ export function validateStageFrontmatter(
 
   // when — optional structured activation predicate (Layer 4). When present: a
   // plain object with exactly one key from WHEN_PREDICATE_KEYS whose value is a
-  // non-empty artifact-slug string. Grid evaluation is a separate compile pass.
+  // non-empty artifact-slug string.
   if ("when" in o && o.when !== undefined) {
     const w = o.when;
     if (!isPlainObject(w)) {

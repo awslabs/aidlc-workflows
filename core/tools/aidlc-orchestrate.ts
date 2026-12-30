@@ -841,6 +841,7 @@ import {
   sameStageChanges,
   scopeSettingsOf,
   subgraphForScope,
+  unmetProducerInPlan,
 } from "./aidlc-graph.ts";
 // The plan for a request the person described in their own words is proposed
 // by the agent (planProposalDirective), never inferred here from keywords; the
@@ -9992,6 +9993,7 @@ function createPrintDirective(
     directive.narration += ` The folder "${name}" is not part of this work: its name ${repoNameProblem(name)}.`;
   }
   if (team !== null) directive.narration += ` ${team}`;
+  for (const line of unmetPlanInputLines(scope, flags.planChanges)) directive.narration += ` ${line}`;
   if (routedGuardPolicyNote) directive.narration += ` ${routedGuardPolicyNote}`;
   // Beside other work the chat still holds that work's conversation: the
   // person can start this one in a clean chat instead, said once, never as a
@@ -10190,6 +10192,15 @@ function runsReverseEngineering(scope: string, planChanges?: PlanChanges): boole
   const plannedStages = planned && planned.errors.length === 0 ? planned.stages : undefined;
   return plannedStages?.["reverse-engineering"] === "EXECUTE" ||
     loadScopeMapping()[scope]?.stages["reverse-engineering"] === "EXECUTE";
+}
+
+function unmetPlanInputLines(scope: string, planChanges?: PlanChanges): string[] {
+  const planned = planChanges ? planWithChanges(scope, planChanges) : null;
+  const stages = planned && planned.errors.length === 0 ? planned.stages : loadScopeMapping()[scope]?.stages;
+  if (!stages) return [];
+  return unmetProducerInPlan(loadGraph(), stages).map(({ stage, artifact }) =>
+    `${stageLabel(nodeForSlug(stage), stage) ?? stage} will run without ${artifact}, because nothing in this plan builds it.`
+  );
 }
 
 // How a step names the work already in progress: by the start of the request

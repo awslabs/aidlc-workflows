@@ -149,6 +149,7 @@ import {
   artifactFilename,
   headingKey,
   KNOWN_CODEKB_STAGES,
+  scopeGridStages,
 } from "./aidlc-artifact-vocabulary.ts";
 export {
   artifactFilename,
@@ -734,6 +735,7 @@ export interface StageEntry {
   consumes?: Array<{ artifact: string; required: boolean; conditional_on?: string }>;
   requires_stage?: string[];
   scopes?: string[];
+  when?: { "producer-in-plan"?: string };
   // Composer screening prior authored on the stage (the frontmatter twin of one
   // tools/data/ars-priors.json entry, for stages that file does not name -
   // plugin stages). Compiled verbatim; `aidlc-graph ars` reads it when the
@@ -35452,11 +35454,7 @@ function transposeScopeGridForMapping(stages: StageEntry[]): ScopeGridForMapping
   }
   const grid: ScopeGridForMapping = {};
   for (const scope of [...scopeNames].sort()) {
-    const stagesMap: Record<string, "EXECUTE" | "SKIP"> = {};
-    for (const stage of stages) {
-      stagesMap[stage.slug] = (stage.scopes ?? []).includes(scope) ? "EXECUTE" : "SKIP";
-    }
-    grid[scope] = { stages: stagesMap };
+    grid[scope] = { stages: scopeGridStages(stages, scope) };
   }
   return grid;
 }
@@ -36121,7 +36119,7 @@ export function parseStageFrontmatter(
   // Discover every top-level key in the frontmatter block. Passing
   // unknown keys through (rather than silently dropping them) is what
   // lets stage-schema.ts's validator reject reserved names like
-  // `when:` / `on_failure:` with target-release messages. Scalar keys
+  // `on_failure:` by name. Scalar keys
   // parse via scalarField, list keys via listField, and `consumes:`
   // goes through objectListField.
   const topLevelKeys = new Set<string>();

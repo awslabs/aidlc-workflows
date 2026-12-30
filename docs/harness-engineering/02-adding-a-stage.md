@@ -38,8 +38,9 @@ is a Developer Reference concern, not harness work. The reserved keys the spec
 already knows about (`on_failure`, `blocks_on`, `timeout`, `retry`) are listed
 in [Stage Definition](../reference/15-stage-definition.md) and rejected today;
 reaching for one means you've crossed the line into code. `when:` is different:
-the schema accepts and checks it, but nothing acts on it yet, so a stage with
-`when:` runs under its `scopes:` as if it were not there.
+the schema accepts it, and it never takes the stage off a plan; when no stage on
+the plan makes the input it names, the person is told at workflow start that the
+stage will run without it.
 
 ---
 
