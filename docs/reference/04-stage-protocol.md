@@ -509,7 +509,8 @@ short follow-up.
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again. When a long history does not fit the step, the oldest of it
-  is left out, never the newest reply. The note then names the files that hold
+  is left out, the newest reply only when it is over 8,000 characters and
+  cannot fit by itself. The note then names the files that hold
   the person's left-out messages, the ten longest when there are more, and sends
   the agent to the questions file for the answers already written; one line for
   the person says how many of their messages were left out and that they can
@@ -1484,7 +1485,8 @@ back to the decision made before it was fixed. A Redo row resets the list of
 each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Left open` for each
 current open finding the person approved without naming it, `Approved autonomously` for one
 Construction approved on its own, or `Changed after review` for one whose
-reviewed work changed after that review with no finished review since. One
+Location names a path that changed after that review with no finished review
+since (also one on a document in AI-DLC's own record, whose changes the list names only when the engine recorded the write, or whose Location names no file AI-DLC can find; every open finding when the change names no paths or more paths than it lists). One
 the approval names records what the person said instead: `Fix requested`
 (`--fix-finding <review-artifact>#R-NN`), `Accepted risk` (`--accept-finding`),
 `Rejected: <reason>` (`--reject-finding`) or, for one the reviewer marked
