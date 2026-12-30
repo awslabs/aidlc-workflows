@@ -138,6 +138,11 @@ describe("the builder is asked to compare", () => {
     ["Requirements Analysis done again at the lead's and approved", () => {
       const row = withOwnChange(refundsTakenInClone());
       writeFileSync(homeCopyOf(row.home), MONTHLY);
+      // The lead's step sends what was approved in a later second than the last text refunds was sent. A person's
+      // approval always is; this case can come to it within that second, so it waits until the second is over.
+      const second = () => new Date().toISOString().slice(0, 19);
+      const now = second();
+      while (second() === now) Bun.sleepSync(20);
       appendAuditEntry("GATE_APPROVED", { Stage: "requirements-analysis", "User Input": "Approve" }, row.home.dir);
       expect(said(stepAfter(row.home.dir, "lead-chat"))).toContain("on the plan now, for refunds");
       fetchRecords(row.alice);
