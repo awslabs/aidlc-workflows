@@ -4553,9 +4553,10 @@ function completionChecksHold(pd: string, stage: string, unit: string | undefine
 }
 
 // What moved since the last finished review of one Unit (or, with `unit` null,
-// of the stage), and whether the attempt's one recovery pass is spent. A Unit or
-// a stage whose reviewed work changed, whether the Guard Policy made its review
-// stale or kept it, gets the same one recovery pass.
+// of the stage), whether the attempt's one recovery pass is spent, and whether it
+// is free: something changed, no request waits for its verdict, and it is not
+// spent. A Unit or a stage whose reviewed work changed, whether the Guard Policy
+// made its review stale or kept it, gets the same one recovery pass.
 function reviewedWorkMoved(
   receipts: FreshReviewReceipts | null,
   attempt: ReviewAttemptAccounting,
@@ -4563,8 +4564,10 @@ function reviewedWorkMoved(
   unit: string | null,
   // A stage's review the person asks for stays theirs, so its row keeps their words.
   personAsked = false,
-): { source: boolean; artifact: boolean; changed: boolean; recoverySpent: boolean } {
-  if (receipts === null) return { source: false, artifact: false, changed: false, recoverySpent: attempt.recoverySpent };
+): { source: boolean; artifact: boolean; changed: boolean; recoverySpent: boolean; recoveryFree: boolean } {
+  if (receipts === null) {
+    return { source: false, artifact: false, changed: false, recoverySpent: attempt.recoverySpent, recoveryFree: false };
+  }
   const source = receipts.newestSourceUnit === unit && receipts.sourceStale;
   const artifact = unit !== null
     ? receipts.unitStale.has(unit) || receipts.acceptedChanges.some((change) => change.unit === unit)
@@ -4575,14 +4578,14 @@ function reviewedWorkMoved(
     receipts.unitSourceMoved.has(unit);
   const sourceRecoverySpent = source &&
     (receipts.sourceRecoverySpent || receipts.sourceStaleProgress?.recoverySpent === true);
+  const changed = process.env.AIDLC_SKIP_SOURCE_FRESHNESS !== "1" && (source || artifact || unitSource);
+  // The person's approval of the Unit or a new attempt they start for it
+  // since its re-check opens a fresh one (unitRecheckReopened says where).
+  const recoverySpent = !(unit !== null && receipts.unitRecheckReopened.has(unit)) &&
+    (attempt.recoverySpent || sourceRecoverySpent);
   return {
-    source,
-    artifact,
-    changed: process.env.AIDLC_SKIP_SOURCE_FRESHNESS !== "1" && (source || artifact || unitSource),
-    // The person's approval of the Unit or a new attempt they start for it
-    // since its re-check opens a fresh one (unitRecheckReopened says where).
-    recoverySpent: !(unit !== null && receipts.unitRecheckReopened.has(unit)) &&
-      (attempt.recoverySpent || sourceRecoverySpent),
+    source, artifact, changed, recoverySpent,
+    recoveryFree: changed && attempt.pendingIterations.size === 0 && !recoverySpent,
   };
 }
 
@@ -4599,8 +4602,7 @@ export function unitRecoveryReviewFree(
     pd, reviewAttemptWindow(pd, state, stage), state, stage, stage.reviewer as string, unit, undefined,
     { eventFilter: (row) => reviewAttemptEventMatchesCurrentClaim(pd, state, unit, row) },
   );
-  const moved = reviewedWorkMoved(receipts, attempt, state, unit);
-  return moved.changed && attempt.pendingIterations.size === 0 && !moved.recoverySpent;
+  return reviewedWorkMoved(receipts, attempt, state, unit).recoveryFree;
 }
 
 function handleReview(args: string[]): void {
@@ -5481,11 +5483,7 @@ function handleReview(args: string[]): void {
           emitAudit(pd, "REVIEW_REQUESTED", fields, intent, space);
           return;
         }
-        const recoveryEligible =
-          budget !== null &&
-          scopeStale &&
-          attempt.pendingIterations.size === 0 &&
-          !recoverySpent;
+        const recoveryEligible = budget !== null && scopeStale && moved.recoveryFree;
         if (recoverySpent && changeAccepted() && boundStands()) refuseChangeAccepted(personAskedRetry());
         // A pending request comes before the budget and the recovery slot: the
         // stage is waiting on its verdict, not out of passes. Saying "include the
