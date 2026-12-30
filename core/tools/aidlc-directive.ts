@@ -1468,8 +1468,8 @@ const KNOWN_FIELDS_BY_KIND: Readonly<Record<DirectiveKind, readonly string[]>> =
 // person's own edit was called stray and their redo question answered for them.
 // A rule that rides inside the step is followed. So a field the agent must pass
 // on to the person, and a step the agent got stuck on, carry one sentence for
-// the agent beside it. Errors carry none but the step on a yes to what their
-// message offers: many are the agent's to repair, and said word for word they
+// the agent beside it. Errors carry none of their own but the step on a yes to
+// what they offer: many are the agent's to repair, and said word for word they
 // would put the engine's words in front of the person.
 //
 // The same seam carries every branch the skill rows used to make on a field
