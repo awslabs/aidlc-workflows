@@ -1001,10 +1001,13 @@ function delegatePluginSyncGate(artifact: string): GateResult {
   try {
     const registry = join(fixture, "installed_plugins.json");
     const settings = join(fixture, "settings.json");
+    // Plugin sync runs only in an AI-DLC project; a spaces folder is the least that makes one.
+    const project = join(fixture, "project");
+    mkdirSync(join(project, "aidlc", "spaces"), { recursive: true });
     writeFileSync(registry, '{"version":2,"plugins":{}}\n');
     writeFileSync(settings, '{"enabledPlugins":{}}\n');
     const result = run(artifact, ["engine", "plugin", "sync"], {
-      cwd: standaloneGateCwd(),
+      cwd: project,
       env: {
         ...process.env,
         AIDLC_HARNESS_DIR: ".claude",
@@ -1031,6 +1034,49 @@ function delegatePluginSyncGate(artifact: string): GateResult {
     );
   } finally {
     rmSync(fixture, { recursive: true, force: true });
+  }
+}
+
+// A plugin author on the native install validates and builds with the compiled
+// aidlc alone, from the plugin's own folder outside any project, so the bundled
+// compose template and core names come from the runtime staged beside the
+// artifact. The runtime-root variables would point it at a developer's tree.
+function pluginAuthoringGate(artifact: string): GateResult {
+  const root = mkdtempSync(join(tmpdir(), "aidlc-binary-plugin-authoring-"));
+  const pluginRoot = join(root, "test-pro");
+  try {
+    cpSync(join(REPO_ROOT, "plugins", "test-pro"), pluginRoot, { recursive: true });
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of [
+      "AIDLC_RUNTIME_ROOT", "AIDLC_RUNTIME_HARNESS_ROOT", "AIDLC_HARNESS_DIR", "AIDLC_HARNESS_NAME",
+      "AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR",
+    ]) delete env[name];
+    const steps = [
+      { args: ["plugin", "validate"], done: "Plugin validation: VALID" },
+      ...runtimeDistributions().map((harness) => ({
+        args: ["plugin", "build", harness, join(root, "out", harness)],
+        done: "Plugin build: COMPLETE",
+      })),
+    ];
+    let last: CommandResult | null = null;
+    for (const step of steps) {
+      last = run(artifact, step.args, { cwd: pluginRoot, env, timeoutMs: DEFAULT_SUBPROCESS_TIMEOUT_MS });
+      const output = `${last.stdout}\n${last.stderr}`;
+      if (last.error || last.status !== 0 || !output.includes(step.done) || /\/\$bunfs\//.test(output)) {
+        return commandGate("plugin-authoring", last, false, {
+          expected: step.done,
+          actual: output.split(/\r?\n/).find((line) => /ERROR|FAILED|\$bunfs/.test(line)) ?? output.trim(),
+          detail: `aidlc ${step.args.join(" ")} from a plugin folder outside any project`,
+        });
+      }
+    }
+    return commandGate("plugin-authoring", last!, true, {
+      expected: "validate VALID, build COMPLETE for every harness",
+      actual: "validate VALID, build COMPLETE for every harness",
+      detail: `validated and built test-pro for ${runtimeDistributions().join(", ")}`,
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
@@ -1084,7 +1130,10 @@ function realPluginSyncGate(artifact: string): GateResult {
       "real-plugin-sync",
       result,
       result.status === 0 &&
-        result.stdout.trim() === "plugin sync complete: 1 plugin(s)" &&
+        // test-pro ships rules, so sync says once where they went.
+        result.stdout.trim().split("\n")[0] === "plugin sync complete: 1 plugin(s)" &&
+        readFileSync(join(project, "aidlc", "spaces", "default", "memory", "team.md"), "utf-8")
+          .includes("## Rules from the test-pro plugin") &&
         existsSync(composedStage) &&
         graphContainsPlugin &&
         !existsSync(composeDrops) &&
@@ -2502,6 +2551,7 @@ function buildTarget(target: TargetConfig): TargetResult {
     result.gates.push(pluginSelectGate(actual.artifact));
     result.gates.push(delegatePluginSyncGate(actual.artifact));
     result.gates.push(realPluginSyncGate(actual.artifact));
+    result.gates.push(pluginAuthoringGate(actual.artifact));
     result.gates.push(conductorPersonaGate(actual.artifact));
     result.gates.push(workspaceFlagsGate(actual.artifact));
     result.gates.push(boltReentryGate(actual.artifact));
@@ -2514,8 +2564,8 @@ function buildTarget(target: TargetConfig): TargetResult {
       "pathless-next-env-scope",
       ["engine", "orchestrate", "next"],
       { AWS_AIDLC_DEFAULT_SCOPE: "feature" },
-      "error",
-      "No workflow state found",
+      "print",
+      "Nothing is in progress here yet",
     ));
     result.gates.push(pathlessOrchestrateGate(
       actual.artifact,

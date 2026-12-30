@@ -1,5 +1,6 @@
 // covers: function:switchesOff, function:switchOffLine, function:switchesOffLines, function:switchOffNotices
-// covers: function:recordSwitchChange, function:clearSwitchCommand, function:latestPersonTurn, function:personSpokeSinceGate
+// covers: function:recordSwitchChange, function:clearSwitchCommand, function:backOnInstruction, function:backOnInstructions
+// covers: hook:aidlc-session-start, function:withAgentNotes
 // covers: function:PERSON_CHECK_SWITCHES, function:PERSON_CHECK_SWITCH_LABELS
 // covers: function:killSwitchSource, function:isKillSwitchSource
 //
@@ -11,7 +12,8 @@
 // since when, how it was set, and the one phrase that turns it back on. The
 // engine's next directive says it once per change; every session start says it
 // while it stays off; `config flags --show` and the doctor Flags row always do.
-// Whether a person's chat turn stood behind the change decides only the words.
+// Whether the command named the message the person asked in decides only the
+// words.
 
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -28,9 +30,11 @@ import {
 } from "../harness/fixtures.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { flagsDoctorCheck } from "../../dist/claude/.claude/tools/aidlc-config-diagnostics.ts";
+import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
-  latestPersonTurn,
-  personSpokeSinceGate,
+  auditBlockField,
+  personsWordsText,
+  readAuditShardEvents,
   resolveProjectFlag,
   STOP_HOOK_PROBE_ENV,
   stateFilePath,
@@ -152,8 +156,31 @@ function says(proj: string, prompt: string): void {
   expect(result.status, result.stderr).toBe(0);
 }
 
+// The person's own shell: both ends a terminal, no chat bound to it, and none of
+// the marks an agent's host puts on the commands it runs (the runner's own
+// environment may carry its host's), as commandAtPersonsTerminal reads it.
+function ownTerminal(): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { AIDLC_TEST_CONFIG_TTY: "1", TERM_PROGRAM: undefined };
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|OPENCODE|COPILOT_|VSCODE_)/i.test(key)) env[key] = undefined;
+  }
+  return env;
+}
+
 function flags(proj: string, ...args: string[]) {
   const result = dispatch(proj, ["config", "flags", "--project-dir", proj, ...args]);
+  invalidateSettingsCache();
+  return result;
+}
+
+// The agent's command from the chat, naming the message the person asked in.
+function flagsAsked(proj: string, ...args: string[]) {
+  const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+  const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+  expect(id).not.toBeNull();
+  const result = dispatch(proj, ["config", "flags", "--project-dir", proj, ...args, "--message", id as string], undefined, {
+    AIDLC_SESSION_OVERRIDE: SESSION,
+  });
   invalidateSettingsCache();
   return result;
 }
@@ -185,16 +212,16 @@ function writeLocal(proj: string, bypasses: string[]): string {
   return path;
 }
 
-const recordFile = (proj: string) => join(proj, "aidlc", ".aidlc-sessions", "recorded-switches.json");
+const recordFile = (proj: string) => join(proj, "aidlc", ".aidlc-engine", "sessions", "recorded-switches.json");
 
 describe("a check switched off for the project is always said, never refused", () => {
   test("asked for in the chat: off at once, and the person hears their own words", () => {
     const proj = installedProject();
     says(proj, ASKED);
-    expect(personSpokeSinceGate(proj)).toBe(true);
-    expect(latestPersonTurn(proj)?.words).toBe(ASKED);
+    const kept = listMessages(proj).at(-1)?.words ?? null;
+    expect(kept && personsWordsText(kept)).toBe(ASKED);
 
-    const recorded = flags(proj, "--bypass", NAME, "--local", "--yes");
+    const recorded = flagsAsked(proj, "--bypass", NAME, "--local", "--yes");
     expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
     expect(recorded.stdout).toContain(OFF);
     expect(recorded.stdout).toContain(FROM_CHAT);
@@ -248,7 +275,7 @@ describe("a check switched off for the project is always said, never refused", (
     const proj = installedProject();
     const long = `turn the review freeze check off ${"and keep going ".repeat(40)}`;
     says(proj, long);
-    const recorded = flags(proj, "--bypass", NAME, "--local", "--yes");
+    const recorded = flagsAsked(proj, "--bypass", NAME, "--local", "--yes");
     expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
     expect(recorded.stdout).toMatch(/because you said: "turn the review freeze check off and keep going [^"]*\.\.\."/);
     const [entry] = JSON.parse(readFileSync(recordFile(proj), "utf-8")).switches as Array<{ words: string }>;
@@ -318,15 +345,22 @@ describe("a check switched off for the project is always said, never refused", (
     expect(flags(proj, "--bypass", NAME, "--local", "--yes").status).toBe(0);
     const local = flags(proj, "--clear-bypass", NAME, "--local", "--yes");
     expect(local.status, local.stdout + local.stderr).toBe(0);
-    expect(local.stdout).toContain(`${NAME} is still recorded in aidlc.settings.json, so it stays on.`);
-    expect(local.stdout).not.toContain(`${FREEZE} is still off`);
+    expect(local.stdout).toContain(`${FREEZE} is still off: the switch is recorded in aidlc.settings.json.`);
+    expect(local.stdout.split(`${FREEZE} is still off`)).toHaveLength(2);
     expect(local.stdout).not.toContain("is on again");
     expect(resolveProjectFlag(NAME, NONE, proj)).toBe("1");
 
-    // The way back the notice names clears every file that records it.
+    // The way back the notice names, typed at the person's own terminal, clears
+    // every file that records it.
     expect(flags(proj, "--bypass", NAME, "--local", "--yes").status).toBe(0);
     const wayBack = clearSwitchCommand(NAME);
-    const back = flags(proj, ...wayBack.slice(wayBack.indexOf(" config flags ") + " config flags ".length).split(" "));
+    const back = dispatch(
+      proj,
+      ["config", "flags", "--project-dir", proj, ...wayBack.slice(wayBack.indexOf(" config flags ") + " config flags ".length).split(" ")],
+      undefined,
+      ownTerminal(),
+    );
+    invalidateSettingsCache();
     expect(back.status, back.stdout + back.stderr).toBe(0);
     expect(back.stdout).toContain("The review freeze check is on again for this project.");
     expect(back.stdout.match(/is on again/g)).toHaveLength(1);
@@ -382,7 +416,9 @@ describe("a check switched off for the project is always said, never refused", (
 
   test("switches that take no decision from the person, and ones the environment decides, stay quiet", () => {
     const proj = project();
-    writeLocal(proj, ["AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING"]);
+    writeLocal(proj, [
+      "AIDLC_DISABLE_COLLABORATORS", "AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING",
+    ]);
     expect(switchesOffLines(proj, NONE)).toEqual([]);
     writeLocal(proj, [NAME]);
     expect(switchesOffLines(proj, { [NAME]: "1" })).toEqual([]);
@@ -395,13 +431,15 @@ describe("a check switched off for the project is always said, never refused", (
       expect(settingPurpose(PERSON_CHECK_SWITCH_LABELS[name] ?? name), name).not.toBe("");
     }
     expect(RECORDABLE_PROJECT_BYPASSES.filter((name) => PERSON_CHECK_SWITCH_LABELS[name] === undefined).sort())
-      .toEqual(["AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING"]);
+      .toEqual([
+        "AIDLC_DISABLE_COLLABORATORS", "AIDLC_DISABLE_LEARNINGS", "AIDLC_DISABLE_SENSORS", "AIDLC_DISABLE_USAGE_TRACKING",
+      ]);
   });
 
   test("a damaged record changes only the words, never whether the switch counts", () => {
     const proj = project();
     writeLocal(proj, [NAME]);
-    mkdirSync(join(proj, "aidlc", ".aidlc-sessions"), { recursive: true });
+    mkdirSync(join(proj, "aidlc", ".aidlc-engine", "sessions"), { recursive: true });
     writeFileSync(recordFile(proj), "{ not json");
     expect(resolveProjectFlag(NAME, NONE, proj)).toBe("1");
     expect(switchesOffLines(proj, NONE)[0]).not.toContain(NOT_FROM_CHAT);
@@ -461,6 +499,74 @@ describe("a check switched off for the project is always said, never refused", (
   });
 });
 
+// The person heard the check is off "for this project", so "turn it back on for
+// this project" built into `--project` (the shared file) found nothing to clear,
+// and one chat stopped to ask them again (nightly t-journey-check-off-on.sdk, 4
+// of 4 legs). The agent is handed the one command that turns the check back on
+// from a chat, beside the line it says, and the line stays as it is.
+const BACK_ON = `config flags --clear-bypass ${NAME} --yes`;
+const BACK_ON_RUN = /run exactly this command: (.+? config flags --clear-bypass \S+ --yes), and say what it prints in place of that line\./;
+
+describe("turning a check back on from the chat: the agent is handed the command, the person keeps their line", () => {
+  test("a new chat: the command follows the lines, and run from the chat it turns the check back on", () => {
+    const proj = installedProject();
+    says(proj, ASKED);
+    expect(flagsAsked(proj, "--bypass", NAME, "--local", "--yes").status).toBe(0);
+    const context = sessionStart(proj);
+    const block = context.slice(context.indexOf("CHECKS SWITCHED OFF")).split("\n");
+    expect(block[0]).toContain('say each "- " line to the user once, word for word');
+    // A chat that opens with the request has made the line untrue (live: 3 of
+    // 3 read it out after the check was on again, until the header said so).
+    expect(block[0]).toContain("unless that reply turns its check back on: then say what the command printed instead.");
+    // The lines it says are the "- " lines right under the header; the
+    // instruction is the line after them.
+    const said = block.slice(1, block.findIndex((line, at) => at > 0 && !line.startsWith("- ")));
+    expect(said).toHaveLength(1);
+    expect(said[0]).toStartWith(`- ${OFF}`);
+    expect(said[0]).toContain(FROM_CHAT);
+    expect(said[0]).toEndWith(OFFER);
+    expect(said[0]).not.toContain("--clear-bypass");
+    const instruction = block[1 + said.length];
+    expect(instruction, context).toStartWith("If the person wants the review freeze check back on for this project");
+    expect(instruction).not.toMatch(/ --(?:project|local|global)\b(?!-dir)/);
+    const command = BACK_ON_RUN.exec(instruction)?.[1] ?? "";
+    expect(command).toEndWith(BACK_ON);
+
+    const back = flags(proj, ...command.slice(command.indexOf(" config flags ") + " config flags ".length).split(" "));
+    expect(back.status, back.stdout + back.stderr).toBe(0);
+    expect(back.stdout).toContain("The review freeze check is on again for this project.");
+    expect(resolveProjectFlag(NAME, NONE, proj)).toBeUndefined();
+    expect(sessionStart(proj)).not.toContain("CHECKS SWITCHED OFF");
+  });
+
+  test("kept off by the project's shared file: the line offers nothing, so no command is handed", () => {
+    const proj = installedProject();
+    expect(flags(proj, "--bypass", NAME, "--project", "--yes").status).toBe(0);
+    const context = sessionStart(proj);
+    expect(context).toContain(OFF);
+    expect(context).toContain("Changing that file changes it.");
+    expect(context).not.toContain(OFFER);
+    expect(context).not.toContain("--clear-bypass");
+  });
+
+  test("the engine's next step: the same command rides its note, once, beside the unchanged line", () => {
+    const proj = project();
+    writeLocal(proj, [NAME]);
+    const first = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: quietEnv() });
+    expect(first.status, first.out).toBe(0);
+    const step = first.directive as { change_notices?: string[]; change_notices_note?: string };
+    const line = (step.change_notices ?? []).find((notice) => notice.startsWith(OFF)) ?? "";
+    expect(line, first.out).toEndWith(OFFER);
+    expect(line).not.toContain("--clear-bypass");
+    expect(step.change_notices_note).toStartWith("Say each notice listed beside this note to the person once, as written");
+    expect(BACK_ON_RUN.exec(step.change_notices_note ?? "")?.[1]).toEndWith(BACK_ON);
+
+    const second = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: quietEnv() });
+    expect(second.status, second.out).toBe(0);
+    expect((second.directive as { change_notices_note?: string }).change_notices_note ?? "").not.toContain("--clear-bypass");
+  });
+});
+
 // The directive and session start are the channels each harness shows: the
 // engine's own output, and the context its session-start adapter returns.
 describe("the line reaches the person on every harness", () => {
@@ -502,6 +608,10 @@ describe("the line reaches the person on every harness", () => {
       expect(started.status, started.stderr).toBe(0);
       expect(started.stdout, started.stderr).toContain(OFF);
       expect(started.stdout).not.toContain(NOT_FROM_CHAT);
+      // The way back for a yes, spelled for this harness's own tools.
+      expect(started.stdout).toContain(`${harness.dir}/tools/aidlc.ts ${BACK_ON}`);
+      expect((next.directive as { change_notices_note?: string }).change_notices_note ?? "")
+        .toContain(`${harness.dir}/tools/aidlc.ts ${BACK_ON}`);
     });
   }
 });

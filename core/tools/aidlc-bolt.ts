@@ -37,12 +37,15 @@
 // the sibling primitives already own (Bolt Refs, Worktree Path) — this is
 // the t48 emitter-pairing rule.
 
+import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { LONG_SUBPROCESS_TIMEOUT_MS, EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import { proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
+import { AUTONOMY_CHOICE_TYPE, openSlotQuestionId, QUESTION_ID_FIELD, QUESTION_TYPE_FIELD } from "./aidlc-questions.ts";
 import {
   asksForHelp,
   boltAbortedFields,
@@ -51,12 +54,11 @@ import {
   emitError,
   errorMessage,
   claimAttemptFields,
+  findStageBySlug,
   getField,
   holdsAuditLock,
-  commandTurnHint,
   humanPresenceGuardDisabled,
   keepActiveDirectiveOverAutonomyWrite,
-  personSpokeSinceGate,
   readAuditShardEvents,
   recordHookDrop,
   unattendedHumanPresenceHint,
@@ -85,7 +87,9 @@ import {
   printUsageAndExit,
   resolveInvokingSessionId,
 } from "./aidlc-lib.js";
-import { aidlcDispatcherInvocation, compiledExecutable, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
+import { isReadOnlyEngineProbe } from "./aidlc-locks.ts";
+import { chatTookStepHere, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
+import { aidlcDispatcherInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
 import { type EngineInvocation, renderEngineInvocation } from "./aidlc-guard-operation.ts";
 import {
   askConstructionCheckpoint,
@@ -93,8 +97,13 @@ import {
   rejectConstructionCheckpoint,
   resolveConstructionCheckpoint,
   verifyConstructionCheckpoint,
+  type ApprovalFindingDispositions,
   type ConstructionCheckpointKind,
+  type RejectedFindingDispositions,
 } from "./aidlc-construction-checkpoints.ts";
+import {
+  approvalDispositionField, rejectedFindingDispositionField, REVIEW_FINDING_DISPOSITIONS_FIELD,
+} from "./aidlc-review-brief.ts";
 import {
   askSwarmCheckpoint,
   approveSwarmCheckpoint,
@@ -208,7 +217,7 @@ function spawnSibling(
   } else {
     command = [
       process.execPath,
-      fileURLToPath(new URL(`./${toolName}`, import.meta.url)),
+      ...bunLaunchFlags(), fileURLToPath(new URL(`./${toolName}`, import.meta.url)),
       "--project-dir",
       pd,
       ...subargs,
@@ -246,6 +255,18 @@ function parseFlags(args: string[]): Record<string, string> {
     i++;
   }
   return flags;
+}
+
+// Every value of a flag given once per item, in order; parseFlags, which runs
+// first and checks each flag has a value, keeps only the last.
+function flagValues(args: string[], name: string): string[] {
+  const values: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (!args[i].startsWith("--")) continue;
+    if (args[i] === `--${name}`) values.push(args[i + 1]);
+    i++;
+  }
+  return values;
 }
 
 function latestWorktreeCreationFields(
@@ -690,7 +711,7 @@ function handleComplete(args: string[]): void {
         "complete-merge",
         flags.slug,
         "merge-held",
-        `Merge held by HOLD-MERGE invariant; resolve the failed-sibling halt-and-ask sequence and run \`aidlc-bolt release-merge --slug ${flags.slug}\` before retrying.`
+        `Merge held by HOLD-MERGE invariant; resolve the failed-sibling halt-and-ask sequence and run \`${aidlcDispatcherInvocation("bolt release-merge")} --slug ${flags.slug}\` before retrying.`
       );
     }
   }
@@ -1050,7 +1071,7 @@ function setMergeHeld(pd: string, slug: string, held: boolean, intent?: string, 
   const forked = forkedState(pd, slug, intent, space);
   if (!forked) {
     error(
-      `No per-Bolt forked state file for slug "${slug}" — was \`aidlc-bolt start --worktree --slug ${slug}\` run?`
+      `No per-Bolt forked state file for slug "${slug}" - was \`${aidlcDispatcherInvocation("bolt start")} --worktree --slug ${slug}\` run?`
     );
   }
   const content = readFileSync(forked.statePath, "utf-8");
@@ -1089,10 +1110,11 @@ function setMergeHeld(pd: string, slug: string, held: boolean, intent?: string, 
 //                                  --reason <enum> --defaults <text>
 //
 // Wires the three MERGE_DISPATCH_* events by emitting via `emitAudit` per
-// event variant. The conductor's Unit merge-back (per
-// stage-protocol-construction.md) brackets each aidlc-pipeline-deploy-agent
-// dispatch: pre-call INVOKED, post-call RETURNED on successful parse,
-// FALLBACK on timeout/malformed-YAML.
+// event variant. The conductor brackets each aidlc-pipeline-deploy-agent
+// merge-strategy dispatch: pre-call INVOKED, post-call RETURNED on successful
+// parse, FALLBACK on timeout/malformed-YAML. A pinned Unit's merge gate reads
+// none of them: its strategy and target are the pin's (aidlc-unit.ts
+// pinnedMergeGate).
 //
 // Emit-only contract: no state mutation, no spawn. Pure audit emission so
 // doctor can reconcile orphan INVOKED rows (slug + timestamp window).
@@ -1234,22 +1256,26 @@ function handleSetAutonomy(args: string[]): void {
       );
     }
     // Human-presence guard on ESCALATION only. Switching to autonomous is the
-    // human's ladder-prompt grant and consumes that turn through the emitted
-    // AUTONOMY_MODE_SET row. De-escalation restores gates without presence.
-    // The approval given in the same message ("approve the plan, and run on
-    // its own from here") leaves the rest of it standing, as for the switches.
-    if (
-      flags.mode === "autonomous" &&
-      !humanPresenceGuardDisabled() &&
-      !personSpokeSinceGate(pd, { replies: true, outlivesApproval: true })
-    ) {
-      error(
-        "Refusing to switch Construction to autonomous: no reply from the person is on record since " +
-          "the last gate resolution, and autonomous mode is granted only by their answer to the ladder " +
-          "prompt (it waives every later gate, so the grant itself needs their reply). Run it after " +
-          "they choose it. Do not log the ladder choice via aidlc-log answer; the choice is recorded " +
-          `by set-autonomy itself.${commandTurnHint(pd)}${unattendedHumanPresenceHint(pd)}`,
-      );
+    // person's grant: the agent names the message they chose it in (--message),
+    // proved, and the AUTONOMY_MODE_SET row uses it up. De-escalation restores
+    // gates without presence. The approval given in the same message ("approve
+    // the plan, and run on its own from here") leaves the rest of it standing,
+    // as for the switches.
+    let grantedBy: string | undefined;
+    if (flags.mode === "autonomous" && !humanPresenceGuardDisabled()) {
+      if (flags.message !== undefined) {
+        const proof = proveMessage(pd, flags.message, "request", { request: true });
+        if ("refusal" in proof) error(proof.refusal);
+        grantedBy = proof.message.id;
+      } else {
+        error(
+          "Refusing to switch Construction to autonomous: it waives every later gate, so it is granted only by the " +
+            "person's answer to the ladder prompt, named with --message <id>. " +
+            requestMessageStep(pd, "Run it with --message <id> after they choose it.") +
+            ` Do not log the ladder choice via ${aidlcDispatcherInvocation("log answer")}; the choice is recorded by set-autonomy itself.` +
+            unattendedHumanPresenceHint(pd),
+        );
+      }
     }
 
     // Validate state-file shape before the audit-first mutation.
@@ -1276,9 +1302,13 @@ function handleSetAutonomy(args: string[]): void {
       error(`State update failed: ${errorMessage(e)}`);
     }
 
+    // The answer to the engine's autonomy offer, when one is open, names it.
+    const offer = openSlotQuestionId(pd, { type: AUTONOMY_CHOICE_TYPE });
     try {
       emitAudit(pd, "AUTONOMY_MODE_SET", {
         Mode: flags.mode,
+        ...(grantedBy !== undefined ? { "Message Id": grantedBy } : {}),
+        ...(offer !== null ? { [QUESTION_ID_FIELD]: offer, [QUESTION_TYPE_FIELD]: AUTONOMY_CHOICE_TYPE } : {}),
       });
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
@@ -1327,18 +1357,85 @@ function checkpointSession(pd: string, flagged: string | undefined, required: bo
 const CHECKPOINT_KINDS: readonly ConstructionCheckpointKind[] = ["unit", "skeleton"];
 const CHECKPOINT_ACTIONS: readonly string[] = ["status", "ask", "verify", "approve", "reject"];
 const SWARM_CHECKPOINT_ACTIONS: readonly string[] = ["status", "ask", "approve", "reject"];
+const FINDING_FLAGS_USAGE = "--fix-finding and --accept-finding <review-artifact>#R-NN (approve), --reject-finding and " +
+  "--reopen-finding <review-artifact>#R-NN=<the person's reason> (approve or reject), once per finding";
+const CHECKPOINT_FLAGS: readonly string[] = [
+  "unit", "kind", "action", "session", "user-input", "reason", "message", "timeout-ms", "over-unfinished-review",
+  "over-failed-check", "fix-finding", "accept-finding", "reject-finding", "reopen-finding",
+];
+const SWARM_CHECKPOINT_FLAGS: readonly string[] = [
+  "batch", "units", "action", "session", "user-input", "reason", "message", "fix-finding", "accept-finding",
+  "reject-finding", "reopen-finding",
+];
 
-function handleCheckpoint(args: string[]): void {
+// A flag a checkpoint does not take is refused before anything is recorded:
+// dropped, a misspelled --fix-finding would record the finding as left open,
+// and the corrected retry still takes the person's reply.
+function refuseUnknownFlags(command: string, flags: Record<string, string>, accepted: readonly string[]): void {
+  const unknown = Object.keys(flags).find((name) => !accepted.includes(name));
+  if (unknown !== undefined) {
+    error(`${command} does not accept "--${unknown}". It accepts ${accepted.map((name) => `--${name}`).join(", ")}.`);
+  }
+}
+
+// A checkpoint's approval records the open review findings of the stages and
+// Units it covers, through the review ledger's writer: what the person said of
+// each one they named (the four finding flags), as at a stage's gate.
+function checkpointFindingDispositions(pd: string, args: string[]): ApprovalFindingDispositions {
+  const named = {
+    fix: flagValues(args, "fix-finding"),
+    accept: flagValues(args, "accept-finding"),
+    reject: flagValues(args, "reject-finding"),
+    reopen: flagValues(args, "reopen-finding"),
+  };
+  return (stages, units, decider): Record<string, string> => {
+    const field = approvalDispositionField(
+      pd, stages.flatMap((slug) => findStageBySlug(slug) ?? []), units, decider, named,
+    );
+    return field === undefined ? {} : { [REVIEW_FINDING_DISPOSITIONS_FIELD]: field };
+  };
+}
+
+// A checkpoint's Request Changes records the findings the person rejected
+// (--reject-finding) or said are not fixed (--reopen-finding), as at a stage's gate.
+function checkpointRejectedFindings(pd: string, args: string[]): RejectedFindingDispositions {
+  const rejected = flagValues(args, "reject-finding");
+  const reopened = flagValues(args, "reopen-finding");
+  return (stages, units): Record<string, string> => {
+    const field = rejectedFindingDispositionField(
+      pd, stages.flatMap((slug) => findStageBySlug(slug) ?? []), rejected, units, reopened,
+    );
+    return field === undefined ? {} : { [REVIEW_FINDING_DISPOSITIONS_FIELD]: field };
+  };
+}
+
+async function handleCheckpoint(args: string[]): Promise<void> {
   // The person said to approve the Unit as it is over a review that did not
   // finish; verify reads it, and the engine checks their words are on record.
   const overUnfinishedReview = args.includes("--over-unfinished-review");
-  const flags = parseFlags(args.filter((arg) => arg !== "--over-unfinished-review"));
+  // The same over the Unit's check that did not pass.
+  const overFailedCheck = args.includes("--over-failed-check");
+  // The person's Override at a blocking check on the Unit, retried as the refusal names it.
+  const overrideBlockingSensors = args.includes("--override-blocking-sensors");
+  const flagArgs = args.filter((arg) =>
+    arg !== "--over-unfinished-review" && arg !== "--over-failed-check" && arg !== "--override-blocking-sensors");
+  const flags = parseFlags(flagArgs);
+  if (overrideBlockingSensors && flags.action !== "verify") {
+    error("checkpoint --override-blocking-sensors goes with --action verify.");
+  }
   if (overUnfinishedReview && flags.action !== "verify") {
     error("checkpoint --over-unfinished-review goes with --action verify.");
+  }
+  if (overFailedCheck && flags.action !== "verify") {
+    error("checkpoint --over-failed-check goes with --action verify.");
+  }
+  if (flags["timeout-ms"] !== undefined && flags.action !== "verify") {
+    error("checkpoint --timeout-ms goes with --action verify.");
   }
   if (flags["check-cmd"] !== undefined) {
     error("checkpoint no longer accepts --check-cmd. " + verificationCommandRecovery() + " Run checkpoint --action verify without --check-cmd.");
   }
+  refuseUnknownFlags("checkpoint", flags, CHECKPOINT_FLAGS);
   if (!flags.unit) error("checkpoint requires --unit <name>");
   const kind = flags.kind ?? "unit";
   const checkpointKind = CHECKPOINT_KINDS.find((known) => known === kind);
@@ -1346,38 +1443,62 @@ function handleCheckpoint(args: string[]): void {
     error(`checkpoint --kind must be ${CHECKPOINT_KINDS.join(" or ")}`);
   }
   const pd = resolveProjectDir(projectDir);
+  // A checkpoint decision is the chat's step on the work; its status is a read.
+  if ((flags.action ?? "status") !== "status") chatTookStepHere(pd);
   let result: ReturnType<typeof resolveConstructionCheckpoint>;
+  let asked: string | null = null;
   switch (flags.action ?? "status") {
     case "status":
       result = resolveConstructionCheckpoint(pd, flags.unit, checkpointKind);
       break;
     case "ask":
-      result = askConstructionCheckpoint(pd, flags.unit, checkpointKind, checkpointSession(pd, flags.session, true));
+      asked = checkpointSession(pd, flags.session, true);
+      result = askConstructionCheckpoint(pd, flags.unit, checkpointKind, asked);
       break;
     case "verify":
-      result = verifyConstructionCheckpoint(
-        pd, flags.unit, checkpointKind, { overUnfinishedReview },
+      result = await verifyConstructionCheckpoint(
+        pd, flags.unit, checkpointKind, {
+          overUnfinishedReview, overFailedCheck, message: flags.message,
+          overrideBlockingSensors, userInput: flags["user-input"],
+          timeoutMs: flags["timeout-ms"] === undefined ? undefined : Number(flags["timeout-ms"]),
+        },
       );
       break;
     case "approve":
       result = approveConstructionCheckpoint(
         pd, flags.unit, checkpointKind, flags["user-input"], checkpointSession(pd, flags.session, flags["user-input"] !== undefined),
+        checkpointFindingDispositions(pd, flagArgs), flags.message,
       );
       break;
     case "reject":
       result = rejectConstructionCheckpoint(
         pd, flags.unit, checkpointKind, flags["user-input"] ?? "", flags.reason ?? "", checkpointSession(pd, flags.session, true),
+        flags.message, checkpointRejectedFindings(pd, flagArgs),
       );
       break;
     default:
       error(`checkpoint --action must be one of: ${CHECKPOINT_ACTIONS.join(", ")}`);
   }
   console.log(JSON.stringify(result));
-  if (flags.action === "verify" && !result.verified) process.exitCode = 1;
+  if (flags.action === "verify" && !result.verified && !result.check_not_passed) process.exitCode = 1;
+  // The checkpoint's question ends the turn: where a hook shows the lines kept
+  // for the reply, the shell hook after this call shows them, above its box.
+  // When the person's reply is already in, no box opens, and the lines wait for
+  // the next question, the gate's box or the turn's end, as they do when this
+  // cannot be read.
+  if (asked !== null && !("earlier_reply" in result) && !isReadOnlyEngineProbe()) {
+    try {
+      const { gateNoticesInBox } = await import("./aidlc-plan-approval-ask.ts");
+      if (gateNoticesInBox(pd)) showReplyLinesWithThisCall(pd, asked);
+    } catch {
+      // The question is already out; the lines wait as above.
+    }
+  }
 }
 
 function handleSwarmCheckpoint(args: string[]): void {
   const flags = parseFlags(args);
+  refuseUnknownFlags("swarm-checkpoint", flags, SWARM_CHECKPOINT_FLAGS);
   const batch = Number(flags.batch);
   if (!Number.isSafeInteger(batch) || batch < 1) error("swarm-checkpoint requires --batch <positive integer>");
   const units = (flags.units ?? "").split(",").map((unit) => unit.trim()).filter(Boolean);
@@ -1394,10 +1515,14 @@ function handleSwarmCheckpoint(args: string[]): void {
     case "approve":
       result = approveSwarmCheckpoint(
         pd, batch, units, flags["user-input"], checkpointSession(pd, flags.session, flags["user-input"] !== undefined),
+        checkpointFindingDispositions(pd, args), flags.message,
       );
       break;
     case "reject":
-      result = rejectSwarmCheckpoint(pd, batch, units, flags["user-input"] ?? "", flags.reason ?? "", checkpointSession(pd, flags.session, true));
+      result = rejectSwarmCheckpoint(
+        pd, batch, units, flags["user-input"] ?? "", flags.reason ?? "", checkpointSession(pd, flags.session, true), flags.message,
+        checkpointRejectedFindings(pd, args),
+      );
       break;
     default:
       error(`swarm-checkpoint --action must be one of: ${SWARM_CHECKPOINT_ACTIONS.join(", ")}`);
@@ -1446,15 +1571,19 @@ function boltUsage(subcommand: string | undefined): string {
       "  Sets the Construction autonomy mode. Required: --mode.",
     ],
     checkpoint: [
-      `${invoke("checkpoint")} --unit <name> [--action ${CHECKPOINT_ACTIONS.join("|")}]`,
+      `${invoke("checkpoint")} --unit <name> [--action ${CHECKPOINT_ACTIONS.join("|")}] [--override-blocking-sensors --user-input <choice>]`,
       "  The Unit's Construction checkpoint. Required: --unit. --action defaults to status.",
-      `  --kind: ${CHECKPOINT_KINDS.join(", ")} (default unit). --over-unfinished-review goes with --action verify.`,
-      "  Options: --session <id>, --user-input <the person's words>, --reason <text> (reject)",
+      `  --kind: ${CHECKPOINT_KINDS.join(", ")} (default unit). --over-unfinished-review, --over-failed-check and --timeout-ms <milliseconds> go with --action verify.`,
+      "  Options: --session <id>, --user-input <the person's words>, --reason <text> (reject),",
+      "  --message <id> (approve, reject: the person's message the choice was read from)",
+      `  ${FINDING_FLAGS_USAGE}`,
     ],
     "swarm-checkpoint": [
       `${invoke("swarm-checkpoint")} --batch <n> --units <unit,unit> [--action ${SWARM_CHECKPOINT_ACTIONS.join("|")}]`,
       "  A swarm batch's checkpoint. Required: --batch, --units. --action defaults to status.",
-      "  Options: --session <id>, --user-input <the person's words>, --reason <text> (reject)",
+      "  Options: --session <id>, --user-input <the person's words>, --reason <text> (reject),",
+      "  --message <id> (approve, reject: the person's message the choice was read from)",
+      `  ${FINDING_FLAGS_USAGE}`,
     ],
     "dispatch-event": [
       `${invoke("dispatch-event")} --event ${DISPATCH_EVENTS.join("|")} --slug <kebab-slug>`,
@@ -1473,7 +1602,9 @@ function boltUsage(subcommand: string | undefined): string {
 
 let projectDir: string | undefined;
 
-export function main(argv: string[]): void {
+export async function main(argv: string[]): Promise<void> {
+  // A turn Claude Code started itself is settled before this command reads a turn.
+  settleClaudeTurnsFirst(resolveProjectDir(projectDirFlag(argv)));
   const rawArgs = argv;
 
   const filteredArgs: string[] = [];
@@ -1508,7 +1639,7 @@ export function main(argv: string[]): void {
         handleSetAutonomy(filteredArgs.slice(1));
         break;
       case "checkpoint":
-        handleCheckpoint(filteredArgs.slice(1));
+        await handleCheckpoint(filteredArgs.slice(1));
         break;
       case "swarm-checkpoint":
         handleSwarmCheckpoint(filteredArgs.slice(1));
@@ -1586,5 +1717,5 @@ function failJson(
 }
 
 if (import.meta.main) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

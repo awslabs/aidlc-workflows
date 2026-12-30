@@ -1,24 +1,30 @@
 // covers: function:isNonAnswer, function:stripRecommendedDecorator, function:formatReceivedReply
-// covers: function:exactOptionPick, function:stageGateApproval, function:personsGateWords
-// covers: function:personsLatestGatePick, function:changeRequestWords, function:markProtectedQuestionReplied
+// covers: function:exactOptionPick, function:personsGateReply
+// covers: function:changeRequestWords, function:markProtectedQuestionReplied
+// covers: function:stageRevisionCycles, function:ACCEPT_AS_IS_REVISION_CYCLES, function:addRevisionCycle
 // covers: function:recordProtectedHumanResponse, function:requireProtectedResponse
 // covers: function:consumeSharedDirectiveAsk, function:recordGuardRecoveryChoice
 // covers: function:openDecisionBlock, function:PROTECTED_RESPONSE_WORDS_MAX_CHARS
+// covers: function:offeredChoice, function:offeredChoiceLabel
 // covers: audit:QUESTION_REPLIED, file:hooks/aidlc-record-human-turn.ts
 //
 // The person drives (tools for determinism, the model for knowledge, the human
 // for judgement). The agent reads the person's reply and records the choice
 // they made; the engine keeps their exact words on the receipt and never reads
 // meaning into them. What stays a tool's job is exact: that a person replied
-// since the question was shown, their words verbatim, and a reply that is
-// exactly one offered option, which is recorded as their pick and cannot be
-// overruled by the agent. These cases protect that split at a stage gate, the
-// summary confirmation, a protected checkpoint question, and a recovery ask.
+// since the last decision, their words verbatim, and, at the engine's own
+// checkpoint and recovery questions, a reply that is exactly one of the choices
+// the engine handed, which is recorded as their pick. At a stage gate the
+// choice is the agent's reading, recorded as it passed it. These cases protect
+// that split at a stage gate, the summary confirmation, a protected checkpoint
+// question, and a recovery ask. What the person says after a bare Request
+// changes at the summary answers "What should change?", on its own row behind
+// that change request, never on the confirmation that follows.
 
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   AIDLC_SRC,
@@ -26,12 +32,14 @@ import {
   createTestProject,
   FIXTURES_DIR,
   resetAidlcEnv,
+  seedAidlcMemory,
   seededAuditShard,
   seededRecordDir,
   seededStateFile,
   seedStateFile,
 } from "../harness/fixtures.ts";
 import {
+  ACCEPT_AS_IS_REVISION_CYCLES,
   type ActiveDirectiveGuardRemedy,
   auditBlockField,
   changeRequestWords,
@@ -41,6 +49,7 @@ import {
   guardRecoveryFeedbackStatus,
   isNonAnswer,
   mintProtectedQuestion,
+  offeredChoice,
   openDecisionBlock,
   PROTECTED_RESPONSE_WORDS_MAX_CHARS,
   protectedTargetDigest,
@@ -49,10 +58,12 @@ import {
   readProtectedResponse,
   recordGuardRecoveryChoice,
   requireProtectedResponse,
-  stageGateApproval,
+  stageRevisionCycles,
   stateDigest,
   stripRecommendedDecorator,
   turnEndIsOpen,
+  engineTouchMarkerPath,
+  humanTurnMarkerPath,
   writeActiveDirectiveMarker,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { exactOptionPick } from "../../dist/claude/.claude/tools/aidlc-reply-reader.ts";
@@ -68,6 +79,7 @@ const ORCHESTRATE = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
 const LOG = join(AIDLC_SRC, "tools", "aidlc-log.ts");
 const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
 const SESSION = "01995000-7a11-7000-8000-00000000f00d";
+const OTHER_SESSION = "01995000-7a11-7000-8000-00000000beef";
 
 function run(tool: string, args: string[], extra: Record<string, string> = {}): { rc: number; out: string } {
   const env: Record<string, string | undefined> = {
@@ -143,6 +155,41 @@ function picks(proj: string, label: string, options = ["Approve", "Request Chang
   expect(result.status, result.stderr).toBe(0);
 }
 
+// Claude Code's PostToolUse for its question box in the whole shape the host
+// hands it (the box's questions and annotations beside its answers); returns
+// what the hook hands the agent.
+function claudeBox(proj: string, answers: Record<string, string>, extra: Record<string, unknown> = {}): string {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    CLAUDE_PROJECT_DIR: proj,
+    AIDLC_PROJECT_DIR: proj,
+    AIDLC_UNATTENDED: "0",
+    AIDLC_SESSION_OVERRIDE: SESSION,
+  };
+  delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+  const questions = [{
+    question: "Approve this stage?", header: "Approval", multiSelect: false,
+    options: [{ label: "Approve", description: "" }, { label: "Request Changes", description: "" }],
+  }];
+  const result = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+    cwd: proj,
+    input: JSON.stringify({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", session_id: SESSION,
+      tool_input: { questions }, tool_response: { questions, answers, annotations: {}, ...extra },
+    }),
+    env,
+    encoding: "utf-8",
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
+}
+
+const keptMessages = (proj: string): string[] => {
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "messages");
+  return existsSync(dir) ? readdirSync(dir) : [];
+};
+
 describe("an exact pick is syntax, and only syntax", () => {
   const PLAN = ["Approve Plan", "Request Changes", "I'll edit the files"];
   test.each([
@@ -182,11 +229,75 @@ describe("an exact pick is syntax, and only syntax", () => {
     for (const blank of ["", "   ", "\n\t", null, undefined]) expect(isNonAnswer(blank)).toBe(true);
     expect(stripRecommendedDecorator("Approve (Recommended)")).toBe("Approve");
     expect(formatReceivedReply("  a\n b ")).toBe('"a b"');
-    expect(stageGateApproval("Accept as-is", true)).toBe("Accept as-is");
-    expect(stageGateApproval("c) Accept as-is", true)).toBe("Accept as-is");
-    expect(stageGateApproval("Accept as-is", false)).toBe("Approve");
-    expect(stageGateApproval("looks fine but rename the handler", true)).toBe("Approve");
-    expect(changeRequestWords("2\nrename the handler\nRequest Changes")).toBe("rename the handler");
+    expect(changeRequestWords("2\nrename the handler\nRequest Changes")).toBe("2 rename the handler Request Changes");
+  });
+});
+
+// #4065: in a workflow in another language the agent shows the options
+// translated, and the person answers with the number or the label as shown.
+// The number names the option the question offered there, the English label
+// still does, and a reply that names no option, or two, is asked about again.
+describe("a choice named in any language, by its number as shown", () => {
+  const SUMMARY = ["Looks correct", "Request changes"];
+  test.each([
+    // English, as before.
+    ["Looks correct", "Looks correct", ""], ["looks correct.", "Looks correct", ""],
+    ["Request changes: rename the handler", "Request changes", "rename the handler"],
+    ["1. Looks correct", "Looks correct", ""], ["2", "Request changes", ""],
+    // A number with the same option's English label is that option.
+    ["2. Request changes", "Request changes", ""], ["2) Request changes: rename it", "Request changes", "rename it"],
+    ["**1. Looks correct (Recommended)**", "Looks correct", ""], ["1 Looks correct", "Looks correct", ""],
+    // The number alone, or with a stop or a bracket, in any language.
+    ["1", "Looks correct", ""], ["1.", "Looks correct", ""], ["(2)", "Request changes", ""], ["2)", "Request changes", ""],
+    // Full-width, as a number is typed in Chinese or Japanese.
+    ["1。", "Looks correct", ""], ["（2）", "Request changes", ""], ["１", "Looks correct", ""],
+    // A number then a colon: what follows is what to change, or the same option's English label first.
+    ["2: renomear o handler", "Request changes", "renomear o handler"],
+    ["2：ハンドラー名を変更", "Request changes", "ハンドラー名を変更"],
+    ["2: Request changes", "Request changes", ""], ["2: Request changes: rename it", "Request changes", "rename it"],
+  ] as const)("%s names %s", (details, choice, rest) => {
+    expect(offeredChoice(details, SUMMARY)).toEqual({ choice, rest });
+  });
+
+  test.each([
+    // The label alone, translated: the agent reads it and passes the label or the number.
+    "Está correto", "問題ありません", "Resumo confirmado pelo usuário",
+    // A number the question did not offer, or one followed by the other option's label.
+    "0", "3", "12 tests fail", "2. Looks correct", "1) Request changes: rename", "1: Request changes",
+    // Any other words after the number are not read, whatever their language: the
+    // agent reads the reply and passes "1", or "2: <what to change>".
+    "1. Está correto", "1。問題ありません", "1) Sieht korrekt aus", "1. Solicitar alterações", "1. Changes requested",
+    "2. Solicitar alterações", "2. Solicitar alterações: renomear o handler", "2. 修正を依頼：ハンドラー名を変更",
+    "1 test fails", "1 or 2", "1 ?", "1 - no, request changes",
+    // Only the number is read: no word before it.
+    "option 1", "opção 1",
+    // Letters were never shown in chat.
+    "A. Está correto", "", "   ",
+  ])("%s names no choice: the agent reads it, or asks them which they meant", (details) => {
+    expect(offeredChoice(details, SUMMARY)).toBeNull();
+  });
+
+  test("the same reply is decided the same in every language", () => {
+    const gate = ["Approve", "Request Changes"];
+    expect(offeredChoice("1. Changes requested", gate)).toBeNull();
+    expect(offeredChoice("1. Solicitar alterações", gate)).toBeNull();
+    expect(offeredChoice("option 1", gate)).toBeNull();
+    expect(offeredChoice("opção 1", gate)).toBeNull();
+  });
+
+  test("the order is the question's own: the same number names what that question shows there", () => {
+    expect(offeredChoice("1", ["Approve", "Request Changes"])?.choice).toBe("Approve");
+    expect(offeredChoice("2: renomear", ["Approve", "Request Changes"])).toEqual({ choice: "Request Changes", rest: "renomear" });
+    expect(offeredChoice("3.", ["Approve Plan", "Request Changes", "I'll edit the files"])?.choice)
+      .toBe("I'll edit the files");
+    // A label the conductor may name alone still has to be the option its number shows.
+    const plan = ["Approve Plan", "Request Changes", "I'll edit the files"];
+    const grouped = ["Approve all", "Request Changes", "I'll edit the files"];
+    const every = [...plan, ...grouped, "Review the plan"];
+    expect(offeredChoice("Approve Plan", grouped, every)?.choice).toBe("Approve Plan");
+    expect(offeredChoice("2. Approve Plan", grouped, every)).toBeNull();
+    expect(offeredChoice("2. Approve all", plan, every)).toBeNull();
+    expect(offeredChoice("3. Review the plan", plan, every)).toBeNull();
   });
 });
 
@@ -217,20 +328,18 @@ describe("the stage gate records the choice the agent read, with the person's wo
     return refused;
   }
 
-  // The person already chose, and the agent reported something else: nothing
-  // is recorded and the gate stays as it was, but the step is to record their
-  // choice now, not to ask them again, so the turn does not end there.
-  function theirChoice(refuse: () => { kind: string; message?: string }): { kind: string; message?: string } {
-    const before = readFileSync(seededStateFile(proj), "utf-8");
-    const refused = refuse();
-    expect(refused.kind, JSON.stringify(refused)).toBe("print");
-    expect(refused.message).toContain("Report that");
-    expect(refused.message).not.toContain("is still open");
-    expect(refused.message).not.toContain('"error":');
-    expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
-    expect(turnEndIsOpen(proj)).toBe(false);
-    return refused;
-  }
+  // #4065: an approval typed in the person's language, by its translated label
+  // or its number, approves; the agent reports the choice it read.
+  test.each([
+    ["Aprovar", "Approve"], ["1", "Approve"], ["1. Aprovar", "1. Aprovar"], ["承認します", "Approve"], ["Approve", "Approve"],
+  ])("%s at the gate approves, with their words on the record", (words, userInput) => {
+    says(proj, words);
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", userInput]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    const approved = events(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0].block, "Person Reply")).toBe(words);
+  });
 
   test("an approval with an instruction is recorded once, with their words, and no second question", () => {
     says(proj, "looks fine but rename the handler");
@@ -379,15 +488,23 @@ describe("the stage gate records the choice the agent read, with the person's wo
     says(proj, "approve, rename the handler, and let's stop for today");
     const parked = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve", "--park"]);
     expect(parked.kind, JSON.stringify(parked)).toBe("parked");
+    expect((parked as { narration?: string }).narration).toMatch(
+      /^Approved, and paused at [^\n]+ with everything saved\. Pick it back up any time here, or with \/aidlc --resume in a new chat\.$/,
+    );
     expect(events(proj, "GATE_APPROVED")).toHaveLength(1);
     expect(events(proj, "WORKFLOW_PARKED")).toHaveLength(1);
   });
 
-  test.each(["2", "b) Request Changes"])("an exact Request Changes (%s) is the person's pick: an approval is refused", (pick) => {
-    says(proj, pick);
-    const refused = theirChoice(() => report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]));
-    expect(refused.message).toContain("picked Request Changes");
-    expect(events(proj, "GATE_APPROVED")).toHaveLength(0);
+  // The agent read "2" against the list it showed (its own question beside the
+  // gate, say): its approval stands, and the record keeps "2" beside it.
+  test.each(["2", "b) Request Changes"])("the agent's approval on %s is recorded, with their words beside it", (typed) => {
+    says(proj, typed);
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    const approved = events(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0].block, "User Input")).toBe("Approve");
+    expect(auditBlockField(approved[0].block, "Person Reply")).toBe(typed);
   });
 
   // The gate is shown as a picker or as numbered options, never with letters:
@@ -412,11 +529,43 @@ describe("the stage gate records the choice the agent read, with the person's wo
     expect(events(proj, "GATE_REJECTED")).toHaveLength(1);
   });
 
-  test("a Request Changes picked in the picker is the person's pick: an approval is refused", () => {
+  test("a pick in the question box is their words on the record, beside the choice the agent reported", () => {
     picks(proj, "Request Changes");
-    const refused = theirChoice(() => report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]));
-    expect(refused.message).toContain("picked Request Changes");
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    const approved = events(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0].block, "Person Reply")).toBe("Request Changes");
+  });
+
+  // With Claude Code's question auto-continue timeout on, a box the person left
+  // unanswered closes by itself and the agent is told to go on by its own
+  // judgment. Nobody answered it, so it is no reply of theirs to approve on.
+  test("a Claude Code box that ran out answers nothing: the approval waits for the person's own reply", () => {
+    const turns = events(proj, "HUMAN_TURN").length;
+    const kept = keptMessages(proj).length;
+    const handed = claudeBox(proj, {}, { afkTimeoutMs: 60000 });
+    expect(events(proj, "QUESTION_UNANSWERED")).toHaveLength(1);
+    expect(events(proj, "HUMAN_TURN")).toHaveLength(turns);
+    expect(keptMessages(proj)).toHaveLength(kept);
+    expect(handed).toContain("The question box closed with no answer, so nothing was answered or recorded.");
+    expect(handed).toContain("1. Approve");
+    stillOpen(() => report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]));
     expect(events(proj, "GATE_APPROVED")).toHaveLength(0);
+    says(proj, "Approve");
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    const approved = events(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0].block, "Person Reply")).toBe("Approve");
+  });
+
+  test("a Claude Code box answered in its whole shape is the person's pick", () => {
+    claudeBox(proj, { "Approve this stage?": "Approve" });
+    expect(events(proj, "QUESTION_UNANSWERED")).toHaveLength(0);
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    expect(auditBlockField(events(proj, "GATE_APPROVED")[0].block, "Person Reply")).toBe("Approve");
   });
 
   test("an Approve picked in some other picker is not the gate's pick", () => {
@@ -427,51 +576,137 @@ describe("the stage gate records the choice the agent read, with the person's wo
     expect(events(proj, "GATE_REJECTED")).toHaveLength(1);
   });
 
-  test("once Accept as-is is on offer, a typed 3 is that pick, whatever approval the agent reports", () => {
-    expect(state(proj, ["set", "Revision Count=3"]).rc).toBe(0);
+  // Change requests at the stage's gate, as the reject path records
+  // them, each followed by the revised gate shown again.
+  function changesRequested(stage: string, times: number, fields: Record<string, string> = {}): void {
+    for (let i = 0; i < times; i++) {
+      appendAuditEntry("GATE_REJECTED", { Stage: stage, Feedback: `change ${i + 1}`, ...fields }, proj);
+      appendAuditEntry("STAGE_AWAITING_APPROVAL", { Stage: stage }, proj);
+    }
+  }
+
+  test("once Accept as-is is on offer, the approval the agent read from a typed 3 is the one recorded", () => {
+    changesRequested(slug, 3);
     says(proj, "3");
-    expect(report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]).kind).toBe("done");
-    expect(auditBlockField(events(proj, "GATE_APPROVED")[0].block, "User Input")).toBe("Accept as-is");
+    expect(report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Accept as-is"]).kind).toBe("done");
+    const approved = events(proj, "GATE_APPROVED")[0].block;
+    expect(auditBlockField(approved, "User Input")).toBe("Accept as-is");
+    expect(auditBlockField(approved, "Person Reply")).toBe("3");
   });
 
-  test("an exact Approve is the person's pick: a rejection is refused", () => {
+  // The count the status line shows is this stage's own change requests since
+  // it was last approved or freshly reopened; the state file's Revision Count
+  // runs across the workflow.
+  test("the revision count is this stage's own change requests since its last approval or fresh reopen", () => {
+    const count = () => stageRevisionCycles(readAuditShardEvents(proj), slug);
+    changesRequested("intent-capture", 3);
+    expect(state(proj, ["set", "Revision Count=3"]).rc).toBe(0);
+    expect(count()).toBe(0);
+    changesRequested(slug, ACCEPT_AS_IS_REVISION_CYCLES);
+    expect(count()).toBe(ACCEPT_AS_IS_REVISION_CYCLES);
+    appendAuditEntry("GATE_APPROVED", { Stage: slug, "User Input": "Approve" }, proj);
+    expect(count()).toBe(0);
+    changesRequested(slug, 1, { Reopen: "jump" });
+    changesRequested(slug, 2);
+    expect(count()).toBe(2);
+  });
+
+  // The conductor offers Accept as-is from the gate reply, never from its own
+  // count in the chat, so the offer survives a park and a new chat.
+  test("the gate reply carries this stage's change-request count, and a park keeps it", () => {
+    type GateReply = { kind: string; revision_cycle?: number; accept_as_is?: string };
+    const shown: GateReply[] = [];
+    for (let i = 0; i < 2; i++) {
+      says(proj, `tighten section ${i + 1}`);
+      const rejected = report(proj, ["--stage", slug, "--result", "rejected", "--user-input", "Request Changes", "--reason", "tighten it"]);
+      expect(rejected.kind, JSON.stringify(rejected)).toBe("print");
+      shown.push(report(proj, ["--stage", slug, "--result", "revised"]) as GateReply);
+    }
+    expect(shown.map((r) => [r.kind, r.revision_cycle, r.accept_as_is])).toEqual([
+      ["print", 1, undefined],
+      ["print", 2, "next-revision"],
+    ]);
+
+    says(proj, "tighten it once more, then let's stop for today");
+    const third = report(proj, ["--stage", slug, "--result", "rejected", "--user-input", "Request Changes", "--reason", "tighten it"]);
+    expect(third.kind, JSON.stringify(third)).toBe("print");
+    expect(state(proj, ["park"]).rc).toBe(0);
+    expect(events(proj, "WORKFLOW_PARKED")).toHaveLength(1);
+
+    // A new chat picks the revision up: the gate shown again still counts three.
+    const resumed = run(ORCHESTRATE, ["next", "--resume", "--project-dir", proj], { AIDLC_SESSION_OVERRIDE: OTHER_SESSION });
+    expect(resumed.rc, resumed.out).toBe(0);
+    const again = JSON.parse(
+      run(ORCHESTRATE, ["report", "--stage", slug, "--result", "revised", "--project-dir", proj], {
+        AIDLC_SESSION_OVERRIDE: OTHER_SESSION,
+      }).out.split("\n").find((line) => line.startsWith("{")) as string,
+    ) as GateReply;
+    expect([again.kind, again.revision_cycle, again.accept_as_is]).toEqual(["print", 3, "offered"]);
+  });
+
+  // The gate is where people stop: the step `next` shows it again with, in a
+  // new chat or after a park at the open gate, carries the count too.
+  test("the gate shown again in a new chat, or after a park at the open gate, carries the count", () => {
+    type GateStep = { kind: string; gate_only?: boolean; revision_cycle?: number; accept_as_is?: string };
+    seedAidlcMemory(proj);
+    for (let i = 0; i < 3; i++) {
+      says(proj, `tighten section ${i + 1}`);
+      report(proj, ["--stage", slug, "--result", "rejected", "--user-input", "Request Changes", "--reason", "tighten it"]);
+      expect(report(proj, ["--stage", slug, "--result", "revised"]).kind).toBe("print");
+    }
+    const shownAgain = (args: string[]): GateStep => {
+      const r = run(ORCHESTRATE, [...args, "--project-dir", proj], { AIDLC_SESSION_OVERRIDE: OTHER_SESSION });
+      expect(r.rc, r.out).toBe(0);
+      const step = JSON.parse(r.out.split("\n").find((line) => line.startsWith("{")) as string) as GateStep;
+      return { kind: step.kind, gate_only: step.gate_only, revision_cycle: step.revision_cycle, accept_as_is: step.accept_as_is };
+    };
+    const offered = { kind: "run-stage", gate_only: true, revision_cycle: 3, accept_as_is: "offered" };
+
+    expect(shownAgain(["next"])).toEqual(offered);
+
+    says(proj, "let me think about it, stop for today");
+    expect(state(proj, ["park"]).rc).toBe(0);
+    expect(state(proj, ["unpark"]).rc).toBe(0);
+    expect(shownAgain(["next", "--resume"])).toEqual(offered);
+  });
+
+  test("a gate shown with no change request on record carries no count", () => {
+    const opened = report(proj, ["--stage", slug, "--result", "awaiting-approval"]) as Record<string, unknown>;
+    expect(opened.kind, JSON.stringify(opened)).toBe("print");
+    expect("revision_cycle" in opened).toBe(false);
+    expect("accept_as_is" in opened).toBe(false);
+  });
+
+  // A misread shows on the record, where the person's correction starts from:
+  // their word as the feedback, the agent's own account beside it.
+  test("a rejection the agent reports on \"Approve\" is recorded with their word as the feedback", () => {
     says(proj, "Approve");
-    const refused = theirChoice(() =>
-      report(proj, ["--stage", slug, "--result", "rejected", "--user-input", "Request Changes", "--reason", "x"])
-    );
-    expect(refused.message).toContain("picked Approve");
-    expect(events(proj, "GATE_REJECTED")).toHaveLength(0);
+    const revised = report(proj, ["--stage", slug, "--result", "rejected", "--user-input", "Request Changes", "--reason", "x"]);
+    expect(revised.kind, JSON.stringify(revised)).toBe("print");
+    const rejected = events(proj, "GATE_REJECTED");
+    expect(rejected).toHaveLength(1);
+    expect(auditBlockField(rejected[0].block, "Feedback")).toBe("Approve");
+    expect(auditBlockField(rejected[0].block, "Conductor Summary")).toBe("x");
   });
 
-  test("their latest message decides: a pick they then talked past is not held against them", () => {
+  test("a reply they then talked past is theirs too: the approval the agent read stands", () => {
     says(proj, "2");
     says(proj, "actually it is fine, go ahead");
     expect(report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]).kind).toBe("done");
   });
 
-  test("a change request takes their words as the feedback, leaving out a bare pick", () => {
+  test("a change request takes every word they said as the feedback, the pick included", () => {
     says(proj, "Request Changes");
     says(proj, "rename the handler");
     const revised = report(proj, ["--stage", slug, "--result", "rejected", "--user-input", "Request Changes"]);
     expect(revised.kind, JSON.stringify(revised)).toBe("print");
-    expect(auditBlockField(events(proj, "GATE_REJECTED")[0].block, "Feedback")).toBe("rename the handler");
+    expect(auditBlockField(events(proj, "GATE_REJECTED")[0].block, "Feedback")).toBe("Request Changes\\nrename the handler");
   });
 
-  test("nothing is decided without a reply from the person since the gate was shown", () => {
+  test("nothing is decided without a reply from the person since the last decision", () => {
     const refused = stillOpen(() => report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Approve"]));
     expect(refused.message).toContain("no new human reply");
     expect(events(proj, "GATE_APPROVED")).toHaveLength(0);
-  });
-
-  test("an approval the agent says it made itself is refused, and the question stays theirs", () => {
-    says(proj, "looks fine");
-    const refused = stillOpen(() =>
-      report(proj, ["--stage", slug, "--result", "approved", "--user-input", "Agent-initiated approval."])
-    );
-    expect(refused.message).toContain("came from the assistant");
-    expect(events(proj, "GATE_APPROVED")).toHaveLength(0);
-    // The question is theirs to answer, so the turn may end at it.
-    expect(turnEndIsOpen(proj)).toBe(true);
   });
 
   test("their reply is on record and the agent named no choice: the step is to report it, not to ask again", () => {
@@ -550,6 +785,51 @@ describe("the summary confirmation records the choice the agent read", () => {
     const r = answer("Request changes: rename the handler");
     expect(r.rc, r.out).toBe(0);
     expect(r.out).toContain("rename the handler");
+    // What to change is known, so the agent revises: the stage's work goes on,
+    // and the revised summary's question is recorded before it is shown.
+    expect(r.out).not.toContain("What should change?");
+    expect(r.out).toMatch(/\blog(?:\.ts)? decision --checkpoint summary-confirmation --stage /);
+    expect(turnEndIsOpen(proj)).toBe(false);
+    expect(statSync(engineTouchMarkerPath(proj)).mtimeMs).toBeGreaterThan(statSync(humanTurnMarkerPath(proj)).mtimeMs);
+  });
+
+  // #2400: a bare Request changes is answered by the person next ("What
+  // should change?"), so the turn ends there and the Stop hook lets it.
+  test("a bare Request changes says to ask what should change, and the turn ends", () => {
+    summary("Request changes");
+    const r = answer("Request changes");
+    expect(r.rc, r.out).toBe(0);
+    expect(r.out).toContain('Ask the free-text question \\"What should change?\\" and end the turn');
+    expect(turnEndIsOpen(proj)).toBe(true);
+  });
+
+  // With nothing open to answer, their words had no row of their own, and the
+  // next confirmation took them as its Person Reply.
+  test("the words after a bare Request changes are recorded with that change request, not on the next confirmation", () => {
+    summary("Request changes");
+    const r = answer("Request changes");
+    expect(r.rc, r.out).toBe(0);
+    const asked = events(proj, "DECISION_RECORDED").at(-1);
+    expect(auditBlockField(asked!.block, "Decision")).toBe("What should change?");
+    const note = String(JSON.parse(r.out.split("\n").find((line) => line.startsWith("{")) as string).agent_note);
+    const step = /`([^`]+)`/.exec(note)?.[1] ?? "";
+    expect(step, note).toMatch(new RegExp(`\\blog(?:\\.ts)? answer --stage ${slug} --details `));
+    says(proj, "rename the handler to onSave");
+    const words = log(proj, ["answer", "--stage", slug, "--details", "rename the handler to onSave"]);
+    expect(words.rc, words.out).toBe(0);
+    const kept = events(proj, "QUESTION_ANSWERED").at(-1);
+    expect(auditBlockField(kept!.block, "Person Reply")).toBe("rename the handler to onSave");
+    summary("");
+    expect(log(proj, [
+      "decision", "--stage", slug, "--checkpoint", "summary-confirmation", "--questions-file", questions,
+      "--decision", "Does this all look correct?", "--options", "Looks correct,Request changes",
+    ]).rc).toBe(0);
+    says(proj, "Looks correct");
+    summary("Looks correct");
+    const confirmed = answer("Looks correct");
+    expect(confirmed.rc, confirmed.out).toBe(0);
+    const receipt = events(proj, "SUMMARY_CONFIRMATION_RECORDED").at(-1);
+    expect(auditBlockField(receipt!.block, "Person Reply")).toBe("Looks correct");
   });
 
   // The protocol's quoting rule, through a real shell: single quotes keep a
@@ -582,6 +862,77 @@ describe("the summary confirmation records the choice the agent read", () => {
     const r = answer("yep, that's right");
     expect(r.rc).not.toBe(0);
     expect(r.out).toContain("does not name a choice");
+  });
+
+  // #4065: the summary shown in Portuguese or Japanese, confirmed by the
+  // number or the label as shown, records the English choice beside their
+  // words; the English label still does.
+  test.each([
+    ["1", "1"], ["1. Está correto", "1"], ["Está correto", "Looks correct"],
+    ["1. Looks correct", "1. Looks correct"],
+    ["1。問題ありません", "1。"], ["Looks correct", "Looks correct"],
+  ])("a reply of %s confirms the summary", (words, details) => {
+    says(proj, words);
+    summary("Looks correct");
+    const r = answer(details);
+    expect(r.rc, r.out).toBe(0);
+    const receipt = events(proj, "SUMMARY_CONFIRMATION_RECORDED");
+    expect(receipt).toHaveLength(1);
+    expect(auditBlockField(receipt[0].block, "Details")).toBe("Looks correct");
+    expect(auditBlockField(receipt[0].block, "Person Reply")).toContain(words);
+  });
+
+  test.each([
+    ["2. Solicitar alterações: renomear o handler", "2: renomear o handler", "renomear o handler"],
+    ["2. 修正を依頼：ハンドラー名を変更", "2：ハンドラー名を変更", "ハンドラー名を変更"],
+    ["2. Request changes: rename the handler", "2. Request changes: rename the handler", "rename the handler"],
+  ])("a change asked for by number, in %s, keeps what to change", (words, details, feedback) => {
+    says(proj, words);
+    summary("Request changes");
+    const r = answer(details);
+    expect(r.rc, r.out).toBe(0);
+    const receipt = events(proj, "SUMMARY_CONFIRMATION_RECORDED").at(-1);
+    expect(auditBlockField(receipt!.block, "Details")).toBe("Request changes");
+    expect(auditBlockField(receipt!.block, "Feedback")).toBe(feedback);
+    expect(r.out).not.toContain("What should change?");
+  });
+
+  test("a bare number for Request changes, in any language, still asks what should change", () => {
+    says(proj, "2. Solicitar alterações");
+    summary("Request changes");
+    const r = answer("2");
+    expect(r.rc, r.out).toBe(0);
+    expect(r.out).toContain("What should change?");
+  });
+
+  // Unclear is never an approval: nothing is recorded and the agent is told to
+  // read their reply or ask them, never to have them type the English label.
+  // Words after the number other than its English label are not read, so a
+  // translated label passed on as typed is refused, whichever option it names.
+  test.each([
+    "Está correto", "3", "2. Looks correct", "Resumo confirmado pelo usuário",
+    "1. Está correto", "1. Solicitar alterações", "1. Changes requested", "option 1",
+  ])(
+    "--details %s confirms nothing, and the step never asks them to type English",
+    (details) => {
+      summary("Looks correct");
+      const r = answer(details);
+      expect(r.rc).not.toBe(0);
+      expect(r.out).toContain("does not name a choice");
+      expect(r.out).toContain("never ask them to type the English label");
+      // The refusal names the shapes a number may take.
+      expect(r.out).toContain("with that option's English label after it, or with a colon and what they asked to change");
+      expect(r.out).toContain("No other words after the number are read");
+      expect(events(proj, "SUMMARY_CONFIRMATION_RECORDED")).toHaveLength(0);
+    },
+  );
+
+  test("the questions file holds the English label whatever language the summary was shown in", () => {
+    summary("Está correto");
+    const r = answer("1");
+    expect(r.rc).not.toBe(0);
+    expect(r.out).toContain("Write that English label there whatever language the summary was shown in");
+    expect(events(proj, "SUMMARY_CONFIRMATION_RECORDED")).toHaveLength(0);
   });
 });
 
@@ -617,11 +968,12 @@ describe("a protected checkpoint question keeps the person's reply", () => {
     expect(() => require("Approve")).not.toThrow();
   });
 
-  test.each(["2", "Request Changes", "request changes."])("an exact pick (%s) is theirs: the other choice is refused", (reply) => {
+  test.each(["2", "Request Changes", "request changes."])("a typed %s is kept as typed: no choice is read into it, and the agent's reading stands", (reply) => {
     recordProtectedHumanResponse(proj, session, reply, null);
-    expect(readProtectedResponse(proj, session)?.choice).toBe("Request Changes");
-    expect(() => require("Approve")).toThrow(/picked "Request Changes"/);
+    expect(readProtectedResponse(proj, session)?.choice).toBeUndefined();
+    expect(readProtectedResponse(proj, session)?.words).toBe(reply);
     expect(() => require("Request Changes")).not.toThrow();
+    expect(() => require("Approve")).not.toThrow();
   });
 
   test("nothing is recorded without a reply", () => {
@@ -679,7 +1031,7 @@ describe("which question is open is syntax too", () => {
   });
 });
 
-describe("a recovery question: exact picks are recorded, everything else is the agent's to read", () => {
+describe("a recovery question: a pick in a question box is recorded, every typed reply is the agent's to read", () => {
   let proj: string;
   let content: string;
   beforeEach(() => {
@@ -701,19 +1053,11 @@ describe("a recovery question: exact picks are recorded, everything else is the 
     guard_recovery_response?: { selected_op?: string | null; status?: string; picked_by?: string };
   }).guard_recovery_response;
 
+  // A number, a remedy's name or the person's own words: the agent reads each.
   test.each([
-    ["1", "reconfirm-summary"],
-    ["Present the current summary again", "reconfirm-summary"],
-    ["2", "request-changes"],
-  ])("%s is the person's exact pick of %s", (reply, op) => {
-    ask();
-    expect(consumeSharedDirectiveAsk(proj, reply)).toBe(true);
-    expect(response()).toMatchObject({ selected_op: op, picked_by: "person" });
-  });
-
-  // The remedies are shown by number and name, never with letters: a lone
-  // letter is the person's words, read by the agent.
-  test.each(["the first one", "Presnt the current summary again", "go with 2", "split the flow into two steps", "a", "b."])(
+    "1", "Present the current summary again", "2",
+    "the first one", "Presnt the current summary again", "go with 2", "split the flow into two steps", "a", "b.",
+  ])(
     "%s waits for the agent's reading",
     (reply) => {
       ask();
@@ -722,9 +1066,9 @@ describe("a recovery question: exact picks are recorded, everything else is the 
     },
   );
 
-  // The person is shown each way on by its plain name, so that name typed back
-  // is an exact pick, and the agent may name it when it records their reading.
-  test("a shown name typed back is the person's exact pick, and the agent can record it by name", () => {
+  // The person is shown each way on by its plain name, and the agent may name
+  // it when it records their reading.
+  test("a shown name typed back is the agent's to read, and it can record it by name", () => {
     const named: ActiveDirectiveGuardRemedy[] = [
       { op: "reconfirm-summary", label: "Confirm the summary again", action: "Present the current summary again" },
       { op: "request-changes", label: "Request Changes", action: "Ask what should change" },
@@ -734,6 +1078,8 @@ describe("a recovery question: exact picks are recorded, everything else is the 
       remedies: named,
     });
     expect(consumeSharedDirectiveAsk(proj, "Confirm the summary again")).toBe(true);
+    expect(response()?.selected_op ?? null).toBeNull();
+    expect(recordGuardRecoveryChoice(proj, "Confirm the summary again", false)).toMatchObject({ op: "reconfirm-summary" });
     expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "person" });
 
     writeActiveDirectiveMarker(proj, {
@@ -763,40 +1109,41 @@ describe("a recovery question: exact picks are recorded, everything else is the 
     expect(response()?.picked_by).toBeUndefined();
   });
 
-  test("Request Changes with what to change, read by the agent, is ready and bound to their words", () => {
+  test("Request Changes with what to change, read by the agent, is ready for the rejection that keeps their words", () => {
     ask();
     consumeSharedDirectiveAsk(proj, "split the save-search flow into two steps");
     const picked = recordGuardRecoveryChoice(proj, "Request Changes: split the save-search flow into two steps", true);
     expect(picked).toMatchObject({ op: "request-changes", awaitingWords: false });
-    expect(response()).toMatchObject({ selected_op: "request-changes", status: "ready", picked_by: "conductor" });
-    expect(guardRecoveryFeedbackStatus(proj, readFileSync(seededStateFile(proj), "utf-8"), "functional-design", undefined,
-      "split the save-search flow into two steps")).toBe("match");
+    expect(response()).toMatchObject({ selected_op: "request-changes", status: "ready", picked_by: "person" });
+    expect(guardRecoveryFeedbackStatus(proj, readFileSync(seededStateFile(proj), "utf-8"), "functional-design", undefined))
+      .toBe("ready");
   });
 
-  test("the agent cannot overrule an exact pick", () => {
+  test("no tool holds the agent to a reading of a typed number: its record stands as it hands it", () => {
     ask();
     consumeSharedDirectiveAsk(proj, "2");
-    expect(() => recordGuardRecoveryChoice(proj, "Present the current summary again", false))
-      .toThrow(/picked "Ask what should change"/);
+    expect(recordGuardRecoveryChoice(proj, "Present the current summary again", false).op).toBe("reconfirm-summary");
+    expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "person" });
   });
 
-  // The person picks again while their first pick waits for what should
-  // change: the new pick replaces it, and "2" is never taken as the change.
-  test("1 then 2: the second exact pick replaces the first and is not taken as what should change", () => {
+  // The person replies again while the agent's first record waits for what
+  // should change: that record no longer stands on their latest reply, and "2"
+  // is never taken as the change.
+  test("1 then 2: each typed reply is the agent's to read, and the record on the latest one stands", () => {
     writeActiveDirectiveMarker(proj, {
       kind: "ask", ask_type: GUARD_RECOVERY_ASK_TYPE, stage: "functional-design", state_sha256: stateDigest(content),
       remedies: [remedies[1], remedies[0]],
     });
     consumeSharedDirectiveAsk(proj, "1");
+    expect(response()?.selected_op ?? null).toBeNull();
+    recordGuardRecoveryChoice(proj, "request-changes", false);
     expect(response()).toMatchObject({ selected_op: "request-changes", status: "awaiting-feedback", picked_by: "person" });
-    consumeSharedDirectiveAsk(proj, "1");
-    expect(response()).toMatchObject({ selected_op: "request-changes", status: "awaiting-feedback" });
     consumeSharedDirectiveAsk(proj, "2");
-    expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "person" });
+    expect(response()?.selected_op ?? null).toBeNull();
     expect(response()).not.toHaveProperty("feedback_sha256");
     expect(recordGuardRecoveryChoice(proj, "reconfirm-summary", false).op).toBe("reconfirm-summary");
-    expect(guardRecoveryFeedbackStatus(proj, readFileSync(seededStateFile(proj), "utf-8"), "functional-design", undefined,
-      "2")).toBe("other-remedy");
+    expect(guardRecoveryFeedbackStatus(proj, readFileSync(seededStateFile(proj), "utf-8"), "functional-design", undefined))
+      .toBe("other-remedy");
   });
 
   test("the agent can correct its own misread in one step", () => {
@@ -805,7 +1152,7 @@ describe("a recovery question: exact picks are recorded, everything else is the 
     recordGuardRecoveryChoice(proj, "request changes", false);
     consumeSharedDirectiveAsk(proj, "no, I meant show me the summary again");
     expect(recordGuardRecoveryChoice(proj, "Present the current summary again", false).op).toBe("reconfirm-summary");
-    expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "conductor" });
+    expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "person" });
   });
 
   // An action can carry a backtick-wrapped command for the agent to run later;
@@ -833,7 +1180,7 @@ describe("a recovery question: exact picks are recorded, everything else is the 
     });
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
     expect(existsSync(join(proj, "ran-from-action"))).toBe(false);
-    expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "conductor" });
+    expect(response()).toMatchObject({ selected_op: "reconfirm-summary", picked_by: "person" });
   });
 
   test("nothing is picked before the person replies", () => {

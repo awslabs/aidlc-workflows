@@ -16,6 +16,7 @@ import {
   commandPath,
   installRoot,
   machineTransactionRoot,
+  WINDOWS_EXE_COMMAND_ASIDE,
   windowsUninstallFencePath,
 } from "./aidlc-install-paths.ts";
 import {
@@ -23,7 +24,7 @@ import {
   transactionState,
   writeOperation,
 } from "./aidlc-transaction.ts";
-import { assertSafeUninstallRoot } from "./aidlc-uninstall-plan.ts";
+import { assertSafeUninstallRoot, INSTALL_ROOT_ANSWERS } from "./aidlc-uninstall-plan.ts";
 import type { UninstallPlan } from "./aidlc-uninstall-plan.ts";
 
 export type WindowsUninstallPlan = UninstallPlan;
@@ -70,6 +71,10 @@ export const WINDOWS_UNINSTALL_AUTOMATIC_ATTEMPTS = 3;
 // removes files. Within this ten-minute window it is presumed alive and is not
 // launched a second time.
 export const WINDOWS_UNINSTALL_RUNNING_GRACE_MS = 10 * 60_000;
+// The worker's time grows with its planned files: on Windows Server with
+// Defender on, about 1 s plus 8 ms a file (23 s for one version, 45 s for two).
+// The line that says when to retry rounds that up.
+const WINDOWS_UNINSTALL_MS_PER_FILE = 10;
 
 // The installer's token query, run in a child PowerShell and emitted in
 // memory. 1 is a full token without a UAC split (the built-in Administrator,
@@ -102,7 +107,7 @@ export function currentWindowsElevationType(): number {
         "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
         Buffer.from(TOKEN_ELEVATION_PROBE, "utf16le").toString("base64"),
       ],
-      { stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 30_000 },
+      { env: process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", windowsHide: true, timeout: 30_000 },
     );
     const value = Number(Buffer.from(probe.stdout).toString("utf-8").trim());
     if (probe.exitCode === 0 && [1, 2, 3].includes(value)) return value;
@@ -142,6 +147,27 @@ export function windowsUninstallContinuationState(
   if (journal.status === "failed") return "failed";
   if ((journal.attempts ?? 0) >= WINDOWS_UNINSTALL_AUTOMATIC_ATTEMPTS) return "failed";
   return "resume";
+}
+
+export function windowsUninstallFinishesAt(journal: WindowsUninstallJournal): number {
+  return Date.parse(journal.launchedAt ?? "") + 1_000 +
+    (journal.files?.length ?? 0) * WINDOWS_UNINSTALL_MS_PER_FILE;
+}
+
+// What a command meets while the worker runs. Once it is done aidlc is gone,
+// so only the installer is told to run again.
+export function windowsUninstallStillFinishingLine(
+  finishesAt: number | undefined,
+  now: number,
+  command: "install" | "uninstall" | "other",
+): string {
+  const left = finishesAt !== undefined && Number.isFinite(finishesAt) ? finishesAt - now : 0;
+  const minutes = Math.max(1, Math.ceil(left / 60_000));
+  const wait = minutes === 1 ? "a minute" : `${minutes} minutes`;
+  const finishing = "the last AI-DLC uninstall is still finishing";
+  if (command === "install") return `${finishing}. Nothing was changed; run the installer again in ${wait}.`;
+  if (command === "uninstall") return `${finishing}; it needs nothing more and is done in ${wait}.`;
+  return `${finishing}, so this command was not run.`;
 }
 
 export type WindowsPathRegistration = {
@@ -223,7 +249,7 @@ function deletionScopeBinding(journal: WindowsUninstallJournal): string {
   }), "utf-8").toString("base64");
 }
 
-function planPathKey(path: string): string {
+export function planPathKey(path: string): string {
   const full = resolve(path);
   return process.platform === "win32" ? full.toLowerCase() : full;
 }
@@ -241,9 +267,14 @@ function assertDeletionPlan(
   ) throw new Error("Windows uninstall requires an explicit file plan");
   const rootKey = planPathKey(root);
   // A bin directory may sit outside the root; the only files there are
-  // aidlc.cmd and the Git Bash launcher beside it.
-  const commandKeys = [planPathKey(command), planPathKey(join(dirname(command), "aidlc"))];
-  const besideCommand = (path: string): boolean => commandKeys.includes(planPathKey(path));
+  // aidlc.cmd, the Git Bash launcher and aidlc.exe beside it, and the replaced
+  // aidlc.exe copies renamed aside.
+  const commandKeys = ["aidlc", "aidlc.exe"].map((name) => planPathKey(join(dirname(command), name)));
+  commandKeys.push(planPathKey(command));
+  const besideCommand = (path: string): boolean =>
+    commandKeys.includes(planPathKey(path)) ||
+    (planPathKey(dirname(path)) === planPathKey(dirname(command)) &&
+      WINDOWS_EXE_COMMAND_ASIDE.test(basename(path)));
   const withinRoot = (path: string): boolean =>
     planPathKey(path).startsWith(`${rootKey}${sep}`);
   const absolutePath = (path: unknown): path is string =>
@@ -260,9 +291,7 @@ function assertDeletionPlan(
     }
   }
   const files = new Set<string>();
-  const settings = new Set([
-    "aidlc.settings.json", "update-check.json", "pins.json", "default-harness", "channel", "kiro-ide-workflows", "kiro-ide-settings-error-told", "kiro-ide-terminal",
-  ].map((name) => planPathKey(join(root, name))));
+  const settings = new Set(INSTALL_ROOT_ANSWERS.map((name) => planPathKey(join(root, name))));
   for (const file of plan.files) {
     if (
       !file || typeof file !== "object" || Array.isArray(file) ||
@@ -371,13 +400,18 @@ function Test-UninstallPreserved([string]$Path) {
   }
   return $false
 }
+function Test-UninstallBesideCommand([string]$Path) {
+  if ($Path -eq $diskCommand -or $Path -eq $diskGitBashLauncher -or $Path -eq $diskExeLauncher) { return $true }
+  return [IO.Path]::GetDirectoryName($Path) -eq [IO.Path]::GetDirectoryName($diskCommand) -and
+    [IO.Path]::GetFileName($Path) -match '${WINDOWS_EXE_COMMAND_ASIDE.source}'
+}
 function Assert-UninstallTargetBoundary([string]$Path, [bool]$Directory) {
   if ($Path -eq (Convert-UninstallPath ([IO.Path]::GetPathRoot($Path))) -or
       $Path -eq (Convert-UninstallPath ([Environment]::GetFolderPath('UserProfile'))) -or
       $Path -match '(?:^|[\\/])\.git(?:[\\/]|$)' -or
       ($Path -eq $diskRoot -and -not $Directory) -or
       ($Path -ne $diskRoot -and -not (Test-UninstallWithin $Path $diskRoot) -and
-        ($Directory -or ($Path -ne $diskCommand -and $Path -ne $diskGitBashLauncher)))) {
+        ($Directory -or -not (Test-UninstallBesideCommand $Path)))) {
     throw "outside Windows uninstall target boundary: $Path"
   }
 }
@@ -714,6 +748,7 @@ export function windowsUninstallCleanupScript(journal: WindowsUninstallJournal):
     // The Git Bash launcher beside aidlc.cmd: the one other file a bin
     // directory outside the root holds.
     "$diskGitBashLauncher = Convert-UninstallPath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($command), 'aidlc'))",
+    "$diskExeLauncher = Convert-UninstallPath ([IO.Path]::Combine([IO.Path]::GetDirectoryName($command), 'aidlc.exe'))",
     "$diskFence = Convert-UninstallPath $fence",
     "$diskJournal = Convert-UninstallPath $JournalPath",
     "$diskCleanup = Convert-UninstallPath $cleanup",
@@ -738,7 +773,7 @@ export function windowsUninstallCleanupScript(journal: WindowsUninstallJournal):
   $resuming = [string]$journal.progress -in @('removing', 'finalizing')
   $keep = @($deletionScope.preserved | ForEach-Object { Convert-UninstallPath ([string]$_) })
   foreach ($path in $keep) {
-    if ($path -ne $diskCommand -and $path -ne $diskGitBashLauncher -and -not (Test-UninstallWithin $path $diskRoot)) {
+    if (-not (Test-UninstallBesideCommand $path) -and -not (Test-UninstallWithin $path $diskRoot)) {
       throw 'invalid Windows uninstall preserved path'
     }
   }
@@ -763,10 +798,11 @@ export function windowsUninstallCleanupScript(journal: WindowsUninstallJournal):
     }
     $null = Assert-UninstallKind $path $false
   }
-  # aidlc.cmd runs aidlc-shim.ps1, which reads active-version and
-  # active-executable to start the active version's aidlc.exe. That chain is removed
-  # last, so every earlier failure leaves a command that can retry cleanup.
-  $entrypoint = @($diskCommand, (Convert-UninstallPath ([IO.Path]::Combine($root, 'aidlc-shim.ps1'))),
+  # aidlc.cmd runs aidlc-shim.ps1, and aidlc.exe in bin runs itself, each reading
+  # active-version and active-executable to start the active version's aidlc.exe.
+  # That chain is removed last, so every earlier failure leaves a command that can
+  # retry cleanup.
+  $entrypoint = @($diskCommand, $diskExeLauncher, (Convert-UninstallPath ([IO.Path]::Combine($root, 'aidlc-shim.ps1'))),
     (Convert-UninstallPath ([IO.Path]::Combine($root, 'active-version'))), (Convert-UninstallPath $pointer))
   $activeVersionFile = Convert-UninstallPath ([IO.Path]::Combine($root, 'active-version'))
   if ($null -ne (Assert-UninstallKind $activeVersionFile $false)) {
@@ -1046,6 +1082,7 @@ function launch(path: string, journal: WindowsUninstallJournal): void {
       ],
       {
         cwd: workingDirectory,
+        env: process.env,
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
@@ -1152,6 +1189,8 @@ export type WindowsUninstallRecovery = {
   resumed: number;
   // Launched within the grace window; relaunching would race the live worker.
   running: number;
+  // When the last of those should be done, for the line that says when to retry.
+  finishesAt?: number;
   // Stopped with a recorded failure, or out of automatic attempts.
   failed: Array<{ path: string; journal: WindowsUninstallJournal }>;
   // Failed before removing anything, so retired for a fresh plan.
@@ -1160,20 +1199,22 @@ export type WindowsUninstallRecovery = {
   retriedFailures: WindowsUninstallFailure[];
 };
 
+function removeWindowsUninstallFence(fencePath: string): void {
+  const root = machineTransactionRoot();
+  executePlan({
+    schemaVersion: 1,
+    root,
+    operations: [{
+      kind: "remove",
+      path: relative(root, fencePath),
+      expected: transactionState(fencePath),
+    }],
+  }, { allowPendingWindowsUninstall: true });
+}
+
 function settleFinishedJournal(path: string): void {
   const fencePath = windowsUninstallFencePath();
-  if (existsSync(fencePath) && fenceReferencesJournal(fencePath, path)) {
-    const root = machineTransactionRoot();
-    executePlan({
-      schemaVersion: 1,
-      root,
-      operations: [{
-        kind: "remove",
-        path: relative(root, fencePath),
-        expected: transactionState(fencePath),
-      }],
-    }, { allowPendingWindowsUninstall: true });
-  }
+  if (existsSync(fencePath) && fenceReferencesJournal(fencePath, path)) removeWindowsUninstallFence(fencePath);
   // A completion interrupted after the fence went can leave the emptied root.
   try {
     const journal = JSON.parse(readFileSync(path, "utf-8")) as { installRoot?: unknown; retired?: unknown };
@@ -1220,10 +1261,14 @@ export function recoverWindowsUninstallContinuations(
     resumed: 0, running: 0, failed: [], replanned: 0, retriedFailures: [],
   };
   const scan = scanWindowsUninstallJournals();
-  if (scan.invalid.length > 0) {
-    throw new Error(
-      `invalid Windows uninstall journal(s): ${scan.invalid.join(", ")}`,
-    );
+  // A leftover nothing can run (its journal gone, unreadable or changed) is
+  // never launched and stops no command; the fence still holds machine
+  // changes. Uninstall and a reinstall, which the person asked for, clear it.
+  if (options.retryFailed === true) {
+    for (const path of scan.invalid) {
+      if (path === windowsUninstallFencePath()) removeWindowsUninstallFence(path);
+      else for (const file of [path, path.replace(/\.json$/, ".ps1")]) rmSync(file, { force: true });
+    }
   }
   const now = Date.now();
   const classified = scan.pending.map((item) => ({
@@ -1263,6 +1308,7 @@ export function recoverWindowsUninstallContinuations(
   for (const item of classified) {
     if (item.state === "running") {
       recovery.running++;
+      recovery.finishesAt = Math.max(recovery.finishesAt ?? 0, windowsUninstallFinishesAt(item.journal));
     } else if (relaunches(item)) {
       // launch() clears the failure; keep it so the caller can say why.
       if (item.journal.failure) recovery.retriedFailures.push(item.journal.failure);

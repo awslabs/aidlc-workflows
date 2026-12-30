@@ -5,7 +5,7 @@ structured, verifiable software-delivery workflows. One harness-neutral core
 runs natively in Claude Code, Kiro CLI, Kiro IDE, Codex CLI, Cursor, opencode,
 and GitHub Copilot.
 
-![version](https://img.shields.io/badge/version-2.11.0-blue)
+![version](https://img.shields.io/badge/version-2.12.0-blue)
 ![license](https://img.shields.io/badge/license-MIT--0-green)
 
 The Quick Start below installs the latest stable AI-DLC release.
@@ -43,8 +43,19 @@ Prefer to manage the project files yourself, or cannot install a native
 executable? The manual-copy path is the one place Bun is needed: install
 [Bun](https://bun.sh/), download `aidlc-copy-runtime-X.Y.Z.tar.gz` from the
 [release](https://github.com/awslabs/aidlc-workflows/releases/latest), and copy
-the complete `runtime/<harness>/` directory into your project. This path does
-not require the native `aidlc` command.
+the complete `runtime/<harness>/` directory into your project. On Kiro, install with
+the guide's manual-copy steps instead:
+[Kiro](docs/guide/harnesses/kiro.md#versioned-manual-copy-alternative) copies
+`runtime/kiro-ide/` and
+[Kiro CLI (V2)](docs/guide/harnesses/kiro.md#kiro-cli-v2-versioned-manual-copy-alternative)
+copies `runtime/kiro/`, and both say how to keep the project's own Kiro settings. This path
+does not require the native `aidlc` command.
+
+To move a copied project to a newer release, run its own setup command from
+that release's copy runtime, as
+[Copy Channel](docs/guide/18-install-and-lifecycle.md#copy-channel) shows,
+instead of copying over the project again: a second copy replaces the setup
+answers and plugin choices the project recorded.
 
 ### 2. Configure a project
 
@@ -56,14 +67,14 @@ aidlc config --harness claude
 aidlc doctor
 ```
 
-Replace `claude` with `kiro`, `kiro-ide`, `codex`, `cursor`, `opencode`, or
+Replace `claude` with `kiro`, `kiro-v2`, `codex`, `cursor`, `opencode`, or
 `copilot`. Running `aidlc config` without `--harness` starts the interactive
 setup when a terminal is available. If you use Kiro IDE's own terminal in a
 project folder you have not trusted yet, Kiro first asks whether you trust it.
 Choose **Trust Folder & Continue** only for your own project or one you have
 checked, because trusting lets the folder's `.kiro` hooks run commands on your
 machine; otherwise choose **Cancel** and review the folder first (see
-[First run](docs/guide/harnesses/kiro-ide.md#first-run)).
+[First run](docs/guide/harnesses/kiro.md#first-run)).
 
 ### 3. Start a workflow
 
@@ -86,27 +97,30 @@ guide in the table below. The complete walkthrough is in
 | Harness | Configure | Open | Invoke | Guide |
 | --- | --- | --- | --- | --- |
 | Claude Code | `aidlc config --harness claude` | `claude` | `/aidlc` | [Getting Started](docs/guide/01-getting-started.md) |
-| Kiro: Kiro IDE >= 1.1.70 / Kiro CLI >= 2.24.1 (v3) | `aidlc config --harness kiro-ide` | Open the project in Kiro IDE and choose **aidlc** in the chat panel's agent picker, or run `kiro-cli` | `/aidlc` | [Kiro IDE](docs/guide/harnesses/kiro-ide.md) |
-| Kiro CLI (V2) >= 2.6 | `aidlc config --harness kiro` | `kiro-cli chat` | `/aidlc` | [Kiro CLI](docs/guide/harnesses/kiro-cli.md) |
+| Kiro: Kiro IDE >= 1.1.70 / Kiro CLI >= 2.24.1 (v3) | `aidlc config --harness kiro` | Open the project in Kiro IDE and choose **aidlc** in the chat panel's agent picker, or run `kiro-cli --v3` (when Kiro asks whether you trust the folder and you know what is in it, choose **Trust, continue**) | `/aidlc` | [Kiro](docs/guide/harnesses/kiro.md) |
+| Kiro CLI (V2) >= 2.6 | `aidlc config --harness kiro-v2` | `kiro-cli --v2` (Kiro CLI 2.21.4 or later; for an older one, see [Kiro CLI (V2) prerequisites](docs/guide/harnesses/kiro.md#kiro-cli-v2-prerequisites)) | `/aidlc` | [Kiro CLI (V2)](docs/guide/harnesses/kiro.md#kiro-cli-v2) |
 | Codex CLI >= 0.145.0 | `aidlc config --harness codex` | `codex` | `$aidlc` | [Codex CLI](docs/guide/harnesses/codex-cli.md) |
 | Cursor | `aidlc config --harness cursor` | Open Cursor or run `agent` | `/aidlc` | [Cursor](docs/guide/harnesses/cursor.md) |
-| opencode >= 1.17 | `aidlc config --harness opencode` | `opencode` | `/aidlc` | [opencode](docs/guide/harnesses/opencode.md) |
+| opencode >= 1.18.29 / OpenCode 2 | `aidlc config --harness opencode` | `opencode` | `/aidlc` | [opencode](docs/guide/harnesses/opencode.md) |
 | GitHub Copilot CLI >= 1.0.74 / VS Code >= 1.130 | `aidlc config --harness copilot` | Copilot CLI or VS Code | `/aidlc` | [GitHub Copilot](docs/guide/harnesses/copilot.md) |
+
+AI-DLC 2.11.3 and earlier, and the 2.11.4 previews of 2026-11-04 and 2026-11-05, read the two Kiro names the other way: Kiro is `--harness kiro-ide` and Kiro CLI (V2) is `--harness kiro`, and they do not know `kiro-v2`. `--harness kiro-ide` names Kiro on those releases and on this one.
 
 Model-provider setup belongs to the harness. Shipped project configuration
 keeps the provider and model already selected by the user. `aidlc config
 providers` can apply Amazon Bedrock settings on supported project surfaces or
 record manual setup for other harnesses. Kiro CLI and Kiro IDE need no provider
 answer because model access comes with Kiro. For Kiro's v3 engine on Kiro CLI
-2.24.1 or later, use `kiro-ide`, which pins it; `kiro` is Kiro CLI (V2)
-([Kiro CLI](docs/guide/harnesses/kiro-cli.md) says how an existing `kiro`
-project switches). The methodology itself is
+2.24.1 or later, use `kiro` and start `kiro-cli --v3` (when it asks to trust the folder
+and you know what is in it, choose **Trust, continue**); `kiro-v2` is Kiro CLI (V2)
+([Kiro CLI (V2)](docs/guide/harnesses/kiro.md#kiro-cli-v2) says how an existing Kiro CLI
+(V2) project switches). The methodology itself is
 provider-independent.
 
 ## Recommended Model
 
 AI-DLC works best with capable reasoning models. The current recommended model
-is Claude Opus 4.8. If Opus is not available to you, or you are not sure where
+is Claude Opus 5.5. If Opus is not available to you, or you are not sure where
 to set the model and effort on your harness, see
 [Choosing a Model and Effort](docs/guide/18-install-and-lifecycle.md#choosing-a-model-and-effort).
 
@@ -121,7 +135,7 @@ audited lifecycle:
 - 11 workflow profiles for features, bug fixes, infrastructure, security,
   proofs of concept, enterprise delivery, and other common work
 - Human approval gates and source-bound review evidence
-- 119-event audit trail plus persistent state, team knowledge, and learned rules
+- 145-event audit trail plus persistent state, team knowledge, and learned rules
 - The same deterministic engine across every supported harness
 
 Start with [Workflow Profiles](docs/guide/workflow-profiles.md) to compare
@@ -140,7 +154,7 @@ for the architecture and methodology.
 | [Getting Started](docs/guide/01-getting-started.md) | Installing, configuring, and running your first workflow |
 | [User Guide](docs/guide/00-introduction.md) | Using workflows, profiles, agents, knowledge, and approval gates |
 | [Harness guides](docs/guide/harnesses/README.md) | Handling provider, trust, and runtime differences |
-| [Install and Lifecycle](docs/guide/18-install-and-lifecycle.md) | Updating, pinning, installing offline, using mirrors, or uninstalling |
+| [Install and Lifecycle](docs/guide/18-install-and-lifecycle.md) | Updating, pinning, installing offline, using mirrors, uninstalling, or removing AI-DLC from a project |
 | [Harness Engineer Guide](docs/harness-engineering/00-overview.md) | Reshaping stages, agents, rules, sensors, and knowledge |
 | [Development and Releases](DEVELOPERS.md) | Taking a PR through AI review, preview testing, and stable publication |
 | [Developer Reference](docs/reference/00-overview.md) | Changing the engine, hooks, packaging, or tests |
@@ -148,7 +162,7 @@ for the architecture and methodology.
 ## Repository Layout
 
 - `core/` - hand-authored, harness-neutral methodology and engine
-- `core/tools/` - 93 aidlc-*.ts engine and authoring tools
+- `core/tools/` - the aidlc-*.ts engine and authoring tools
 - `harness/<name>/` - thin, harness-specific manifests and integrations
 - `plugins/<name>/` - optional AIDLC plugins
 - `scripts/` - packaging, binary, installer, and release tooling
@@ -187,7 +201,7 @@ Run `aidlc doctor` from the project root first. Common fixes:
 | Symptom | Fix |
 | --- | --- |
 | `aidlc` is not found | On Windows, quit and reopen the terminal app or IDE (a new tab inside one that was open during the install keeps the old PATH), or use the direct command printed with [`-NoModifyPath`](docs/guide/18-install-and-lifecycle.md#windows-powershell). On Unix, apply the installer's PATH instruction. |
-| Project/runtime version skew | Finish the active workflow, then run `aidlc config` |
+| Project/runtime version skew | Run `aidlc config` |
 | Codex hooks do not run | Trust the project hooks as described in the [Codex guide](docs/guide/harnesses/codex-cli.md) |
 | Bedrock access fails | Enable the configured models and verify AWS credentials and region |
 | Plugin stages disappear after refresh | Run `/aidlc plugin sync` |

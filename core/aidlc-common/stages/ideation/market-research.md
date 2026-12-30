@@ -47,7 +47,7 @@ Create `<record>/ideation/market-research/market-research-questions.md` with que
 - What is the build-vs-buy-vs-partner calculus?
 - What market size or addressable audience are we targeting?
 
-Follow stage-protocol.md question flow (Guide Me / Edit File / Chat).
+Follow stage-protocol.md question flow.
 
 ### Step 3: Collect and Analyze Answers
 
@@ -81,6 +81,6 @@ Upstream targets: `intent-statement`.
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

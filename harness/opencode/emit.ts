@@ -82,11 +82,11 @@ function emitSubagentMd(raw: string, srcPath: string, tierCap: EmitContext["tier
 // install, so a space switch rewrites no persona file.
 function projectActiveMemoryReferences(raw: string): string {
   return raw
-    .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/active-memory/")
-    .replaceAll(".aidlc/rules/aidlc-org.md", "aidlc/active-memory/org.md")
-    .replaceAll(".aidlc/rules/aidlc-team.md", "aidlc/active-memory/team.md")
-    .replaceAll(".aidlc/rules/aidlc-project.md", "aidlc/active-memory/project.md")
-    .replaceAll(".aidlc/rules/", "aidlc/active-memory/");
+    .replaceAll("aidlc/spaces/<active-space>/memory/", "aidlc/.aidlc-engine/active-memory/")
+    .replaceAll(".aidlc/rules/aidlc-org.md", "aidlc/.aidlc-engine/active-memory/org.md")
+    .replaceAll(".aidlc/rules/aidlc-team.md", "aidlc/.aidlc-engine/active-memory/team.md")
+    .replaceAll(".aidlc/rules/aidlc-project.md", "aidlc/.aidlc-engine/active-memory/project.md")
+    .replaceAll(".aidlc/rules/", "aidlc/.aidlc-engine/active-memory/");
 }
 
 function embedShippedEntrypoints(raw: string, distRoot: string): string {
@@ -106,6 +106,26 @@ function embedShippedEntrypoints(raw: string, distRoot: string): string {
     .map((line, index) => (index === 0 ? line : `  ${line}`))
     .join("\n");
   return raw.replace(marker, `/* @aidlc-shipped-entrypoints@ */ ${rendered}`);
+}
+
+// The adapter imports its leaf modules from core/ in this repository; in a
+// project they sit in the engine tree beside .opencode/ (both channels ship
+// it), never inside .opencode/, which opencode scans for tools.
+const PLUGIN_LEAF_IMPORTS = [
+  "tools/aidlc-executable-path.ts",
+  "hooks/review-freeze-command.ts",
+  "tools/aidlc-plugin-rules.ts",
+  "tools/aidlc-review-manifest.ts",
+];
+
+function projectedToolImports(raw: string, harnessDir: string): string {
+  let out = raw;
+  for (const file of PLUGIN_LEAF_IMPORTS) {
+    const authored = `"../../../core/${file}"`;
+    if (!out.includes(authored)) throw new Error(`opencode adapter no longer imports ${file} from core.`);
+    out = out.replaceAll(authored, `"../../${harnessDir}/${file}"`);
+  }
+  return out;
 }
 
 export default function emit(ctx: EmitContext): void {
@@ -162,9 +182,12 @@ export default function emit(ctx: EmitContext): void {
     path: join(SHELL, "plugin", "aidlc-opencode-adapter.ts"),
     content: () =>
       substituteToken(
-        embedShippedEntrypoints(
-          readFileSync(join(harnessRoot, "plugin", "aidlc-opencode-adapter.ts"), "utf-8"),
-          distRoot,
+        projectedToolImports(
+          embedShippedEntrypoints(
+            readFileSync(join(harnessRoot, "plugin", "aidlc-opencode-adapter.ts"), "utf-8"),
+            distRoot,
+          ),
+          harnessDir,
         ),
       ),
   });

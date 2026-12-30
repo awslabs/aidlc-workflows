@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -22,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   probeHarnessCli,
   providerDoctorCheck,
@@ -180,6 +182,9 @@ function configuredNativeProject(): { project: string; machine: NodeJS.ProcessEn
 function harnessJson(project: string): { project: { mcp: string } } {
   return JSON.parse(readFileSync(join(project, ".claude", "tools", "data", "harness.json"), "utf-8"));
 }
+
+// The dispatcher as a copied project prints it, with the copy launch's two Bun options.
+const COPY_LAUNCH = withCopyLaunchOptions("bun .claude/tools/aidlc.ts");
 
 function fixLine(output: string): string {
   const line = output.split("\n").find((item) => item.startsWith("fix: "));
@@ -463,7 +468,7 @@ describe("t304 copied projection configuration", () => {
     });
     expect(result.stdout).toMatch(/Fix the \d+ sections? that needs? you now\? \[Y\/n\]:/);
     expect(result.stdout).toContain(
-      "Stopped: this needs an answer, and the input is closed. Run bun .claude/tools/aidlc.ts config again where you can answer.",
+      `Stopped: this needs an answer, and the input is closed. Run ${COPY_LAUNCH} config again where you can answer.`,
     );
     expect(result.stdout + result.stderr).not.toContain('{"error"');
   });
@@ -478,7 +483,7 @@ describe("t304 copied projection configuration", () => {
     expect(result.status).toBe(4);
     expect(result.stdout).toContain(`error: ${JSON.stringify(empty)} holds no AI-DLC release files\n`);
     expect(fixLine(result.stdout)).toBe(
-      "pass --from the release files: aidlc-copy-runtime-X.Y.Z.tar.gz, the runtime/ folder inside it, or one harness folder such as runtime/claude/; or fetch them with bun .claude/tools/aidlc.ts config --harness claude --yes --download",
+      `pass --from the release files: aidlc-copy-runtime-X.Y.Z.tar.gz, the runtime/ folder inside it, or one harness folder such as runtime/claude/; or fetch them with ${COPY_LAUNCH} config --harness claude --yes --download`,
     );
     expect(result.stdout).not.toContain("valid-release-data");
   });
@@ -534,13 +539,13 @@ describe("t304 copied projection configuration", () => {
     const back = runCopied(project, ["config", "project", "--mcp", "defaults", "--yes"]);
     expect(back.status).toBe(4);
     expect(back.stdout).toContain(
-      `error: .claude no longer has the MCP server list for ${AIDLC_VERSION}\n`,
+      `error: .claude no longer has the MCP server list for ${AIDLC_VERSION}.\n`,
     );
     expect(back.stdout).toContain(
-      `offline: get https://github.com/awslabs/aidlc-workflows/releases/download/v${AIDLC_VERSION}/aidlc-copy-runtime-${AIDLC_VERSION}.tar.gz and its .sha256 into one folder, then add --from <that file>`,
+      `To do it by hand, download https://github.com/awslabs/aidlc-workflows/releases/download/v${AIDLC_VERSION}/aidlc-copy-runtime-${AIDLC_VERSION}.tar.gz and the .sha256 file next to it into one folder, then run this command again with --from <the .tar.gz file>.`,
     );
     expect(fixLine(back.stdout)).toBe(
-      "bun .claude/tools/aidlc.ts config project --mcp defaults --yes --download",
+      `${COPY_LAUNCH} config project --mcp defaults --yes --download`,
     );
     expectCopyChannelPurity(back.stdout);
   }, 120_000);
@@ -685,19 +690,19 @@ describe("t304 copied projection configuration", () => {
       {
         base: "https://someone:hunter2@mirror.example/releases?token=abc#frag",
         secrets: ["hunter2", "someone", "token=abc", "frag"],
-        shown: `offline: get ${asset} from https://mirror.example and its .sha256`,
+        shown: `To do it by hand, download ${asset} from https://mirror.example and the .sha256 file next to it`,
       },
       {
         // A mirror's path can itself be the credential.
         base: "https://mirror.example/sk-live-TOKEN123/releases",
         secrets: ["TOKEN123"],
-        shown: `offline: get ${asset} from https://mirror.example and its .sha256`,
+        shown: `To do it by hand, download ${asset} from https://mirror.example and the .sha256 file next to it`,
       },
       {
         // Plain HTTP off loopback is never offered as a way to fetch a release.
         base: "http://mirror.example/releases",
         secrets: ["http://mirror.example"],
-        shown: `offline: get ${asset} from the configured release mirror and its .sha256`,
+        shown: `To do it by hand, download ${asset} from the configured release mirror and the .sha256 file next to it`,
       },
     ];
     for (const item of cases) {
@@ -797,23 +802,23 @@ describe("t304 copied projection configuration", () => {
       const result = await runCopiedAsync(project, args, { env });
       expect(result.status).toBe(4);
       expect(result.stdout).toContain(
-        `error: this project is pinned to ${OTHER_VERSION}, but .claude has ${AIDLC_VERSION} files\n`,
+        `error: This project is set to use AI-DLC ${OTHER_VERSION} (in .aidlc-version), but the AI-DLC in .claude is ${AIDLC_VERSION}.\n`,
       );
-      // models takes no source flag, so offline it refreshes from the file first.
+      // models takes no source flag, so by hand it refreshes from the file first.
       expect(result.stdout).toContain(
-        `offline: get ${release.baseUrl}/download/v${OTHER_VERSION}/${asset} and its .sha256 into one folder, run bun .claude/tools/aidlc.ts config --harness claude --from <that file>, then rerun this command`,
+        `To do it by hand, download ${release.baseUrl}/download/v${OTHER_VERSION}/${asset} and the .sha256 file next to it into one folder, run ${COPY_LAUNCH} config --harness claude --from <the .tar.gz file>, then run this command again.`,
       );
       const fix = fixLine(result.stdout);
-      expect(fix).toBe("bun .claude/tools/aidlc.ts config models --preset balanced --project --yes --download");
+      expect(fix).toBe(`${COPY_LAUNCH} config models --preset balanced --project --yes --download`);
       expectCopyChannelPurity(result.stdout);
       expect(release.requests.some((path) => path.endsWith(asset))).toBe(false);
 
       // Scripts get the one runnable command, in both machine-readable modes.
       expect((await runCopiedAsync(project, [...args, "--quiet"], { env })).stdout)
-        .toBe("bun .claude/tools/aidlc.ts config models --preset balanced --project --yes --quiet --download\n");
+        .toBe(`${COPY_LAUNCH} config models --preset balanced --project --yes --quiet --download\n`);
       const json = JSON.parse((await runCopiedAsync(project, [...args, "--json"], { env })).stdout);
       expect(json.remediation)
-        .toBe("bun .claude/tools/aidlc.ts config models --preset balanced --project --yes --json --download");
+        .toBe(`${COPY_LAUNCH} config models --preset balanced --project --yes --json --download`);
 
       const followed = await followFix(fix, project, env);
       expect(followed.status, followed.stdout + followed.stderr).toBe(0);
@@ -846,7 +851,7 @@ describe("t304 copied projection configuration", () => {
       const args = ["config", "project", "--mcp", "defaults"];
       const no = await runCopiedAsync(project, args, { env, input: "n\n" });
       expect(no.stdout).toContain(
-        `This project is pinned to ${OTHER_VERSION}, but .claude has ${AIDLC_VERSION} files.\n`,
+        `This project is set to use AI-DLC ${OTHER_VERSION} (in .aidlc-version), but the AI-DLC in .claude is ${AIDLC_VERSION}.\n`,
       );
       expect(no.stdout).toContain(question);
       expect(no.status).toBe(4);
@@ -867,6 +872,47 @@ describe("t304 copied projection configuration", () => {
       release.stop();
     }
   }, 180_000);
+
+  // A yes at the download question covers this command's download, so the
+  // force step a conflict then names downloads too instead of asking again: a
+  // section names the config command with --download, a root run says it.
+  test("after a yes at the download question, a conflict's force step downloads without asking again", async () => {
+    const agent = join(".claude", "agents", "aidlc-developer-agent.md");
+    const edit = (project: string) =>
+      writeFileSync(join(project, agent), `${readFileSync(join(project, agent), "utf-8")}\nmy own notes\n`);
+    const pinned = configuredFullCopy();
+    writeFileSync(join(pinned, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    edit(pinned);
+    const unpinned = configuredFullCopy();
+    edit(unpinned);
+    const newer = releaseServer(OTHER_VERSION);
+    const same = releaseServer(AIDLC_VERSION);
+    const plain = (release: { baseUrl: string }) => ({ AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH });
+    const tty = (release: { baseUrl: string }) => ({ ...plain(release), AIDLC_TEST_CONFIG_TTY: "1" });
+    try {
+      const section = ["config", "project", "--mcp", "defaults"];
+      const refused = await runCopiedAsync(pinned, section, { env: tty(newer), input: "y\n" });
+      expect(refused.status, refused.stdout + refused.stderr).toBe(4);
+      const force = /run `([^`]+)`, then the same command again\./.exec(fixLine(refused.stdout))?.[1];
+      expect(force).toBe(`${COPY_LAUNCH} config --download --force`);
+      // Run as printed where nothing can be answered: it must need no answer.
+      const forced = await followFix(force ?? "", pinned, plain(newer));
+      expect(forced.status, forced.stdout + forced.stderr).toBe(0);
+      const again = await runCopiedAsync(pinned, [...section, "--yes"], { env: plain(newer) });
+      expect(again.status, again.stdout + again.stderr).toBe(0);
+      expect(harnessJson(pinned).project.mcp).toBe("defaults");
+
+      const root = ["config", "--harness", "claude"];
+      const stopped = await runCopiedAsync(unpinned, root, { env: tty(same), input: "y\n" });
+      expect(stopped.status, stopped.stdout + stopped.stderr).toBe(4);
+      expect(fixLine(stopped.stdout)).toContain("to take the shipped version over it, run it again with --force --download.");
+      const rerun = await runCopiedAsync(unpinned, [...root, "--force", "--download"], { env: plain(same) });
+      expect(rerun.status, rerun.stdout + rerun.stderr).toBe(0);
+    } finally {
+      newer.stop();
+      same.stop();
+    }
+  }, 240_000);
 
   test("a failed checksum or attestation stops with nothing changed and no way around it", async () => {
     const project = configuredFullCopy();
@@ -904,21 +950,144 @@ describe("t304 copied projection configuration", () => {
     const project = configuredFullCopy();
     writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
     const args = ["config", "project", "--mcp", "defaults", "--yes", "--download"];
-    for (const env of [{ AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" }, { AIDLC_OFFLINE: "1" }]) {
+    const asset = `aidlc-copy-runtime-${OTHER_VERSION}.tar.gz`;
+    const lead = `error: This project is set to use AI-DLC ${OTHER_VERSION} (in .aidlc-version), but the AI-DLC in .claude is ${AIDLC_VERSION}.`;
+    const byHand = (base: string) =>
+      `  To do it by hand, download ${base}/download/v${OTHER_VERSION}/${asset} and the .sha256 file next to it into one folder, ` +
+      "then run this command again with --from <the .tar.gz file>.";
+    for (const [env, reason, base] of [
+      [{ AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" }, "it couldn't connect to 127.0.0.1:9", "http://127.0.0.1:9"],
+      [{ AIDLC_OFFLINE: "1" }, "AI-DLC is set to work offline here", "https://github.com/awslabs/aidlc-workflows/releases"],
+    ] as const) {
       const result = await runCopiedAsync(project, args, { env });
       expect(result.status, JSON.stringify(env)).toBe(3);
-      expect(result.stdout).toContain(
-        `error: this project is pinned to ${OTHER_VERSION}, but .claude has ${AIDLC_VERSION} files; the download failed:`,
-      );
-      expect(result.stdout).toContain(
-        `/download/v${OTHER_VERSION}/aidlc-copy-runtime-${OTHER_VERSION}.tar.gz and its .sha256 into one folder, then add --from <that file>`,
-      );
+      expect(result.stdout).toContain(`${lead} AI-DLC couldn't download ${OTHER_VERSION}: ${reason}.\n${byHand(base)}\n`);
       // The message carries the reason and the offline route; rerunning the
       // same command is not offered as a fix.
       expect(result.stdout).not.toContain("fix:");
       expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
     }
+
+    // A certificate file that is not there: no connection was tried, so the line does not say it could not connect.
+    const noCa = await runCopiedAsync(project, [...args, "--ca-bundle", join(temp("aidlc-t304-no-ca-"), "missing-ca.pem")], {
+      env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" },
+    });
+    expect(noCa.status).toBe(3);
+    expect(noCa.stdout).toContain(`${lead} AI-DLC couldn't download ${OTHER_VERSION}: the download didn't work.\n${byHand("http://127.0.0.1:9")}\n`);
+    expect(noCa.stdout).not.toContain("couldn't connect");
+
+    // A site with no such release: the by-hand line would send them to the same site.
+    const missing = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not found", { status: 404 }) });
+    try {
+      const result = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: `http://127.0.0.1:${missing.port}` } });
+      expect(result.status).toBe(3);
+      expect(result.stdout).toContain(
+        `${lead} AI-DLC couldn't download ${OTHER_VERSION}: 127.0.0.1:${missing.port} doesn't have it.\n` +
+          "  Check that .aidlc-version names a version that exists.\n",
+      );
+    } finally {
+      missing.stop(true);
+    }
+
+    // The release is there but its copy file is not: the way by hand stays.
+    const release = releaseServer(OTHER_VERSION);
+    try {
+      rmSync(join(release.root, asset));
+      const result = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH } });
+      expect(result.status, result.stdout + result.stderr).toBe(3);
+      expect(result.stdout).toContain(`${lead} AI-DLC couldn't download ${OTHER_VERSION}: the download didn't work.\n${byHand(release.baseUrl)}\n`);
+    } finally {
+      release.stop();
+    }
+  }, 180_000);
+
+  test("adding a harness whose files cannot be downloaded says why and the way by hand", async () => {
+    const project = fullCopyProject();
+    const result = await runCopiedAsync(project, ["config", "--harness", "codex", "--yes", "--download"], {
+      env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" },
+    });
+    expect(result.status).toBe(3);
+    expect(result.stdout).toContain(
+      `error: Adding codex needs AI-DLC ${AIDLC_VERSION}'s Codex CLI files, which this project doesn't have yet. ` +
+        `AI-DLC couldn't download ${AIDLC_VERSION}: it couldn't connect to 127.0.0.1:9.\n` +
+        `  To do it by hand, download http://127.0.0.1:9/download/v${AIDLC_VERSION}/aidlc-copy-runtime-${AIDLC_VERSION}.tar.gz ` +
+        "and the .sha256 file next to it into one folder, then run this command again with --from <the .tar.gz file>.\n",
+    );
   }, 120_000);
+
+  test("natively, a pinned release that cannot be downloaded says why and the way by hand", async () => {
+    const { project, machine } = configuredNativeProject();
+    writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    const lead = `error: This project is set to use AI-DLC ${OTHER_VERSION} (in .aidlc-version), which isn't installed on this computer.`;
+    const refused = await runCopiedAsync(project, ["config", "--yes", "--download"], {
+      env: { ...machine, AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" },
+    });
+    expect(refused.status).toBe(3);
+    expect(refused.stdout).toContain(
+      `${lead} AI-DLC couldn't download ${OTHER_VERSION}: it couldn't connect to 127.0.0.1:9.\n` +
+        `  To do it by hand, download the AI-DLC ${OTHER_VERSION} release from 127.0.0.1:9 into one folder, ` +
+        `run aidlc config --pin ${OTHER_VERSION} --offline --from <that folder>, then run this command again.\n`,
+    );
+    const offline = await runCopiedAsync(project, ["config", "--yes", "--download"], { env: { ...machine, AIDLC_OFFLINE: "1" } });
+    expect(offline.stdout).toContain(`${lead} AI-DLC couldn't download ${OTHER_VERSION}: AI-DLC is set to work offline here.\n`);
+  }, 120_000);
+
+  // A project .env that switches certificate checks off is not taken for AI-DLC's own downloads. When a download
+  // then fails on a certificate from an authority no trust store holds, the person is told the file's switch was not
+  // used and what to do; a refused connection checked no certificate and gets the failure lines alone, and a
+  // download that works says nothing of it.
+  test("a download refused a certificate no trust store holds says the project .env switch for certificate checks was not used", async () => {
+    const project = configuredFullCopy();
+    writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    writeFileSync(join(project, ".env"), "NODE_TLS_REJECT_UNAUTHORIZED=0\n");
+    const args = ["config", "project", "--mcp", "defaults", "--yes", "--download"];
+    const refused = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9" } });
+    expect(refused.status, refused.stdout + refused.stderr).toBe(3);
+    expect(refused.stdout).toContain(`AI-DLC couldn't download ${OTHER_VERSION}: it couldn't connect to 127.0.0.1:9.`);
+    expect(refused.stdout + refused.stderr).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+    expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
+
+    const openssl = Bun.which("openssl");
+    if (openssl) {
+      const scratch = temp("aidlc-t304-tls-");
+      const key = join(scratch, "server.key");
+      const cert = join(scratch, "server.crt");
+      const made = spawnSync(openssl, [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert,
+      ], { encoding: "utf-8", timeout: 60_000 });
+      expect(made.status, made.stderr ?? "").toBe(0);
+      // A certificate no trust store holds, so every request fails the check before any answer.
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        tls: { key: Bun.file(key), cert: Bun.file(cert) },
+        fetch: () => new Response("missing", { status: 404 }),
+      });
+      try {
+        const rejected = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: `https://127.0.0.1:${server.port}` } });
+        expect(rejected.status, rejected.stdout + rejected.stderr).toBe(3);
+        expect(rejected.stdout).toContain(`AI-DLC couldn't download ${OTHER_VERSION}: the download didn't work.`);
+        expect(fixLine(rejected.stdout)).toBe(
+          "AI-DLC could not connect to its download site. A .env file in this project sets NODE_TLS_REJECT_UNAUTHORIZED, which can turn off the check that a secure connection reaches the real site. AI-DLC does not use that setting from a project's files, so the check stayed on. If your network looks inside secure connections, as some company networks do, that check fails, and that is likely why. Ask whoever runs the network for its certificate file, then run the command again with --ca-bundle <that file>.",
+        );
+      } finally {
+        server.stop(true);
+      }
+      expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
+    } else {
+      console.log("t304: openssl is not on PATH, so the certificate check case did not run");
+    }
+
+    const release = releaseServer(OTHER_VERSION);
+    try {
+      const worked = await runCopiedAsync(project, args, { env: { AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH } });
+      expect(worked.status, worked.stdout + worked.stderr).toBe(0);
+      expect(worked.stdout + worked.stderr).not.toContain("NODE_TLS_REJECT_UNAUTHORIZED");
+      expect(frameworkVersionOf(project)).toBe(OTHER_VERSION);
+    } finally {
+      release.stop();
+    }
+  }, 180_000);
 
   test("adding a harness to a copied project fetches that harness", async () => {
     const project = fullCopyProject();
@@ -932,9 +1101,9 @@ describe("t304 copied projection configuration", () => {
     try {
       const result = await runCopiedAsync(project, ["config", "--harness", "codex", "--yes"], { env });
       expect(result.status).toBe(4);
-      expect(result.stdout).toContain(`error: adding codex needs the ${AIDLC_VERSION} release files\n`);
+      expect(result.stdout).toContain(`error: Adding codex needs AI-DLC ${AIDLC_VERSION}'s Codex CLI files, which this project doesn't have yet.\n`);
       const fix = fixLine(result.stdout);
-      expect(fix).toBe("bun .claude/tools/aidlc.ts config --harness codex --yes --download");
+      expect(fix).toBe(`${COPY_LAUNCH} config --harness codex --yes --download`);
       const followed = await followFix(fix, project, env);
       expect(followed.status, followed.stdout + followed.stderr).toBe(0);
       expect(existsSync(join(project, ".codex", "tools", "data", "harness.json"))).toBe(true);
@@ -1056,9 +1225,9 @@ describe("t304 copied projection configuration", () => {
     const result = await runAsync(show, { cwd: project });
     expect(result.status, result.stdout + result.stderr).toBe(0);
     const preset = /nothing yet - run '(.+)'$/m.exec(result.stdout)?.[1] ?? "";
-    expect(preset).toBe("bun .claude/tools/aidlc.ts config models --preset balanced --project --yes --harness codex");
+    expect(preset).toBe(`${COPY_LAUNCH} config models --preset balanced --project --yes --harness codex`);
     const list = /Full per-agent list: (.+)$/m.exec(result.stdout)?.[1] ?? "";
-    expect(list).toBe("bun .claude/tools/aidlc.ts config models --show --json --harness codex");
+    expect(list).toBe(`${COPY_LAUNCH} config models --show --json --harness codex`);
     const listed = await followFix(list, project, {});
     expect(listed.status, listed.stdout + listed.stderr).toBe(0);
     expect(JSON.parse(listed.stdout).data.harness).toBe("codex");
@@ -1173,9 +1342,12 @@ describe("t304 copied projection configuration", () => {
       const args = ["config", "models", "--preset", "balanced", "--project", "--yes"];
       const result = await runCopiedAsync(project, args, { env });
       expect(result.status).toBe(4);
-      expect(result.stdout).toContain(`error: this project is pinned to ${OTHER_VERSION}, which is not installed\n`);
       expect(result.stdout).toContain(
-        `offline: aidlc config --pin ${OTHER_VERSION} --offline --from <release directory>, then rerun this command`,
+        `error: This project is set to use AI-DLC ${OTHER_VERSION} (in .aidlc-version), which isn't installed on this computer.\n`,
+      );
+      expect(result.stdout).toContain(
+        `To do it by hand, download the AI-DLC ${OTHER_VERSION} release from ${new URL(release.baseUrl).host} into one folder, ` +
+          `run aidlc config --pin ${OTHER_VERSION} --offline --from <that folder>, then run this command again.`,
       );
       const fix = fixLine(result.stdout);
       expect(fix).toBe("aidlc config models --preset balanced --project --yes --download");
@@ -1184,6 +1356,32 @@ describe("t304 copied projection configuration", () => {
       expect(followed.status, followed.stdout + followed.stderr).toBe(0);
       expect(followed.stdout).toContain(`Installed ${OTHER_VERSION}.`);
       expect(followed.stdout).toContain(`Registered this project's ${OTHER_VERSION} pin on this machine.`);
+      expect(frameworkVersionOf(project)).toBe(OTHER_VERSION);
+    } finally {
+      release.stop();
+    }
+  }, 240_000);
+
+  test("natively, a pinned release whose runtime is gone is put back by the download and says so, where a missing one says it was installed", async () => {
+    const { project, machine } = configuredNativeProject();
+    writeFileSync(join(project, ".aidlc-version"), `${OTHER_VERSION}\n`);
+    const release = releaseServer(OTHER_VERSION);
+    const env = { ...machine, AIDLC_RELEASE_BASE_URL: release.baseUrl, AIDLC_GH_BIN: FAKE_GH };
+    // A refresh takes its files from the pinned release's runtime folder, so
+    // without that folder it needs the release again.
+    const args = ["config", "--harness", "claude", "--yes", "--download"];
+    const putBack = `Some of AI-DLC ${OTHER_VERSION}'s files on this computer were missing or changed, so they were put back.`;
+    const times = (text: string, line: string) => text.split(line).length - 1;
+    try {
+      const installed = await runCopiedAsync(project, args, { env });
+      expect(installed.status, installed.stdout + installed.stderr).toBe(0);
+      expect(installed.stdout).toContain(`Installed ${OTHER_VERSION}.`);
+      expect(installed.stdout).not.toContain(putBack);
+      rmSync(join(machine.AIDLC_INSTALL_ROOT as string, "versions", OTHER_VERSION, "runtime"), { recursive: true });
+      const repaired = await runCopiedAsync(project, args, { env });
+      expect(repaired.status, repaired.stdout + repaired.stderr).toBe(0);
+      expect(times(repaired.stdout, putBack), repaired.stdout).toBe(1);
+      expect(repaired.stdout).not.toContain(`Installed ${OTHER_VERSION}.`);
       expect(frameworkVersionOf(project)).toBe(OTHER_VERSION);
     } finally {
       release.stop();
@@ -1374,12 +1572,12 @@ describe("t304 copied projection configuration", () => {
         const human = runCopied(project, args);
         expect(human.status).toBe(2);
         expect(human.stdout).toContain(".aidlc-version must contain one release version id");
-        expect(human.stdout).toContain("usage: bun .claude/tools/aidlc.ts config --unpin\n");
+        expect(human.stdout).toContain(`usage: ${COPY_LAUNCH} config --unpin\n`);
         expect(human.stdout).not.toContain("pwned");
         expect(runCopied(project, [...args, "--quiet"]).stdout)
-          .toBe("bun .claude/tools/aidlc.ts config --unpin\n");
+          .toBe(`${COPY_LAUNCH} config --unpin\n`);
         const json = JSON.parse(runCopied(project, [...args, "--json"]).stdout);
-        expect(json.remediation).toBe("bun .claude/tools/aidlc.ts config --unpin");
+        expect(json.remediation).toBe(`${COPY_LAUNCH} config --unpin`);
         expect(JSON.stringify(json)).not.toContain("pwned");
       }
     }
@@ -1397,7 +1595,7 @@ describe("t304 copied projection configuration", () => {
     expect(result.status).toBe(2);
     expect(result.stdout).toStartWith("error:");
     expect(result.stdout).toContain(
-      "\nusage: bun .claude/tools/aidlc.ts config models --preset balanced --project --yes",
+      `\nusage: ${COPY_LAUNCH} config models --preset balanced --project --yes`,
     );
     expect(result.stdout).not.toContain("ERROR ");
     expect(result.stdout).not.toContain("Run: ");
@@ -1418,7 +1616,7 @@ describe("t304 copied projection configuration", () => {
     // A machine that never checked for updates is not a warning; the passing
     // row names the check in the copy channel's own spelling.
     expect(doctor.stdout).toContain(
-      "Update: not checked yet (run `bun .claude/tools/aidlc.ts update --check` to check)",
+      `Update: not checked yet (run \`${COPY_LAUNCH} update --check\` to check)`,
     );
     // The generic fix never quotes the doctor command itself (#1411).
     expect(doctor.stdout).toContain(
@@ -1428,7 +1626,7 @@ describe("t304 copied projection configuration", () => {
     const topTypo = runCopied(project, ["confg"], { env });
     expect(topTypo.status).toBe(2);
     expect(topTypo.stderr).toContain(
-      "usage: bun .claude/tools/aidlc.ts <command> [flags]",
+      `usage: ${COPY_LAUNCH} <command> [flags]`,
     );
 
     const sectionTypo = runCopied(project, ["config", "modles"], {
@@ -1437,7 +1635,7 @@ describe("t304 copied projection configuration", () => {
     });
     expect(sectionTypo.status).toBe(2);
     expect(sectionTypo.stderr).toContain(
-      "usage: bun .claude/tools/aidlc.ts config <section> [flags]",
+      `usage: ${COPY_LAUNCH} config <section> [flags]`,
     );
 
     const noYes = runCopied(project, [
@@ -1613,6 +1811,21 @@ describe("t304 first-run prompt and detection safety", () => {
     expect(toClaude.stdout).toContain("4. unchanged   records no preset (recommended, default)");
     expect(toClaude.stdout).toContain("3. Preset       balanced");
     expect(recordedModels(toClaude.project)?.preset).toBe("balanced");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // "unchanged" is the person's models answer: it records no preset, and the
+  // next refresh does not ask about models again.
+  test("unchanged at the preset step records the models answer and no preset", () => {
+    // Claude Code (1), customize (2), keep steps 1 and 2, unchanged (4) at step
+    // 3, keep steps 4 and 5 (step 6 asks nothing), apply, then the status line.
+    const wizard = runWizard("1\n2\n\n\n4\n\n\n\n\n");
+    expect(wizard.status, wizard.stdout + wizard.stderr).toBe(0);
+    expect(wizard.stdout).toContain("3. Preset       none (unchanged)");
+    expect(existsSync(join(wizard.project, "aidlc.settings.json"))).toBe(false);
+    const harness = JSON.parse(
+      readFileSync(join(wizard.project, ".claude", "tools", "data", "harness.json"), "utf-8"),
+    );
+    expect(harness.modelsAnswer).toEqual({ schemaVersion: 1, kept: true });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
@@ -1811,4 +2024,379 @@ describe("t304 transaction boundaries", () => {
       restore("AIDLC_ROUTE_PROJECT_DIR", prior.project);
     }
   });
+});
+
+// A project a newer AI-DLC set up, cloned by someone whose AI-DLC is this
+// checkout's release: config changes nothing in it, says so, and names the
+// update and the pin; at a terminal on a native install it offers the update.
+describe("config in a project a newer AI-DLC set up", () => {
+  const NEWER = OTHER_VERSION;
+  const PREVIEW = "9.9.9-preview.20261117.1";
+
+  function stampedSource(version: string): string {
+    const source = temp("aidlc-t304-newer-source-");
+    cpSync(join(DIST_RELEASE, "claude"), source, { recursive: true });
+    const path = join(source, ".claude", "tools", "data", "aidlc-stamp.json");
+    const stamp = JSON.parse(readFileSync(path, "utf-8"));
+    writeFileSync(path, `${JSON.stringify({ ...stamp, frameworkVersion: version }, null, 2)}\n`);
+    return source;
+  }
+
+  // Set up by config itself from the newer release's files, so the stamp and
+  // the install record agree, with one piece of work open.
+  function setUpWith(version: string): { project: string; env: NodeJS.ProcessEnv } {
+    const { project, machine } = configuredNativeProject();
+    const env = { ...machine, AIDLC_RUNTIME_ROOT: DIST_RELEASE };
+    const setUp = runCopied(project, ["config", "--from", stampedSource(version), "--force", "--yes"], { env });
+    if (setUp.status !== 0) throw new Error(setUp.stdout + setUp.stderr);
+    const intents = join(project, "aidlc", "spaces", "default", "intents");
+    mkdirSync(join(intents, "261117-gift-cards"), { recursive: true });
+    writeFileSync(join(intents, "intents.json"), JSON.stringify([{
+      uuid: "deadbeef-0000-4000-8000-000000000011",
+      slug: "gift-cards",
+      dirName: "261117-gift-cards",
+      scope: "feature",
+      status: "in-flight",
+    }]));
+    writeFileSync(join(intents, "261117-gift-cards", "aidlc-state.md"),
+      "# AI-DLC State Tracking\n\n## Current Status\n- **Status**: Running\n");
+    expect(frameworkVersionOf(project)).toBe(version);
+    return { project, env };
+  }
+
+  function tree(project: string): Record<string, string> {
+    const files: Record<string, string> = {};
+    for (const rel of readdirSync(project, { recursive: true }) as string[]) {
+      const path = join(project, rel);
+      if (existsSync(path) && !lstatSync(path).isDirectory()) files[rel] = digest(path);
+    }
+    return files;
+  }
+
+  const down = `To take the project down to ${AIDLC_VERSION} instead: \`aidlc config --pin ${AIDLC_VERSION} --yes\` ` +
+    "(this pins the version for everyone on the project).";
+  // The way on names the person's own command, so what they asked for is what runs after the update.
+  const step = (version: string, args: readonly string[] = []) =>
+    `To carry on: \`aidlc update --version ${version}\`, then \`${["aidlc", "config", ...args].join(" ")}\` in this project. ${down}`;
+  const nothing = (args: readonly string[] = []) =>
+    `Nothing changed: this project was set up with AI-DLC ${NEWER}, and this computer is on ${AIDLC_VERSION}. ${step(NEWER, args)}`;
+
+  test("with no terminal, a plain config, --yes and a refreshing section change nothing and name both ways on", () => {
+    const { project, env } = setUpWith(NEWER);
+    const before = tree(project);
+    for (
+      const args of [
+        [],
+        ["--yes"],
+        ["--harness", "claude", "--yes"],
+        ["--force", "--yes"],
+        ["--dry-run"],
+        ["--yes", "--quiet"],
+      ]
+    ) {
+      const result = runCopied(project, ["config", ...args], { env });
+      expect(result.status, `${args.join(" ")}\n${result.stdout}${result.stderr}`).toBe(5);
+      expect(result.stdout.trim()).toBe(nothing(args));
+      expect(tree(project)).toEqual(before);
+    }
+    // A mirror named for the download is asked for again, never printed.
+    const mirrored = runCopied(project, ["config", "--download", "--release-base-url", "http://127.0.0.1:9/mirror", "--yes"], { env });
+    expect(mirrored.status, mirrored.stdout + mirrored.stderr).toBe(5);
+    expect(mirrored.stdout).toContain(
+      `To carry on, with the same --release-base-url on both: \`aidlc update --version ${NEWER}\`, then ` +
+        "`aidlc config --download --yes` in this project.",
+    );
+    expect(mirrored.stdout).not.toContain("127.0.0.1:9/mirror");
+    // A CA bundle named for the download is in both commands, so each works as typed.
+    const ca = join(temp("aidlc-t304-ca-"), "ca.pem");
+    writeFileSync(ca, "not a certificate\n");
+    const bundled = runCopied(project, ["config", "--download", "--ca-bundle", ca, "--yes"], { env });
+    expect(bundled.status, bundled.stdout + bundled.stderr).toBe(5);
+    expect(bundled.stdout).toContain(
+      `To carry on: \`aidlc update --version ${NEWER} --ca-bundle ${quoteForShell(ca)}\`, then ` +
+        `\`aidlc config --download --ca-bundle ${quoteForShell(ca)} --yes\` in this project.`,
+    );
+    // A plan token is for a plan this release made: the command after the update makes its own.
+    const token = runCopied(project, ["config", "--plan-token", "stale", "--yes"], { env });
+    expect(token.status, token.stdout + token.stderr).toBe(5);
+    expect(token.stdout.trim()).toBe(nothing(["--yes"]));
+    expect(tree(project)).toEqual(before);
+    // A section that refreshes is told to run itself again after the update.
+    const section = runCopied(project, ["config", "project", "--mcp", "defaults", "--yes"], { env });
+    expect(section.status, section.stdout + section.stderr).toBe(5);
+    expect(section.stdout.trim()).toBe(
+      `Nothing changed: this project was set up with AI-DLC ${NEWER}, and this computer is on ${AIDLC_VERSION}. ` +
+        `To carry on: \`aidlc update --version ${NEWER}\`, then \`aidlc config project --mcp defaults --yes\` in this project. ${down}`,
+    );
+    expect(tree(project)).toEqual(before);
+    // A mistyped section flag is the section's own usage error, before anything else.
+    const typo = runCopied(project, ["config", "project", "--mpc", "defaults", "--yes"], { env });
+    expect(typo.status, typo.stdout + typo.stderr).toBe(2);
+    expect(typo.stdout).not.toContain("Nothing changed");
+    // Run from outside the project, both commands name it.
+    const outside = runCopied(project, ["config", "--yes", "--project-dir", project], { env, cwd: temp("aidlc-t304-elsewhere-") });
+    expect(outside.status, outside.stdout + outside.stderr).toBe(5);
+    expect(outside.stdout).toContain(`then \`aidlc config --project-dir ${quoteForShell(project)} --yes\` in this project`);
+    expect(outside.stdout).toContain(`\`aidlc config --pin ${AIDLC_VERSION} --yes --project-dir ${quoteForShell(project)}\``);
+    const json = JSON.parse(runCopied(project, ["config", "--yes", "--json"], { env }).stdout);
+    expect({ ok: json.ok, code: json.code, status: json.status, message: json.message })
+      .toEqual({ ok: true, code: 5, status: "action-needed", message: nothing(["--yes", "--json"]) });
+    expect(tree(project)).toEqual(before);
+  }, 180_000);
+
+  test("a section that rewrites none of the release's files runs as before, on the project's own release", () => {
+    const { project, env } = setUpWith(NEWER);
+    const result = runCopied(project, ["config", "models", "--preset", "balanced", "--project", "--yes"], { env });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("Nothing changed");
+    expect(frameworkVersionOf(project)).toBe(NEWER);
+  }, 120_000);
+
+  test("at a terminal it offers the update; no leaves the project as it is", () => {
+    const { project, env } = setUpWith(NEWER);
+    const before = tree(project);
+    const declined = runCopied(project, ["config"], { env: { ...env, AIDLC_TEST_CONFIG_TTY: "1" }, input: "n\n" });
+    expect(declined.status, declined.stdout + declined.stderr).toBe(5);
+    expect(declined.stdout).toContain(
+      `This project was set up with AI-DLC ${NEWER}, and this computer is on ${AIDLC_VERSION}. ` +
+        `Update AI-DLC on this computer to ${NEWER} now and carry on? [Y/n]:`,
+    );
+    expect(declined.stdout).toContain(`Nothing changed. ${step(NEWER)}`);
+    expect(declined.stdout).not.toContain("Setup check");
+    expect(tree(project)).toEqual(before);
+    // Nobody is there to answer an unattended run.
+    const unattended = runCopied(project, ["config"], {
+      env: { ...env, AIDLC_TEST_CONFIG_TTY: "1", AIDLC_UNATTENDED: "1" },
+      input: "\n",
+    });
+    expect(unattended.status, unattended.stdout + unattended.stderr).toBe(5);
+    expect(unattended.stdout.trim()).toBe(nothing());
+    // Closed input leaves the question unanswered: nothing changes.
+    const closed = runCopied(project, ["config"], { env: { ...env, AIDLC_TEST_CONFIG_TTY: "1" } });
+    expect(closed.status, closed.stdout + closed.stderr).toBe(5);
+    expect(closed.stdout).toContain(`[Y/n]: \nNothing changed. ${step(NEWER)}`);
+    // A section that refreshes asks none of its own questions first.
+    const section = runCopied(project, ["config", "project"], { env: { ...env, AIDLC_TEST_CONFIG_TTY: "1" }, input: "\n\n\n\n" });
+    expect(section.status, section.stdout + section.stderr).toBe(5);
+    expect(section.stdout.trim()).toBe(
+      `Nothing changed: this project was set up with AI-DLC ${NEWER}, and this computer is on ${AIDLC_VERSION}. ` +
+        `To carry on: \`aidlc update --version ${NEWER}\`, then \`aidlc config project\` in this project. ${down}`,
+    );
+    expect(tree(project)).toEqual(before);
+  }, 180_000);
+
+  test.skipIf(process.platform === "win32")(
+    "at a terminal, yes updates this computer to the project's release and hands the command to it",
+    async () => {
+      const { project, env } = setUpWith(NEWER);
+      const before = tree(project);
+      // The newer release's aidlc records what it was asked to run.
+      const asked = join(temp("aidlc-t304-newer-asked-"), "args");
+      const binary = join(temp("aidlc-t304-newer-bin-"), "aidlc");
+      writeFileSync(binary, [
+        "#!/bin/sh",
+        `if [ "$1" = "version" ]; then printf 'aidlc %s (runtime %s)\\n' '${NEWER}' '${NEWER}'; exit 0; fi`,
+        `printf '%s\\n' "$*" > '${asked}'`,
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const root = temp("aidlc-t304-newer-release-");
+      writeReleaseFixture({ root, version: NEWER, distributions: ["claude"], binaryFrom: binary });
+      const server = serveReleaseFixture(root);
+      try {
+        // The mirror named for the download is the one the update takes.
+        const mirror = ["--download", "--release-base-url", server.baseUrl];
+        const result = await runCopiedAsync(project, ["config", "--harness", "claude", ...mirror], {
+          env: { ...env, AIDLC_TEST_CONFIG_TTY: "1", AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9/unreachable", AIDLC_GH_BIN: FAKE_GH },
+          input: "\n",
+        });
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        expect(result.stdout).toContain(`Update AI-DLC on this computer to ${NEWER} now and carry on? [Y/n]:`);
+        expect(readFileSync(join(env.AIDLC_INSTALL_ROOT as string, "active-version"), "utf-8").trim()).toBe(NEWER);
+        expect(readFileSync(asked, "utf-8").trim()).toBe(`config --harness claude ${mirror.join(" ")}`);
+        expect(tree(project)).toEqual(before);
+      } finally {
+        server.stop();
+      }
+    },
+    180_000,
+  );
+
+  // `--harness kiro` on a Kiro CLI (V2) tree switches .kiro to Kiro in place:
+  // the tree a newer release set up is read where the switch would write.
+  test("a switch in place from a tree a newer release set up changes nothing", () => {
+    const root = temp("aidlc-t304-newer-switch-machine-");
+    const env = { AIDLC_INSTALL_ROOT: join(root, "share", "aidlc"), AIDLC_BIN_DIR: join(root, "bin"), AIDLC_RUNTIME_ROOT: DIST_RELEASE };
+    const project = temp("aidlc-t304-newer-switch-");
+    mkdirSync(join(project, ".git"));
+    cpSync(join(DIST_RELEASE, "kiro"), project, { recursive: true });
+    const source = temp("aidlc-t304-newer-switch-source-");
+    cpSync(join(DIST_RELEASE, "kiro"), source, { recursive: true });
+    const stampPath = join(source, ".kiro", "tools", "data", "aidlc-stamp.json");
+    writeFileSync(stampPath, `${JSON.stringify({ ...JSON.parse(readFileSync(stampPath, "utf-8")), frameworkVersion: NEWER }, null, 2)}\n`);
+    const setUp = runCopied(project, ["config", "--from", source, "--force", "--yes"], { env, harnessDir: ".kiro" });
+    expect(setUp.status, setUp.stdout + setUp.stderr).toBe(0);
+    const before = tree(project);
+    const switched = runCopied(project, ["config", "--harness", "kiro", "--yes"], { env, harnessDir: ".kiro" });
+    expect(switched.status, switched.stdout + switched.stderr).toBe(5);
+    expect(switched.stdout.trim()).toBe(
+      `Nothing changed: this project was set up with AI-DLC ${NEWER}, and this computer is on ${AIDLC_VERSION}. ` +
+        `To carry on: \`aidlc update --version ${NEWER}\`, then \`aidlc config --harness kiro --yes\` in this project. ${down}`,
+    );
+    expect(tree(project)).toEqual(before);
+    // At a terminal the switch's own question is not asked first.
+    const asked = runCopied(project, ["config", "--harness", "kiro"], {
+      env: { ...env, AIDLC_TEST_CONFIG_TTY: "1" },
+      harnessDir: ".kiro",
+      input: "n\n",
+    });
+    expect(asked.status, asked.stdout + asked.stderr).toBe(5);
+    expect(asked.stdout).not.toContain("in place?");
+    expect(asked.stdout).toContain(`Update AI-DLC on this computer to ${NEWER} now and carry on? [Y/n]:`);
+    expect(tree(project)).toEqual(before);
+  }, 180_000);
+
+  // Kiro CLI (V2) is the harness whose id (kiro) and typed name (kiro-v2) differ:
+  // the newer release reads the name the person typed.
+  test.skipIf(process.platform === "win32")("the hand-off on yes carries the harness name as the person typed it", async () => {
+    const root = temp("aidlc-t304-newer-kiro-machine-");
+    const env = {
+      AIDLC_INSTALL_ROOT: join(root, "share", "aidlc"),
+      AIDLC_BIN_DIR: join(root, "bin"),
+      AIDLC_RUNTIME_ROOT: DIST_RELEASE,
+    };
+    const project = temp("aidlc-t304-newer-kiro-");
+    mkdirSync(join(project, ".git"));
+    cpSync(join(DIST_RELEASE, "kiro"), project, { recursive: true });
+    const source = temp("aidlc-t304-newer-kiro-source-");
+    cpSync(join(DIST_RELEASE, "kiro"), source, { recursive: true });
+    const stampPath = join(source, ".kiro", "tools", "data", "aidlc-stamp.json");
+    writeFileSync(stampPath, `${JSON.stringify({ ...JSON.parse(readFileSync(stampPath, "utf-8")), frameworkVersion: NEWER }, null, 2)}\n`);
+    const setUp = runCopied(project, ["config", "--from", source, "--force", "--yes"], { env, harnessDir: ".kiro" });
+    expect(setUp.status, setUp.stdout + setUp.stderr).toBe(0);
+    const asked = join(temp("aidlc-t304-newer-kiro-asked-"), "args");
+    const binary = join(temp("aidlc-t304-newer-kiro-bin-"), "aidlc");
+    writeFileSync(binary, [
+      "#!/bin/sh",
+      `if [ "$1" = "version" ]; then printf 'aidlc %s (runtime %s)\\n' '${NEWER}' '${NEWER}'; exit 0; fi`,
+      `printf '%s\\n' "$*" > '${asked}'`,
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const release = temp("aidlc-t304-newer-kiro-release-");
+    writeReleaseFixture({ root: release, version: NEWER, distributions: ["kiro"], binaryFrom: binary });
+    const server = serveReleaseFixture(release);
+    try {
+      const result = await runAsync([BUN, join(project, ".kiro", "tools", "aidlc.ts"), "config", "--harness", "kiro-v2"], {
+        cwd: project,
+        env: { ...env, AIDLC_TEST_CONFIG_TTY: "1", AIDLC_RELEASE_BASE_URL: server.baseUrl, AIDLC_GH_BIN: FAKE_GH },
+        input: "y\n",
+      });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(readFileSync(asked, "utf-8").trim()).toBe("config --harness kiro-v2");
+    } finally {
+      server.stop();
+    }
+  }, 180_000);
+
+  test("the pin it names takes the project down to this computer's release, as a pin always has", async () => {
+    const { project, env } = setUpWith(NEWER);
+    const result = runCopied(project, ["config", "--yes"], { env });
+    const pin = /To take the project down to \S+ instead: `aidlc (config --pin \S+ --yes)`/.exec(result.stdout)?.[1];
+    expect(pin, result.stdout).toBe(`config --pin ${AIDLC_VERSION} --yes`);
+    const release = temp("aidlc-t304-this-release-");
+    writeReleaseFixture({ root: release, version: AIDLC_VERSION, binary: "bytes", distributions: ["claude"] });
+    const pinned = runCopied(project, [...(pin as string).split(" "), "--from", release], {
+      env: { ...env, AIDLC_GH_BIN: FAKE_GH },
+    });
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    expect(pinned.stdout).toContain(`Pinned this project to aidlc ${AIDLC_VERSION}.`);
+    // The pin as a teammate commits it: the next config takes the files down to it.
+    const { project: teammate, env: teammateEnv } = setUpWith(NEWER);
+    writeFileSync(join(teammate, ".aidlc-version"), `${AIDLC_VERSION}\n`);
+    const refreshed = runCopied(teammate, ["config", "--yes"], { env: teammateEnv });
+    expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+    expect(refreshed.stdout).not.toContain("Nothing changed");
+    expect(frameworkVersionOf(teammate)).toBe(AIDLC_VERSION);
+  }, 180_000);
+
+  test("a project set up with an older release still refreshes to this one", () => {
+    const { project, env } = setUpWith("2.10.0");
+    const result = runCopied(project, ["config", "--yes"], { env });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("Nothing changed");
+    expect(frameworkVersionOf(project)).toBe(AIDLC_VERSION);
+  }, 120_000);
+
+  test.skipIf(process.platform === "win32")("a package manager's install names its own update", () => {
+    const { project, env } = setUpWith(NEWER);
+    const result = runCopied(project, ["config", "--yes"], {
+      env: { ...env, AIDLC_COMPILED_EXECUTABLE: "/opt/homebrew/bin/aidlc" },
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(5);
+    expect(result.stdout.trim()).toBe(
+      `Nothing changed: this project was set up with AI-DLC ${NEWER}, and this computer is on ${AIDLC_VERSION} from ` +
+        `Homebrew. To carry on: brew upgrade aidlc, then \`aidlc config --yes\` in this project. ${down}`,
+    );
+    // For a preview, AI-DLC names no package manager step: what this computer needs, then the pin.
+    const fromPreview = setUpWith(PREVIEW).project;
+    const preview = runCopied(fromPreview, ["config", "--yes"], {
+      env: { ...env, AIDLC_COMPILED_EXECUTABLE: "/opt/homebrew/bin/aidlc" },
+    });
+    expect(preview.status, preview.stdout + preview.stderr).toBe(5);
+    expect(preview.stdout.trim()).toBe(
+      `Nothing changed: this project was set up with AI-DLC ${PREVIEW}, a preview release, and this computer is on ` +
+        `${AIDLC_VERSION} from Homebrew, and AI-DLC has no Homebrew step to name for a preview release. ` +
+        `To carry on, this computer needs that preview release. ${down}`,
+    );
+    // Beside it, a harness added from this computer's release names no command for the newer tree.
+    const added = runCopied(project, ["config", "--harness", "codex", "--yes"], {
+      env: { ...env, AIDLC_COMPILED_EXECUTABLE: "/opt/homebrew/bin/aidlc" },
+    });
+    expect(added.status, added.stdout + added.stderr).toBe(0);
+    expect(added.stdout).toContain(`Claude Code (.claude) is on ${NEWER}.\n`);
+    expect(added.stdout).not.toContain("To bring");
+  }, 180_000);
+
+  test("at a terminal a preview is named as one, and a failed update names the pin", () => {
+    const { project, env } = setUpWith(PREVIEW);
+    const before = tree(project);
+    const result = runCopied(project, ["config"], {
+      env: { ...env, AIDLC_TEST_CONFIG_TTY: "1", AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9/unreachable" },
+      input: "y\n",
+    });
+    expect(result.status, result.stdout + result.stderr).not.toBe(0);
+    expect(result.stdout).toContain(
+      `This project was set up with AI-DLC ${PREVIEW}, and this computer is on ${AIDLC_VERSION}. ` +
+        `Update AI-DLC on this computer to the preview release ${PREVIEW} now and carry on? [Y/n]:`,
+    );
+    expect(result.stdout).toContain(`Nothing in this project changed. ${down}`);
+    expect(tree(project)).toEqual(before);
+  }, 120_000);
+
+  test("a harness added beside the newer tree names the way up for the one just added", () => {
+    const { project, env } = setUpWith(NEWER);
+    const added = runCopied(project, ["config", "--harness", "codex", "--yes"], { env });
+    expect(added.status, added.stdout + added.stderr).toBe(0);
+    expect(added.stdout).toContain(
+      `Claude Code (.claude) is on ${NEWER}. To bring Codex CLI to ${NEWER} too: ` +
+        `\`aidlc update --version ${NEWER}\`, then \`aidlc config --harness codex\`.\n`,
+    );
+    expect(frameworkVersionOf(project)).toBe(NEWER);
+    // Files named for the harness added, newer still than that tree: the tree is behind them, so no way up to it.
+    const newest = temp("aidlc-t304-newest-codex-");
+    cpSync(join(DIST_RELEASE, "codex"), newest, { recursive: true });
+    const codexStamp = join(newest, ".codex", "tools", "data", "aidlc-stamp.json");
+    writeFileSync(codexStamp, `${JSON.stringify({ ...JSON.parse(readFileSync(codexStamp, "utf-8")), frameworkVersion: "9.9.10" }, null, 2)}\n`);
+    const ahead = runCopied(project, ["config", "--harness", "codex", "--from", newest, "--force", "--yes"], { env });
+    expect(ahead.status, ahead.stdout + ahead.stderr).toBe(0);
+    expect(ahead.stdout).toContain(`Claude Code (.claude) is still on ${NEWER}.`);
+    expect(ahead.stdout).not.toContain(" too: ");
+  }, 120_000);
+
+  test("a copied project's own tool is not stopped by it", () => {
+    const project = fullCopyProject();
+    const path = join(project, ".claude", "tools", "data", "aidlc-stamp.json");
+    writeFileSync(path, `${JSON.stringify({ ...JSON.parse(readFileSync(path, "utf-8")), frameworkVersion: NEWER }, null, 2)}\n`);
+    const result = runCopied(project, ["config", "--yes"], { env: { AIDLC_RELEASE_BASE_URL: "http://127.0.0.1:9/unreachable" } });
+    expect(result.stdout).not.toContain("Nothing changed");
+  }, 120_000);
 });

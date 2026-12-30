@@ -40,7 +40,7 @@ import {
   workspaceSourceListing,
   writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { AIDLC_SRC, FIXTURES_DIR } from "../harness/fixtures.ts";
+import { AIDLC_SRC, FIXTURES_DIR, REPO_ROOT } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -145,12 +145,13 @@ function runtimeFixture(): { project: string; record: string } {
   return { project, record };
 }
 
-function writeManifest(record: string, unit: string, writes: Array<{ path: string; repo?: string }>): void {
+// `bom`: written the way Windows PowerShell 5.1 writes UTF-8, with a byte order mark.
+function writeManifest(record: string, unit: string, writes: Array<{ path: string; repo?: string }>, bom = false): void {
   const dir = join(record, "construction", unit, "code-generation");
   mkdirSync(dir, { recursive: true });
   for (const name of ["code-generation-plan.md", "unit-test-instructions.md", "code-summary.md", "traceability.json"])
     if (!existsSync(join(dir, name))) writeFileSync(join(dir, name), name.endsWith(".json") ? "{}\n" : `# ${name}\n`);
-  writeFileSync(join(dir, "source-manifest.json"), `${JSON.stringify({ stage: "code-generation", unit, version: 1, writes }, null, 2)}\n`);
+  writeFileSync(join(dir, "source-manifest.json"), `${bom ? "﻿" : ""}${JSON.stringify({ stage: "code-generation", unit, version: 1, writes }, null, 2)}\n`);
 }
 
 function cli(tool: string, args: string[], project: string): { rc: number; stdout: string; stderr: string } {
@@ -159,8 +160,8 @@ function cli(tool: string, args: string[], project: string): { rc: number; stdou
   return { rc: r.status ?? -1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
-function review(project: string, record: string, unit: string, writes: Array<{ path: string; repo?: string }>): void {
-  writeManifest(record, unit, writes);
+function review(project: string, record: string, unit: string, writes: Array<{ path: string; repo?: string }>, bom = false): void {
+  writeManifest(record, unit, writes, bom);
   const prior = (readAllAuditShards(project).match(new RegExp(`\\*\\*Event\\*\\*: REVIEW_REQUESTED[\\s\\S]*?\\*\\*Unit\\*\\*: ${unit}`, "g")) ?? []).length;
   const iteration = String(prior + 1);
   // The verdict path validates the reviewer appendix: bytes appended to the
@@ -374,6 +375,43 @@ describe("t312 aidlc-attest resolve/anchor", () => {
     expect(report.warnings.join("\n")).toContain(".gitattributes may convert bytes");
     expect(report.warnings.join("\n")).toContain("can report drifted");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // AI-DLC's own part of the project's .gitattributes marks its record for the
+  // hosts' request diffs and converts no bytes, so it alone adds no warning.
+  test("a .gitattributes holding only AI-DLC's part adds no byte-form warning; a line of theirs does", () => {
+    const { project } = fixture();
+    const configured = spawnSync(process.execPath, [
+      join(REPO_ROOT, "core", "tools", "aidlc-init.ts"), "config", "--project-dir", project,
+      "--from", join(REPO_ROOT, "dist-release", "claude"), "--harness", "claude", "--yes", "--mcp", "none",
+    ], { cwd: project, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    expect(configured.status, `${configured.stdout}${configured.stderr}`).toBe(0);
+    expect(readFileSync(join(project, ".gitattributes"), "utf-8")).toStartWith("# BEGIN AI-DLC:gitattributes\n");
+    const ours = commitAll(project, "AI-DLC");
+    expect(JSON.parse(attest(["resolve", ours], project).stdout).warnings.join("\n")).not.toContain(".gitattributes may convert bytes");
+    // A converting line put inside AI-DLC's part is the person's too.
+    const shipped = readFileSync(join(project, ".gitattributes"), "utf-8");
+    writeFileSync(join(project, ".gitattributes"), shipped.replace("# END AI-DLC:gitattributes", "*.bin filter=lfs -text\n# END AI-DLC:gitattributes"));
+    const inside = commitAll(project, "a line inside the part");
+    expect(JSON.parse(attest(["resolve", inside], project).stdout).warnings.join("\n")).toContain(".gitattributes may convert bytes");
+    writeFileSync(join(project, ".gitattributes"), shipped);
+    appendFileSync(join(project, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
+    const theirs = commitAll(project, "attributes");
+    expect(JSON.parse(attest(["resolve", theirs], project).stdout).warnings.join("\n")).toContain(".gitattributes may convert bytes");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A manifest the review accepted with a byte order mark is the same manifest
+  // to the commit's attribution (#2452): its claims, not the evidence alone.
+  test("a reviewed manifest written with a byte order mark still attributes the commit", () => {
+    const { project, record } = runtimeFixture();
+    writeFileSync(join(project, "app.ts"), "export const app = 2;\n");
+    review(project, record, "alpha", [{ path: "app.ts" }], true);
+    const commit = commitAll(project, "reviewed change plus its record");
+    const result = attest(["resolve", commit], project);
+    expect(result.rc, result.stderr).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(pathStatus(report, "app.ts")).toMatchObject({ status: "verified", unit: "alpha" });
+    expect(report.units[0].claimsSource).toBe("manifest");
+  });
 
   test("resolve is deterministic: the record comes from the queried tree, not the checkout", () => {
     const { project, record } = runtimeFixture();

@@ -12,11 +12,12 @@
 // next: each project's existing hooks run, `aidlc config --yes` refreshes the
 // project, the hooks run again, and doctor passes. Hooks run through the shell
 // Claude Code uses (Git Bash on Windows, sh elsewhere); each must exit 0 and
-// show in the hook phase trace that the installed engine ran it. On Windows the
-// Git Bash launcher must exist once the first command after the update has
-// run. Last, in a new chat the person types `/aidlc --resume` and approves:
-// the same gate comes back, nothing they answered is asked again, the approval
-// is theirs, the next stage starts, and no file of theirs changed.
+// show in the hook phase trace that the installed engine ran it. On Windows Git
+// Bash must run a bare `aidlc version` and get the candidate once the first
+// command after the update has run. Last, in a new chat the person types
+// `/aidlc --resume` and approves: the same gate comes back, nothing they
+// answered is asked again, the approval is theirs, the next stage starts, and
+// no file of theirs changed.
 //
 // With `--channel copy` the person has no `aidlc` command: each project is a
 // copy of `runtime/<harness>/` from the previous release's
@@ -32,7 +33,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { runtimePathsReadTypedNames, typedHarnessName, withoutBunLaunchOptions } from "../core/tools/aidlc-runtime-paths.ts";
 import { KIRO_HOOK_GROUPS } from "../harness/kiro-ide/hooks/aidlc-kiro-tool-names.ts";
+import kiro from "../harness/kiro/manifest.ts";
 import type { WorkResult } from "../tests/harness/work-open.ts";
 
 export const HARNESSES = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"] as const;
@@ -60,6 +63,12 @@ const COPY_TOOL_DIRS: Record<(typeof HARNESSES)[number], string> = {
 // (Copilot and Cursor).
 const DISPATCHED = /^(?:aidlc|bun (?:"\$CLAUDE_PROJECT_DIR\/)?\.[a-z]+\/tools\/aidlc\.ts"?) engine (?:hook|adapter) [a-z0-9-]+(?: [a-z0-9-]+)*$/;
 const ADAPTER_FILE = /^bun \.[a-z]+\/hooks\/aidlc-[a-z]+-adapter\.ts [a-z0-9-]+$/;
+// A Kiro CLI hook line ends with its row's exit shape; the command is what comes before it.
+const KIRO_HOOK_SUFFIX = kiro.hookCommandSuffix ?? "";
+function hookCommandOf(line: string): string {
+  const trimmed = line.trim();
+  return KIRO_HOOK_SUFFIX !== "" && trimmed.endsWith(KIRO_HOOK_SUFFIX) ? trimmed.slice(0, -KIRO_HOOK_SUFFIX.length) : trimmed;
+}
 const WINDOWS = process.platform === "win32";
 const REPOSITORY = process.env.GITHUB_REPOSITORY || "awslabs/aidlc-workflows";
 const STEP_TIMEOUT_MS = 10 * 60_000;
@@ -92,7 +101,9 @@ export function hookCommands(treeDir: string): string[] {
   const found = new Set<string>();
   const visit = (value: unknown) => {
     if (typeof value === "string") {
-      if (DISPATCHED.test(value.trim()) || ADAPTER_FILE.test(value.trim())) found.add(value.trim());
+      // A copy launch reads with or without its two Bun options.
+      const launch = withoutBunLaunchOptions(value.trim());
+      if (DISPATCHED.test(hookCommandOf(launch)) || ADAPTER_FILE.test(launch)) found.add(value.trim());
     } else if (Array.isArray(value)) {
       for (const item of value) visit(item);
     } else if (value && typeof value === "object") {
@@ -144,13 +155,14 @@ export function opencodeHookCommands(pluginFile: string): string[] {
  * file itself, which writes none, so their exit code is what shows.
  */
 export function dispatched(command: string): boolean {
-  return DISPATCHED.test(command.trim());
+  return DISPATCHED.test(hookCommandOf(withoutBunLaunchOptions(command)));
 }
 
 /**
  * The hook commands a project's tool runs, as its shell gets them, each with
  * whether the hook phase trace must show it. That is read from the command the
- * wiring names, before opencode's plugin adds the project folder.
+ * wiring names; opencode's plugin gives the project folder itself (on Windows,
+ * through the environment when it starts the aidlc.cmd launcher with cmd.exe).
  */
 export function hookRuns(harness: string, project: string): { command: string; traced: boolean }[] {
   if (harness === "opencode") {
@@ -217,7 +229,9 @@ export function tracedToCompletion(directory: string): boolean {
 // bash call, and the end of the turn. Each must reach the engine hooks it maps to.
 const OPENCODE_EVENT_HOOKS = ["session-start", "record-human-turn", "rebuild-stage-graph", "continue-workflow"];
 const OPENCODE_EVENTS = `
-const plugin = (await import(process.env.AIDLC_CHECK_PLUGIN)).default;
+const loaded = (await import(process.env.AIDLC_CHECK_PLUGIN)).default;
+// The previous release exports the V1 factory; the current one exports { server, setup }.
+const plugin = typeof loaded === "function" ? loaded : loaded.server;
 const client = {
   session: { get: async () => ({ data: {} }), prompt: async () => ({}) },
   tui: { showToast: async () => ({}) },
@@ -235,6 +249,23 @@ function gitBash(): string {
     if (bash && existsSync(bash)) return bash;
   }
   throw new Error("Git for Windows is not installed: Claude Code runs hooks through its Git Bash");
+}
+
+/**
+ * Why the shell Claude Code runs hooks in cannot run a bare `aidlc` from the
+ * updated install, or null when `aidlc version` there reports the target. On
+ * Windows Git Bash finds bin\aidlc.exe, or the extensionless launcher a release
+ * from before it left; which one is there is the lifecycle's to say
+ * (windowsGitBashLauncherState), so this runs the command, not a file check.
+ */
+export function bareAidlcProblem(shell: string, env: NodeJS.ProcessEnv, target: string, cwd: string, timeout: number): string | null {
+  const r = spawnSync(shell, ["-c", "aidlc version"], { cwd, env, encoding: "utf-8", timeout });
+  const output = `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}`.trim();
+  if (r.status === 0 && output.includes(target)) return null;
+  const said = output.split("\n").slice(-3).join(" | ");
+  return r.status === 0
+    ? `a bare aidlc in Git Bash reports "${said}" after the update, not ${target}, so Claude Code's hooks run another release`
+    : `Git Bash cannot run a bare aidlc after the update and its first command (exited ${r.status}: ${said}), so Claude Code's hooks fail`;
 }
 
 async function main(argv: string[]): Promise<number> {
@@ -255,6 +286,34 @@ async function main(argv: string[]): Promise<number> {
   } finally {
     if (process.env.AIDLC_KEEP_TEMP !== "1") rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+// What a release's own config reads after --harness: from the release that
+// named the two Kiro harnesses `kiro` (Kiro) and `kiro-v2` (Kiro CLI (V2)), the
+// names a person types; before it, the ids. Measured on the release's files
+// (the first runtime-paths tool found under `dir`), since its version is not
+// known here. The candidate is this tree, which reads the typed names.
+const readsTypedNames = new Map<string, boolean>();
+export function harnessArgFor(dir: string, harness: string): string {
+  if (!readsTypedNames.has(dir)) readsTypedNames.set(dir, releaseReadsTypedNames(dir));
+  return readsTypedNames.get(dir) ? typedHarnessName(harness) : harness;
+}
+
+function releaseReadsTypedNames(dir: string): boolean {
+  const find = (at: string): string | undefined => {
+    if (!existsSync(at)) return undefined;
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isFile() && entry.name === "aidlc-runtime-paths.ts") return path;
+      if (entry.isDirectory()) {
+        const found = find(path);
+        if (found) return found;
+      }
+    }
+    return undefined;
+  };
+  const tool = find(dir);
+  return tool !== undefined && runtimePathsReadTypedNames(tool);
 }
 
 async function check(previous: string, candidate: string, target: string, root: string, copy: boolean): Promise<number> {
@@ -359,9 +418,9 @@ async function check(previous: string, candidate: string, target: string, root: 
     if (harness === "copilot") writeFileSync(join(env.COPILOT_HOME!, "config.json"), `${JSON.stringify({ trustedFolders: [project] })}\n`);
     if (copy) {
       cpSync(join(previousRuntime, harness), project, { recursive: true });
-      tool(`the copy's setup for ${harness} on ${previous}`, harness, project, ["config", "--from", previousRuntime, "--harness", harness]);
+      tool(`the copy's setup for ${harness} on ${previous}`, harness, project, ["config", "--from", previousRuntime, "--harness", harnessArgFor(previousRuntime, harness)]);
     } else {
-      aidlc(`aidlc config --harness ${harness} on ${previous}`, ["config", "--project-dir", project, "--harness", harness, "--mcp", "none", "--quiet"]);
+      aidlc(`aidlc config --harness ${harness} on ${previous}`, ["config", "--project-dir", project, "--harness", harnessArgFor(machine, harness), "--mcp", "none", "--quiet"]);
     }
     return { harness, project };
   });
@@ -375,7 +434,7 @@ async function check(previous: string, candidate: string, target: string, root: 
   const began = Date.now();
   const works = projects.map(({ harness, project }) => ({
     harness,
-    proc: Bun.spawn([process.execPath, WORK_OPEN, harness, project, copy ? "copy" : machine, signals, String(deadline)], {
+    proc: Bun.spawn([process.execPath, WORK_OPEN, harness, project, copy ? "copy" : machine, signals, String(deadline), previous], {
       cwd: project,
       env,
       stdout: Bun.file(join(signals, `${harness}.log`)),
@@ -425,9 +484,8 @@ async function check(previous: string, candidate: string, target: string, root: 
     }
     const after = aidlc("version after the update", ["version"]);
     if (!after.output.includes(target)) fail(`after the update aidlc reports "${after.output}", not ${target}`);
-    if (WINDOWS && !existsSync(join(bin, "aidlc"))) {
-      fail(`${join(bin, "aidlc")} is missing after the update and its first command, so Git Bash cannot run a bare aidlc and Claude Code's hooks fail`);
-    }
+    const bare = WINDOWS ? bareAidlcProblem(shell, env, target, root, within(HOOK_TIMEOUT_MS)) : null;
+    if (bare) fail(bare);
   }
 
   // 5. What the person does next, per project.
@@ -480,11 +538,11 @@ async function check(previous: string, candidate: string, target: string, root: 
     const known = failures.length;
     const count = hooks(harness, project, `before the refresh`);
     if (copy) {
-      tool(`the copy's refresh for ${harness} from ${target}`, harness, project, ["config", "--from", candidateRuntime, "--harness", harness, "--yes"]);
+      tool(`the copy's refresh for ${harness} from ${target}`, harness, project, ["config", "--from", candidateRuntime, "--harness", harnessArgFor(previousRuntime, harness), "--yes"]);
       const now = tool(`the copy's version for ${harness}`, harness, project, ["version"]);
       if (now.ok && !now.output.includes(target)) fail(`after the refresh the ${harness} copy reports "${now.output}", not ${target}`);
     } else {
-      aidlc(`aidlc config --yes for ${harness}`, ["config", "--project-dir", project, "--harness", harness, "--mcp", "none", "--yes", "--quiet"]);
+      aidlc(`aidlc config --yes for ${harness}`, ["config", "--project-dir", project, "--harness", typedHarnessName(harness), "--mcp", "none", "--yes", "--quiet"]);
     }
     hooks(harness, project, "after the refresh");
     if (copy) tool(`the copy's doctor for ${harness}`, harness, project, ["doctor", "--quiet"]);

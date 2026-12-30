@@ -50,7 +50,7 @@ The 3 Initialization stages run as a single deterministic tool call (`aidlc-util
 - **0.2 Workspace Detection** — Rule-based scan identifies Java 17, Spring Boot 3.2, Maven, brownfield project
 - **0.3 State Init** — Initializes `aidlc-state.md` with scope `bugfix`, depth `Minimal`, and the domain stages marked for execution
 
-> Setting up a bugfix workflow for this: 6 stages, 6 approval gates.
+> Setting up the bugfix workflow for this: 6 stages, 6 approval gates.
 
 ### Stage 2.1 — Reverse Engineering
 
@@ -165,8 +165,7 @@ aidlc/spaces/default/
     inception/
       requirements-analysis/ # requirements.md + questions
     construction/
-      bugfix-null-display-name/
-        code-generation/     # plan + summary
+      code-generation/       # plan + summary
       build-and-test/        # instructions + test results
     operation/
       deployment-pipeline/   # CD config + strategy + rollback runbook
@@ -207,7 +206,7 @@ This example builds a notification service for a task management application. Th
 
 The 3 Initialization stages run automatically inside `aidlc-utility intent-create`. Workspace Detection identifies: TypeScript, Node.js 20, Express, PostgreSQL, brownfield project with existing task and user services.
 
-> Setting up a feature workflow for this: 30 stages, 30 approval gates, 5 stages repeat per unit of work in Construction.
+> Setting up the feature workflow for this: 30 stages, 30 approval gates, 5 stages repeat per unit of work in Construction.
 
 ### Ideation Phase (stages 1.1-1.7)
 
@@ -323,8 +322,9 @@ also open `<record>/verification-command.txt`. The canonical command must be a
 nonblank single line of at most 1024 characters. Control characters and
 display-spoofing characters (Unicode format characters, including zero-width and
 bidi controls, line/paragraph separators, and no-break space U+00A0) are refused.
-You choose **Approve**; only after recording that exact answer in the same session
-does the typed setter authorize this command for the intent's checkpoints.
+You choose **Approve** (in that chat, or in a new one while it is the newest
+question asked); only after recording that exact answer does the typed setter
+authorize this command for the intent's checkpoints.
 
 > Progress: 16 of 30 stages done. Next: Functional Design.
 
@@ -351,6 +351,12 @@ recorded command through verification:
 aidlc engine bolt checkpoint --action verify --unit "notification-core" --kind skeleton
 ```
 
+For a longer project check, add `--timeout-ms 3600000` to `--action verify`
+(one hour). The default is 30 minutes; the value must be a positive integer
+of at most 2,147,483,647 milliseconds. A timeout retires the owned process
+group/tree and records a failed verification, reporting incomplete cleanup if
+it cannot confirm termination. See the [timeout contract](../reference/12-state-machine.md#construction-checkpoint-verification-timeout).
+
 Only after `verify` reports `verified: true` and the current checkpoint has
 `ready: true` does the conductor open its session-bound approval question:
 
@@ -361,10 +367,11 @@ aidlc engine bolt checkpoint --action ask --unit "notification-core" --kind skel
 It presents "Verified with `bun run verify:notifications` (exit 0). Approve this
 completed notification-core?" with **Approve** / **Request Changes** and waits.
 The code span shows the full recorded command, not a summary. You choose
-**Approve**; only that exact reply in that session, to this checkpoint question,
-authorizes approval. An unrelated reply, another session's reply, or a reply to
-a different question does not. The conductor records your actual choice in the
-same session, never passing `--user-input` you did not choose:
+**Approve**; only that exact reply to this checkpoint question authorizes
+approval, in that chat or in a new one while it is the newest question asked.
+An unrelated reply, the agent's own words, or a reply to a different question
+does not. The conductor records your actual choice in the chat you answered in,
+never passing `--user-input` you did not choose:
 
 ```bash
 aidlc engine bolt checkpoint --action approve --unit "notification-core" --kind skeleton --user-input 'Approve'

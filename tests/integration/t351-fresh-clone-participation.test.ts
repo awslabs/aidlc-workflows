@@ -30,6 +30,7 @@ import {
   writeSessionBinding,
   writeSessionIntentUuid,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { AIDLC_SRC, cleanupTestProject, createTestProject, FIXTURES_DIR } from "../harness/fixtures.ts";
 
 const BUN = process.execPath;
@@ -95,7 +96,7 @@ function seedClone(label: string): void {
   // runtime files.
   rmSync(join(proj, "aidlc", "spaces", "default", "intents", "active-intent"), { force: true });
   rmSync(join(recordDir(), ".aidlc-engine"), { recursive: true, force: true });
-  rmSync(join(proj, "aidlc", ".aidlc-sessions"), { recursive: true, force: true });
+  rmSync(join(proj, "aidlc", ".aidlc-engine", "sessions"), { recursive: true, force: true });
 }
 
 beforeEach(() => seedClone("teammate-work"));
@@ -152,7 +153,7 @@ describe("t351 fresh clone with a teammate's lone intent record", () => {
     expect(dispatch.stderr).toContain("has not joined");
     // The way in is named in this tree's spelling: `next` asks the person which work this is.
     expect(dispatch.stderr).toContain(
-      "Run `bun .claude/tools/aidlc-orchestrate.ts next` exactly as written, as a command of its own",
+      `Run \`${withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts next")}\` exactly as written, as a command of its own`,
     );
     expect(dispatch.stderr).toContain("it asks the person which piece of work this conversation is for");
     // A second start in the same conversation stays unjoined.
@@ -226,12 +227,34 @@ describe("t351 fresh clone with a teammate's lone intent record", () => {
     const afterStart = engine(["next"]);
     expect(afterStart).toContain('"kind":"ask"');
     expect(afterStart).toContain(record);
+    // The refusal is the agent's next step (every harness stops on an error):
+    // list the work, select the one the request is for, run the same command.
     for (const verb of [["continue"], ["report", "--result", "completed"], ["park"]]) {
-      const out = engine(verb);
-      expect({ verb: verb[0], refused: out.includes('"kind":"error"') && out.includes("has not joined") })
-        .toEqual({ verb: verb[0], refused: true });
+      const d = JSON.parse(engine(verb).trim()) as { kind?: string; message?: string };
+      const message = d.message ?? "";
+      expect({
+        verb: verb[0],
+        kind: d.kind,
+        refused: message.includes("has not joined"),
+        lists: message.includes(" engine intent list`"),
+        again: message.includes(`run the same \`${verb[0]}\` again`),
+      }).toEqual({ verb: verb[0], kind: "print", refused: true, lists: true, again: true });
     }
     expect(snapshot()).toEqual(before);
+  });
+
+  test("the refusal's way in works: after the select it names, the same report is not refused", () => {
+    expect(hook("session-start", { hook_event_name: "SessionStart", source: "startup" }).code).toBe(0);
+    const report = () => Bun.spawnSync({
+      cmd: [BUN, ORCHESTRATE, "report", "--result", "resumed", "--choice", "redo", "--project-dir", proj],
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, AIDLC_SESSION_OVERRIDE: SESSION },
+    }).stdout.toString();
+    expect(report()).toContain("has not joined");
+    expect(util(["intent", "list"]).stdout).toContain(record);
+    expect(util(["intent", record]).code).toBe(0);
+    expect(report()).not.toContain("has not joined");
   });
 
   test("outsider notices and refusals do not repeat an instruction-bearing record name", () => {
@@ -283,9 +306,12 @@ describe("t351 fresh clone with a teammate's lone intent record", () => {
     record = named;
     expect(hook("session-start", { hook_event_name: "SessionStart", source: "startup" }).code).toBe(0);
     expect(readSessionBinding(proj, SESSION)).toMatchObject({ intent: null, source: "unjoined" });
-    // Emitted commands name the harness tree relative to the project; the fixture runs the packaged one.
+    // Emitted commands name the harness tree relative to the project, its launch
+    // config included; the fixture runs the packaged one.
+    const tools = join(AIDLC_SRC, "tools");
+    const launch = `${JSON.stringify(BUN)} ${JSON.stringify(`--config=${join(tools, COPY_LAUNCH_CONFIG)}`)} --no-env-file ${JSON.stringify(tools)}/`;
     const sh = (command: string) => Bun.spawnSync({
-      cmd: ["sh", "-c", command.replace(/^bun \.claude\/tools\//, `${JSON.stringify(BUN)} ${JSON.stringify(join(AIDLC_SRC, "tools"))}/`)],
+      cmd: ["sh", "-c", command.replace(/^bun --config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file \.claude\/tools\//, launch)],
       cwd: proj,
       stdout: "pipe",
       stderr: "pipe",
@@ -475,7 +501,8 @@ describe("t351 fresh clone with a teammate's lone intent record", () => {
     for (const [tool_name, tool_input] of mutations) {
       const result = hook("plan-approval-guard", { hook_event_name: "PreToolUse", tool_name, tool_input });
       expect({ tool_name, code: result.code }).toEqual({ tool_name, code: 2 });
-      expect(result.stderr).toContain("Plan Approval authority evaluation failed closed");
+      expect(result.stderr).toContain("cannot start: its plan's approval could not be checked: ");
+      expect(result.stderr).not.toMatch(/authority|failed closed|ambiguous or stale/);
     }
   });
 

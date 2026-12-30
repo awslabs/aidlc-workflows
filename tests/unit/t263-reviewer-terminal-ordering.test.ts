@@ -29,6 +29,7 @@
 // refusal carries the nudge at the process boundary (t115 R12's scenario,
 // asserting the error text).
 
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -189,6 +190,18 @@ describe("t263 reviewer terminal-receipt ordering (receipt-invalidation loop fix
     }
   });
 
+  // The agent's own exception to the terminal receipt, bounded: under relaxed
+  // or off its own points are fixed and re-checked once before the gate, never
+  // under strict, never for a Unit, never the text of a plan the person approved.
+  test("stage-protocol-reviewer.md names the agent's own points before the gate, and their bounds", () => {
+    for (const path of [CORE_PROTOCOL, DIST_PROTOCOL]) {
+      const src = readFileSync(path, "utf-8").replace(/\s+/g, " ");
+      expect(src).toContain("**Your own points before the gate.**");
+      expect(src).toContain("Never under `strict`, and never for a Unit's own review: the step names no re-check there.");
+      expect(src).toContain("or in the text of a plan or test instructions the person approved");
+    }
+  });
+
   test("every authored harness SKILL.md loads the ordering module", () => {
     for (const harness of [
       "claude",
@@ -199,10 +212,7 @@ describe("t263 reviewer terminal-receipt ordering (receipt-invalidation loop fix
       "cursor",
       "copilot",
     ]) {
-      const src = readFileSync(
-        join(REPO_ROOT, "harness", harness, "skills", "aidlc", "SKILL.md"),
-        "utf-8",
-      );
+      const src = readConductorSurface(join(REPO_ROOT, "harness", harness, "skills", "aidlc", "SKILL.md"));
       expect(src).toContain(SKILL_PIN);
     }
   });
@@ -378,7 +388,9 @@ describe("t263 reviewer terminal-receipt ordering (receipt-invalidation loop fix
       .toContain("- [R] requirements-analysis");
   });
 
-  test("revise refuses without a fresh post-rejection reviewer receipt", () => {
+  // A Request Changes that changed nothing keeps its review instead
+  // (t-unchanged-request-changes-keeps-review).
+  test("revise after a revision that changed the document refuses without a fresh post-rejection reviewer receipt", () => {
     const p = createTestProject();
     tempDirs.push(p);
     seedAidlcMemory(p);
@@ -401,6 +413,11 @@ describe("t263 reviewer terminal-receipt ordering (receipt-invalidation loop fix
         TEST_ENV,
       ).status,
     ).toBe(0);
+    appendAuditEntry("ARTIFACT_UPDATED", {
+      File: join(seededRecordDir(p), "inception", "requirements-analysis", "requirements.md"),
+      Tool: "Edit",
+      Context: "inception > requirements-analysis > requirements.md",
+    }, p);
 
     const refused = run(
       STATE_TOOL,

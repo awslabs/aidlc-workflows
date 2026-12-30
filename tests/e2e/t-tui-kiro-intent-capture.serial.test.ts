@@ -71,6 +71,7 @@ import {
   setupTuiProject,
 } from "../harness/tui-fixtures.ts";
 import { resolveTuiRuntime, tuiUnavailableReason } from "../harness/tui-runtime.ts";
+import { kiroCliV2Args } from "../harness/kiro-cli-launch.ts";
 
 function completedStartupProbe<T extends { error?: Error }>(result: T): T {
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw result.error;
@@ -235,6 +236,7 @@ describe("t-tui-kiro-intent-capture (numbered-prose gates on the shipped dist/ki
             "--",
             "kiro-cli",
             "chat",
+            ...kiroCliV2Args(),
             "--trust-all-tools",
           ]).rc,
         ).toBe(0);
@@ -304,7 +306,8 @@ describe("t-tui-kiro-intent-capture (numbered-prose gates on the shipped dist/ki
         expect(answerState.guideModeChosen).toBe(true);
         expect(answerState.answeredQuestions.size).toBeGreaterThan(0);
         expect(answerState.confirmedSummaries.size).toBeGreaterThanOrEqual(1);
-        expect(answerState.learningsAnswered).toBeGreaterThanOrEqual(1);
+        // The person corrected nothing, so the learnings step asked nothing.
+        expect(answerState.learningsAnswered).toBe(0);
         expect(answerState.approvalsAnswered).toBeGreaterThanOrEqual(1);
 
         // --- assert ON DISK (the Claude twin's surface, verbatim) -------------

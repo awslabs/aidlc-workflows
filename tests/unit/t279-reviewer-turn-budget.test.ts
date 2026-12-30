@@ -56,6 +56,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AIDLC_SRC, REPO_ROOT } from "../harness/fixtures.ts";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
 const REVIEWERS = [
@@ -72,7 +73,7 @@ const SKILL = join("skills", "aidlc", "SKILL.md");
 // conductor adds why only when what the reviewer returned says it. A fixed
 // "turn budget" reason was wrong whenever something else stopped the review.
 const MISSING_VERDICT_FINDING = "names the review that did not finish";
-const MISSING_VERDICT_REASON = '`--fallback-finding "<why, in one plain sentence>"`';
+const MISSING_VERDICT_REASON = "`--fallback-finding '<why, in one plain sentence>'`";
 
 /** The frontmatter block of an agent .md (throws when unclosed). */
 function frontmatter(body: string, label: string): string {
@@ -308,8 +309,9 @@ describe("t279 reviewer turn budget is stated on every surface", () => {
       expect(labelled).toContain(MISSING_VERDICT_REASON);
       expect(labelled).not.toContain("within its turn budget");
       expect(labelled).toMatch(
-        /record the\s+terminal receipt with `--verdict NOT-READY` and no review file/,
+        /record the\s+terminal receipt with `--verdict NOT-READY` and no `--review-file`/,
       );
+      expect(labelled).toMatch(/accepts a missing or incomplete review only for this retried\s+NOT-READY fallback/);
       expect(labelled).toMatch(/on `advisory` it is terminal/);
       expect(labelled).toMatch(/skip the lead re-invoke/);
       expect(labelled).toMatch(
@@ -365,7 +367,7 @@ describe("t279 reviewer turn budget is stated on every surface", () => {
         join(harness.authoredRoot, SKILL),
         join(harness.skillsRoot, "aidlc", "SKILL.md"),
       ]) {
-        const body = readFileSync(path, "utf-8");
+        const body = readConductorSurface(path);
         const labelled = `harness ${harness.name}: ${path}\n${body}`;
         expect(labelled).toContain("stage-protocol-reviewer.md");
         expect(labelled).toMatch(/when the engine lists `reviewer` in `directive\.protocol_modules`/);
@@ -445,7 +447,7 @@ describe("t279 reviewer turn budget is stated on every surface", () => {
   });
 
   test("kiro-ide SKILL stays free of any dispatch-record mention (t221's pin, re-asserted beside the module pointer)", () => {
-    const body = readFileSync(join(REPO_ROOT, "harness", "kiro-ide", SKILL), "utf-8");
+    const body = readConductorSurface(join(REPO_ROOT, "harness", "kiro-ide", SKILL));
     expect(body).toContain("stage-protocol-reviewer.md");
     expect(body).not.toContain(".aidlc-engine/reviewer-dispatch.json");
     // The shared module keeps the guard prose and grants kiro-ide its

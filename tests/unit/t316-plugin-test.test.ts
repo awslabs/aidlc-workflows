@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -21,8 +22,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { pluginBuildLockPath } from "../../dist/claude/.claude/tools/aidlc-plugin-emit.ts";
+import { HARNESS_MATRIX } from "../harness/harness-matrix.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -46,6 +49,9 @@ const testTool = join(copiedTools, "aidlc-plugin-test.ts");
 // Only the compound compose cases use this backstop. Quiet Windows runs took
 // 5–6s for fixture copying, graph compilation and the idempotence compose pass.
 const COMPOSE_CASE_TIMEOUT_MS = NATIVE_FIXTURE_SETUP_TIMEOUT_MS;
+// A 0500 folder refuses only a process its mode bits bind: Windows ignores
+// them for folders, and root ignores them everywhere.
+const FOLDER_MODES_BIND = process.platform !== "win32" && process.getuid?.() !== 0;
 
 cpSync(SOURCE_TOOLS, copiedTools, { recursive: true });
 
@@ -182,6 +188,35 @@ describe("t316 standalone plugin compose test", () => {
     expect(treeDigest(installRoot)).toBe(before);
   }, COMPOSE_CASE_TIMEOUT_MS);
 
+  // A plugin built outside this repository shows under its author's own name,
+  // so compose keys what it records by the plugin's own manifest, even with no
+  // plugin: field in its content to read the name from.
+  test("a plugin someone else builds composes and records under its own name", () => {
+    const root = join(scratch, "own-name");
+    const pluginRoot = join(root, "acme-standards");
+    const installRoot = join(root, "install");
+    mkdirSync(join(pluginRoot, ".aidlc-plugin"), { recursive: true });
+    writeFileSync(
+      join(pluginRoot, ".aidlc-plugin", "plugin.json"),
+      `${JSON.stringify({
+        name: "acme-standards",
+        version: "1.0.0",
+        description: "Fixture",
+        author: { name: "Fixture" },
+        dependencies: ["core"],
+        aidlc: { contributes: { tools: "tools/" } },
+      }, null, 2)}\n`,
+    );
+    mkdirSync(join(pluginRoot, "tools"), { recursive: true });
+    writeFileSync(join(pluginRoot, "tools", "acme-standards-tool.ts"), 'console.log("fixture");\n');
+    cpSync(CLAUDE_INSTALL, installRoot, { recursive: true });
+    const result = run([pluginRoot, "--install", installRoot, "--json"]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const json = JSON.parse(result.stdout) as { composedFiles: string[] };
+    expect(json.composedFiles).toContain(".claude/tools/acme-standards-tool.ts");
+    expect(json.composedFiles).toContain(".claude/tools/data/plugin-owned-acme-standards.json");
+  }, COMPOSE_CASE_TIMEOUT_MS);
+
   // Codex keeps its skills in .agents/skills/ with no .codex/skills/; compose
   // must write the plugin's runners there instead of recording an advisory
   // drop that fails every plugin on this harness.
@@ -235,7 +270,7 @@ describe("t316 standalone plugin compose test", () => {
       "--install",
       installRoot,
       "--harness",
-      "kiro-ide",
+      "kiro",
       "--json",
     ]);
     expect(result.status, result.stderr).toBe(0);
@@ -254,6 +289,21 @@ describe("t316 standalone plugin compose test", () => {
     expect(json.graph.presentStages).toContain("test-pro-full-suite");
     expect(treeDigest(installRoot)).toBe(before);
   }, COMPOSE_CASE_TIMEOUT_MS);
+
+  test("an invalid plugin tested against a Kiro name reports the harness that name selects", () => {
+    const { pluginRoot, installRoot } = copyFixture("kiro-invalid-manifest", KIRO_IDE_INSTALL);
+    writeFileSync(join(pluginRoot, ".aidlc-plugin", "plugin.json"), "{ not json\n", "utf-8");
+    for (const [typed, id] of [["kiro", "kiro-ide"], ["kiro-v2", "kiro"]] as const) {
+      const json = run([pluginRoot, "--install", installRoot, "--harness", typed, "--json"]);
+      expect(json.status, json.stderr).toBe(1);
+      const parsed = JSON.parse(json.stdout) as { valid: boolean; harness: string };
+      expect(parsed.valid).toBe(false);
+      expect(parsed.harness, typed).toBe(id);
+      const human = run([pluginRoot, "--install", installRoot, "--harness", typed]);
+      expect(human.status, human.stderr).toBe(1);
+      expect(human.stderr, typed).toContain(`Harness: ${typed}\n`);
+    }
+  });
 
   test("a colliding stage is reported as a compose drop and exits 1", () => {
     const { pluginRoot, installRoot } = copyFixture("collision");
@@ -327,6 +377,35 @@ describe("t316 standalone plugin compose test", () => {
     );
     expect(json.composedFiles).toEqual([]);
     expect(treeDigest(installRoot)).toBe(before);
+  });
+
+  test.skipIf(!FOLDER_MODES_BIND)("a lock folder this user cannot write fails TEST with the folder named and the TMPDIR fix", () => {
+    const { pluginRoot, installRoot } = copyFixture("unwritable-lock-folder");
+    const temp = join(scratch, "unwritable-lock-temp");
+    const lockFolder = join(temp, basename(dirname(pluginBuildLockPath(scratch))));
+    mkdirSync(lockFolder, { recursive: true });
+    chmodSync(lockFolder, 0o500);
+    const before = treeDigest(installRoot);
+    try {
+      const result = run(
+        [pluginRoot, "--install", installRoot, "--json"],
+        { TMPDIR: temp },
+      );
+      expect(result.status).toBe(1);
+      const json = JSON.parse(result.stdout) as {
+        errors: Array<{ rule: string; message: string; fix: string }>;
+      };
+      expect(json.errors).toContainEqual(
+        expect.objectContaining({
+          rule: "test-compose",
+          message: `cannot write the plugin build lock folder "${lockFolder}" (EACCES)`,
+          fix: "Set TMPDIR to a folder you own, then run the command again.",
+        }),
+      );
+      expect(treeDigest(installRoot)).toBe(before);
+    } finally {
+      chmodSync(lockFolder, 0o700);
+    }
   });
 
   test("non-canonical contribution paths refuse TEST without touching the live install", () => {
@@ -431,16 +510,128 @@ describe("t316 standalone plugin compose test", () => {
     expect(treeDigest(poisonRoot)).toBe(beforePoison);
   }, COMPOSE_CASE_TIMEOUT_MS);
 
-  test("shared .kiro leaf requires --harness disambiguation", () => {
-    const { pluginRoot, installRoot } = copyFixture(
-      "kiro-ambiguity",
-      KIRO_INSTALL,
+  // Kiro CLI and Kiro IDE both install into .kiro, Copilot and opencode both
+  // into .aidlc; the install's own record says which one a project has, as
+  // doctor and setup read it.
+  const SHARED_FOLDER_HARNESSES = HARNESS_MATRIX.filter((harness) =>
+    HARNESS_MATRIX.some((other) => other.name !== harness.name && other.manifest.harnessDir === harness.manifest.harnessDir)
+  );
+
+  test("every shared harness folder is covered by the case below", () => {
+    expect(SHARED_FOLDER_HARNESSES.map((harness) => harness.name).sort()).toEqual(
+      expect.arrayContaining(["copilot", "kiro", "kiro-ide", "opencode"]),
     );
+  });
+
+  for (const harness of SHARED_FOLDER_HARNESSES) {
+    test(`a project with only ${harness.name} in its shared folder needs no --harness`, () => {
+      const { pluginRoot, installRoot } = copyFixture(`shared-folder-${harness.name}`, harness.distRoot);
+      const before = treeDigest(installRoot);
+      const result = run([pluginRoot, "--install", installRoot, "--json"]);
+      expect(result.status, result.stderr).toBe(0);
+      const json = JSON.parse(result.stdout) as { valid: boolean; harness: string; drops: unknown[] };
+      expect(json.valid).toBe(true);
+      expect(json.harness).toBe(harness.name);
+      expect(json.drops).toEqual([]);
+      expect(treeDigest(installRoot)).toBe(before);
+    }, COMPOSE_CASE_TIMEOUT_MS);
+  }
+
+  test("a project with two harnesses installed still asks for --harness, naming the two", () => {
+    const { pluginRoot, installRoot } = copyFixture("two-harnesses", KIRO_INSTALL);
+    cpSync(join(REPO_ROOT, "dist", "copilot", ".aidlc"), join(installRoot, ".aidlc"), { recursive: true });
     const result = run([pluginRoot, "--install", installRoot]);
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain("install is ambiguous");
+    expect(result.stderr).toContain("install is ambiguous (copilot:.aidlc, kiro-v2:.kiro)");
+    expect(result.stderr).not.toContain("opencode");
     expect(result.stderr).toContain("--harness <name>");
   });
+
+  test("a shared folder with no AI-DLC install record is not a harness", () => {
+    // AI-DLC's records gone: refused, both Kiro names listed.
+    const bare = copyFixture("kiro-no-record", KIRO_INSTALL);
+    for (const file of ["aidlc-stamp.json", "harness.json"]) {
+      rmSync(join(bare.installRoot, ".kiro", "tools", "data", file));
+    }
+    const refused = run([bare.pluginRoot, "--install", bare.installRoot]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain("install is ambiguous (kiro-v2:.kiro, kiro:.kiro)");
+    // An install from before installs recorded their harness (2.7.0) holds
+    // only its name in harness.json; its folder cannot tell Kiro CLI from
+    // Kiro IDE, so the project is still asked which one to test.
+    const early = copyFixture("kiro-ide-before-stamps", KIRO_IDE_INSTALL);
+    rmSync(join(early.installRoot, ".kiro", "tools", "data", "aidlc-stamp.json"));
+    writeFileSync(
+      join(early.installRoot, ".kiro", "tools", "data", "harness.json"),
+      `${JSON.stringify({ name: "kiro-ide", harnessDir: ".kiro", rulesSubdir: "steering" }, null, 2)}\n`,
+    );
+    const asked = run([early.pluginRoot, "--install", early.installRoot]);
+    expect(asked.status, asked.stdout).toBe(2);
+    expect(asked.stderr).toContain("install is ambiguous (kiro-v2:.kiro, kiro:.kiro)");
+    // Kiro's own .kiro folder beside AI-DLC for Claude Code: the test runs as Claude Code.
+    const beside = copyFixture("claude-beside-kiro-folder", CLAUDE_INSTALL);
+    mkdirSync(join(beside.installRoot, ".kiro", "steering"), { recursive: true });
+    const result = run([beside.pluginRoot, "--install", beside.installRoot, "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect((JSON.parse(result.stdout) as { harness: string }).harness).toBe("claude");
+  }, COMPOSE_CASE_TIMEOUT_MS);
+
+  // alpha builds on zeta: its stage leads with zeta's agent and orders after
+  // zeta's stage. --with composes the author's zeta checkout into the
+  // candidate first, so a bare install is enough.
+  test("--with <base-root> composes the base first, so a team plugin tests clean on a bare install", () => {
+    const root = join(scratch, "layered");
+    const create = (name: string): string => {
+      const pluginRoot = join(root, name);
+      const created = spawnSync(process.execPath, [join(copiedTools, "aidlc-plugin-create.ts"), name, pluginRoot], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+      });
+      expect(created.status, created.stderr).toBe(0);
+      return pluginRoot;
+    };
+    const baseRoot = create("zeta");
+    const pluginRoot = create("alpha");
+    const manifestPath = join(pluginRoot, ".aidlc-plugin", "plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
+    manifest.dependencies = ["core", "zeta@^0.1.0"];
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf-8");
+    const stagePath = join(pluginRoot, "stages", "construction", "alpha-example-stage.md");
+    writeFileSync(
+      stagePath,
+      readFileSync(stagePath, "utf-8")
+        .replace("lead_agent: alpha-example-agent", "lead_agent: zeta-example-agent")
+        .replace("requires_stage: []", "requires_stage:\n  - zeta-example-stage"),
+      "utf-8",
+    );
+    const installRoot = join(root, "install");
+    cpSync(CLAUDE_INSTALL, installRoot, { recursive: true });
+    const before = treeDigest(installRoot);
+
+    const withBase = run([pluginRoot, "--install", installRoot, "--with", baseRoot, "--json"]);
+    expect(withBase.status, withBase.stdout + withBase.stderr).toBe(0);
+    const json = JSON.parse(withBase.stdout) as {
+      warnings: Array<{ rule: string }>;
+      composedFiles: string[];
+      graph: { presentStages: string[] };
+    };
+    expect(json.warnings.map((finding) => finding.rule)).not.toContain("base-reference");
+    expect(json.graph.presentStages).toEqual(["alpha-example-stage"]);
+    expect(json.composedFiles).toContain(".claude/aidlc-common/stages/construction/alpha-example-stage.md");
+    expect(json.composedFiles).not.toContain(".claude/aidlc-common/stages/construction/zeta-example-stage.md");
+
+    // Without the base the reference is unchecked, and the bare install has no
+    // zeta agent, so the candidate's graph compile fails.
+    const without = run([pluginRoot, "--install", installRoot]);
+    expect(without.status).toBe(1);
+    expect(without.stderr).toContain("[test-compose-drop]: [degraded] aidlc-graph compile failed");
+    expect(without.stderr).toContain('WARNING stages/construction/alpha-example-stage.md [base-reference]');
+    expect(treeDigest(installRoot)).toBe(before);
+
+    const bare = run([pluginRoot, "--install", installRoot, "--with"]);
+    expect(bare.status).toBe(2);
+    expect(bare.stderr).toContain("--with requires a value");
+  }, COMPOSE_CASE_TIMEOUT_MS);
 
   test("--dist is reserved and usage errors exit 2", () => {
     const { pluginRoot, installRoot } = copyFixture("usage");

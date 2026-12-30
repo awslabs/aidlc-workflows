@@ -69,6 +69,11 @@ import {
   readAllAuditShards,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
+// The stage's checks run once before its review or gate, and again at the gate
+// (completionChecksStep, t-checks-before-review); this file's fixture documents
+// are not written for them and its subject is not them, so they stay off here.
+process.env.AIDLC_DISABLE_SENSORS = "1";
+
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 resetAidlcEnv();
@@ -533,7 +538,7 @@ describe("t209 opt-in unit-major construction design iteration", () => {
     expect(d.unit).toBe("alpha");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("8: stale DAG healing preserves unit kinds and warns exactly once per next", () => {
+  test("8: stale DAG healing preserves unit kinds and says nothing", () => {
     const proj = seedProject("unit-major");
     seedStaleKindDependency(proj);
 
@@ -556,9 +561,7 @@ describe("t209 opt-in unit-major construction design iteration", () => {
     expect(d.produces?.some((path) => path.endsWith("/functional-spec.md"))).toBe(true);
     expect(d.produces?.some((path) => path.endsWith("/frontend-components.md"))).toBe(false);
 
-    const warning =
-      "runtime-graph.json bolt_dag is missing or stale; recomputed 1 unit batch(es)";
-    expect(run.stderr.split(warning).length - 1).toBe(1);
+    expect(run.stderr).not.toContain("bolt_dag");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("9: reviews recorded during the unit-major walk survive a later STAGE_STARTED", () => {
@@ -821,6 +824,27 @@ describe("t209 opt-in unit-major construction design iteration", () => {
     expect(countEvents(proj, "STAGE_SKIPPED")).toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // A skip the person asked for keeps their words after the engine's reason in
+  // its row only: the line at the stage's approval says the engine's reason.
+  test("15b: alpha skipped as the person asked, with their words: the approval's line says the engine's reason alone", () => {
+    const proj = seedProject("unit-major");
+    seedBoltDag(proj, ["alpha", "beta"]);
+    atStage(proj, "infrastructure-design");
+    expect(runNext(proj).unit).toBe("alpha");
+    const theirs = "the person asked to skip it: skip infrastructure design for alpha, the pilot group set it up";
+    const skipped = runReport(proj, ["--stage", "infrastructure-design", "--unit", "alpha", "--result", "skipped", "--reason", theirs]);
+    expect(skipped.kind).toBe("done");
+    expect(runNext(proj).stage).toBe("code-generation");
+    coverUnit(proj, "alpha", "code-generation");
+    expect(runNext(proj).unit).toBe("beta");
+    coverUnit(proj, "beta", "infrastructure-design");
+    coverUnit(proj, "beta", "code-generation");
+    const gate = runNext(proj);
+    expect(gate.gate).toBe(true);
+    expect(gate.change_notices).toContain('Infrastructure Design was skipped for unit "alpha": the person asked to skip it');
+    expect(JSON.stringify(gate)).not.toContain("the pilot group set it up");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("16: once every unit skips a later stage the stage itself is skipped", () => {
     const proj = seedProject("unit-major");
     seedBoltDag(proj, ["alpha", "beta"]);
@@ -873,7 +897,10 @@ describe("t209 opt-in unit-major construction design iteration", () => {
     const proj = seedProject();
     seedBoltDag(proj, ["alpha", "beta"]);
     const before = readFileSync(seededStateFile(proj), "utf-8");
+    const auditBefore = readAllAuditShards(proj);
 
+    // A later stage is not skipped by the report: it changes nothing and names
+    // the person's own skip and the step, never the Current Stage.
     const refused = runReport(proj, [
       "--stage",
       "infrastructure-design",
@@ -882,13 +909,16 @@ describe("t209 opt-in unit-major construction design iteration", () => {
       "--reason",
       SKIP_REASON,
     ]);
-    expect(refused.kind).toBe("error");
-    expect(refused.message).toContain('"functional-design"');
+    expect(refused.kind).toBe("print");
+    expect(refused.message).toMatch(/aidlc-orchestrate\.ts next --skip infrastructure-design`/);
+    expect(refused.message).toMatch(/aidlc-orchestrate\.ts next`/);
+    expect(refused.message).not.toContain("functional-design");
+    expect(refused.message).not.toContain("--result skipped");
     expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
+    expect(readAllAuditShards(proj)).toBe(auditBefore);
 
     // Stage-major directives also carry directive.unit, but here a skip always
     // covers every unit, so a --unit pin is refused before any change.
-    const auditBefore = readAllAuditShards(proj);
     const pinned = runReport(proj, [
       "--stage",
       "functional-design",

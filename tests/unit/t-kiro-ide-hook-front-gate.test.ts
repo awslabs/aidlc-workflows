@@ -85,7 +85,8 @@ function project(withWork = true): string {
     `${JSON.stringify([{ uuid: "00000000-0000-7000-8000-000000000001", slug: DEFAULT_RECORD_DIR.replace(/-[0-9a-f]+$/, ""), status: "in-flight" }])}\n`,
   );
   writeFileSync(seededStateFile(dir), readFileSync(join(REPO_ROOT, "tests", "fixtures", "state-brownfield-feature.md"), "utf-8"));
-  writeFileSync(join(dir, "aidlc", ".aidlc-clone-id"), `${CLONE_ID}\n`);
+  mkdirSync(join(dir, "aidlc", ".aidlc-engine"), { recursive: true });
+  writeFileSync(join(dir, "aidlc", ".aidlc-engine", "clone-id"), `${CLONE_ID}\n`);
   mkdirSync(seededAuditDir(dir), { recursive: true });
   writeFileSync(join(seededAuditDir(dir), shardName()), "# AI-DLC Audit Log\n");
   return dir;
@@ -190,13 +191,6 @@ describe("a shell command that changed nothing the hook reads skips the engine",
   test.each([...GATED])("%s with no AI-DLC work in the folder does not load the engine", (hook) => {
     const dir = project(false);
     expectSkipped(shellHook(dir, hook));
-  });
-
-  test("the guards always load the engine", () => {
-    const dir = project();
-    settled(dir, "rebuild-stage-graph");
-    settled(dir, "sync-workflow-state");
-    expect(shellHook(dir, "guard-tool-call").ran).toBe(true);
   });
 
   // Kiro IDE runs both as one after-shell card (#2022): it skips the engine

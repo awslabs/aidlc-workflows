@@ -145,6 +145,8 @@ Strictly 2-option: Approve / Request Changes.
 
 Execute the actual deployment: push artifacts through the pipeline, run smoke tests, validate health checks, and execute database migrations.
 
+For an AWS target, when the AWS CLI is installed, the stage first runs `aws sts get-caller-identity` in the agent's own shell, with the deployment's profile and region. If that fails, it asks the person to make the credentials visible to that shell before it asks any deployment question, and it never writes the full account ID into an artifact.
+
 ### Outputs
 
 | Artifact                          | Description                                                  |
@@ -276,15 +278,12 @@ SLO compliance review, cost optimization analysis, infrastructure drift detectio
 | feedback-loop.md                      | Operational insights, improvement proposals, inputs to next Ideation cycle |
 | feedback-optimization-questions.md    | Clarifying questions with answers                          |
 
-### Approval Gate -- Three-Option (Unique)
+### Approval Gate
 
-Stage 4.7 has a **unique three-option approval gate**:
+Strictly 2-option:
 
 1. **Approve** -- Workflow complete. The full AI-DLC lifecycle is finished.
 2. **Request Changes** -- Provide revision feedback.
-3. **Start New Ideation Cycle** -- Feed the feedback-loop.md insights back into a new Stage 1.1.
-
-This reflects the cyclical nature of the AI-DLC lifecycle.
 
 ---
 

@@ -25,7 +25,7 @@ harness parameter. Add a column when you port to a new harness.
 | **Automation** (audit, state, tracking) | Hooks via `settings.json` | Hooks via `agents/aidlc.json` | `.kiro/hooks/aidlc-*.json` (v2 hook files, Kiro IDE 1.x and Kiro CLI v3) | Hooks via `.codex/hooks.json` (one adapter) | Adapter plugin (`.opencode/plugin/`) | Hooks via `.github/hooks/aidlc.json` (one adapter) | Hooks via `.cursor/hooks.json` (one adapter) |
 | **Standing rules** (the layer chain) | `aidlc/spaces/<active-space>/memory/` (via `.claude/rules/aidlc.md` @-import stub) | `aidlc/spaces/<active-space>/memory/` (via agent resources) | `aidlc/spaces/<active-space>/memory/` (via always-included steering that carries the memory text, with live references as the fallback) | `aidlc/spaces/<active-space>/memory/` (via `AIDLC_RULES_DIR`) | `aidlc/spaces/<active-space>/memory/` (via `instructions` glob) | `aidlc/spaces/<active-space>/memory/` (via `AGENTS.md` @-imports) | `aidlc/spaces/<active-space>/memory/` (always-applied `rules/aidlc.mdc` standing pointer + four agent-decided phase pointers) |
 | **Harness onboarding doc** | `.claude/CLAUDE.md` (full) | `.kiro/steering/aidlc-onboarding.md` (agent resource) | `.kiro/steering/aidlc-onboarding.md` (always-included) | `.codex/onboarding.md` (`developer_instructions` in trusted project `.codex/config.toml`) | `.aidlc/onboarding.md` (`instructions`) | `AGENTS.md` (full, with `@`-imports) | `.cursor/rules/aidlc-onboarding.mdc` (always-applied) |
-| **Permissions / config** | `.claude/settings.json` | `.kiro/settings/cli.json` + agent config | Agent `.md` `tools:` + `permissions.rules` frontmatter; `.kiro/settings/cli.json` pins the Kiro CLI engine | `.codex/config.toml` (+ Starlark `rules/`) | `opencode.json` (project root) | `trustedFolders` (`~/.copilot/config.json`) + `--allow-tool` flags | `.cursor/cli.json` (permissions) + `.cursor/hooks.json` |
+| **Permissions / config** | `.claude/settings.json` | `.kiro/settings/cli.json` + agent config | Agent `.md` `tools:` + `permissions.rules` frontmatter; `.kiro/settings/cli.json` asks Kiro CLI for its v3 engine (start it with `kiro-cli --v3`) | `.codex/config.toml` (+ Starlark `rules/`) | `opencode.json` (project root) | `trustedFolders` (`~/.copilot/config.json`) + `--allow-tool` flags | `.cursor/cli.json` (permissions) + `.cursor/hooks.json` |
 
 Kiro CLI, Kiro IDE, Codex, opencode, and Cursor share a byte-identical,
 harness-neutral root `AGENTS.md` block; native setup lives at the paths above.
@@ -139,11 +139,11 @@ An omitted `effort:` key inherits the session effort, and a pinned one overrides
 
 ### The layered rule files
 
-This implementation reads behavioral rules from the active space memory layer at `aidlc/spaces/<active-space>/memory/`, pulled into Claude's context via the `.claude/rules/aidlc.md` @-import stub, which imports the engine's git-ignored copy of those files at `aidlc/active-memory/` (written at session start and on a space switch, so a switch changes no tracked file). One file per layer of the inheritance chain:
+This implementation reads behavioral rules from the active space memory layer at `aidlc/spaces/<active-space>/memory/`, pulled into Claude's context via the `.claude/rules/aidlc.md` @-import stub, which imports the engine's git-ignored copy of those files at `aidlc/.aidlc-engine/active-memory/` (written at session start and on a space switch, so a switch changes no tracked file). One file per layer of the inheritance chain:
 
 ```
 aidlc/spaces/<active-space>/memory/
-├── org.md                        # framework defaults (shipped)
+├── org.md                        # your organization's defaults (AI-DLC ships a starting file)
 ├── team.md                       # this team's affirmed practices
 ├── project.md                    # this project's specialization
 └── phases/                       # rules scoped to a phase
@@ -159,11 +159,11 @@ Each file carries topical `##` headings (Way of Working, Testing Posture, Deploy
 
 ### The Learning Loop
 
-The rule files are not static: the learning loop turns an in-workflow correction into a standing rule for next time. The division of labor is deliberate: the LLM writes observations to the stage's `memory.md` diary while the stage runs (Interpretations / Deviations / Tradeoffs / Open questions), and the orchestrator later performs the admission comparison. Candidate extraction and persistence are deterministic tools; selections and conflict disposition are human decisions:
+The rule files are not static: the learning loop turns an in-workflow correction into a standing rule for next time. The division of labor is deliberate: the LLM keeps the stage's `memory.md` diary while the stage runs (Interpretations / Deviations / Tradeoffs / Open questions), reads in the person's words whether they corrected it in a way that would hold next time, routes a kept practice to its heading, and performs the admission comparison. Printing the question and persistence are deterministic tools; whether to keep a correction, and conflict disposition, are human decisions:
 
-1. **Diary (LLM).** During the stage, observations accumulate in the intent's record dir at `<record>/<phase>/<stage>/memory.md` (`<record>/` = `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`).
-2. **Surface (tool).** At the approval gate, `aidlc engine learnings surface` reads the diary and emits structured candidates — the LLM does not re-parse or classify.
-3. **Confirm (human).** The conductor renders the candidates; you pick which to keep and, for free-text additions, pick the single heading that derives the destination.
+1. **Diary (LLM).** During the stage, observations accumulate in the intent's record dir at `<record>/<phase>/<stage>/memory.md`, a per-Unit stage's in each Unit's `<record>/construction/<unit>/<stage>/memory.md` (`<record>/` = `aidlc/spaces/<space>/intents/<YYMMDD>-<label>/`).
+2. **Surface (tool).** For the corrections you made that would hold next time, `aidlc engine learnings surface --slug <stage> --correction '<your change>'` (one `--correction`, or a `--correction-file` in its place, per correction) prints one question per correction: `You asked me to <your change>. Keep that for next time?` A note you asked outright to keep is surfaced with no correction and gets no keep question. With nothing corrected and nothing to keep, the step does not run. The diary is never offered.
+3. **Confirm (human).** Your pick among **Yes, for this project**, **Yes, for the team** and **No** is the only thing the keep question asks. You never pick a file or a heading: the conductor routes the practice line to its heading. When and where the step runs (Unit gates, checkpoints, a note given with the approval) is in [Stage Protocol](04-stage-protocol.md).
 4. **Admission check (orchestrator LLM).** The orchestrator compares each kept learning against `org.md`'s matching section; a contradiction is surfaced for you to revise, skip, or escalate.
 5. **Persist (tool).** `aidlc engine learnings persist --slug <stage> --selections-json <selections_file>` reads the resulting selections only from the `selections_file` that `surface` named (any other path is refused), without reading `org.md`, writes each confirmed learning as a practice to `aidlc/spaces/<active-space>/memory/{project,team}.md` as dated entries and, for a sensor-binding learning, installs the manifest plus the stage `sensors:` import inside one locked transaction. It emits `RULE_LEARNED` / `SENSOR_PROPOSED`.
 
@@ -194,9 +194,9 @@ Commit: aidlc/ workspace (memory layer, intents registry, per-intent
         aidlc-state.md, audit/ shards, and stage artifacts)
 Gitignore:
   - aidlc/active-space, aidlc/spaces/*/intents/active-intent  (per-user cursors)
-  - aidlc/.aidlc-clone-id, aidlc/.aidlc-sessions/             (machine-local)
+  - aidlc/.aidlc-engine/clone-id, aidlc/.aidlc-engine/sessions/             (machine-local)
   - aidlc/spaces/*/intents/*/runtime-graph.json              (re-derivable)
-  - aidlc/spaces/*/intents/*/.aidlc-*                          (incl. .aidlc-engine/recovery.md)
+  - aidlc/spaces/*/intents/*/.aidlc-*
 ```
 
 The audit trail is committed as **per-clone shards** (`audit/<host>-<clone>.md`): each clone appends to its own shard, so concurrent appends never git-conflict. Per-user session cursors and machine-local derived state are ignored.
@@ -214,9 +214,10 @@ The audit trail is committed as **per-clone shards** (`audit/<host>-<clone>.md`)
   "permissions": {
     "allow": [
       "Edit(/**)",
-      "Bash(bun .claude/tools/aidlc.ts engine *)",
-      "Bash(bun .claude/tools/aidlc.ts doctor)", "...",
-      "Bash(bun .claude/tools/aidlc-log.ts)", "Bash(bun .claude/tools/aidlc-log.ts *)", "...",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts engine *)",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc.ts doctor)", "...",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-log.ts)",
+      "Bash(bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-log.ts *)", "...",
       "Task", "WebSearch"
     ]
   }
@@ -365,7 +366,7 @@ An MCP server appearing in the session is a function of `.mcp.json` plus availab
 | Workflow-spine hooks | `.claude/settings.json` | Always on; self-gate when no workflow | PostToolUse, PreCompact, SubagentStop, Stop |
 | Agents (inline) | `.claude/agents/*.md` | Persona activation | 29 of 33 stages: conductor adopts agent persona |
 | Agents (dispatched) | `.claude/agents/*.md` | Task tool delegation | 4 stages (2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent): isolated execution |
-| Knowledge (Tier 1) | `.claude/knowledge/` | Persona activation (steps 2-3) | 60 methodology reference files |
+| Knowledge (Tier 1) | `.claude/knowledge/` | Persona activation (steps 2-3) | 61 methodology reference files |
 | Knowledge (Tier 2) | space-level `aidlc/knowledge/` (sibling of `intents/`) | Persona activation (steps 4-5) | Team-managed customization |
 | Stage protocol | `stage-protocol.md` + conditional modules | Static core every stage; modules on trigger | Mandatory behavioral contract |
 | Stage files | `stages/**/*.md` | Engine routing | 33 individual stage definitions |
@@ -383,7 +384,7 @@ When a user runs `/aidlc feature`:
 2a. SessionStart hook fires      (settings.json -- if session resume)
 3.  memory/ rules load            (every conversation)
 4.  SKILL.md activates           (skill invocation -- the conductor)
-5.  Conductor calls the engine   (`aidlc-orchestrate next $ARGUMENTS`)
+5.  Conductor calls the engine   (`aidlc-orchestrate next --entry`; the engine reads the typed line, `feature`, from its own record)
 6.  Engine reads state + graph   (decides the move, emits a typed directive)
 7.  Conductor acts on directive  (run-stage: load agent .md + knowledge, run the body)
 8.  Stage executes               (stage work)

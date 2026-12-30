@@ -1,12 +1,12 @@
 // covers: subcommand:aidlc-state:acknowledge-compaction, subcommand:aidlc-state:gate-start, subcommand:aidlc-state:advance
+// covers: audit:ERROR_LOGGED
 //
 // Mechanism = cli. The covered units are the three aidlc-state subcommands
 // driven through chaos conditions - acknowledge-compaction (F1), gate-start (F2
 // + F4), and advance (F3). This is the INTEGRATION angle on the failure-injection
 // subject: the audit-first invariant proven end-to-end across the state
-// machine's subcommand dispatch. (The sibling tests/integration/t137.test.ts
-// covers the same four injections from the audit:ERROR_LOGGED emitter angle;
-// this test's covered units are the three subcommand dispatch surfaces.)
+// machine's subcommand dispatch. The same cases prove the audit:ERROR_LOGGED
+// emitter contract as well as the three subcommand dispatch surfaces.
 //
 // Mechanism = cli (NOT none). Every assertion is a process-boundary
 // observable: the exit code that emitError -> process.exit(1)
@@ -352,7 +352,7 @@ describe("t47 F1 — read-only audit shard during acknowledge-compaction (audit-
 
       // The audit is the per-clone shard <record>/audit/<host>-<clone>.md; the
       // spawned subprocess resolves the SAME shard (the name embeds the stable
-      // per-clone token, not the PID - auditShardName in aidlc-lib.ts), so chmod-ing
+      // per-clone token, not the PID - auditShardName in aidlc-record-core.ts), so chmod-ing
       // that one shard read-only denies its append.
       const shard = auditShardPath(p);
       expect(shard).not.toBe("");

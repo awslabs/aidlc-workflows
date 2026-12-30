@@ -12,6 +12,8 @@
 // it drives the same-turn creation - one /aidlc invocation, keystrokes only.
 //
 // Disk assertions (the same P2 contract t192 pins):
+//   - nothing is created before the person answers: when the Approve option
+//     first paints, no work record exists (the run fails if it never paints),
 //   - no scope file is written: the scope library keeps its stock files and
 //     grid keys (a composed plan belongs to this piece of work),
 //   - the created aidlc-state.md runs a stock scope with a
@@ -63,7 +65,7 @@ function remainingCleanupMs(): number {
 
 
 const TASK =
-  "harden the deployment pipeline and add observability for our existing service - no new features, compose a custom plan for exactly this";
+  "build a new small text-message service, with no app or web pages, that warns the fruit growers in our valley of frost each evening; we are a team of three. First research whether growers would pay for it and check that the weather data we need exists at a price we can pay, then build it with tests, deploy it, add monitoring and an on-call runbook, load-test it so every warning goes out within five minutes, and plan how we tune it from the first month of real use";
 
 const STOCK_SCOPES = new Set([
   "bugfix", "enterprise", "feature", "infra", "mvp", "poc", "refactor",
@@ -126,7 +128,8 @@ describe("t-tui compose front journey (live claude TUI)", () => {
         // Answer every rendered gate with the leading (Recommended/Approve)
         // option; terminate the moment the created state carries ANY Scope field
         // (creation = the journey's last deterministic mutation). No per-gate
-        // timeout - the disk terminator is the pass condition.
+        // timeout - the disk terminator is the pass condition. While the
+        // Approve option waits for its answer, no work record may exist yet.
         const gateRc = await new Promise<number>((resolve) => {
           const child = spawn(
             DRIVE_BIN,
@@ -134,6 +137,8 @@ describe("t-tui compose front journey (live claude TUI)", () => {
               ...DRIVE_PREFIX, "answer-gate",
               "--session", session,
               "--project-dir", sandbox,
+              "--assert-file-absent-at-option", "Approve",
+              "--assert-file-absent", "aidlc/spaces/default/intents/*/aidlc-state.md",
               "--until-state-field", "Scope=\\S+",
               "--overall-timeout-ms", String(remainingWorkMs()),
             ],

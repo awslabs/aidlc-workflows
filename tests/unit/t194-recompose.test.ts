@@ -37,7 +37,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { forwardJumpNotice } from "../../core/tools/aidlc-jump.ts";
-import { stateDigest, writeActiveDirectiveMarker } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import {
+  auditBlockField, readAuditShardEvents, stateDigest, writeActiveDirectiveMarker,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   cleanupTestProject,
   runOrchestrateNext,
@@ -249,7 +253,7 @@ describe("t194 recompose - rejections", () => {
     ]) {
       const rejected = run(proj, "aidlc.ts", ["engine", "recompose", ...args]);
       expect(rejected.status, JSON.stringify(args)).not.toBe(0);
-      expect(rejected.out).toContain("Usage: recompose");
+      expect(rejected.out).toContain("engine recompose [--skip");
       expect(rejected.out).not.toContain('Cannot recompose \\"true\\"');
       expect(readState(proj)).toBe(before);
     }
@@ -343,6 +347,22 @@ describe("t194 recompose - rejections", () => {
     expect(anchorAdd.out).toContain("feature");
   });
 
+  test("the last stage on the plan, started: skipping it names the skip that takes it where it stands", () => {
+    const proj = createdProject("poc");
+    const last = [...readState(proj).matchAll(/^- \[.\] (\S+) \u2014 EXECUTE$/gm)].at(-1)![1];
+    const jumped = run(proj, "aidlc-jump.ts", ["execute", "--target", last, "--direction", "forward", "--scope", "poc"]);
+    expect(jumped.status, jumped.out).toBe(0);
+    const before = readState(proj);
+    expect(before).toContain(`- [-] ${last} \u2014 EXECUTE`);
+    const refused = run(proj, "aidlc-utility.ts", ["recompose", "--skip", last]);
+    expect(refused.status).not.toBe(0);
+    expect(refused.out).toContain(`It is the last stage on the plan; to skip it where it stands, type \`/aidlc --skip ${last}\`.`);
+    expect(readState(proj)).toBe(before);
+    // The skip it names is the one that takes the stage where it stands.
+    const step = run(proj, "aidlc-orchestrate.ts", ["next", "--skip", last]);
+    expect(step.out).toContain(`report --stage ${last} --result skipped`);
+  });
+
   test("--reason lands on the RECOMPOSED row", () => {
     const proj = createdProject("bugfix");
     const r = run(proj, "aidlc-utility.ts", ["recompose", "--add", "user-stories", "--reason", "jump to user-stories"]);
@@ -350,29 +370,104 @@ describe("t194 recompose - rejections", () => {
     expect(auditText(proj)).toContain("**Reason**: jump to user-stories");
   });
 
-  test("autonomous Construction rejected: recompose refuses and names a setter that runs", () => {
-    // The engine-side anchor for the "never recompose under autonomous
-    // Construction" rule (mirrors the park guard). A created feature project has no
-    // Construction Autonomy Mode field, so inject it as autonomous the way
-    // set-autonomy would, then confirm the verb refuses and the state is
-    // untouched by the rejection.
+  // A stage this work skipped goes back as the plan had it before the skip,
+  // even where the plan leaves out what it reads (bugfix's Deployment
+  // Pipeline), whatever reason the command carries: the undo, a fresh add, a
+  // jump to it. A stage the work never skipped is checked.
+  test("a stage this work skipped goes back over the strict check; one it never skipped is checked", () => {
+    for (const reason of [[], ["--reason", "jump to deployment-pipeline"]]) {
+      const proj = createdProject("bugfix");
+      const skip = run(proj, "aidlc-utility.ts", ["recompose", "--skip", "deployment-pipeline", "--reason", "the person asked to skip it"]);
+      expect(skip.status, skip.out).toBe(0);
+      const back = run(proj, "aidlc-utility.ts", ["recompose", "--add", "deployment-pipeline", ...reason]);
+      expect(back.status, back.out).toBe(0);
+      expect(readState(proj)).toMatch(/- \[ \] deployment-pipeline \u2014 EXECUTE/);
+    }
+    const proj = createdProject("bugfix");
+    const fresh = run(proj, "aidlc-utility.ts", ["recompose", "--add", "observability-setup"]);
+    expect(fresh.status).not.toBe(0);
+    expect(fresh.out).toContain("Recompose rejected by the strict validator");
+  });
+
+  // Under "Continue automatically" the person's own plan change goes through,
+  // as their scope change does; a change nobody asked for is refused, naming
+  // the setter that lets it through. A created feature project has no
+  // Construction Autonomy Mode field, so it is injected as set-autonomy writes
+  // it.
+  const SESSION = "01995000-7a11-7000-8000-00000000c194";
+  const attended: NodeJS.ProcessEnv = { ...process.env, AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_UNATTENDED: "0" };
+  function autonomousProject(): { proj: string; before: string } {
     const proj = createdProject();
     const sp = statePathOf(proj);
-    const withAutonomy = readFileSync(sp, "utf-8").replace(
+    const before = readFileSync(sp, "utf-8").replace(
       /- \*\*Status\*\*: Running/,
       "- **Status**: Running\n- **Construction Autonomy Mode**: autonomous",
     );
-    expect(withAutonomy).toContain("- **Construction Autonomy Mode**: autonomous");
-    writeFileSync(sp, withAutonomy, "utf-8");
-    const r = run(proj, "aidlc-utility.ts", ["recompose", "--skip", "market-research"]);
+    expect(before).toContain("- **Construction Autonomy Mode**: autonomous");
+    writeFileSync(sp, before, "utf-8");
+    return { proj, before };
+  }
+  // What the person types, through the human-turn hook every harness uses.
+  function says(proj: string, prompt: string): void {
+    const res = spawnSync(BUN, [toolIn(proj, "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj } as Record<string, string>,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(res.status, res.stderr).toBe(0);
+  }
+  const refusedNamingTheSetter = (r: { status: number; out: string }, unattended = false): void => {
     expect(r.status).not.toBe(0);
     expect(r.out).toContain("Construction Autonomy Mode is autonomous");
+    // What it found is no request on record, which can be a person who is
+    // there; only an unattended run has nobody here.
+    if (unattended) expect(r.out).toContain("with nobody here to approve it");
+    else {
+      expect(r.out).toContain("without a request from the person for this change on record");
+      expect(r.out).not.toContain("nobody here");
+    }
     // The step it names is one that runs: the setter's real command, and no
     // wait that never ends (the mode stays autonomous to the end of the run).
     expect(r.out).toMatch(/`[^`]*aidlc[^`]*bolt[^`]* set-autonomy --mode gated`/);
     expect(r.out).not.toContain("(aidlc-bolt set-autonomy");
     expect(r.out).not.toContain("wait for the current build");
-    expect(readState(proj)).toBe(withAutonomy);
+  };
+
+  test("autonomous Construction: the person's own request goes through, and the work keeps running automatically", () => {
+    const { proj, before } = autonomousProject();
+    says(proj, "/aidlc --skip market-research");
+    const r = run(proj, "aidlc-utility.ts", ["recompose", "--skip", "market-research", "--reason", "the person asked to skip it"], attended);
+    expect(r.status, r.out).toBe(0);
+    const after = readState(proj);
+    expect(after).toContain("- **Construction Autonomy Mode**: autonomous");
+    expect(after).toMatch(/- \[ \] market-research \u2014 SKIP/);
+    // Only the plan changed: the stage rows other than the flip, and the autonomy choice, are as they were.
+    const rows = (content: string) => content.split("\n").filter((line) => /^- \[.\] /.test(line) && !line.includes(" market-research "));
+    expect(rows(after)).toEqual(rows(before));
+    expect(auditText(proj)).toContain("RECOMPOSED");
+  });
+
+  test("autonomous Construction: with no request of the person's on record, recompose refuses and names a setter that runs", () => {
+    const { proj, before } = autonomousProject();
+    refusedNamingTheSetter(run(proj, "aidlc-utility.ts", ["recompose", "--skip", "market-research"], attended));
+    expect(readState(proj)).toBe(before);
+  });
+
+  test("autonomous Construction: the turn that chose Continue automatically is not a request for this change", () => {
+    const { proj, before } = autonomousProject();
+    says(proj, "Continue automatically");
+    appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, proj);
+    refusedNamingTheSetter(run(proj, "aidlc-utility.ts", ["recompose", "--skip", "market-research"], attended));
+    expect(readState(proj)).toBe(before);
+  });
+
+  test("autonomous Construction: an unattended driver is nobody's request, even with a turn on record", () => {
+    const { proj, before } = autonomousProject();
+    says(proj, "/aidlc --skip market-research");
+    refusedNamingTheSetter(run(proj, "aidlc-utility.ts", ["recompose", "--skip", "market-research"], { ...attended, AIDLC_UNATTENDED: "1" }), true);
+    expect(readState(proj)).toBe(before);
   });
 
   test("gated Construction proceeds: recompose flips as today when autonomy is not autonomous", () => {
@@ -400,7 +495,7 @@ describe("t194 recompose - rejections", () => {
     writeFileSync(sp, terminal, "utf-8");
     const r = run(proj, "aidlc-utility.ts", ["recompose", "--skip", "market-research"]);
     expect(r.status).not.toBe(0);
-    expect(r.out).toContain("not Running");
+    expect(r.out).toContain("this work is finished, so nothing on its plan is left to skip");
     expect(readState(proj)).toBe(terminal);
   });
 
@@ -509,22 +604,28 @@ describe("t194 recompose - the jump readers honour the recomposed plan", () => {
     expect((JSON.parse(jr.out) as { notice?: string }).notice).toContain("You can go back to User Stories any time.");
   });
 
-  test("only a forward jump's instruction asks for its notice; a backward one is unchanged", () => {
+  test("a forward jump says its line with the step it lands on; the backward print at Code Generation is unchanged", () => {
     const proj = createdProject("bugfix");
-    const message = (args: string[]): string => {
+    const directive = (args: string[]): { kind?: string; stage?: string; message?: string; change_notices?: string[] } => {
       const out = run(proj, "aidlc-orchestrate.ts", ["next", ...args]).out;
-      return (JSON.parse(out.split("\n").find((line) => line.startsWith("{")) ?? "{}") as { message?: string }).message ?? "";
+      return JSON.parse(out.split("\n").find((line) => line.startsWith("{")) ?? "{}");
     };
     const before = /- \*\*Current Stage\*\*: ([a-z-]+)/.exec(readState(proj))?.[1];
-    const forward = message(["--stage", "code-generation"]);
-    expect(forward).toContain("--direction forward");
-    expect(forward).toContain("When its output carries `notice`, tell the person that line once, as written.");
-    run(proj, "aidlc-jump.ts", ["execute", "--target", "code-generation", "--direction", "forward"]);
-    // The guard recovery recognizes this exact backward line, so it stays as it was.
-    const backward = message(["--stage", String(before)]);
+    // The person's `next` makes the forward jump and says what it skipped with
+    // the step it lands on, once.
+    const forward = directive(["--stage", "code-generation"]);
+    expect(forward.kind).not.toBe("print");
+    expect(forward.stage).toBe("code-generation");
+    expect((forward.change_notices ?? []).filter((line) => line.startsWith("Moved to Code Generation"))).toHaveLength(1);
+    expect(readState(proj)).toContain("- **Current Stage**: code-generation");
+    // With Code Generation the step on record, the plan-approval guard judges a
+    // jump at the command the print names, and the guard recovery recognizes
+    // this exact backward line, so it stays as it was.
+    const backward = directive(["--stage", String(before)]).message ?? "";
     expect(backward).toContain("--direction backward");
     expect(backward).toMatch(/` to perform the jump, then re-run `next` to continue from the jump target\.$/);
     expect(backward).not.toContain("notice");
+    expect(readState(proj)).toContain("- **Current Stage**: code-generation");
   });
 
   // After "go back to Requirements Analysis", the person hears how to return,
@@ -550,12 +651,15 @@ describe("t194 recompose - the jump readers honour the recomposed plan", () => {
     const nextEnv: Record<string, string | undefined> = { ...chat };
     delete nextEnv.AIDLC_SCOPE_MAPPING;
     const nextIn = () => (runOrchestrateNext(toolIn(proj, "aidlc-orchestrate.ts"), proj, [], { env: nextEnv }).directive ??
-      {}) as { kind?: string; narration?: string };
+      {}) as { kind?: string; narration?: string; change_notices?: string[] };
     const said = nextIn();
     expect(said.kind).toBe("run-stage");
-    expect(String(said.narration)).toContain("You can return to Code Generation any time.");
-    expect(String(said.narration)).toMatch(/^Moved back to [A-Z][^.;`]*\. You can return to Code Generation/);
-    expect(String(nextIn().narration ?? "")).not.toContain("To return to Code Generation");
+    expect(said.change_notices ?? []).toContainEqual(expect.stringMatching(
+      /^Moved back to [A-Z][^.;`]*\. You can return to Code Generation any time\.$/,
+    ));
+    expect(String(said.narration)).not.toContain("Moved back to");
+    const again = nextIn();
+    expect(`${(again.change_notices ?? []).join(" ")} ${again.narration ?? ""}`).not.toContain("return to Code Generation");
     expect(run(proj, "aidlc-jump.ts", ["execute", "--target", "code-generation", "--direction", "forward"], chat).status).toBe(0);
     expect(readState(proj)).toContain("- **Current Stage**: code-generation");
   });
@@ -597,8 +701,8 @@ describe("t194 recompose - the jump readers honour the recomposed plan", () => {
     const nextEnv: Record<string, string | undefined> = { ...chat };
     delete nextEnv.AIDLC_SCOPE_MAPPING;
     const said = (runOrchestrateNext(toolIn(proj, "aidlc-orchestrate.ts"), proj, [], { env: nextEnv }).directive ??
-      {}) as { narration?: string };
-    expect(String(said.narration)).toContain("You can return to Code Generation any time.");
+      {}) as { change_notices?: string[] };
+    expect((said.change_notices ?? []).join(" ")).toContain("You can return to Code Generation any time.");
   });
 
   test("backward jump resets a promoted stage's [S/x] like any on-plan stage", () => {
@@ -652,12 +756,148 @@ describe("t194 recompose - the jump readers honour the recomposed plan", () => {
     expect(behind.message).toContain("comes before the current stage, User Stories");
     expect(behind.message).toContain("next --stage intent-capture --single`");
     const before = readState(proj);
-    const alone = directive(["--stage", "intent-capture", "--single"]) as { kind?: string; stage?: string; change_notices?: string[] };
+    // The isolated step arrives in parts with the team's rules, as any
+    // stage's does; the run-stage is what the last part's `continue` returns.
+    const aloneEnv: Record<string, string | undefined> = { ...process.env };
+    delete aloneEnv.AIDLC_SCOPE_MAPPING;
+    const alone = (runOrchestrateNext(toolIn(proj, "aidlc-orchestrate.ts"), proj, ["--stage", "intent-capture", "--single"], {
+      cwd: proj,
+      env: aloneEnv,
+    }).directive ?? {}) as { kind?: string; stage?: string; change_notices?: string[] };
     expect(alone.kind).toBe("run-stage");
     expect(alone.stage).toBe("intent-capture");
     expect(alone.change_notices).toContain(
       "\"intent-capture\" is not part of the bugfix plan. It runs on its own because you asked for it; the plan and your workflow stay as they are.",
     );
     expect(readState(proj)).toBe(before);
+  });
+});
+
+// A person who names the stages to drop and says why: the engine's step names
+// the message they said it in, and the RECOMPOSED row keeps their words after
+// the engine's own reason, so the record says why the plan changed in their
+// words. No word of theirs is in the command the agent runs. A line of flags
+// alone has no words, and a message that does not prove changes nothing.
+describe("t194 recompose - the person's own skip keeps their words on the record", () => {
+  const SESSION = "01995000-7a11-7000-8000-00000000d194";
+  const attended: NodeJS.ProcessEnv = { ...process.env, AIDLC_SESSION_OVERRIDE: SESSION, AIDLC_UNATTENDED: "0" };
+  const PERSON = "the person asked to skip it";
+  const DISPATCHER = withCopyLaunchOptions("bun .claude/tools/aidlc.ts");
+  // Made-up words with a double quote, an apostrophe, a dollar sign, a backtick and a newline.
+  const WHY = "drop feasibility and rough mockups - the \"pilot\" group's notes cover both, at $0 and with `no` rework\nso we can move on";
+
+  // What the person types, through the human-turn hook every harness uses; the id of the message it kept.
+  function says(proj: string, prompt: string): string {
+    const res = spawnSync(BUN, [toolIn(proj, "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+      env: { ...attended, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj } as Record<string, string>,
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const turn = readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+    expect(id).not.toBeNull();
+    return String(id);
+  }
+  // The agent's call; the step's message.
+  function step(proj: string, args: string[]): string {
+    const env: Record<string, string | undefined> = { ...attended, CLAUDE_PROJECT_DIR: proj };
+    delete env.AIDLC_SCOPE_MAPPING;
+    const res = runOrchestrateNext(toolIn(proj, "aidlc-orchestrate.ts"), proj, args, { cwd: proj, env });
+    const directive = res.directive as { kind?: string; message?: string } | null;
+    expect(directive?.kind, res.out).toBe("print");
+    return String(directive?.message);
+  }
+  // The recompose commands the step names, in order (the change first, then the undo).
+  const recomposes = (message: string): string[] =>
+    [...message.matchAll(/`([^`]*engine recompose [^`]*)`/g)].map((match) => match[1]);
+  // A printed command run as the agent runs it, its arguments as an array.
+  function runPrinted(proj: string, command: string): { status: number; out: string } {
+    const words = command.split(" ");
+    const at = words.findIndex((word) => word.endsWith("aidlc.ts"));
+    const args: string[] = [];
+    let quoted: string | null = null;
+    for (const word of words.slice(at + 1)) {
+      if (quoted !== null) {
+        quoted += ` ${word}`;
+        if (word.endsWith("'")) {
+          args.push(quoted.slice(1, -1));
+          quoted = null;
+        }
+      } else if (word.startsWith("'") && !word.endsWith("'")) quoted = word;
+      else args.push(word.replace(/^'(.*)'$/, "$1"));
+    }
+    return run(proj, "aidlc.ts", args, attended);
+  }
+  const recomposedRows = (proj: string) => readAuditShardEvents(proj).filter((row) => row.event === "RECOMPOSED");
+  const lastReason = (proj: string): string | null => {
+    const row = recomposedRows(proj).at(-1);
+    return row === undefined ? null : auditBlockField(row.block, "Reason");
+  };
+
+  test("named with a reason: the step names their message, and the row keeps their words after the engine's reason", () => {
+    const proj = createdProject();
+    const id = says(proj, WHY);
+    const message = step(proj, ["--skip", "feasibility,rough-mockups"]);
+    const [change, undo] = recomposes(message);
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility,rough-mockups --reason '${PERSON}' --message ${id}`);
+    // The undo is printed before they ask for it: it names no message.
+    expect(undo).toBe(`${DISPATCHER} engine recompose --add feasibility,rough-mockups`);
+    // What the person hears is the same one line.
+    expect(message).toContain(
+      "\"Skipped Feasibility & Constraints and Rough Mockups. You can undo that until the work moves past Feasibility & " +
+        "Constraints. Refined Mockups normally uses the documents from Rough Mockups, so it'll work from what's there instead.\"",
+    );
+    const ran = runPrinted(proj, change);
+    expect(ran.status, ran.out).toBe(0);
+    expect(lastReason(proj)).toBe(`${PERSON}: ${WHY.replace("\n", "\\n")}`);
+    expect(readState(proj)).toMatch(/- \[ \] feasibility \u2014 SKIP/);
+  });
+
+  test("a typed --skip and nothing else: the step names no message and the row keeps the engine's reason", () => {
+    const proj = createdProject();
+    says(proj, "/aidlc --skip feasibility");
+    const [change] = recomposes(step(proj, ["--skip", "feasibility"]));
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility --reason '${PERSON}'`);
+    expect(runPrinted(proj, change).status).toBe(0);
+    expect(lastReason(proj)).toBe(PERSON);
+  });
+
+  test("something ran since they spoke: the step names no message", () => {
+    const proj = createdProject();
+    says(proj, WHY);
+    appendAuditEntry("ERROR_LOGGED", { Error: "a made-up tool error" }, proj);
+    const [change] = recomposes(step(proj, ["--skip", "feasibility,rough-mockups"]));
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility,rough-mockups --reason '${PERSON}'`);
+  });
+
+  test("a key in their line is masked in the row, and no committed file keeps it", () => {
+    const proj = createdProject();
+    // A made-up token, put together here so no line of this file is shaped like one.
+    const key = `ghp_${"aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2eF4hJ6".slice(0, 36)}`;
+    says(proj, `skip feasibility, the pilot group has it, their deploy key is ${key}`);
+    const [change] = recomposes(step(proj, ["--skip", "feasibility"]));
+    expect(runPrinted(proj, change).status).toBe(0);
+    expect(lastReason(proj)).toBe(`${PERSON}: skip feasibility, the pilot group has it, their deploy key is [masked]`);
+    expect(auditText(proj)).not.toContain(key);
+  });
+
+  test("a message that does not prove changes nothing: the skip goes through with the engine's reason", () => {
+    const proj = createdProject();
+    const id = says(proj, "/aidlc --skip feasibility");
+    const r = run(proj, "aidlc-utility.ts", ["recompose", "--skip", "feasibility", "--reason", PERSON, "--message", id], attended);
+    expect(r.status, r.out).toBe(0);
+    expect(lastReason(proj)).toBe(PERSON);
+    expect(readState(proj)).toMatch(/- \[ \] feasibility \u2014 SKIP/);
+  });
+
+  // The message proof does not take a typed line that routes, so the step names no message it would refuse.
+  test("a typed --skip with words after it: the step names no message", () => {
+    const proj = createdProject();
+    says(proj, "/aidlc --skip feasibility the pilot group has it");
+    const [change] = recomposes(step(proj, ["--skip", "feasibility"]));
+    expect(change).toBe(`${DISPATCHER} engine recompose --skip feasibility --reason '${PERSON}'`);
   });
 });

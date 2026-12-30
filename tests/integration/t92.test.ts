@@ -1,4 +1,4 @@
-// covers: subcommand:aidlc-sensor:fire, audit:SENSOR_FAILED
+// covers: subcommand:aidlc-sensor:fire, audit:SENSOR_FAILED, audit:SENSOR_COULD_NOT_RUN
 // covers: function:localEslintPath, function:invokeEslint
 //
 // CLI-contract port of tests/integration/t92-sensor-fire.sh (TAP plan 43),
@@ -20,8 +20,8 @@
 //
 // Tests 44-46 (Groups N + O + P) are additions beyond the original .sh's
 // plan-43, guarding the type-check status gate: test 44 covers the
-// config-load failure (tsc non-zero + zero parseable diagnostics ->
-// script-error: exit-<n>, not a false PASS); test 45 covers the cross-file
+// config-load failure (tsc non-zero + zero parseable diagnostics -> could
+// not run, script-error: exit-<n>, not a false PASS); test 45 covers the cross-file
 // edge (tsc non-zero with diagnostics for OTHER files but none for the
 // target -> per-file clean PASS, gate keys on allErrors not the filtered
 // errors); test 46 keeps monorepo package caches under the project record and
@@ -80,6 +80,9 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { envWithoutCommandOnPath } from "../harness/test-command-paths.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
+import { memoryTemplatesDir } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
 import { auditLockDir, readAllAuditShards } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { resolveSensorScriptPath } from "../../dist/claude/.claude/tools/aidlc-sensor.ts";
 import { localEslintPath } from "../../dist/claude/.claude/tools/aidlc-sensor-linter.ts";
@@ -140,6 +143,7 @@ const STUB_NAMES = [
   "aidlc-sensor-stub-slow.ts",
 ];
 const ARGV_STUB = "aidlc-sensor-stub-argv.ts";
+const LARGE_STUB = "aidlc-sensor-stub-large.ts";
 // Isolated dir holding the stub per-sensor scripts (populated in beforeAll).
 const STUB_SCRIPT_DIR = mkdtempSync(join(tmpdir(), "aidlc-t92-stubs-"));
 // Direct-spawn lock-orphan helper: a temp shim importing the real withAuditLock
@@ -187,6 +191,24 @@ beforeAll(() => {
       "if (out) writeFileSync(out, JSON.stringify(process.argv));",
       'process.stdout.write(JSON.stringify({ pass: true }) + "\\n");',
       "process.exit(0);",
+      "",
+    ].join("\n"),
+    "utf-8",
+  );
+  // Inline large-verdict stub (Group R): over 2 MB of findings, printed the way
+  // the sensors guide's worker prints (console.log, then it ends on its own;
+  // under Bun a process.exit straight after a large write drops its tail).
+  // AIDLC_T92_LARGE then makes it exit 2, outlive its budget, or kill itself.
+  writeFileSync(
+    join(STUB_SCRIPT_DIR, LARGE_STUB),
+    [
+      "// @ts-nocheck",
+      'const findings = Array.from({ length: 60000 }, (_, i) => "line " + (i + 1) + ": TBD left in the document");',
+      "console.log(JSON.stringify({ pass: false, findings, findings_count: findings.length }));",
+      "const mode = process.env.AIDLC_T92_LARGE;",
+      'if (mode === "exit-2") process.exitCode = 2;',
+      'if (mode === "slow") Bun.sleepSync(5000);',
+      'if (mode === "killed") process.kill(process.pid, "SIGKILL");',
       "",
     ].join("\n"),
     "utf-8",
@@ -706,12 +728,15 @@ describe("t92 Group B: PASSED real round-trip per sensor", () => {
 // (t92-sensor-fire.sh)
 // ============================================================
 
-/** run_failed_md_real (t92-sensor-fire.sh). */
+/** run_failed_md_real (t92-sensor-fire.sh). A `template` is written as the
+ *  team's template for the output, which is what gives required-sections
+ *  headings to require; `detailSays` is a line the detail file must hold. */
 function runFailedMdReal(
   id: string,
   stage: string,
   fixtureMd: string,
   expectedFindings: string,
+  opts: { template?: string; detailSays?: string } = {},
 ): void {
   const proj = makeProj();
   // basename, not split("/"): on native Windows fixtureMd is an absolute path
@@ -719,6 +744,11 @@ function runFailedMdReal(
   // element and join(proj, ..., <abs-path>) yields C:\...\C:\... (ENOENT).
   const outname = basename(fixtureMd);
   copyFileSync(fixtureMd, join(proj, "aidlc-docs", outname));
+  if (opts.template !== undefined) {
+    const templates = memoryTemplatesDir(proj);
+    mkdirSync(templates, { recursive: true });
+    writeFileSync(join(templates, outname), opts.template);
+  }
   fire([id, "--stage", stage, "--output-path", join(proj, "aidlc-docs", outname)], {
     CLAUDE_PROJECT_DIR: proj,
   });
@@ -737,6 +767,9 @@ function runFailedMdReal(
   expect(findings).toBe(expectedFindings);
   expect(detailPath).toBe(`${RP}/.aidlc-engine/sensors/${stage}/${id}-${firedId}.md`);
   expect(existsSync(join(proj, detailPath))).toBe(true);
+  if (opts.detailSays !== undefined) {
+    expect(readFileSync(join(proj, detailPath), "utf-8")).toContain(opts.detailSays);
+  }
   expect(path).toBe(`aidlc-docs/${outname}`);
 }
 
@@ -775,12 +808,17 @@ function runFailedTsReal(
 }
 
 describe("t92 Group C: FAILED real round-trip per sensor", () => {
-  test("13: required-sections — failing markdown (0 H2s) -> Findings count=2", () => {
+  test("13: required-sections - markdown missing its template's 2 sections -> Findings count=2", () => {
     runFailedMdReal(
       "required-sections",
       "intent-capture",
       join(FIXTURES_ROOT, "failing-required-sections", "intent-statement.md"),
       "2",
+      {
+        template: "# Intent Statement\n\n## Problem Statement\n\n## Assumptions & Open Questions\n",
+        detailSays:
+          "intent-statement.md is missing 2 sections its template asks for: `## Problem Statement`, `## Assumptions & Open Questions`.",
+      },
     );
   });
 
@@ -1152,32 +1190,53 @@ describe("t92 Group D: tool-unavailable (exit 127 -> PASSED Note)", () => {
 });
 
 // ============================================================
-// Group E — Script-error fall-through (3): branches e (exit-N), f
-// (bad-output), and the detail-write-failed fallback.
+// Group E - Could not run (2): branches e (exit-N) and f (bad-output)
+// record SENSOR_COULD_NOT_RUN; the detail-write-failed fallback (a check
+// that ran) stays a noted pass.
 // (t92-sensor-fire.sh)
 // ============================================================
 
-describe("t92 Group E: script-error fall-through", () => {
-  test("19: exit 2 -> Note=script-error: exit-2", () => {
+// A check whose script crashed or gave no verdict checked nothing: it is
+// recorded as could not run, its own state, never as passed or failed.
+function verdictOf(out: string): Record<string, unknown> {
+  const line = out.split("\n").reverse().find((entry) => entry.startsWith("{\"fire_id\""));
+  expect(line, out).toBeDefined();
+  return JSON.parse(line as string) as Record<string, unknown>;
+}
+
+describe("t92 Group E: a script that crashes or gives no verdict could not run", () => {
+  test("19: exit 2 is recorded as could not run, never passed", () => {
     const proj = makeProj();
     writeFileSync(join(proj, "aidlc-docs", "test.md"), "stub\n", "utf-8");
     const sensors = makeForkSensors("required-sections", "bun .claude/tools/aidlc-sensor-stub-exit2.ts");
-    fire(["required-sections", "--stage", "intent-capture", "--output-path", join(proj, "aidlc-docs", "test.md")], {
+    const res = fire(["required-sections", "--stage", "intent-capture", "--output-path", join(proj, "aidlc-docs", "test.md")], {
       CLAUDE_PROJECT_DIR: proj,
       AIDLC_SENSORS_DIR: sensors,
     });
-    expect(auditField(proj, "SENSOR_PASSED", "Note")).toBe("script-error: exit-2");
+    expect(res.rc).toBe(0);
+    expect(auditEventCount(proj, "SENSOR_COULD_NOT_RUN")).toBe(1);
+    expect(auditEventCount(proj, "SENSOR_PASSED")).toBe(0);
+    expect(auditEventCount(proj, "SENSOR_FAILED")).toBe(0);
+    expect(auditField(proj, "SENSOR_COULD_NOT_RUN", "Note")).toBe("script-error: exit-2");
+    expect(auditField(proj, "SENSOR_COULD_NOT_RUN", "Fire id")).toBe(auditField(proj, "SENSOR_FIRED", "Fire id"));
+    expect(isInteger(auditField(proj, "SENSOR_COULD_NOT_RUN", "Duration ms"))).toBe(true);
+    const verdict = verdictOf(res.out);
+    expect(verdict.result).toBe("could-not-run");
+    expect(verdict.note).toBe("script-error: exit-2");
+    expect(verdict.detail_path).toBeNull();
   });
 
-  test("20: garbage stdout -> Note=script-error: bad-output", () => {
+  test("20: garbage stdout is recorded as could not run, never passed", () => {
     const proj = makeProj();
     writeFileSync(join(proj, "aidlc-docs", "test.md"), "stub\n", "utf-8");
     const sensors = makeForkSensors("required-sections", "bun .claude/tools/aidlc-sensor-stub-bad.ts");
-    fire(["required-sections", "--stage", "intent-capture", "--output-path", join(proj, "aidlc-docs", "test.md")], {
+    const res = fire(["required-sections", "--stage", "intent-capture", "--output-path", join(proj, "aidlc-docs", "test.md")], {
       CLAUDE_PROJECT_DIR: proj,
       AIDLC_SENSORS_DIR: sensors,
     });
-    expect(auditField(proj, "SENSOR_PASSED", "Note")).toBe("script-error: bad-output");
+    expect(auditEventCount(proj, "SENSOR_PASSED")).toBe(0);
+    expect(auditField(proj, "SENSOR_COULD_NOT_RUN", "Note")).toBe("script-error: bad-output");
+    expect(verdictOf(res.out).result).toBe("could-not-run");
   });
 
   test("21: blocked detail dir -> Note=script-error: detail-write-failed", () => {
@@ -1384,7 +1443,7 @@ function runDetailShape(id: string, stage: string, matches = ""): void {
   expect(existsSync(detail)).toBe(true);
   const body = readFileSync(detail, "utf-8");
   const lines = body.split("\n");
-  expect(lines).toContain(`# ${id} finding — ${stage}`);
+  expect(lines).toContain(`# ${id} finding - ${stage}`);
   expect(lines.some((l) => l.startsWith("**Timestamp**: "))).toBe(true);
   expect(lines.some((l) => /^\*\*Fire id\*\*: [0-9a-f]{8}$/.test(l))).toBe(true);
   expect(lines.some((l) => l.startsWith("**Output path**: "))).toBe(true);
@@ -1506,7 +1565,7 @@ function assertManifestCommandResolves(id: string): void {
   const text = readFileSync(manifest, "utf-8");
   const cmdLine = text.split("\n").find((l) => l.startsWith("command:")) ?? "";
   const cmd = cmdLine.replace(/^command:\s*/, "");
-  expect(cmd).toBe(`bun .claude/tools/aidlc.ts engine sensor-${id}`);
+  expect(cmd).toBe(withCopyLaunchOptions(`bun .claude/tools/aidlc.ts engine sensor-${id}`));
   const scriptPath = resolveSensorScriptPath(id);
   expect(basename(scriptPath)).toBe(`aidlc-sensor-${id}.ts`);
   expect(existsSync(scriptPath)).toBe(true);
@@ -1671,8 +1730,8 @@ describe("t92 Group M: upstream-coverage --consumes resolution", () => {
 // ============================================================
 // Group N — type-check status gate (1): tsc exited non-zero but
 // parseTscOutput found ZERO diagnostics (a config-load failure), so the
-// sensor must route to script-error: exit-<n> rather than a false clean
-// PASS. Regression guard for aidlc-sensor-type-check.ts's status gate
+// sensor must route to could not run (script-error: exit-<n>) rather than a
+// false clean PASS. Regression guard for aidlc-sensor-type-check.ts's status gate
 // (v0.5.16). Inputs are built inline (no committed fixture): a tsconfig
 // whose `include` points at a non-existent file makes tsc exit non-zero
 // with a TS18003 "No inputs were found" line that carries NO (line,col)
@@ -1681,13 +1740,13 @@ describe("t92 Group M: upstream-coverage --consumes resolution", () => {
 // a fixture manifest backstop, exercising the real dispatcher end-to-end.
 // The exact exit code is tsc's, not ours, and it varies across TypeScript
 // majors (tsc 6.x exits 2 for TS18003 under --incremental; tsc 7.x exits
-// 1). The contract under guard is "script-error: exit-<n>, never a bare
-// clean PASS, never FAILED" - so the Note assertion matches the shape,
+// 1). The contract under guard is "could not run, script-error: exit-<n>,
+// never a pass, never FAILED" - so the Note assertion matches the shape,
 // not a pinned digit.
 // ============================================================
 
 describe("t92 Group N: type-check status gate (config-load failure)", () => {
-  test("44: tsc non-zero + zero parseable diagnostics -> Note=script-error: exit-<n> (not false PASS)", () => {
+  test("44: tsc non-zero + zero parseable diagnostics -> could not run, Note=script-error: exit-<n> (not false PASS)", () => {
     const proj = makeProj();
     const sub = "config-error-type-check";
     mkdirSync(join(proj, sub), { recursive: true });
@@ -1708,12 +1767,13 @@ describe("t92 Group N: type-check status gate (config-load failure)", () => {
       CLAUDE_PROJECT_DIR: proj,
     });
     const f = proj;
-    // Gate routes to PASSED Note=script-error: exit-<n> - NOT a bare clean PASS,
+    // Gate routes to COULD_NOT_RUN Note=script-error: exit-<n> - NOT a pass,
     // NOT FAILED. The digit is tsc's own exit code and shifts across TypeScript
     // majors (6.x: 2, 7.x: 1), so match the shape rather than pin it.
-    expect(auditEventCount(f, "SENSOR_PASSED")).toBe(1);
+    expect(auditEventCount(f, "SENSOR_PASSED")).toBe(0);
     expect(auditEventCount(f, "SENSOR_FAILED")).toBe(0);
-    expect(auditField(f, "SENSOR_PASSED", "Note")).toMatch(/^script-error: exit-[1-9]\d*$/);
+    expect(auditEventCount(f, "SENSOR_COULD_NOT_RUN")).toBe(1);
+    expect(auditField(f, "SENSOR_COULD_NOT_RUN", "Note")).toMatch(/^script-error: exit-[1-9]\d*$/);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
@@ -1885,4 +1945,125 @@ describe("t92 Group Q: path argument follows the declared input_schema", () => {
     );
     expect(routedFlag("input_schema: {}")).toBe("--output-path");
   });
+});
+
+// ============================================================
+// Group R - a check whose output passes 1 MiB is read whole. The dispatcher
+// reads a sensor script's whole verdict (a team's own script prints over 2 MB
+// of findings), and the type-check reads tsc's whole output (a project whose
+// diagnostics pass 1 MiB); a script that exits non-zero, outlives its budget
+// or is killed after the same output still reads as it does with a short one.
+// ============================================================
+
+describe("t92 Group R: a check whose output passes 1 MiB is read whole", () => {
+  const fireLarge = (mode: string, timeout?: number): { proj: string; out: string } => {
+    const proj = makeProj();
+    writeFileSync(join(proj, "aidlc-docs", "test.md"), "stub\n", "utf-8");
+    const sensors = makeForkSensors("no-tbd", `bun .claude/tools/${LARGE_STUB}`, "", timeout);
+    const res = fire(["no-tbd", "--stage", "intent-capture", "--output-path", join(proj, "aidlc-docs", "test.md")], {
+      CLAUDE_PROJECT_DIR: proj,
+      AIDLC_SENSORS_DIR: sensors,
+      AIDLC_T92_LARGE: mode,
+    });
+    expect(res.rc, res.out).toBe(0);
+    return { proj, out: res.out };
+  };
+
+  test("49: a team sensor whose verdict passes 1 MiB reports its findings", () => {
+    const { proj, out } = fireLarge("findings");
+    const verdict = verdictOf(out);
+    expect(verdict.result, readAudit(proj)).toBe("failed");
+    expect(auditEventCount(proj, "SENSOR_COULD_NOT_RUN")).toBe(0);
+    expect(auditField(proj, "SENSOR_FAILED", "Findings count")).toBe("60000");
+    const detail = readFileSync(join(proj, verdict.detail_path as string), "utf-8");
+    expect(detail).toContain('"line 60000: TBD left in the document"');
+  });
+
+  test("50: the same output then exit 2 could not run, exit-2", () => {
+    const { proj, out } = fireLarge("exit-2");
+    expect(verdictOf(out).result).toBe("could-not-run");
+    expect(auditField(proj, "SENSOR_COULD_NOT_RUN", "Note")).toBe("script-error: exit-2");
+  });
+
+  test("51: the same output then past its budget is a budget override", () => {
+    const { proj } = fireLarge("slow", 1);
+    expect(auditEventCount(proj, "SENSOR_BUDGET_OVERRIDE"), readAudit(proj)).toBe(1);
+    expect(auditField(proj, "SENSOR_BUDGET_OVERRIDE", "Cap value")).toBe("1");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("52: the same output then killed could not run", () => {
+    const { proj, out } = fireLarge("killed");
+    expect(verdictOf(out).result).toBe("could-not-run");
+    // Windows has no signals: a killed process ends with an exit code.
+    expect(auditField(proj, "SENSOR_COULD_NOT_RUN", "Note")).toMatch(/^script-error: (signal-SIGKILL|exit-[1-9]\d*)$/);
+  });
+
+  const typeCheckProject = (others = 15000, own = 1): { proj: string; sample: string } => {
+    const proj = makeProj();
+    const sub = join(proj, "large-type-check");
+    mkdirSync(sub, { recursive: true });
+    // 15,000 diagnostics in another file: about 1.6 MB of tsc output, the
+    // target's own error last.
+    writeFileSync(
+      join(sub, "many-type-errors-in-another-file.ts"),
+      Array.from({ length: others }, (_, i) => `export const value_${i}: number = "not a number";\n`).join(""),
+      "utf-8",
+    );
+    const sample = join(sub, "sample.ts");
+    writeFileSync(sample, Array.from({ length: own }, (_, i) => `export const v${i}: number = "x";\n`).join(""), "utf-8");
+    writeFileSync(
+      join(sub, "tsconfig.json"),
+      `${JSON.stringify({ compilerOptions: { noEmit: true, strict: true, skipLibCheck: true }, include: ["*.ts"] }, null, 2)}\n`,
+      "utf-8",
+    );
+    writeFileSync(join(sub, "package.json"), `${JSON.stringify({ name: "aidlc-t92-large", type: "module", private: true })}\n`, "utf-8");
+    return { proj, sample };
+  };
+
+  test("53: a project whose tsc output passes 1 MiB gets the type-check's findings", () => {
+    const { proj, sample } = typeCheckProject();
+    const res = fire(["type-check", "--stage", "code-generation", "--output-path", sample], { CLAUDE_PROJECT_DIR: proj });
+    expect(verdictOf(res.out).result, readAudit(proj)).toBe("failed");
+    expect(auditEventCount(proj, "SENSOR_COULD_NOT_RUN")).toBe(0);
+    expect(auditField(proj, "SENSOR_FAILED", "Findings count")).toBe("1");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("54: the same project with no TypeScript to start is still tool-unavailable", () => {
+    const { proj, sample } = typeCheckProject();
+    const env = { ...envWithoutCommandOnPath("bunx"), ...realSensorEnv("type-check", proj) };
+    const res = spawnSync(BUN, [SENSOR_TS, "fire", "type-check", "--stage", "code-generation", "--output-path", sample], {
+      encoding: "utf-8",
+      env,
+      timeout: remainingOperationTimeoutMs(NATIVE_FIXTURE_SETUP_TIMEOUT_MS),
+    });
+    expect(res.status, `${res.stdout}${res.stderr}`).toBe(0);
+    expect(auditEventCount(proj, "SENSOR_PASSED"), readAudit(proj)).toBe(1);
+    expect(auditField(proj, "SENSOR_PASSED", "Note")).toBe("tool-unavailable");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A result of about 3 MB written straight before an exit lost its tail under
+  // Bun and read as bad-output; 6,000 errors is not cut on every run, 30,000 is.
+  test("55: a file with 30,000 of its own type errors gets every one as a finding", () => {
+    const { proj, sample } = typeCheckProject(0, 30000);
+    const res = fire(["type-check", "--stage", "code-generation", "--output-path", sample], { CLAUDE_PROJECT_DIR: proj });
+    const verdict = verdictOf(res.out);
+    expect(verdict.result, readAudit(proj)).toBe("failed");
+    expect(auditField(proj, "SENSOR_FAILED", "Findings count")).toBe("30000");
+    expect(readFileSync(join(proj, verdict.detail_path as string), "utf-8")).toContain('"line": 30000');
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // 4,000 lint errors in one file are about 1.45 MB of ESLint output.
+  test("56: a file with 4,000 lint errors of its own gets every one as a finding", () => {
+    const proj = makeProj();
+    const sub = join(proj, "failing-linter");
+    cpSync(join(FIXTURES_ROOT, "failing-linter"), sub, { recursive: true });
+    const sample = join(sub, "sample.ts");
+    writeFileSync(sample, Array.from({ length: 4000 }, (_, i) => `const unused${i + 1} = ${i + 1};\n`).join(""), "utf-8");
+    requireLocalSensorDependency("linter", sub);
+    const res = fire(["linter", "--stage", "code-generation", "--output-path", sample], realSensorEnv("linter", proj));
+    const verdict = verdictOf(res.out);
+    expect(verdict.result, readAudit(proj)).toBe("failed");
+    expect(auditField(proj, "SENSOR_FAILED", "Findings count")).toBe("4000");
+    expect(readFileSync(join(proj, verdict.detail_path as string), "utf-8")).toContain("unused4000");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

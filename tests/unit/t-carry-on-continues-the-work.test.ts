@@ -1,4 +1,4 @@
-// covers: subcommand:aidlc-orchestrate:next, function:takePersonsOwnLine, function:wordsAlreadyRead
+// covers: subcommand:aidlc-orchestrate:next, function:takePersonsOwnLine, function:saveReadingQuestion
 //
 // No word list decides what the person meant. "carry on", "proceed", "ok go" or
 // "keep going please" typed after /aidlc over work in progress are words like
@@ -10,7 +10,8 @@
 // should I do? 1. Part of the active work ..."). Where work is here but none is
 // selected in this chat (a teammate's clone), the same reading comes first, so
 // "carry on" is never offered as new work, and the bare `next` the print names
-// is not read as that line again (takePersonsOwnLine, wordsAlreadyRead), and words
+// is not read as that line again (takePersonsOwnLine; saveReadingQuestion marks the
+// message by id, never its words), and words
 // that name one piece and ask for it to go on ("continue auth") get the pick
 // question's own one-step answer, `next --pick <name>`, so the person never
 // says it twice. Parked work picked that way after `/aidlc --resume` (a fresh
@@ -25,6 +26,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { env as chatEnv, say } from "../harness/aidlc-input-corpus.ts";
 import {
   AIDLC_SRC,
@@ -92,7 +94,7 @@ function next(tools: string, proj: string, args: string[], env: NodeJS.ProcessEn
 const upToIds = (d: Directive): string => JSON.stringify(d).replace(/[0-9a-f]{8}/g, "<id>");
 
 function questionTexts(proj: string): string[] {
-  const dir = join(proj, "aidlc", ".aidlc-sessions", "questions");
+  const dir = join(proj, "aidlc", ".aidlc-engine", "sessions", "questions");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".json"))
     .map((name) => (JSON.parse(readFileSync(join(dir, name), "utf-8")) as { text: string }).text);
@@ -282,6 +284,54 @@ describe("t-carry-on-continues-the-work: work in progress", () => {
   });
 });
 
+// The person leaves and asks for the work to go on without their approvals. The reading print named only the bare next for that, so
+// their pick was dropped and nobody told them: it names the command that records it, with their message, while the
+// work is in Construction (where the pick counts) and has no such pick on record yet.
+describe("t-carry-on-continues-the-work: go on automatically", () => {
+  const LEAVES = "continue automatically from here on, I have to leave";
+  const GRANT = / If they ask you to go on without stopping for their approvals \(such as "continue automatically"\), run `[^`]*aidlc-bolt\.ts (set-autonomy --mode autonomous --message ([^` ]+))` first, by itself; when it has answered, run that `next`\. That they will be away is not such a request\./;
+  const at = (fixture: string): string => {
+    const p = createOrchestrationTestProject();
+    seedStateFile(p, join(FIXTURES_DIR, fixture));
+    return p;
+  };
+  const typed = async (words: string): Promise<string> => {
+    const hook = await say(proj, `/aidlc ${words}`, "claude");
+    expect(hook.status, `${hook.stdout}${hook.stderr}`).toBe(0);
+    const d = next(CLAUDE_TOOLS, proj, ["--entry"], chatEnv(proj));
+    expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("print");
+    expect(String(d.message)).toMatch(BARE_NEXT);
+    return String(d.message);
+  };
+
+  test("in Construction the print names the command with their message, and running it puts their pick on record once", async () => {
+    proj = at("state-construction.md");
+    const read = await typed(LEAVES);
+    const grant = GRANT.exec(read);
+    expect(grant, "the print names the command").not.toBeNull();
+    const ran = spawnSync(process.execPath, [join(CLAUDE_TOOLS, "aidlc-bolt.ts"), ...grant![1].split(" "), "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: proj, env: chatEnv(proj),
+    });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    expect(readFileSync(seededStateFile(proj), "utf-8")).toContain("- **Construction Autonomy Mode**: autonomous");
+    const rows = readAuditShardEvents(proj).filter((row) => row.event === "AUTONOMY_MODE_SET");
+    expect(rows.map((row) => auditBlockField(row.block, "Message Id"))).toEqual([grant![2]]);
+    // On record already, the same words only ask for the work to go on, and every other word of the print is the same.
+    const upTo = (message: string): string => message.replace(/[0-9a-f]{8}/g, "<id>");
+    expect(upTo(await typed(LEAVES))).toBe(upTo(read.replace(GRANT, "")));
+  });
+
+  test("before Construction, and where teams approve their own Units, the print does not name it", async () => {
+    proj = at("state-mid-ideation.md");
+    expect(await typed(LEAVES)).not.toMatch(GRANT);
+    cleanupTestProject(proj);
+    proj = at("state-construction.md");
+    const state = seededStateFile(proj);
+    writeFileSync(state, readFileSync(state, "utf-8").replace(/^(- \*\*Current Stage\*\*:.*)$/m, "$1\n- **Unit Ownership**: team"));
+    expect(await typed(LEAVES)).not.toMatch(GRANT);
+  });
+});
+
 describe("t-carry-on-continues-the-work: team mode", () => {
   test("Unit Ownership team: go on and a request are read, never the routing question at once", () => {
     proj = teamProject();
@@ -293,8 +343,8 @@ describe("t-carry-on-continues-the-work: team mode", () => {
       expect(d.kind, note).toBe("print");
       expect(String(d.message), note).toMatch(BARE_NEXT);
       expect(String(d.message), note).toMatch(REQUEST);
-      // A Unit checkout refuses jumps, so the print names no redo or jump.
-      expect(String(d.message), note).not.toContain(REENTRY);
+      // A redo, jump or start fresh is read as on a one-person main.
+      expect(String(d.message), note).toContain(REENTRY);
       expect(upToIds(d), note).toBe(upToIds(proceed));
     }
     const goOn = follow(CLAUDE_TOOLS, proj, ["carry", "on"], "go-on");
@@ -376,41 +426,77 @@ describe("t-carry-on-continues-the-work: work here but none selected in this cha
       expect(goOn.calls).toBe(2);
       const request = follow(tools, proj, ["fix the login"], "request");
       expect(request.last.kind, JSON.stringify(request.last).slice(0, 300)).toBe("ask");
-      expect(request.last.ask_type).toBe(harness === "kiro" ? ROUTING_QUESTION : "scope-confirm");
+      expect(request.last.ask_type).toBe(ROUTING_QUESTION);
       expect(String(request.last.question)).toContain("fix the login");
-      // Kiro asks which work it belongs to at once; the others take the plan
-      // proposal step first, then the plan the agent proposes, then the question.
-      expect(request.calls).toBe(harness === "kiro" ? 2 : 3);
+      // Every tool asks which work it belongs to at once, naming the plan the agent proposed.
+      expect(request.calls).toBe(2);
     });
 
-    // A fresh clone of parked work: `/aidlc --resume` asks which work to carry
-    // on with, and the pick carries the parked work on in the same turn, never
-    // back to "Run /aidlc --resume" for the person to type again.
-    test(`${harness}: parked work, none selected: the pick after --resume carries it on through the unpark step`, () => {
-      proj = cloneWithWork(tools, ["auth"]);
-      const intents = join(proj, "aidlc", "spaces", "default", "intents");
-      const selector = readdirSync(intents).find((name) => /^\d{6}-auth$/.test(name))!;
-      switchTool(tools, proj, selector);
-      stateTool(proj, "park");
-      rmSync(join(intents, "active-intent"), { force: true });
+    // A fresh clone with one piece of work: `/aidlc --resume` picks it up and
+    // says so in one line, then carries it on in the same turn (parked work
+    // through its unpark step), never asking which work and never back to the
+    // parked step that sends the person to type `/aidlc --resume` again. With
+    // two pieces it still asks which.
+    for (const parked of [true, false]) {
+      test(`${harness}: ${parked ? "parked" : "open"} work, the only piece, none selected: --resume picks it up in one line and carries it on`, () => {
+        proj = cloneWithWork(tools, ["auth"]);
+        const intents = join(proj, "aidlc", "spaces", "default", "intents");
+        const selector = readdirSync(intents).find((name) => /^\d{6}-auth$/.test(name))!;
+        if (parked) {
+          switchTool(tools, proj, selector);
+          stateTool(proj, "park");
+          rmSync(join(intents, "active-intent"), { force: true });
+        }
+        let d = next(tools, proj, ["--resume"]);
+        expect(d.kind, JSON.stringify(d).slice(0, 300)).toBe("print");
+        expect(d.narration).toBe("Picked up `auth`, the only open work; it is at Requirements Analysis. You can start something new any time.");
+        // One line for the person: the switch's own line is not printed as well.
+        expect(String(d.message)).not.toContain("print its output verbatim");
+        const prints: string[] = [];
+        while (d.kind === "print" && prints.length < 3) {
+          const message = String(d.message);
+          prints.push(message);
+          const switched = /intent switch (\S+)`/.exec(message)?.[1];
+          if (switched !== undefined) switchTool(tools, proj, switched);
+          if (/ unpark`/.test(message)) stateTool(proj, "unpark");
+          const then = [...message.matchAll(/\bnext((?: --resume)?)`/g)].at(-1);
+          expect(then, message).toBeDefined();
+          d = next(tools, proj, then![1] ? ["--resume"] : []);
+        }
+        const note = `${prints.join(" | ")} => ${JSON.stringify(d).slice(0, 300)}`;
+        expect(d.kind, note).toBe("run-stage");
+        expect(prints.length, note).toBeLessThanOrEqual(2);
+        // A second --resume moves on with the work picked up, never back to a pick or this line.
+        const again = next(tools, proj, ["--resume"]);
+        expect(again.ask_type ?? null, JSON.stringify(again).slice(0, 300)).not.toBe("intent-pick");
+        expect(String(again.narration ?? "")).not.toStartWith("Picked up");
+      });
+    }
+
+    test(`${harness}: two pieces, none selected: --resume still asks which to carry on with`, () => {
+      proj = cloneWithWork(tools);
       const ask = next(tools, proj, ["--resume"]);
       expect(ask.ask_type, JSON.stringify(ask).slice(0, 300)).toBe("intent-pick");
-      expect(ask.select_commands).toEqual([{ selector, command: expect.stringContaining(` next --pick ${selector}`) }]);
-      let d = next(tools, proj, ["--pick", selector]);
-      const prints: string[] = [];
-      while (d.kind === "print" && prints.length < 3) {
-        const message = String(d.message);
-        prints.push(message);
-        const switched = PICK_STEP.exec(message)?.[1];
-        if (switched !== undefined) switchTool(tools, proj, switched);
-        if (/ unpark`/.test(message)) stateTool(proj, "unpark");
-        const then = [...message.matchAll(/\bnext((?: --resume)?)`/g)].at(-1);
-        expect(then, message).toBeDefined();
-        d = next(tools, proj, then![1] ? ["--resume"] : []);
-      }
-      const note = `${prints.join(" | ")} => ${JSON.stringify(d).slice(0, 300)}`;
-      expect(d.kind, note).toBe("run-stage");
-      expect(prints.length, note).toBe(2);
+    });
+
+    // Only a bare --resume picks the one piece up: anything typed with it keeps
+    // its own route, so a stage target jumps there as it always did, and a
+    // setting is kept for the work picked, then gets the pick question, as before.
+    test(`${harness}: one piece, none selected: --resume with a stage target jumps there`, () => {
+      proj = cloneWithWork(tools, ["auth"]);
+      const jump = next(tools, proj, ["--resume", "--stage", "code-generation"]);
+      expect(jump.kind, JSON.stringify(jump).slice(0, 300)).toBe("run-stage");
+      expect(jump.stage).toBe("code-generation");
+    });
+
+    test(`${harness}: one piece, none selected: --resume with a setting keeps it, then asks which work, as before`, () => {
+      proj = cloneWithWork(tools, ["auth"]);
+      const kept = next(tools, proj, ["--resume", "--guard-policy", "relaxed"]);
+      expect(kept.kind, JSON.stringify(kept).slice(0, 300)).toBe("print");
+      expect(String(kept.message)).toContain("engine config set guard-policy relaxed");
+      expect(String(kept.message)).toMatch(/aidlc-orchestrate\.ts next` and follow what it returns\.$/);
+      const ask = next(tools, proj, []);
+      expect(ask.ask_type, JSON.stringify(ask).slice(0, 300)).toBe("intent-pick");
     });
   }
 

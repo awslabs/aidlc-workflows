@@ -27,7 +27,7 @@ it in your first request:
 
 Codex CLI uses `$aidlc` instead of `/aidlc`. Relative paths resolve from the
 project root. You can also paste the content into the request between
-`<document>` and `</document>`, or name a PDF or Word file. See
+`<document>` and `</document>`, or name a PDF, Word or Excel file. See
 [Starting from an existing document](../02-your-first-workflow.md#starting-from-an-existing-document)
 for how each one is read and what happens when the name matches more than one
 file.
@@ -37,17 +37,42 @@ it, and every approval stays yours to give. Intent Capture asks its questions
 anyway; the ones your document already answers are quick to confirm, and its
 open questions come up early. In a Claude Code run on a short vision document
 whose only open question was about per-warehouse counts, Intent Capture added a
-question of its own for it (shortened, drawing characters shown as plain text):
+question of its own for it (shortened, drawing characters shown as plain text,
+and `[Product owner]` added in front of the question text to show where the
+label goes):
 
 ```text
  Warehouses
- Q9. Do the internal tools need stock counts per warehouse, or one total per SKU? The vision doc
- leaves this open, and it changes what a "count" means for every SKU.
+ Q9. [Product owner] Do the internal tools need stock counts per warehouse, or one total per SKU?
+ The vision doc leaves this open, and it changes what a "count" means for every SKU.
  > 1. One total per SKU
    2. Per warehouse per SKU
    3. One total now; per-warehouse later
    4. Not yet defined
 ```
+
+### When the vision and the technical environment disagree
+
+The vision sets the goal for the first release. The technical environment
+describes the systems and constraints the team works with. AI-DLC gives
+neither document automatic precedence. When the approved systems cannot
+deliver a promised outcome, put the decision in **Open Questions** and name
+who can settle it.
+
+For example, a vision might promise stock counts within a minute of each
+sale, while the technical environment lists a nightly export as the only
+approved stock feed. The product owner and the owner of the feed can then
+answer this question together.
+
+> Can stores use last night's counts if the screen shows when they were
+> exported, or does the first release need an approved feed that updates
+> within a minute?
+
+If the nightly counts are enough, update the first-release success criterion
+to say how fresh the counts must be. If the minute matters, get agreement
+from the feed owner and update the technical document when that feed is
+approved. Until then, record it as a dependency. Check that the agreed
+choice appears in the requirements before approving them.
 
 ---
 

@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { readAllAuditShards } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -33,13 +34,14 @@ import {
   composePluginFixture,
   copyHarnessInstall,
 } from "../harness/plugin-kit.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 const BUN = process.execPath;
 const TIMEOUT_MS = NATIVE_FIXTURE_SETUP_TIMEOUT_MS;
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 const PLUGIN = "test-pro";
 const STAGE_TABLE_BEGIN =
-  "<!-- BEGIN: compiled stage graph via `bun .claude/tools/aidlc.ts engine gen stage-table` - do NOT hand-edit -->";
+  `<!-- BEGIN: compiled stage graph via \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine gen stage-table")}\` - do NOT hand-edit -->`;
 const STAGE_TABLE_END = "<!-- END: compiled stage graph -->";
 
 function copyClaudeInstall(project: string): void {
@@ -279,7 +281,9 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
 
     const disable = runUtility(proj, ["select-plugins", "aidlc"]);
     expect(disable.status).toBe(0);
-    expect(disable.stdout).toContain("Stripped merged contributions of disabled plugin(s): test-pro");
+    expect(disable.stdout).toContain(
+      "What test-pro added to other stages and agents, and its rules and templates, is taken out; turn test-pro back on and they return at the next session start.",
+    );
     const stripped = readFileSync(stagePath, "utf-8");
     expect(stripped).not.toContain("test-pro-regression-suite");
     expect(stripped).not.toContain("Step 8a (test-pro)");
@@ -327,11 +331,17 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
   });
 
   test("unknown plugin names hard-fail and list valid names", () => {
-    const result = runUtility(project, ["select-plugins", "aidlc,nope"]);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("Unknown plugin name");
-    expect(result.stderr).toContain("aidlc");
-    expect(result.stderr).toContain("test-pro");
+    for (const [selection, expected] of [
+      ["aidlc,nope", "Unknown plugin name: nope. Valid plugins: "],
+      ["aidlc,nope,nope", "Unknown plugin name: nope. Valid plugins: "],
+      ["aidlc,nope,bogus", "Unknown plugin names: bogus, nope. Valid plugins: "],
+    ] as const) {
+      const result = runUtility(project, ["select-plugins", selection]);
+      expect(result.status, selection).not.toBe(0);
+      expect(result.stderr, selection).toContain(expected);
+      expect(result.stderr, selection).toContain("aidlc");
+      expect(result.stderr, selection).toContain("test-pro");
+    }
   });
 
   test("a composed plugin that owns no stage or scope can be selected, and disabling it strips its sensors (#1590)", () => {
@@ -363,7 +373,7 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
 
     const core = runUtility(proj, ["select-plugins", "aidlc"]);
     expect(core.status, core.stderr).toBe(0);
-    expect(core.stdout).toContain(`Stripped merged contributions of disabled plugin(s): ${PLUGIN}`);
+    expect(core.stdout).toContain(`What ${PLUGIN} added to other stages and agents, and its rules and templates, is taken out;`);
     expect(buildSensors()).not.toContain("coverage-threshold");
     expect(buildSensors()).not.toContain("requirement-coverage");
   });
@@ -419,7 +429,7 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
 
     const result = runUtility(proj, ["select-plugins", "aidlc"]);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("select-plugins refused");
+    expect(result.stderr).toContain("plugin select refused");
     // die() JSON-encodes the message, so quotes arrive escaped - assert on
     // quote-free substrings.
     expect(result.stderr).toContain("test-pro-validation");
@@ -490,7 +500,81 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
     // Nothing was recorded before, so --reset (every plugin on) is the undo.
     expect(result.stdout).toContain("config project --reset --yes");
     expect(JSON.parse(readFileSync(harnessPath(proj), "utf-8")).plugins).toEqual(["aidlc"]);
+    // What the plugin merged into core stages is out, as with plugin select.
+    const buildAndTest = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "build-and-test.md"), "utf-8");
+    expect(buildAndTest).not.toContain("<!-- plugin:test-pro:");
+    expect(buildAndTest).not.toContain("test-pro-regression-suite");
+    expect(existsSync(join(proj, ".claude", "tools", "data", "plugin-contrib-test-pro.json"))).toBe(false);
   });
+
+  // The order a person meets: config installs and records the project, the
+  // plugin composes at a session start, then config project turns it off.
+  // What it merged into core stages and personas goes, as with plugin select,
+  // with no line beyond the change and its undo; the undo brings it back at
+  // the next session start.
+  for (const harness of ["claude", "codex"] as const) {
+    test(`${harness}: config project turning a plugin off takes out what it merged, and its undo brings that back at the next session start`, () => {
+      const leaf = harness === "claude" ? ".claude" : ".codex";
+      const proj = join(tmp, `config-off-${harness}`);
+      const built = harness === "claude"
+        ? pluginBuilt
+        : buildPluginProjection(PLUGIN, harness, join(tmp, "plugin", harness));
+      const release = join(REPO_ROOT, "dist", harness);
+      mkdirSync(proj, { recursive: true });
+      const env = { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: leaf };
+      const run = (tool: string, args: string[]) => spawnSync(BUN, [tool, ...args], {
+        cwd: proj,
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+        env,
+      });
+      const config = (...args: string[]) => run(join(proj, leaf, "tools", "aidlc.ts"), ["config", ...args]);
+      const installed = run(join(release, leaf, "tools", "aidlc.ts"), [
+        "config", "--from", release, "--harness", typedHarnessName(harness), "--project-dir", proj, "--yes",
+      ]);
+      expect(installed.status, `${installed.stdout}${installed.stderr}`).toBe(0);
+      composePluginFixture({ plugin: PLUGIN, harness, projectDir: proj, pluginBuilt: built, copyInstall: false });
+
+      const stage = join(proj, leaf, "aidlc-common", "stages", "construction", "build-and-test.md");
+      const persona = join(proj, leaf, "agents", "aidlc-quality-agent.md");
+      const twin = join(proj, leaf, "agents", "aidlc-quality-agent.toml");
+      const sidecar = join(proj, leaf, "tools", "data", "plugin-contrib-test-pro.json");
+      const merged = [stage, persona, ...(harness === "codex" ? [twin] : [])];
+      const composed = merged.map((path) => readFileSync(path, "utf-8"));
+      const composedSidecar = readFileSync(sidecar, "utf-8");
+      for (const text of composed) expect(text).toContain("<!-- plugin:test-pro:");
+      // test-pro's rules ride the same turn-off, in the team's rule files.
+      const ruleFiles = ["team.md", "phases/inception.md"].map((rel) => join(proj, "aidlc", "spaces", "default", "memory", rel));
+      const composedRules = ruleFiles.map((path) => readFileSync(path, "utf-8"));
+      for (const text of composedRules) expect(text).toContain("## Rules from the test-pro plugin");
+      // And so does its template, a whole file in the space's memory/templates/.
+      const template = join(proj, "aidlc", "spaces", "default", "memory", "templates", "test-pro-integration-test-plan.md");
+      const composedTemplate = readFileSync(template, "utf-8");
+      expect(composedTemplate).toContain("## Branch Coverage");
+
+      const off = config("project", "--plugins", "aidlc", "--yes");
+      expect(off.status, `${off.stdout}${off.stderr}`).toBe(0);
+      expect(off.stdout).toContain("config project --reset --yes");
+      expect(off.stdout).not.toContain("Stripped");
+      for (const path of merged) expect(readFileSync(path, "utf-8")).not.toContain("<!-- plugin:test-pro:");
+      expect(readFileSync(stage, "utf-8")).not.toContain("test-pro-regression-suite");
+      expect(existsSync(sidecar)).toBe(false);
+      for (const path of ruleFiles) expect(readFileSync(path, "utf-8")).not.toContain("## Rules from the test-pro plugin");
+      expect(existsSync(template)).toBe(false);
+      const nodes = JSON.parse(readFileSync(join(proj, leaf, "tools", "data", "stage-graph.json"), "utf-8")) as GraphStage[];
+      const bat = nodes.find((s) => s.slug === "build-and-test");
+      expect(bat?.produces).not.toContain("test-pro-regression-suite");
+      expect(bat?.sensors ?? []).not.toContain("coverage-threshold");
+
+      const undo = config("project", "--reset", "--yes");
+      expect(undo.status, `${undo.stdout}${undo.stderr}`).toBe(0);
+      composePluginFixture({ plugin: PLUGIN, harness, projectDir: proj, pluginBuilt: built, copyInstall: false });
+      expect(merged.map((path) => readFileSync(path, "utf-8"))).toEqual(composed);
+      expect(readFileSync(sidecar, "utf-8")).toBe(composedSidecar);
+      expect(ruleFiles.map((path) => readFileSync(path, "utf-8"))).toEqual(composedRules);
+      expect(readFileSync(template, "utf-8")).toBe(composedTemplate);
+    });
+  }
 
   test("doctor flags a selection that already strands an active workflow", () => {
     const proj = join(tmp, "strand-doctor");
@@ -551,7 +635,7 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
 
     const result = runUtility(proj, ["select-plugins", "aidlc,test-pro"]);
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("select-plugins failed");
+    expect(result.stderr).toContain("plugin select failed");
     expect(readFileSync(harnessPath(proj), "utf-8")).toBe(beforeHarness);
     expect(readFileSync(graphPath(proj), "utf-8")).toBe(beforeGraph);
     expect(readFileSync(gridPath(proj), "utf-8")).toBe(beforeGrid);

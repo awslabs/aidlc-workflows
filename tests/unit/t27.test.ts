@@ -336,6 +336,48 @@ describe("t27 aidlc-utility status", () => {
     expect(r.stdout).toContain("No active");
   });
 
+  // A teammate's clone: the records are here, the per-user cursor is not.
+  // Status names each piece of work and where it stands, never "no workflow".
+  function cloneWithRecords(withArchived = false): string {
+    const p = bareProj();
+    const intents = join(p, "aidlc", "spaces", "default", "intents");
+    const finished = readdirSync(intents).find((name) => name.startsWith("fixture-"))!;
+    seedStateFile(p, "state-completed.md");
+    const other = "261016-other-work";
+    mkdirSync(join(intents, other), { recursive: true });
+    cpSync(STATE_FIXTURE, join(intents, other, "aidlc-state.md"));
+    const registry = JSON.parse(readFileSync(join(intents, "intents.json"), "utf-8"));
+    registry.push({ uuid: "00000000-0000-7000-8000-000000000002", slug: "other-work", dirName: other, status: "in-flight" });
+    if (withArchived) {
+      const old = "261001-old-work";
+      mkdirSync(join(intents, old), { recursive: true });
+      cpSync(STATE_FIXTURE, join(intents, old, "aidlc-state.md"));
+      registry.push({ uuid: "00000000-0000-7000-8000-000000000003", slug: "old-work", dirName: old, status: "archived" });
+    }
+    writeFileSync(join(intents, "intents.json"), `${JSON.stringify(registry, null, 2)}\n`);
+    rmSync(join(intents, "active-intent"), { force: true });
+    expect(finished).toBeDefined();
+    return p;
+  }
+
+  test("5b: status with work here and none selected names each piece and where it stands", () => {
+    const r = util(["status"], cloneWithRecords());
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain("No active");
+    expect(r.stdout).toContain("No work is selected in this conversation. Work in this project:");
+    expect(r.stdout).toMatch(/ {2}fixture \(record fixture-[0-9a-f]+\): finished\n/);
+    expect(r.stdout).toContain("  other-work (record 261016-other-work): at Feasibility");
+    expect(r.stdout).toContain("To carry on with one, or go back to one of its stages: /aidlc intent <record>");
+    expect(r.stdout).toContain('To start new work: /aidlc "build the auth service"');
+  });
+
+  test("5c: archived work is counted, not listed", () => {
+    const r = util(["status"], cloneWithRecords(true));
+    expect(r.stdout).toContain("other-work");
+    expect(r.stdout).not.toContain("old-work");
+    expect(r.stdout).toContain("(1 archived; /aidlc intent list --all shows it)");
+  });
+
   test("6: status shows IDEATION phase", () => {
     const r = util(["status"], stateProj());
     expect(r.stdout).toContain("IDEATION");
@@ -473,6 +515,82 @@ describe("t27 aidlc-utility doctor", () => {
     expect(auditEventCount(auditPath(p), "HEALTH_CHECKED")).toBe(1);
   });
 
+  // A script reading --json or --quiet counts what the person reads: the
+  // workflow findings are warn rows of the one report all three render.
+  test("70: doctor --json and --quiet count the workflow findings the human report shows", () => {
+    const p = stateAuditProj();
+    const human = util(["doctor"], p, { NO_COLOR: "1" });
+    expect(human.stdout).toContain("  warn  [runtime-graph-missing] ");
+    const summary = human.stdout.match(/\n(\d+) problems?, (\d+) warnings?\.\n/);
+    expect(summary, human.stdout).not.toBeNull();
+    const [, failed, warnings] = summary!;
+    // Each run times this box's own git starts, so the git start row alone may
+    // pass in one run and warn in another; every other row must count the same.
+    const gitWarnedHuman = /\n {2}warn {2}Git start time: /.test(human.stdout) ? 1 : 0;
+    const otherWarnings = Number(warnings) - gitWarnedHuman;
+    const json = JSON.parse(util(["doctor", "--json"], p).stdout.trim().split("\n").at(-1) ?? "{}");
+    const gitWarnedJson = json.data.checks.some((check: { severity?: string; label: string }) =>
+      check.severity === "warn" && check.label.startsWith("Git start time: ")
+    ) ? 1 : 0;
+    const counted = (line: string): number[] => {
+      const match = line.match(/^(\d+) passed, (\d+) warnings, (\d+) failed$/);
+      expect(match, line).not.toBeNull();
+      return match!.slice(1).map(Number);
+    };
+    const [jsonPassed, jsonWarnings, jsonFailed] = counted(json.message);
+    expect(jsonFailed).toBe(Number(failed));
+    expect(jsonWarnings - gitWarnedJson).toBe(otherWarnings);
+    expect(json.status).toBe(failed === "0" ? "warning" : "failed");
+    expect(json.code).toBe(human.status);
+    expect(
+      json.data.checks.some((check: { severity?: string; label: string }) =>
+        check.severity === "warn" && check.label.startsWith("[runtime-graph-missing] ")
+      ),
+    ).toBe(true);
+    // --quiet shows no rows, so its run may count the git start row either way,
+    // and only that row.
+    const [quietPassed, quietWarnings, quietFailed] = counted(util(["doctor", "--quiet"], p).stdout.trim());
+    expect(quietFailed).toBe(Number(failed));
+    expect(quietPassed + quietWarnings).toBe(jsonPassed + jsonWarnings);
+    expect([0, 1]).toContain(quietWarnings - otherWarnings);
+  });
+
+  test("70b: the human report's workflow rows keep their words and place", () => {
+    const p = stateAuditProj();
+    const out = util(["doctor"], p, { NO_COLOR: "1" }).stdout;
+    const row = out.indexOf(
+      "  warn  [runtime-graph-missing] runtime-graph.json is missing for the active workflow.\n" +
+        "        fix: No compiled runtime graph. Re-run `",
+    );
+    expect(row, out).toBeGreaterThan(out.indexOf("\nProject"));
+    expect(row).toBeLessThan(out.indexOf("\nFramework integrity"));
+    expect(out.slice(row).split("\n").find((line) => /^ {2}ok {4}\d+ checks passed$/.test(line))).toBeDefined();
+  });
+
+  // An installed project with no failed check: the workflow findings alone
+  // decide the status a script reads, and warnings never fail doctor.
+  test("70c: with no failed check, workflow findings alone make doctor --json say warning, and doctor still exits 0", () => {
+    const p = installedProj(withStatusLineOn);
+    seedStateFile(p, STATE_FIXTURE);
+    seedAuditFile(p);
+    // Its hooks ran: a heartbeat newer than the workflow's last step.
+    const health = join(recordDirOf(p), ".aidlc-engine", "hooks-health");
+    mkdirSync(health, { recursive: true });
+    writeFileSync(join(health, "write-audit-log.last"), `${new Date().toISOString()}\n`, "utf-8");
+    const human = util(["doctor"], p, { NO_COLOR: "1" });
+    expect(human.stdout).toContain("  warn  [runtime-graph-missing] ");
+    expect(human.stdout, human.stdout).toMatch(/\n0 problems, [1-9]\d* warnings?\.\n/);
+    const run = util(["doctor", "--json"], p);
+    const json = JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}");
+    expect(json.status).toBe("warning");
+    expect(json.ok).toBe(true);
+    expect(json.code).toBe(0);
+    expect(run.status).toBe(0);
+    const quiet = util(["doctor", "--quiet"], p);
+    expect(quiet.status).toBe(0);
+    expect(quiet.stdout.trim()).toMatch(/, [1-9]\d* warnings, 0 failed$/);
+  });
+
   // COLD-SAFE contract (#4): on a project with NO audit shard, --doctor is
   // read-only - it prints the health report (exit code aside) but creates no
   // audit side effect. bareProj() makes the workspace shell but NOT an audit
@@ -544,10 +662,13 @@ describe("t27 aidlc-utility doctor", () => {
     expect(r.status).not.toBe(0);
   });
 
-  test("59: doctor reports AWS_AIDLC_DEFAULT_SCOPE unset", () => {
+  // In a terminal doctor cannot see the value Claude Code passes from .claude/settings.json, so "unset" would be false
+  // there; with nothing to check, it says nothing.
+  test("59: doctor says nothing about AWS_AIDLC_DEFAULT_SCOPE when no default is set where it can see one", () => {
     const p = bareProj();
     const r = util(["doctor", "--verbose"], p); // env stripped of the var by util()
-    expect(r.stdout).toContain("AWS_AIDLC_DEFAULT_SCOPE (unset");
+    expect(r.stdout).toContain("Plugin selection"); // the verbose list ran past where the row was
+    expect(r.stdout).not.toContain("AWS_AIDLC_DEFAULT_SCOPE");
   });
 
   test("60: doctor reports AWS_AIDLC_DEFAULT_SCOPE=classic as valid", () => {
@@ -667,6 +788,14 @@ describe("t27 aidlc-utility scope-change", () => {
 
   test("16: scope-change poc->mvp updates Scope field to mvp", () => {
     const p = pocStateAuditProj();
+    // poc's own stages, as creation writes them on a new project: switching
+    // back gives the same plan, so the reply offers it.
+    const poc = (require("../../dist/claude/.claude/tools/data/scope-grid.json") as Record<string, { stages: Record<string, string> }>).poc.stages;
+    writeFileSync(statePath(p), readFileSync(statePath(p), "utf-8").replace(
+      /^(- \[.\] )([a-z0-9-]+) \u2014 (?:EXECUTE|SKIP)$/gm,
+      (_line, box: string, slug: string) =>
+        `${box}${slug} \u2014 ${poc[slug] === "EXECUTE" && slug !== "reverse-engineering" ? "EXECUTE" : "SKIP"}`,
+    ));
     const result = util(["scope-change", "--scope", "mvp"], p);
     expect(result.stdout).toContain("Switched to mvp (the set of stages this work runs): ");
     expect(result.stdout).toContain("You can switch back to poc any time.");
@@ -778,6 +907,8 @@ describe("t27 aidlc-utility scope-change", () => {
       );
       sedReplaceInFile(statePath(p), "- [x] market-research", `- ${marker} market-research`);
       sedReplaceInFile(statePath(p), "- [-] feasibility", "- [ ] feasibility");
+      // A new project's plan, as creation writes it, runs no Reverse Engineering.
+      sedReplaceInFile(statePath(p), "- [ ] reverse-engineering \u2014 EXECUTE", "- [ ] reverse-engineering \u2014 SKIP");
       sedReplaceInFile(statePath(p), "**Current Stage**: feasibility", "**Current Stage**: market-research");
       return p;
     };

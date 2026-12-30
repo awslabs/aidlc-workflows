@@ -23,6 +23,12 @@ consumes:
     required: false
   - artifact: components
     required: true
+  - artifact: architecture
+    required: false
+    conditional_on: brownfield
+  - artifact: component-inventory
+    required: false
+    conditional_on: brownfield
   - artifact: unit-of-work
     required: true
   - artifact: unit-of-work-dependency
@@ -44,7 +50,7 @@ scopes:
   - mvp
   - classic
   - workshop
-inputs: All Inception artifacts (requirements, stories, mockups, architecture, units)
+inputs: All Inception artifacts (requirements, stories, mockups, architecture, units), brownfield code knowledge (architecture and component inventory)
 outputs: bolt-plan.md, team-allocation.md, risk-and-sequencing-rationale.md, external-dependency-map.md, delivery-planning-questions.md (under this stage's record dir, engine-resolved)
 ---
 
@@ -57,10 +63,12 @@ outputs: bolt-plan.md, team-allocation.md, risk-and-sequencing-rationale.md, ext
 Read all Inception phase artifacts:
 - Requirements from `<record>/inception/requirements-analysis/`
 - User stories from `<record>/inception/user-stories/`
-- Domain design (component catalogue) from `<record>/inception/domain-design/components.md`
+- Domain design (component catalogue) from `<record>/inception/domain-design/components.md` (if produced)
 - Units from `<record>/inception/units-generation/`
 - Inter-unit contracts from `<record>/inception/contract-design/contract-summary.md` (if produced) — contract ownership and open contract questions map onto Bolt sequencing and the walking skeleton
 - Team formation from `<record>/ideation/team-formation/` (if exists)
+
+When Domain Design was skipped because the changes modify only existing components, its catalogue is absent by design. Work from the requirements and the reverse-engineered code knowledge base at `aidlc/spaces/<active-space>/codekb/<repo>/` (the directory `codekb-path --repo <repo>` prints). Read the architecture and component inventory if present, and treat the existing code structure as the de-facto domain design. Never invent the content of a missing artifact.
 
 **If practices-discovery executed**, resolve three sections from
 `aidlc/spaces/<active-space>/memory/{project,team,org}.md` using the
@@ -110,7 +118,7 @@ Per-Bolt questions (the aidlc-delivery-agent loops these during artifact generat
 - Is this Bolt the thin end-to-end slice (the walking skeleton)? If yes, which parts of the architecture does it prove out?
 - What has to be true for this Bolt to count as done?
 - What will shipping this Bolt tell us that we do not know yet?
-- Which mob owns this Bolt? (References teams from 1.5 when 1.5 ran; when 1.5 was SKIP — mvp, classic — default to aidlc-developer-agent for all Bolts.)
+- Which mob is planned to build this Bolt? (References teams from 1.5 when 1.5 ran; when 1.5 was SKIP — mvp, classic — plan aidlc-developer-agent for all Bolts.) Who builds the Units is not this stage's question.
 
 NOTE: Bolt sequencing records the economic rationale, while the engine consumes
 the actual Unit DAG and iteration choice. When skeleton-on applies, confirm that
@@ -141,7 +149,7 @@ initials all qualify. Gloss and move on; do not restructure the artifact around
 the explanation.
 
 - `bolt-plan.md` — the ordered sequence of Bolts. Each Bolt entry: included Unit(s) of Work, walking-skeleton marker if applicable, Definition of Done for that Bolt, confidence hypothesis ("what will shipping this Bolt prove?"), expected demo.
-- `team-allocation.md` — Bolt-to-mob assignment. References teams from 1.5 when 1.5 ran (enterprise, feature). When 1.5 is SKIP (mvp, classic), states that all Bolts are executed by aidlc-developer-agent (AI). When team count > 1, this is the Program Board analog.
+- `team-allocation.md` — the planned Bolt-to-mob assignment. References teams from 1.5 when 1.5 ran (enterprise, feature). When 1.5 is SKIP (mvp, classic), plans aidlc-developer-agent (AI) for every Bolt. When team count > 1, this is the Program Board analog.
 - `risk-and-sequencing-rationale.md` — the why behind the Bolt ordering: WSJF-style scoring, risk-first argument, walking-skeleton-first argument, or value-first argument. References the heuristic used (Cohn, Reinertsen CD3, or SAFe WSJF).
 - `external-dependency-map.md` — gated items (external APIs, data availability windows, approval lead times, external-team hand-offs) mapped to the Bolts that consume them. Lightweight or empty when fully AI-contained.
 
@@ -213,10 +221,8 @@ exists yet (greenfield), the human may defer selection; leave the field
 unset and explain that the first checkpoint will ask before verification. Never
 invent a placeholder or treat deferral as approval.
 
-Only one protected question may be open per session. Asking any new question
-(protected or ordinary) or opening a lifecycle gate withdraws it, so ask
-protected questions one at a time and wait for the answer before anything else.
-A withdrawn question must be asked again.
+Only one protected question may be open per session. Ask protected questions
+one at a time and wait for the answer before anything else.
 
 Use one nonblank line of at most 1024 characters after trimming leading/trailing
 whitespace. The tools refuse control characters (including newline, CR, tab, or
@@ -252,9 +258,10 @@ options:
     description: Propose a different project check before running verification.
 ```
 
-Read the person's reply in that session and record the choice they made. The
+Read the person's reply and record the choice they made. The
 human-turn hook keeps that they replied to this question and their exact words;
-a reply from another session, or to another question, does not count. When they
+a reply typed in a new chat is kept for it while it is the newest question
+asked, and a reply to another question does not count. When they
 approve, record their answer, and set the command with the matching tool-owned
 receipt:
 
@@ -287,6 +294,6 @@ Upstream targets: `requirements`, `stories`, `mockups`, `components`, `unit-of-w
 
 When `directive.protocol_modules` lists `learnings`, follow
 `stage-protocol-learnings.md`: keep the diary at `directive.memory_path` while
-working and run the ritual before the approval gate, applying its bootstrap,
-`single: true`, per-unit, and gate-revision exemptions. When the module is absent,
-skip both the diary and the ritual.
+working, and take the learnings step before the approval gate; that module says
+when it asks the person anything. When the module is absent, skip both the diary
+and the step.

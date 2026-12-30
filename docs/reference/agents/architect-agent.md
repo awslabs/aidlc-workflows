@@ -33,6 +33,8 @@ produce dominantly templated planning, CI/CD, and runbook output.
 
 ### Support Stages
 
+This agent takes part in these stages only when collaborators are on (the `collaborators` setting, shipped on only for `enterprise`; `/aidlc --collaborators on` turns it on for one piece of work). With collaborators off, each of them runs with its lead agent alone.
+
 | Stage | Name | What This Agent Contributes |
 |-------|------|-----------------------------|
 | intent-capture | Intent Capture and Framing | Provides technical context and feasibility perspective on the captured intent |
@@ -48,7 +50,7 @@ produce dominantly templated planning, CI/CD, and runbook output.
 | Source | Artifacts |
 |--------|-----------|
 | aidlc-product-agent | Requirements, user stories, intent backlog |
-| aidlc-developer-agent | Code scan results for reverse engineering synthesis |
+| aidlc-developer-agent | Code scan results for reverse engineering synthesis (when collaborators are on) |
 
 ### Hands Off To
 

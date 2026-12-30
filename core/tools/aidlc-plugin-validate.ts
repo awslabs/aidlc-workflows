@@ -2,7 +2,7 @@
 // Offline validator for an authored AIDLC plugin repository.
 //
 // This tool deliberately resolves everything from <plugin-root> plus assets
-// bundled beside the running tool. It does not require an AIDLC project,
+// bundled with the running tool (bundledPluginData). It does not require an AIDLC project,
 // framework checkout, network access, or installed harness.
 
 import {
@@ -20,16 +20,25 @@ import {
   sep,
 } from "node:path";
 import {
+  CHANGE_CONTROL_HEADING,
   frontmatterBlock,
+  GUARD_POLICY_HEADING,
   listField,
   parseStageFrontmatter,
   scalarField,
+  structuredField,
+  visibleMarkdownLines,
 } from "./aidlc-lib.ts";
+import { SETTING_FIELDS } from "./aidlc-learnings.ts";
 import {
   type StageFrontmatter,
   type ValidationContext,
   validateStageFrontmatter,
 } from "./aidlc-stage-schema.ts";
+import { differentArtifactFilename, isMarkerArtifact, TEMPLATE_FILE_NAME } from "./aidlc-artifact-vocabulary.ts";
+import { resolveHarnessPath } from "./aidlc-runtime-paths.ts";
+import { parseH2Headings } from "./aidlc-sensor-required-sections.ts";
+import { CORE_COMMAND_WORDS, PLUGIN_COMMAND_NAME_RE, PLUGIN_COMMAND_SCRIPT_RE } from "./aidlc-command.ts";
 
 export type PluginValidationRule =
   | "plugin-root"
@@ -37,6 +46,8 @@ export type PluginValidationRule =
   | "manifest-json"
   | "manifest-shape"
   | "manifest-name"
+  | "manifest-marketplace"
+  | "manifest-commands"
   | "content-symlink"
   | "stage-frontmatter"
   | "stage-schema"
@@ -48,10 +59,13 @@ export type PluginValidationRule =
   | "scope-owner"
   | "scope-depth"
   | "scope-keywords"
+  | "scope-include"
   | "agent-frontmatter"
   | "agent-filename"
   | "agent-name"
   | "agent-owner"
+  | "base-reference"
+  | "base-root"
   | "duplicate-artifact-producer"
   | "artifact-namespace"
   | "contribution-target"
@@ -71,7 +85,12 @@ export type PluginValidationRule =
   | "test-idempotency"
   | "test-live-mutation"
   | "create-target"
-  | "create-write";
+  | "create-write"
+  | "memory-level"
+  | "memory-lock"
+  | "memory-setting"
+  | "memory-file"
+  | "memory-template";
 
 export interface PluginValidationFinding {
   file: string;
@@ -100,6 +119,8 @@ export interface PluginValidationOptions {
   composeTemplatePath?: string;
   coreStageSlugs?: Iterable<string>;
   coreAgentSlugs?: Iterable<string>;
+  // The author's own checkout of the base plugin (--with): its agents count.
+  baseRoot?: string;
 }
 
 type MutableFindings = {
@@ -109,6 +130,8 @@ type MutableFindings = {
 
 type ManifestResult = {
   pluginName: string;
+  // undefined when the manifest cannot say (its own finding already does).
+  base?: PluginDependency | null;
 };
 
 const MANIFEST_REL = join(".aidlc-plugin", "plugin.json");
@@ -135,6 +158,7 @@ const CANONICAL_CONTRIBUTION_PATHS: Record<string, string> = {
   sensors: "sensors/",
   knowledge: "knowledge/",
   tools: "tools/",
+  memory: "memory/",
 };
 const PLUGIN_SYMLINK_SCAN_DIRS = [
   ".aidlc-plugin",
@@ -145,6 +169,7 @@ const PLUGIN_SYMLINK_SCAN_DIRS = [
   "scopes",
   "agents",
   "knowledge",
+  "memory",
   "hooks",
 ] as const;
 
@@ -224,15 +249,6 @@ function contributionPathIssues(
       });
       continue;
     }
-    if (key === "memory") {
-      issues.push({
-        key,
-        message:
-          "aidlc.contributes.memory is not supported by the current plugin projection",
-        fix: "Remove the memory contribution until memory projection ships.",
-      });
-      continue;
-    }
     const canonical = CANONICAL_CONTRIBUTION_PATHS[key];
     if (canonical && value !== canonical) {
       issues.push({
@@ -263,6 +279,186 @@ export function assertSupportedPluginContributionPaths(
   throw new Error(
     `${manifestFile}: ${issues.map((issue) => issue.message).join("; ")}`,
   );
+}
+
+// A host keeps what it installs under the catalogue's and the plugin's names
+// (Codex: plugins/cache/<marketplace>/<plugin>/), so each is one path segment.
+export function hostIdSegment(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value);
+}
+
+// The one rule for the catalogue a plugin someone else builds is listed in:
+// any name its author chooses outside AI-DLC's own aidlc namespace (a second
+// "aidlc-plugins" catalogue replaces ours in Claude Code). Validate reports it
+// and the emitter refuses it before writing anything.
+export function pluginMarketplaceIssue(
+  aidlc: unknown,
+): { message: string; fix: string } | null {
+  if (!isPlainRecord(aidlc) || aidlc.marketplace === undefined) return null;
+  const name = aidlc.marketplace;
+  if (typeof name !== "string" || !hostIdSegment(name)) {
+    return {
+      message: `marketplace name ${JSON.stringify(name)} must be one name a host can keep as a folder: letters, digits, ".", "_" or "-", starting with a letter or digit`,
+      fix: 'Set "aidlc": {"marketplace": "<name>"}, such as "acme-aidlc-plugins", or leave it out to use the plugin\'s own name.',
+    };
+  }
+  // Claude Code tells catalogues apart only up to letter case.
+  const folded = name.toLowerCase();
+  if (folded === "aidlc" || folded.startsWith("aidlc-")) {
+    return {
+      message: `marketplace name "${name}" is AI-DLC's own: "aidlc" and names starting "aidlc-" are kept for the plugins AI-DLC ships`,
+      fix: 'Name the marketplace for your organisation or team, such as "acme-aidlc-plugins".',
+    };
+  }
+  return null;
+}
+
+export type PluginDependency = { name: string; range: string | null };
+
+// Why a dependencies list cannot be read, or the second base it names.
+export type PluginBaseProblem =
+  | { kind: "shape" }
+  | { kind: "entry"; reason: string }
+  | { kind: "bases"; names: string[] };
+
+// npm's range grammar, checked here because Bun.semver.satisfies, which plugin
+// sync uses, accepts any string: "garbage" satisfies every version.
+// A command a plugin names in its manifest: `aidlc <name>` runs `script`, one
+// file in the plugin's own tools/, and `aidlc --help` shows `description`.
+export type PluginCommandEntry = { script: string; description: string };
+export type PluginCommandIssue = { name?: string; message: string; fix: string };
+
+const PLUGIN_COMMAND_KEYS = new Set(["script", "description"]);
+const COMMANDS_SHAPE_FIX =
+  'Use "commands": {"<name>": {"script": "tools/<file>.ts", "description": "<one line>"}}.';
+
+/**
+ * The one reading of a manifest's `aidlc.commands`: validate and build report
+ * its issues, and the sync records the well-formed entries, a name AI-DLC's own
+ * commands have included (the command table skips it). Checks that need the
+ * plugin's files (the script exists, tools/ is contributed) are validate's.
+ */
+export function readPluginCommands(
+  aidlc: unknown,
+): { commands: Record<string, PluginCommandEntry>; issues: PluginCommandIssue[] } {
+  const commands: Record<string, PluginCommandEntry> = {};
+  const issues: PluginCommandIssue[] = [];
+  if (!isPlainRecord(aidlc) || aidlc.commands === undefined) return { commands, issues };
+  if (!isPlainRecord(aidlc.commands)) {
+    issues.push({ message: "aidlc.commands must be an object keyed by command name", fix: COMMANDS_SHAPE_FIX });
+    return { commands, issues };
+  }
+  const entries = Object.entries(aidlc.commands).sort(([left], [right]) => left.localeCompare(right));
+  for (const [name, value] of entries) {
+    if (!PLUGIN_COMMAND_NAME_RE.test(name)) {
+      issues.push({
+        name,
+        message: `command name "${name}" must be lowercase letters, digits and "-", start with a letter, and be at most 40 characters`,
+        fix: 'Rename it, for example "my-plugin-report".',
+      });
+      continue;
+    }
+    if (!isPlainRecord(value)) {
+      issues.push({ name, message: `command "${name}" must be an object with script and description`, fix: COMMANDS_SHAPE_FIX });
+      continue;
+    }
+    const unknown = Object.keys(value).filter((key) => !PLUGIN_COMMAND_KEYS.has(key)).sort();
+    if (unknown.length > 0) {
+      issues.push({
+        name,
+        message: `command "${name}" has unknown key${unknown.length === 1 ? "" : "s"} ${unknown.join(", ")}`,
+        fix: "A command takes only script and description.",
+      });
+      continue;
+    }
+    if (typeof value.script !== "string" || !PLUGIN_COMMAND_SCRIPT_RE.test(value.script)) {
+      issues.push({
+        name,
+        message: `command "${name}" script must be one .ts file directly in tools/, such as "tools/${name}.ts"`,
+        fix: `Put the script in tools/ and set "script": "tools/<file>.ts".`,
+      });
+      continue;
+    }
+    const description = typeof value.description === "string" ? value.description.trim() : "";
+    if (description === "" || /[\r\n]/.test(description) || description.length > 120) {
+      issues.push({
+        name,
+        message: `command "${name}" needs a description: one line of at most 120 characters, shown in aidlc --help`,
+        fix: `Set "description" to what 'aidlc ${name}' does, in a few words.`,
+      });
+      continue;
+    }
+    commands[name] = { script: value.script, description };
+    // Kept, so a name a later AI-DLC takes is skipped where a person sees it
+    // (pluginCommandTable, the sync's line); the author hears it here.
+    if (CORE_COMMAND_WORDS.has(name)) {
+      issues.push({
+        name,
+        message: `command name "${name}" is AI-DLC's own command`,
+        fix: `Pick another name: AI-DLC's own 'aidlc ${name}' keeps this one.`,
+      });
+    }
+  }
+  return { commands, issues };
+}
+
+/** Build refuses what validate reports, before anything is written. */
+export function assertPluginCommands(
+  manifest: Record<string, unknown>,
+  manifestFile = MANIFEST_REL.split(sep).join("/"),
+): void {
+  const { issues } = readPluginCommands(manifest.aidlc);
+  if (issues.length > 0) {
+    throw new Error(`${manifestFile}: ${issues.map((issue) => issue.message).join("; ")}`);
+  }
+}
+
+const RANGE_VERSION =
+  String.raw`(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+const RANGE_PLAIN = new RegExp(`^${RANGE_VERSION}$`);
+const RANGE_COMPARATOR = new RegExp(`^(?:\\^|~|>=|<=|>|<|=)?${RANGE_VERSION}$`);
+
+function validDependencyRange(range: string): boolean {
+  return range.split("||").every((set) => {
+    const tokens = set.trim().split(/\s+/);
+    if (tokens.length === 3 && tokens[1] === "-") {
+      return RANGE_PLAIN.test(tokens[0]) && RANGE_PLAIN.test(tokens[2]);
+    }
+    return tokens[0] !== "" && tokens.every((token) => RANGE_COMPARATOR.test(token));
+  });
+}
+
+// What a plugin builds on: core and at most one base plugin, which builds on
+// core alone, plus any version ranges on `core`, each an engine compatibility
+// requirement. The one owner of those rules: validate reports what this
+// returns, and plugin sync holds a plugin on it.
+export function readPluginBase(
+  entries: unknown,
+  self?: string,
+): { base: PluginDependency | null; coreRanges: string[] } | { problem: PluginBaseProblem } {
+  if (entries === undefined) return { base: null, coreRanges: [] };
+  if (!Array.isArray(entries) || entries.some((entry) => typeof entry !== "string" || entry.trim() === "")) {
+    return { problem: { kind: "shape" } };
+  }
+  const bases: PluginDependency[] = [];
+  const coreRanges: string[] = [];
+  for (const entry of entries as string[]) {
+    const text = entry.trim();
+    const at = text.indexOf("@");
+    const name = at < 0 ? text : text.slice(0, at);
+    const range = at < 0 ? null : text.slice(at + 1).trim();
+    if (name !== "core" && (!PLUGIN_NAME_RE.test(name) || name === "aidlc" || name.startsWith("aidlc-"))) {
+      return { problem: { kind: "entry", reason: `"${entry}" does not name a plugin: use "core", "<plugin>", or "<plugin>@<range>"` } };
+    }
+    if (range !== null && !validDependencyRange(range)) {
+      return { problem: { kind: "entry", reason: `"${entry}" has a version range npm cannot read, such as "^1.2.0" or ">=1.2.0 <2.0.0"` } };
+    }
+    if (name === self) return { problem: { kind: "entry", reason: `"${entry}" names this plugin itself` } };
+    if (name !== "core") bases.push({ name, range });
+    else if (range !== null) coreRanges.push(range);
+  }
+  if (bases.length > 1) return { problem: { kind: "bases", names: bases.map((base) => base.name) } };
+  return { base: bases[0] ?? null, coreRanges };
 }
 
 export function validatePluginName(
@@ -381,32 +577,25 @@ function validatePluginContentSymlinks(
   }
 }
 
-export function bundledPluginComposeTemplatePath(): string {
-  const candidates = [
-    join(
-      import.meta.dir,
-      "data",
-      "plugin-hooks-template",
-      "compose.ts",
-    ),
-    join(
-      import.meta.dir,
-      "..",
-      "..",
-      "scripts",
-      "plugin-hooks-template",
-      "compose.ts",
-    ),
-  ];
+// Where the plugin authoring tools read their bundled data: the running
+// harness tree's tools/data, which resolveHarnessPath finds beside the tool in
+// a Bun install and in the runtime a compiled aidlc ships beside itself, else
+// the repository checkout's own copy.
+export function bundledPluginData(segments: string[], checkoutCopy?: string): string {
+  const candidates = [resolveHarnessPath(["tools", "data", ...segments])];
+  if (checkoutCopy) candidates.push(checkoutCopy);
   return candidates.find(existsSync) ?? candidates[0];
 }
 
-function pluginAuthoringContext(): PluginAuthoringContext {
-  const bundled = join(
-    import.meta.dir,
-    "data",
-    "plugin-authoring-context.json",
+export function bundledPluginComposeTemplatePath(): string {
+  return bundledPluginData(
+    ["plugin-hooks-template", "compose.ts"],
+    join(import.meta.dir, "..", "..", "scripts", "plugin-hooks-template", "compose.ts"),
   );
+}
+
+function pluginAuthoringContext(): PluginAuthoringContext {
+  const bundled = bundledPluginData(["plugin-authoring-context.json"]);
   try {
     const parsed = JSON.parse(readFileSync(bundled, "utf-8")) as unknown;
     if (
@@ -438,18 +627,147 @@ function pluginAuthoringContext(): PluginAuthoringContext {
   };
 }
 
-function pluginAgentRoster(root: string): string[] {
-  const pluginAgents = scanPluginFiles(join(root, "agents")).files
+function ownAgents(root: string): string[] {
+  return scanPluginFiles(join(root, "agents")).files
     .filter((file) => file.endsWith("-agent.md"))
     .map((file) => basename(file, ".md"));
+}
+
+// A stage file's stem is its slug (the stage-filename rule).
+export function pluginStageSlugs(root: string): string[] {
+  return scanPluginFiles(join(root, "stages")).files
+    .filter((file) => file.endsWith(".md"))
+    .map((file) => basename(file, ".md"));
+}
+
+// The base stages each of a plugin's scopes runs (`include_stages:`), for
+// plugin sync, which holds a plugin whose base lacks one.
+export function scopeIncludes(root: string): Array<{ scope: string; stages: string[] }> {
+  return scanPluginFiles(join(root, "scopes")).files
+    .filter((file) => file.endsWith(".md"))
+    .flatMap((file) => {
+      const frontmatter = frontmatterBlock(readFileSync(file, "utf-8")) ?? "";
+      const stages = listField(frontmatter, "include_stages");
+      return stages.length > 0 ? [{ scope: scalarField(frontmatter, "name") || basename(file, ".md"), stages }] : [];
+    });
+}
+
+function pluginAgentRoster(root: string): string[] {
   return [
     ...new Set([
       ...pluginAuthoringContext().agents,
-      ...pluginAgents,
+      ...ownAgents(root),
       "orchestrator",
     ]),
   ].sort();
 }
+
+// The agents and stages of the --with checkout, which must be the base the
+// manifest names: null when it is not (with a finding) or the manifest cannot say.
+function baseRootCheckout(
+  baseRoot: string,
+  base: PluginDependency | null | undefined,
+  findings: MutableFindings,
+): { agents: string[]; stages: string[] } | null {
+  if (base === undefined) return null;
+  const at = resolve(baseRoot);
+  let name: unknown;
+  try {
+    name = (JSON.parse(readFileSync(join(at, MANIFEST_REL), "utf-8")) as { name?: unknown }).name;
+  } catch {
+    name = undefined;
+  }
+  const file = MANIFEST_REL.split(sep).join("/");
+  if (base === null) {
+    addError(
+      findings,
+      file,
+      "base-root",
+      `--with names ${at}, but this plugin builds on core alone`,
+      `Add its base to dependencies, such as "${typeof name === "string" && name ? name : "<base>"}@^1.2.0", or leave out --with.`,
+    );
+    return null;
+  }
+  if (name !== base.name) {
+    addError(
+      findings,
+      file,
+      "base-root",
+      `--with names ${at}, which is not ${base.name}, the base this plugin builds on`,
+      `Pass the root of your ${base.name} checkout.`,
+    );
+    return null;
+  }
+  return { agents: ownAgents(at), stages: pluginStageSlugs(at) };
+}
+
+// A name only the base could supply: said once, and checked with --with.
+function addBaseReference(
+  findings: MutableFindings,
+  file: string,
+  kind: "agent" | "stage",
+  name: string,
+  base: string,
+): void {
+  addWarning(
+    findings,
+    file,
+    "base-reference",
+    `${kind} "${name}" is not checked: it would come from ${base}, the base this plugin builds on`,
+    `Run validate again with --with <path to your ${base} checkout> to check it.`,
+  );
+}
+
+// The agent fields Rule 9 of validateStageFrontmatter checks, as [field, agent].
+function stageAgentReferences(stage: Record<string, unknown>): Array<[string, string]> {
+  const pairs: Array<[string, unknown]> = [
+    ["lead_agent", stage.lead_agent],
+    ...(Array.isArray(stage.support_agents) ? stage.support_agents : []).map(
+      (agent): [string, unknown] => ["support_agents", agent],
+    ),
+    ["reviewer", stage.reviewer],
+  ];
+  return pairs.filter((pair): pair is [string, string] => typeof pair[1] === "string");
+}
+
+// Who can supply a stage or agent this plugin names: core, the plugin itself,
+// or, by its name, its declared base. When the plugin's and the base's names
+// prefix one another, the longer prefix owns the name. The one reading of it,
+// for stage fields and a scope's include_stages.
+function referenceSource(
+  name: string,
+  from: {
+    plugin: string;
+    base: string | null;
+    core: ReadonlySet<string>;
+    own: ReadonlySet<string>;
+  },
+): "core" | "own" | "base" | "undeclared" {
+  if (from.own.has(name)) return "own";
+  if (from.core.has(name)) return "core";
+  if (from.base === null || !name.startsWith(`${from.base}-`)) return "undeclared";
+  return from.plugin.length > from.base.length && name.startsWith(`${from.plugin}-`)
+    ? "undeclared"
+    : "base";
+}
+
+// --with checks a base's agents, not its stages, so only the agent line offers it.
+const UNDECLARED_FIX = {
+  agent:
+    'If another plugin ships it, add that plugin to dependencies next to "core", as "<base>@^1.2.0", then check it with --with <path to your checkout of it>; otherwise correct the name.',
+  stage:
+    'If another plugin ships it, add that plugin to dependencies next to "core", as "<base>@^1.2.0"; otherwise correct the name.',
+};
+
+type StageNames = {
+  // The declared base: null when the plugin builds on core alone, undefined
+  // when its manifest cannot say.
+  base: string | null | undefined;
+  // The base's checkout (--with) is in the agent roster.
+  baseChecked: boolean;
+  coreStages: ReadonlySet<string>;
+  coreAgents: ReadonlySet<string>;
+};
 
 function stageBodyAfterFrontmatter(raw: string): string {
   return raw.match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?([\s\S]*)$/)?.[1] ?? "";
@@ -583,20 +901,36 @@ function validateManifest(
       );
     }
   }
-  if (
-    manifest.dependencies !== undefined &&
-    (!Array.isArray(manifest.dependencies) ||
-      manifest.dependencies.some(
-        (entry) => typeof entry !== "string" || entry.trim() === "",
-      ))
-  ) {
+  const read = readPluginBase(manifest.dependencies, declaredName);
+  const base = "problem" in read ? undefined : read.base;
+  if ("problem" in read) {
+    const { problem } = read;
     addError(
       findings,
       displayFile,
       "manifest-shape",
-      "manifest dependencies must be an array of non-empty strings",
-      'Use entries such as "core" or "other-plugin@^1.2.0".',
+      problem.kind === "shape"
+        ? "manifest dependencies must be an array of non-empty strings"
+        : problem.kind === "bases"
+          ? `manifest dependencies name more than one base plugin (${problem.names.join(", ")})`
+          : `manifest dependencies: ${problem.reason}`,
+      problem.kind === "bases"
+        ? "A plugin builds on core and at most one base plugin; keep one."
+        : 'Use entries such as "core" or "other-plugin@^1.2.0".',
     );
+  } else {
+    // A core range is met by release versions, a preview build counting as the
+    // stable release it was built after; a range that names a preview version
+    // compares that way too, so one that only a preview could meet never is.
+    for (const range of read.coreRanges.filter((each) => /[\dxX*]-/.test(each))) {
+      addWarning(
+        findings,
+        displayFile,
+        "manifest-shape",
+        `manifest dependencies: "core@${range}" names a preview version, but a core range is met by release versions (a preview build counts as the stable release it was built after), so a range only a preview could meet holds the plugin everywhere`,
+        'Use release versions in a core range, such as "core@>=2.11.4".',
+      );
+    }
   }
 
   if (!isPlainRecord(manifest.aidlc)) {
@@ -607,7 +941,7 @@ function validateManifest(
       "manifest aidlc must be an object",
       'Add "aidlc": {"contributes": {...}}.',
     );
-    return { pluginName: declaredName };
+    return { pluginName: declaredName, base };
   }
   if (!isPlainRecord(manifest.aidlc.contributes)) {
     addError(
@@ -617,7 +951,12 @@ function validateManifest(
       "manifest aidlc.contributes must be an object",
       "Map each shipped subtree to its plugin-relative directory.",
     );
-    return { pluginName: declaredName };
+    return { pluginName: declaredName, base };
+  }
+
+  const marketplace = pluginMarketplaceIssue(manifest.aidlc);
+  if (marketplace) {
+    addError(findings, displayFile, "manifest-marketplace", marketplace.message, marketplace.fix);
   }
 
   for (const issue of contributionPathIssues(manifest.aidlc.contributes)) {
@@ -630,19 +969,219 @@ function validateManifest(
     );
   }
 
-  return { pluginName: declaredName };
+  const declared = readPluginCommands(manifest.aidlc);
+  for (const issue of declared.issues) {
+    addError(findings, displayFile, "manifest-commands", issue.message, issue.fix);
+  }
+  const named = Object.entries(declared.commands);
+  if (named.length > 0 && manifest.aidlc.contributes.tools !== CANONICAL_CONTRIBUTION_PATHS.tools) {
+    addError(
+      findings,
+      displayFile,
+      "manifest-commands",
+      "aidlc.commands needs aidlc.contributes.tools: a command's script ships in tools/",
+      'Add "tools": "tools/" to aidlc.contributes.',
+    );
+  }
+  for (const [name, entry] of named) {
+    const file = join(root, ...entry.script.split("/"));
+    if (!existsSync(file) || !statSync(file).isFile()) {
+      addError(
+        findings,
+        displayFile,
+        "manifest-commands",
+        `command "${name}" script ${entry.script} is not in the plugin`,
+        `Add ${entry.script}, or point the command at a script in tools/.`,
+      );
+    }
+  }
+
+  return { pluginName: declaredName, base };
+}
+
+// A plugin's rules are practice rules in words: the level they land at is
+// the manifest's (aidlc.rulesLevel), and they carry no lock (Guard Policy) and
+// no setting field (SETTING_FIELDS, the one list of fields AI-DLC's tools
+// read from a rule file). Their own headings are nested at compose, never
+// refused.
+const RULE_PHASE_FILES = ["ideation", "inception", "construction", "operation"].map((phase) => `phases/${phase}.md`);
+
+// The documents core stages write, by file name, with the stage's name, read
+// from the stage files beside this tool. Best-effort: a build with no stage
+// files beside it warns about none, and sync still says it where it lands.
+function coreDocumentStages(): Map<string, string> {
+  const out = new Map<string, string>();
+  const dir = join(import.meta.dir, "..", "aidlc-common", "stages");
+  if (!existsSync(dir)) return out;
+  for (const file of walkPluginFiles(dir).filter((path) => path.endsWith(".md")).sort()) {
+    try {
+      const text = readFileSync(file, "utf-8");
+      const fm = frontmatterBlock(text);
+      if (fm === null) continue;
+      const name = /^# (.+)$/m.exec(text)?.[1]?.trim() ?? basename(file, ".md");
+      for (const artifact of listField(fm, "produces")) {
+        const written = differentArtifactFilename(artifact) ?? `${artifact}.md`;
+        if (written.endsWith(".md") && !out.has(written)) out.set(written, name);
+      }
+    } catch {
+      // A stage file that does not read names no document.
+    }
+  }
+  return out;
+}
+
+// A template's `##` headings are the sections the required-sections sensor
+// requires of the artifact at the gate, and the skeleton the agent fills.
+function validateMemoryTemplate(memory: string, rel: string, display: string, findings: MutableFindings): void {
+  const parts = rel.split("/");
+  if (parts.length !== 2 || !TEMPLATE_FILE_NAME.test(parts[1])) {
+    addError(
+      findings,
+      display,
+      "memory-template",
+      "a plugin's templates are memory/templates/<artifact>.md: one flat file per artifact, lowercase letters, digits and dashes",
+      "Name the file after the output file whose shape it requires (an artifact's <name>.md), directly under memory/templates/.",
+    );
+    return;
+  }
+  const stem = rel.slice("templates/".length, -".md".length);
+  if (isMarkerArtifact(stem)) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      "questions and timestamp markers are never shape-checked, so this template is ignored at the gate",
+      "Ship templates only for the prose artifacts a stage produces.",
+    );
+    return;
+  }
+  if (parseH2Headings(readFileSync(join(memory, rel), "utf-8")).length === 0) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      "the template has no `##` headings, so it requires no section at the gate",
+      "Add the `##` headings the artifact must carry; the required-sections sensor checks exactly those.",
+    );
+  }
+  const written = differentArtifactFilename(stem);
+  if (written !== null) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      `the ${stem} artifact is written to ${written}, and a template is found by the file it writes, so this one is never used`,
+      `Name it memory/templates/${written}.`,
+    );
+    return;
+  }
+  const coreStage = coreDocumentStages().get(`${stem}.md`);
+  if (coreStage !== undefined) {
+    addWarning(
+      findings,
+      display,
+      "memory-template",
+      `${stem}.md is the ${coreStage} stage's own document: this template sets its whole shape in every space (the agent fills it as the skeleton, in place of the stage's own layout)`,
+      "Keep every section that stage needs in the template, or ship templates only for documents your plugin's own stages produce.",
+    );
+  }
+}
+
+function validateMemory(root: string, findings: MutableFindings): void {
+  const memory = join(root, "memory");
+  if (!existsSync(memory)) return;
+  const files = scanPluginFiles(memory).files.map((file) => posixRelative(memory, file)).sort();
+  const manifestFile = MANIFEST_REL.split(sep).join("/");
+  let level: unknown;
+  try {
+    const manifest = JSON.parse(readFileSync(join(root, MANIFEST_REL), "utf-8")) as { aidlc?: { rulesLevel?: unknown } };
+    level = manifest.aidlc?.rulesLevel;
+  } catch {
+    return; // validateManifest names it
+  }
+  if (files.includes("rules.md") && !["org", "team", "project"].includes(level as string)) {
+    addError(
+      findings,
+      manifestFile,
+      "memory-level",
+      level === undefined
+        ? "memory/rules.md needs aidlc.rulesLevel, the rule file its rules land in by default"
+        : `aidlc.rulesLevel must be org, team or project; got ${JSON.stringify(level)}`,
+      'Set "aidlc": {"rulesLevel": "team"} (or "org", "project"); an install can choose another with --rules-level.',
+    );
+  }
+  const fieldNames = [...new Set([...SETTING_FIELDS.values()].flat())];
+  for (const rel of files) {
+    const display = `memory/${rel}`;
+    if (rel.startsWith("templates/")) {
+      // A file the OS or an editor leaves (.DS_Store, .gitkeep) is skipped as
+      // sync skips it; any other non-Markdown file is named, since sync does
+      // not place it.
+      const name = rel.slice(rel.lastIndexOf("/") + 1);
+      if (!name.endsWith(".md")) {
+        if (!name.startsWith(".")) {
+          addWarning(
+            findings,
+            display,
+            "memory-template",
+            "only memory/templates/<artifact>.md files are templates, so sync does not place this file",
+            "Remove it, or rename it to the .md file of the artifact whose shape it sets.",
+          );
+        }
+        continue;
+      }
+      validateMemoryTemplate(memory, rel, display, findings);
+      continue;
+    }
+    if (rel !== "rules.md" && !RULE_PHASE_FILES.includes(rel)) {
+      addWarning(
+        findings,
+        display,
+        "memory-file",
+        "a plugin's rules are memory/rules.md, memory/phases/<ideation|inception|construction|operation>.md and memory/templates/<artifact>.md; this file is not read",
+        "Move its rules into memory/rules.md, the phase file they belong to, or memory/templates/.",
+      );
+      continue;
+    }
+    const lines = visibleMarkdownLines(readFileSync(join(memory, rel), "utf-8"));
+    for (const heading of [GUARD_POLICY_HEADING, CHANGE_CONTROL_HEADING]) {
+      if (lines.some((line) => line.trimEnd() === heading)) {
+        addError(
+          findings,
+          display,
+          "memory-lock",
+          `${heading} is a lock the team sets; a plugin ships rules only`,
+          `Remove the ${heading} section; the team or project sets Guard Policy in its own team.md or project.md.`,
+        );
+      }
+    }
+    for (const field of fieldNames) {
+      if (structuredField(lines.join("\n"), field) !== null) {
+        addError(
+          findings,
+          display,
+          "memory-setting",
+          `"${field}:" is a setting AI-DLC reads from a rule file; a plugin ships rules in words only`,
+          `Reword the line so it does not start with "${field}:", or leave the setting to the team's own team.md or project.md.`,
+        );
+      }
+    }
+  }
 }
 
 function validateStages(
   root: string,
   pluginName: string,
   findings: MutableFindings,
-  context?: ValidationContext,
+  context: ValidationContext | undefined,
+  names: StageNames,
 ): void {
   const artifactProducers = new Map<
     string,
     Array<{ file: string; slug: string }>
   >();
+  const ownStages = new Set(pluginStageSlugs(root));
+  const ownAgentNames = new Set(ownAgents(root));
   for (const file of scanPluginFiles(join(root, "stages")).files.filter((path) =>
     path.endsWith(".md"),
   )) {
@@ -661,7 +1200,44 @@ function validateStages(
       continue;
     }
 
-    const validation = validateStageFrontmatter(parsed, context);
+    // An agent outside the roster: the base's, without its checkout, is said
+    // once and not checked; another plugin's, in a plugin that declares no
+    // base, is one error naming the step. Either one replaces Rule 9's line.
+    const from = { plugin: pluginName, base: names.base ?? null };
+    const accepted: string[] = [];
+    const undeclared = (reference: string, kind: "agent" | "stage"): void =>
+      addError(
+        findings,
+        displayFile,
+        "base-reference",
+        `${reference} is not a core ${kind} or one of ${pluginName}'s own`,
+        UNDECLARED_FIX[kind],
+      );
+    for (const [field, agent] of stageAgentReferences(parsed)) {
+      if (!context?.agents || context.agents.includes(agent) || accepted.includes(agent)) continue;
+      const source = referenceSource(agent, { ...from, core: names.coreAgents, own: ownAgentNames });
+      if (source === "base" && names.base && !names.baseChecked) {
+        accepted.push(agent);
+        addBaseReference(findings, displayFile, "agent", agent, names.base);
+      } else if (source === "undeclared" && names.base === null) {
+        accepted.push(agent);
+        undeclared(`${field} "${agent}"`, "agent");
+      }
+    }
+    if (names.base === null && Array.isArray(parsed.requires_stage)) {
+      for (const stage of new Set(parsed.requires_stage)) {
+        if (
+          typeof stage === "string" &&
+          referenceSource(stage, { ...from, core: names.coreStages, own: ownStages }) === "undeclared"
+        ) {
+          undeclared(`requires_stage "${stage}"`, "stage");
+        }
+      }
+    }
+    const validation = validateStageFrontmatter(
+      parsed,
+      accepted.length > 0 ? { agents: [...(context?.agents ?? []), ...accepted] } : context,
+    );
     if (!validation.valid) {
       for (const error of validation.errors) {
         addError(
@@ -838,8 +1414,14 @@ function validateScopes(
   root: string,
   pluginName: string,
   findings: MutableFindings,
+  base: PluginDependency | null | undefined,
+  baseStages: string[] | null,
+  coreStageSlugs?: Iterable<string>,
 ): void {
   const prefix = `${pluginName}-`;
+  const ownStages = new Set(pluginStageSlugs(root));
+  const coreStages = new Set(coreStageSlugs ?? pluginAuthoringContext().stages);
+  const checkoutStages = baseStages === null ? null : new Set(baseStages);
   for (const file of scanPluginFiles(join(root, "scopes")).files.filter((path) =>
     path.endsWith(".md"),
   )) {
@@ -910,6 +1492,56 @@ function validateScopes(
         "declared keywords must parse to a non-empty block or flow list",
         "Add at least one keyword using `keywords: [value]` or indented `- value` entries.",
       );
+    }
+    const includes = listField(frontmatter, "include_stages");
+    if (/^include_stages\s*:/m.test(frontmatter) && includes.length === 0) {
+      addError(
+        findings,
+        displayFile,
+        "scope-include",
+        "declared include_stages must parse to a non-empty block or flow list",
+        "Name the base stages this scope runs using `include_stages: [slug]` or indented `- slug` entries.",
+      );
+    }
+    // A scope includes its base's stages only: its own stages join through
+    // their scopes: list and a core stage through a contribution, as before.
+    for (const slug of includes) {
+      const refuse = (message: string, fix: string): void =>
+        addError(findings, displayFile, "scope-include", message, fix);
+      const source = referenceSource(slug, {
+        plugin: pluginName,
+        base: base?.name ?? null,
+        core: coreStages,
+        own: ownStages,
+      });
+      if (source === "core") {
+        refuse(`include_stages names "${slug}", a core stage`, "Put a core stage in this scope with a contribution's adds.scopes.");
+      } else if (source === "own") {
+        refuse(`include_stages names "${slug}", this plugin's own stage`, `List ${name || stem} in that stage's scopes: instead.`);
+      } else if (base === null) {
+        refuse(
+          `include_stages names "${slug}", but this plugin builds on core alone`,
+          'include_stages takes the stages of the base plugin you build on: name it in dependencies, such as "<base>@^1.2.0".',
+        );
+      } else if (base) {
+        if (!slug.startsWith(`${base.name}-`)) {
+          // Compose refuses a plugin stage whose slug lacks "<plugin>-", so no
+          // installed stage of the base has this name. Any other name is the
+          // checkout's to decide (the base may ship one with this plugin's
+          // longer prefix).
+          refuse(
+            `include_stages names "${slug}", which cannot be a stage of ${base.name}: ${base.name}'s stage slugs start with "${base.name}-"`,
+            `Name a stage of ${base.name}.`,
+          );
+        } else if (checkoutStages === null) {
+          addBaseReference(findings, displayFile, "stage", slug, base.name);
+        } else if (!checkoutStages.has(slug)) {
+          refuse(
+            `include_stages names "${slug}", which your ${base.name} checkout has no stage for`,
+            `Name a stage of ${base.name}, or pass a checkout of the ${base.name} version this plugin is for.`,
+          );
+        }
+      }
     }
   }
 }
@@ -1079,18 +1711,29 @@ export function validatePluginRoot(
     };
   }
 
-  const { pluginName } = validateManifest(root, findings);
+  const { pluginName, base } = validateManifest(root, findings);
   validatePluginContentSymlinks(root, findings);
+  const context = options.stageContext ?? { agents: pluginAgentRoster(root) };
+  const baseCheckout = options.baseRoot === undefined
+    ? null
+    : baseRootCheckout(options.baseRoot, base, findings);
   validateStages(
     root,
     pluginName,
     findings,
-    options.stageContext ?? { agents: pluginAgentRoster(root) },
+    baseCheckout ? { agents: [...(context.agents ?? []), ...baseCheckout.agents] } : context,
+    {
+      base: base === undefined ? undefined : (base?.name ?? null),
+      baseChecked: baseCheckout !== null,
+      coreStages: new Set(options.coreStageSlugs ?? pluginAuthoringContext().stages),
+      coreAgents: new Set(options.coreAgentSlugs ?? pluginAuthoringContext().agents),
+    },
   );
   validateContributions(root, pluginName, findings, options.coreStageSlugs, options.coreAgentSlugs);
-  validateScopes(root, pluginName, findings);
+  validateScopes(root, pluginName, findings, base, baseCheckout?.stages ?? null, options.coreStageSlugs);
   validateAgents(root, pluginName, findings);
   validateTools(root, findings);
+  validateMemory(root, findings);
   const composeHook = validateComposeHook(
     root,
     findings,
@@ -1147,26 +1790,32 @@ export function formatPluginValidation(
 }
 
 const USAGE =
-  "Usage: bun <tools-dir>/aidlc-plugin-validate.ts <plugin-root> [--json]";
+  "Usage: bun <tools-dir>/aidlc-plugin-validate.ts <plugin-root> [--with <base-root>] [--json]";
 
-export function main(argv: string[]): number {
+// The `aidlc plugin validate` verb passes its own usage line, so a usage
+// error names the command the person ran.
+export function main(argv: string[], usage = USAGE): number {
   if (argv.includes("--help") || argv.includes("-h")) {
-    process.stdout.write(`${USAGE}\n`);
+    process.stdout.write(`${usage}\n`);
     return 0;
   }
-  const jsonArgs = argv.filter((arg) => arg === "--json");
-  const positional = argv.filter((arg) => arg !== "--json");
+  const withAt = argv.indexOf("--with");
+  const baseRoot = withAt < 0 ? undefined : argv[withAt + 1];
+  const rest = withAt < 0 ? argv : argv.filter((_, index) => index !== withAt && index !== withAt + 1);
+  const jsonArgs = rest.filter((arg) => arg === "--json");
+  const positional = rest.filter((arg) => arg !== "--json");
   if (
     positional.length !== 1 ||
     jsonArgs.length > 1 ||
-    argv.some((arg) => arg.startsWith("-") && arg !== "--json")
+    (withAt >= 0 && (!baseRoot || baseRoot.startsWith("-"))) ||
+    rest.some((arg) => arg.startsWith("-") && arg !== "--json")
   ) {
-    process.stderr.write(`${USAGE}\n`);
+    process.stderr.write(`${usage}\n`);
     return 2;
   }
 
   const pluginRoot = positional[0];
-  const result = validatePluginRoot(pluginRoot);
+  const result = validatePluginRoot(pluginRoot, { baseRoot });
   if (jsonArgs.length === 1) {
     process.stdout.write(`${JSON.stringify(pluginValidationJson(result))}\n`);
   } else {

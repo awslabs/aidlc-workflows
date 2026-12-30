@@ -7,11 +7,13 @@
 // does `next` hand the agent a step, is that step's own work admitted by the
 // guard, does every refusal name a way past the guard admits, and are the
 // developer dispatch and a source write refused before the approval and
-// admitted after it. The helpers here are the plan-approval ask test's
-// (tests/unit/t-plan-approval-ask.test.ts).
+// admitted after it. The helpers here are the plan-approval ask tests'
+// (tests/harness/plan-approval-ask.ts).
+import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { codexRefusal } from "./codex-hook-answer.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import {
   AIDLC_SRC,
@@ -30,14 +32,18 @@ import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { readMessage } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
 import {
+  getField,
   invalidateActiveDirectiveContext,
-  latestPersonTurn,
+  readActiveDirectiveMarker,
   readAuditShardEvents,
   stateDigest,
   workspaceSourceListing,
+  personsWordsText,
   writeActiveDirectiveMarker,
   writeBaselineSourceSnapshot,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { writeSessionPidEntry } from "../../dist/copilot/.aidlc/tools/aidlc-lib.ts";
+import { withCopyLaunchOptions } from "./copy-launch.ts";
 
 /** Worktree fixtures a state built; the sweep cleans them with cleanupWorktreeFixtures(). */
 const worktreeFixtures: string[] = [];
@@ -122,13 +128,13 @@ export function stageDir(proj: string, unit: string | null = null): string {
   return join(seededRecordDir(proj), "construction", ...(unit ? [unit] : []), "code-generation");
 }
 
-export function writePlan(proj: string, extra = "", unit: string | null = null): void {
+export function writePlan(proj: string, extra = "", unit: string | null = null, contract = resolveTestingPosture(proj)): void {
   mkdirSync(stageDir(proj, unit), { recursive: true });
   writeFileSync(
     join(stageDir(proj, unit), "code-generation-plan.md"),
     "# Code Generation Plan\n\n## Summary\n\n- Builds: slugify for titles\n- Touches: src/slugify.ts\n" +
       `- Tests: 3 unit tests\n\n## Steps\n\n- [ ] Step 1: write slugify\n${extra}\n` +
-      renderTestingContract(resolveTestingPosture(proj)),
+      renderTestingContract(contract),
     "utf-8",
   );
   writeFileSync(
@@ -201,8 +207,7 @@ export function auditEvents(proj: string) {
 /**
  * The person's newest message, whole, as the hook kept it: the newest HUMAN_TURN
  * row names a Message Id, and the message store holds the text as the host
- * delivered it (a flags-only line included). Falls back to the engine's reader
- * of the person's words when the row carries no id.
+ * delivered it (a flags-only line included). Null when the row names none.
  */
 export function latestHumanTurnWords(proj: string): string | null {
   const rows = auditEvents(proj).filter((row) => row.event === "HUMAN_TURN");
@@ -210,13 +215,13 @@ export function latestHumanTurnWords(proj: string): string | null {
   if (!last) return null;
   const id = /\*\*Message Id\*\*: ([0-9a-f]{8})/.exec(last.block)?.[1];
   const stored = id ? readMessage(proj, id) : null;
-  return stored?.text ?? latestPersonTurn(proj)?.words ?? null;
+  return stored ? personsWordsText(stored.text) : null;
 }
 
 /** Every engine command a text names in backticks, in the tree's own spelling. */
 export function namedCommands(text: string): string[] {
   const found: string[] = [];
-  for (const match of text.matchAll(/`((?:bun \.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
+  for (const match of text.matchAll(/`((?:bun (?:"?--config=\S+ --no-env-file )?\.[A-Za-z-]+\/tools\/[^`]+|aidlc [^`]+))`/g)) {
     const command = match[1].trim();
     if (!found.includes(command)) found.push(command);
   }
@@ -246,7 +251,7 @@ export interface StateBuilder {
 }
 
 /** The review a reviewer leaves for a stage, the shape the engine reads (tests/harness/scope-run.ts reviewText). */
-function reviewText(reviewer: string): string {
+export function reviewText(reviewer: string): string {
   return `## Review\n\n**Verdict:** READY\n**Reviewer:** ${reviewer}\n**Date:** 2026-01-01T00:00:00Z\n**Iteration:** 1\n\n### Findings\n\n**Prior findings**\n\n| ID | Now | Severity | Note |\n|---|---|---|---|\n\n**New findings**\n\n| Severity | Location | Finding | Required action |\n|---|---|---|---|\n\n### Summary\n\nReady.\n`;
 }
 
@@ -256,13 +261,135 @@ function approve(proj: string): void {
   if (recorded.status !== 0) throw new Error(`Approve Plan was not recorded:\n${recorded.stdout}${recorded.stderr}`);
 }
 
-function askOpen(proj: string): Step {
-  writePlan(proj);
+function askOpen(proj: string, planExtra = ""): Step {
+  writePlan(proj, planExtra);
   const step = next(proj);
   if (step.kind !== "ask" || step.ask_type !== "plan-approval") {
     throw new Error(`expected the plan question, got ${JSON.stringify(step)}`);
   }
   return step;
+}
+
+/**
+ * Code Generation built: the plan approved (asked, or built without asking
+ * where plan approval is off) and the build's outputs written.
+ */
+function builtCodeGeneration(
+  policy: "strict" | "relaxed" | "off",
+  planApproval: "on" | "off",
+  lastStage = false,
+  planExtra = "",
+): string {
+  const proj = createCodeGenerationProject(policy, planApproval);
+  // What a poc run has here: this stage in progress (the previous stage's
+  // approval marks it [-], aidlc-state.ts) and Units Generation skipped
+  // (core/scopes/aidlc-poc.md), so the stage's records are stage-level.
+  // `lastStage`: every stage after Code Generation skipped as well, as the
+  // person's `--skip` leaves them, so its approval finishes the work there.
+  const stateFile = seededStateFile(proj);
+  let state = readFileSync(stateFile, "utf-8")
+    .replace("- [ ] code-generation", "- [-] code-generation")
+    .replace(/^(- \[.\] units-generation) \u2014 EXECUTE$/m, "$1 \u2014 SKIP");
+  if (lastStage) {
+    const at = state.indexOf("- [-] code-generation");
+    state = state.slice(0, at) + state.slice(at).replace(/^(- \[ \] [a-z-]+) \u2014 EXECUTE$/gm, "$1 \u2014 SKIP");
+  }
+  writeFileSync(stateFile, state, "utf-8");
+  next(proj);
+  if (planApproval === "on") {
+    askOpen(proj, planExtra);
+    approve(proj);
+    next(proj);
+  } else {
+    writePlan(proj, planExtra);
+    const step = next(proj);
+    if (step.kind !== "run-stage" || step.plan_approval?.status !== "approved") {
+      throw new Error(`expected the build without asking, got ${JSON.stringify(step)}`);
+    }
+  }
+  writeFileSync(join(stageDir(proj), "traceability.json"), "{}\n", "utf-8");
+  writeFileSync(join(proj, "src", "slugify.ts"), "export const slugify = (s: string) => s;\n", "utf-8");
+  return proj;
+}
+
+const REVIEWER = "aidlc-architecture-reviewer-agent";
+const REVIEW = ["engine", "log", "review", "--stage", "code-generation", "--reviewer", REVIEWER, "--iteration", "1"];
+const OPEN_GATE = ["engine", "orchestrate", "report", "--stage", "code-generation", "--result", "awaiting-approval"];
+
+function askReview(proj: string): string {
+  const requested = run(proj, [DISPATCHER, ...REVIEW]);
+  const reviewFile = (JSON.parse(requested.stdout || "{}") as { reviewFile?: string }).reviewFile;
+  if (requested.status !== 0 || !reviewFile) throw new Error(`no review file named:\n${requested.stdout}${requested.stderr}`);
+  return reviewFile;
+}
+
+/**
+ * The open Code Generation gate (S11a): the build, the stage's review written,
+ * and `report --result awaiting-approval` run. The report moves the state and
+ * writes no step, so no step is current: a door is refused naming `next` (the
+ * pin test below the sweep).
+ */
+export function openCodeGenerationGate(
+  policy: "strict" | "relaxed" | "off" = "relaxed",
+  planApproval: "on" | "off" = "on",
+  lastStage = false,
+  planExtra = "",
+): string {
+  const proj = builtCodeGeneration(policy, planApproval, lastStage, planExtra);
+  const reviewFile = askReview(proj);
+  mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
+  writeFileSync(join(proj, reviewFile), reviewText(REVIEWER), "utf-8");
+  const recorded = run(proj, [DISPATCHER, ...REVIEW, "--verdict", "READY"]);
+  if (recorded.status !== 0) throw new Error(`the review was not recorded:\n${recorded.stdout}${recorded.stderr}`);
+  const opened = run(proj, [DISPATCHER, ...OPEN_GATE]);
+  const gate = JSON.parse(opened.stdout || "{}") as { kind?: string };
+  if (opened.status !== 0 || gate.kind !== "print") throw new Error(`the gate did not open:\n${opened.stdout}${opened.stderr}`);
+  return proj;
+}
+
+/**
+ * The work finished at Code Generation: every stage after it skipped, the gate
+ * opened as above, and the person's approval reported, so the work is
+ * Completed with Current Stage still on Code Generation. `planExtra`: steps the
+ * approved plan carries beyond its one.
+ */
+export function finishedAtCodeGeneration(
+  policy: "strict" | "relaxed" | "off" = "relaxed",
+  planApproval: "on" | "off" = "on",
+  planExtra = "",
+): string {
+  const proj = openCodeGenerationGate(policy, planApproval, true, planExtra);
+  reply(proj, "approve");
+  const approved = run(proj, [DISPATCHER, "engine", "orchestrate", "report", "--stage", "code-generation",
+    "--result", "approved", "--user-input", "Approve"]);
+  const done = JSON.parse(approved.stdout || "{}") as { kind?: string };
+  const status = getField(readFileSync(seededStateFile(proj), "utf-8"), "Status");
+  if (approved.status !== 0 || status !== "Completed") {
+    throw new Error(`the work did not finish at Code Generation (${status}, ${done.kind}):\n${approved.stdout}${approved.stderr}`);
+  }
+  return proj;
+}
+
+/**
+ * The person's recovery question at Code Generation, reached as a run reaches
+ * it: the review is asked for and never finishes, and the agent opens the gate
+ * twice. The first refusal hands the agent its own ways on; the second asks the
+ * person, with Request Changes the one choice, and that question is the step.
+ */
+export function openRecoveryQuestion(
+  policy: "strict" | "relaxed" | "off" = "off",
+  planApproval: "on" | "off" = "off",
+): string {
+  const proj = builtCodeGeneration(policy, planApproval);
+  askReview(proj);
+  run(proj, [DISPATCHER, ...OPEN_GATE]);
+  const asked = JSON.parse(run(proj, [DISPATCHER, ...OPEN_GATE]).stdout || "{}") as { ask_type?: string; remedies?: Array<{ op?: string }> };
+  const step = readActiveDirectiveMarker(proj, readFileSync(seededStateFile(proj), "utf-8"));
+  if (asked.ask_type !== "guard-recovery" || step?.ask_type !== "guard-recovery" ||
+    asked.remedies?.map((remedy) => remedy.op).join() !== "request-changes") {
+    throw new Error(`the recovery question was not asked: ${JSON.stringify(asked)}`);
+  }
+  return proj;
 }
 
 export const STATES: StateBuilder[] = [
@@ -332,11 +459,13 @@ export const STATES: StateBuilder[] = [
       next(proj);
       askOpen(proj);
       reply(proj, "I'll edit the files");
+      const edit = answer(proj, "I'll edit the files");
+      if (edit.status !== 0) throw new Error(`the edit choice was not recorded:\n${edit.stdout}${edit.stderr}`);
       const step = next(proj);
       if (step.kind !== "ask" || step.plan_approval?.editing !== true) {
         throw new Error(`expected edit mode, got ${JSON.stringify(step)}`);
       }
-      return { proj, session: SESSION, approved: false, how: "reply I'll edit the files, next shows edit mode" };
+      return { proj, session: SESSION, approved: false, how: "reply I'll edit the files, the agent records it, next shows edit mode" };
     },
   },
   {
@@ -346,6 +475,8 @@ export const STATES: StateBuilder[] = [
       next(proj);
       askOpen(proj);
       reply(proj, "I'll edit the files");
+      const edit = answer(proj, "I'll edit the files");
+      if (edit.status !== 0) throw new Error(`the edit choice was not recorded:\n${edit.stdout}${edit.stderr}`);
       next(proj);
       reply(proj, "you finish it");
       return { proj, session: SESSION, approved: false, how: "edit mode, then the person said: you finish it" };
@@ -378,6 +509,23 @@ export const STATES: StateBuilder[] = [
         throw new Error(`expected the plan asked about again, got ${JSON.stringify(step)}`);
       }
       return { proj, session: SESSION, approved: false, how: "approved, then the plan edited under strict: next asks again" };
+    },
+  },
+  {
+    id: "S13", name: "Guard Policy strict, the Testing Contract moved after approval",
+    build: () => {
+      const proj = createCodeGenerationProject("strict");
+      next(proj);
+      askOpen(proj);
+      approve(proj);
+      next(proj);
+      // A practice added to the posture, as a teammate's merged change brings it.
+      const memory = join(proj, "aidlc", "spaces", "default", "memory", "project.md");
+      const text = readFileSync(memory, "utf-8");
+      if (!text.includes("## Testing Posture\n")) throw new Error("project.md has no Testing Posture section");
+      writeFileSync(memory, text.replace("## Testing Posture\n",
+        "## Testing Posture\n\n- Run the unit tests of each changed module before reporting a build.\n"), "utf-8");
+      return { proj, session: SESSION, approved: false, how: "approved and building, then a Testing Posture line added under strict" };
     },
   },
   {
@@ -460,42 +608,20 @@ export const STATES: StateBuilder[] = [
   },
   {
     id: "S11a", name: "no current step: the gate opened and retired it",
+    build: () => ({
+      proj: openCodeGenerationGate(),
+      session: SESSION, approved: true,
+      how: "approved, built, reviewed; report awaiting-approval opened the gate and retired the step; next re-issues it",
+    }),
+  },
+  {
+    id: "S11c", name: "the open gate after the agent changed its reviewed record",
     build: () => {
-      const proj = createCodeGenerationProject();
-      // What a poc run has here: this stage in progress (the previous stage's
-      // approval marks it [-], aidlc-state.ts) and Units Generation skipped
-      // (core/scopes/aidlc-poc.md), so the stage's records are stage-level.
-      const stateFile = seededStateFile(proj);
-      writeFileSync(stateFile, readFileSync(stateFile, "utf-8")
-        .replace("- [ ] code-generation", "- [-] code-generation")
-        .replace(/^(- \[.\] units-generation) \u2014 EXECUTE$/m, "$1 \u2014 SKIP"), "utf-8");
-      next(proj);
-      askOpen(proj);
-      approve(proj);
-      next(proj);
-      // The build's outputs, the stage's review, then the gate.
-      writeFileSync(join(stageDir(proj), "traceability.json"), "{}\n", "utf-8");
-      writeFileSync(join(proj, "src", "slugify.ts"), "export const slugify = (s: string) => s;\n", "utf-8");
-      const reviewer = "aidlc-architecture-reviewer-agent";
-      const review = ["engine", "log", "review", "--stage", "code-generation", "--reviewer", reviewer, "--iteration", "1"];
-      const requested = run(proj, [DISPATCHER, ...review]);
-      const reviewFile = (JSON.parse(requested.stdout || "{}") as { reviewFile?: string }).reviewFile;
-      if (requested.status !== 0 || !reviewFile) throw new Error(`no review file named:\n${requested.stdout}${requested.stderr}`);
-      mkdirSync(dirname(join(proj, reviewFile)), { recursive: true });
-      writeFileSync(join(proj, reviewFile), reviewText(reviewer), "utf-8");
-      const recorded = run(proj, [DISPATCHER, ...review, "--verdict", "READY"]);
-      if (recorded.status !== 0) throw new Error(`the review was not recorded:\n${recorded.stdout}${recorded.stderr}`);
-      const opened = run(proj, [DISPATCHER, "engine", "orchestrate", "report", "--stage", "code-generation",
-        "--result", "awaiting-approval"]);
-      const gate = JSON.parse(opened.stdout || "{}") as { kind?: string };
-      if (opened.status !== 0 || gate.kind !== "print") throw new Error(`the gate did not open:\n${opened.stdout}${opened.stderr}`);
-      // No current step now: a door is refused naming `next` (the pin test
-      // below the sweep). The sweep's own `next` makes the step current again,
-      // and the approved plan opens the build's doors.
-      return {
-        proj, session: SESSION, approved: true,
-        how: "approved, built, reviewed; report awaiting-approval opened the gate and retired the step; next re-issues it",
-      };
+      // The agent's own fix of a review finding before the person answers: `next`
+      // names the gate's own report, and that report has to be let through.
+      const proj = openCodeGenerationGate();
+      writeFileSync(join(stageDir(proj), "traceability.json"), `${JSON.stringify({ unit: null })}\n`, "utf-8");
+      return { proj, session: SESSION, approved: true, how: "S11a, then the agent changed its reviewed traceability.json" };
     },
   },
   {
@@ -523,6 +649,28 @@ export const STATES: StateBuilder[] = [
     },
   },
 ];
+
+/**
+ * The plan approved and the build step handed over, then the chat compacted:
+ * the step the agent held is set aside (`kind: "error"`, out of date) and no
+ * `next` has run since. Under Guard Policy off it is still the step.
+ */
+export function approvedBuildSetAside(policy: "strict" | "relaxed" | "off"): BuiltState {
+  const proj = createCodeGenerationProject(policy);
+  next(proj);
+  askOpen(proj);
+  approve(proj);
+  const step = next(proj);
+  if (step.kind !== "run-stage" || step.plan_approval?.status !== "approved") {
+    throw new Error(`expected the build step, got ${JSON.stringify(step)}`);
+  }
+  const markerPath = join(seededRecordDir(proj), ".aidlc-engine", "active-directive.json");
+  const marker = JSON.parse(readFileSync(markerPath, "utf-8")) as { owner_session?: string };
+  if (!invalidateActiveDirectiveContext(proj, readFileSync(seededStateFile(proj), "utf-8"), marker.owner_session ?? SESSION)) {
+    throw new Error("the build step could not be marked as lost to compaction");
+  }
+  return { proj, session: SESSION, approved: true, how: `Guard Policy ${policy}: approved, the build handed over, then the chat compacted` };
+}
 
 // ---------------------------------------------------------------------------
 // The seven harness shapes of one tool call
@@ -582,6 +730,12 @@ function stderrVerdict(result: RunResult): Verdict {
   return { code: result.status === 2 ? 2 : result.status === 0 ? 0 : result.status, said: result.status === 0 ? "" : result.stderr.trim() };
 }
 
+// The Codex adapter's guard-tool-call refuses on Windows with the deny JSON.
+function codexVerdict(result: RunResult): Verdict {
+  const refusal = codexRefusal({ code: result.status, stdout: result.stdout, stderr: result.stderr });
+  return refusal === null ? stderrVerdict(result) : { code: 2, said: refusal.trim() };
+}
+
 function claudeInput(call: ToolCall, dir: string): { tool_name: string; tool_input: Record<string, unknown> } {
   switch (call.tool) {
     case "Bash": return { tool_name: "Bash", tool_input: { command: respell(call.command, dir) } };
@@ -632,7 +786,7 @@ const codex: Shape = {
       CODEX_ENV,
     ));
   },
-  mcp: (proj, session) => stderrVerdict(spawnShape(
+  mcp: (proj, session) => codexVerdict(spawnShape(
     proj, [join(proj, ".codex", "hooks", "aidlc-codex-adapter.ts"), "guard-tool-call"],
     {
       hook_event_name: "PreToolUse", cwd: proj, session_id: session,
@@ -781,7 +935,8 @@ const opencode: Shape = {
 // The shipped plugin with its own defaults: the shipped entrypoint list and the
 // installed `bun .aidlc/tools/aidlc.ts engine` of the project.
 async function opencodeCall(proj: string, session: string, tool: string, args: Record<string, unknown>): Promise<Verdict> {
-  const { default: createAdapter } = await import("../../dist/opencode/.opencode/plugin/aidlc-opencode-adapter.ts");
+  const { default: adapterPlugin } = await import("../../dist/opencode/.opencode/plugin/aidlc-opencode-adapter.ts");
+  const createAdapter = adapterPlugin.server;
   const client = {
     session: {
       get: async () => ({ data: {} }),
@@ -801,3 +956,90 @@ async function opencodeCall(proj: string, session: string, tool: string, args: R
 export const SHAPES: Shape[] = [claude, codex, copilot, cursor, kiro, kiroIde, opencode];
 
 export const DEVELOPER = "aidlc-developer-agent";
+
+// Copilot's adapter around one command, as VS Code runs it: the claim before
+// (the adapter may rewrite the command), the terminal, the settle after.
+const COPILOT_CHAT = "copilot-recovery-jump";
+let copilotToolUse = 0;
+
+export function copilotAdapter(proj: string, target: string, payload: Record<string, unknown>) {
+  if (target === "record-human-turn") writeSessionPidEntry(proj, process.pid, COPILOT_CHAT);
+  const run = spawnSync(process.execPath, [join(proj, ".aidlc", "hooks", "aidlc-copilot-adapter.ts"), target], {
+    cwd: proj, input: JSON.stringify({ cwd: proj, session_id: COPILOT_CHAT, ...payload }), encoding: "utf-8",
+    env: { ...process.env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
+  });
+  return { stdout: run.stdout ?? "", stderr: run.stderr ?? "", code: run.status ?? -1 };
+}
+
+// The terminal a command runs in: Git's bash on Windows, as VS Code users there run it, and /bin/sh elsewhere.
+function terminal(proj: string, command: string, env: NodeJS.ProcessEnv = process.env) {
+  const sh = process.platform === "win32"
+    ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "bin", "bash.exe")
+    : "/bin/sh";
+  const run = spawnSync(sh, [process.platform === "win32" ? "-lc" : "-c", command], {
+    cwd: proj, encoding: "utf-8",
+    env: { ...env, AIDLC_UNATTENDED: undefined, AIDLC_PROJECT_DIR: undefined, CLAUDE_PROJECT_DIR: undefined },
+  });
+  return { stdout: run.stdout ?? "", stderr: run.stderr ?? "", code: run.status ?? -1 };
+}
+
+// The adapter's claim of one command: its refusal, or the command the terminal runs.
+function copilotClaim(proj: string, command: string): { id: string; refused: string | null; rewritten: string } {
+  const id = `recovery-jump-${++copilotToolUse}`;
+  const pre = copilotAdapter(proj, "guard-tool-call", {
+    hook_event_name: "PreToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command },
+  });
+  const decided = JSON.parse(pre.stdout.trim() || "{}") as {
+    modifiedArgs?: { command?: string };
+    hookSpecificOutput?: { permissionDecision?: string; permissionDecisionReason?: string };
+  };
+  if (decided.hookSpecificOutput?.permissionDecision === "deny") {
+    return { id, refused: decided.hookSpecificOutput.permissionDecisionReason ?? "", rewritten: command };
+  }
+  return { id, refused: null, rewritten: decided.modifiedArgs?.command ?? command };
+}
+
+// The adapter's settle of a claimed command, with the terminal's own result.
+function copilotSettle(proj: string, id: string, rewritten: string, ran: { stdout: string; code: number }): void {
+  copilotAdapter(proj, "post-tool", {
+    hook_event_name: "PostToolUse", tool_use_id: id, tool_name: "Bash", tool_input: { command: rewritten },
+    tool_result: {
+      result_type: ran.code === 0 ? "success" : "failure",
+      text_result_for_llm: `${ran.stdout.trim()}\n<shellId: t completed with exit code ${ran.code}>`,
+    },
+  });
+}
+
+/** One command through Copilot's adapter: the guard's refusal, or what the terminal printed after the settle. */
+export function copilotRuns(proj: string, command: string): { refused: string | null; stdout: string } {
+  const claim = copilotClaim(proj, command);
+  if (claim.refused !== null) return { refused: claim.refused, stdout: "" };
+  const ran = terminal(proj, claim.rewritten);
+  expect(ran.code, `${claim.rewritten}\n${ran.stderr}`).toBe(0);
+  copilotSettle(proj, claim.id, claim.rewritten, ran);
+  return { refused: null, stdout: ran.stdout };
+}
+
+/**
+ * One command through Copilot's adapter with the terminal's exit code kept, for
+ * a command whose refusal by the engine is the point: the guard's refusal, or
+ * what the terminal printed and returned, settled with that result. `env` is
+ * the terminal's (the person's own settings for that command).
+ */
+export function copilotCommand(
+  proj: string,
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { refused: string | null; code: number; stdout: string; stderr: string } {
+  const claim = copilotClaim(proj, command);
+  if (claim.refused !== null) return { refused: claim.refused, code: 2, stdout: "", stderr: claim.refused };
+  const ran = terminal(proj, claim.rewritten, env);
+  copilotSettle(proj, claim.id, claim.rewritten, ran);
+  return { refused: null, ...ran };
+}
+
+export function copilotStep(proj: string, args: string): Step {
+  const ran = copilotRuns(proj, withCopyLaunchOptions(`bun .aidlc/tools/aidlc-orchestrate.ts ${args}`, "copilot"));
+  expect(ran.refused).toBeNull();
+  return JSON.parse(ran.stdout.trim()) as Step;
+}

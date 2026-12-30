@@ -8,7 +8,6 @@ import {
   fstatSync,
   fsyncSync,
   lstatSync,
-  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -21,6 +20,7 @@ import {
   symlinkSync,
   writeFileSync,
   writeSync,
+  type Stats,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -34,28 +34,21 @@ import {
   processGeneration,
   processStartedAtMs,
   runWithOwnerStampedLock,
+  unstampedPastGrace,
   withAuditLock,
 } from "./aidlc-lib.ts";
 
-export type TransactionOperation =
-  | { kind: "write"; path: string; data: string; mode?: number; expected?: string | "absent" }
-  | {
-      kind: "copy";
-      path: string;
-      source: string;
-      sourceHash: string;
-      mode?: number;
-      expected?: string | "absent";
-    }
-  | {
-      kind: "tree";
-      path: string;
-      source: string;
-      sourceHash: string;
-      expected?: string | "absent";
-    }
-  | { kind: "remove"; path: string; expected?: string }
-  | { kind: "symlink"; path: string; target: string; expected?: string | "absent" };
+export type TransactionOperation = {
+  path: string;
+  expected?: string;
+  expectedMode?: number;
+} & (
+  | { kind: "write"; data: string; mode?: number }
+  | { kind: "copy"; source: string; sourceHash: string; mode?: number }
+  | { kind: "tree"; source: string; sourceHash: string }
+  | { kind: "remove" }
+  | { kind: "symlink"; target: string }
+);
 
 export type TransactionPlan = {
   schemaVersion: 1;
@@ -228,12 +221,18 @@ export function transactionState(path: string): string | "absent" {
   return sha256Bytes(readFileSync(path));
 }
 
+// What a transaction tree can hold: regular files and folders, never a link,
+// a junction or a special file.
+export function transactionCarries(stat: Stats): boolean {
+  return stat.isFile() || stat.isDirectory();
+}
+
 function validateTreeSource(path: string): void {
   const visit = (current: string): void => {
     for (const entry of readdirSync(current)) {
       const child = join(current, entry);
       const stat = lstatSync(child);
-      if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) {
+      if (!transactionCarries(stat)) {
         throw new Error(`${child}: transaction tree contains a link or special file`);
       }
       if (stat.isDirectory()) visit(child);
@@ -252,13 +251,14 @@ export function transactionSourceHash(path: string): string {
       const child = join(directory, entry);
       const rel = prefix ? `${prefix}/${entry}` : entry;
       const stat = lstatSync(child);
+      if (!transactionCarries(stat)) {
+        throw new Error(`${child}: transaction tree contains a link or special file`);
+      }
       if (stat.isDirectory()) {
         rows.push(`directory ${rel} ${stat.mode & 0o777}`);
         visit(child, rel);
-      } else if (stat.isFile()) {
-        rows.push(`file ${rel} ${stat.mode & 0o777} ${sha256Bytes(readFileSync(child))}`);
       } else {
-        throw new Error(`${child}: transaction tree contains a link or special file`);
+        rows.push(`file ${rel} ${stat.mode & 0o777} ${sha256Bytes(readFileSync(child))}`);
       }
     }
   };
@@ -284,9 +284,7 @@ function verifyPlan(plan: TransactionPlan, root: string): void {
     if (lstatSync(existing).dev !== rootDevice) {
       throw new Error(`${rel}: transaction destination crosses a filesystem boundary`);
     }
-    if (operation.expected && transactionState(target) !== operation.expected) {
-      throw new Error(`${rel}: source changed after planning`);
-    }
+    verifyExpectedState(operation, target, rel);
     if (operation.kind === "copy" || operation.kind === "tree") {
       if (!isAbsolute(operation.source)) throw new Error(`${rel}: copy source must be absolute`);
       const sourceStat = lstatSync(operation.source);
@@ -319,10 +317,10 @@ function verifyExpectedState(
   rel: string,
 ): void {
   if (
-    operation.expected !== undefined &&
-    transactionState(target) !== operation.expected
+    (operation.expected !== undefined && transactionState(target) !== operation.expected) ||
+    (operation.expectedMode !== undefined && (lstatSync(target).mode & 0o777) !== operation.expectedMode)
   ) {
-    throw new Error(`${rel}: source changed after planning`);
+    throw new TransactionTargetChangedError(rel);
   }
 }
 
@@ -365,33 +363,90 @@ function heldByLaterProcess(pid: number, recorded: unknown, ownerPath: string): 
   }
 }
 
-function clearStaleLock(lockPath: string): void {
-  const directory = pathExists(lockPath) && lstatSync(lockPath).isDirectory();
-  const ownerPath = directory ? join(lockPath, "owner.json") : lockPath;
-  let raw: string;
-  try {
+// Windows answers a read of a file its holder is deleting with an error, not
+// ENOENT, until the deleting handle closes. There a failed read is tried again
+// and only ENOENT changes its answer, so a lock still there stays unreadable.
+const VANISHING_LOCK_RETRY_MS = 10;
+const VANISHING_LOCK_WAIT_MS = 1_000;
+
+function readLockOwner(ownerPath: string, directory: boolean): string {
+  const read = (): string => {
     if (directory && !lstatSync(ownerPath).isFile()) {
       throw new Error("directory owner is not a regular file");
     }
-    raw = readFileSync(ownerPath, "utf-8");
+    return readFileSync(ownerPath, "utf-8");
+  };
+  try {
+    return read();
   } catch (error) {
-    if (!directory && (error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw new Error(`cannot verify transaction lock ${lockPath}`);
+    if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code === "ENOENT") throw error;
+    for (const deadline = Date.now() + VANISHING_LOCK_WAIT_MS; Date.now() < deadline;) {
+      Bun.sleepSync(VANISHING_LOCK_RETRY_MS);
+      try {
+        read();
+        break;
+      } catch (again) {
+        if ((again as NodeJS.ErrnoException).code === "ENOENT") throw again;
+      }
+    }
+    throw error;
+  }
+}
+
+function clearStaleLock(lockPath: string): void {
+  // The lock can go at any moment, since its holder may not share the local
+  // gate (a release from before it): one look here, and a lock gone by the
+  // owner read below is free for the caller's next attempt.
+  let directory = false;
+  try {
+    directory = lstatSync(lockPath).isDirectory();
+  } catch {
+    // Read below as a file lock, as an absent one is.
+  }
+  const ownerPath = directory ? join(lockPath, "owner.json") : lockPath;
+  // Null: a directory lock with no owner.json at all.
+  let raw: string | null;
+  let unfinished = false;
+  try {
+    raw = readLockOwner(ownerPath, directory);
+  } catch (error) {
+    const absent = (error as NodeJS.ErrnoException).code === "ENOENT";
+    if (absent && (!directory || !pathExists(lockPath))) return;
+    if (!absent) throw transactionLockUnreadable(lockPath, error);
+    if (!unstampedPastGrace(lockPath)) throw new TransactionBusyError(lockPath);
+    raw = null;
+    unfinished = true;
   }
   let lock: {
     schemaVersion?: unknown;
     pid?: unknown;
     host?: unknown;
+    machine?: unknown;
+    boot?: unknown;
     token?: unknown;
     processGeneration?: unknown;
   } = {};
+  let parsed = false;
   try {
-    lock = JSON.parse(raw) as typeof lock;
+    lock = JSON.parse(raw ?? "") as typeof lock;
+    parsed = true;
   } catch {
     // An empty lock can survive only if its process exited between open and write.
   }
+  // A live holder stamps its folder under the local gate withTransactionLock
+  // holds around this call, so a directory stamp that never finished (none,
+  // empty, or cut off before it parses) is what a command killed between
+  // making the folder and stamping it leaves. Past the grace, which covers a
+  // writer outside that gate, it is cleared like a dead owner's; the move and
+  // verify below are the second look. A stamp that parses keeps every check.
+  unfinished ||= directory && !parsed && unstampedPastGrace(lockPath);
+  // Within the grace a stamp that does not parse yet is a holder still writing
+  // it; one that parses with the wrong shape (a newer release's, or damaged)
+  // never changes by waiting.
+  if (directory && !unfinished && !parsed) throw new TransactionBusyError(lockPath);
   if (
     directory &&
+    !unfinished &&
     (
       lock.schemaVersion !== 1 ||
       !Number.isSafeInteger(lock.pid) ||
@@ -401,20 +456,21 @@ function clearStaleLock(lockPath: string): void {
       !lock.token
     )
   ) {
-    throw new Error(`cannot verify incomplete directory transaction lock ${lockPath}`);
+    throw transactionLockUnreadable(lockPath);
   }
-  if (directory && lock.host !== transactionHostIdentity()) {
-    throw new Error(
-      `transaction lock ${lockPath} belongs to another host or boot; ` +
-      "directory locking requires one host and one shared mount",
-    );
-  }
+  const foreign = directory && !unfinished && lock.host !== transactionHostIdentity().host;
+  // The same computer under another boot: its holder died with that boot, so
+  // no pid it names can still be the holder.
+  const diedWithBoot = foreign && typeof lock.boot === "string" &&
+    lock.machine === transactionHostIdentity().machine && lock.boot !== transactionHostIdentity().boot;
+  if (foreign && !diedWithBoot) throw transactionLockElsewhere(lockPath, typeof lock.machine === "string");
   if (
+    !diedWithBoot &&
     typeof lock.pid === "number" &&
     processIsAlive(lock.pid) &&
     !heldByLaterProcess(lock.pid, lock.processGeneration, ownerPath)
   ) {
-    throw new Error(`another AI-DLC mutation holds ${lockPath}`);
+    throw new TransactionBusyError(lockPath);
   }
   const moved = join(dirname(lockPath), `.aidlc-lock-dead-${randomUUID()}`);
   try {
@@ -423,11 +479,13 @@ function clearStaleLock(lockPath: string): void {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     throw error;
   }
-  let movedRaw: string | null = null;
+  let movedRaw: string | null | undefined;
   try {
     movedRaw = readFileSync(directory ? join(moved, "owner.json") : moved, "utf-8");
-  } catch {
-    // Restore below: ownership cannot be proved after the atomic move.
+  } catch (error) {
+    // Restore below: ownership cannot be proved after the atomic move, unless
+    // the owner is still as absent as it was judged.
+    if (raw === null && (error as NodeJS.ErrnoException).code === "ENOENT") movedRaw = null;
   }
   if (movedRaw !== raw) {
     try {
@@ -435,7 +493,7 @@ function clearStaleLock(lockPath: string): void {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    throw new Error(`another AI-DLC mutation holds ${lockPath}`);
+    throw new TransactionBusyError(lockPath);
   }
   rmSync(moved, { recursive: directory, force: true });
   process.stderr.write(
@@ -443,9 +501,7 @@ function clearStaleLock(lockPath: string): void {
   );
 }
 
-type HeldLock =
-  | { kind: "hardlink"; descriptor: number; identity: string }
-  | { kind: "directory"; identity: string };
+type HeldLock = { identity: string };
 
 export class TransactionFilesystemError extends Error {
   readonly remediation =
@@ -469,28 +525,82 @@ export class TransactionFilesystemError extends Error {
 export class TransactionLockError extends TransactionFilesystemError {
   constructor(root: string, code: string, cause: unknown) {
     super(root, "transaction locking", code, cause);
-    this.message = `Cannot create an AI-DLC transaction lock in ${root}: hard-link and directory locking are unavailable (${code}).`;
+    this.message = `Cannot create an AI-DLC transaction lock in ${root} (${code}).`;
     this.name = "TransactionLockError";
   }
 }
 
-const DIRECTORY_FALLBACK_CODES = new Set(["EMLINK", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM"]);
+// For a command that prints its failure as one line (plugin select and sync):
+// a transaction error keeps its fix, as config's error and fix pair does.
+export function withTransactionFix(error: unknown, message: string): string {
+  return error instanceof TransactionFilesystemError ? `${message} fix: ${error.remediation}` : message;
+}
 
-function linkTransactionLock(root: string, candidate: string, lockPath: string): void {
-  try {
-    linkSync(candidate, lockPath);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code && DIRECTORY_FALLBACK_CODES.has(code)) {
-      throw new TransactionLockError(root, code, error);
-    }
-    throw error;
+// A lock this command cannot clear by itself, in the person's words, with the
+// way on. Its own message and fix replace the storage words of its parent,
+// whose branch in the config handler prints them.
+export class TransactionLockStateError extends TransactionFilesystemError {
+  override readonly remediation: string;
+
+  constructor(lockPath: string, message: string, remediation: string, cause?: unknown) {
+    super(dirname(lockPath), "transaction locking", "EEXIST", cause);
+    this.message = message;
+    this.remediation = remediation;
+    this.name = new.target.name;
   }
 }
 
-let transactionHost: string | undefined;
+// Another AI-DLC command holds the lock now; update and the plugin sync retry
+// on exactly this class.
+export class TransactionBusyError extends TransactionLockStateError {
+  constructor(lockPath: string, cause?: unknown) {
+    super(
+      lockPath,
+      `another AI-DLC command is still working in ${dirname(lockPath)}.`,
+      "wait for it to finish, then run this command again.",
+      cause,
+    );
+  }
+}
 
-function transactionHostIdentity(): string {
+// A file the plan was made against changed before the plan was applied. A
+// commit that meets it rolls back first, so when it reaches a caller nothing of
+// the plan is applied; plugin sync and plugin select start again once on
+// exactly this class. Unlike the filesystem errors above it keeps the name
+// "Error", so a caller that prints the name or the stack shows a plain Error.
+export class TransactionTargetChangedError extends Error {
+  constructor(readonly path: string) {
+    super(`${path}: source changed after planning`);
+  }
+}
+
+// A stamp from another computer that shares this folder, or, for a stamp with
+// no machine (2.11.2's), from this computer before it restarted: nothing here
+// can prove its holder stopped.
+function transactionLockElsewhere(lockPath: string, machineRecorded: boolean): TransactionLockStateError {
+  return new TransactionLockStateError(
+    lockPath,
+    machineRecorded
+      ? `an AI-DLC command on another computer is working in ${dirname(lockPath)}, or left its lock there.`
+      : `an AI-DLC command on another computer, or on this one before it restarted, is working in ${dirname(lockPath)} or left its lock there.`,
+    `wait for it to finish, then run this command again; if none is running there, delete the folder ${lockPath} first.`,
+  );
+}
+
+function transactionLockUnreadable(lockPath: string, cause?: unknown): TransactionLockStateError {
+  return new TransactionLockStateError(
+    lockPath,
+    `${lockPath} cannot be read.`,
+    "if no AI-DLC command is running, delete that folder, then run this command again.",
+    cause,
+  );
+}
+
+let transactionHost: { host: string; machine: string; boot?: string } | undefined;
+
+// `host` is what every release stamps and compares; `machine` and `boot` tell a
+// restart of this computer apart from another computer.
+function transactionHostIdentity(): { host: string; machine: string; boot?: string } {
   if (transactionHost) return transactionHost;
   let boot = "";
   if (process.platform === "linux") {
@@ -500,7 +610,11 @@ function transactionHostIdentity(): string {
       // Without a boot identifier, conservatively retain PID-based ownership.
     }
   }
-  transactionHost = sha256Bytes(`${process.platform}\0${hostname()}\0${boot}`);
+  transactionHost = {
+    host: sha256Bytes(`${process.platform}\0${hostname()}\0${boot}`),
+    machine: sha256Bytes(`${process.platform}\0${hostname()}`),
+    ...(boot ? { boot: sha256Bytes(boot) } : {}),
+  };
   return transactionHost;
 }
 
@@ -515,7 +629,9 @@ function acquireDirectoryLock(root: string, lockPath: string, staging: string): 
     try {
       mkdirSync(lockPath, { mode: 0o700 });
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST" && attempt === 0) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        // Taken again after a dead holder's was cleared: another command has it.
+        if (attempt > 0) throw new TransactionBusyError(lockPath, error);
         clearStaleLock(lockPath);
         continue;
       }
@@ -524,7 +640,7 @@ function acquireDirectoryLock(root: string, lockPath: string, staging: string): 
     const identity = `${JSON.stringify({
       schemaVersion: 1,
       pid: process.pid,
-      host: transactionHostIdentity(),
+      ...transactionHostIdentity(),
       token: randomUUID(),
       staging: basename(staging),
       ...processGenerationField(),
@@ -536,7 +652,7 @@ function acquireDirectoryLock(root: string, lockPath: string, staging: string): 
       fsyncSync(descriptor);
       closeSync(descriptor);
       descriptor = null;
-      return { kind: "directory", identity };
+      return { identity };
     } catch (error) {
       try {
         if (descriptor !== null) closeSync(descriptor);
@@ -552,11 +668,9 @@ function acquireDirectoryLock(root: string, lockPath: string, staging: string): 
 }
 
 function releaseTransactionLock(lockPath: string, lock: HeldLock): void {
-  if (lock.kind === "hardlink") closeSync(lock.descriptor);
-  const ownerPath = lock.kind === "directory" ? join(lockPath, "owner.json") : lockPath;
   try {
-    if (readFileSync(ownerPath, "utf-8") === lock.identity) {
-      rmSync(lockPath, { recursive: lock.kind === "directory", force: true });
+    if (readFileSync(join(lockPath, "owner.json"), "utf-8") === lock.identity) {
+      rmSync(lockPath, { recursive: true, force: true });
     }
   } catch {
     // A replacement lock is not ours. Leave uncertain ownership untouched.
@@ -577,7 +691,7 @@ function withTransactionLock(
     // recovered before the next transaction in this same process.
     withAuditLock(gate, () => {
       entered = true;
-      const lock = acquireLock(root, lockPath, staging);
+      const lock = acquireDirectoryLock(root, lockPath, staging);
       try {
         operation(lock);
       } finally {
@@ -586,11 +700,7 @@ function withTransactionLock(
     }, undefined, undefined, 0, 0);
   } catch (error) {
     if (entered) throw error;
-    throw new Error(
-      `another AI-DLC mutation holds ${lockPath}, or local transaction coordination is unavailable; ` +
-      "all processes must use the same local temporary directory",
-      { cause: error },
-    );
+    throw new TransactionBusyError(lockPath, error);
   }
 }
 
@@ -640,6 +750,7 @@ export function assertTransactionFilesystem(path: string): void {
         fsyncSync(descriptor);
         const opened = fstatSync(descriptor);
         const current = lstatSync(candidate);
+        // No sync-upload allowance: a second link on a file the probe just made means the filesystem cannot be trusted.
         if (opened.dev !== current.dev || opened.ino !== current.ino || current.nlink !== 1) {
           throw new Error("the open descriptor does not identify the published file");
         }
@@ -727,46 +838,6 @@ export function assertTransactionFilesystem(path: string): void {
   }
   if (failure !== undefined) throw failure;
   if (closeError !== undefined) throw closeError;
-}
-
-function acquireLock(root: string, lockPath: string, staging: string): HeldLock {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const candidate = join(root, `.aidlc-lock-${randomUUID()}`);
-    let descriptor: number | null = null;
-    try {
-      descriptor = openSync(candidate, "wx", 0o600);
-      const identity = `${JSON.stringify({
-        pid: process.pid,
-        staging: basename(staging),
-        ...processGenerationField(),
-      })}\n`;
-      writeSync(descriptor, identity);
-      fsyncSync(descriptor);
-      linkTransactionLock(root, candidate, lockPath);
-      rmSync(candidate, { force: true });
-      return { kind: "hardlink", descriptor, identity };
-    } catch (error) {
-      // Cleanup is best-effort: the acquisition error, which may carry the
-      // storage fix, is the one to report.
-      try {
-        if (descriptor !== null) closeSync(descriptor);
-      } catch {
-        // Keep the acquisition error.
-      }
-      try {
-        rmSync(candidate, { force: true });
-      } catch {
-        // Keep the acquisition error.
-      }
-      // A filesystem that rejects hard links falls back to a directory lock.
-      if (error instanceof TransactionLockError) {
-        return acquireDirectoryLock(root, lockPath, staging);
-      }
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt > 0) throw error;
-      clearStaleLock(lockPath);
-    }
-  }
-  throw new Error(`cannot acquire ${lockPath}`);
 }
 
 function quarantineOrphanStaging(root: string, current: string): void {
@@ -883,6 +954,22 @@ function syncTree(path: string): void {
   syncPath(path);
 }
 
+// A rename the storage cannot do at all (Mountpoint for Amazon S3) is said as
+// the first-run storage check says it, with its storage fix; every other
+// failure stays as it is.
+const UNSUPPORTED_RENAME_CODES = new Set(["ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
+
+function commitRename(root: string, from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code || !UNSUPPORTED_RENAME_CODES.has(code)) throw error;
+    const directory = lstatSync(from, { throwIfNoEntry: false })?.isDirectory() ?? false;
+    throw new TransactionFilesystemError(root, directory ? "directory rename" : "file replacement by rename", code, error);
+  }
+}
+
 export function executePlan(
   plan: TransactionPlan,
   options: TransactionOptions = {},
@@ -897,7 +984,7 @@ export function executePlan(
   if (plan.operations.length === 0) return;
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const staging = join(root, `.aidlc-txn-${randomUUID()}`);
-  withTransactionLock(root, staging, (lock) => {
+  withTransactionLock(root, staging, () => {
   let preserveStaging = false;
   // Every operation is in place: what is left in the staging folder is only
   // its scratch, and a failure to remove it never undoes or fails the plan.
@@ -910,7 +997,6 @@ export function executePlan(
   }> = [];
   try {
     failpoint(options, "after-lock");
-    if (lock.kind === "directory") assertTransactionFilesystem(root);
     if (
       !options.allowPendingWindowsUninstall &&
       pendingWindowsUninstallBlocks(root)
@@ -962,7 +1048,7 @@ export function executePlan(
         if (existed) {
           const removed = join(staging, "removed", rel);
           mkdirSync(dirname(removed), { recursive: true, mode: 0o700 });
-          renameSync(target, removed);
+          commitRename(root, target, removed);
         }
       } else {
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
@@ -970,16 +1056,16 @@ export function executePlan(
         if (operation.kind === "tree" && existed) {
           const removed = join(staging, "removed", rel);
           mkdirSync(dirname(removed), { recursive: true, mode: 0o700 });
-          renameSync(target, removed);
+          commitRename(root, target, removed);
           try {
-            renameSync(candidate, target);
+            commitRename(root, candidate, target);
             displaced = true;
           } catch (error) {
             renameSync(removed, target);
             throw error;
           }
         } else {
-          renameSync(candidate, target);
+          commitRename(root, candidate, target);
         }
       }
       committed.push({

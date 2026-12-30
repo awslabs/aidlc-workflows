@@ -19,7 +19,7 @@ plain text or left out. The other tools differ in a few steps, listed in
   | --- | --- |
   | Codex CLI | 0.145.0 |
   | GitHub Copilot CLI | 1.0.74 (VS Code-only installs may omit the CLI) |
-  | Kiro CLI | 2.6.0 for the `kiro` row; 2.24.1 for the `kiro-ide` row |
+  | Kiro CLI | 2.6.0 for Kiro CLI (V2); 2.24.1 for Kiro |
 
 - **Git, for Codex CLI and Cursor.** Codex CLI finds a project's hooks only in
   a Git repository, and Cursor may skip them outside one, so run `git init` in
@@ -57,6 +57,7 @@ PATH:
 
 ```text
 PASS installed AI-DLC X.Y.Z with all harness runtimes
+Plugin marketplace for Claude Code and Codex: /home/you/.local/share/aidlc/plugins (add it once; updates keep it current)
 Next: aidlc config
 ```
 
@@ -64,6 +65,7 @@ and like this when it is not:
 
 ```text
 PASS installed AI-DLC X.Y.Z with all harness runtimes
+Plugin marketplace for Claude Code and Codex: /home/you/.local/share/aidlc/plugins (add it once; updates keep it current)
 Add AI-DLC to PATH for this shell:
   export PATH="/home/you/.local/bin:$PATH"
 Then run: aidlc config
@@ -84,6 +86,9 @@ The SHA-256 checks always run; the GitHub CLI adds the signed-provenance check
 ([Release Authentication](18-install-and-lifecycle.md#release-authentication)).
 On Windows the installer's own result starts with `Installed AI-DLC X.Y.Z`, and
 the paths in later screens use Windows separators, such as `.claude\`.
+The plugin marketplace line is for AI-DLC's own plugins: add that path once in
+Claude Code or Codex ([Plugins](18-install-and-lifecycle.md#plugins)), or skip
+it if you do not use them.
 
 Prefer to manage the project files yourself, or cannot install a native
 executable? The manual-copy path is the one place Bun is needed: install
@@ -91,9 +96,20 @@ executable? The manual-copy path is the one place Bun is needed: install
 [release](https://github.com/awslabs/aidlc-workflows/releases/latest), copy
 the complete `runtime/<harness>/` directory into the project, and run its own
 setup once, as [Copy Channel](18-install-and-lifecycle.md#copy-channel) shows.
-A copy never replaces your `.gitignore` or `AGENTS.md`; AI-DLC adds its own
-lines to them. The manual-copy path does not require the native `aidlc`
+On Kiro, install with the guide's manual-copy steps instead:
+[Kiro](harnesses/kiro.md#versioned-manual-copy-alternative) copies
+`runtime/kiro-ide/` and
+[Kiro CLI (V2)](harnesses/kiro.md#kiro-cli-v2-versioned-manual-copy-alternative)
+copies `runtime/kiro/`, and both say how to keep the project's own Kiro settings.
+A copy never replaces your `.gitignore`, `.gitattributes` or `AGENTS.md`;
+AI-DLC adds its own lines to them. The manual-copy path does not require the native `aidlc`
 command.
+
+To move a copied project to a newer release, run its own setup command from
+that release's copy runtime, as
+[Copy Channel](18-install-and-lifecycle.md#copy-channel) shows, instead of
+copying over the project again: a second copy replaces the setup answers and
+plugin choices the project recorded.
 
 ## 2. Set up your project
 
@@ -172,6 +188,10 @@ Then it asks one more question, about Claude Code's status line:
 
   Writing project files ... done  (.claude/ and aidlc/, 316 files)
   Recording model preset ... done  (aidlc.settings.json in this project)
+  Note: git does not track AI-DLC's setup for Claude Code in this project yet: .claude/, aidlc/,
+        .gitattributes, .gitignore, .mcp.json and aidlc.settings.json. Commit them so teammates who
+        use Claude Code get the same setup.
+
   Setup complete. Start your first workflow:
 
     claude                         open Claude Code in this repo
@@ -205,7 +225,7 @@ every default except the provider, where it chose Amazon Bedrock:
   Step 2 of 6 - Model provider
   No AWS credentials were detected.
     1. keep current     inherit the provider already configured in the harness (default)
-    2. amazon-bedrock   write the AWS region and profile to settings.json
+    2. amazon-bedrock   write the AWS region and profile to settings.local.json, just for you
   Provider [1]: 2
   AWS region [us-east-1]:
   AWS profile [default credential chain]:
@@ -255,7 +275,7 @@ What each step writes:
 | Step | Writes |
 | --- | --- |
 | 1. Harness | Which tool's files to set up (`.claude/` for Claude Code). |
-| 2. Model provider | `keep current` writes nothing. `amazon-bedrock` adds `CLAUDE_CODE_USE_BEDROCK` and `AWS_REGION` (and the profile, when you name one) to the `env` block of `.claude/settings.json`. |
+| 2. Model provider | `keep current` writes nothing. `amazon-bedrock` adds `CLAUDE_CODE_USE_BEDROCK` and `AWS_REGION` (and the profile, when you name one) to the `env` block of your own `.claude/settings.local.json` (git ignores it), never the shared `.claude/settings.json`; the project's record of the answer keeps no profile. |
 | 3. Model effort preset | The preset name in the file step 6 picks; `unchanged` records none. |
 | 4. Plugins | Which installed plugins are on. |
 | 5. MCP servers | `.mcp.json` with the shipped servers, or none. |
@@ -281,21 +301,23 @@ servers on (add `--mcp defaults` for that):
 
 ```text
 $ aidlc config --harness claude --mcp defaults --yes
+  Note: git does not track AI-DLC's setup for Claude Code in this project yet: .claude/, aidlc/, .gitattributes, .gitignore and .mcp.json. Commit them so teammates who use Claude Code get the same setup.
 configured /home/you/ci-demo for Claude Code X.Y.Z; next: open Claude Code in this project (if it is already open in this folder, exit it and start it again) and run `/aidlc --doctor`
 ```
 
-On Kiro IDE, `--yes` also takes the recommended answer to the two questions
+On Kiro IDE, `--yes` also takes the recommended answer to the questions
 setup asks there about Kiro settings for all your projects: it turns Kiro's
-Workflows feature off (while it is on, AI-DLC's reviews and helpers do not run)
-and, when Command Prompt is Kiro's terminal on Windows, sets it to PowerShell.
-To turn Workflows back on, run
-`aidlc config trust --harness kiro-ide --kiro-workflows on --yes`.
+Workflows feature off in Kiro IDE and in Kiro CLI (while it is on, AI-DLC's
+reviews and helpers do not run) and, when Command Prompt is Kiro's terminal on
+Windows, sets it to PowerShell. To turn Workflows back on, run
+`aidlc config trust --harness kiro --kiro-workflows on --yes` (Kiro IDE) or
+`aidlc config trust --harness kiro --kiro-cli-workflows on --yes` (Kiro CLI).
 
 Without `--harness`, it stops before writing anything:
 
 ```text
 $ aidlc config < /dev/null
-error: multiple harnesses are installed; pass --harness <claude|codex|copilot|cursor|kiro|kiro-ide|opencode>
+error: multiple harnesses are installed; pass --harness <claude|codex|copilot|cursor|kiro-v2|kiro|opencode>
 fix: aidlc config --harness <name>
 ```
 
@@ -340,6 +362,7 @@ The rest is the same, with `Claude Code selected` in place of `detected`.
 ```text
 $ git status --short
 ?? .claude/
+?? .gitattributes
 ?? .gitignore
 ?? .mcp.json
 ?? aidlc.settings.json
@@ -351,12 +374,14 @@ $ git status --short
 | `.claude/` | Claude Code's AI-DLC files: the `/aidlc` skill, agents, stages, hooks, tools, and `settings.json` (hooks, permissions, the welcome message) | Yes |
 | `aidlc/` | AI-DLC's records: `aidlc/spaces/default/memory/` holds the rules (the framework's defaults, and your team's and project's own), and each piece of work gets its record here | Yes |
 | `.gitignore` | AI-DLC's own marked block, added to yours if you had one | Yes |
+| `.gitattributes` | AI-DLC's own marked block, added at the top of yours if you had one: pull and merge requests show the documents of each piece of work under `aidlc/spaces/*/intents/` folded (one click opens them) and leave open, with the code, its audit trail, the list of work and where each piece stands, so a reviewer reads what was approved and decided; a line of yours below it wins | Yes |
 | `.mcp.json` | The MCP servers, when you chose them | Yes |
 | `aidlc.settings.json` | The model preset | Yes |
 | `aidlc.settings.local.json`, `.claude/settings.local.json` | Your own choices (here, the status line) | No, git-ignored |
 
-Commit the first five so your team gets the same setup:
-`git add .claude aidlc .gitignore .mcp.json aidlc.settings.json && git commit -m "Set up AI-DLC"`.
+Commit the first six so your team gets the same setup (in a git repository, the
+first `aidlc config` for a harness names them in a `Note:` line):
+`git add .claude aidlc .gitattributes .gitignore .mcp.json aidlc.settings.json && git commit -m "Set up AI-DLC"`.
 Run `aidlc config` again at any time to refresh the files from your installed
 release; it keeps what you edited
 ([Configure or Refresh a Project](18-install-and-lifecycle.md#configure-or-refresh-a-project)).
@@ -377,21 +402,23 @@ Machine
 Project (.claude, Claude Code)
   warn  AIDLC hooks have not run in this project yet
         fix: This is expected before your first Claude Code chat in this folder. ...
-  warn  Workspace records: 8 uncommitted change(s) under aidlc/ (advisory - the shared records travel by git; commit & push so teammates get them: `git add aidlc/ && git commit && git push`)
+  warn  Workspace records: 8 uncommitted change(s) under aidlc/ (advisory - the shared records travel by git; commit & push so teammates get them)
+        fix: add --verbose to see the details, correct the named condition, then run doctor again
+  warn  git does not track AI-DLC's setup for Claude Code in this project yet: .claude/, aidlc/, .gitattributes, .gitignore, .mcp.json and aidlc.settings.json. Commit them so teammates who use Claude Code get the same setup.
         fix: add --verbose to see the details, correct the named condition, then run doctor again
   ok    49 checks passed
 
 Framework integrity
   ok    all 12 checks passed
 
-0 problems, 3 warnings.
+0 problems, 4 warnings.
 Warnings are advisory - if everything works, ignore them.
 Add --verbose to see every check.
 ```
 
-On a new project these three warnings are expected: the first matters only if
+On a new project these four warnings are expected: the first matters only if
 you start Claude Code from a desktop icon, the second clears after your first
-chat, and the third after you commit. A `fail` row is a real problem and comes
+chat, and the third and fourth after you commit. A `fail` row is a real problem and comes
 with its fix. Inside Claude Code, `/aidlc --doctor` runs the same check.
 
 ## 5. Your first run in Claude Code
@@ -416,9 +443,9 @@ lists the commands AI-DLC's settings let run without asking:
 
  Claude Code'll be able to read, edit, and execute files here.
 
- ! This folder pre-approves 45 tool permissions in .claude/settings.json:
+ ! This folder pre-approves 47 tool permissions in .claude/settings.json:
    WebSearch, Edit(/**), Bash(aidlc engine *), Bash(aidlc doctor), Bash(aidlc doctor --verbose),
- Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 37 more
+ Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 39 more
  These will apply without asking. Only proceed if you trust this configuration.
 
  > No, exit
@@ -507,13 +534,15 @@ stage's questions:
 You choose once; later stages use the same answer and say so in one line
 ("Answering the way you chose earlier: Guide me. Say if you'd rather edit the
 file or chat."). With **Guide me**, the questions come a few at a time, each
-with its options. The top line lists them; after the last one, **Submit** shows
-your answers for review and **Submit answers** sends them:
+with its options and, in front of its text, who would usually answer it (this
+screen was captured before AI-DLC showed that label; `[Product owner]` is added
+to it to show where the label goes). The top line lists them; after the last
+one, **Submit** shows your answers for review and **Submit answers** sends them:
 
 ```text
  < [ ] Q1 Problem  [ ] Q2 Users  [ ] Q3 Success  [ ] Q4 Trigger  Submit >
- Q1. What business problem should the inventory API solve first? (If it's not defined yet, pick
- "Type something" and say so.)
+ Q1. [Product owner] What business problem should the inventory API solve first? (If it's not
+ defined yet, pick "Type something" and say so.)
  > 1. Stock counts drift
       A. We don't know accurately what stock we have (counts drift, spreadsheets go stale)
    2. Stock-outs / overstock
@@ -550,18 +579,9 @@ for one confirmation before it writes anything:
 
 Then it writes the stage's documents. When they rest on assumptions your
 answers did not settle, it asks whether to keep them as assumptions or turn
-them into questions. A reviewer agent reads the main document, and the last
-question before the approval is whether anything from this stage is worth
-remembering next time:
-
-```text
- Notes
- Anything to add for next time?
- > 1. Nothing to add
-      Move on to the approval for this step
-   2. Add a note
-      Record something AI-DLC should remember for future runs
-```
+them into questions. A reviewer agent reads the main document. Had you
+corrected the agent along the way, it would ask here whether to keep that
+correction for next time; you corrected nothing, so the approval comes next.
 
 Then the first approval (trimmed: the source-check lines, the review file's
 path and two of the three findings are left out):
@@ -587,15 +607,16 @@ Review outcome: Concerns remain for your decision.
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric before
   inception begins.
 
-Decision options:
-- Approve - continue with the open findings accepted.
-- Request Changes - return to the listed artifacts so the required actions can be addressed.
-
 Review: aidlc/spaces/default/intents/261013-inventory-rest-api/ideation/intent-capture/
 
 The two wording points (R-01, R-02) are things I added that you didn't confirm, and they're easy
 to remove. R-03 is your call: one success measure is enough, or you may want to add one for stock
 accuracy. After you approve, the next step is Feasibility & Constraints.
+
+The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open; if one comes up while I build, I may choose an answer myself. Or type your approval and add
+which ones I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -606,7 +627,7 @@ accuracy. After you approve, the next step is Feasibility & Constraints.
 ```
 
 The documents are in the folder it names; open them before you decide.
-**Approve** moves on and accepts the open findings; **Request Changes** sends
+**Approve** moves on and the open points stay open; **Request Changes** sends
 the stage back to address them (say what to change, or that you want the
 follow-up question). This run approved:
 
@@ -639,8 +660,8 @@ The steps are the same everywhere; these differ:
 | Harness | Config value | Open | Invoke |
 | --- | --- | --- | --- |
 | Claude Code | `claude` | `claude` | `/aidlc` |
-| Kiro (Kiro IDE, Kiro CLI on v3) | `kiro-ide` | Open the project, then choose **aidlc** in the chat panel's agent picker, or run `kiro-cli` in the project | `/aidlc` |
-| Kiro CLI (V2) | `kiro` | `kiro-cli chat` | `/aidlc` |
+| Kiro (Kiro IDE, Kiro CLI on v3) | `kiro` | Open the project, then choose **aidlc** in the chat panel's agent picker, or run `kiro-cli --v3` in the project (when Kiro asks whether you trust the folder and you know what is in it, choose **Trust, continue**) | `/aidlc` |
+| Kiro CLI (V2) | `kiro-v2` | `kiro-cli --v2` (Kiro CLI 2.21.4 or later; for an older one, see [Kiro CLI (V2) prerequisites](harnesses/kiro.md#kiro-cli-v2-prerequisites)) | `/aidlc` |
 | Codex CLI | `codex` | `codex` | `$aidlc` |
 | Cursor | `cursor` | Open Cursor or run `agent` | `/aidlc` |
 | opencode | `opencode` | `opencode` | `/aidlc` |
@@ -651,8 +672,8 @@ After config, complete the one step config names for your tool:
 | Harness | Typical action |
 | --- | --- |
 | Claude Code | If Claude Code is already open in this folder, exit it and start it again |
-| Kiro (Kiro IDE, Kiro CLI on v3) | Open the configured project, then choose **aidlc** in the chat panel's agent picker, or start `kiro-cli` in the project |
-| Kiro CLI (V2) | Start `kiro-cli chat`; the project selects the AI-DLC agent |
+| Kiro (Kiro IDE, Kiro CLI on v3) | Open the configured project, then choose **aidlc** in the chat panel's agent picker, or start `kiro-cli --v3` in the project (when Kiro asks whether you trust the folder and you know what is in it, choose **Trust, continue**) |
+| Kiro CLI (V2) | Start `kiro-cli --v2` (Kiro CLI 2.21.4 or later; for an older one, see [Kiro CLI (V2) prerequisites](harnesses/kiro.md#kiro-cli-v2-prerequisites)); the project selects the AI-DLC agent |
 | Codex CLI | Approve the hook trust prompt or apply the generated trust seed |
 | Cursor | Open the configured project or run `agent` |
 | opencode | Start `opencode` in the project |
@@ -661,13 +682,15 @@ After config, complete the one step config names for your tool:
 The welcome message is Claude Code's alone. AI-DLC draws its own status line
 on Claude Code; on Codex, setup offers Codex's built-in status line, with the
 task progress AI-DLC keeps current. For Kiro's v3 engine on Kiro CLI 2.24.1 or
-later, use `kiro-ide`, which pins it; `kiro` is Kiro CLI (V2)
-([Kiro CLI](harnesses/kiro-cli.md) says how an existing `kiro` project switches).
+later, use `kiro` and start `kiro-cli --v3` (when it asks to trust the folder and
+you know what is in it, choose **Trust, continue**); `kiro-v2` is Kiro CLI (V2)
+([Kiro CLI (V2)](harnesses/kiro.md#kiro-cli-v2) says how an existing Kiro CLI (V2) project
+switches).
 
 In Kiro IDE, the **aidlc** agent appears in the agent picker only after you
 trust the folder and reload the window: if the Restricted Mode banner shows,
 select **Manage** on it, then **Trust**, and run **Developer: Reload Window**
-(see [First run](harnesses/kiro-ide.md#first-run)). If you use Kiro IDE's own
+(see [First run](harnesses/kiro.md#first-run)). If you use Kiro IDE's own
 terminal in a folder you have not trusted yet, Kiro first asks whether you
 trust it; choose **Trust Folder & Continue** only for your own project or one
 you have checked, since trusting lets the folder's `.kiro` hooks run commands
@@ -747,15 +770,16 @@ secrets in the committed `.mcp.json`.
 
 ## Updating
 
-`aidlc update` updates the machine runtime. It does not rewrite configured
-projects. Refresh each project; open work carries on:
+`aidlc update` updates the machine runtime, and each project catches up the
+next time you open it; open work carries on:
 
 ```bash
 aidlc update
-cd /path/to/your-project
-aidlc doctor
-aidlc config
 ```
+
+`aidlc doctor` in a project shows whether it is on the running release. A
+copied project (the copy channel) refreshes when you run config from the new
+release's files.
 
 Config preserves project-owned content, and a refresh while a workflow is open
 is done and says whether that work carries on. Projects using plugins should run

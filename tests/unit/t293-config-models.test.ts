@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import {
   activeModelGroups,
@@ -39,6 +40,7 @@ import {
   projectSettingsPath,
   resolveAidlcSettings,
 } from "../../core/tools/aidlc-settings.ts";
+import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -55,8 +57,6 @@ const OWN_PICKER_LINES = {
     "GitHub Copilot runs every agent on the model you choose in its model picker (/model in the Copilot CLI), so a model or effort set here is kept for other tools and changes nothing in GitHub Copilot.",
   cursor:
     "Cursor runs every agent on the model you choose in its model picker, so a model or effort set here is kept for other tools and changes nothing in Cursor.",
-  "kiro-ide":
-    "Kiro IDE runs every agent on the model you choose in its model picker, so a model or effort set here is kept for other tools and changes nothing in Kiro IDE.",
   kiro:
     "Kiro CLI runs every agent on your session's model and effort, so an effort set here without a model is kept for other tools and changes nothing in Kiro CLI; a preset (minimal, balanced or thorough) sets the session's effort.",
 } as const;
@@ -107,7 +107,7 @@ function install(harness: string): string {
     "--from",
     join(DIST_RELEASE, harness),
     "--harness",
-    harness,
+    typedHarnessName(harness),
     "--mcp",
     "none",
     "--yes",
@@ -308,9 +308,10 @@ describe("t293 model policy resolution", () => {
       schemaVersion: 1,
       agents: { architect: { model: "raw/model", effort: "high" } },
     }, "architect", "judgment", "kiro-ide");
-    expect(ide.model).toBeUndefined();
-    expect(ide.effort).toBeUndefined();
-    expect(ide.unexpressed.sort()).toEqual(["effort", "model"]);
+    // Kiro takes one agent's own model and effort.
+    expect(ide.model).toBe("raw/model");
+    expect(ide.effort).toBe("high");
+    expect(ide.unexpressed).toEqual([]);
 
     const cursor = resolveModelPolicy({
       schemaVersion: 1,
@@ -548,6 +549,19 @@ describe("t293 config models CLI", () => {
     expect(noConfirm.status).toBe(2);
     expect(noConfirm.stdout).toContain("requires --yes");
 
+    // The reviewing sentence speaks of the medium baseline, so it stands under a
+    // medium row only, never under the effort a person raised it to.
+    const MEDIUM_BASELINE = "Review-only agents use the measured medium baseline";
+    const shippedShow = run([
+      "config",
+      "models",
+      "--project-dir",
+      project,
+      "--show",
+    ], project, runtimeEnv());
+    expect(shippedShow.status, shippedShow.stdout + shippedShow.stderr).toBe(0);
+    expect(shippedShow.stdout).toContain(`Reviewing (2 agents): sonnet / medium\n    ${MEDIUM_BASELINE}`);
+
     const applied = run([
       "config",
       "models",
@@ -579,6 +593,7 @@ describe("t293 config models CLI", () => {
       "All 14 agents inherit your session model and effort, except:",
     );
     expect(shown.stdout).toContain("Reviewing (2 agents): sonnet / xhigh");
+    expect(shown.stdout).not.toContain(MEDIUM_BASELINE);
     expect(shown.stdout).toContain(
       "Recorded override: group-dial; model shipped default, effort project.",
     );
@@ -849,7 +864,8 @@ describe("t293 config models CLI", () => {
     // Hooks find aidlc and bun, so nothing is left for the person to do.
     const ready = change("xhigh", hookPath(["aidlc", "bun"]));
     expect(ready.trimEnd().split("\n").at(-1)).toBe(
-      "  Recorded Reviewing effort xhigh in aidlc.settings.json. To undo: bun .claude/tools/aidlc.ts config models --reset --project --yes",
+      "  Recorded Reviewing effort xhigh in aidlc.settings.json. To undo: " +
+        withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --reset --project --yes"),
     );
     expect(ready).not.toContain("configured model policy");
     expect(ready).not.toContain("Outstanding actions:");
@@ -858,8 +874,9 @@ describe("t293 config models CLI", () => {
     expect(missing).not.toContain("configured model policy");
     expect(missing).toContain("Reviewing effort: xhigh -> max in aidlc.settings.json. To undo: ");
     expect(missing).toContain(
-      "Outstanding actions:\n  runtime/runtime-aidlc-missing: aidlc is absent from the non-interactive hook PATH - run `bun .claude/tools/aidlc.ts config runtime`",
+      "Outstanding actions:\n  runtime: aidlc is absent from the non-interactive hook PATH - run `bun .claude/tools/aidlc.ts config runtime`",
     );
+    expect(missing).not.toContain("runtime-aidlc-missing");
     // JSON and --quiet keep their one message.
     const json = JSON.parse(change("high", hookPath(["aidlc", "bun"]), ["--json"])) as { message: string };
     expect(json.message).toStartWith("configured model policy for ");
@@ -1155,8 +1172,8 @@ describe("t293 config models CLI", () => {
     expect(effort.stdout).not.toContain("from the next step");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  test("on Cursor, Kiro IDE and Kiro CLI a model request they cannot apply is kept and names their own picker", () => {
-    for (const harness of ["cursor", "kiro-ide", "kiro"] as const) {
+  test("on Cursor and Kiro CLI a model request they cannot apply is kept and names their own picker", () => {
+    for (const harness of ["cursor", "kiro"] as const) {
       const project = install(harness);
       const result = run([
         "config", "models", "--project-dir", project, "--project", "--agent", "developer", "--effort", "high", "--yes",
@@ -1587,6 +1604,40 @@ describe("t293 config models CLI", () => {
     expect(readFileSync(settingsPath, "utf-8")).toBe(newer);
     expect(`${failed.stdout}${failed.stderr}`).toContain("rollback was incomplete");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("config models --show uses singular when 1 grouped agent remains and plural for 2+", () => {
+    const project = install("claude");
+    const runModels = (...args: string[]) => run([
+      "config",
+      "models",
+      "--project-dir",
+      project,
+      ...args,
+    ], project, runtimeEnv());
+
+    const singleReviewer = runModels("--project", "--agent", "product-lead", "--effort", "high", "--yes");
+    expect(singleReviewer.status, singleReviewer.stdout + singleReviewer.stderr).toBe(0);
+    const shownReviewer = runModels("--show");
+    expect(shownReviewer.status, shownReviewer.stdout + shownReviewer.stderr).toBe(0);
+    expect(shownReviewer.stdout).toContain("Reviewing (1 agent): sonnet / medium");
+    expect(shownReviewer.stdout).toContain("product-lead: sonnet / high");
+    expect(shownReviewer.stdout).not.toContain("1 agents");
+
+    expect(runModels("--project", "--reset", "--yes").status).toBe(0);
+    for (const args of [
+      ["--project", "--writing-up-effort", "low", "--yes"],
+      ["--project", "--agent", "delivery", "--effort", "high", "--yes"],
+      ["--project", "--agent", "operations", "--effort", "medium", "--yes"],
+    ]) {
+      const applied = runModels(...args);
+      expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+    }
+    const shownWriter = runModels("--show");
+    expect(shownWriter.status, shownWriter.stdout + shownWriter.stderr).toBe(0);
+    expect(shownWriter.stdout).toContain("Writing up (1 agent): inherit / low");
+    expect(shownWriter.stdout).toContain("Reviewing (2 agents): sonnet / medium");
+    expect(shownWriter.stdout).not.toContain("1 agents");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
 describe("t293 doctor model policy advisory", () => {
@@ -1635,9 +1686,30 @@ describe("t293 doctor model policy advisory", () => {
     expect(check.fix).not.toContain("effort policy");
   });
 
-  test("doctor names the session where it sets every agent, and Kiro CLI carries the preset", () => {
+  test("config models --check on kiro-ide leaves a shared effort to the session, as doctor does", () => {
+    const check = (models: unknown) => {
+      const project = temp("aidlc-t293-check-kiro-ide-");
+      cpSync(join(DIST, "kiro-ide"), project, { recursive: true });
+      writeFileSync(projectSettingsPath(project), `${JSON.stringify({ schemaVersion: 1, models }, null, 2)}\n`);
+      return run(["config", "models", "--project-dir", project, "--check"], project, runtimeEnv());
+    };
+    const shared = check({ schemaVersion: 1, preset: "balanced", groups: { reviewing: { effort: "max" } } });
+    expect(shared.status, shared.stdout).toBe(0);
+    expect(shared.stdout).toContain("model policy is reflected on kiro");
+    // One agent's own model and effort are Kiro's: a file without them is drift.
+    const named = check({
+      schemaVersion: 1,
+      agents: { architect: { model: { "kiro-ide": "claude-sonnet-5.5" }, effort: "high" } },
+    });
+    expect(named.status).toBe(1);
+    expect(named.stdout).toContain("architect: model inherit != claude-sonnet-5.5");
+    expect(named.stdout).toContain("architect: effort inherit != high");
+    expect(named.stdout).not.toContain("not expressible");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("doctor names the session where a preset changes nothing, and Kiro CLI carries the preset", () => {
     // A preset recorded for the team (setup records none on these hosts) is
-    // not a problem to fix where the host cannot pin an agent's model or effort.
+    // not a problem to fix where a preset changes nothing.
     const preset = (project: string) => {
       const settings = projectSettingsPath(project);
       writeFileSync(settings, `${JSON.stringify({
@@ -1646,21 +1718,22 @@ describe("t293 doctor model policy advisory", () => {
       }, null, 2)}\n`);
       invalidateSettingsCache(settings);
     };
-    for (const [harness, product] of [
-      ["copilot", "GitHub Copilot"],
-      ["cursor", "Cursor"],
-      ["kiro-ide", "Kiro"],
+    // Kiro takes one agent's own model and effort, so its line says so.
+    for (const [harness, product, own] of [
+      ["copilot", "GitHub Copilot", ""],
+      ["cursor", "Cursor", ""],
+      ["kiro-ide", "Kiro", " unless a model or effort is set for that agent"],
     ] as const) {
       const project = temp(`aidlc-t293-doctor-session-${harness}-`);
       cpSync(join(DIST, harness), project, { recursive: true });
       expect(modelsPolicyCheck(project, true), harness).toEqual({
         pass: true,
-        label: `Models: every agent uses your ${product} session's model and effort`,
+        label: `Models: every agent uses your ${product} session's model and effort${own}`,
       });
       preset(project);
       expect(modelsPolicyCheck(project, true), harness).toEqual({
         pass: true,
-        label: `Models: every agent uses your ${product} session's model and effort; ` +
+        label: `Models: every agent uses your ${product} session's model and effort${own}; ` +
           "the recorded balanced preset does not apply here",
       });
     }
@@ -1719,10 +1792,43 @@ describe("t293 doctor model policy advisory", () => {
     const inert = "the recorded balanced preset does not apply here";
     expect(modelsPolicyCheck(hosts, true)).toEqual({
       pass: true,
-      label: `Models: every agent uses your Kiro session's model and effort; ${inert}; ` +
+      label: `Models: every agent uses your Kiro session's model and effort unless a model or effort is set for that agent; ${inert}; ` +
         `every agent uses your Cursor session's model and effort; ${inert}`,
     });
   });
+
+  test("config models --check on GitHub Copilot leaves a shared effort to the session, as doctor does", () => {
+    const check = (models: unknown, extra: string[] = []) => {
+      const project = temp("aidlc-t293-check-copilot-");
+      cpSync(join(DIST, "copilot"), project, { recursive: true });
+      writeFileSync(projectSettingsPath(project), `${JSON.stringify({ schemaVersion: 1, models }, null, 2)}\n`);
+      return run(["config", "models", "--project-dir", project, "--check", ...extra], project, runtimeEnv());
+    };
+    const policy = { schemaVersion: 1, preset: "balanced", groups: { reviewing: { effort: "max" } } };
+    // The session sets every agent here, so a clean check names it, as doctor
+    // does, rather than calling the recorded policy reflected.
+    const sessionLine = "every agent uses your GitHub Copilot session's model and effort; " +
+      "the recorded balanced preset does not apply here";
+    const shared = check(policy);
+    expect(shared.status, shared.stdout).toBe(0);
+    expect(shared.stdout).toContain(sessionLine);
+    expect(shared.stdout).not.toContain("reflected");
+    const json = check(policy, ["--json"]);
+    expect(json.status, json.stdout).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual(expect.objectContaining({
+      ok: true,
+      message: sessionLine,
+      data: { harness: "copilot", drift: [] },
+    }));
+    // A model recorded for Copilot by name is still drift there; its effort is not.
+    const named = check({
+      schemaVersion: 1,
+      agents: { architect: { model: { copilot: "vendor/raw" }, effort: "high" } },
+    });
+    expect(named.status).toBe(1);
+    expect(named.stdout).toContain("architect: model policy is not expressible on copilot");
+    expect(named.stdout).not.toContain("architect: effort");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("the host names messages use match each shipped harness", () => {
     // The names are fixed in the tools so a project file cannot change them;
@@ -1745,6 +1851,44 @@ describe("t293 doctor model policy advisory", () => {
       ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"],
     );
   });
+
+  test("config models --check on Cursor leaves a shared effort to the session, as doctor does", () => {
+    const check = (models: unknown, ...extra: string[]) => {
+      const project = temp("aidlc-t293-check-cursor-");
+      cpSync(join(DIST, "cursor"), project, { recursive: true });
+      writeFileSync(projectSettingsPath(project), `${JSON.stringify({ schemaVersion: 1, models }, null, 2)}\n`);
+      return run(["config", "models", "--project-dir", project, "--check", ...extra], project, runtimeEnv());
+    };
+    const policy = { schemaVersion: 1, preset: "balanced", groups: { reviewing: { effort: "max" } } };
+    // Nothing recorded applies on Cursor, so a clean check names the session,
+    // in doctor's words, rather than calling the policy reflected.
+    const session = "every agent uses your Cursor session's model and effort; " +
+      "the recorded balanced preset does not apply here";
+    const shared = check(policy);
+    expect(shared.status, shared.stdout).toBe(0);
+    expect(shared.stdout).toContain(session);
+    expect(shared.stdout).not.toContain("model policy is reflected");
+    const agentEffort = check({ schemaVersion: 1, agents: { architect: { effort: "high" } } });
+    expect(agentEffort.status, agentEffort.stdout).toBe(0);
+    expect(agentEffort.stdout).toContain(
+      "every agent uses your Cursor session's model and effort; the recorded policy does not apply here",
+    );
+    const json = check(policy, "--json");
+    expect(json.status, json.stdout).toBe(0);
+    expect(JSON.parse(json.stdout)).toEqual(expect.objectContaining({
+      ok: true,
+      message: session,
+      data: { harness: "cursor", drift: [] },
+    }));
+    // A model recorded for Cursor by name is still drift there; its effort is not.
+    const named = check({
+      schemaVersion: 1,
+      agents: { architect: { model: { cursor: "vendor/raw" }, effort: "high" } },
+    });
+    expect(named.status).toBe(1);
+    expect(named.stdout).toContain("architect: model policy is not expressible on cursor");
+    expect(named.stdout).not.toContain("architect: effort");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
 describe("t293 projection application", () => {

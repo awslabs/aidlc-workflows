@@ -41,6 +41,7 @@ import {
   setupTuiProject,
 } from "../harness/tui-fixtures.ts";
 import { resolveTuiRuntime, tuiUnavailableReason } from "../harness/tui-runtime.ts";
+import { kiroCliV2Args } from "../harness/kiro-cli-launch.ts";
 
 function completedStartupProbe<T extends { error?: Error }>(result: T): T {
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") throw result.error;
@@ -149,6 +150,7 @@ describe("t-tui-kiro-bugfix-scope (brownfield bugfix journey, numbered-prose gat
             "--",
             "kiro-cli",
             "chat",
+            ...kiroCliV2Args(),
             "--trust-all-tools",
           ]).rc,
         ).toBe(0);
@@ -169,7 +171,7 @@ describe("t-tui-kiro-bugfix-scope (brownfield bugfix journey, numbered-prose gat
         const deadline = Date.now() + remainingWorkMs();
         let answers = 0;
         // bugfix turns learnings off, so approvals come with no learning response.
-        const answerState = createKiroNumberedProseAnswerState({ learnings: false });
+        const answerState = createKiroNumberedProseAnswerState();
         while (Date.now() < deadline) {
           if (completedCount(sandbox) >= 5) break;
           if (!waitFor(session, IDLE_PATTERN, remainingWorkMs(), 1500)) continue;

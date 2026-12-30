@@ -2,6 +2,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { HarnessManifest } from "../../scripts/manifest-types.ts";
+import { CONDUCTOR_SKILL_FILES } from "./conductor-skill.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HARNESS_ROOT = join(REPO_ROOT, "harness");
@@ -28,6 +29,7 @@ type HarnessCapabilities = {
   plugin: {
     kind: "store" | "kiro" | "kiro-ide" | "cursor";
     manifestDir: string;
+    marketplaceDir: string;
     wiringFile: string | null;
   };
   memoryInclude:
@@ -55,11 +57,12 @@ const HARNESS_CAPABILITIES = {
       dist: ".claude/CLAUDE.md",
       harnessDist: ".claude/CLAUDE.md",
     },
-    rootFiles: [".gitignore", ".mcp.json"],
+    rootFiles: [".gitattributes", ".gitignore", ".mcp.json"],
     skillsRoot: ".claude/skills",
     plugin: {
       kind: "store",
       manifestDir: ".claude-plugin",
+      marketplaceDir: ".claude-plugin",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "claude-import",
@@ -75,11 +78,12 @@ const HARNESS_CAPABILITIES = {
       dist: "AGENTS.md",
       harnessDist: ".codex/onboarding.md",
     },
-    rootFiles: [".gitignore", "AGENTS.md"],
+    rootFiles: [".gitattributes", ".gitignore", "AGENTS.md"],
     skillsRoot: ".agents/skills",
     plugin: {
       kind: "store",
       manifestDir: ".codex-plugin",
+      marketplaceDir: ".agents/plugins",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "codex-engine",
@@ -95,11 +99,12 @@ const HARNESS_CAPABILITIES = {
       dist: "AGENTS.md",
       harnessDist: "AGENTS.md",
     },
-    rootFiles: [".gitignore", ".vscode/settings.json", "AGENTS.md"],
+    rootFiles: [".gitattributes", ".gitignore", ".vscode/settings.json", "AGENTS.md"],
     skillsRoot: ".github/skills",
     plugin: {
       kind: "store",
       manifestDir: ".plugin",
+      marketplaceDir: ".plugin",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "copilot-agents-md",
@@ -115,11 +120,12 @@ const HARNESS_CAPABILITIES = {
       dist: "AGENTS.md",
       harnessDist: ".cursor/rules/aidlc-onboarding.mdc",
     },
-    rootFiles: [".gitignore", "AGENTS.md", "install.ts"],
+    rootFiles: [".gitattributes", ".gitignore", "AGENTS.md", "install.ts"],
     skillsRoot: ".cursor/skills",
     plugin: {
       kind: "cursor",
       manifestDir: ".cursor-plugin",
+      marketplaceDir: ".cursor-plugin",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "cursor-rule",
@@ -140,6 +146,7 @@ const HARNESS_CAPABILITIES = {
     plugin: {
       kind: "kiro-ide",
       manifestDir: ".kiro-plugin",
+      marketplaceDir: ".kiro-plugin",
       wiringFile: ".kiro/hooks/aidlc-test-pro-compose.json",
     },
     memoryInclude: "kiro-steering",
@@ -160,6 +167,7 @@ const HARNESS_CAPABILITIES = {
     plugin: {
       kind: "kiro",
       manifestDir: ".kiro-plugin",
+      marketplaceDir: ".kiro-plugin",
       wiringFile: null,
     },
     memoryInclude: "kiro-resources",
@@ -175,11 +183,12 @@ const HARNESS_CAPABILITIES = {
       dist: "AGENTS.md",
       harnessDist: ".aidlc/onboarding.md",
     },
-    rootFiles: [".gitignore", "AGENTS.md", "opencode.json"],
+    rootFiles: [".gitattributes", ".gitignore", "AGENTS.md", "opencode.json"],
     skillsRoot: ".aidlc/skills",
     plugin: {
       kind: "store",
       manifestDir: ".opencode-plugin",
+      marketplaceDir: ".opencode-plugin",
       wiringFile: "hooks/hooks.json",
     },
     memoryInclude: "opencode-instructions",
@@ -300,13 +309,21 @@ function validateManifest(
   ) {
     fail(name, "memoryInclude does not agree with manifest-owned include surfaces");
   }
+  const skillFiles = (CONDUCTOR_SKILL_FILES as Record<string, readonly string[] | undefined>)[name];
+  if (skillFiles?.[0] !== "SKILL.md") fail(name, "CONDUCTOR_SKILL_FILES has no entry starting with SKILL.md");
+  for (const file of skillFiles.slice(1)) {
+    if (!manifest.harnessFiles.some((entry) => entry.dst === `skills/aidlc/${file}`)) {
+      fail(name, `CONDUCTOR_SKILL_FILES names ${file}, which the manifest does not ship`);
+    }
+  }
   if (manifestGrantsIdeAgentTools(manifest) !== capabilities.ideAgentTools) {
     fail(name, "ideAgentTools does not agree with manifest agent tools grants");
   }
   if (
     manifest.plugin &&
     (manifest.plugin.kind !== capabilities.plugin.kind ||
-      manifest.plugin.manifestDir !== capabilities.plugin.manifestDir)
+      manifest.plugin.manifestDir !== capabilities.plugin.manifestDir ||
+      (manifest.plugin.marketplaceDir ?? manifest.plugin.manifestDir) !== capabilities.plugin.marketplaceDir)
   ) {
     fail(name, "plugin metadata does not agree with the manifest plugin block");
   }

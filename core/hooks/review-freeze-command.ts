@@ -1,9 +1,24 @@
-import { statSync } from "node:fs";
+import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 // The file-writing tools whose targets the freeze inspects. Read-only tools
 // never invalidate a receipt.
 const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
+// Whether the backslash at `at` escapes the next character in POSIX shell:
+// anywhere outside single quotes, but inside "..." only before $ ` " \ and a
+// newline, so a quoted Windows path keeps its separators.
+export function posixBackslashEscapes(
+  text: string,
+  at: number,
+  quote: "'" | '"' | null,
+): boolean {
+  return (
+    text[at] === "\\" &&
+    quote !== "'" &&
+    (quote !== '"' || '$`"\\\n'.includes(text[at + 1] ?? ""))
+  );
+}
 
 function shellWords(command: string): string[] {
   const words: string[] = [];
@@ -24,15 +39,7 @@ function shellWords(command: string): string[] {
       escaped = false;
       continue;
     }
-    if (
-      ch === "\\" &&
-      quote === '"' &&
-      !'$`"\\\n'.includes(command[i + 1] ?? "")
-    ) {
-      word += ch;
-      continue;
-    }
-    if (ch === "\\" && quote !== "'") {
+    if (posixBackslashEscapes(command, i, quote)) {
       escaped = true;
       wordStarted = true;
       continue;
@@ -80,14 +87,7 @@ function shellCommandSegments(command: string): string[] {
       escaped = false;
       continue;
     }
-    if (
-      ch === "\\" &&
-      quote === '"' &&
-      !'$`"\\\n'.includes(command[i + 1] ?? "")
-    ) {
-      continue;
-    }
-    if (ch === "\\" && quote !== "'") {
+    if (posixBackslashEscapes(command, i, quote)) {
       escaped = true;
       continue;
     }
@@ -151,7 +151,22 @@ interface WrapperOptionSpec {
 
 interface ShellInvocationParseState {
   executableResolutionChanged: boolean;
+  // Collects the names of the variables the command is handed, when asked for.
+  variables?: string[];
 }
+
+// ripgrep's options that take a value, by long name and by short letter. A
+// word written apart after one of them is its value, never another option.
+export const RG_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  "--after-context", "--before-context", "--color", "--colors", "--context",
+  "--context-separator", "--dfa-size-limit", "--encoding", "--engine",
+  "--field-context-separator", "--field-match-separator", "--file", "--generate",
+  "--glob", "--hostname-bin", "--hyperlink-format", "--iglob", "--ignore-file",
+  "--max-columns", "--max-count", "--max-depth", "--max-filesize", "--path-separator",
+  "--pre", "--pre-glob", "--regex-size-limit", "--regexp", "--replace", "--sort",
+  "--sortr", "--threads", "--type", "--type-add", "--type-clear", "--type-not",
+]);
+export const RG_SHORT_VALUE_OPTIONS = "ABCEMdefgjmrtT";
 
 function changesExecutableResolution(name: string): boolean {
   return /^(?:PATH|PATHEXT)$/i.test(name);
@@ -240,6 +255,7 @@ function shellInvocation(
       if (changesExecutableResolution(match[1])) {
         state.executableResolutionChanged = true;
       }
+      state.variables?.push(match[1]);
       index++;
     }
   };
@@ -564,6 +580,26 @@ export function shellCommandAltersExecutableResolution(command: string): boolean
   return false;
 }
 
+// Each command of a shell line that is handed variables on its own command
+// line (`NAME=value cmd`, `env NAME=value cmd`), with their names. A variable a
+// separate `export` sets, or the shell already holds, is not on the line.
+export function shellCommandVariables(
+  command: string,
+): { invocation: ShellInvocationDetails; variables: string[] }[] {
+  const handed: { invocation: ShellInvocationDetails; variables: string[] }[] = [];
+  for (const segment of shellCommandSegments(command)) {
+    const state: ShellInvocationParseState = {
+      executableResolutionChanged: false,
+      variables: [],
+    };
+    const invocation = shellInvocation(shellWords(segment), 0, false, [], state);
+    if (invocation && state.variables?.length) {
+      handed.push({ invocation, variables: state.variables });
+    }
+  }
+  return handed;
+}
+
 export function shellCommandInvocations(command: string): ShellInvocation[] {
   return shellCommandInvocationDetails(command).map(
     ({
@@ -589,17 +625,7 @@ function shellWordAt(command: string, start: number): { word: string; end: numbe
       escaped = false;
       continue;
     }
-    // Same double-quote rule as shellWords: inside "..." a backslash escapes
-    // only $ ` " \ and newline, so a quoted Windows path keeps its separators.
-    if (
-      ch === "\\" &&
-      quote === '"' &&
-      !'$`"\\\n'.includes(command[i + 1] ?? "")
-    ) {
-      word += ch;
-      continue;
-    }
-    if (ch === "\\" && quote !== "'") {
+    if (posixBackslashEscapes(command, i, quote)) {
       escaped = true;
       continue;
     }
@@ -689,6 +715,35 @@ function parseShellArgs(
   }
 
   return { operands, options, optionValues };
+}
+
+// BSD sed (the one macOS ships) takes -i's backup suffix as its own word:
+// `sed -i '' <expression> <file>`, `sed -Ei .bak ...`. GNU sed takes only an
+// attached suffix. The index of that word when -i ends its cluster and the
+// next word is empty or starts with a dot. BSD sed stops reading options at
+// the first operand or `--`, so the scan does too.
+function bsdSedSuffixIndex(args: string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--" || arg === "-" || !arg.startsWith("-")) return undefined;
+    if (arg.startsWith("--")) {
+      if (["--expression", "--file", "--line-length"].includes(arg)) i++;
+      continue;
+    }
+    for (let j = 1; j < arg.length; j++) {
+      // -e, -f and -l take the rest of the cluster, or the next word.
+      if ("efl".includes(arg[j])) {
+        if (j === arg.length - 1) i++;
+        break;
+      }
+      if (arg[j] !== "i") continue;
+      // GNU reads the rest of the cluster as -i's suffix.
+      if (j < arg.length - 1) break;
+      const next = args[i + 1];
+      if (next !== undefined && (next === "" || next.startsWith("."))) return i + 1;
+    }
+  }
+  return undefined;
 }
 
 function findTraversalRoots(args: string[]): string[] {
@@ -1304,6 +1359,10 @@ interface PowerShellCommand {
   name: string | null;
   args: CmdletArg[];
   piped: boolean;
+  // Every word, the name's too, as read.
+  words: PowerShellWord[];
+  // Run through the & call operator.
+  call: boolean;
 }
 
 // This reader answers what a command line may write, so it reads every line
@@ -1354,6 +1413,8 @@ function readPowerShell(
         name: named ? shellExecutableName(first.arg.values[0]) : null,
         args: named ? rest.map((word) => word.arg) : [],
         piped,
+        words,
+        call,
       });
     }
     words = [];
@@ -1452,6 +1513,61 @@ function readPowerShell(
   return { commands, redirects };
 }
 
+/** One command a PowerShell line runs, read as readPowerShell reads it. */
+export interface PowerShellCommandWords {
+  /** The name PowerShell runs, lower case without folder or .exe (shellExecutableName); null for an expression. */
+  name: string | null;
+  /** The words after the name, or every word of an expression: a parameter as -Name, each array value its own word. */
+  words: string[];
+  /** Some word holds a variable or a group, so the command runs on what PowerShell computes. */
+  computed: boolean;
+  /** The line calls (& or .) a command whose name PowerShell computes. */
+  dynamic: boolean;
+  /** The command reads the output of the command before it through a pipe. */
+  piped: boolean;
+}
+
+/**
+ * The commands of a PowerShell command line, with the commands its groups and
+ * script blocks hold after them. Groups nested deeper than eight read as one
+ * dynamic command.
+ */
+export function powerShellCommandWords(command: string, depth = 0): PowerShellCommandWords[] {
+  if (depth > 8) return [{ name: null, words: [], computed: true, dynamic: true, piped: false }];
+  const nested: string[] = [];
+  const out: PowerShellCommandWords[] = [];
+  const texts = (words: PowerShellWord[]): string[] =>
+    words.flatMap(({ arg }) => arg.parameter === undefined ? arg.values : [`-${arg.parameter}`, ...arg.values]);
+  for (const { name, words, call, piped } of readPowerShell(command, nested).commands) {
+    const computed = words.some((word) => word.computed);
+    // `. <command>` dot-sources the command after the dot.
+    // A script block written out is not a computed name: its commands are
+    // read with the groups below.
+    const block = (word: PowerShellWord | undefined): boolean => /^\{/.test(word?.arg.values[0] ?? "");
+    const [dot, target] = words;
+    if (name === null && !call && dot?.bare && dot.arg.parameter === undefined && dot.arg.values.join() === "." && target) {
+      const named = target.arg.parameter === undefined && target.arg.values.length === 1 && !target.computed;
+      out.push({
+        name: named ? shellExecutableName(target.arg.values[0]) : null,
+        words: texts(words.slice(named ? 2 : 1)),
+        computed,
+        dynamic: !named && !block(target),
+        piped,
+      });
+      continue;
+    }
+    out.push({
+      name,
+      words: texts(name === null ? words : words.slice(1)),
+      computed,
+      dynamic: name === null && call && !block(words[0]),
+      piped,
+    });
+  }
+  for (const inner of nested) out.push(...powerShellCommandWords(inner, depth + 1));
+  return out;
+}
+
 // PowerShell aliases of the commands shellWriteTargets reads. Aliases that
 // share a name with a native program (cp, mv, rm, tee) keep the native
 // reading unless the arguments are PowerShell's (see powerShellCommandName).
@@ -1465,6 +1581,15 @@ const POWERSHELL_ALIASES: Record<string, string> = {
   si: "set-item",
   tee: "tee-object",
 };
+
+// A cmdlet whose every written path cmdletWriteTargets binds (New-Item,
+// Set-Content, Out-File, ...), named in full or by an alias PowerShell gives no
+// native program: PowerShell 7 runs sc.exe for `sc`.
+export function powerShellPathBoundWriter(name: string): boolean {
+  const command = name.toLowerCase();
+  if (command === "sc") return false;
+  return Object.hasOwn(CMDLET_WRITES, Object.hasOwn(POWERSHELL_ALIASES, command) ? POWERSHELL_ALIASES[command] : command);
+}
 
 function powerShellCommandName(name: string, args: CmdletArg[]): string {
   if (Object.hasOwn(POWERSHELL_ALIASES, name)) return POWERSHELL_ALIASES[name];
@@ -1511,7 +1636,7 @@ const MAX_SHELL_ROOTS = 64;
 // The directories a bare `cd` or a leading `~` or $HOME names: HOME, else the
 // OS home. PowerShell on Windows takes them from its user profile instead
 // (USERPROFILE, or HOMEDRIVE and HOMEPATH), never from HOME.
-function shellHomes(powerShell: boolean): string[] {
+export function shellHomes(powerShell: boolean): string[] {
   if (!powerShell || process.platform !== "win32") return [resolve(process.env.HOME || homedir())];
   const homes = [process.env.USERPROFILE || homedir()];
   if (process.env.HOMEDRIVE && process.env.HOMEPATH) homes.push(process.env.HOMEDRIVE + process.env.HOMEPATH);
@@ -1724,6 +1849,66 @@ function powerShellLocationChanges(command: string, depth: number): Array<string
   return out;
 }
 
+// The table the traceability check's write mode writes, however the engine is
+// run (`engine sensor-traceability` or its script): its --output-path.
+function traceabilityTableWrite(args: readonly string[]): string | undefined {
+  const at = args.findIndex((arg) => arg === "sensor-traceability" || /(?:^|[\\/])aidlc-sensor-traceability\.ts$/.test(arg));
+  if (at === -1 || !args.includes("--write-upstream")) return undefined;
+  for (let i = at + 1; i < args.length; i++) {
+    if (args[i] === "--output-path") return args[i + 1];
+    if (args[i].startsWith("--output-path=")) return args[i].slice("--output-path=".length);
+  }
+  return undefined;
+}
+
+/**
+ * The folder a command line's first command moves the shell to from `cwd`,
+ * and the rest of the line, which runs there: `cd <folder>` (read as
+ * PowerShell, any of its location changes, bound as powerShellLocationChanges
+ * binds them) joined to the rest by `&&`, `;` or a newline. Null unless the
+ * folder is certain: one literal absolute operand with no glob, `.` or `..`
+ * part, naming a folder that exists and can be entered now (so after a `;` the
+ * rest runs there too). On Windows the folder names the drive `cwd` is on, in
+ * either case: cmd.exe's `cd` never changes the drive. Git Bash, the POSIX
+ * shell there, names drive C `/c`, so a POSIX `/c/x` is read as `C:/x`, and
+ * any other `/x` is under Git Bash's own root. A group, subshell, redirect,
+ * variable, option or wrapper on the move is not followed, nor is a line whose
+ * whitespace or continuations the lexer decodes differently from the shell.
+ */
+export function leadingDirectoryChange(
+  command: string,
+  cwd: string,
+  shell: CommandShell = "posix",
+): { dir: string; rest: string } | null {
+  if (/[^\S \t\n]/u.test(command) || command.includes("\\\n")) return null;
+  const [first] = shellCommandSegments(command);
+  const joint = /^(?:&&|;|\n)/.exec(command.slice(first.length))?.[0];
+  const rest = command.slice(first.length + (joint?.length ?? 0));
+  if (joint === undefined || rest.trim() === "" || /[()<>{}[\]*?$`]/.test(first)) return null;
+  const [name = "", ...args] = shellWords(first);
+  const move = name === "cd" && args.length === (args[0] === "--" ? 2 : 1) ? directoryChange(name, args) : "unknown";
+  const operands = shell === "powershell"
+    ? Object.hasOwn(POWERSHELL_LOCATION_COMMANDS, name.toLowerCase()) ? powerShellLocationChanges(first, 0) : []
+    : typeof move === "object" ? [move.operand] : [];
+  const written = operands.length === 1 ? operands[0] : null;
+  const operand = process.platform === "win32" && shell !== "powershell"
+    ? written?.replace(/^\/([A-Za-z])(?:\/|$)/, (_, drive: string) => `${drive.toUpperCase()}:/`) ?? null
+    : written;
+  if (
+    typeof operand !== "string" || !isAbsolute(operand) ||
+    operand.split(/[\\/]+/).some((part) => part === "." || part === "..") ||
+    (process.platform === "win32" &&
+      !(/^[A-Za-z]:[\\/]/.test(operand) && operand[0].toLowerCase() === resolve(cwd)[0].toLowerCase()))
+  ) return null;
+  const dir = resolve(operand);
+  try {
+    accessSync(dir, constants.X_OK);
+    return statSync(dir).isDirectory() ? { dir, rest } : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Concrete filesystem targets of a mutation-capable shell command. A relative
  * target is resolved from each directory `shellDirectoryRoots` collects, so
@@ -1733,6 +1918,266 @@ function powerShellLocationChanges(command: string, depth: number): Array<string
  * words resolution drops ($VAR, globs). A command `shell` names as
  * PowerShell is read as PowerShell (see readPowerShell).
  */
+// The heredoc whose `<<` (not `<<<`) is at `index`, which the caller read
+// outside quotes: where the operator and its delimiter word end, the header
+// line's newline, the body, and where the terminator line starts (the
+// command's end when no line ends the body). Null when no delimiter word or no
+// body line follows. Runtime integrity and heredocReading read the same spans.
+export function heredocAt(command: string, index: number): {
+  operatorEnd: number;
+  newline: number;
+  body: string;
+  bodyEnd: number;
+  quoted: boolean;
+  tabs: boolean;
+} | null {
+  if (!command.startsWith("<<", index) || command[index + 2] === "<") return null;
+  const here = /^<<(-)?[ \t]*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))/.exec(command.slice(index));
+  if (!here) return null;
+  const delimiter = here[2] ?? here[3] ?? here[4];
+  const operatorEnd = index + here[0].length;
+  const newline = command.indexOf("\n", operatorEnd);
+  if (newline < 0) return null;
+  let end = newline + 1;
+  while (end < command.length) {
+    const nextLine = command.indexOf("\n", end);
+    const lineEnd = nextLine < 0 ? command.length : nextLine;
+    const line = command.slice(end, lineEnd).replace(/\r$/, "");
+    if ((here[1] ? line.replace(/^\t+/, "") : line) === delimiter) break;
+    end = nextLine < 0 ? command.length : nextLine + 1;
+  }
+  return {
+    operatorEnd, newline, body: command.slice(newline + 1, end), bodyEnd: end, quoted: here[4] === undefined, tabs: here[1] === "-",
+  };
+}
+
+// Limit stdin consumers to this command and its downstream pipeline, excluding
+// earlier/later independent commands. Redirection filenames are not script argv.
+export function heredocPipeline(header: string, herePosition: number): { raw: string; execution: string } {
+  let quote = "";
+  let start = 0;
+  let end = header.length;
+  const redirects: Array<[number, number]> = [];
+  for (let index = 0; index < header.length; index++) {
+    const ch = header[index];
+    if (ch === "\\" && quote !== "'") { index++; continue; }
+    if (quote) { if (ch === quote) quote = ""; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    const redirect = /^(?:\d*)?(?:>>?|<|&>)(?:&)?[ \t]*/.exec(header.slice(index));
+    if (redirect && (ch === "<" || ch === ">" || ch === "&" ||
+      index === 0 || /\s|[;|&]/.test(header[index - 1]))) {
+      const begin = index;
+      index += redirect[0].length;
+      let targetQuote = "";
+      while (index < header.length) {
+        const current = header[index];
+        if (current === "\\" && targetQuote !== "'") { index += 2; continue; }
+        if (targetQuote) {
+          if (current === targetQuote) targetQuote = "";
+        } else if (current === "'" || current === '"') targetQuote = current;
+        else if (/\s|[;|&<>]/.test(current)) break;
+        index++;
+      }
+      redirects.push([begin, index]);
+      index--;
+      continue;
+    }
+    if (!";|&\n".includes(ch)) continue;
+    const pair = header.slice(index, index + 2);
+    const width = ["&&", "||", "|&"].includes(pair) ? 2 : 1;
+    if (index < herePosition) start = index + width;
+    else if (ch !== "|" || pair === "||") { end = index; break; }
+    index += width - 1;
+  }
+  const execution = header.split("");
+  for (const [begin, after] of redirects) {
+    for (let index = begin; index < after; index++) execution[index] = " ";
+  }
+  return { raw: header.slice(start, end), execution: execution.slice(start, end).join("") };
+}
+
+// The command as the shell reads it, with each heredoc that is only data
+// blanked (its operator and delimiter word, its body and its terminator line;
+// newlines kept), and the patches it read: the shell lexer has no heredoc, and
+// reads each body line as a command. A heredoc is data when its pipeline is one
+// or more unwrapped commands spelled exactly `cat` or `tee`, or exactly one
+// `apply_patch` or `applypatch` with no operand (its body is then the patch;
+// with an operand the binary reads that instead), and the shell expands nothing
+// in its body (a quoted delimiter, or a body with no `$`, backtick or
+// backslash). Anything else returns the command as written, with no patch: any
+// other heredoc, an expansion, a glob, a bracket, brace or parenthesis outside a
+// body (arithmetic and subscripts read `<<` as a shift), an assignment in the
+// heredoc's pipeline, a carriage return, a line continuation, a quote in a
+// comment, a `<<` it cannot span, whose delimiter word holds a backslash or runs
+// into the next word, a second `<<`, a pipe, `&` or `\` ending the header line,
+// a quote open at its end, or a body no line ends.
+export function heredocReading(command: string): { text: string; patches: string[] } {
+  const unchanged = { text: command, patches: [] };
+  if (!command.includes("<<") || command.includes("\r")) return unchanged;
+  const spans: Array<[number, number]> = [];
+  const patches: string[] = [];
+  let pending: { at: number; operatorEnd: number; newline: number; bodyEnd: number } | null = null;
+  let lineStart = 0;
+  let escaped = -1;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === "\\") {
+      // A line continuation joins the next line to this one before the shell
+      // reads a comment or a heredoc there.
+      if (command[i + 1] === "\n") return unchanged;
+      escaped = ++i;
+      continue;
+    }
+    if (ch === "`" || ch === "$") return unchanged;
+    if (ch === '"') {
+      quote = quote === '"' ? null : '"';
+      continue;
+    }
+    if (quote === '"') continue;
+    if (ch === "'") {
+      quote = "'";
+      continue;
+    }
+    if (ch === "#" && (i === 0 || (escaped !== i - 1 && /[ \t\n;&|]/.test(command[i - 1])))) {
+      const end = command.indexOf("\n", i);
+      if (/['"]/.test(command.slice(i, end < 0 ? command.length : end))) return unchanged;
+      if (end < 0) break;
+      i = end - 1;
+      continue;
+    }
+    if ("(){}[]*?".includes(ch)) return unchanged;
+    if (ch === "\n") {
+      if (pending !== null) {
+        if (i !== pending.newline) return unchanged;
+        const after = command.indexOf("\n", pending.bodyEnd);
+        const end = after < 0 ? command.length : after;
+        spans.push([pending.at, pending.operatorEnd], [pending.newline + 1, end]);
+        pending = null;
+        i = end;
+      }
+      lineStart = i + 1;
+      continue;
+    }
+    if (ch !== "<" || command[i + 1] !== "<") continue;
+    if (command[i + 2] === "<") {
+      i += 2;
+      continue;
+    }
+    const heredoc = heredocAt(command, i);
+    if (
+      pending !== null || heredoc === null || heredoc.bodyEnd >= command.length ||
+      command.slice(i, heredoc.operatorEnd).includes("\\")
+    ) return unchanged;
+    const rest = command.slice(heredoc.operatorEnd, heredoc.newline);
+    if (!/^(?:$|[ \t;&|<>])/.test(rest) || rest.includes("<<") || /[|&\\][ \t]*$/.test(rest)) return unchanged;
+    const pipeline = heredocPipeline(command.slice(lineStart, i) + rest, i - lineStart);
+    if (/[(){}$`=]/.test(pipeline.raw)) return unchanged;
+    const calls = shellCommandInvocationDetails(pipeline.execution);
+    const literal = (call: ShellInvocationDetails, names: string[]): boolean =>
+      names.includes(call.name) && (call.executable ?? call.name) === call.name &&
+      !call.ambiguous && !call.launchers?.length && !call.dataDriven && !call.executableResolutionChanged;
+    // With its input redirected the binary reads that, never this heredoc.
+    const patch = calls.length === 1 && literal(calls[0], ["apply_patch", "applypatch"]) && calls[0].args.length === 0 &&
+      !pipeline.raw.includes("<");
+    if (
+      !(patch || (calls.length > 0 && calls.every((call) => literal(call, ["cat", "tee"])))) ||
+      (!heredoc.quoted && /[$`\\]/.test(heredoc.body))
+    ) return unchanged;
+    if (patch) patches.push(heredoc.tabs ? heredoc.body.replace(/^\t+/gm, "") : heredoc.body);
+    pending = { at: i, ...heredoc };
+    i = heredoc.operatorEnd - 1;
+  }
+  if (pending !== null || quote !== null) return unchanged;
+  let text = command;
+  for (const [start, end] of spans) {
+    text = text.slice(0, start) + text.slice(start, end).replace(/[^\n]/g, " ") + text.slice(end);
+  }
+  return { text, patches };
+}
+
+// The files a patch names, in the order and with the lines every apply_patch
+// reader takes them: each `*** Add|Update|Delete File:` line, then each
+// `*** Move to:` line, the path trimmed (a CRLF patch reads the same) and kept
+// when empty, with the line's offset. The adapters read their own tool's patch
+// with it, and the shell reading below.
+export function patchTargets(patch: string): Array<{ kind: "Add" | "Update" | "Delete" | "Move"; path: string; at: number }> {
+  const out: Array<{ kind: "Add" | "Update" | "Delete" | "Move"; path: string; at: number }> = [];
+  for (const match of patch.matchAll(/^\*\*\* (Add|Update|Delete) File: (.+)$/gm)) {
+    out.push({ kind: match[1] as "Add" | "Update" | "Delete", path: match[2].trim(), at: match.index ?? 0 });
+  }
+  for (const match of patch.matchAll(/^\*\*\* Move to: (.+)$/gm)) {
+    out.push({ kind: "Move", path: match[1].trim(), at: match.index ?? 0 });
+  }
+  return out;
+}
+
+// Codex's own binary in its patch mode, which is what its apply_patch command
+// runs (on Windows, apply_patch.bat): the flag is its first word and the patch
+// its operand, as apply_patch's operand is.
+const CODEX_PATCH_FLAG = "--codex-run-as-apply-patch";
+export function codexPatchMode(invocation: { name: string; args: string[] }): boolean {
+  return invocation.name === "codex" && invocation.args[0] === CODEX_PATCH_FLAG;
+}
+// The patch mode given an operand the reader cannot see (a variable, a
+// substitution, a PowerShell expression), read on the text, since a quote
+// inside the patch can turn the lexer's words over; so the same words inside a
+// quoted argument (a search for them) read as one too. With no operand the
+// binary writes nothing.
+const CODEX_UNSEEN_PATCH = /codex(?:\.exe)?['"]?[ \t]+--codex-run-as-apply-patch[ \t]+["']?[$`(]/i;
+
+// A patch handed to apply_patch in the shell names its files as written, never
+// as shell words (`routes/$id.tsx`), and the binary takes its file lines
+// indented too.
+export function shellPatchPaths(patch: string, cwd: string): string[] {
+  return patchTargets(patch.replace(/^[ \t]+(?=\*\*\* )/gm, ""))
+    .filter(({ path }) => path.length > 0)
+    .map(({ path }) => resolve(cwd, path));
+}
+
+// The files the patches a POSIX command hands apply_patch write (in a heredoc,
+// or as its operand: an operand with no file line names none), from each folder
+// the command can be in.
+export function shellPatchTargets(command: string, cwd = process.cwd()): string[] {
+  const { text, patches } = heredocReading(command);
+  const operands = shellCommandInvocationDetails(text).flatMap((invocation) =>
+    invocation.name === "apply_patch" || invocation.name === "applypatch"
+      ? invocation.args
+      : codexPatchMode(invocation)
+      ? invocation.args.slice(1)
+      : []
+  );
+  if (patches.length + operands.length === 0) return [];
+  const out = new Set<string>();
+  for (const root of shellDirectoryRoots(text, cwd)) {
+    for (const patch of [...patches, ...operands]) for (const path of shellPatchPaths(patch, root)) out.add(path);
+  }
+  return [...out];
+}
+
+// An apply_patch or applypatch with no operand once its redirections are set
+// aside, whose patch nothing here has read: "bare" when the command does not
+// hold it (a segment with no heredoc, beyond the `read` heredoc patches
+// heredocReading took from `text`, or Codex's patch mode given an operand the
+// reader cannot see), "held" when it is fed a heredoc heredocReading kept as
+// written.
+export function unseenPatch(text: string, read: number): "bare" | "held" | null {
+  let bare = 0;
+  let held = false;
+  for (const segment of shellCommandSegments(text)) {
+    const invocation = shellInvocation(shellWords(withoutRedirections(segment)));
+    if (!invocation || (invocation.name !== "apply_patch" && invocation.name !== "applypatch") || invocation.args.length > 0) continue;
+    if (!segment.includes("<<")) bare++;
+    // Only a call the walk could take: any other spelling names another program.
+    else if ((invocation.executable ?? invocation.name) === invocation.name) held = true;
+  }
+  return bare > read || CODEX_UNSEEN_PATCH.test(text) ? "bare" : held ? "held" : null;
+}
+
 export function shellWriteTargets(
   command: string,
   cwd = process.cwd(),
@@ -1743,6 +2188,7 @@ export function shellWriteTargets(
   shellDirectoryRoots(command, cwd, shell).forEach((root, index) => {
     for (const target of shellWriteTargetsFrom(command, root, index === 0 ? rawWords : undefined, shell)) out.add(target);
   });
+  if (shell === "posix") for (const target of shellPatchTargets(command, cwd)) out.add(target);
   return [...out];
 }
 
@@ -1799,6 +2245,8 @@ function shellWriteTargetsFrom(
   // The destination/in-place operands one command writes. Commands that also
   // have read-only source operands contribute only their write operands.
   const invocationTargets = (commandName: string, args: string[]): void => {
+    const table = traceabilityTableWrite(args);
+    if (table !== undefined) add(table);
     if (commandName === "dd") {
       for (const arg of args) if (arg.startsWith("of=")) add(arg);
       return;
@@ -1897,8 +2345,9 @@ function shellWriteTargetsFrom(
           : basic;
     for (const operand of parsed.operands) add(operand);
   } else if (commandName === "sed") {
+    const suffix = bsdSedSuffixIndex(args);
     const parsed = parseShellArgs(
-      args,
+      suffix === undefined ? args : args.filter((_, index) => index !== suffix),
       new Set(["-e", "-f", "-l"]),
       new Set(["--expression", "--file", "--line-length"]),
     );
@@ -1908,6 +2357,24 @@ function shellWriteTargetsFrom(
       parsed.optionValues.has("-f") ||
       parsed.optionValues.has("--expression") ||
       parsed.optionValues.has("--file");
+    // With -e or -f, GNU sed edits the word BSD sed takes as the suffix.
+    if (suffix !== undefined && programFromOption) add(args[suffix]);
+    const [program] = parsed.operands;
+    // GNU sed reads `-i ''` as an empty program, so the word BSD sed takes as
+    // the expression is then a file it edits. A lone word is always that file
+    // (BSD sed refuses -i with no file). Otherwise the empty program rewrites
+    // it unchanged unless -n empties it, so a word that names no place is
+    // read as BSD's expression.
+    if (suffix !== undefined && args[suffix] === "" && !programFromOption && program !== undefined) {
+      const quiet = parsed.options.has("-n") ||
+        [...parsed.options].some((name) => name.startsWith("--q") || name.startsWith("--si"));
+      if (
+        parsed.operands.length === 1 || quiet || resolveTarget(program) ||
+        homeReadings(program, powerShell).length > 0
+      ) {
+        add(program);
+      }
+    }
     for (const operand of parsed.operands.slice(programFromOption ? 0 : 1)) add(operand);
   } else if (commandName === "perl") {
     const parsed = parseShellArgs(

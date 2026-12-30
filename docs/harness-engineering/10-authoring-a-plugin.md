@@ -64,11 +64,12 @@ block:
 ```jsonc
 {
   "name": "test-pro",                 // == dir name; "core", "aidlc", and "aidlc-*" are reserved
-  "version": "0.1.0",                 // semver (dependency checks are deferred)
+  "version": "0.1.0",                 // semver
   "description": "Full-featured testing plugin — unit/branch coverage, functional, integration, regression, edge, and API positive+negative.",
   "author": { "name": "AWS AIDLC" },
-  "dependencies": ["core"],           // other plugins, e.g. ["compliance@^1.2.0"]
+  "dependencies": ["core"],           // core plus at most one base, e.g. ["core@>=2.11.4", "compliance@^1.2.0"] — a range on core names the AI-DLC releases you built against
   "aidlc": {
+    // "marketplace": "acme-aidlc-plugins",  // optional, your plugin's catalogue (below)
     "contributes": {                  // which subtrees this plugin ships
       "stages": "stages/",            // NEW stage files
       "overlays": "contributions/",   // CONTRIBUTION files (§3 — modify existing)
@@ -76,7 +77,10 @@ block:
       "scopes": "scopes/",            // NEW scope identities
       "knowledge": "knowledge/",      // methodology knowledge for agents
       "sensors": "sensors/",          // sensor manifests
-      "tools": "tools/"               // runnable sensor + doctor scripts
+      "tools": "tools/"               // runnable sensor, doctor, and command scripts
+    },
+    "commands": {                     // optional: commands people run as `aidlc <name>` (§4)
+      "test-pro-report": { "script": "tools/test-pro-report.ts", "description": "Print the coverage report" }
     }
   }
 }
@@ -87,8 +91,8 @@ not implemented yet, so each present value must use the exact canonical path
 shown above; VALIDATE, BUILD, and TEST reject alternatives such as
 `"stages": "custom-stages/"` instead of silently omitting that content.
 `tools` lands CLI scripts in the harness `tools/` dir so a plugin can ship a
-**runnable sensor** (its manifest in `sensors/` + its script in `tools/`) and an
-optional doctor check.
+**runnable sensor** (its manifest in `sensors/` + its script in `tools/`), an
+optional doctor check, and the scripts behind its commands (`commands`, below).
 Keep tests and fixtures in the plugin's top-level `tests/` directory, never
 inside `tools/`. Compose drops files under `tools/tests/`, `tools/__tests__/`,
 or `tools/fixtures/`, plus co-located `*.test.ts` and `*.spec.ts` files, and
@@ -100,8 +104,10 @@ path without attributing it to the plugin currently composing.
 `contributions/`, whose files are consumed by the merge rather than copied as a
 primitive subtree.
 
-`memory` projection remains deferred. Do not declare `contributes.memory` yet:
-the authoring tools reject it until the default-space method-seed merge ships.
+`memory` (canonical `memory/`) carries your plugin's house rules — `rules.md`
+and `phases/<phase>.md`, with `aidlc.rulesLevel` naming the rule file
+`rules.md` lands in — and its section policies, `templates/<artifact>.md`
+(Method/rules and Section policy, section 4).
 
 Ship only the keys your plugin uses. `test-pro` ships a support agent, a plugin
 scope, and per-agent methodology knowledge; it still reuses
@@ -120,10 +126,9 @@ A plugin stage is an ordinary stage file (see
   `test-pro-integration-test-results`).
 
 The same logical plugin name must appear in every owned stage, scope, agent,
-and contribution. Compose derives that identity from the emitted host manifest
-(`aidlc-<name>` at the host layer, `<name>` in AIDLC frontmatter); content cannot
-rename or impersonate its package. A mismatch is skipped and recorded for
-`/aidlc --doctor`.
+and contribution. Compose takes that identity from the plugin's own manifest,
+which every build carries; content cannot rename or impersonate its package. A
+mismatch is skipped and recorded for `/aidlc --doctor`.
 
 `bundle:` was the pre-rename ownership key and is rejected with an error naming the fix - write `plugin:`. The word is reserved for a possible future collection-of-plugins concept.
 
@@ -139,6 +144,20 @@ that read sensibly and agree with your edges (`test-pro-integration` is
 carries — but the absolute values never land in the graph, inserting a stage
 never renumbers core, and you claim no range (which is why two uncoordinated
 plugins can never collide on numbers).
+
+A stage that runs once per Unit (`for_each: unit-of-work`) runs with its Unit
+whatever number it gets. A Construction stage that `requires_stage:
+[code-generation]` is numbered after `ci-pipeline` (`3.8`), yet each Unit runs
+it right after its own Code Generation, its approvals come before Build and
+Test, and the team's last Unit moves the work on to Build and Test, as for the
+core per-Unit stages
+([Stage Definition](../reference/15-stage-definition.md#for_each)). Such a stage
+cannot require a stage that runs once per intent after the Units (`build-and-test`,
+for example); compile refuses that edge.
+
+Work started before the plugin was installed has no Stage Progress row for its
+stages. The engine writes each row, after the rows of its phase that come
+before it, when the work first reaches the stage.
 
 Gate a stage onto a scope with `scopes:` (it is SKIP everywhere else), and
 optionally declare a `when:` predicate. `test-pro-full-suite` is *intended* to run
@@ -199,15 +218,15 @@ adds:                         # STRUCTURAL — set-unioned into the stage node
     - "Testability Requirements"          # declared; not enforced today (below)
     - "Coverage Targets"
 fragments:                    # PROSE — spliced into the stage body
-  - anchor: after-step:6
+  - anchor: after-step:5
     order: 100
 ---
 
-## fragment: after-step:6
+## fragment: after-step:5
 
-### Step 6b (test-pro): Capture testability NFRs
+### Step 5b (test-pro): Capture testability NFRs
 
-…prose the agent will see, appended after the target stage's Step 6…
+…prose the agent will see, appended after the target stage's Step 5…
 ```
 
 What you can add (all additive — **no override or removal**, by design). "Status"
@@ -215,12 +234,23 @@ marks what the compose hook merges today vs. designed-but-deferred (mirrors doc 
 §5/§8 — implement or demote, never a silent no-op):
 
 - `adds.produces` / `adds.consumes` / `adds.sensors` — ✅ set-unioned into the
-  target stage's source frontmatter.
+  target stage's source frontmatter. On a per-Unit stage that maps every
+  required output to Unit kinds with `produces_kinds` (today functional-design
+  and infrastructure-design), an output you add gets an entry for the kinds
+  those outputs cover, so the stage runs for the same Units as before; you do
+  not write the entry yourself. This needs a plugin built with this release or
+  later (the compose hook ships inside the plugin): rebuild it with
+  `aidlc plugin build <harness>` and drop it in again. On an engine older than
+  this release, compose skips that output with a drop and composes the rest.
 - `adds.required_sections` — ✅ merged into the stage's `required_sections`. Note
   it is **not machine-enforced today**: the field is written and validates, but it
   does not reach the compiled graph node, and the shipped `required-sections`
-  sensor derives its expectations from templates, so nothing yet fails a stage for
-  a missing section. Treat it as declarative intent for now.
+  sensor derives its expectations from templates, so nothing fails a stage for
+  a missing *declared* section. To distribute an enforced section policy, ship
+  `memory/templates/<artifact>.md` instead (Section policy, section 4): the
+  sensor requires its `##` headings at the gate, and the same file is the
+  skeleton the agent fills. Treat `adds.required_sections` as declarative
+  intent for now.
 - `adds.scopes` — ✅ set-unioned into the target stage's `scopes:` list, with
   two guard rails (each violation dropped-with-log, never merged): the scope's
   identity file must be installed (`scopes/<name>.md` ships in the same
@@ -257,6 +287,10 @@ marks what the compose hook merges today vs. designed-but-deferred (mirrors doc 
 | `after-preflight`  | personas only: right after the delegated-knowledge preflight block   | ✅ |
 | `end-of-body`      | at the end of the authored body (before absorbed reviewer knowledge) | ✅ |
 | `after-questions`  | after the questions-generating step                                | ⏳ not implemented — `locateAnchor` has no case; drops "unknown anchor". Use `after-step:<n>`. |
+
+A heading inside a fenced code block is example text: it never ends the
+section or step an anchor names, and starts one only when no real heading has
+that name.
 
 Fragments are ordered deterministically by `(order, plugin)`. A same
 `(plugin, anchor, order)` collision — within one file or across two contribution
@@ -352,8 +386,7 @@ strips them before it re-composes.
 ## 4. Packaging the other primitives
 
 `test-pro` ships stages, contributions, sensors, a support agent, a scope, and
-methodology knowledge. A richer plugin may also add method/rules later; memory
-projection remains deferred (doc 18 §9 Status).
+methodology knowledge. A plugin may also ship house rules (Method/rules, below).
 
 - **Agents.** Drop `agents/<plugin>-<role>-agent.md` with `plugin:` set. The
   plugin prefix replaces core's `aidlc-` filename prefix, and the filename stem
@@ -367,7 +400,20 @@ projection remains deferred (doc 18 §9 Status).
   creates the native `.opencode/agents/` subagent twin and denies nested
   `task` delegation. See
   [Adding an Agent](03-adding-an-agent.md).
-  On Kiro CLI, a natively dispatched plugin roster worker's hand-authored agent-v1 JSON must also include `file://aidlc/active-memory/**/*.md` (the engine's copy of the active space's memory, the same path on every install) in its `resources` array, resolving to at least one existing Markdown file, because plugin workers receive the same active-stage rules as core workers.
+  On Kiro IDE and Kiro CLI v3 (the Kiro projection, built with `kiro`), compose gives your
+  agent the tools, MCP servers and rules AI-DLC's own personas have, so leave
+  Kiro's `tools:` and `permissions:` out of the agent (Claude Code would read a
+  `tools:` line as its allowlist); your stages can dispatch it. Kiro asks the
+  person before the aidlc agent hands it work, until they pick Always allow, as
+  it asks before each MCP call (the aidlc agent allows only AI-DLC's own
+  personas by name). This needs a
+  plugin built with this release or later: rebuild it and drop it in again.
+  On Kiro CLI V2 (the Kiro CLI (V2) projection, built with `kiro-v2`), a plugin's agent that a stage
+  dispatches needs a hand-written agent file, `.kiro/agents/<agent>.json`
+  (agent-v1 JSON, naming each MCP server it uses as `@<server>` in `tools`),
+  and a trust entry for it in `toolsSettings.subagent.trustedAgents` of
+  `.kiro/agents/aidlc.json`; on V3 and Kiro IDE it needs neither.
+  On Kiro CLI, a natively dispatched plugin roster worker's hand-authored agent-v1 JSON must also include `file://aidlc/.aidlc-engine/active-memory/**/*.md` (the engine's copy of the active space's memory, the same path on every install) in its `resources` array, resolving to at least one existing Markdown file, because plugin workers receive the same active-stage rules as core workers.
 - **Sensors.** Ship the manifest `sensors/aidlc-<id>.md` **and** its script under
   `tools/` (both — a manifest alone is discoverable but its script must live in
   `tools/` to run). The `aidlc-<id>.md` name at the top of `sensors/` is a hard
@@ -378,13 +424,42 @@ projection remains deferred (doc 18 §9 Status).
   names the file and the required shape, rather than letting it land dead. Bind
   the sensor to your own stages via `sensors:`, or to a core stage via a
   contribution's `adds.sensors`. See [Sensors](06-sensors.md).
-- **Method/rules.** *(⏳ deferred.)* A future `contributes.memory` surface will
-  merge `memory/phases/<phase>.md` and `memory/{org,team,project}.md` into the
-  default-space method seed (`aidlc/spaces/default/memory/`). The packager and
-  compose hook do not project that subtree yet, and the authoring tools reject
-  the declaration so a build cannot report success while omitting it. Do
-  **not** ship a `rules/` dir — that path is no longer read (the rule layer moved
-  into per-space memory). See [Rules and the Loop](05-rules-and-the-loop.md).
+- **Method/rules.** Ship practice rules in words as `memory/rules.md` (every
+  stage) and `memory/phases/<phase>.md` (one phase), and set
+  `"aidlc": {"rulesLevel": "team"}` (or `org`, `project`) for the rule file
+  `rules.md` lands in. Plugin sync writes each as one section your plugin owns
+  at the end of that file in every space, your headings one level down; a
+  person can move them with `/aidlc plugin select --rules-level <plugin>=<level>`.
+  Write no `## Guard Policy` and no setting line (`Mode:`, `Methodology:`,
+  `Ordering:`): validate refuses them, since a plugin ships rules, never locks.
+  Do **not** ship a `rules/` dir: that path is no longer read. See
+  [Rules and the Loop](05-rules-and-the-loop.md) and
+  [The Plugin Mechanism](../reference/18-plugin-mechanism.md), section 7.
+- **Section policy.** Ship `memory/templates/<artifact>.md` — one flat
+  lowercase file per artifact, its `##` headings the sections the artifact
+  must carry. Plugin sync writes it whole into every space's
+  `memory/templates/`, where the `required-sections` sensor requires those
+  headings at the gate (emoji-insensitive, advisory) and the stage protocol
+  has the agent fill the same file as the skeleton, so the produced shape and
+  the checked shape cannot drift. A team's own file at the same path
+  wins — kept, never overwritten, said once — and turning the plugin off
+  removes only your plugin's own files, byte-proven: anything the team
+  changed stays theirs, even an edit that lands on your next version's exact
+  bytes, and a file there before your first merge stays theirs even
+  byte-identical. (A byte-identical copy a person puts into a space your
+  merge found empty is the one thing the bytes cannot tell from yours: it
+  goes with the plugin when turned off, and the next compose restores the
+  same bytes.) `test-pro` ships one for its
+  `test-pro-integration-test-plan`. Name the template for the file the
+  artifact writes (`build-test-results` writes `test-results.md`, so its
+  template is `test-results.md`). A template for a core stage's own document
+  (for example `requirements.md`) is allowed and sets that document's whole
+  layout in every space, in place of the stage's own: keep every section the
+  stage needs in it; validate warns and sync says so once. A template for a
+  questions/timestamp marker is never shape-checked, and one with no `##`
+  headings requires nothing; validate warns on both. Files the OS or an
+  editor leaves in the folder (`.DS_Store`, `.gitkeep`) are skipped. See
+  [The Plugin Mechanism](../reference/18-plugin-mechanism.md), section 7.
 - **Knowledge.** Ship per-agent **methodology** knowledge under
   `knowledge/<agent-slug>/`, projected into the framework-shipped
   `<harness>/knowledge/` tree and loaded when that agent leads or supports a
@@ -400,7 +475,13 @@ projection remains deferred (doc 18 §9 Status).
   the selected core/plugin set may claim it, and graph compilation rejects an
   ambiguous set. Membership for plugin-authored stages is their `scopes:`
   frontmatter list; a contribution's `adds.scopes` (§3) adds YOUR scope to an
-  existing core stage. See [Scopes](04-scopes.md).
+  existing core stage. A plugin built on a base runs the base's stages in its
+  own scope with `include_stages: [acme-1-intent-capture,
+  acme-3-code-generation]`: compile puts them in that scope's column only, and
+  the base's stages and scopes stay as they are. It names the base's stages
+  only. `include_stages` needs an AI-DLC release newer than 2.11.0; 2.11.0 and
+  earlier ignore it, so there the scope runs your own stages alone. See
+  [Scopes](04-scopes.md).
 
 ### Ship a doctor check
 
@@ -419,16 +500,16 @@ when it owns no stage or scope.
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-const root = join(
-  process.env.AIDLC_PROJECT_DIR ?? process.cwd(),
-  process.env.AIDLC_HARNESS_DIR ?? ".claude",
-);
+const harnessDir = process.env.AIDLC_HARNESS_DIR ?? ".claude";
+const root = join(process.env.AIDLC_PROJECT_DIR ?? process.cwd(), harnessDir);
+// The person's entry in this harness: Codex's is $aidlc.
+const entry = harnessDir === ".codex" ? "$aidlc" : "/aidlc";
 
 console.log(JSON.stringify({
   checks: [{
     pass: existsSync(join(root, "tools", "my-plugin-helper.ts")),
     label: "my-plugin helper installed",
-    fix: "Run `bun <harness-dir>/tools/aidlc-utility.ts plugin-sync` or re-run hooks/compose.ts.",
+    fix: `Run \`${entry} plugin sync\` (or re-run the plugin's \`hooks/compose.ts\`).`,
     severity: "error",
   }],
 }));
@@ -437,6 +518,57 @@ console.log(JSON.stringify({
 Omit `severity` for the default `error` behavior. Use `advisory` for a visible
 finding that must not fail doctor. Keep the script read-only and dependency-free;
 doctor bounds its runtime/output and turns script failures into diagnostic rows.
+
+### Ship a command
+
+A plugin with a tool people run on demand (a report, a dashboard, a generator)
+names it in `aidlc.commands`, each name mapped to one `.ts` script directly in
+its `tools/` and a one-line description:
+
+```json
+"commands": {
+  "test-pro-report": { "script": "tools/test-pro-report.ts", "description": "Print the coverage report" }
+}
+```
+
+People then run it like AI-DLC's own commands: `aidlc test-pro-report` in a
+terminal (`bun <harness-dir>/tools/aidlc.ts test-pro-report` on a copy install),
+`/aidlc test-pro-report` in the chat (`$aidlc test-pro-report` in Codex), and
+your stage prose names it the same way, `{{INVOKE}} test-pro-report`, which
+becomes the right form for each install.
+AI-DLC starts the script with its own runtime, the way doctor starts a doctor
+check: Bun on a copy install, the `aidlc` binary on a native one, with no shell
+in between, so it works in PowerShell, cmd, and POSIX shells alike. On both
+installs AI-DLC does not load the project's `.env` files or read its
+`bunfig.toml` when it starts your script; if your script needs a value from a
+`.env` file, have it read that file itself (the project's folder is in
+`AIDLC_PROJECT_DIR`). The script
+gets every argument after the name, stdin, stdout, stderr, and its exit code
+passes through. `AIDLC_PROJECT_DIR`, `AIDLC_HARNESS_DIR`, and
+`AIDLC_PLUGIN_NAME` are set. On a native install an `aidlc` command the script
+runs reaches the engine; on a copy install the script reaches it as
+`bun $AIDLC_HARNESS_DIR/tools/aidlc.ts` (run from `AIDLC_PROJECT_DIR`), the
+command people type there. `aidlc --help` lists your commands under your plugin with their
+descriptions.
+
+- **Names:** lowercase letters, digits, and `-`, starting with a letter, at most
+  40 characters. Prefix them with your plugin's name: a short common word can
+  also open a person's own sentence (`/aidlc report the bug`), and AI-DLC then
+  asks the agent to read which they meant.
+- **AI-DLC's names stay AI-DLC's:** `aidlc plugin validate` refuses a name
+  AI-DLC's own commands use (`doctor`, `config`, `plugin`, `space`, ...). A plan's
+  name, or a name an enabled plugin earlier by name already has, is skipped when
+  the plugin is installed, and the sync says so once in one line naming both;
+  doctor keeps that line.
+- **Only on:** a command runs only while its plugin is installed and on in the
+  project. When it is off, `aidlc <name>` says so in one line, with the
+  `aidlc config project --plugins` command that turns it back on.
+- `VALIDATE` and `BUILD` refuse a bad entry (rule `manifest-commands`): a bad
+  name, a script outside `tools/` or missing, no `contributes.tools`, or an
+  unknown key. An AI-DLC older than the field ignores it: the command is simply
+  not there.
+- A project composed before your plugin named commands records them at its next
+  plugin sync (a new session on Claude Code and Codex; `plugin sync` elsewhere).
 
 ## 5. Distribution + install
 
@@ -450,20 +582,31 @@ bun <tools-dir>/aidlc-plugin-build.ts <plugin-root> <harness> [outDir]
 ```
 
 The default output is `<plugin-root>/dist/<harness>/`. Run it once for each
-harness you publish. The repository packager uses the same emitter to build
+harness you publish. `<harness>` is the name `aidlc config --harness` takes; the
+two Kiro names keep their folder names in the output: `kiro` (Kiro IDE and Kiro
+CLI v3) builds `dist/kiro-ide/`, and `kiro-v2` (Kiro CLI (V2)) builds
+`dist/kiro/`. The repository packager uses the same emitter to build
 first-party `dist/plugins/<name>/<harness>/` trees, so its byte-parity guard also
 guards external builds. Publish the output to a git repo with semver tags and a
 `marketplace.json`; teams then install through the host's native commands.
+
+The host shows your plugin under the names you chose: the plugin is the
+manifest `name`, listed in a catalogue named by `aidlc.marketplace`, or by the
+plugin's own name when you leave that out. The `aidlc` namespace is AI-DLC's own
+(our plugins show as `aidlc-<name>` in the `aidlc-plugins` catalogue), so validate
+and build refuse a catalogue named `aidlc` or starting `aidlc-`, in any letter
+case: a second `aidlc-plugins` catalogue replaces ours in Claude Code. Each repository you
+publish needs its own catalogue name, because a host keeps one catalogue per name.
 
 ### Claude / Codex (host store)
 
 ```bash
 # teams run these in their host CLI:
 /plugin marketplace add <your-org>/<your-plugin-repo>    # Claude
-/plugin install aidlc-test-pro@<marketplace>             # Claude
+/plugin install acme-standards@acme-aidlc-plugins        # Claude
 
 codex plugin marketplace add <your-org>/<your-plugin-repo>   # Codex
-codex plugin add aidlc-test-pro@<marketplace>                # Codex
+codex plugin add acme-standards@acme-aidlc-plugins           # Codex
 ```
 
 A **SessionStart hook** (bundled in the emitted plugin) calls the same
@@ -498,8 +641,10 @@ aidlc engine plugin sync
 
 `plugin select` stages disabled-contribution removal, graph/grid compilation,
 runners, and generated tables before committing one project transaction;
-re-enabled contributions return on the next SessionStart sync. It refuses to
-disable a plugin needed by an active workflow. The
+re-enabled contributions return on the next SessionStart sync (on Kiro CLI and
+opencode, which run no compose hook, when you run
+`aidlc engine plugin sync --plugin-root <folder>` with the plugin's folder).
+It refuses to disable a plugin needed by an active workflow. The
 `PLUGIN_SELECTION_CHANGED` audit append is part of committed validation, so an
 audit failure rolls the whole selection back. `plugin list` is different: it
 compares host inventory with composition/ownership stamps and does not change
@@ -508,24 +653,27 @@ selection.
 ### Kiro (no store — folder-drop, then run the composer explicitly)
 
 ```bash
-# From the AIDLC source root, materialize the ignored local plugin projections:
-bun scripts/package.ts
-# Then copy the Kiro projection into the project:
-cp -r dist/plugins/<name>/kiro/. <project>/
+# Copy the Kiro projection's .kiro folder into the project; the plugin lands
+# in its own folder, .kiro/aidlc-plugins/<name>/, beside any other plugin:
+cp -r <projection>/.kiro <project>/
 # preferred when aidlc is on PATH:
-AIDLC_PLUGIN_ROOT="<plugin-root>" AIDLC_PROJECT_DIR="<project>" \
+AIDLC_PLUGIN_ROOT="<project>/.kiro/aidlc-plugins/<name>" AIDLC_PROJECT_DIR="<project>" \
   AIDLC_HARNESS_DIR=.kiro aidlc engine plugin sync
 
 # fallback: run the composer explicitly:
-AIDLC_PLUGIN_ROOT="<plugin-root>" AIDLC_PROJECT_DIR="<project>" \
-  AIDLC_HARNESS_DIR=.kiro bun "<plugin-root>/hooks/compose.ts"
-# open in Kiro IDE or kiro-cli chat → /aidlc
+AIDLC_PLUGIN_ROOT="<project>/.kiro/aidlc-plugins/<name>" AIDLC_PROJECT_DIR="<project>" \
+  AIDLC_HARNESS_DIR=.kiro bun "<project>/.kiro/aidlc-plugins/<name>/hooks/compose.ts"
+# open in Kiro IDE or start kiro-cli --v3 (kiro-cli --v2 for the Kiro CLI (V2) projection built with kiro-v2, on Kiro CLI 2.21.4 or later) → /aidlc
 ```
 
-> **Kiro note.** Use the `kiro-ide` projection for Kiro IDE 1.x or Kiro CLI v3; its folder-drop
+> **Kiro note.** Use the Kiro projection (built with `kiro`, in its `kiro-ide/` folder) for Kiro IDE 1.x or Kiro CLI v3; its folder-drop
 > includes a `version: "v1"` `.kiro/hooks/aidlc-<plugin>-compose.json` SessionStart registration
-> that runs the cross-platform `hooks/aidlc-plugin-compose.ts` Bun launcher from
-> the workspace root. The `kiro` projection emits no hook registration,
+> that runs `aidlc engine plugin sync --harness-dir .kiro --plugin-root ./.kiro/aidlc-plugins/<name>` from the workspace root,
+> or that plugin folder's cross-platform `hooks/aidlc-plugin-compose.ts` Bun launcher where `aidlc` is not installed.
+> The registration asks for 1800 seconds, as Kiro stops a hook with no `timeout` after 60. AI-DLC
+> does not add it to a registration already in a project; a projection built with this release or
+> later carries it.
+> The Kiro CLI (V2) projection (built with `kiro-v2`, in its `kiro/` folder) emits no hook registration,
 > so run one of the explicit composer commands above. Neither projection emits the
 > retired `.kiro.hook` plugin registration.
 
@@ -574,6 +722,7 @@ composing:
 ```bash
 bun <tools-dir>/aidlc-plugin-validate.ts <plugin-root>
 bun <tools-dir>/aidlc-plugin-validate.ts <plugin-root> --json
+bun <tools-dir>/aidlc-plugin-validate.ts <plugin-root> --with <base-root>
 ```
 
 The tool is offline and standalone: `<plugin-root>` is the directory containing
@@ -590,13 +739,23 @@ Validation checks:
   filename, and plugin ownership;
 - scopes use `<plugin>-<name>.md`, match their frontmatter identity, declare a
   supported depth, and parse declared keywords as a non-empty block or flow
-  list;
+  list; `include_stages` names only your base's stages (never your own or a
+  core stage; a base's stage slugs start with its name, as compose requires),
+  and each is a warning that it is not checked unless `--with <base-root>`
+  names your checkout of the base, which must have it;
 - agents use `<plugin>-<role>-agent.md` and match their frontmatter identity;
 - no two plugin stages produce the same artifact across `produces` and
   `optional_produces`, even when no stage consumes it;
 - produced artifacts use the plugin-name prefix, stage bodies are non-empty,
   stage agent references resolve against the bundled core plus plugin roster,
-  and contribution targets resolve to bundled core stage slugs;
+  and contribution targets resolve to bundled core stage slugs. A plugin built
+  on a base can lead a stage with the base's agent: without the base's
+  checkout such an agent (`<base>-...`) is a warning that it is not checked;
+  `--with <base-root>` names your own checkout of the base, whose agents then
+  count, and must be the base your manifest names. A plugin that declares no
+  base and names a stage (`requires_stage`) or agent that is neither core's nor
+  its own fails with the one step: add the plugin that ships it to
+  `dependencies`;
 - authored plugin content uses regular files and directories; symlinks under
   stages, scopes, agents, contributions, sensors, knowledge, tools, or hooks
   are rejected instead of being silently omitted or followed;
@@ -606,11 +765,13 @@ Validation checks:
   template bundled with the validator. Absence is valid because plugin build
   injects the current template.
 
-The user-facing `aidlc plugin validate` and `aidlc plugin build` verbs delegate
-to these same shipped tools. `aidlc plugin create` and `aidlc plugin test`
-remain deferred to
-[RFC #723 §2e](https://github.com/awslabs/aidlc-workflows/issues/723); invoke
-their shipped Bun tools directly.
+The user-facing `aidlc plugin validate`, `aidlc plugin build` and
+`aidlc plugin test` verbs delegate to these same shipped tools, on a native
+install and on the copy channel alike (there the verb is
+`bun <harness-dir>/tools/aidlc.ts plugin ...`). `aidlc plugin create` remains
+deferred to
+[RFC #723 section 2e](https://github.com/awslabs/aidlc-workflows/issues/723);
+invoke its shipped Bun tool directly.
 
 The repository test helper's `validatePluginContent()` delegates these shared
 rules to the same tool and retains checkout-aware fixture integration.
@@ -653,49 +814,75 @@ Answer "does this plugin compose cleanly into my install?" without modifying
 that install:
 
 ```bash
-bun <tools-dir>/aidlc-plugin-test.ts <plugin-root> \
-  --install <project-root> [--harness <name>] [--json]
+aidlc plugin test [path] --install <project-root> [--harness <name>] [--with <base-root>] [--json]
 ```
+
+`[path]` is the plugin root and defaults to the current folder, as for
+`aidlc plugin validate`. The verb runs the shipped `aidlc-plugin-test.ts`,
+which a copied tools folder runs as
+`bun <tools-dir>/aidlc-plugin-test.ts <plugin-root> --install <project-root> ...`.
 
 The tool validates and builds first, copies the selected install surfaces into
 a temporary candidate, runs the real emitted `hooks/compose.ts`, recompiles the
 candidate graph, verifies the plugin stages and scopes are present, and runs
 compose a second time to prove idempotency. Any compose drop, graph failure,
-missing plugin node, or second-pass file change exits `1`. The live install is
-hashed before and after and is never a compose target.
+missing plugin node, or second-pass file change exits `1`; invalid command
+usage exits `2`. The live install is hashed before and after and is never a
+compose target.
 
-Pass `--harness` when the install is ambiguous, including `.kiro` (Kiro CLI vs
-Kiro IDE) and `.aidlc` (Copilot vs OpenCode). `--dist <version>` is reserved
-until RFC #722 milestone 2 defines a released runtime-bundle channel.
+Pass `--harness` when the install is ambiguous. For a plugin built on a base,
+`--with <base-root>` composes your checkout of the base into the candidate
+first, as sync composes bases first, so the install does not need the base. The
+standalone tool reserves `--dist <version>` until RFC #722 milestone 2 defines
+a released runtime-bundle channel.
 
-1. **Content validation** is the always-on baseline. Run
-   `aidlc-plugin-validate.ts` against the authored plugin root. It is fast and
-   gives precise authoring findings, but it does not prove that packaging or
-   composition succeeds.
-2. **Compose integration** is the default CI check. Run
-   `aidlc-plugin-test.ts` against a real install. Inside this repository,
-   `composePluginFixture()` delegates the hook subprocess/drop reader to the
-   same shipped implementation while retaining its test-only fixture API.
-   This tier is deterministic and exercises the actual builder and composer,
-   but it does not launch a model-backed harness.
-3. **Live harness e2e** is opt-in compatibility evidence. Call
-   `invokeHarness()` only behind the gate returned by `liveGateFor()`. The live
-   gates are `AIDLC_CLAUDE_SDK_LIVE`, `AIDLC_KIRO_ACP_LIVE`,
-   `AIDLC_CODEX_EXEC_LIVE`, `AIDLC_COPILOT_EXEC_LIVE`,
-   `AIDLC_OPENCODE_RUN_LIVE`, and `AIDLC_CURSOR_RUN_LIVE`. Live runs prove the
-   host can discover and invoke the composed plugin, but they need installed
-   CLIs, credentials, and more time. An unset gate returns a skipped result, so
-   a green test run can mean the live check did not run.
+1. **Content validation** is the always-on baseline: `aidlc plugin validate`
+   against the authored plugin root. It is fast and gives precise authoring
+   findings, but it does not prove that packaging or composition succeeds.
+2. **Compose integration** is the default CI check: `aidlc plugin test`
+   against a real install. This tier is deterministic and exercises the actual
+   builder and composer, but it does not launch a model-backed harness.
+3. **Live harness e2e** is opt-in compatibility evidence: the built plugin
+   installed in the host and run there. Live runs prove the host can discover
+   and invoke the composed plugin, but they need installed CLIs, credentials,
+   and more time.
+
+#### In your plugin's repository
+
+A plugin repository's CI installs aidlc in the job, as for any machine without
+a person at it ([Install and Lifecycle](../guide/18-install-and-lifecycle.md#automation)),
+and runs the three verbs. The install the test composes into is a scratch
+project that `aidlc config` sets up in a temporary folder for the harness you
+publish:
+
+```bash
+install_root="$(mktemp -d)"
+aidlc config --project-dir "$install_root" --harness claude --yes
+aidlc plugin validate
+aidlc plugin test --install "$install_root"
+aidlc plugin build claude
+```
+
+Each command exits non-zero on a finding, so the job stops at the first one.
+For each further harness you publish, set up its scratch install the same way,
+then run `aidlc plugin test --install <that install>` and
+`aidlc plugin build <harness>` for it.
+
+#### Inside this repository
 
 Plugin tests under `plugins/<name>/tests/*.test.ts` are discovered
 automatically and join the integration tier. Run one plugin's tests with:
 
 ```bash
-bash tests/run-tests.sh --integration --filter "plugin-<name>"
+bash tests/run-tests.sh --integration --filter 'plugin-<name>'
 ```
 
-Inside this repository, this content test is the minimum copyable shape. The
-helper delegates the shared rules to the shipped tool:
+These tests use this repository's own helpers in `tests/harness/plugin-kit.ts`,
+imported by relative path, so they run only here; a plugin in its own
+repository runs the verbs above instead. `validatePluginContent()` delegates
+the shared rules to the shipped validator, and `composePluginFixture()`
+delegates the hook subprocess and drop reader to the shipped compose test while
+keeping its test-only fixture API. The minimum content test is:
 
 ```ts
 import { expect, test } from "bun:test";
@@ -734,6 +921,12 @@ test("plugin composes into a Claude install", () => {
 });
 ```
 
+For the live tier here, call `invokeHarness()` only behind the gate returned
+by `liveGateFor()`. The live gates are `AIDLC_CLAUDE_SDK_LIVE`,
+`AIDLC_KIRO_ACP_LIVE`, `AIDLC_CODEX_EXEC_LIVE`, `AIDLC_COPILOT_EXEC_LIVE`,
+`AIDLC_OPENCODE_RUN_LIVE`, and `AIDLC_CURSOR_RUN_LIVE`. An unset gate returns a
+skipped result, so a green test run can mean the live check did not run.
+
 ## Rules of the road
 
 - **Number is display-only.** Author a sensible `number:`; claim no range;
@@ -742,12 +935,37 @@ test("plugin composes into a Claude install", () => {
   it may not collide with a core artifact or another plugin's.
 - **Primitive names are unique.** Your scopes/agents/sensors may not
   collide with core or another plugin — a collision is a compose error with
-  attribution. (Method files are not a plugin contribution yet: the validator
-  rejects `contributes.memory`.)
-- **Dependencies** *(⏳ deferred).* `dependencies` is designed to resolve a
-  `name@^x.y.z` constraint against the dependency's `version` with cycle
-  rejection, but **nothing reads the field yet** — declaring it has no effect
-  today (doc 18 §9 Status).
+  attribution. (A plugin's rules land in a section of their own, never in a
+  team's.)
+- **One base at most.** A plugin builds on core and at most one base plugin:
+  `"dependencies": ["core", "acme@^1.2.0"]`. The base itself builds on core
+  alone. Sync composes the base first, so your stages can order after its
+  stages (`requires_stage`), read its artifacts, name its agents and run its
+  stages in your scopes (`include_stages`); check those with `--with
+  <base-root>`. `aidlc plugin create` writes `["core"]`, so add the base by
+  hand: until you do, validate and build stop on a stage or agent of another
+  plugin, which would otherwise compose only when the names happen to sort the
+  right way. If the installed base is missing, itself not composed, outside
+  your range, builds on another plugin or lacks a stage your scopes include, your plugin is not
+  composed (a version composed before stays as it was) and the person sees one
+  line saying why; everything else still composes. A second base, your own name, or a range npm cannot read fails
+  `aidlc plugin validate` (doc 18 §8).
+- **An engine requirement on `core`.** A range on the `core` entry —
+  `"dependencies": ["core@>=2.11.4"]`, a floor, a ceiling, or both
+  (`"core@>=2.11.0 <2.12.0"`) — declares which AI-DLC releases your plugin is
+  made for. Sync checks it against the AI-DLC version the project runs (the
+  version `aidlc config` last brought it to; a preview build counts as the
+  stable release it was built after, so `2.11.5-preview.…` reads as 2.11.4)
+  and holds your plugin outside it the same way a base outside its range is
+  held, with one line naming the requirement (`needs AI-DLC >=2.11.4`); once
+  the project moves into the range, `aidlc engine plugin list` and doctor say
+  so and the next sync checks the plugin again (your other dependencies must
+  hold too). Offline `aidlc plugin validate` and `build`
+  accept any core range npm can read — they cannot know the target project —
+  so declare only what you tested against. Write release versions there: a
+  range naming a preview version is read but validate warns, since only a
+  release version can meet it. An AI-DLC release before this check reads only
+  the `core` name and ignores the range (doc 18 §8).
 - **Additive only.** Contributions add — they cannot override or remove a core
   stage's fields, agent, or prose. (A genuine need to _change_ upstream behavior
   is a framework design decision, not a plugin concern.)

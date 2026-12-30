@@ -18,10 +18,13 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
-import createAdapter, {
+import { basename, dirname, join, relative, resolve } from "node:path";
+import adapterPlugin, {
   type PluginInput,
 } from "../../harness/opencode/plugin/aidlc-opencode-adapter.ts";
+import { windowsScriptLaunch } from "../../core/tools/aidlc-executable-path.ts";
+
+const createAdapter = adapterPlugin.server;
 import {
   createTestProject,
   seedAidlcMemory,
@@ -34,6 +37,7 @@ import {
   auditBlockField,
   inspectSubagentInflight,
   readAuditShardEvents,
+  readSessionBinding,
   subagentInflightMarkerPath,
   writeSessionBinding,
   stateDigest,
@@ -54,8 +58,8 @@ const TEST_ENTRYPOINTS = new Set([
 const scratch: string[] = [];
 // A request the launcher cannot carry goes through the file `next` reads.
 const REQUEST_FILE_STEP =
-  "with your file tool to aidlc/.aidlc-request-text/request.txt in this project, and run the same command with " +
-  "--request-file aidlc/.aidlc-request-text/request.txt in place of the request's words";
+  "with your file tool to aidlc/.aidlc-engine/request-text/request.txt in this project, and run the same command with " +
+  "--request-file aidlc/.aidlc-engine/request-text/request.txt in place of the request's words";
 
 afterEach(() => {
   for (const dir of scratch.splice(0)) {
@@ -138,6 +142,20 @@ function copyCore(root: string, relativePath: string): void {
   if (relativePath === "tools/aidlc-lib.ts") {
     for (const dependency of [
       "aidlc-settings.ts",
+      "aidlc-markdown.ts",
+      "aidlc-locks.ts",
+      "aidlc-review-records.ts",
+      "aidlc-unit-dag.ts",
+      "aidlc-subagent-inflight.ts",
+      "aidlc-git.ts",
+      "aidlc-record-core.ts",
+      "aidlc-learned-date.ts",
+      "aidlc-git-name.ts",
+      "aidlc-unit-landing.ts",
+      "aidlc-unit-holders.ts",
+      "aidlc-kiro-chat-record.ts",
+      "aidlc-claude-turn-origin.ts",
+      "aidlc-claude-turn-pending.ts",
       "aidlc-install-paths.ts",
       "aidlc-distribution.ts",
       "aidlc-channel.ts",
@@ -146,7 +164,19 @@ function copyCore(root: string, relativePath: string): void {
       "aidlc-guard-switch.ts",
       "aidlc-guard-operation.ts",
       "aidlc-reply-reader.ts",
+      "aidlc-answer-mode.ts",
       "aidlc-runtime-budget.ts",
+      "aidlc-source-output-tree.ts",
+      "aidlc-lock-line.ts",
+      "aidlc-review-manifest.ts",
+      "aidlc-command.ts",
+      "aidlc-source-file-record.ts",
+      // aidlc-lib.ts reads a plugin command leading a line with this.
+      "aidlc-plugin-commands.ts",
+      "aidlc-color.ts",
+      "aidlc-workspace-manifest.ts",
+      "aidlc-unit-teams.ts",
+      "aidlc-workspace-repos.ts",
     ]) {
       copyFileSync(
         join(REPO_ROOT, "core", "tools", dependency),
@@ -156,8 +186,11 @@ function copyCore(root: string, relativePath: string): void {
   }
 }
 
+// `echo`, when set, gets each prompt's parts as opencode hands them to
+// chat.message: a part keeps the id it was sent with (opencode 1.18.18).
 function fakeClient(parentBySession: Record<string, string | undefined> = {}) {
-  const prompts: Array<{ id: string; text: string; synthetic?: boolean }> = [];
+  const prompts: Array<{ id: string; text: string; synthetic?: boolean; partId?: string }> = [];
+  const echo: { to?: (sessionID: string, parts: Array<Record<string, unknown>>) => Promise<void> } = {};
   const client: PluginInput["client"] = {
     session: {
       get: async ({ path }) => ({
@@ -166,11 +199,12 @@ function fakeClient(parentBySession: Record<string, string | undefined> = {}) {
           : {},
       }),
       prompt: async ({ path, body }) => {
-        prompts.push({ id: path.id, text: body.parts[0]?.text ?? "", synthetic: body.parts[0]?.synthetic });
+        prompts.push({ id: path.id, text: body.parts[0]?.text ?? "", synthetic: body.parts[0]?.synthetic, partId: body.parts[0]?.id });
+        await echo.to?.(path.id, body.parts.map((part) => ({ ...part })));
       },
     },
   };
-  return { client, prompts };
+  return { client, prompts, echo };
 }
 
 function postTool(tool: string, args: Record<string, unknown>) {
@@ -193,6 +227,15 @@ function createTestAdapter(
     aidlcCommand: TEST_AIDLC_COMMAND,
   });
 }
+
+// A file write through each of opencode's three file tools, and a to-do list
+// whose task in progress names its stage the way the stage protocol asks.
+const FILE_WRITES: Array<[string, Record<string, unknown>]> = [
+  ["write", { filePath: "aidlc/notes.md" }],
+  ["edit", { filePath: "aidlc/notes.md" }],
+  ["apply_patch", { patchText: "*** Begin Patch\n*** Update File: aidlc/notes.md\n*** End Patch" }],
+];
+const TODO_IN_PROGRESS = { todos: [{ content: "Running Requirements Analysis [requirements-analysis]", status: "in_progress" }] };
 
 describe("t241 OpenCode adapter command boundary and transition filter", () => {
   test("plan-approval guard calls carry the OpenCode session id", async () => {
@@ -271,12 +314,14 @@ describe("t241 OpenCode adapter command boundary and transition filter", () => {
       "}",
     ].join("\n");
     // Every forward a child's event makes: the task dispatch, a bash call's
-    // record writes, the subagent completion and the compaction.
+    // record writes, a file write's audit and sensors, the to-do sync, the
+    // subagent completion and the compaction.
     const recorded = [
       "aidlc-deliver-stage-rules.ts",
       "aidlc-rebuild-stage-graph.ts",
       "aidlc-write-audit-log.ts",
       "aidlc-run-sensors.ts",
+      "aidlc-sync-workflow-state.ts",
       "aidlc-log-subagent.ts",
       "aidlc-validate-state.ts",
     ];
@@ -291,6 +336,8 @@ describe("t241 OpenCode adapter command boundary and transition filter", () => {
       { args: { subagent_type: "aidlc-developer-agent", prompt: "AIDLC-UNIT: todo-core" } },
     );
     await adapter["tool.execute.after"]({ tool: "bash", sessionID: "S-OC-child", callID: "b", args: { command: "echo hi" } });
+    for (const [tool, args] of FILE_WRITES) await adapter["tool.execute.after"]({ tool, sessionID: "S-OC-child", callID: tool, args });
+    await adapter["tool.execute.after"]({ tool: "todowrite", sessionID: "S-OC-child", callID: "td", args: TODO_IN_PROGRESS });
     await adapter["tool.execute.after"]({ tool: "task", sessionID: "S-OC-child", callID: "t", args: { subagent_type: "aidlc-developer-agent" } });
     await adapter["experimental.session.compacting"]({ sessionID: "S-OC-child" });
     for (const hook of recorded) {
@@ -300,8 +347,35 @@ describe("t241 OpenCode adapter command boundary and transition filter", () => {
         .map((line) => (JSON.parse(line) as { session_id?: unknown }).session_id);
       expect({ hook, sessions: [...new Set(sessions)] }).toEqual({ hook, sessions: ["S-OC"] });
     }
-    expect(existsSync(join(root, "aidlc-log-subagent.ts.jsonl"))).toBe(true);
-    expect(existsSync(join(root, "aidlc-validate-state.ts.jsonl"))).toBe(true);
+    for (const hook of ["aidlc-write-audit-log.ts", "aidlc-run-sensors.ts", "aidlc-sync-workflow-state.ts", "aidlc-log-subagent.ts", "aidlc-validate-state.ts"]) {
+      expect({ hook, ran: existsSync(join(root, `${hook}.jsonl`)) }).toEqual({ hook, ran: true });
+    }
+  });
+
+  test("a child whose owner cannot be confirmed still has its file writes and to-do update recorded, with no session", async () => {
+    const root = freshProject();
+    const recorder = (capture: string) => [
+      'import { appendFileSync } from "node:fs";',
+      "export async function run(input: string): Promise<number> {",
+      `  appendFileSync(${JSON.stringify(capture)}, input + "\\n");`,
+      "  return 0;",
+      "}",
+    ].join("\n");
+    const recorded = ["aidlc-write-audit-log.ts", "aidlc-run-sensors.ts", "aidlc-sync-workflow-state.ts"];
+    for (const hook of recorded) writeFileSync(join(root, ".aidlc", "hooks", hook), recorder(join(root, `${hook}.jsonl`)));
+    const { client } = fakeClient({ "S-OC-child": "S-OC" });
+    client.session.get = async () => {
+      throw new Error("transient");
+    };
+    const adapter = await createTestAdapter(client, root);
+    for (const [tool, args] of FILE_WRITES) await adapter["tool.execute.after"]({ tool, sessionID: "S-OC-child", callID: tool, args });
+    await adapter["tool.execute.after"]({ tool: "todowrite", sessionID: "S-OC-child", callID: "td", args: TODO_IN_PROGRESS });
+    for (const hook of recorded) {
+      const payloads = readFileSync(join(root, `${hook}.jsonl`), "utf-8").trim().split("\n")
+        .map((line) => JSON.parse(line) as { session_id?: unknown });
+      expect({ hook, sessions: [...new Set(payloads.map((payload) => "session_id" in payload ? payload.session_id : "absent"))] })
+        .toEqual({ hook, sessions: ["absent"] });
+    }
   });
 
   test("an owner lookup that fails refuses the call instead of guarding it under another session", async () => {
@@ -649,6 +723,177 @@ describe("t241 OpenCode adapter command boundary and transition filter", () => {
     }
   });
 
+  // The issue report's skill runs each step as one AI-DLC command, and its lines are run as written: with no shell
+  // set, opencode runs them in cmd.exe on Windows and /bin/sh elsewhere.
+  test("each step of the issue report, as the opencode skill writes it, passes in every shell opencode runs it in", async () => {
+    const root = freshProject();
+    const adapterWith = async (shell: string | null, platform: NodeJS.Platform) => {
+      const { client } = fakeClient();
+      const adapter = await createAdapter({
+        client: { ...client, config: { get: async () => ({ data: shell === null ? {} : { shell } }) } },
+        directory: root,
+        aidlcEntrypoints: new Set([...TEST_ENTRYPOINTS, "tools/aidlc.ts"]),
+        aidlcCommand: TEST_AIDLC_COMMAND,
+        platform,
+      });
+      return (callID: string, command: string) =>
+        adapter["tool.execute.before"]({ tool: "bash", sessionID: "main", callID }, { args: { command } });
+    };
+    for (const dist of ["dist-release", "dist"]) {
+      const skill = readFileSync(join(REPO_ROOT, dist, "opencode", ".aidlc", "skills", "aidlc-issue-report", "SKILL.md"), "utf-8");
+      // Each command line of its code blocks, filled in as the skill says (a report folder's name is the last part of
+      // the folder a step printed).
+      const lines = skill.split(/\r?\n/).filter((line) => / engine issue-report /.test(line) && !line.includes("`"))
+        .map((line) => line
+          .replace(" [--since <ISO>] [--until <ISO>]", " --since 2026-10-17T08:00:00Z")
+          .replace(/<[^>]+>/g, (placeholder) => (placeholder === "<key>" ? "opencode" : "20261130-101010")));
+      expect(lines.length, dist).toBe(9);
+      for (const [shell, platform] of [[null, "win32"], ["cmd.exe", "win32"], ["powershell", "win32"], ["pwsh", "win32"], [null, "linux"]] as const) {
+        const invoke = await adapterWith(shell, platform);
+        for (const [i, command] of lines.entries()) {
+          const answer = await invoke(`${dist}-${shell}-${platform}-${i}`, command).then(() => "passes", (error: Error) => error.message);
+          expect([`${dist} ${shell ?? "no shell"} ${platform}: ${command}`, answer]).toEqual([`${dist} ${shell ?? "no shell"} ${platform}: ${command}`, "passes"]);
+        }
+      }
+    }
+  });
+
+  // On Windows the native install's `aidlc` is aidlc.cmd, which Windows starts
+  // only through cmd.exe: a hook started as a bare `aidlc` failed with ENOENT,
+  // the plugin went on as if it had run, and no hook ever ran (measured on
+  // Windows Server with the 2.11.1 install). The launch is what the person's
+  // shell would find; anything else starts as before.
+  test("a hook's launch on Windows goes through cmd.exe only for a .cmd or .bat the shell would find", () => {
+    const root = mkdtempSync(join(tmpdir(), "t241-launch-"));
+    scratch.push(root);
+    const folder = (name: string, files: string[]) => {
+      const dir = join(root, name);
+      mkdirSync(dir, { recursive: true });
+      for (const file of files) writeFileSync(join(dir, file), "", { mode: 0o755 });
+      return dir;
+    };
+    const cmdOnly = folder("native-bin", ["aidlc", "aidlc.cmd"]);
+    const withExe = folder("exe-bin", ["aidlc.exe", "aidlc.cmd"]);
+    const none = folder("empty-bin", []);
+    // Windows allows % and ! in an account name, and the default install sits under the profile.
+    const account = folder("Users\\me%USERNAME%!x!\\bin", ["aidlc.cmd"]);
+    const hookArgs = ["engine", "hook", "session-start"];
+    const comSpec = "C:\\Windows\\system32\\cmd.exe";
+    // Windows names the variable Path, and ComSpec as it likes.
+    // The launcher's path reaches cmd.exe through the environment, so nothing in it is read again.
+    expect(windowsScriptLaunch("aidlc", hookArgs, "win32", { Path: `${none};${cmdOnly}`, ComSpec: comSpec })).toEqual({
+      file: comSpec,
+      args: ["/d", "/v:off", "/s", "/c", '""%AIDLC_CMD_SCRIPT%" engine hook session-start"'],
+      env: { AIDLC_CMD_SCRIPT: resolve(cmdOnly, "aidlc.cmd") },
+    });
+    expect(windowsScriptLaunch("aidlc", hookArgs, "win32", { PATH: cmdOnly })).toMatchObject({ file: "cmd.exe" });
+    // An .exe, nothing on PATH, a command named by its path, or another platform: started as named.
+    expect(windowsScriptLaunch("aidlc", hookArgs, "win32", { Path: withExe })).toBeNull();
+    expect(windowsScriptLaunch("aidlc", hookArgs, "win32", { Path: none })).toBeNull();
+    expect(windowsScriptLaunch("aidlc", hookArgs, "linux", { PATH: cmdOnly })).toBeNull();
+    expect(windowsScriptLaunch(join(cmdOnly, "aidlc.cmd"), hookArgs, "win32", { Path: cmdOnly })).toBeNull();
+    expect(windowsScriptLaunch("bun", [".aidlc/tools/aidlc.ts", ...hookArgs], "win32", { Path: none })).toBeNull();
+    // A path with % or ! is started as it is; only a word cmd.exe would read again, or a " no Windows path holds, is not.
+    expect(windowsScriptLaunch("aidlc", hookArgs, "win32", { Path: account })).toMatchObject({
+      env: { AIDLC_CMD_SCRIPT: resolve(account, "aidlc.cmd") },
+    });
+    expect(windowsScriptLaunch("aidlc", ["engine", "hook", "a&b"], "win32", { Path: cmdOnly })).toBe("refused");
+    // Windows cannot make a folder whose name holds a ", so this one runs elsewhere.
+    if (process.platform !== "win32") {
+      expect(windowsScriptLaunch("aidlc", hookArgs, "win32", { Path: folder('bin"q', ["aidlc.cmd"]) })).toBe("refused");
+    }
+  });
+
+  // With Claude Code installed in the same project, the native engine looks in
+  // .claude first and would run the plugin's hooks as Claude Code's: the stage
+  // rules would not be added to an agent's brief, since Claude Code hands them
+  // over as the agent starts instead.
+  test("the plugin's hooks run as opencode's when Claude Code is installed in the same project", async () => {
+    const root = freshProject();
+    mkdirSync(join(root, ".claude", "tools"), { recursive: true });
+    const capture = join(root, "launched.json");
+    const engine = join(root, "fake-engine.ts");
+    writeFileSync(
+      engine,
+      [
+        'import { writeFileSync } from "node:fs";',
+        "await Bun.stdin.text();",
+        `writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: process.argv.slice(2), harnessDir: process.env.AIDLC_HARNESS_DIR ?? null, harnessName: process.env.AIDLC_HARNESS_NAME ?? null }));`,
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const saved = { dir: process.env.AIDLC_HARNESS_DIR, name: process.env.AIDLC_HARNESS_NAME };
+    delete process.env.AIDLC_HARNESS_DIR;
+    delete process.env.AIDLC_HARNESS_NAME;
+    try {
+      const { client } = fakeClient();
+      const adapter = await createAdapter({
+        client,
+        directory: root,
+        aidlcEntrypoints: TEST_ENTRYPOINTS,
+        aidlcCommand: [process.execPath, engine],
+        platform: process.platform,
+      });
+      await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "first" }] });
+    } finally {
+      if (saved.dir === undefined) delete process.env.AIDLC_HARNESS_DIR;
+      else process.env.AIDLC_HARNESS_DIR = saved.dir;
+      if (saved.name === undefined) delete process.env.AIDLC_HARNESS_NAME;
+      else process.env.AIDLC_HARNESS_NAME = saved.name;
+    }
+    const launched = JSON.parse(readFileSync(capture, "utf-8")) as { args: string[]; harnessDir: string | null; harnessName: string | null };
+    expect(launched.args[0]).toBe("hook");
+    expect(launched.harnessDir).toBe(".aidlc");
+    expect(launched.harnessName).toBe("opencode");
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows the plugin's hooks reach the aidlc.cmd launcher the install puts on PATH", async () => {
+    const root = freshProject();
+    // As under an account folder whose name holds % and !.
+    const bin = join(root, "me%USERNAME%!x!", "bin");
+    mkdirSync(bin, { recursive: true });
+    const capture = join(root, "launched.json");
+    const engine = join(bin, "fake-engine.ts");
+    writeFileSync(
+      engine,
+      [
+        'import { writeFileSync } from "node:fs";',
+        "const input = await Bun.stdin.text();",
+        `writeFileSync(${JSON.stringify(capture)}, JSON.stringify({ args: process.argv.slice(2), projectDir: process.env.AIDLC_PROJECT_DIR, cwd: process.cwd(), input }));`,
+        'process.stdout.write(JSON.stringify({ additionalContext: "active" }) + "\\n");',
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    // cmd.exe expands % inside a batch file, so the paths are written with it
+    // doubled, as the install writes its own launcher (windowsShim).
+    const literal = (path: string) => path.replaceAll("%", "%%");
+    writeFileSync(join(bin, "aidlc.cmd"), `@echo off\r\n"${literal(process.execPath)}" "${literal(engine)}" %*\r\nexit /b %ERRORLEVEL%\r\n`, "utf-8");
+    const pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+    const saved = process.env[pathKey];
+    process.env[pathKey] = `${bin};${saved ?? ""}`;
+    try {
+      const { client } = fakeClient();
+      const adapter = await createAdapter({
+        client,
+        directory: root,
+        aidlcEntrypoints: TEST_ENTRYPOINTS,
+        aidlcCommand: ["aidlc", "engine"],
+        platform: "win32",
+      });
+      await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "first" }] });
+    } finally {
+      process.env[pathKey] = saved;
+    }
+    expect(existsSync(capture)).toBe(true);
+    const launched = JSON.parse(readFileSync(capture, "utf-8")) as { args: string[]; projectDir: string; cwd: string };
+    expect(launched.args.slice(0, 2)).toEqual(["engine", "hook"]);
+    expect(launched.args).not.toContain("--project-dir");
+    expect(launched.projectDir).toBe(root);
+    expect(resolve(launched.cwd).toLowerCase()).toBe(resolve(root).toLowerCase());
+  });
+
   // What cmd.exe and Windows PowerShell hand the program, through the same
   // `shell` spawn opencode uses, for the commands the adapter accepts there.
   test.skipIf(process.platform !== "win32")("cmd.exe and PowerShell hand the tool those commands' arguments, unchanged", () => {
@@ -790,6 +1035,28 @@ writeFileSync(${JSON.stringify(trace)}, await Bun.stdin.text(), "utf-8");
     expect(payload.session_id).toBe("main");
     expect(payload.tool_input?.command).toContain("engine intent create");
     expect(payload.tool_response).toContain("Intent created: fixture-record");
+  });
+
+  test("a hook that ends before it reads its input leaves no broken-pipe error in opencode's process", async () => {
+    const root = freshProject();
+    writeHook(root, "aidlc-rebuild-stage-graph.ts", "process.exit(0);\n");
+    const { client } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    // bun test fails the case on an error nothing caught, as opencode run
+    // prints it and exits 1.
+    let answered = 0;
+    for (let call = 0; call < 3; call++) {
+      const done = adapter["tool.execute.after"](
+        postTool("bash", { command: "bun .aidlc/tools/aidlc.ts engine intent create --scope poc" }),
+        { output: "Intent created: fixture-record (space: default)\n" },
+      );
+      // A busy host: the hook has exited before its input reaches the pipe.
+      process.nextTick(() => Bun.sleepSync(200));
+      await done;
+      answered++;
+    }
+    await new Promise((settle) => setTimeout(settle, 50));
+    expect(answered).toBe(3);
   });
 });
 
@@ -943,33 +1210,75 @@ describe("t241 OpenCode adapter dispatch rules", () => {
     seedStateFile(root, "state-mid-inception.md");
     const { client } = fakeClient();
     const adapter = await createTestAdapter(client, root);
-    const output = {
-      args: {
-        subagent_type: "aidlc-product-agent",
-        prompt:
-          "Run .aidlc/aidlc-common/stages/inception/user-stories.md.",
-        run_in_background: true,
-      },
+    const handed: Record<string, unknown> = {
+      subagent_type: "aidlc-product-agent",
+      prompt:
+        "Run .aidlc/aidlc-common/stages/inception/user-stories.md.",
+      run_in_background: true,
     };
+    const output = { args: handed };
 
     await adapter["tool.execute.before"](
       { tool: "task", sessionID: "main", callID: "rules" },
       output,
     );
 
-    const prompt = String(output.args.prompt ?? "");
-    expect(prompt).toContain("first-class");
+    // opencode runs the tool with the object it handed the plugin, so the
+    // rules must be on that object, not on a new one in output.args.
+    expect(output.args).toBe(handed);
+    const prompt = String(handed.prompt ?? "");
+    expect(prompt).toContain("trunk-based development");
     expect(prompt).toContain("Given/When/Then");
     expect(prompt).toContain("AIDLC_DISPATCH_RULES_BEGIN");
+    expect(handed).toMatchObject({ subagent_type: "aidlc-product-agent", run_in_background: true });
     expect(inspectSubagentInflight(root).freshCount).toBe(1);
 
     await adapter["tool.execute.after"]({
       tool: "task",
       sessionID: "main",
       callID: "rules",
-      args: output.args,
+      args: handed,
     });
     expect(existsSync(subagentInflightMarkerPath(root))).toBe(false);
+  });
+
+  test("the plan-approval guard reads the developer's start as the rewrite left it", async () => {
+    const root = freshProject();
+    const capture = join(root, "guard-input.jsonl");
+    writeHook(
+      root,
+      "aidlc-deliver-stage-rules.ts",
+      [
+        "export async function run(input: string): Promise<number> {",
+        "  const args = JSON.parse(input).tool_input;",
+        '  process.stdout.write(JSON.stringify({ hookSpecificOutput: { updatedInput: { ...args, prompt: "BRIEF\\n\\n" + args.prompt } } }) + "\\n");',
+        "  return 0;",
+        "}",
+      ].join("\n"),
+    );
+    writeHook(
+      root,
+      "aidlc-plan-approval-guard.ts",
+      [
+        'import { appendFileSync } from "node:fs";',
+        "export async function run(input: string): Promise<number> {",
+        `  appendFileSync(${JSON.stringify(capture)}, input + "\\n");`,
+        "  return 0;",
+        "}",
+      ].join("\n"),
+    );
+    for (const hook of ["aidlc-review-freeze.ts", "aidlc-reviewer-scope.ts", "aidlc-state-transition-guard.ts"]) {
+      writeHook(root, hook, "export async function run(): Promise<number> { return 0; }\n");
+    }
+    const { client } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    const handed: Record<string, unknown> = { subagent_type: "aidlc-developer-agent", prompt: "Build it." };
+
+    await adapter["tool.execute.before"]({ tool: "task", sessionID: "main", callID: "dev" }, { args: handed });
+
+    expect(handed.prompt).toBe("BRIEF\n\nBuild it.");
+    const read = JSON.parse(readFileSync(capture, "utf-8").trim()) as { tool_input?: { prompt?: unknown } };
+    expect(read.tool_input?.prompt).toBe("BRIEF\n\nBuild it.");
   });
 });
 
@@ -1009,6 +1318,24 @@ describe("t241 OpenCode native plan-approval payloads", () => {
     ).rejects.toThrow(/plan|approval/i);
   });
 });
+
+// The Stop hook's nudge is for a run nobody attends (and autonomous
+// Construction); an attended, gated run ends its turn ("an attended run ...
+// sends no nudge" below). The plugin runs the hook with its own environment,
+// so these idles are read where nobody attends.
+async function idleWhereNobodyAttends(
+  adapter: Awaited<ReturnType<typeof createAdapter>>,
+  idle: Parameters<Awaited<ReturnType<typeof createAdapter>>["event"]>[0],
+): Promise<void> {
+  const before = process.env.AIDLC_UNATTENDED;
+  process.env.AIDLC_UNATTENDED = "1";
+  try {
+    await adapter.event(idle);
+  } finally {
+    if (before === undefined) delete process.env.AIDLC_UNATTENDED;
+    else process.env.AIDLC_UNATTENDED = before;
+  }
+}
 
 describe("t241 OpenCode adapter write and session lifecycle", () => {
   test("apply_patch emits audit then sensor calls for every affected path", async () => {
@@ -1231,7 +1558,7 @@ writeFileSync(${JSON.stringify(stopInput)}, await Bun.stdin.text(), "utf-8");
       basename(seededRecordDir(root)),
       "switch",
     );
-    await adapter.event({
+    await idleWhereNobodyAttends(adapter, {
       event: {
         type: "session.idle",
         properties: { sessionID: "main" },
@@ -1239,7 +1566,7 @@ writeFileSync(${JSON.stringify(stopInput)}, await Bun.stdin.text(), "utf-8");
     });
 
     expect(prompts).toHaveLength(1);
-    expect(prompts[0].text).toContain("[aidlc-forwarding-nudge]");
+    expect(prompts[0].synthetic).toBe(true);
   });
 
   // A live run: new work made from one chat, then a new chat on it. A plain
@@ -1273,15 +1600,124 @@ writeFileSync(${JSON.stringify(stopInput)}, await Bun.stdin.text(), "utf-8");
     const adapter = await createAdapter({ client, directory: root });
     const idle = { event: { type: "session.idle", properties: { sessionID: "main" } } };
     await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "what does the lunch poll do?" }] });
-    await adapter.event(idle);
+    await idleWhereNobodyAttends(adapter, idle);
     expect(prompts).toHaveLength(0);
 
     await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "carry on" }] });
     await Bun.sleep(20);
     expect(JSON.parse(engine("main", "orchestrate", "next")).kind).not.toBe("print");
-    await adapter.event(idle);
+    await idleWhereNobodyAttends(adapter, idle);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0].text).toContain("[aidlc-forwarding-nudge]");
+    expect(prompts[0].synthetic).toBe(true);
+  });
+
+  test("two chats in one opencode process: each chat's shell command acts on its own work", async () => {
+    const root = freshInstalledProject();
+    const { client } = fakeClient({ ses_a_helper: "ses_a" });
+    const adapter = await createAdapter({ client, directory: root });
+    // opencode asks the plugin for each shell command's environment.
+    const shellEnv = async (sessionID?: string) => {
+      const output = { env: {} as Record<string, string> };
+      await adapter["shell.env"]({ cwd: root, sessionID, callID: "call" }, output);
+      return output.env;
+    };
+    const engine = async (chat: string, ...args: string[]) => {
+      const run = Bun.spawnSync({
+        cmd: [process.execPath, join(root, ".aidlc", "tools", "aidlc.ts"), "--project-dir", root, "engine", ...args],
+        cwd: root,
+        env: { ...process.env, ...(await shellEnv(chat)) },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run.exitCode, run.stderr.toString()).toBe(0);
+      return run.stdout.toString();
+    };
+    const startWork = async (chat: string, request: string, label: string) => {
+      // The second piece of work is asked whether it is new; both answers carry the request.
+      const offer = await engine(chat, "orchestrate", "next", "--scope", "poc", request);
+      const id = /--request ([0-9a-f]{8})/.exec(offer)?.[1];
+      expect(id, offer).toBeDefined();
+      await engine(chat, "intent", "create", "--scope", "poc", "--request", id ?? "", "--label", label);
+    };
+    const on = (chat: string) => {
+      const binding = readSessionBinding(root, chat);
+      return `${(binding?.intent ?? "none").replace(/^.*-(farewell|version)$/, "$1")} ${binding?.source}`;
+    };
+    // B's session-start runs last, so the process names chat B.
+    await adapter["chat.message"]({ sessionID: "ses_a" }, { parts: [{ type: "text", text: "add a farewell command" }] });
+    await adapter["chat.message"]({ sessionID: "ses_b" }, { parts: [{ type: "text", text: "add a version flag" }] });
+    await startWork("ses_a", "add a farewell command", "farewell");
+    expect([on("ses_a"), on("ses_b")]).toEqual(["farewell create", "none none"]);
+    await startWork("ses_b", "add a version flag", "version");
+    expect([on("ses_a"), on("ses_b")]).toEqual(["farewell create", "version create"]);
+    await engine("ses_a", "intent", readSessionBinding(root, "ses_a")?.intent ?? "");
+    expect([on("ses_a"), on("ses_b")]).toEqual(["farewell switch", "version create"]);
+    // A helper's commands are its owner's; opencode's own terminal names no chat.
+    expect(await shellEnv("ses_a_helper")).toEqual({ AIDLC_SESSION_OVERRIDE: "ses_a", AIDLC_SESSION_OVERRIDE_SOURCE: "payload" });
+    expect(await shellEnv(undefined)).toEqual({});
+  });
+
+  test("two chats in one opencode process: a file write and a to-do update are recorded on their own chat's work", async () => {
+    const root = freshInstalledProject();
+    const { client } = fakeClient();
+    const adapter = await createAdapter({ client, directory: root });
+    const engine = async (chat: string, ...args: string[]) => {
+      const output = { env: {} as Record<string, string> };
+      await adapter["shell.env"]({ cwd: root, sessionID: chat, callID: "call" }, output);
+      const run = Bun.spawnSync({
+        cmd: [process.execPath, join(root, ".aidlc", "tools", "aidlc.ts"), "--project-dir", root, "engine", ...args],
+        cwd: root,
+        env: { ...process.env, ...output.env },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(run.exitCode, run.stderr.toString()).toBe(0);
+      return run.stdout.toString();
+    };
+    const startWork = async (chat: string, scope: string, request: string, label: string) => {
+      const offer = await engine(chat, "orchestrate", "next", "--scope", scope, request);
+      const id = /--request ([0-9a-f]{8})/.exec(offer)?.[1];
+      expect(id, offer).toBeDefined();
+      await engine(chat, "intent", "create", "--scope", scope, "--request", id ?? "", "--label", label);
+    };
+    const stageStep = async (chat: string) => {
+      let step = JSON.parse(await engine(chat, "orchestrate", "next")) as { kind?: string; receipt?: string; stage?: string; produces?: string[] };
+      while (step.kind === "load-steering") step = JSON.parse(await engine(chat, "orchestrate", "continue", step.receipt ?? ""));
+      expect(step.kind).toBe("run-stage");
+      return step;
+    };
+    // B's session-start runs last, so the process names chat B.
+    await adapter["chat.message"]({ sessionID: "ses_a" }, { parts: [{ type: "text", text: "add a farewell command" }] });
+    await adapter["chat.message"]({ sessionID: "ses_b" }, { parts: [{ type: "text", text: "add a version flag" }] });
+    await startWork("ses_a", "poc", "add a farewell command", "farewell");
+    await startWork("ses_b", "bugfix", "add a version flag", "version");
+    const a = await stageStep("ses_a");
+    const b = await stageStep("ses_b");
+    expect(a.stage).not.toBe(b.stage);
+    const record = (chat: string) => join(root, "aidlc", "spaces", "default", "intents", readSessionBinding(root, chat)?.intent ?? "");
+    const currentStage = (chat: string) =>
+      /^- \*\*Current Stage\*\*: (.*)$/m.exec(readFileSync(join(record(chat), "aidlc-state.md"), "utf-8"))?.[1];
+    const artifactRows = (chat: string, file: string) => {
+      const audit = join(record(chat), "audit");
+      return readdirSync(audit).filter((name) => name.endsWith(".md"))
+        .map((name) => readFileSync(join(audit, name), "utf-8"))
+        .join("\n").split("\n## ").filter((row) => /^\*\*Event\*\*: ARTIFACT_(CREATED|UPDATED)$/m.test(row) && row.includes(file)).length;
+    };
+    // Chat A's agent writes its stage's first file and marks its stage in progress.
+    const file = a.produces?.[0] ?? "";
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), "# Intent\n\nA farewell command.\n");
+    await adapter["tool.execute.after"]({ tool: "write", sessionID: "ses_a", callID: "w", args: { filePath: file } });
+    await adapter["tool.execute.after"]({
+      tool: "todowrite",
+      sessionID: "ses_a",
+      callID: "td",
+      args: { todos: [{ content: `Running ${a.stage} [${a.stage}]`, status: "in_progress" }] },
+    });
+    expect({
+      artifactRows: [artifactRows("ses_a", file), artifactRows("ses_b", file)],
+      currentStages: [currentStage("ses_a"), currentStage("ses_b")],
+    }).toEqual({ artifactRows: [1, 0], currentStages: [a.stage, b.stage] });
   });
 
   test("idle suppresses its nudge for an open logged question and restores it after the answer", async () => {
@@ -1302,13 +1738,13 @@ writeFileSync(${JSON.stringify(stopInput)}, await Bun.stdin.text(), "utf-8");
         properties: { sessionID: "main" },
       },
     };
-    await adapter.event(idle);
+    await idleWhereNobodyAttends(adapter, idle);
     expect(prompts).toHaveLength(0);
 
     appendInteractionEvent(root, "QUESTION_ANSWERED", "requirements-analysis");
-    await adapter.event(idle);
+    await idleWhereNobodyAttends(adapter, idle);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0].text).toContain("[aidlc-forwarding-nudge]");
+    expect(prompts[0].synthetic).toBe(true);
   });
 
   // A live run: in a new chat on open work, a read-only /aidlc --status was
@@ -1333,13 +1769,34 @@ writeFileSync(${JSON.stringify(stopInput)}, await Bun.stdin.text(), "utf-8");
 
     await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "/aidlc --status" }] });
     expect(engine("next", "--status").kind).toBe("print");
-    await adapter.event(idle);
+    await idleWhereNobodyAttends(adapter, idle);
     expect(prompts).toHaveLength(0);
 
     expect(engine("next").kind).not.toBe("print");
-    await adapter.event(idle);
+    await idleWhereNobodyAttends(adapter, idle);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0].text).toContain("[aidlc-forwarding-nudge]");
+    expect(prompts[0].synthetic).toBe(true);
+  });
+
+  // In an attended, gated run the agent handed work that ends its turn (a
+  // question asked in prose, a mid-stage stop) gets no hidden nudge: the person
+  // is there, and their next message carries the work on.
+  test("an attended run sends no nudge after the agent is handed work", async () => {
+    const root = freshInstalledProject();
+    seedStateFile(root, "state-brownfield-feature.md");
+    const { client, prompts } = fakeClient();
+    const adapter = await createAdapter({ client, directory: root });
+    await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "Guide me through the questions" }] });
+    const run = Bun.spawnSync({
+      cmd: [process.execPath, join(root, ".aidlc", "tools", "aidlc.ts"), "engine", "orchestrate", "next", "--project-dir", root],
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    expect((JSON.parse(run.stdout.toString()) as { kind: string }).kind).not.toBe("print");
+    await adapter.event({ event: { type: "session.idle", properties: { sessionID: "main" } } });
+    expect(prompts).toHaveLength(0);
   });
 
   test("a typed summary-confirmation off in chat reaches the real record-human-turn hook, and the setter records it as the person's choice", async () => {
@@ -1352,7 +1809,7 @@ writeFileSync(${JSON.stringify(stopInput)}, await Bun.stdin.text(), "utf-8");
     const { client } = fakeClient();
     const adapter = await createAdapter({ client, directory: root });
 
-    // chat.message forwards the first text part as the UserPromptSubmit prompt.
+    // chat.message forwards what the person typed as the UserPromptSubmit prompt.
     await adapter["chat.message"](
       { sessionID: "main" },
       { parts: [{ type: "text", text: "/aidlc config set summary-confirmation off" }] },
@@ -1516,8 +1973,104 @@ process.stdout.write(JSON.stringify({ decision: "block", reason: "continue" }) +
     await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ type: "text", text: "start" }] });
     await adapter.event(idle);
     expect(prompts).toHaveLength(1);
-    expect(prompts[0].text).toStartWith("[aidlc-forwarding-nudge]");
+    expect(prompts[0].text).toBe("continue");
     expect(prompts[0].synthetic).toBe(true);
+  });
+
+  test("the nudge is known by the part this plugin sent, not by its words: it is never the person's turn, and a message of theirs in any words is", async () => {
+    const { root } = nudgingProject();
+    const turns = join(root, "turns.jsonl");
+    writeHook(
+      root,
+      "aidlc-record-human-turn.ts",
+      `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(turns)}, (await Bun.stdin.text()) + "\\n");\n`,
+    );
+    const recorded = () =>
+      existsSync(turns)
+        ? readFileSync(turns, "utf-8").trim().split("\n").map((line) => (JSON.parse(line) as { prompt: string }).prompt)
+        : [];
+    const { client, prompts, echo } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    echo.to = (sessionID, parts) => adapter["chat.message"]({ sessionID }, { parts });
+    await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ id: "prt_p1", type: "text", text: "start" }] });
+    await adapter.event(idle);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].partId).toStartWith("prt_");
+    expect(recorded()).toEqual(["start"]);
+    const said = "[aidlc-forwarding-nudge] is that line from AI-DLC?";
+    await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ id: "prt_p2", type: "text", text: said }] });
+    expect(recorded()).toEqual(["start", said]);
+  });
+
+  // What the human-turn hook is handed for each message, in order.
+  function recordingProject(): { root: string; recorded: () => string[] } {
+    const { root } = nudgingProject();
+    const turns = join(root, "turns.jsonl");
+    writeHook(
+      root,
+      "aidlc-record-human-turn.ts",
+      `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(turns)}, (await Bun.stdin.text()) + "\\n");\n`,
+    );
+    const recorded = () =>
+      existsSync(turns)
+        ? readFileSync(turns, "utf-8").trim().split("\n").map((line) => (JSON.parse(line) as { prompt: string }).prompt)
+        : [];
+    return { root, recorded };
+  }
+
+  // Live on opencode 1.19.4 run with an editor connected (Zed's terminal, or
+  // VS Code's with the editor extension): a message sent after the open file
+  // changed came as opencode's own note, marked synthetic, then the typed
+  // words. The record kept the note as the person's words and lost theirs.
+  test("a message opencode starts with its note about the editor's open file records only what the person typed", async () => {
+    const { root, recorded } = recordingProject();
+    const { client } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    const note = "<system-reminder>Note: The user opened the file \"/work/src/app.ts\". This may or may not be relevant " +
+      "to the current task.</system-reminder>\n";
+    const editor = { type: "text", text: note, synthetic: true, metadata: { kind: "editor_context", source: "websocket" } };
+    const typed: Array<Record<string, unknown>> = [editor, { type: "text", text: "approve" }];
+    await adapter["chat.message"]({ sessionID: "main" }, { parts: typed });
+    // An editor file and nothing typed: nothing of theirs, and never the note.
+    const empty: Array<Record<string, unknown>> = [editor, { type: "text", text: "" }];
+    await adapter["chat.message"]({ sessionID: "main" }, { parts: empty });
+    expect(recorded()).toEqual(["approve", ""]);
+  });
+
+  test("every text part the person sent is recorded, in order", async () => {
+    const { root, recorded } = recordingProject();
+    const { client } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    const parts: Array<Record<string, unknown>> = [
+      { type: "text", text: "approve" },
+      { type: "file", mime: "text/plain", url: "file:///work/notes.md" },
+      { type: "text", text: "Called the Read tool with the following input: {\"filePath\":\"/work/notes.md\"}", synthetic: true },
+      { type: "text", text: "and rename the handler" },
+    ];
+    await adapter["chat.message"]({ sessionID: "main" }, { parts });
+    expect(recorded()).toEqual(["approve\nand rename the handler"]);
+  });
+
+  // opencode shows an ignored part and never sends it to the agent: not what
+  // the person typed (an MCP prompt's text for the user, for one).
+  test("a part opencode marks ignored is left out", async () => {
+    const { root, recorded } = recordingProject();
+    const { client } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    await adapter["chat.message"]({ sessionID: "main" }, {
+      parts: [{ type: "text", text: "shown to the person only", ignored: true }, { type: "text", text: "go on" }],
+    });
+    expect(recorded()).toEqual(["go on"]);
+  });
+
+  test("a message with no typed text part forwards its first text part, as before", async () => {
+    const { root, recorded } = recordingProject();
+    const { client } = fakeClient();
+    const adapter = await createTestAdapter(client, root);
+    await adapter["chat.message"]({ sessionID: "main" }, {
+      parts: [{ type: "text", text: "The following tool was executed by the user", synthetic: true }],
+    });
+    expect(recorded()).toEqual(["The following tool was executed by the user"]);
   });
 
   test("after the person stops a turn with Esc, no nudge follows until they write again", async () => {
@@ -1674,8 +2227,9 @@ writeFileSync(${JSON.stringify(recorded)}, await Bun.stdin.text(), "utf-8");
     seedStateFile(root, "state-brownfield-feature.md");
     writeSessionBinding(root, "main", "default", basename(seededRecordDir(root)));
     const template = commandTemplate(root);
-    const { client } = fakeClient();
+    const { client, prompts, echo } = fakeClient();
     const adapter = await createAdapter({ client, directory: root });
+    echo.to = (sessionID, parts) => adapter["chat.message"]({ sessionID }, { parts });
     const statePath = join(seededRecordDir(root), "aidlc-state.md");
     const ceremonyRows = () => readAuditShardEvents(root).filter((entry) => entry.event === "CEREMONY_SET");
 
@@ -1698,7 +2252,13 @@ writeFileSync(${JSON.stringify(recorded)}, await Bun.stdin.text(), "utf-8");
     const args = "config set summary-confirmation off";
     const parts: Array<Record<string, unknown>> = [{ type: "text", text: template.replace("$ARGUMENTS", args).trim() }];
     await adapter["command.execute.before"]({ command: "aidlc", sessionID: "main", arguments: args }, { parts });
-    await adapter["chat.message"]({ sessionID: "main" }, { parts: [{ id: "prt_n", type: "text", text: "[aidlc-forwarding-nudge] keep going", synthetic: true }] });
+    writeHook(
+      root,
+      "aidlc-continue-workflow.ts",
+      'await Bun.stdin.text();\nprocess.stdout.write(JSON.stringify({ decision: "block", reason: "keep going" }) + "\\n");\n',
+    );
+    await adapter.event({ event: { type: "session.idle", properties: { sessionID: "main" } } });
+    expect(prompts).toHaveLength(1);
     parts.forEach((part, i) => { part.id = `prt_c${i}`; });
     await adapter["chat.message"]({ sessionID: "main" }, { parts });
     // Their line is on record for this chat; the setter the agent runs for it

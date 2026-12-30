@@ -19,8 +19,10 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { renderCompletion, type Shell } from "../../core/tools/aidlc-completions.ts";
-import { preservedUninstallPaths, untrustedPathList, windowsPosixShim } from "../../core/tools/aidlc-lifecycle.ts";
-import { buildUninstallPlan } from "../../core/tools/aidlc-uninstall-plan.ts";
+import { preservedUninstallPaths, windowsPosixShim } from "../../core/tools/aidlc-lifecycle.ts";
+import * as kiroTerminal from "../../core/tools/aidlc-kiro-ide-terminal.ts";
+import * as kiroWorkflows from "../../core/tools/aidlc-kiro-ide-workflows.ts";
+import { buildUninstallPlan, untrustedPathList } from "../../core/tools/aidlc-uninstall-plan.ts";
 
 const VERSION = "1.2.3";
 const BINARY = process.platform === "win32" ? "aidlc.exe" : "aidlc";
@@ -209,12 +211,29 @@ describe("uninstall file ownership plans", () => {
     });
   }
 
-  test("purge plans the Kiro IDE settings-error marker with the machine's other answers; uninstall keeps it", () => {
+  // Every file AI-DLC writes into the install root by itself is one of its own:
+  // uninstall keeps it with the machine's other answers and never lists it as a
+  // file it did not install; --purge removes it. Kiro IDE's terminal records are
+  // written there at each chat start on Windows, after a slow reply and with its
+  // one warning. A record added to either Kiro module later fails here.
+  test("purge plans the Kiro markers and terminal records with the machine's other answers; uninstall keeps them unlisted", () => {
     withInstall((fixture) => {
-      const marker = join(fixture.root, "kiro-ide-settings-error-told");
-      put(marker, "told\n");
-      expect(plan(fixture, true).files.some((file) => file.path === marker)).toBe(true);
-      expect(plan(fixture, false).files.some((file) => file.path === marker)).toBe(false);
+      const exported = [...Object.entries(kiroTerminal), ...Object.entries(kiroWorkflows)]
+        .filter(([name, value]) => name.endsWith("_FILE") && typeof value === "string")
+        .map(([, value]) => value as string);
+      const names = new Set([
+        "kiro-ide-settings-error-told", "kiro-cli-workflows",
+        "kiro-ide-terminal-dropped", "kiro-ide-terminal-warned", "kiro-ide-terminal-shell",
+        ...exported,
+      ]);
+      for (const name of names) {
+        const marker = join(fixture.root, name);
+        put(marker, "told\n");
+        expect(plan(fixture, true).files.some((file) => file.path === marker), name).toBe(true);
+        expect(plan(fixture, false).files.some((file) => file.path === marker), name).toBe(false);
+        expect(plan(fixture, false).preserved, name).not.toContain(marker);
+        expect(plan(fixture, true).preserved, name).not.toContain(marker);
+      }
     });
   });
 
@@ -348,6 +367,20 @@ describe("uninstall file ownership plans", () => {
     });
   });
 
+  test("for uninstall, keeps and lists a version whose inventory cannot be verified, and removes nothing of it", () => {
+    withInstall((fixture) => {
+      const path = join(fixture.version, "installed-files.json");
+      for (const inventory of [`${readFileSync(path, "utf-8")}\n`, null]) {
+        if (inventory === null) rmSync(path);
+        else put(path, inventory);
+        const result = readOnly(fixture, () => buildUninstallPlan(true, { keepUnverifiedVersions: true }));
+        expect(result.preserved).toContain(fixture.version);
+        expect(result.files.some((file) => file.path.startsWith(`${fixture.version}${sep}`))).toBe(false);
+        expect(result.files.some((file) => file.path === fixture.command)).toBe(true);
+      }
+    });
+  });
+
   test("preserves a version whose manifest cannot be read as an object", () => {
     withInstall((fixture) => {
       for (const manifest of ["{ not json\n", "null\n", "[]\n"]) {
@@ -411,6 +444,42 @@ describe("uninstall file ownership plans", () => {
     }, { legacy: true });
   });
 
+  // The same release also unpacks the one catalogue its plugins share, in dot
+  // folders beside them. It goes with the version when everything it lists is
+  // one of the release's own marked plugin folders; any other file stays.
+  test("legacy runtime-only ownership removes the release's shared plugin catalogue, nothing else", () => {
+    withInstall((fixture) => {
+      const plugins = join(fixture.version, "plugins");
+      for (const harness of ["claude", "codex"]) {
+        put(join(plugins, "example", harness, ".aidlc-plugin-projection.json"),
+          `${JSON.stringify({ schema: 1, producer: "aidlc-plugin-build", plugin: "example", harness }, null, 2)}\n`);
+      }
+      const catalogue = (sources: string[]) => `${JSON.stringify({
+        name: "aidlc-plugins",
+        plugins: sources.map((source) => ({ name: "aidlc-example", source })),
+      }, null, 2)}\n`;
+      const owned = [
+        join(plugins, ".claude-plugin", "marketplace.json"),
+        join(plugins, ".agents", "plugins", "marketplace.json"),
+      ];
+      put(owned[0], catalogue(["./example/claude"]));
+      put(owned[1], catalogue(["./example/codex"]));
+      const kept = [
+        join(plugins, ".plugin", "marketplace.json"),
+        join(plugins, ".cursor-plugin", "marketplace.json"),
+        join(plugins, ".claude-plugin", "notes.md"),
+      ];
+      put(kept[0], catalogue(["./example/claude", "./unmarked/copilot"]));
+      put(kept[1], `${JSON.stringify({ name: "someone-else", plugins: [{ name: "x", source: "./example/claude" }] })}\n`);
+      put(kept[2], "user-owned sentinel\n");
+      const result = plan(fixture);
+      const planned = result.files.map((file) => file.path);
+      expect(planned).toEqual(expect.arrayContaining(owned));
+      expect(result.preserved).toEqual(expect.arrayContaining(kept));
+      for (const path of kept) expect(planned, path).not.toContain(path);
+    }, { legacy: true });
+  });
+
   test("a full inventory keeps an unrecorded file even inside a marked plugin folder", () => {
     withInstall((fixture) => {
       const release = join(fixture.version, "plugins", "example", "claude");
@@ -418,6 +487,53 @@ describe("uninstall file ownership plans", () => {
         JSON.stringify({ schema: 1, producer: "aidlc-plugin-build", plugin: "example", harness: "claude" }));
       const result = plan(fixture);
       expect(result.preserved).toContain(join(release, ".aidlc-plugin-projection.json"));
+    });
+  });
+
+  // AI-DLC's own plugin catalogue at <root>/plugins records the files its last
+  // refresh wrote: those that still match go, anything else there stays.
+  test("the plugin catalogue's recorded files go; changed, extra and linked files stay", () => {
+    withInstall((fixture) => {
+      const catalogue = join(fixture.root, "plugins");
+      const record = join(catalogue, ".aidlc-catalogue.json");
+      const owned = [
+        join(catalogue, ".claude-plugin", "marketplace.json"),
+        join(catalogue, "example", "claude", "stage.md"),
+      ];
+      const changed = join(catalogue, "example", "codex", "stage.md");
+      for (const path of [...owned, changed]) put(path, `catalogue bytes: ${relative(catalogue, path)}\n`);
+      put(record, JSON.stringify({
+        schemaVersion: 1,
+        version: VERSION,
+        files: [...owned, changed].map((path) => row(catalogue, path)),
+      }));
+      put(changed, "user changed this file\n");
+      const extra = join(catalogue, "notes.txt");
+      put(extra, "user-owned sentinel\n");
+      const kept = [changed, extra];
+      if (process.platform !== "win32") {
+        const link = join(catalogue, "linked.md");
+        symlinkSync(join(fixture.base, "outside.txt"), link);
+        kept.push(link);
+      }
+      const result = plan(fixture);
+      const planned = result.files.map((file) => file.path);
+      expect(planned).toEqual(expect.arrayContaining([...owned, record]));
+      expect(result.preserved).toEqual(expect.arrayContaining(kept));
+      for (const path of kept) expect(planned, path).not.toContain(path);
+      expect(result.directories).toContain(catalogue);
+      // The record goes after the files it lists.
+      expect(planned.indexOf(record)).toBeGreaterThan(Math.max(...owned.map((path) => planned.indexOf(path))));
+    });
+  });
+
+  test("a plugin catalogue without its record is kept whole", () => {
+    withInstall((fixture) => {
+      const catalogue = join(fixture.root, "plugins");
+      put(join(catalogue, ".claude-plugin", "marketplace.json"), "{}\n");
+      const result = plan(fixture);
+      expect(result.preserved).toContain(catalogue);
+      expect(result.files.some((file) => file.path.startsWith(`${catalogue}${sep}`))).toBe(false);
     });
   });
 

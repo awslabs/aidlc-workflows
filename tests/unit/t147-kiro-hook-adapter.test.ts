@@ -31,6 +31,7 @@ import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -44,11 +45,13 @@ import { hostname, tmpdir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  addPendingPersonLines,
   auditBlockField,
   createIntent,
   getField,
   hostEnvelopeTurnText,
   markSubagentInflight,
+  pendingPersonLines,
   readAuditShardEvents,
   readIntentRegistry,
   readSessionBinding,
@@ -61,11 +64,15 @@ import {
   writeSessionIntentHandoff,
   writeSessionIntentUuid,
   stateDigest,
+  personsWordsText,
 } from "../../core/tools/aidlc-lib.ts";
 import {
+  agentRulesLabel,
+  agentRulesText,
   DEFAULT_RECORD_DIR,
   DEFAULT_SPACE,
   intentsDirOf,
+  memoryCopyText,
   seedAidlcMemory,
   seededAuditDir,
   seededRecordDir,
@@ -73,12 +80,17 @@ import {
 } from "../harness/fixtures.ts";
 import { envWithoutCommandOnPath } from "../harness/test-command-paths.ts";
 import { listMessages } from "../../core/tools/aidlc-message-store.ts";
+import { withoutCommentBlocks } from "../../core/tools/aidlc-markdown.ts";
 import { resolveAction } from "../../core/tools/aidlc.ts";
+import kiroManifest from "../../harness/kiro/manifest.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const KIRO_TREE = join(REPO_ROOT, "dist", "kiro", ".kiro");
+// The hook's first step for an /aidlc line it runs nothing for: the skill's own first command.
+const ENTRY_STEP = "engine orchestrate next --entry` now and do only what it prints.";
 const FIXTURES = JSON.parse(
   readFileSync(join(REPO_ROOT, "tests", "fixtures", "kiro-hook-payloads", "payloads.json"), "utf-8"),
 ) as Record<string, unknown>;
@@ -165,7 +177,8 @@ function scratchProject(withState: boolean): string {
     );
     // The resolved audit shard (pinned clone-id) keeps log-subagent writes
     // deterministic and seeds the "# AI-DLC Audit Log" header.
-    writeFileSync(join(dir, "aidlc", ".aidlc-clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
+    mkdirSync(join(dir, "aidlc", ".aidlc-engine"), { recursive: true });
+    writeFileSync(join(dir, "aidlc", ".aidlc-engine", "clone-id"), `${PINNED_CLONE_ID}\n`, "utf-8");
     const auditDir = seededAuditDir(dir);
     mkdirSync(auditDir, { recursive: true });
     writeFileSync(join(auditDir, pinnedShardName()), "# AI-DLC Audit Log\n");
@@ -238,12 +251,12 @@ function runAdapter(
   };
 }
 
-function runEngine(projectDir: string, args: string[]) {
+function runEngine(projectDir: string, args: string[], envOverrides: NodeJS.ProcessEnv = {}) {
   const result = spawnSync(process.execPath, [
     join(projectDir, ".kiro", "tools", "aidlc-orchestrate.ts"), ...args,
   ], {
     cwd: projectDir, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: projectDir, ...envOverrides },
   });
   expect(result.status, result.stderr).toBe(0);
   return { stdout: result.stdout, directive: JSON.parse(result.stdout) };
@@ -419,7 +432,7 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       const [record] = listMessages(dir);
       // Only the text after the last request header is the person's turn, and
       // their line is a command to AI-DLC, so it carries no words of their own.
-      expect(record.text).toBe("/aidlc config set summary-confirmation off");
+      expect(personsWordsText(record.text)).toBe("/aidlc config set summary-confirmation off");
       expect(record.words).toBeNull();
       const lowered = spawnSync(
         process.execPath,
@@ -450,10 +463,13 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
     expect(hostEnvelopeTurnText("see [CURRENT USER REQUEST] above")).toBe("see [CURRENT USER REQUEST] above");
   });
 
-  test("1: stop blocks with a reason while the workflow has pending work", () => {
+  // The block is for a run nobody attends (and autonomous Construction); an
+  // attended, gated run ends its turn (1b2).
+  const NOBODY = { AIDLC_UNATTENDED: "1" };
+  test("1: where nobody attends, stop blocks with a reason while the workflow has pending work", () => {
     const dir = scratchProject(true);
     try {
-      const r = runAdapter(dir, "continue-workflow", FIXTURES.stop);
+      const r = runAdapter(dir, "continue-workflow", FIXTURES.stop, [], NOBODY);
       expect(r.code).toBe(0);
       const out = JSON.parse(r.stdout) as { decision?: string; reason?: string };
       expect(out.decision).toBe("block");
@@ -463,22 +479,40 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  // Kiro CLI shows the person nothing of a Stop block (live, 2.23.1), so the
-  // reason carries the agent's step after the line: the agent says the line
-  // itself, on its own line, even when the aidlc skill is not in its context.
+  // The reason is the plain line on Kiro CLI as on every tool: it comes only
+  // where nobody attends or the work carries on by itself, so no step for the
+  // agent follows it.
   const KIRO_LINE = "AI-DLC is carrying on with Requirements Analysis.";
-  const KIRO_AGENT_STEP =
-    "If you had just asked the person a question, record it with `log decision` and end your turn saying nothing. " +
-    "Otherwise, if you carry on with the work, first say that line to the person once, on its own line; " +
-    "it is AI-DLC's line, not the person's, and confirms nothing, so record nothing as theirs because of it. " +
-    "Say nothing else about this note.";
-  test("1b: on Kiro CLI the reason is the line, then the agent's step to say it", () => {
+  test("1b: on Kiro CLI the reason is the one plain line", () => {
     const dir = scratchProject(true);
     try {
-      const r = runAdapter(dir, "continue-workflow", FIXTURES.stop, [], { AIDLC_HARNESS_NAME: undefined });
+      const r = runAdapter(dir, "continue-workflow", FIXTURES.stop, [], { ...NOBODY, AIDLC_HARNESS_NAME: undefined });
       const out = JSON.parse(r.stdout) as { decision?: string; reason?: string };
       expect(out.decision).toBe("block");
-      expect(out.reason).toBe(`${KIRO_LINE}\n${KIRO_AGENT_STEP}`);
+      expect(out.reason).toBe(KIRO_LINE);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // measure-kiro-loops F2: the agent asked in prose with nothing logged, and
+  // Kiro CLI v3 showed the carrying-on line as the agent speaking while it
+  // waited. In an attended run the stop says nothing, and the person's next
+  // message carries the work on, with nothing asked again.
+  test("1b2: in an attended run the stop says nothing, and the person's next message carries the work on", () => {
+    const dir = scratchProject(true);
+    try {
+      const stop = runAdapter(dir, "continue-workflow", FIXTURES.stop);
+      expect(stop.code).toBe(0);
+      expect(stop.stdout.trim()).toBe("");
+      expect(runAdapter(dir, "verb-intercept", {
+        ...(FIXTURES.userPromptSubmit as Record<string, unknown>),
+        cwd: dir,
+        prompt: "carry on",
+      }).code).toBe(0);
+      const moved = runEngine(dir, ["next"]).directive as { kind: string; stage?: string };
+      expect(moved.kind, JSON.stringify(moved)).toBe("run-stage");
+      expect(moved.stage).toBe("requirements-analysis");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -719,6 +753,46 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
+  // Kiro CLI on Windows runs its shell tool in PowerShell, whatever name the
+  // call carries (`execute_pwsh`, or `execute_bash` and `shell`, the names its
+  // agent hooks match); elsewhere only `execute_pwsh` is PowerShell's.
+  test("1bd: a Kiro shell command reaches the plan-approval guard and the review freeze read as PowerShell where it runs in PowerShell", () => {
+    const dir = scratchProject(true);
+    try {
+      seedUnapprovedCodeGeneration(dir, "todo-core");
+      const rec = relative(dir, join(seededRecordDir(dir), "construction", "todo-core", "code-generation")).replaceAll("/", "\\");
+      const command = `New-Item -ItemType File -Force -Path '${rec}\\code-generation-plan.md' | Out-Null`;
+      const call = (target: string, toolName: string) =>
+        runAdapter(dir, target, {
+          hook_event_name: "preToolUse",
+          cwd: dir,
+          tool_name: toolName,
+          tool_input: { command },
+        }, [], { AIDLC_COMPILED_EXECUTABLE: "" });
+      // The plan's own file before any plan: PowerShell's reading puts it in
+      // the stage's record; the POSIX reading drops the backslashes.
+      const windows = process.platform === "win32";
+      expect(call("plan-approval-guard", "execute_pwsh").code).toBe(0);
+      expect(call("plan-approval-guard", "execute_bash").code).toBe(windows ? 0 : 2);
+      for (const [target, file] of [
+        ["plan-approval-guard", "aidlc-plan-approval-guard.ts"],
+        ["review-freeze", "aidlc-review-freeze.ts"],
+      ] as const) {
+        const capture = join(dir, `${target}.jsonl`);
+        writeFileSync(join(dir, ".kiro", "hooks", file), recordingGuard(capture), "utf-8");
+        for (const toolName of ["execute_pwsh", "execute_bash", "shell"]) {
+          expect(call(target, toolName).code, `${target} ${toolName}`).toBe(0);
+        }
+        const shells = readFileSync(capture, "utf-8").trim().split("\n")
+          .map((line) => (JSON.parse(line) as { aidlc_shell?: unknown }).aidlc_shell);
+        const posix = windows ? "powershell" : undefined;
+        expect({ target, shells }).toEqual({ target, shells: ["powershell", posix, posix] });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("1c: plan-approval guard normalizes defensive direct dispatch shapes", () => {
     const dir = scratchProject(true);
     try {
@@ -871,18 +945,18 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  test("2a: stop stays silent for an open logged question and blocks after its answer", () => {
+  test("2a: where nobody attends, stop stays silent for an open logged question and blocks after its answer", () => {
     const dir = scratchProject(true);
     try {
       appendInteractionEvent(dir, "STAGE_STARTED", "requirements-analysis");
       appendInteractionEvent(dir, "DECISION_RECORDED", "requirements-analysis");
 
-      const waiting = runAdapter(dir, "continue-workflow", FIXTURES.stop);
+      const waiting = runAdapter(dir, "continue-workflow", FIXTURES.stop, [], NOBODY);
       expect(waiting.code).toBe(0);
       expect(waiting.stdout.trim()).toBe("");
 
       appendInteractionEvent(dir, "QUESTION_ANSWERED", "requirements-analysis");
-      const resolved = runAdapter(dir, "continue-workflow", FIXTURES.stop);
+      const resolved = runAdapter(dir, "continue-workflow", FIXTURES.stop, [], NOBODY);
       expect(resolved.code).toBe(0);
       expect(
         (JSON.parse(resolved.stdout) as { decision?: string }).decision,
@@ -1147,16 +1221,13 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
         writeFileSync(join(dir, "next-response.txt"), response);
         const result = runAdapter(dir, "verb-intercept", { cwd: dir, prompt });
         expect(result.code).toBe(0);
-        const latch = join(dir, "aidlc", ".aidlc-forwarding-latch");
         if (packetBytes <= 10 * 1024) {
           expect(Buffer.byteLength(result.stdout)).toBe(packetBytes);
           expect(result.stdout).toContain(`--- DIRECTIVE ---\n${response}\n--- END DIRECTIVE ---`);
-          expect(existsSync(latch)).toBe(false);
         } else {
-          expect(result.stdout).toContain("Your first tool call is exactly the call below");
+          expect(result.stdout).toContain(ENTRY_STEP);
           expect(result.stdout).not.toContain("has already run");
           expect(result.stdout).not.toContain(message);
-          expect(JSON.parse(readFileSync(latch, "utf8")).args).toEqual(args);
         }
       }
       expect(readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line)))
@@ -1184,7 +1255,8 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       expect(r.stdout.indexOf(question)).toBeGreaterThan(said);
       expect(r.stdout.indexOf(handOver)).toBeGreaterThan(r.stdout.indexOf(question));
       expect(r.stdout).toContain("--- DIRECTIVE ---");
-      // A step with a line for the person and a notice: the line, then the notice, then the step.
+      // A step with a line for the person and a notice: the line first, then the notice under the step's own order
+      // (said before the person replies), then the step.
       stubNext(dir, JSON.stringify({
         kind: "print", message: "run the thing", narration: "Picking up where we left off.",
         change_notices: ["Guard Policy is relaxed for this piece of work."],
@@ -1192,6 +1264,9 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       r = runAdapter(dir, "verb-intercept", { cwd: dir, prompt });
       expect(r.stdout).toContain(
         "Say this to the person first, word for word, with nothing in front of it:\n\nPicking up where we left off.\n\n" +
+          "Say this to the person once, as written (only a verb's tense may change to fit when you say it), as your " +
+          "own sentence with nothing in front of it, in the last message you write before they reply (when you end " +
+          "your turn with a question, the text you write just before it):\n\n" +
           "Guard Policy is relaxed for this piece of work.\n\n",
       );
       expect(r.stdout.indexOf("Picking up")).toBeLessThan(r.stdout.indexOf(handOver));
@@ -1222,7 +1297,92 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
     }
   });
 
-  test("3e: steering of any size and incomplete JSON use exact-argv forwarding under every native shell alias", () => {
+  // The real engine behind the hook, in a chat that holds its rules (so a stage step fits the packet): a line kept
+  // for the person rides the step the hook hands over and counts as said only once the hook's output holds it.
+  describe("3j: a line kept for the person and the hook's own next", () => {
+    const CHAT = "6f1c2d3e-4b5a-4c6d-8e7f-901234567890";
+    const KEPT = "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record.";
+    const PICK_UP = "Picking up where we left off, at ";
+    const STAGE_LINE = /^- \[[ x-]\] ([a-z0-9-]+) \u2014 EXECUTE$/gm;
+    const chatEnv = { CLAUDECODE: undefined, CLAUDE_CODE_SESSION_ID: undefined, KIRO_SESSION_ID: CHAT, AIDLC_SESSION_OVERRIDE: CHAT };
+    const waiting = (dir: string): string[] => pendingPersonLines(dir, CHAT).lines;
+    function agentNext(dir: string): Record<string, unknown> {
+      let step = runEngine(dir, ["next"], chatEnv).directive as Record<string, unknown>;
+      while (step.kind === "load-steering") step = runEngine(dir, ["continue", String(step.receipt)], chatEnv).directive;
+      return step;
+    }
+    // At `stage`, after this chat's start (a first chat's start points the agent's memory include at the space) and
+    // `steps` of the agent's own next: one hands the rules in full, a second the step naming the rules it holds.
+    function chatAt(stage: string, steps: number): string {
+      const dir = scratchProject(true);
+      const state = readFileSync(seededStateFile(dir), "utf-8");
+      const stages = [...state.matchAll(STAGE_LINE)].map((match) => match[1] ?? "");
+      const at = stages.indexOf(stage);
+      writeFileSync(seededStateFile(dir), state
+        .replace(/^(- \*\*(?:Current Stage|In Progress)\*\*: ).*$/gm, `$1${stage}`)
+        .replace(STAGE_LINE, (line, slug: string) => {
+          const index = stages.indexOf(slug);
+          return line.replace(/^- \[[ x-]\]/, `- [${index < at ? "x" : index === at ? "-" : " "}]`);
+        }));
+      for (const id of [crypto.randomUUID(), CHAT]) {
+        const start = runAdapter(dir, "session-start", { hook_event_name: "agentSpawn", cwd: dir, session_id: id },
+          [], id === CHAT ? chatEnv : { KIRO_SESSION_ID: id });
+        expect(start.code, start.stderr).toBe(0);
+      }
+      for (let step = 0; step < steps; step++) expect(agentNext(dir).kind).toBe("run-stage");
+      expect(addPendingPersonLines(dir, CHAT, [KEPT])).toBe(true);
+      return dir;
+    }
+    // Kiro names the chat in the hook's environment; a 2.6.1 payload names none (the userPromptSubmit fixture), and
+    // nothing but Kiro names it then.
+    const resume = (dir: string, payloadNamesIt = true) =>
+      runAdapter(dir, "verb-intercept", {
+        cwd: dir, prompt: "/aidlc --resume", ...(payloadNamesIt ? { session_id: CHAT } : {}),
+      }, [], payloadNamesIt ? chatEnv : { ...chatEnv, AIDLC_SESSION_OVERRIDE: undefined });
+    const lead = (stdout: string): string => stdout.slice(0, stdout.indexOf("--- DIRECTIVE ---"));
+
+    test("the step handed back unchanged fits: its lead says the line and where it picks up, once, and neither waits", () => {
+      const dir = chatAt("reverse-engineering", 2);
+      try {
+        const r = resume(dir);
+        expect(r.stdout, r.stderr).toContain("has already run");
+        expect(lead(r.stdout).split(KEPT)).toHaveLength(2);
+        expect(lead(r.stdout).split(PICK_UP)).toHaveLength(2);
+        expect(waiting(dir)).toEqual([]);
+        expect(JSON.stringify(agentNext(dir))).not.toContain(KEPT);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    test("a payload that names no chat: where it picks up is said once and counted on the chat Kiro names", () => {
+      const dir = chatAt("reverse-engineering", 2);
+      try {
+        const r = resume(dir, false);
+        expect(r.stdout, r.stderr).toContain("has already run");
+        expect(lead(r.stdout).split(PICK_UP)).toHaveLength(2);
+        expect(waiting(dir).filter((line) => line.startsWith(PICK_UP))).toEqual([]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    test("a new step too large for the packet: the hook hands the agent its next, and the line and where it picks up wait", () => {
+      const dir = chatAt("requirements-analysis", 1);
+      try {
+        const r = resume(dir);
+        expect(r.stdout).toContain(ENTRY_STEP);
+        expect(r.stdout).not.toContain(KEPT);
+        expect(waiting(dir)).toContain(KEPT);
+        expect(waiting(dir).some((line) => line.startsWith(PICK_UP))).toBe(true);
+        // The agent's own next --entry is the step handed back unchanged, and it says them.
+        let step = runEngine(dir, ["next", "--entry"], chatEnv).directive as Record<string, unknown>;
+        while (step.kind === "load-steering") step = runEngine(dir, ["continue", String(step.receipt)], chatEnv).directive;
+        const said = (Array.isArray(step.change_notices) ? step.change_notices : []) as string[];
+        expect(said.filter((line) => line === KEPT), JSON.stringify(step)).toHaveLength(1);
+        expect(said.filter((line) => line.startsWith(PICK_UP))).toHaveLength(1);
+        expect(waiting(dir)).toEqual([]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  });
+
+  test("3e: steering of any size and incomplete JSON go to the skill's next --entry under every native shell alias", () => {
     const dir = scratchProject(false);
     try {
       const raw = '--stage "reverse-engineering" --depth Standard';
@@ -1241,21 +1401,18 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
         });
         writeFileSync(join(dir, "next-response.txt"), response);
         const hook = runAdapter(dir, "verb-intercept", {
-          cwd: dir, prompt: `1. directive = the JSON printed by running \`aidlc engine orchestrate next ${raw}\` bare (no shell capture, no pipe).`,
+          cwd: dir, prompt: `What they typed after \`/aidlc\`, which AI-DLC keeps on record and which goes on no command: <aidlc-typed>${raw}</aidlc-typed>\n1. run \`aidlc engine orchestrate next --entry\` bare.`,
         });
         expect(hook.code).toBe(0);
-        expect(hook.stdout).toContain(`engine orchestrate next ${raw}`);
+        expect(hook.stdout).toContain(ENTRY_STEP);
         expect(hook.stdout).not.toContain(token);
         expect(hook.stdout).not.toContain("rules_content");
         expect(hook.stdout).not.toContain("has already run");
-        const guard = (suffix: string) => runAdapter(dir, "guard-tool-call", {
+        const guard = runAdapter(dir, "guard-tool-call", {
           cwd: dir, tool_name,
-          tool_input: { command: `bun .kiro/tools/aidlc.ts engine orchestrate next${suffix}` },
+          tool_input: { command: "bun .kiro/tools/aidlc.ts engine orchestrate next --entry" },
         });
-        expect(guard("").code).toBe(2);
-        expect(guard(" --stage reverse-engineering").code).toBe(2);
-        expect(guard(` ${raw}`).code).toBe(0);
-        expect(existsSync(join(dir, "aidlc", ".aidlc-forwarding-latch"))).toBe(false);
+        expect(guard.code, guard.stderr).toBe(0);
         // Actual child stdout carries the entire packet, including the final
         // token; no hook prefix or simulated truncation participates in delivery.
         const tool = runEngine(dir, ["next", ...args]);
@@ -1267,7 +1424,7 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
         .toEqual(Array.from({ length: 6 }, () => ["next", ...args]));
       writeFileSync(join(dir, "next-response.txt"), '{"kind":"print","message":"incomplete');
       const incomplete = runAdapter(dir, "verb-intercept", { cwd: dir, prompt: `/aidlc ${raw}` });
-      expect(incomplete.stdout).toContain("Your first tool call is exactly the call below");
+      expect(incomplete.stdout).toContain(ENTRY_STEP);
       expect(incomplete.stdout).not.toContain("--- DIRECTIVE ---");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -1281,7 +1438,7 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       expect(result.code).toBe(0);
       expect(result.stdout).toContain(response);
       expect(result.stdout).toContain("Act on its reply below now");
-      expect(JSON.parse(readFileSync(join(dir, "aidlc", ".aidlc-readonly-latch"), "utf8")).source)
+      expect(JSON.parse(readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", "kiro-readonly-latch"), "utf8")).source)
         .toBe("config-alias");
       for (const tool_name of ["execute_bash", "execute_pwsh", "shell"]) {
         const guard = runAdapter(dir, "guard-tool-call", {
@@ -1303,20 +1460,23 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
       const started = () => (readAudit(dir).match(/\*\*Event\*\*: STAGE_STARTED/g) ?? []).length;
       const before = started();
       const raw = "--stage reverse-engineering --single";
-      const hook = runAdapter(dir, "verb-intercept", { cwd: dir, prompt: `/aidlc ${raw}` });
+      const chat = { AIDLC_SESSION_OVERRIDE: "t147-single", AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0", AIDLC_UNATTENDED: "0" };
+      const hook = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: "t147-single", prompt: `/aidlc ${raw}` }, [], chat);
       expect(hook.code).toBe(0);
-      expect(hook.stdout).toContain(`engine orchestrate next ${raw}`);
+      expect(hook.stdout).toContain(ENTRY_STEP);
       expect(hook.stdout).not.toContain("has already run");
       expect(started()).toBe(before); // No hook-side isolated attempt or issuance.
       expect(existsSync(join(seededRecordDir(dir), ".aidlc-active-directive.json"))).toBe(false);
       const accepted = runAdapter(dir, "guard-tool-call", {
         cwd: dir, tool_name: "execute_pwsh",
-        tool_input: { command: `bun .kiro/tools/aidlc.ts engine orchestrate next ${raw}` },
+        tool_input: { command: "bun .kiro/tools/aidlc.ts engine orchestrate next --entry" },
       });
       expect(accepted.code).toBe(0);
-      let packet = runEngine(dir, ["next", "--stage", "reverse-engineering", "--single"]);
+      // The skill's first command runs the line they typed, once.
+      let packet = runEngine(dir, ["next", "--entry"], chat);
       expect(packet.directive.kind).toBe("load-steering");
-      expect(Buffer.byteLength(packet.stdout)).toBeGreaterThan(10 * 1024);
+      // The first part opens with AI-DLC's own rules; the rule file follows whole across the parts.
+      expect((packet.directive.rules_content as Array<{ path: string }>)[0]?.path).toBe(agentRulesLabel(".kiro"));
       expect(started()).toBe(before + 1);
       const texts = new Map<string, string>();
       const parts = packet.directive.parts;
@@ -1330,12 +1490,16 @@ describe("t147 Kiro hook adapter (live-captured payload fixtures)", () => {
         const receipt = packet.directive.receipt as string;
         expect(receipt).toMatch(/^[A-Za-z0-9_-]{8}$/);
         // Pass the exact emitted receipt; the real engine matches it to the part.
-        packet = runEngine(dir, ["continue", receipt]);
+        packet = runEngine(dir, ["continue", receipt], chat);
         expect(started()).toBe(before + 1);
       }
       expect(packet.directive).toMatchObject({ kind: "run-stage", stage: "reverse-engineering", single: true });
       expect([...texts.keys()]).toEqual(packet.directive.rules_in_context);
-      for (const [path, text] of texts) expect(text).toBe(readFileSync(join(dir, path), "utf8"));
+      // AI-DLC's own rules come first, then each rule file as it is.
+      expect(packet.directive.rules_in_context[0]).toBe(agentRulesLabel(".kiro"));
+      for (const [path, text] of texts) {
+        expect(text).toBe(path === agentRulesLabel(".kiro") ? agentRulesText() : readFileSync(join(dir, path), "utf8"));
+      }
       expect(texts.get(`aidlc/spaces/${DEFAULT_SPACE}/memory/org.md`)).toBe(rule);
       expect(readFileSync(seededStateFile(dir), "utf8")).toBe(stateBefore);
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1364,7 +1528,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
         cwd: dir, prompt: "/aidlc --stage reverse-engineering --single",
       }, [], env);
       expect(single.code).toBe(0);
-      expect(single.stdout).toContain("Your first tool call is exactly the call below");
+      expect(single.stdout).toContain(ENTRY_STEP);
       expect(existsSync(called)).toBe(false);
       const ordinary = runAdapter(dir, "verb-intercept", {
         cwd: dir, prompt: "/aidlc --stage reverse-engineering",
@@ -1641,7 +1805,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
         },
       });
       expect(missing.code).toBe(2);
-      expect(missing.stderr).toContain("Cannot load required stage rule");
+      expect(missing.stderr).toContain("AI-DLC can't go on with");
     } finally {
       rmSync(missingDir, { recursive: true, force: true });
     }
@@ -1683,7 +1847,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
     ["absent resources", "{}"],
     ["malformed JSON", "{not json"],
     ["missing worker file", null],
-    ["partial memory glob", JSON.stringify({ resources: ["file://aidlc/active-memory/org*.md"] })],
+    ["partial memory glob", JSON.stringify({ resources: ["file://aidlc/.aidlc-engine/active-memory/org*.md"] })],
     ["a glob for another space's files", JSON.stringify({ resources: ["file://aidlc/spaces/old-space/memory/**/*.md"] })],
   ])("native preload blocks %s and names the worker repair", (_name, config) => {
     const dir = scratchProject(false);
@@ -1705,13 +1869,13 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       expect(result.code, result.stderr).toBe(2);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain(workerFile);
-      expect(result.stderr).toContain("file://aidlc/active-memory/**/*.md");
+      expect(result.stderr).toContain("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       // The shipped file reads the engine's copy of the active space, so the
       // step named is the one that puts the shipped file back, and that route is real.
-      expect(result.stderr).toContain("config --harness kiro` in a terminal to put AI-DLC's Kiro files back");
+      expect(result.stderr).toContain("config --harness kiro-v2` in a terminal to put AI-DLC's Kiro files back");
       expect(result.stderr).not.toContain("/aidlc space switch");
       expect(result.stderr).toContain("/aidlc --doctor");
-      expect(resolveAction(["config", "--harness", "kiro"]).type).not.toBe("error");
+      expect(resolveAction(["config", "--harness", "kiro-v2"]).type).not.toBe("error");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1723,7 +1887,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       const workerFile = join(dir, ".kiro", "agents", "aidlc-product-agent.json");
       const memory = join(dir, "aidlc", "spaces", "default", "memory");
       writeFileSync(join(memory, "org.md"), "# Organization\n\nKeep the mandated review.\n");
-      const copy = join(dir, "aidlc", "active-memory");
+      const copy = join(dir, "aidlc", ".aidlc-engine", "active-memory");
       expect(existsSync(copy)).toBe(false);
       const payload = {
         cwd: dir,
@@ -1735,12 +1899,11 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       expect(shipped.stderr).toBe("");
       // The copy the shipped glob reads now holds this space's files, and the
       // worker file itself was not touched.
-      // The copy is the file behind one line naming the file to edit.
+      // The copy is one line naming the file to edit, AI-DLC's own rules, then the file.
       expect(readFileSync(join(copy, "org.md"), "utf-8")).toBe(
-        "<!-- AI-DLC keeps this copy in step with aidlc/spaces/default/memory/org.md. Edit that file; this copy is replaced. -->\n" +
-          "# Organization\n\nKeep the mandated review.\n",
+        memoryCopyText("default", "org.md", "# Organization\n\nKeep the mandated review.\n"),
       );
-      expect(JSON.parse(readFileSync(workerFile, "utf-8")).resources).toContain("file://aidlc/active-memory/**/*.md");
+      expect(JSON.parse(readFileSync(workerFile, "utf-8")).resources).toContain("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       // An edit reaches the copy at the next dispatch.
       writeFileSync(join(memory, "org.md"), "# Organization\n\nEvery queue has a dead-letter alarm.\n");
       expect(runAdapter(dir, "deliver-stage-rules", payload).code).toBe(0);
@@ -1751,7 +1914,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       writeFileSync(workerFile, JSON.stringify({
         ...config,
         resources: config.resources.map((entry) =>
-          entry.replace("aidlc/active-memory/", "aidlc/spaces/default/memory/")
+          entry.replace("aidlc/.aidlc-engine/active-memory/", "aidlc/spaces/default/memory/")
         ),
       }));
       const older = runAdapter(dir, "deliver-stage-rules", payload);
@@ -1822,7 +1985,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
     try {
       const workerFile = join(dir, ".kiro", "agents", "aidlc-product-agent.json");
       writeFileSync(workerFile, JSON.stringify({
-        resources: ["file://aidlc/active-memory/**/*.md"],
+        resources: ["file://aidlc/.aidlc-engine/active-memory/**/*.md"],
       }));
       const memory = join(dir, "aidlc", "spaces", "default", "memory");
       // The scratch project seeds real memory rules; this case needs none.
@@ -1840,7 +2003,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       expect(result.code, result.stderr).toBe(2);
       expect(result.stdout).toBe("");
       expect(result.stderr).toContain(workerFile);
-      expect(result.stderr).toContain("file://aidlc/active-memory/**/*.md");
+      expect(result.stderr).toContain("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       expect(result.stderr).toContain("Put this space's method files back under aidlc/spaces/default/memory/");
       // One missing file at a time, never a checkout over the whole folder.
       expect(result.stderr).toContain("git checkout -- aidlc/spaces/default/memory/org.md` for a tracked file that is missing");
@@ -1855,6 +2018,155 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
         },
       });
       expect(restored.code, restored.stderr).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Kiro keeps the agent files it upgraded through a refresh, so some or all
+  // of them can still name the copy folder an earlier release kept.
+  const earlierGlob = (file: string): void => {
+    writeFileSync(file, readFileSync(file, "utf-8").replaceAll("aidlc/.aidlc-engine/active-memory/", "aidlc/active-memory/"));
+  };
+  const crew = (dir: string, roles: string[]) => ({
+    cwd: dir,
+    tool_name: "subagent",
+    tool_input: { stages: roles.map((role) => ({ role, prompt_template: "Inspect the project." })) },
+  });
+
+  test("native preload writes the copy where the workers' own files point when every agent file names the earlier folder", () => {
+    const dir = scratchProject(false);
+    try {
+      const agents = join(dir, ".kiro", "agents");
+      for (const name of readdirSync(agents).filter((entry) => entry.endsWith(".json"))) earlierGlob(join(agents, name));
+      writeFileSync(join(dir, "aidlc", "spaces", "default", "memory", "org.md"), "# Organization\n\nKeep the sentinel rule.\n");
+      const result = runAdapter(dir, "deliver-stage-rules", crew(dir, ["aidlc-product-agent"]));
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(readFileSync(join(dir, "aidlc", "active-memory", "org.md"), "utf-8")).toContain("Keep the sentinel rule.");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("native preload keeps a worker's earlier folder current when only the conductor's file names the new one", () => {
+    const dir = scratchProject(false);
+    try {
+      earlierGlob(join(dir, ".kiro", "agents", "aidlc-product-agent.json"));
+      writeFileSync(join(dir, "aidlc", "spaces", "default", "memory", "org.md"), "# Organization\n\nKeep the sentinel rule.\n");
+      // A person's own files in the earlier folder stay as they are, one under a rule's name too.
+      mkdirSync(join(dir, "aidlc", "active-memory"), { recursive: true });
+      writeFileSync(join(dir, "aidlc", "active-memory", "mine.md"), "# My notes\n");
+      writeFileSync(join(dir, "aidlc", "active-memory", "team.md"), "# My team notes\n");
+      const result = runAdapter(dir, "deliver-stage-rules", crew(dir, ["aidlc-product-agent"]));
+      expect(result.code, result.stderr).toBe(0);
+      expect(readFileSync(join(dir, "aidlc", "active-memory", "mine.md"), "utf-8")).toBe("# My notes\n");
+      expect(readFileSync(join(dir, "aidlc", "active-memory", "team.md"), "utf-8")).toBe("# My team notes\n");
+      for (const copy of ["active-memory", join(".aidlc-engine", "active-memory")]) {
+        expect(readFileSync(join(dir, "aidlc", copy, "org.md"), "utf-8"), copy).toContain("Keep the sentinel rule.");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("native preload leaves a person's own file in the earlier folder alone when their own agent reads that folder", () => {
+    const dir = scratchProject(false);
+    try {
+      const mine = join(dir, "aidlc", "active-memory", "mine.md");
+      mkdirSync(dirname(mine), { recursive: true });
+      writeFileSync(mine, "# My notes\n");
+      writeFileSync(join(dir, ".kiro", "agents", "my-notes.json"), JSON.stringify({ name: "my-notes", resources: ["file://aidlc/active-memory/**/*.md"] }));
+      // Nor a JSON-only helper under AI-DLC's prefix, nor a person's own agent with a persona file of its own.
+      writeFileSync(join(dir, ".kiro", "agents", "notes.md"), "---\nname: notes\nexamples: []\n---\n\nMy notes.\n");
+      writeFileSync(join(dir, ".kiro", "agents", "notes.json"), JSON.stringify({ name: "notes", resources: ["file://aidlc/active-memory/**/*.md"] }));
+      writeFileSync(join(dir, ".kiro", "agents", "aidlc-my-helper-agent.json"), JSON.stringify({ name: "aidlc-my-helper-agent", resources: ["file://aidlc/active-memory/**/*.md"] }));
+      const result = runAdapter(dir, "deliver-stage-rules", crew(dir, ["aidlc-product-agent"]));
+      expect(result.code, result.stderr).toBe(0);
+      expect(readFileSync(mine, "utf-8")).toBe("# My notes\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("native preload holds a crew whose second worker's own folder has no rules, and names that worker", () => {
+    const dir = scratchProject(false);
+    try {
+      const design = join(dir, ".kiro", "agents", "aidlc-design-agent.json");
+      earlierGlob(design);
+      // The earlier folder cannot be written: a file stands where it would go.
+      writeFileSync(join(dir, "aidlc", "active-memory"), "not a folder\n");
+      const result = runAdapter(dir, "deliver-stage-rules", crew(dir, ["aidlc-product-agent", "aidlc-design-agent"]));
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain(design);
+      expect(result.stderr).toContain("file://aidlc/active-memory/**/*.md");
+      expect(result.stderr).not.toContain(join(dir, ".kiro", "agents", "aidlc-product-agent.json"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a team's build that follows the lead's rules holds a brief that does not name them, and the line it names delivers them", () => {
+    const dir = scratchProject(true);
+    try {
+      const lead = join(dir, "aidlc", "spaces", "lead", "memory");
+      mkdirSync(lead, { recursive: true });
+      writeFileSync(join(lead, "team.md"), "# Team\n\n<!-- A note for the person who edits this file. -->\n\n## Reviews\n\nEvery change gets two reviewers.\n");
+      const state = seededStateFile(dir);
+      const original = readFileSync(state, "utf-8");
+      writeFileSync(state, original.replace(/^(- \*\*Scope\*\*: .*)$/m, "$1\n- **Lead Project Rules**: aidlc/spaces/lead/memory/team.md"));
+      const brief = (dir: string, prompt: string) => ({
+        cwd: dir,
+        tool_name: "subagent",
+        tool_input: { stages: [{ role: "aidlc-product-agent", prompt_template: prompt }] },
+      });
+      const held = runAdapter(dir, "deliver-stage-rules", brief(dir, "Inspect the project."));
+      expect(held.code, held.stderr).toBe(2);
+      expect(held.stderr).toContain(
+        "Add this line word for word to the brief of aidlc-product-agent (in a crew, each stage's own prompt_template, which is all that stage's worker gets; in a direct dispatch, its prompt), then start the dispatch again: ",
+      );
+      const line = held.stderr.split("then start the dispatch again: ")[1].trim();
+      const file = /^Before you start, read (\S+) with your file tool, to its last line: the lead's rules this Unit's build follows; /.exec(line)?.[1];
+      expect(file, line).toMatch(/^aidlc\/spaces\/default\/intents\/[^/]+\/\.aidlc-engine\/lead-rules\.md$/);
+      const text = readFileSync(join(dir, file!), "utf-8");
+      expect(text).toContain("<!-- The lead's team.md (aidlc/spaces/lead/memory/team.md). -->");
+      expect(text).toContain("Every change gets two reviewers.");
+      expect(text).not.toContain("A note for the person who edits this file.");
+      // No worker preloads it: it is outside every glob the agent files name.
+      expect(readFileSync(join(dir, ".kiro", "agents", "aidlc-product-agent.json"), "utf-8")).not.toContain(".aidlc-engine/lead-rules");
+      const delivered = runAdapter(dir, "deliver-stage-rules", brief(dir, `Inspect the project. ${line}`));
+      expect(delivered.code, delivered.stderr).toBe(0);
+      // Two briefs for one specialist are each checked.
+      const twice = runAdapter(dir, "deliver-stage-rules", {
+        cwd: dir,
+        tool_name: "subagent",
+        tool_input: { stages: [
+          { role: "aidlc-product-agent", prompt_template: `Inspect the project. ${line}` },
+          { role: "aidlc-product-agent", prompt_template: "Inspect the other part." },
+        ] },
+      });
+      expect(twice.code, twice.stderr).toBe(2);
+      // A crew stage's worker gets its own prompt only: the shared task does not count.
+      const shared = runAdapter(dir, "deliver-stage-rules", {
+        cwd: dir,
+        tool_name: "subagent",
+        tool_input: { task: line, stages: [
+          { role: "aidlc-product-agent", prompt_template: "Inspect the project." },
+          { role: "aidlc-product-agent", prompt_template: "Inspect the other part." },
+        ] },
+      });
+      expect(shared.code, shared.stderr).toBe(2);
+      // A lead's file that is this space's own is preloaded already: no line is asked for.
+      writeFileSync(join(dir, "aidlc", "spaces", "default", "memory", "team.md"), "# Team\n\n## Reviews\n\nOne reviewer.\n");
+      writeFileSync(state, original.replace(/^(- \*\*Scope\*\*: .*)$/m, "$1\n- **Lead Project Rules**: aidlc/spaces/default/memory/team.md"));
+      const ownSpace = runAdapter(dir, "deliver-stage-rules", brief(dir, "Inspect the project."));
+      expect(ownSpace.code, ownSpace.stderr).toBe(0);
+      // A build that does not follow them asks for no line.
+      writeFileSync(state, original);
+      const own = runAdapter(dir, "deliver-stage-rules", brief(dir, "Inspect the project."));
+      expect(own.code, own.stderr).toBe(0);
+      // The hook never removes it: a brief handed out before may still name it.
+      expect(existsSync(join(dir, file!))).toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1937,7 +2249,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       });
       expect(shared.code, shared.stderr).toBe(0);
       const delivered = JSON.parse(shared.stdout).hookSpecificOutput.updatedInput.prompt;
-      expect(delivered).toContain(readFileSync(join(dir, "aidlc", "spaces", "default", "memory", "org.md"), "utf-8"));
+      expect(delivered).toContain(withoutCommentBlocks(readFileSync(join(dir, "aidlc", "spaces", "default", "memory", "org.md"), "utf-8")));
 
       const payload = { cwd: dir, tool_name: "invoke_sub_agent", tool_input: { name: agent, prompt } };
       const blocked = runAdapter(dir, "deliver-stage-rules", payload);
@@ -1946,11 +2258,11 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       expect(blocked.stderr).toContain(workerFile);
       expect(blocked.stderr).toContain("resources");
       expect(blocked.stderr).toContain("plugin's agent JSON");
-      expect(blocked.stderr).toContain("file://aidlc/active-memory/**/*.md");
+      expect(blocked.stderr).toContain("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       expect(blocked.stderr).not.toContain("/aidlc space switch");
       expect(blocked.stderr).not.toContain("/aidlc --doctor");
 
-      config.resources.push("file://aidlc/active-memory/**/*.md");
+      config.resources.push("file://aidlc/.aidlc-engine/active-memory/**/*.md");
       writeFileSync(workerFile, JSON.stringify(config));
       const repaired = runAdapter(dir, "deliver-stage-rules", payload);
       expect(repaired.code, repaired.stderr).toBe(0);
@@ -1984,20 +2296,23 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       };
       expect(config.hooks?.preToolUse ?? [], name).toContainEqual({
         matcher: "execute_bash",
-        command:
-          `bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard ${config.name}`,
+        command: withCopyLaunchOptions(
+          `bun .kiro/tools/aidlc.ts engine adapter kiro state-transition-guard ${config.name}${kiroManifest.hookCommandSuffix}`,
+        ),
         timeout_ms: EXTENDED_SUBPROCESS_TIMEOUT_MS,
       });
       expect(config.hooks?.preToolUse ?? [], name).toContainEqual({
         matcher: "fs_write",
-        command:
-          "bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard",
+        command: withCopyLaunchOptions(
+          `bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard${kiroManifest.hookCommandSuffix}`,
+        ),
         timeout_ms: EXTENDED_SUBPROCESS_TIMEOUT_MS,
       });
       expect(config.hooks?.preToolUse ?? [], name).toContainEqual({
         matcher: "execute_bash",
-        command:
-          "bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard",
+        command: withCopyLaunchOptions(
+          `bun .kiro/tools/aidlc.ts engine adapter kiro plan-approval-guard${kiroManifest.hookCommandSuffix}`,
+        ),
         timeout_ms: EXTENDED_SUBPROCESS_TIMEOUT_MS,
       });
     }
@@ -2016,7 +2331,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       const hooks = Object.values(config.hooks).flat();
       expect(hooks.length, name).toBeGreaterThan(0);
       for (const hook of hooks) {
-        const compound = /\b(?:continue-workflow|audit-and-sensors)(?:\s|$)/.test(hook.command);
+        const compound = /\b(?:continue-workflow|audit-and-sensors)(?:[\s;]|$)/.test(hook.command);
         expect(hook.timeout_ms, `${name}: ${hook.command}`).toBe(compound ? 3_600_000 : 1_800_000);
       }
     }
@@ -2051,7 +2366,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
   // refused either way; only the person's own chat gets the way back to aidlc.
   describe("5e2: a helper's refusal in the person's own chat names /agent and aidlc", () => {
     const CHAT = "369a3cd4-55a1-4d61-a812-d6b8fe4fba99";
-    const LINE = "\"Your answer didn't reach AI-DLC. Type /agent and pick aidlc, then give it once more.\"";
+    const LINE = "\"Your answer didn't reach AI-DLC. Type /agent and pick aidlc, then give it once more.";
     const REFUSED = 'Delegated agent "aidlc-architect-agent" cannot run';
     function helperReports(session: string | undefined, chat: string | undefined) {
       const dir = scratchProject(true);
@@ -2362,7 +2677,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       });
       expect(r.code).toBe(0);
       expect(
-        readFileSync(join(dir, "aidlc", ".aidlc-sessions", sid), "utf-8").trim(),
+        readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", sid), "utf-8").trim(),
       ).toBe(created.uuid);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2374,7 +2689,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
     // hook's per-session→intent STAMP is written (the session→intent record).
     // Proof: create an intent (live cursor resolves a uuid), fire session-start
     // with a session_id in the payload, and assert the stamp file
-    // aidlc/.aidlc-sessions/<session_id> was written with that uuid. Without
+    // aidlc/.aidlc-engine/sessions/<session_id> was written with that uuid. Without
     // the forwarded session_id the core hook's `if (sessionId)` block is inert.
     const dir = scratchProject(true);
     try {
@@ -2383,7 +2698,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       const r = runAdapter(dir, "session-start", { ...(FIXTURES.agentSpawn as object), session_id: sid });
       expect(r.code).toBe(0);
       expect(r.stdout).toContain("AIDLC WORKFLOW ACTIVE");
-      const stampPath = join(dir, "aidlc", ".aidlc-sessions", sid);
+      const stampPath = join(dir, "aidlc", ".aidlc-engine", "sessions", sid);
       expect(existsSync(stampPath)).toBe(true);
       expect(readFileSync(stampPath, "utf-8").trim()).toBe(created.uuid);
     } finally {
@@ -2409,7 +2724,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
         source: "resume", // even a resume-shaped payload is coerced to startup
       });
       expect(first.code).toBe(0);
-      const stampPath = join(dir, "aidlc", ".aidlc-sessions", sid);
+      const stampPath = join(dir, "aidlc", ".aidlc-engine", "sessions", sid);
       expect(readFileSync(stampPath, "utf-8").trim()).toBe(a.uuid);
       // Move the live cursor to B, a genuine drift from A to B. Another
       // conversation creates B: without its session id, createIntent binds
@@ -2479,7 +2794,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
    *  {hook_event_name,stop_hook_active} only), and the core hook reads it from
    *  the inherited process env (aidlc-continue-workflow.ts). */
   function runStopNoCapEnv(projectDir: string): { stdout: string; code: number } {
-    const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir };
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: projectDir, AIDLC_UNATTENDED: "1" };
     delete (env as Record<string, string | undefined>).CLAUDE_CODE_STOP_HOOK_BLOCK_CAP;
     const r = spawnSync(
       "bun",
@@ -2497,9 +2812,10 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
     return { stdout: r.stdout ?? "", code: r.status ?? -1 };
   }
 
-  test("12: INTERACTIVE CAP RELEASE - Kiro stop blocks once then releases at the default cap 2 (no transcript -> cap is the chat release path)", () => {
-    // Interactive: state has NO Construction Autonomy Mode field, so the
-    // mode-aware default cap is INTERACTIVE_BLOCK_CAP=2. The brownfield-feature
+  test("12: GATED CAP RELEASE - where nobody attends, Kiro stop blocks once then releases at the default cap 2", () => {
+    // Gated, nobody attending: state has NO Construction Autonomy Mode field, so
+    // the mode-aware default cap is INTERACTIVE_BLOCK_CAP=2 (an attended run
+    // ends its turn before the cap). The brownfield-feature
     // fixture (Current Stage requirements-analysis [-], no [?]/[R] carve-out, no
     // questions file) yields a pending run-stage, so without the cap the hook
     // would block forever. Repeated identical no-progress stops at the same
@@ -2535,7 +2851,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
     try {
       expect(process.env.CLAUDE_CODE_STOP_HOOK_BLOCK_CAP).toBeUndefined();
       // Inject the autonomy field as a bullet line in ## Current Status (getField
-      // matches `- **Field**: value`, aidlc-lib.ts). The base fixture has no
+      // matches `- **Field**: value`, aidlc-record-core.ts). The base fixture has no
       // such field; adding it flips defaultBlockCap to 8 without changing the
       // engine's pending directive (Current Stage is unchanged).
       const statePath = seededStateFile(dir);
@@ -2684,23 +3000,27 @@ describe("t147 Kiro CLI runs AI-DLC's own commands while an approval waits for t
 });
 
 describe("t147 Kiro CLI reads what the person typed from the expanded skill body", () => {
-  // kiro-cli delivers `/aidlc <args>` as the skill body with $ARGUMENTS
-  // substituted, so the typed words exist only in the forwarding loop's step-1
-  // anchor. The body holds `next` examples ahead of it.
+  // kiro-cli delivers `/aidlc <args>` as the skill body with every $ARGUMENTS
+  // substituted, so the typed words exist only on the skill's own line for
+  // them; its first command, `next --entry`, carries none of them.
   const SKILL = readFileSync(join(KIRO_TREE, "skills", "aidlc", "SKILL.md"), "utf-8");
   const expanded = (args: string) => SKILL.replaceAll("$ARGUMENTS", args);
   const session = "t147-typed-session";
   const env = { AIDLC_SESSION_OVERRIDE: session, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0", AIDLC_UNATTENDED: "0" };
 
-  test("the body this models: a prose `next` example comes before the step-1 anchor", () => {
-    const anchor = SKILL.indexOf("next $ARGUMENTS` bare");
-    expect(anchor).toBeGreaterThan(0);
-    expect(SKILL.indexOf("next $ARGUMENTS` bare", anchor + 1)).toBe(-1);
-    expect(SKILL.indexOf("next --stage <slug>`")).toBeGreaterThan(-1);
-    expect(SKILL.indexOf("next --stage <slug>`")).toBeLessThan(anchor);
+  test("the body this models: one $ARGUMENTS, on its own line between the markers, and step 1 runs next --entry", () => {
+    const lines = SKILL.split("\n").filter((line) => line.includes("$ARGUMENTS"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("<aidlc-typed>$ARGUMENTS</aidlc-typed>");
+    expect(lines[0]).not.toContain("orchestrate next");
+    expect(SKILL).toContain(
+      `running \`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts engine orchestrate next --entry")}\`, bare (no shell capture, no pipe)`,
+    );
+    // An older V2 hook reads a step line that closes "` bare (no shell capture" as the person's words.
+    expect(SKILL).not.toContain("` bare (no shell capture");
   });
 
-  test("`/aidlc --guard-policy off` is recorded whole, applies nothing, and the agent's first next carries it", () => {
+  test("`/aidlc --guard-policy off` is recorded whole, applies nothing, and the agent's first command is next --entry", () => {
     const dir = scratchProject(false);
     try {
       const created = spawnSync("bun", [
@@ -2721,9 +3041,46 @@ describe("t147 Kiro CLI reads what the person typed from the expanded skill body
       expect(audit).not.toContain("GUARD_POLICY_SET");
       expect(audit).toContain("HUMAN_TURN");
       expect(r.stdout).not.toContain("AIDLC Guard Policy:");
-      // The person's own dispatch, never a prose example.
-      expect(r.stdout).toContain("engine orchestrate next --guard-policy off");
+      expect(r.stdout).toContain(ENTRY_STEP);
       expect(r.stdout).not.toContain("<slug>");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // After the engine updates and before `aidlc config` refreshes the project,
+  // Kiro still expands the project's earlier skill, whose step 1 carried the
+  // words on its command: the hook reads them there, not the whole body.
+  test("a project still on the earlier skill: its typed line is read from step 1, and a utility still runs in the hook", () => {
+    const earlier = (args: string) => SKILL
+      .replace(/^What they typed after .*<\/aidlc-typed>\n\n/m, "")
+      .replace("next --entry`, bare (no shell capture, no pipe), whatever they typed:", `next ${args}\` bare (no shell capture, no pipe). \`--help\` goes here too:`);
+    expect(earlier("x")).not.toContain("<aidlc-typed>");
+    expect(earlier("x")).toContain("engine orchestrate next x` bare (no shell capture, no pipe)");
+    expect(earlier("x").indexOf("next --stage <slug>`")).toBeLessThan(earlier("x").indexOf("next x` bare"));
+    const dir = scratchProject(true);
+    try {
+      const status = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: earlier("--status") }, [], env);
+      expect(status.code, status.stderr).toBe(0);
+      expect(status.stdout).toContain("has already run; it carries no workflow work");
+      const said = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: earlier("fix the login page") }, [], env);
+      expect(said.code, said.stderr).toBe(0);
+      expect(said.stdout).toContain(ENTRY_STEP);
+      const texts = listMessages(dir).map((record) => personsWordsText(record.text));
+      expect(texts).toContain("/aidlc fix the login page");
+      expect(texts.some((text) => text.includes("Forwarding Loop"))).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // The markers alone, quoted in a message, are no typed line: only the skill's
+  // own sentence before them is.
+  test("a message that only quotes the typed-line markers runs nothing and is recorded as typed", () => {
+    const dir = scratchProject(true);
+    try {
+      const said = "what does <aidlc-typed>--status</aidlc-typed> mean in the skill?";
+      const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: said }, [], env);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.stdout).not.toContain("has already run");
+      expect(r.stdout).not.toContain(ENTRY_STEP);
+      expect(listMessages(dir).map((record) => personsWordsText(record.text))).toContain(said);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -2744,35 +3101,84 @@ describe("t147 Kiro CLI reads what the person typed from the expanded skill body
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test("forwarded, it is quoted so the call carries the words and runs none of them", () => {
+  // Whatever the request holds (a backtick, a line break, a quote, a shell's
+  // comment or glob, a plan's name first, a flag-shaped word), the hook names
+  // the skill's first command with none of their words and holds no call to
+  // match: the engine reads the line it recorded.
+  test("the first command the hook names carries none of their words, and no call is held for it", () => {
     const dir = scratchProject(true);
     try {
-      const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded(pasted) }, [], env);
-      expect(r.code, r.stderr).toBe(0);
-      const call = "engine orchestrate next fix the '`parse`' step so the totals add up";
-      expect(r.stdout).toContain(`${call}\n`);
-      const latch = join(dir, "aidlc", ".aidlc-forwarding-latch");
-      expect(JSON.parse(readFileSync(latch, "utf8")).args).toEqual(words);
-      const guard = (command: string) => runAdapter(dir, "guard-tool-call", {
-        cwd: dir, tool_name: "execute_bash", tool_input: { command },
-      });
-      const cut = guard("bun .kiro/tools/aidlc.ts engine orchestrate next fix the");
-      expect(cut.code).toBe(2);
-      expect(cut.stderr).toContain(call);
-      expect(guard(`bun .kiro/tools/aidlc.ts ${call}`).code).toBe(0);
-      // A word with an apostrophe takes double quotes in sh; PowerShell gets its own single-quoted form.
-      const apostrophe = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded(`say "it's done" now; really`) }, [], env);
-      const quoted = process.platform === "win32"
-        ? "engine orchestrate next say 'it''s done' 'now;' really"
-        : `engine orchestrate next say "it's done" 'now;' really`;
-      expect(apostrophe.stdout).toContain(`${quoted}\n`);
-      expect(guard(`bun .kiro/tools/aidlc.ts ${quoted}`).code).toBe(0);
-      // A word a shell would read as a comment or a glob is quoted too.
-      const hashed = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded("fix bug #123 in *.ts") }, [], env);
-      const literal = "engine orchestrate next fix bug '#123' in '*.ts'";
-      expect(hashed.stdout).toContain(`${literal}\n`);
-      expect(guard(`bun .kiro/tools/aidlc.ts ${literal}`).code).toBe(0);
+      const latch = join(dir, "aidlc", ".aidlc-engine", "sessions", ".kiro-cli-forwarding-latch.json");
+      for (const said of [
+        pasted, `say "it's done" now; really`, "fix bug #123 in *.ts", 'fix the 5" display',
+        "fix it, it's broken and don't touch the users' files", "classic Build a notes app",
+        "express: add a version flag", "express: add a --review advisory option",
+      ]) {
+        const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded(said) }, [], env);
+        expect(r.code, r.stderr).toBe(0);
+        expect(r.stdout, said).toContain(ENTRY_STEP);
+        expect(r.stdout, said).not.toContain("Your first tool call");
+        for (const word of said.split(/\s+/).filter((w) => w.length > 3)) expect(r.stdout, said).not.toContain(word);
+        expect(existsSync(latch), said).toBe(false);
+        const guard = runAdapter(dir, "guard-tool-call", {
+          cwd: dir, tool_name: "execute_bash", tool_input: { command: "bun .kiro/tools/aidlc.ts engine orchestrate next --entry" },
+        });
+        expect(guard.code, guard.stderr).toBe(0);
+      }
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // A latch an earlier release wrote as aidlc/.aidlc-forwarding-latch may be
+  // committed in the project: a later request never writes its words there.
+  test("a forwarding latch git tracks under the earlier name is never written again", () => {
+    const dir = scratchProject(true);
+    try {
+      // A scratch repository of its own: no hooks or repository of the caller's.
+      const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as NodeJS.ProcessEnv;
+      delete gitEnv.GIT_DIR;
+      delete gitEnv.GIT_INDEX_FILE;
+      delete gitEnv.GIT_WORK_TREE;
+      const g = (...args: string[]) => spawnSync("git", ["-C", dir, "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf-8", env: gitEnv });
+      expect(g("init", "-q").status).toBe(0);
+      const legacy = join(dir, "aidlc", ".aidlc-forwarding-latch");
+      writeFileSync(legacy, '{"turn":1,"raw":"my first words","args":["my","first","words"]}\n', "utf-8");
+      expect(g("add", "aidlc/.aidlc-forwarding-latch").status).toBe(0);
+      expect(g("-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "an earlier commit").status).toBe(0);
+      expect(g("ls-files", "--", "aidlc/.aidlc-forwarding-latch").stdout.trim()).toBe("aidlc/.aidlc-forwarding-latch");
+      const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded("my secret token is hunter2") }, [], env);
+      expect(r.code, r.stderr).toBe(0);
+      expect(readFileSync(legacy, "utf8")).toBe('{"turn":1,"raw":"my first words","args":["my","first","words"]}\n');
+      expect(g("status", "--porcelain", "--", "aidlc/.aidlc-forwarding-latch").stdout).toBe("");
+      expect(existsSync(join(dir, "aidlc", ".aidlc-engine", "sessions", ".kiro-cli-forwarding-latch.json"))).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // Every file this adapter writes beside the project's records for one turn
+  // is the hook's own: the shipped .gitignore keeps each one out of a commit.
+  test("every per-turn file the adapter writes under aidlc/ is git-ignored", () => {
+    const source = readFileSync(join(REPO_ROOT, "harness", "kiro", "hooks", "aidlc-kiro-adapter.ts"), "utf-8");
+    const names = [...new Set([...source.matchAll(/join\([^()]*"aidlc",\s*"(\.aidlc-[^"]+)"/g)].map((m) => m[1]))];
+    // What it writes inside AI-DLC's engine folder (aidlc/.aidlc-engine/), which
+    // ignores itself with a .gitignore of its own.
+    const engineNames = [...new Set([...source.matchAll(/workspaceEngineFile\([^,()]+,\s*"([^"]+)"\)/g)].map((m) => m[1]))];
+    // Either scan finding nothing would read nothing, so a file written beside
+    // the engine folder is still caught by the first.
+    expect(names.length + engineNames.length).toBeGreaterThan(0);
+    // The forwarding latch earlier releases wrote stays ignored under both its
+    // names, for a file left behind.
+    names.push(".aidlc-sessions/.kiro-cli-forwarding-latch.json", ".aidlc-forwarding-latch");
+    const repo = mkdtempSync(join(tmpdir(), "t147-ignore-"));
+    try {
+      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
+      copyFileSync(join(REPO_ROOT, "harness", "kiro", "dot-gitignore"), join(repo, ".gitignore"));
+      // The engine folder's own .gitignore, as the engine writes it (ensureWorkspaceEngineFolder).
+      mkdirSync(join(repo, "aidlc", ".aidlc-engine"), { recursive: true });
+      writeFileSync(join(repo, "aidlc", ".aidlc-engine", ".gitignore"), "*\n");
+      // A folder's pattern (`aidlc/.aidlc-request-text/`) ignores what is written in it.
+      const ignored = (path: string) => spawnSync("git", ["check-ignore", "-q", "--no-index", path], { cwd: repo }).status === 0;
+      for (const name of names) expect(ignored(`aidlc/${name}`) || ignored(`aidlc/${name}/file`), name).toBe(true);
+      for (const name of engineNames) expect(ignored(`aidlc/.aidlc-engine/${name}`), name).toBe(true);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
   // A contraction or a possessive is a word, not a quote: "it's", "don't" and
@@ -2785,226 +3191,6 @@ describe("t147 Kiro CLI reads what the person typed from the expanded skill body
     expect(splitKiroCommandArgs("fix the 'login' page")).toEqual(["fix", "the", "login", "page"]);
     expect(splitKiroCommandArgs("--label='my label' now")).toEqual(["--label=my label", "now"]);
     expect(splitKiroCommandArgs(`"it's quoted" and 'so is this'`)).toEqual(["it's quoted", "and", "so is this"]);
-  });
-
-  test("a request with contractions reaches the engine with them, and the call the agent is told to run does too", () => {
-    const dir = scratchProject(true);
-    try {
-      const said = "fix it, it's broken and don't touch the users' files";
-      const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded(said) }, [], env);
-      expect(r.code, r.stderr).toBe(0);
-      const words = ["fix", "it,", "it's", "broken", "and", "don't", "touch", "the", "users'", "files"];
-      const latch = join(dir, "aidlc", ".aidlc-forwarding-latch");
-      expect(JSON.parse(readFileSync(latch, "utf8")).args).toEqual(words);
-      // PowerShell reads a bare comma as a list and gets its own single-quoted form for every word that is not bare.
-      const quoted = process.platform === "win32"
-        ? "fix 'it,' 'it''s' broken and 'don''t' touch the 'users''' files"
-        : `fix it, "it's" broken and "don't" touch the "users'" files`;
-      expect(r.stdout).toContain(`engine orchestrate next ${quoted}\n`);
-      // A shell reads that call as the same words, so running it as told works.
-      // Windows runs the call in PowerShell (the case below); its hook job also
-      // has no sh on PATH on purpose.
-      if (process.platform !== "win32") {
-        const shell = spawnSync("sh", ["-c", `printf '%s\\n' ${quoted}`], { encoding: "utf-8" });
-        expect(shell.stdout.trimEnd().split("\n")).toEqual(words);
-      }
-      const guard = (command: string) => runAdapter(dir, "guard-tool-call", {
-        cwd: dir, tool_name: "execute_bash", tool_input: { command },
-      });
-      expect(guard(`bun .kiro/tools/aidlc.ts engine orchestrate next ${quoted}`).code).toBe(0);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  // On Windows the call runs in PowerShell. Every word that is not a plain
-  // word, an option or a plain number is single-quoted with each single-quote
-  // character doubled, PowerShell's own form: an apostrophe, a dollar word, a
-  // comma, a backslash, and the curly quotes a document pastes (PowerShell
-  // reads U+2018-U+201B as single quotes and U+201C-U+201F as double quotes).
-  // PowerShell reads every word back as typed, and the guard accepts the call
-  // as the hook asked for it.
-  test.skipIf(process.platform !== "win32")("PowerShell reads the quoted call as the same words, a dollar word included", () => {
-    const dir = scratchProject(true);
-    try {
-      const curly = { open: "\u2018", close: "\u2019", dopen: "\u201C", dclose: "\u201D" };
-      const said = String.raw`don't touch the users' files it's $5 off, the error says "can't open C:\temp\x" and ` +
-        `${curly.open}don${curly.close}t${curly.close} ${curly.dopen}stop${curly.dclose}`;
-      const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded(said) }, [], env);
-      expect(r.code, r.stderr).toBe(0);
-      const quoted = String.raw`'don''t' touch the 'users''' files 'it''s' '$5' 'off,' the error says 'can''t open C:\temp\x' and ` +
-        `'${curly.open}${curly.open}don${curly.close}${curly.close}t${curly.close}${curly.close}' '${curly.dopen}stop${curly.dclose}'`;
-      expect(r.stdout).toContain(`engine orchestrate next ${quoted}\n`);
-      const pwsh = spawnSync(
-        "powershell",
-        ["-NoProfile", "-NonInteractive", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; & { foreach ($a in $args) { $a } } ${quoted}`],
-        { encoding: "utf-8" },
-      );
-      expect(pwsh.stdout.trimEnd().split(/\r?\n/)).toEqual([
-        "don't", "touch", "the", "users'", "files", "it's", "$5", "off,", "the", "error", "says", String.raw`can't open C:\temp\x`,
-        "and", `${curly.open}don${curly.close}t${curly.close}`, `${curly.dopen}stop${curly.dclose}`,
-      ]);
-      const guard = runAdapter(dir, "guard-tool-call", {
-        cwd: dir, tool_name: "execute_bash", tool_input: { command: `bun .kiro/tools/aidlc.ts engine orchestrate next ${quoted}` },
-      });
-      expect(guard.code, guard.stderr).toBe(0);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  // Native Windows `aidlc` is aidlc.cmd: PowerShell hands the call to cmd.exe,
-  // which acts on & | < > ^ in a word with no space and ends the command there
-  // ("add a Q&A page" runs "A page" as a command), and the launcher's helper
-  // then reads the arguments the Windows way (CommandLineToArgvW). The chain
-  // here is the installer's launcher shape (aidlc.cmd, the helper's argument
-  // path) with an argv-echoing script in place of aidlc.exe; whatever the hook
-  // forwards is run through it, the PowerShell way the agent runs it.
-  const launcherChain = (dir: string) => {
-    const chain = join(dir, "launcher");
-    mkdirSync(chain, { recursive: true });
-    const echo = join(chain, "echo.ts");
-    writeFileSync(echo, "console.log(JSON.stringify(process.argv.slice(2)));\n");
-    const helper = join(chain, "aidlc-shim.ps1");
-    writeFileSync(helper, [
-      "$ErrorActionPreference = 'Stop'",
-      "function Format-NativeArgument([string]$value) {",
-      "  $quote = $value.Length -eq 0",
-      "  $out = ''",
-      "  $slashes = 0",
-      "  foreach ($c in $value.ToCharArray()) {",
-      "    if ([char]::IsWhiteSpace($c)) { $quote = $true }",
-      "    if ($c -eq [char]'\\') { $slashes++; continue }",
-      "    if ($c -eq [char]'\"') { $out += ('\\' * ($slashes * 2 + 1)) + '\"' } else { $out += ('\\' * $slashes) + $c }",
-      "    $slashes = 0",
-      "  }",
-      "  if ($quote) { return '\"' + $out + ('\\' * ($slashes * 2)) + '\"' }",
-      "  return $out + ('\\' * $slashes)",
-      "}",
-      `$executable = '${process.execPath.replaceAll("'", "''")}'`,
-      `$env:AIDLC_SHIM_ARGS = '${echo.replaceAll("'", "''")} ' + (@(foreach ($argument in $args) { Format-NativeArgument $argument }) -join ' ')`,
-      "& $executable --% %AIDLC_SHIM_ARGS%",
-      "exit $LASTEXITCODE",
-      "",
-    ].join("\r\n"));
-    const launcher = join(chain, "aidlc.cmd");
-    writeFileSync(launcher, `@echo off\r\npowershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${helper.replaceAll("%", "%%")}" %*\r\nexit /b %ERRORLEVEL%\r\n`);
-    const forward = (said: string) => {
-      const r = runAdapter(dir, "verb-intercept", { cwd: dir, session_id: session, prompt: expanded(said) }, [], env);
-      expect(r.code, r.stderr).toBe(0);
-      const forwarded = /engine orchestrate next (.*)\n/.exec(r.stdout)?.[1] ?? "";
-      const latch = JSON.parse(readFileSync(join(dir, "aidlc", ".aidlc-forwarding-latch"), "utf8")).args as string[];
-      expect(forwarded.length).toBeGreaterThan(0);
-      return { forwarded, latch };
-    };
-    const hop = (forwarded: string) => {
-      const run = spawnSync(
-        "powershell",
-        ["-NoProfile", "-NonInteractive", "-Command", `& '${launcher.replaceAll("'", "''")}' engine orchestrate next ${forwarded}`],
-        { encoding: "utf-8" },
-      );
-      const lines = run.stdout.trim().split(/\r?\n/);
-      // One line, the echoed argv: a second command cmd.exe ran would print another, or an error.
-      expect(lines, run.stdout + run.stderr).toHaveLength(1);
-      expect(run.stderr).not.toContain("is not recognized");
-      return JSON.parse(lines[0]) as string[];
-    };
-    return { forward, hop };
-  };
-
-  test.skipIf(process.platform !== "win32")("the forwarded call survives the aidlc.cmd hop: cmd.exe metacharacters reach the engine as typed", () => {
-    const dir = scratchProject(true);
-    try {
-      const { forward, hop } = launcherChain(dir);
-      const said = String.raw`add a Q&A page, pipe a|b, less a<b, more a>b, caret a^b, say "hi" to it's & co, open "can't open C:\temp\x"`;
-      const { forwarded, latch } = forward(said);
-      expect(latch).toContain("Q&A");
-      expect(forwarded).not.toContain("--request-file");
-      expect(hop(forwarded)).toEqual(["engine", "orchestrate", "next", ...latch]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  // A word holding a double quote of its own cannot cross cmd.exe as written
-  // (cmd.exe flips its quote state at every double quote, so an & inside such
-  // a word would run a second command): the hook writes the person's words to
-  // the request file the engine reads with no shell on the way and forwards
-  // the flags with --request-file. Every word arrives exactly, nothing in them
-  // runs, a later plain prompt forwards its words on the line again, and a
-  // later quoted prompt replaces the file with its own words.
-  test.skipIf(process.platform !== "win32")("a word holding a double quote goes through the request file, so nothing in it runs and every word arrives", () => {
-    const dir = scratchProject(true);
-    try {
-      const { forward, hop } = launcherChain(dir);
-      const requestFile = "aidlc/.aidlc-request-text/request.txt";
-      const said = String.raw`--scope feature rename it to 'the "Terms & Conditions" link' and 'a 27" monitor & TV' and '"&echo PWNED&"' and '"&whoami&"' and '"plain"'`;
-      const { forwarded, latch } = forward(said);
-      expect(latch).toEqual(["--scope", "feature", "--request-file", requestFile]);
-      expect(forwarded).toBe(`--scope feature --request-file ${requestFile}`);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe(
-        String.raw`rename it to the "Terms & Conditions" link and a 27" monitor & TV and "&echo PWNED&" and "&whoami&" and "plain"` + "\n",
-      );
-      expect(hop(forwarded)).toEqual(["engine", "orchestrate", "next", ...latch]);
-      // The file is this prompt's; a plain prompt after it carries its words on the line.
-      const plain = forward("fix the login page");
-      expect(plain.forwarded).toBe("fix the login page");
-      expect(plain.latch).toEqual(["fix", "the", "login", "page"]);
-      // A later quoted prompt writes its own words; the earlier ones are gone.
-      const again = forward(String.raw`say '"again"' please`);
-      expect(again.latch).toEqual(["--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('say "again" please\n');
-      // A pasted token that starts with a dash is a word, never a flag the line keeps.
-      const dashed = forward(String.raw`-'"&echo PWNED&"' fix it`);
-      expect(dashed.latch).toEqual(["--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('-"&echo PWNED&" fix it\n');
-      expect(hop(dashed.forwarded)).toEqual(["engine", "orchestrate", "next", ...dashed.latch]);
-      // A verb with a quoted word sends every token as words.
-      const parked = forward(String.raw`park '"&echo PWNED&"' for now`);
-      expect(parked.latch).toEqual(["--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('park "&echo PWNED&" for now\n');
-      expect(hop(parked.forwarded)).toEqual(["engine", "orchestrate", "next", ...parked.latch]);
-      // A spaced hyphen is a word in its typed place, not a flag with a value.
-      const hyphen = forward(String.raw`fix the '"Save"' button - it does nothing`);
-      expect(hyphen.latch).toEqual(["--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('fix the "Save" button - it does nothing\n');
-      // A typed -- starts the words: everything after it lands in the file, flags before it stay.
-      const marked = forward(String.raw`--scope feature -- the '"Save"' button --single`);
-      expect(marked.latch).toEqual(["--scope", "feature", "--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('the "Save" button --single\n');
-      expect(hop(marked.forwarded)).toEqual(["engine", "orchestrate", "next", ...marked.latch]);
-      // A leading plan name stays on the line, so the person is not asked for the plan they named.
-      const planned = forward(String.raw`bugfix fix the '"Save"' button`);
-      expect(planned.latch).toEqual(["bugfix", "--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('fix the "Save" button\n');
-      expect(hop(planned.forwarded)).toEqual(["engine", "orchestrate", "next", ...planned.latch]);
-      const colon = forward(String.raw`classic: build the '"notes"' app`);
-      expect(colon.latch).toEqual(["classic:", "--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('build the "notes" app\n');
-      // A %NAME% pair, which cmd.exe would replace even inside quotes, goes through the file too.
-      const named = forward(String.raw`set the path to '%TEMP%\x' now`);
-      expect(named.latch).toEqual(["--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe(String.raw`set the path to %TEMP%\x now` + "\n");
-      expect(hop(named.forwarded)).toEqual(["engine", "orchestrate", "next", ...named.latch]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  // compose takes free task text and is run inside the hook first; when that
-  // falls through to the agent, its text goes through the request file too.
-  // The same holds when the hook cannot read the engine's flag table at all:
-  // every token becomes words, so nothing holding a double quote is on the line.
-  test.skipIf(process.platform !== "win32")("compose text and a hook that cannot read flags both go through the request file", () => {
-    const dir = scratchProject(true);
-    try {
-      const { forward, hop } = launcherChain(dir);
-      const requestFile = "aidlc/.aidlc-request-text/request.txt";
-      // An engine that prints nothing makes the hook's own compose run fall through to the agent.
-      stubNext(dir, "");
-      const composed = forward(String.raw`compose build the '"&echo PWNED&"' thing`);
-      expect(composed.latch).toEqual(["compose", "--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('build the "&echo PWNED&" thing\n');
-      expect(hop(composed.forwarded)).toEqual(["engine", "orchestrate", "next", ...composed.latch]);
-      // An engine module without the flag table: every token is a word.
-      writeFileSync(join(dir, ".kiro", "tools", "aidlc-orchestrate.ts"), "export const nothing = 1;\n");
-      const blind = forward(String.raw`--scope feature say '"hi"' now`);
-      expect(blind.latch).toEqual(["--request-file", requestFile]);
-      expect(readFileSync(join(dir, requestFile), "utf8")).toBe('--scope feature say "hi" now\n');
-      expect(hop(blind.forwarded)).toEqual(["engine", "orchestrate", "next", ...blind.latch]);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("a bare `/aidlc` dispatches nothing, and no `--stage <slug>`", () => {
@@ -3020,34 +3206,6 @@ describe("t147 Kiro CLI reads what the person typed from the expanded skill body
   });
 });
 
-// On native Windows the call the agent is told to run quotes a word that holds
-// an apostrophe and a backslash PowerShell's way ('can''t open C:\temp\x').
-// The guard accepts that exact call as the latch's own text before it re-splits
-// anything, so the person's request reaches the workflow instead of a
-// "Run exactly" loop that names the same call again.
-describe("the forwarded call is accepted as written", () => {
-  test("a PowerShell-quoted apostrophe passes the first-next guard; a cut call still does not", () => {
-    const dir = scratchProject(true);
-    try {
-      const raw = String.raw`'can''t open C:\temp\x'`;
-      mkdirSync(join(dir, "aidlc"), { recursive: true });
-      writeFileSync(join(dir, "aidlc", ".aidlc-turn-counter"), "1\n");
-      writeFileSync(
-        join(dir, "aidlc", ".aidlc-forwarding-latch"),
-        `${JSON.stringify({ turn: 1, raw, args: [String.raw`can't open C:\temp\x`] })}\n`,
-      );
-      const guard = (command: string) => runAdapter(dir, "guard-tool-call", {
-        cwd: dir, tool_name: "execute_bash", tool_input: { command },
-      });
-      const cut = guard(String.raw`bun .kiro/tools/aidlc.ts engine orchestrate next 'can''t`);
-      expect(cut.code).toBe(2);
-      expect(cut.stderr).toContain(`Run exactly: {{INVOKE}} engine orchestrate next ${raw}`);
-      const exact = guard(`bun .kiro/tools/aidlc.ts engine orchestrate next ${raw}`);
-      expect(exact.code, exact.stderr).toBe(0);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-});
-
 // Kiro names the chat in the hook's environment (KIRO_SESSION_ID) and the
 // payload names the session the event belongs to. A delegation (subagent) has
 // its own session, so that pair is the one fact the engine cannot learn by
@@ -3059,7 +3217,7 @@ describe("5e3: a delegation's own session is noted as the chat's", () => {
   const DELEGATION = "81a63708-483d-44a7-8b78-1766b546d0e9";
   function helperOf(dir: string, id: string): string | null {
     try {
-      return readFileSync(join(dir, "aidlc", ".aidlc-sessions", `${id}.helper-of`), "utf-8").trim();
+      return readFileSync(join(dir, "aidlc", ".aidlc-engine", "sessions", `${id}.helper-of`), "utf-8").trim();
     } catch {
       return null;
     }

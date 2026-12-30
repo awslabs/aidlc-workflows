@@ -1,4 +1,4 @@
-// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk
+// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
 //
 // t264 - the deterministic PreToolUse enforcement of the §12a terminal-receipt
 // ordering (the receipt-invalidation loop's hook half; the prose half is
@@ -14,8 +14,8 @@
 //       DIST tree) - stage-level and per-unit freeze/no-freeze cases;
 //   (b) the SHIPPED hook as a subprocess over a REAL audit ledger written by
 //       the real aidlc-log/audit tools: allow before receipt, block after
-//       READY or terminal advisory NOT-READY, release on GATE_REJECTED, allow for
-//       non-produces paths, fail-open with no ledger, off-switch, and the
+//       READY or terminal advisory NOT-READY, release on GATE_REJECTED and on
+//       a Fix findings pick at a blocking sensor, allow for non-produces paths, fail-open with no ledger, off-switch, and the
 //       REVIEW_FREEZE_BLOCKED audit row on a genuine block;
 //   (c) registration pins per harness: Claude settings.json (third entry in
 //       the shared PreToolUse group), Codex emit wiring + adapter target,
@@ -53,14 +53,24 @@ import { basename, dirname, join, relative, relative as relativePath, resolve } 
 import {
   blockReason,
   judgeFreeze,
+  leadingDirectoryChange,
   REVIEW_FREEZE_FALLBACK_GUIDANCE,
   reviewFreezeRecoveryGuidance,
   shellCommandAltersExecutableResolution,
   shellCommandInvocationDetails,
   shellCommandInvocations,
+  shellCommandVariables,
   writeTargets,
 } from "../../dist/claude/.claude/hooks/aidlc-review-freeze.ts";
-import { readAllAuditShards } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { powerShellCommandWords } from "../../dist/claude/.claude/hooks/review-freeze-command.ts";
+import {
+  auditBlockField,
+  MESSAGE_FILL,
+  MESSAGE_SLOT,
+  readAllAuditShards,
+  readAuditShardEvents,
+  setGuardPolicyLine,
+} from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { KIRO_HOOK_GROUPS } from "../../harness/kiro-ide/hooks/aidlc-kiro-tool-names.ts";
 import {
   cleanupTestProject,
@@ -71,6 +81,7 @@ import {
   seededRecordDir,
   seedStateFile,
 } from "../harness/fixtures.ts";
+import { readConductorSurface } from "../harness/conductor-skill.ts";
 
 const BUN = process.execPath;
 const DIST_CLAUDE = join(REPO_ROOT, "dist", "claude", ".claude");
@@ -228,6 +239,18 @@ test("inspection marks altered executable lookup and data-driven mutations", () 
       launchers: ["env"],
     },
   ]);
+  // The variables a command is handed on its own command line, bare or through
+  // env, command by command; a word after the command is an argument.
+  expect(
+    shellCommandVariables("A=1 B=2 rg TODO | env C=3 sort; cat D=4; E=5 command git diff").map(
+      ({ invocation, variables }) => [invocation.name, variables],
+    ),
+  ).toEqual([
+    ["rg", ["A", "B"]],
+    ["sort", ["C"]],
+    ["git", ["E"]],
+  ]);
+  expect(shellCommandVariables("rg TODO src")).toEqual([]);
   expect(shellCommandInvocationDetails("xargs rm -rf")).toEqual([
     {
       name: "rm",
@@ -502,6 +525,54 @@ describe("t264 (a) judgeFreeze decision table", () => {
     expect(bashTargets("cat /a/b.md")).toEqual([]);
   });
 
+  test("writeTargets: a shell apply_patch names each file its patch writes, as written", () => {
+    const hostPath = (value: string): string => resolve(value);
+    const patch = "*** Begin Patch\n*** Add File: /a/new.md\n+x $HOME\n*** Update File: /a/b.md\n@@\n-x\n+y\n*** Move to: /a/c.md\n*** Delete File: /a/d.md\n*** End Patch";
+    const all = ["/a/new.md", "/a/b.md", "/a/c.md", "/a/d.md"].map(hostPath).sort();
+    for (const command of [
+      `apply_patch <<'PATCH'\n${patch}\nPATCH`,
+      `applypatch <<"PATCH"\n${patch}\nPATCH\n`,
+      `apply_patch '${patch}'`,
+      `apply_patch '${patch.replaceAll("\n", "\r\n")}'`,
+    ]) {
+      expect(writeTargets("Bash", { command }).sort(), command).toEqual(all);
+    }
+    // Relative paths from the folder the shell is in; a path is a name, never a shell word.
+    expect(writeTargets("Bash", { command: "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: routes/$id.tsx\n+x\n*** End Patch\nPATCH" }, "/p"))
+      .toEqual([hostPath("/p/routes/$id.tsx")]);
+    // The patch typed in afterwards is not in the command: nothing to name.
+    expect(writeTargets("Bash", { command: "apply_patch" })).toEqual([]);
+    // The rest of the line reads as before.
+    expect(writeTargets("Bash", { command: "printf x >> /a/e.md; apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: /a/f.md\n+x\n*** End Patch\nPATCH" }).sort())
+      .toEqual(["/a/e.md", "/a/f.md"].map(hostPath).sort());
+  });
+
+  test("powerShellCommandWords: each command PowerShell runs, groups included, with its words as PowerShell hands them over", () => {
+    const read = (command: string) =>
+      powerShellCommandWords(command).map(({ name, words, dynamic }) => ({ name, words, dynamic }));
+    expect(read("& 'C:\\tools\\AIDLC.CMD' next --resume")).toEqual([
+      { name: "aidlc", words: ["next", "--resume"], dynamic: false },
+    ]);
+    expect(read("$n = a`idlc next")).toEqual([{ name: "aidlc", words: ["next"], dynamic: false }]);
+    expect(read("Get-Content -Path:a,b | Select-String x")).toEqual([
+      { name: "get-content", words: ["-Path", "a", "b"], dynamic: false },
+      { name: "select-string", words: ["x"], dynamic: false },
+    ]);
+    expect(read("Write-Output (aidlc status)")).toEqual([
+      { name: "write-output", words: ["(aidlc status)"], dynamic: false },
+      { name: "aidlc", words: ["status"], dynamic: false },
+    ]);
+    expect(read(". aidlc status")).toEqual([{ name: "aidlc", words: ["status"], dynamic: false }]);
+    expect(read("& $tool next")[0]).toMatchObject({ name: null, dynamic: true });
+    expect(read(". $tool next")[0]).toMatchObject({ name: null, dynamic: true });
+    expect(read("$x = 5")).toEqual([{ name: null, words: ["5"], dynamic: false }]);
+    // A script block written out is read with its commands, not as a computed name.
+    expect(read("& { aidlc status }").map(({ name, dynamic }) => ({ name, dynamic }))).toEqual([
+      { name: null, dynamic: false },
+      { name: "aidlc", dynamic: false },
+    ]);
+  });
+
   test("writeTargets: content cmdlets bind their path, never a value passed by name (#1639)", () => {
     const read = (shell: "posix" | "powershell") => (command: string): string[] =>
       writeTargets("Bash", { command }, "/p", shell)
@@ -669,6 +740,74 @@ describe("t264 (a) judgeFreeze decision table", () => {
     // The POSIX reading of the same line drops the backslashes.
     expect(writeTargets("Bash", { command: "cd .kiro\\hooks; echo x > y.json" }, "/p")
       .map((path) => path.replaceAll("\\", "/").replace(/^[A-Za-z]:/, ""))).not.toContain("/p/.kiro/hooks/y.json");
+  });
+
+  // The plan-approval guard reads the rest of a line from where its first `cd`
+  // leads only when the shell is certain to be there when the rest runs.
+  test("leadingDirectoryChange follows only a first move it is certain of", () => {
+    const root = createTestProject();
+    tempDirs.push(root);
+    const dir = join(root, "proj");
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(root, "file.txt"), "x\n");
+    const q = (word: string) => `'${word}'`;
+    const move = (command: string, shell: "posix" | "powershell" = "posix") =>
+      leadingDirectoryChange(command, root, shell);
+    for (const [command, shell] of [
+      [`cd ${q(dir)} && aidlc doctor`, "posix"],
+      [`cd -- ${q(dir)}; aidlc doctor`, "posix"],
+      [`cd ${q(dir)}\naidlc doctor`, "posix"],
+      // A drive letter in either case names the same drive.
+      [`cd ${q(dir.replace(/^[A-Z](?=:)/, (drive) => drive.toLowerCase()))} && aidlc doctor`, "posix"],
+      [`Set-Location -LiteralPath ${q(dir)} ; aidlc doctor`, "powershell"],
+      [`sl ${q(dir)} ; aidlc doctor`, "powershell"],
+      [`Push-Location ${q(dir)} ; aidlc doctor`, "powershell"],
+    ] as const) {
+      const followed = move(command, shell);
+      expect(followed?.dir.toLowerCase(), command).toBe(resolve(dir).toLowerCase());
+      expect(followed?.rest.trim(), command).toBe("aidlc doctor");
+    }
+    // Git Bash, Claude Code's shell on Windows, names a drive `/c`; PowerShell
+    // reads `/c` as a folder on the current drive.
+    if (process.platform === "win32") {
+      const gitBash = `/${dir[0].toLowerCase()}${dir.slice(2).replaceAll("\\", "/")}`;
+      for (const command of [`cd ${q(gitBash)} && aidlc doctor`, `cd ${gitBash}; aidlc doctor`]) {
+        expect(move(command)?.dir.toLowerCase(), command).toBe(resolve(dir).toLowerCase());
+      }
+      expect(move(`Set-Location ${q(gitBash)} ; aidlc doctor`, "powershell")).toBeNull();
+    }
+    // Folders the lexer would name but the shell would not enter: bash drops a
+    // backslash-newline inside quotes, and does not split a word at U+00A0.
+    if (process.platform !== "win32") mkdirSync(join(root, "a\nb"));
+    mkdirSync(`${dir}\u00a0`);
+    // A relative or computed folder, one that is missing or a file, a second
+    // operand or an option, a group, a redirect, a join that runs the rest
+    // anyway or elsewhere, a wrapper, POSIX pushd, nothing after the join, and
+    // a line whose continuations or blanks the lexer reads differently.
+    for (const command of [
+      "cd proj && aidlc doctor",
+      `cd ${q(`${dir}/src/..`)} && aidlc doctor`,
+      `cd ${q(join(root, "missing"))}; aidlc doctor`,
+      `cd ${q(join(root, "file.txt"))}; aidlc doctor`,
+      `cd ${q(dir)} ${q(dir)} && aidlc doctor`,
+      `cd -P ${q(dir)} && aidlc doctor`,
+      'cd "$HOME" && aidlc doctor',
+      `cd ${q(`${dir}*`)} && aidlc doctor`,
+      `(cd ${q(dir)} && aidlc doctor)`,
+      `{ cd ${q(dir)}; aidlc doctor; }`,
+      `cd ${q(dir)} 2>/dev/null && aidlc doctor`,
+      `cd ${q(dir)} || aidlc doctor`,
+      `cd ${q(dir)} | aidlc doctor`,
+      `cd ${q(dir)} & aidlc doctor`,
+      `builtin cd ${q(dir)} && aidlc doctor`,
+      `pushd ${q(dir)} && aidlc doctor`,
+      `cd ${q(dir)} && `,
+      `cd ${q(dir)}`,
+      `cd "${join(root, "a\\\nb")}" && aidlc doctor`,
+      `cd ${q(dir)}\u00a0 && aidlc doctor`,
+    ]) {
+      expect(move(command), command).toBeNull();
+    }
   });
 
   test("writeTargets: a PowerShell command is read as PowerShell (#1639)", () => {
@@ -903,6 +1042,17 @@ function runHook(
   return { code: r.status ?? -1, stderr: r.stderr ?? "" };
 }
 
+/** Claude Code's one tool-call registration, as its settings.json runs it, over this tree's checks. */
+function runToolCallGroup(p: string, payload: Record<string, unknown>): { code: number; stderr: string } {
+  const r = spawnSync(BUN, [join(DIST_CLAUDE, "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    input: JSON.stringify(payload),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: p },
+    encoding: "utf-8",
+  });
+  return { code: r.status ?? -1, stderr: r.stderr ?? "" };
+}
+
 function raArtifact(p: string): string {
   return join(seededRecordDir(p), "inception", "requirements-analysis", "requirements.md");
 }
@@ -910,6 +1060,33 @@ function raArtifact(p: string): string {
 function writePayload(file: string): Record<string, unknown> {
   return { hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: file } };
 }
+
+describe("t264 (b) Claude Code's PowerShell tool (#4698)", () => {
+  test("after READY, a PowerShell write of the frozen artifact is refused through the tool-call group; a read runs", () => {
+    const p = projBeforeGate();
+    const file = raArtifact(p);
+    const powerShell = (command: string) => ({
+      hook_event_name: "PreToolUse",
+      tool_name: "PowerShell",
+      tool_input: { command },
+      cwd: p,
+    });
+    const write = `Set-Content -Path '${file}' -Value changed`;
+    expect(runToolCallGroup(p, powerShell(write)).code).toBe(0);
+
+    recordReview(p, "READY");
+    openGate(p);
+    const blocked = runToolCallGroup(p, powerShell(write));
+    expect(blocked.code).toBe(2);
+    expect(blocked.stderr).toContain("review-freeze");
+    const read = runToolCallGroup(p, powerShell(`Get-Content -Path '${file}'`));
+    expect(read.code, read.stderr).toBe(0);
+    // The Bash spelling is refused as before.
+    expect(
+      runToolCallGroup(p, { ...powerShell(`echo changed > '${file}'`), tool_name: "Bash" }).code,
+    ).toBe(2);
+  });
+});
 
 describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
   test("allow before any receipt; block after READY; release on GATE_REJECTED; re-block after fresh READY", () => {
@@ -957,6 +1134,49 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
     expect(runHook(p, writePayload(file)).code).toBe(2);
   });
 
+  // An issue report is likely asked while a review freezes a document: its steps write only the report folder.
+  test("the issue report's steps pass while a review freezes the stage's documents", () => {
+    const p = projBeforeGate();
+    recordReview(p, "READY");
+    openGate(p);
+    expect(runHook(p, writePayload(raArtifact(p))).code).toBe(2);
+    const out = `${p}/aidlc/diagnostics/issue-reports/20261130-010203`;
+    for (const command of [
+      `aidlc engine issue-report collect --project "${p}"`,
+      `aidlc engine issue-report hide --out "${out}"`,
+      `aidlc engine issue-report finish --out "${out}"`,
+      "aidlc engine issue-report collect --project .",
+      "aidlc engine issue-report hide --out aidlc/diagnostics/issue-reports/20261130-010203",
+    ]) {
+      const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } };
+      expect(runHook(p, bash).code, command).toBe(0);
+    }
+  });
+
+  test("a session started under a named agent is offered the check's switch; its subagent is not", () => {
+    // Claude Code 2.1.312: the session's agent in agent_type on its own calls,
+    // agent_id on a subagent's, CLAUDE_CODE_SESSION_ID = the payload's session_id.
+    const session = "c9911951-01b9-4524-b912-93aeefda2d8b";
+    const remedyOps = (caller: Record<string, unknown>): string[] => {
+      const p = projBeforeGate();
+      recordReview(p, "READY");
+      openGate(p);
+      const refused = runHook(
+        p,
+        { ...writePayload(raArtifact(p)), session_id: session, ...caller },
+        { CLAUDE_CODE_SESSION_ID: session },
+      );
+      expect(refused.code).toBe(2);
+      return refusalRecords(p).flatMap((record) =>
+        ((JSON.parse(record) as { refusal?: { remedies?: { op: string }[] } }).refusal?.remedies ?? [])
+          .map((remedy) => remedy.op)
+      );
+    };
+    expect(remedyOps({})).toContain("lower-fence");
+    expect(remedyOps({ agent_type: "claude" })).toContain("lower-fence");
+    expect(remedyOps({ agent_type: "general-purpose", agent_id: "a8a30d0b327881676" })).not.toContain("lower-fence");
+  });
+
   test("advisory NOT-READY is terminal and freezes until the human gate", () => {
     const p = projBeforeGate();
     recordReview(p, "NOT-READY");
@@ -985,6 +1205,35 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
     expect(
       runHook(p, { hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: file } }).code,
     ).toBe(0);
+  });
+
+  // The traceability check's write mode writes the table its --output-path
+  // names, a declared output of the stage, so after a terminal receipt it is
+  // frozen like any other write of that table; the check alone only reads it.
+  test("the table the traceability tool starts is a write of its --output-path", () => {
+    const hostPath = (value: string): string => resolve(value);
+    expect(writeTargets("Bash", {
+      command: "bun .claude/tools/aidlc.ts engine sensor-traceability --stage user-stories --output-path aidlc/t/traceability.json --write-upstream",
+    }, "/p")).toEqual([hostPath("/p/aidlc/t/traceability.json")]);
+    expect(writeTargets("Bash", {
+      command: "aidlc engine sensor-traceability --write-upstream --output-path=/a/traceability.json --stage user-stories",
+    })).toEqual([hostPath("/a/traceability.json")]);
+    expect(writeTargets("Bash", {
+      command: "bun run .kiro/tools/aidlc-sensor-traceability.ts --stage user-stories --output-path /a/traceability.json --write-upstream",
+    })).toEqual([hostPath("/a/traceability.json")]);
+    expect(writeTargets("Bash", {
+      command: "bun .claude/tools/aidlc.ts engine sensor-traceability --stage user-stories --output-path /a/traceability.json",
+    })).toEqual([]);
+
+    const p = projBeforeGate();
+    const table = join(dirname(raArtifact(p)), "traceability.json");
+    recordReview(p, "READY");
+    openGate(p);
+    const bash = (command: string) => runHook(p, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd: p });
+    const blocked = bash(`bun .claude/tools/aidlc.ts engine sensor-traceability --stage requirements-analysis --output-path ${JSON.stringify(table)} --write-upstream`);
+    expect(blocked.code).toBe(2);
+    expect(blocked.stderr).toContain(table);
+    expect(bash(`bun .claude/tools/aidlc.ts engine sensor-traceability --stage requirements-analysis --output-path ${JSON.stringify(table)}`).code).toBe(0);
   });
 
   test("shell redirections to produces[] block without false-positive read operands", () => {
@@ -1043,6 +1292,24 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
     }
   });
 
+  // Codex's shell apply_patch names the files its patch writes: a reviewed
+  // document is frozen against it as against printf.
+  test("a shell apply_patch of a reviewed document is frozen as a redirect is", () => {
+    const p = projBeforeGate();
+    const file = raArtifact(p);
+    recordReview(p, "READY");
+    openGate(p);
+    const rel = relative(p, file).replace(/\\/g, "/");
+    const patch = `*** Begin Patch\n*** Update File: ${rel}\n@@\n-a\n+b\n*** End Patch`;
+    for (const command of [`apply_patch <<'PATCH'\n${patch}\nPATCH`, `apply_patch '${patch}'`, `applypatch <<"PATCH"\n${patch}\nPATCH`]) {
+      const blocked = runHook(p, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd: p });
+      expect(blocked.code, command).toBe(2);
+      expect(blocked.stderr, command).toContain(file);
+    }
+    const other = `*** Begin Patch\n*** Add File: notes/other.md\n+x\n*** End Patch`;
+    expect(runHook(p, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: `apply_patch <<'PATCH'\n${other}\nPATCH` }, cwd: p }).code).toBe(0);
+  });
+
   test("fail-open: empty ledger, malformed stdin, and the off-switch all allow", () => {
     const empty = createTestProject();
     tempDirs.push(empty);
@@ -1061,6 +1328,32 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
     expect(
       runHook(p, writePayload(raArtifact(p)), { AIDLC_DISABLE_REVIEW_FREEZE_HOOK: "1" }).code,
     ).toBe(0);
+  });
+
+  test("no state file: writes after a command that runs before any intent allow and log no hook failure", () => {
+    // knowledge onboard (like plugin select) writes the space's audit ledger
+    // before any intent exists, so the ledger gate passes and there is no state.
+    const p = createTestProject();
+    tempDirs.push(p);
+    writeFileSync(join(p, "api.md"), "# Team API rules\n\nUse REST.\n");
+    const onboard = spawnSync(BUN, [join(DIST_CLAUDE, "tools", "aidlc.ts"), "engine", "knowledge", "onboard", "api.md"], {
+      cwd: p,
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: p },
+      encoding: "utf-8",
+    });
+    expect(onboard.status ?? -1, `${onboard.stdout}${onboard.stderr}`).toBe(0);
+    expect(readAllAuditShards(p)).not.toBe("");
+    const records = () => readdirSync(join(p, "aidlc"), { recursive: true }).map(String);
+    expect(records().filter((path) => basename(path) === "aidlc-state.md")).toEqual([]);
+
+    for (const payload of [
+      { ...writePayload(join(p, "notes.md")), cwd: p },
+      { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "rm api.md" }, cwd: p },
+    ]) {
+      expect(runHook(p, payload)).toEqual({ code: 0, stderr: "" });
+    }
+    expect(records().filter((path) => basename(path) === "review-freeze.drops")).toEqual([]);
   });
 
   test("a completed stage's artifacts are not frozen (state checkbox filter)", () => {
@@ -1085,6 +1378,55 @@ describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
     expect(approve.status ?? -1).toBe(0);
     // Stage now [x]: its produces paths are permanent record, not frozen.
     expect(runHook(p, writePayload(raArtifact(p))).code).toBe(0);
+  });
+
+  // The person's pick at the "Blocking gate sensor failure" question, as
+  // stage-protocol-sensors.md has the agent record it.
+  function pickAtBlockingSensor(p: string, details: string): void {
+    logTool(p, [
+      "decision", "--stage", "requirements-analysis", "--decision", "Blocking gate sensor failure",
+      "--options", "Fix findings,Override blocking sensors",
+    ]);
+    personSays(p, "fix them first");
+    logTool(p, ["answer", "--stage", "requirements-analysis", "--details", details]);
+  }
+
+  test("Fix findings at a blocking sensor opens the reviewed document; the gate then needs a fresh review", () => {
+    const p = projBeforeGate();
+    const file = raArtifact(p);
+    recordReview(p, "READY");
+    expect(runHook(p, writePayload(file)).code).toBe(2);
+
+    pickAtBlockingSensor(p, "Fix findings");
+    expect(runHook(p, writePayload(file)).code).toBe(0);
+
+    // The review before the fix no longer covers the document, so the retried
+    // report hands the agent a fresh review, at the first pass again.
+    const retried = spawnSync(
+      BUN,
+      [ORCH_TOOL, "report", "--stage", "requirements-analysis", "--result", "awaiting-approval", "--project-dir", p],
+      {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...process.env, AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1" },
+      },
+    );
+    const step = JSON.parse((retried.stdout ?? "").trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
+    expect(step.agent_work, `${retried.stdout}${retried.stderr}`).toBe(true);
+    expect(opsOf(step)).toEqual(["request-review"]);
+    expect(JSON.stringify(step.remedies)).toContain("--iteration 1");
+    recordReview(p, "READY");
+    openGate(p);
+    expect(runHook(p, writePayload(file)).code).toBe(2);
+  });
+
+  test("a pick recorded as its number reads as the option it names", () => {
+    for (const [details, code] of [["1", 0], ["2", 2]] as const) {
+      const p = projBeforeGate();
+      recordReview(p, "READY");
+      pickAtBlockingSensor(p, details);
+      expect(runHook(p, writePayload(raArtifact(p))).code, details).toBe(code);
+    }
   });
 });
 
@@ -1134,8 +1476,9 @@ describe("t264 (c) harness registration", () => {
     );
     expect(adapter).toContain('case "review-freeze"');
     // Delete File / Move to are sibling mutations of the receipt exactly like
-    // an Update - the fan-out must include them.
-    expect(adapter.split('case "review-freeze"')[1]).toContain("Delete File|Move to");
+    // an Update - the fan-out must include them (patchedTargets).
+    expect(adapter.split('case "review-freeze"')[1].split("case ")[0]).toContain("patchedTargets(command)");
+    expect(adapter).toMatch(/function patchedTargets[\s\S]*?"Delete" \|\| target\.kind === "Move"/);
   });
 
   test("Copilot's shared tool guard invokes review-freeze", () => {
@@ -1339,7 +1682,9 @@ describe("t264 (d) Kiro IDE adapter route", () => {
 // The hook says what was refused and names `next`; the question waits in the
 // refusal record and the next `next` asks it once, unless it no longer stands
 // (the stage was approved or sent back, the check was lowered) or another
-// question is already open.
+// question is already open. When no turn of the person's stands behind the
+// write, it was the agent's own, and the first refusal hands the agent its own
+// step instead: leave the document and quote the change at the gate.
 
 const ORCH_TOOL = join(DIST_CLAUDE, "tools", "aidlc-orchestrate.ts");
 
@@ -1387,6 +1732,46 @@ function refusedWrite(p: string): string {
   return refused.stderr;
 }
 
+const PERSON = {
+  AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000000264",
+  AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0",
+  AIDLC_UNATTENDED: "0",
+};
+
+// The person's message, as the human-turn hook records it; returns the id of
+// the message it kept.
+function personSays(p: string, prompt: string): string {
+  const said = spawnSync(BUN, [join(DIST_CLAUDE, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+    cwd: p,
+    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: PERSON.AIDLC_SESSION_OVERRIDE, prompt }),
+    env: { ...process.env, ...PERSON, CLAUDE_PROJECT_DIR: p, AIDLC_PROJECT_DIR: p },
+    encoding: "utf-8",
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(said.status, said.stderr).toBe(0);
+  const turn = readAuditShardEvents(p).filter((row) => row.event === "HUMAN_TURN").at(-1);
+  const id = turn === undefined ? null : auditBlockField(turn.block, "Message Id");
+  expect(id).not.toBeNull();
+  return id as string;
+}
+
+function logTool(p: string, args: string[]): void {
+  const r = spawnSync(BUN, [LOG_TOOL, ...args, "--project-dir", p], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    encoding: "utf-8",
+    env: process.env,
+  });
+  expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+}
+
+// The refused file as the hook prints it is in the platform's own path form (on
+// Windows, backslashes and the project folder as the hook resolved it), so only
+// the sentence around it is compared.
+const sentenceAroundTarget = (stderr: string) => stderr.replace(/review-freeze: "[^"]*"/, 'review-freeze: "<file>"');
+
+const opsOf = (directive: Record<string, unknown>) => (directive.remedies as { op: string }[]).map((remedy) => remedy.op);
+const AFTER_THE_REVIEW = { kind: "print", message: expect.stringContaining("No further review pass follows") };
+
 describe("t264 (d) the refusal names next; next asks the recovery question", () => {
   test("the refusal says what was refused and the step to take, with no JSON line", () => {
     const p = projBeforeGate();
@@ -1398,9 +1783,21 @@ describe("t264 (d) the refusal names next; next asks the recovery question", () 
     expect(stderr.trim()).toMatch(/ Next: `[^`\n]*orchestrate[^`\n]* next`\.$/);
   });
 
-  test("the next `next` asks the recovery question, once", () => {
+  test("when no turn of the person's stands behind the write, the next `next` hands the agent its own step, once; a repeat asks the person", () => {
     const p = projBeforeGate();
     recordReview(p, "READY");
+    refusedWrite(p);
+    const own = nextDirective(p);
+    expect(own).toMatchObject({
+      kind: "ask",
+      ask_type: "guard-recovery",
+      agent_work: true,
+      stage: "requirements-analysis",
+      reason_codes: ["REVIEW_FREEZE_ACTIVE"],
+    });
+    expect(opsOf(own)).toEqual(["present-findings-at-gate"]);
+    // The review is final, so the step after it is the one its verdict named: on to the gate.
+    expect(nextDirective(p)).toMatchObject(AFTER_THE_REVIEW);
     refusedWrite(p);
     const asked = nextDirective(p);
     expect(asked).toMatchObject({
@@ -1408,12 +1805,55 @@ describe("t264 (d) the refusal names next; next asks the recovery question", () 
       ask_type: "guard-recovery",
       stage: "requirements-analysis",
       reason_codes: ["REVIEW_FREEZE_ACTIVE"],
+      question: "Requirements Analysis still can't go ahead as things stand: which way would you like to go on?",
     });
-    expect((asked.remedies as { op: string }[]).map((remedy) => remedy.op)).toEqual([
-      "request-changes",
-      "lower-fence",
+    expect(asked.agent_work).toBeUndefined();
+    expect(opsOf(asked)).toEqual(["request-changes", "lower-fence"]);
+    expect(nextDirective(p)).toMatchObject(AFTER_THE_REVIEW);
+  });
+
+  // The person spoke since the last decision, or answered the agent's question
+  // ("apply the reviewer's suggestion?" "yes, add them"): they may have asked for
+  // the edit, so the first refusal is their question, as it always was, and the
+  // sentence the tool shows them is the same either way.
+  test("a write the person may have asked for keeps their question; the refusal reads the same", () => {
+    const silent = projBeforeGate();
+    recordReview(silent, "READY");
+    const sentence = sentenceAroundTarget(refusedWrite(silent));
+    expect(sentence).toContain('review-freeze: "<file>" is this stage\'s output document');
+    const spoke = projBeforeGate();
+    recordReview(spoke, "READY");
+    personSays(spoke, "add the missing FR IDs to the requirements");
+    const answered = projBeforeGate();
+    recordReview(answered, "READY");
+    logTool(answered, [
+      "decision", "--stage", "requirements-analysis",
+      "--decision", "Apply the reviewer's suggestion to the requirements?", "--options", "Yes,No",
     ]);
-    expect(nextDirective(p)).toMatchObject({ kind: "run-stage", stage: "requirements-analysis" });
+    personSays(answered, "yes, add them");
+    logTool(answered, ["answer", "--stage", "requirements-analysis", "--details", "yes, add them"]);
+    for (const [label, p] of [["spoke", spoke], ["answered", answered]] as const) {
+      expect(sentenceAroundTarget(refusedWrite(p)), label).toBe(sentence);
+      const asked = nextDirective(p);
+      expect(asked, label).toMatchObject({
+        kind: "ask",
+        ask_type: "guard-recovery",
+        question: "Requirements Analysis can't go ahead as things stand: which way would you like to go on?",
+      });
+      expect(asked.agent_work, label).toBeUndefined();
+      expect(opsOf(asked), label).toEqual(["request-changes", "lower-fence"]);
+    }
+  });
+
+  test("relaxed and off: the check stands aside and leaves nothing to ask", () => {
+    for (const policy of ["relaxed", "off"]) {
+      const p = projBeforeGate();
+      const statePath = join(seededRecordDir(p), "aidlc-state.md");
+      writeFileSync(statePath, setGuardPolicyLine(readFileSync(statePath, "utf-8"), `${policy} (set by you)`));
+      recordReview(p, "READY");
+      expect(runHook(p, writePayload(raArtifact(p))).code, policy).toBe(0);
+      expect(refusalRecords(p), policy).toEqual([]);
+    }
   });
 
   // A live run picked Request Changes on this question after saying what should
@@ -1423,6 +1863,7 @@ describe("t264 (d) the refusal names next; next asks the recovery question", () 
   test("the question is not published, so the person's own words carry their Request Changes", () => {
     const p = projBeforeGate();
     recordReview(p, "READY");
+    personSays(p, "the requirements should say an empty name prints hello there");
     refusedWrite(p);
     expect(nextDirective(p)).toMatchObject({ kind: "ask", ask_type: "guard-recovery" });
     const answered = spawnSync(
@@ -1479,38 +1920,26 @@ describe("t264 (d) the refusal names next; next asks the recovery question", () 
   });
 
   // The person picks "Turn this check off" by its number. The choice tells the
-  // agent to run its command with that reply as their words, so the check is
-  // recorded as theirs.
+  // agent to run its command naming the message that reply came in, so the
+  // check is recorded as theirs.
   test("the turn-it-off choice picked by its number: the check is off, set by you", () => {
     const p = projBeforeGate();
     recordReview(p, "READY");
+    personSays(p, "add the missing FR IDs to the requirements");
     refusedWrite(p);
-    const person = {
-      AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000000264",
-      AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0",
-      AIDLC_UNATTENDED: "0",
-    };
-    const asked = nextDirective(p, person);
+    const asked = nextDirective(p, PERSON);
     const remedies = asked.remedies as { op: string; action: string }[];
     const at = remedies.findIndex((remedy) => remedy.op === "lower-fence");
     expect(at, JSON.stringify(asked)).toBeGreaterThan(-1);
-    expect(remedies[at].action).toContain("--person-words '<their words>'");
+    expect(remedies[at].action).toContain(`\`--message '${MESSAGE_SLOT}'\` added${MESSAGE_FILL}`);
+    expect(remedies[at].action).not.toContain("--person-words");
     const dispatcher = join(DIST_CLAUDE, "tools", "aidlc.ts");
-    const picked = spawnSync(BUN, [dispatcher, "engine", "hook", "record-human-turn"], {
-      cwd: p,
-      input: JSON.stringify({
-        hook_event_name: "UserPromptSubmit", session_id: person.AIDLC_SESSION_OVERRIDE, prompt: String(at + 1),
-      }),
-      env: { ...process.env, ...person, CLAUDE_PROJECT_DIR: p, AIDLC_PROJECT_DIR: p },
-      encoding: "utf-8",
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    });
-    expect(picked.status, picked.stderr).toBe(0);
+    const picked = personSays(p, String(at + 1));
     const off = spawnSync(BUN, [
-      dispatcher, "engine", "config", "set", "guard.review-freeze", "off", "--person-words", String(at + 1), "--project-dir", p,
+      dispatcher, "engine", "config", "set", "guard.review-freeze", "off", "--message", picked, "--project-dir", p,
     ], {
       cwd: p,
-      env: { ...process.env, ...person, CLAUDE_PROJECT_DIR: p },
+      env: { ...process.env, ...PERSON, CLAUDE_PROJECT_DIR: p },
       encoding: "utf-8",
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     });
@@ -1523,7 +1952,7 @@ describe("t264 (d) the refusal names next; next asks the recovery question", () 
     const missing: string[] = [];
     for (const harness of ["claude", "kiro", "kiro-ide", "codex", "cursor", "opencode", "copilot"]) {
       const rel = join("harness", harness, "skills", "aidlc", "SKILL.md");
-      const body = readFileSync(join(REPO_ROOT, rel), "utf-8");
+      const body = readConductorSurface(rel);
       if (!body.includes(HOOK_REFUSAL_NEXT_RULE)) missing.push(rel);
     }
     expect(missing).toEqual([]);
@@ -1532,8 +1961,7 @@ describe("t264 (d) the refusal names next; next asks the recovery question", () 
 
 const HOOK_REFUSAL_NEXT_RULE =
   "A hook refusal that ends with `Next:` and a command names your next step: run that command and act on " +
-  "the directive it returns (after a refused write, the recovery question to put to the person); never retry " +
-  "the refused call.";
+  "the directive it returns; never retry the refused call.";
 
 
 // ---------------------------------------------------------------------------
