@@ -1055,7 +1055,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${SWITCHES}#switchOffLine`]: { use: "keeps", why: "status: says a check is off with the words that switched it off" },
   [`${SWITCHES}#quoted`]: { use: "keeps", why: "status: quotes those words, cut", from: [`${GUARD_SWITCH}#askedSwitchLine`, `${SWITCHES}#switchOffLine`, `${SWARM}#handleAllowChange`] },
   [`${SWARM}#handleAllowChange`]: { use: "keeps", why: "the audit writer: a change the person asked for in the main checkout while the Units are built, their words as the row's Person Reply and quoted in the one line they hear" },
-  [`${STORE}#recordStandingTurnRow`]: { use: "keeps", why: "the audit writer: a call a guard let through on the person's standing turn (a system package install, a change where nothing is built at Code Generation), their words as the row's Person Reply" },
+  [`${STORE}#recordStandingTurnRow`]: { use: "keeps", why: "the audit writer: a call a guard let through on the person's standing turn (a system package install, a change where nothing is built at Code Generation, a collaborator sent again), their words as the row's Person Reply" },
   [`${SWARM}#handleTakeOver`]: { use: "keeps", why: "the audit writer: the person asked this chat to build a side-by-side batch another chat started, their words as the row's Person Reply" },
   [`${LOG}#handleInstall`]: { use: "keeps", why: "the audit writer: the person's message the agent named for a system package install, their words as the row's Person Reply" },
   [`${LOG}#handleChange`]: { use: "keeps", why: "the audit writer: the person's message the agent named for a change to a Unit built and approved, their words as the row's Person Reply" },
