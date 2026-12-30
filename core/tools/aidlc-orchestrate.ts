@@ -991,6 +991,7 @@ import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operat
 import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
 import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
+import { buildOfferOver } from "./aidlc-source-offer.ts";
 import {
   askedQuestionFields,
   AUTONOMY_CHOICE_TYPE,
@@ -2194,7 +2195,7 @@ export function personLinesForRelay(
   sessionId: string,
   command: Pick<TerminalCommand, "source" | "error">,
 ): { lead: string; said: () => void } | null {
-  const pending = pendingPersonLines(projectDir, sessionId);
+  const pending = pendingPersonLines(projectDir, sessionId, { over: buildOfferOver(projectDir) });
   const endsTurn = command.source !== "workspace-verb" || command.error !== undefined;
   if (pending.lines.length === 0 || !carriesPendingLines(endsTurn, pending.reply)) return null;
   return {
@@ -2249,7 +2250,7 @@ function sayPendingPersonLines(
   // check command approved yet the question is not this turn's, so the step has it.
   const checkpoint = transported.kind === "run-stage" ? transported.construction_checkpoint : undefined;
   const pending = pendingPersonLines(projectDir, sessionId, {
-    ...(shownByHook !== null ? { tool: "leave" as const, ...shownByHook } : {}),
+    over: buildOfferOver(projectDir), ...(shownByHook !== null ? { tool: "leave" as const, ...shownByHook } : {}),
     ...(checkpoint?.ready === true && checkpoint.human_required && checkpoint.command_authorized ? { which: (line: string) => !isLeftOpenLine(line) } : {}),
   });
   // A line kept for the reply rides every step the agent speaks from, even one

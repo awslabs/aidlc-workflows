@@ -138,6 +138,7 @@ import {
   noReplySince, PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
 } from "./aidlc-message-store.ts";
 import { openPlanQuestion, planQuestionWindow } from "./aidlc-question-store.ts";
+import { buildOfferOver } from "./aidlc-source-offer.ts";
 import { restartAheadLine } from "./aidlc-swarm-source.ts";
 import {
   askedQuestionFields,
@@ -1346,7 +1347,11 @@ function gateNoticeLines(
     const own = line !== null && !box.question.includes(line) ? [line] : [];
     const none = { lines: [], said: () => {}, take: () => [] };
     const inBox = gateNoticesInBox(projectDir);
-    const kept = inBox ? pendingPersonLines(projectDir, session, { ordinaryOnly: true }) : none;
+    // What the box as answered showed was said, whatever stands in the list since.
+    const over = buildOfferOver(projectDir);
+    const kept = inBox
+      ? pendingPersonLines(projectDir, session, { ordinaryOnly: true, over: (line) => !box.question.includes(line) && over(line) })
+      : none;
     const reply = inBox
       ? pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: stillToSay(projectDir, session) })
       : none;

@@ -17,6 +17,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { auditBlockField, readAuditShardEvents, workspaceSourceState } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { buildOfferOver, buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import { AIDLC_SRC, cleanupTestProject, createTestProject, FIXTURES_DIR, resetAidlcEnv, seededStateFile } from "../harness/fixtures.ts";
 import { testGuardEnvironment } from "../harness/runner-profile.ts";
 
@@ -305,6 +306,9 @@ describe("a folder the person leaves out", () => {
     expect(JSON.parse(readFileSync(join(checkout, LIST), "utf-8")).exclude).toEqual(["data/cache"]);
     expect(existsSync(join(root, LIST))).toBe(false);
     expect(counted(root)).not.toContain("feature@checkout/data/cache/a.bin");
+    // A build's offer that still waits names it as that line does, and is over by that checkout's own list.
+    const waits = (path: string): string => buildSourceOffer({ why: `one of them can't be read: ${path}`, path, kind: "path", repair: "" }) as string;
+    expect(["feature@checkout/data/cache", "data/cache"].map((path) => buildOfferOver(root)(waits(path)))).toEqual([true, false]);
     expect(counted(root)).toContain("data/cache/a.bin");
     expect(keeps(asks(keep(root, "feature@checkout"), ".claude/worktrees/feature/data/cache is left out. Do you want it checked again?")))
       .toBe(".claude/worktrees/feature/data/cache");

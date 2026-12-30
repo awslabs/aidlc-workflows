@@ -3801,8 +3801,10 @@ export function joinReplyLine(
 // prompt hook that ran `next` ahead of the agent
 // and wrote its step) keeps to the lines that step carried, queued by the time
 // that `next` ended: one of its notices, or within its narration (where a line
-// said as the stage comes is joined). `which` keeps to the lines it accepts; the
-// others stay waiting as they are.
+// said as the stage comes is joined). `over` names a line with nothing left to
+// say (an offer whose folder is left out by now): it is handed out no more and
+// goes with the next step that calls `said()`. `which` keeps to the lines it
+// accepts; the others stay waiting as they are.
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
@@ -3812,6 +3814,7 @@ export function pendingPersonLines(
     tool?: "leave" | "only";
     lead?: string;
     carried?: { notices: readonly string[]; narration: string; by: number };
+    over?: (line: string) => boolean;
     which?: (line: string) => boolean;
   } = {},
 ): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
@@ -3843,7 +3846,8 @@ export function pendingPersonLines(
     ? entry.tool === true || entry.reply === true
     : entry.tool === true && entry.line.startsWith(options.lead);
   const hookShows = (entry: PendingPersonLine): boolean => marked(entry) && (entry.reply === true || entry.at >= started);
-  const leftBehind = (entry: PendingPersonLine): boolean => entry.handed === true && entry.reply !== true;
+  const leftBehind = (entry: PendingPersonLine): boolean =>
+    (entry.handed === true && entry.reply !== true) || options.over?.(entry.line) === true;
   const handed = saved.lines.filter((entry) =>
     !leftBehind(entry) && options.which?.(entry.line) !== false &&
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
@@ -3998,20 +4002,6 @@ export function carryPendingPersonLines(
     });
   } catch {
     // A line the person may miss never blocks the turn or creation.
-  }
-}
-
-// What a waiting line offers is done: the lines `gone` names are said to this chat no more, and to no other.
-export function dropPendingPersonLines(projectDir: string, sessionId: string, gone: (line: string) => boolean): void {
-  const path = pendingPersonLinesPath(projectDir, sessionId);
-  if (!path || !existsSync(path)) return;
-  const { turn, work } = personTurnAndWork(projectDir);
-  try {
-    const saved = readPendingPersonLines(path, turn, work);
-    const lines = saved.lines.filter((entry) => !gone(entry.line));
-    if (lines.length < saved.lines.length) writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
-  } catch {
-    /* the line is said once more */
   }
 }
 

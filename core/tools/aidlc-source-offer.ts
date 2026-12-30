@@ -324,6 +324,29 @@ export function buildOfferNames(line: string, path: string): boolean {
     ["met is in ", "met is ", ": "].some((before) => [" (", "/", ". If it is not"].some((after) => line.includes(before + path + after)));
 }
 
+/**
+ * Whether a waiting line is that offer and what it names, or a folder around it,
+ * stands left out in the list by now, whichever chat or hand wrote it there. The
+ * list is read once, and only for such a line; one that cannot be used leaves
+ * nothing out.
+ */
+export function buildOfferOver(projectDir: string): (line: string) => boolean {
+  let leftOut: string[] | undefined;
+  const read = (): string[] => {
+    try {
+      return rootsOf(projectDir).flatMap(({ dir, prefix, shell }) =>
+        [...sourceFingerprintRegistry(dir, shell)?.excludes ?? []].map((entry) => inertPath(prefix + entry)));
+    } catch {
+      return []; // The offer is said.
+    }
+  };
+  return (line) => {
+    if (!line.startsWith(UNCHECKED_BUILD_LEAD)) return false;
+    leftOut ??= read();
+    return leftOut.some((path) => buildOfferNames(line, path));
+  };
+}
+
 /** The offer in doctor's row, which has the reason and the path before it. */
 export function doctorSourceOffer(unread: UnreadSource | null): string | null {
   return unread === null ? null
