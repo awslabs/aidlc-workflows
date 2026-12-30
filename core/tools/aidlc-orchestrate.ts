@@ -1110,7 +1110,7 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -2627,6 +2627,11 @@ function prepareEmission(directive: Directive): PreparedEmission {
     }
   }
   transported = withPickUpLine(transported);
+  // A person who comes back in a new chat reads once more what the reviews left open where Construction went on by itself.
+  if (
+    engineProjectDir && engineSessionId && !isReadOnlyEngineProbe() && !isRouteCheckProbe() &&
+    (transported.kind === "run-stage" || transported.kind === "ask" || transported.kind === "invoke-swarm")
+  ) keepLeftOpenLineAtPickUp(engineProjectDir, engineSessionId);
   transported = withPhaseRulesAddedLine(transported);
   transported = withRecordConflictLine(transported);
   // Again for what was added after transport (a rebind notice).
