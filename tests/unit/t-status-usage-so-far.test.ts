@@ -79,14 +79,8 @@ function started(): string {
 
 const OPUS = "converse/us.anthropic.claude-opus-4-8";
 
-function row(uuid: string, model: string, o: { input?: number; output?: number }): UsageRow {
-  const counts: TokenCounts = {
-    input: o.input ?? 0,
-    output: o.output ?? 0,
-    cacheCreate5m: 0,
-    cacheCreate1h: 0,
-    cacheRead: 0,
-  };
+function row(uuid: string, model: string, o: Partial<TokenCounts>): UsageRow {
+  const counts: TokenCounts = { input: 0, output: 0, cacheCreate5m: 0, cacheCreate1h: 0, cacheRead: 0, ...o };
   return {
     uuid,
     msgId: "",
@@ -144,5 +138,14 @@ describe("status says what the work has used so far", () => {
     expect(workflowUsageSummary(proj, intentUsageKey(proj))).toBe("1.2k tokens in, 340 out");
     expect(usageLine(tool(proj, "aidlc-utility.ts", ["status"])))
       .toBe("Usage so far:   1.2k tokens in, 340 out");
+  });
+
+  test("tokens in counts what the cache carried, as the cost does", () => {
+    const proj = started();
+    fold(proj, "/t/cached.jsonl", row("c1", OPUS, {
+      input: 2_000, cacheRead: 300_000, cacheCreate5m: 40_000, cacheCreate1h: 8_000, output: 2_000,
+    }));
+    expect(usageLine(tool(proj, "aidlc-utility.ts", ["status"])))
+      .toBe("Usage so far:   350k tokens in, 2k out, about $0.54");
   });
 });
