@@ -207,6 +207,24 @@ describe("t305 strict source-manifest validation", () => {
     }
   });
 
+  test("a refusal of unknown fields names the fields that are allowed there", () => {
+    const refusal = (repos: string[], value: Record<string, unknown>): string => {
+      const { project, record } = fixture(repos);
+      manifest(record, "alpha", { stage: "code-generation", unit: "alpha", ...value });
+      const read = readUnitSourceManifest(project, "code-generation", "alpha");
+      return read.ok ? "accepted" : read.reason;
+    };
+    expect(refusal([], { workspace_root: ".", created: ["app.ts"], modified: [], deleted: [], notes: "" })).toBe(
+      "source-manifest.json has unknown field(s): created, deleted, modified, notes, workspace_root; allowed: stage, unit, version, writes",
+    );
+    const write = (extra: Record<string, unknown>) => ({ version: 1, writes: [{ path: "app.ts", action: "created", ...extra }] });
+    // With no recorded repo a `repo` would be refused in turn, so it is not offered.
+    expect(refusal([], write({}))).toBe("writes[0] has unknown field(s): action; allowed: path");
+    expect(refusal(["repo-a"], write({}))).toBe("writes[0] has unknown field(s): action; allowed: repo, path");
+    // A `repo` field already there is not called unknown: what to do with it is the next refusal's to say.
+    expect(refusal([], write({ repo: "repo-b" }))).toBe("writes[0] has unknown field(s): action; allowed: repo, path");
+  });
+
   test("multi-repo requires recorded repo and scopes claims to it", () => {
     const { project, record } = fixture(["repo-a", "repo-b"]);
     manifest(record, "alpha", { stage: "code-generation", unit: "alpha", version: 1, writes: [{ repo: "repo-a", path: "repo-a.ts" }, { repo: "repo-b", path: "repo-b.ts" }] });
@@ -2153,6 +2171,74 @@ describe("t305 real receipt and guard flows", () => {
     const approved = approve(project);
     expect(approved.out).not.toContain("no Unit's review covers");
     expect(approved.rc, approved.out).toBe(0);
+  }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
+
+  test("a repo in the work's own list that was not on disk when the work started is read from the Units' own starts: its files are no change, an unclaimed edit in it still refuses", () => {
+    const recorded = (): { project: string; record: string; repo: string; take: (unit: string) => void } => {
+      const made = runtimeFixture();
+      rmSync(join(made.project, ".git"), { recursive: true, force: true });
+      const shop = join(made.project, "shop");
+      mkdirSync(shop);
+      git(shop, ["init", "-q"]); git(shop, ["config", "user.email", "t@test"]); git(shop, ["config", "user.name", "t"]);
+      writeFileSync(join(shop, "shop.ts"), "export const shop = 1;\n"); git(shop, ["add", "-A"]); git(shop, ["commit", "-qm", "seed"]);
+      const registry = join(made.project, "aidlc", "spaces", "default", "intents", "intents.json");
+      const rows = JSON.parse(readFileSync(registry, "utf-8"));
+      rows[0].repos = ["orders", "shop"];
+      writeFileSync(registry, `${JSON.stringify(rows)}\n`);
+      const listing = workspaceSourceListing(made.project);
+      if (listing === null) throw new Error("recorded repo fixture source listing missing");
+      appendAuditEntry("STAGE_JUMPED", { Target: "code-generation", "Source Baseline": writeBaselineSourceSnapshot(made.project, "code-generation", listing) }, made.project);
+      const boundary = Math.floor(Date.now() / 1000);
+      while (Math.floor(Date.now() / 1000) === boundary) {}
+      const repo = `${made.project}-orders`;
+      dirs.push(repo);
+      mkdirSync(repo);
+      git(repo, ["init", "-q"]); git(repo, ["config", "user.email", "t@test"]); git(repo, ["config", "user.name", "t"]);
+      writeFileSync(join(repo, "orders.ts"), "export const orders = 1;\n");
+      writeFileSync(join(repo, "refunds.ts"), "export const refunds = 1;\n");
+      git(repo, ["add", "-A"]); git(repo, ["commit", "-qm", "seed"]);
+      symlinkSync(repo, join(made.project, "orders"), process.platform === "win32" ? "junction" : "dir");
+      const take = (unit: string): void => {
+        broughtFileNames(made.project, readFileSync(join(made.record, "aidlc-state.md"), "utf-8"), false, unit);
+        expect(buildStartListing(made.project, unit)?.since).toBe("unit");
+      };
+      return { ...made, repo, take };
+    };
+    const reviewBoth = (made: { project: string; record: string }): void => {
+      review(made.project, made.record, "alpha", [{ repo: "shop", path: "shop.ts" }]); review(made.project, made.record, "beta", []);
+    };
+
+    const clean = recorded();
+    clean.take("alpha"); clean.take("beta");
+    reviewBoth(clean);
+    const approved = approve(clean.project);
+    expect(approved.out).not.toContain("no Unit's review covers");
+    expect(approved.rc, approved.out).toBe(0);
+
+    const edited = recorded();
+    edited.take("alpha"); edited.take("beta");
+    writeFileSync(join(edited.repo, "orders.ts"), "export const orders = 2;\n");
+    reviewBoth(edited);
+    expect(approve(edited.project).out).toContain("1 change made during Code Generation that no Unit's review covers (orders/orders.ts)");
+
+    const between = recorded();
+    between.take("alpha");
+    writeFileSync(join(between.repo, "refunds.ts"), "export const refunds = 2;\n");
+    between.take("beta");
+    reviewBoth(between);
+    expect(approve(between.project).out).toContain("1 change made during Code Generation that no Unit's review covers (orders/refunds.ts)");
+
+    const midway = recorded();
+    rmSync(join(midway.project, "orders"));
+    midway.take("alpha");
+    symlinkSync(midway.repo, join(midway.project, "orders"), process.platform === "win32" ? "junction" : "dir");
+    midway.take("beta");
+    reviewBoth(midway);
+    expect(approve(midway.project).out).toContain("no Unit's review covers (orders/orders.ts, orders/refunds.ts)");
+
+    const untaken = recorded();
+    reviewBoth(untaken);
+    expect(approve(untaken.project).out).toContain("no Unit's review covers (orders/orders.ts, orders/refunds.ts)");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
   test("rejection never launders an unclaimed path into the next attempt baseline", () => {

@@ -55,7 +55,7 @@ function workspace(open = true) {
   // from it either: a variable of the switch's name decides over the files.
   for (const key of Object.keys(env)) {
     if (/^(CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|TERM_PROGRAM$|AIDLC_PROJECT_DIR$)/.test(key)) delete env[key];
-    if (/^AIDLC_(DISABLE_PLAN_APPROVAL_GUARD|DISABLE_SUMMARY_CONFIRMATION|DISABLE_REVIEW_FREEZE_HOOK|DISABLE_SENSORS|DISABLE_LEARNINGS|DISABLE_USAGE_TRACKING)$/.test(key)) {
+    if (/^AIDLC_(DISABLE_PLAN_APPROVAL_GUARD|DISABLE_SUMMARY_CONFIRMATION|DISABLE_REVIEW_FREEZE_HOOK|DISABLE_SENSORS|DISABLE_LEARNINGS|DISABLE_COLLABORATORS|DISABLE_USAGE_TRACKING)$/.test(key)) {
       delete env[key];
     }
   }
@@ -180,6 +180,21 @@ describe("t-back-on-clears-your-own-switch: back on while a settings file keeps 
       "The project's shared settings in aidlc.settings.json keep learnings off for everyone on this project. Changing that file changes it.",
     );
     expect(w.run(["engine", "config", "get", "learnings"])).toStartWith("off");
+  });
+
+  test("collaborators: your own entry is cleared, and the team's file is named", () => {
+    const w = workspace();
+    w.off("AIDLC_DISABLE_COLLABORATORS", "local");
+    expect(w.backOn("collaborators", "bring the specialists back")).toBe(
+      "Collaborators are back on: aidlc.settings.local.json had kept them off for this project, and that entry is cleared.",
+    );
+    expect(w.recorded("local")).toEqual([]);
+    expect(w.run(["engine", "config", "get", "collaborators"])).toStartWith("on");
+    w.off("AIDLC_DISABLE_COLLABORATORS", "project");
+    expect(w.backOn("collaborators", "bring the specialists back")).toBe(
+      "The project's shared settings in aidlc.settings.json keep collaborators off for everyone on this project. Changing that file changes it.",
+    );
+    expect(w.run(["engine", "config", "get", "collaborators"])).toStartWith("off");
   });
 
   test("the team's committed file keeps it off: one line names it, nothing is asked, and the file is left as it is", () => {
@@ -630,6 +645,129 @@ describe("t-back-on-clears-your-own-switch: the agent's config flags clear does 
     );
     expect(w.recorded("local")).toEqual([]);
     expect(get(w, "learnings")).toStartWith("on");
+  });
+
+  // Cleared on its own, or in the file they name: the receipt with its undo,
+  // then what the piece of work still keeps off, and no line saying open work
+  // picks up a clear that changes nothing for it.
+  const PICKS_UP = "picks this up right away";
+  const HELD: readonly [string, string, string, "local" | "project" | "global", (state: string) => string, string][] = [
+    ["learnings the scope keeps off", LEARNINGS, "learnings", "local", asBugfix, "scope bugfix"],
+    ["learnings the scope keeps off", LEARNINGS, "learnings", "project", asBugfix, "scope bugfix"],
+    ["sensors the person turned off for this work", SENSORS, "sensors", "local", withLine("- **Sensors**: off (set by you)"), "set by you"],
+    ["sensors the person turned off for this work", SENSORS, "sensors", "project", withLine("- **Sensors**: off (set by you)"), "set by you"],
+    ["sensors the person turned off for this work", SENSORS, "sensors", "global", withLine("- **Sensors**: off (set by you)"), "set by you"],
+  ];
+  for (const [what, name, key, place, edit, source] of HELD) {
+    test(`cleared alone from the ${place} file, ${what} are said to stay off`, () => {
+      const w = teamClone();
+      editState(w.proj, edit);
+      w.off(name, place);
+      const [receipt, line, ...rest] = w.clear(name, ...(place === "local" ? [] : [`--${place}`])).split("\n");
+      expect(receipt).toStartWith(`Cleared ${name} from `);
+      expect(receipt).toContain(`config flags --bypass ${name} --${place} --yes`);
+      expect(line).toBe(
+        `The ${key} switch is cleared ${place === "global" ? "on this machine" : "for this project"}, ` +
+          `but they stay ${OFF_FOR_WORK} ${source}. Do you want them on for this piece of work too?`,
+      );
+      expect(rest).toEqual([]);
+      expect(w.recorded(place)).toEqual([]);
+      expect(get(w, key)).toStartWith("off");
+    });
+  }
+
+  test("cleared alone, learnings the work keeps on read as before", () => {
+    const w = teamClone();
+    w.off(LEARNINGS, "local");
+    const [receipt, open, ...rest] = w.clear(LEARNINGS).split("\n");
+    expect(receipt).toStartWith(`Cleared ${LEARNINGS} from aidlc.settings.local.json. To undo: `);
+    expect(open).toContain(PICKS_UP);
+    expect(rest).toEqual([]);
+    expect(get(w, "learnings")).toStartWith("on");
+  });
+
+  test("cleared from your file while the team's file still records it, learnings are said to be still off once", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "project");
+    w.off(LEARNINGS, "local");
+    const out = w.clear(LEARNINGS, "--local");
+    expect(out).toContain("Learnings are still off: the switch is recorded in aidlc.settings.json. To clear it there: ");
+    expect(out.match(/still off/g)).toHaveLength(1);
+    expect(out).not.toContain(OFF_FOR_WORK);
+    expect(w.recorded("project")).toEqual([LEARNINGS]);
+  });
+
+  test("cleared while the environment keeps them off, learnings get the receipt alone", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "local");
+    const [receipt, ...rest] = w.run(["config", "flags", "--clear-bypass", LEARNINGS, "--yes"], { [LEARNINGS]: "1" }).split("\n");
+    expect(receipt).toStartWith(`Cleared ${LEARNINGS} from aidlc.settings.local.json. To undo: `);
+    expect(rest).toEqual([]);
+    expect(w.recorded("local")).toEqual([]);
+  });
+
+  test("cleared with a switch the work does pick up, the open work line stays", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "local");
+    w.off(SENSORS, "local");
+    const out = w.clear(LEARNINGS, "--clear-bypass", SENSORS);
+    expect(out).toContain(PICKS_UP);
+    expect(out).toContain(`The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix.`);
+    expect(out).not.toContain("The sensors switch");
+    expect(get(w, "sensors")).toStartWith("on");
+  });
+
+  test("at your own terminal, learnings the scope keeps off are said to stay off with the same question", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "local");
+    const [receipt, line, ...rest] = w.run(["config", "flags", "--clear-bypass", LEARNINGS, "--yes"], TERMINAL).split("\n");
+    expect(receipt).toStartWith(`Cleared ${LEARNINGS} from aidlc.settings.local.json. To undo: `);
+    expect(line).toBe(
+      `The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix. ` +
+        "Do you want them on for this piece of work too?",
+    );
+    expect(rest).toEqual([]);
+  });
+
+  test("cleared with another setting in the same command: the same sentence, and the open work line is about that setting only", () => {
+    const w = teamClone();
+    editState(w.proj, asBugfix);
+    w.off(LEARNINGS, "local");
+    const out = w.clear(LEARNINGS, "--swarm", "on", "--local");
+    expect(out).toContain("picks this up from the next step");
+    expect(out).not.toContain("right away");
+    expect(out.split("\n")).toContain(
+      `The learnings switch is cleared for this project, but they stay ${OFF_FOR_WORK} scope bugfix. ` +
+        "Do you want them on for this piece of work too?",
+    );
+  });
+
+  test("a check cleared from the team's file while the Guard Policy keeps it off: open work is not said to pick it up", () => {
+    const freeze = "AIDLC_DISABLE_REVIEW_FREEZE_HOOK";
+    const w = teamClone();
+    editState(w.proj, (state) => state.replace(/^- \*\*Change Control\*\*:.*$/m, "- **Guard Policy**: off (set by you)"));
+    w.off(freeze, "project");
+    const out = w.clear(freeze, "--project");
+    expect(out).toContain(`but it stays ${OFF_FOR_WORK} guard policy off (set by you).`);
+    expect(out).not.toContain("open workflow");
+  });
+
+  test("plan approval cleared from the team's file under a strict memory lock is on again, and open work picks it up", () => {
+    const w = teamClone();
+    editState(w.proj, withLine("- **Plan Approval**: off (set by you)"));
+    w.off(SWITCH, "project");
+    writeFileSync(
+      join(w.proj, "aidlc", "spaces", "default", "memory", "project.md"),
+      "# Project\n\n## Guard Policy\n\nMode: strict\n",
+    );
+    const out = w.clear(SWITCH, "--project");
+    expect(out).toContain("The plan approval check is on again for this project.");
+    expect(out).toContain(PICKS_UP);
+    expect(get(w, "plan-approval")).toStartWith("on");
   });
 });
 

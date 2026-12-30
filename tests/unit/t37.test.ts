@@ -113,7 +113,9 @@ import {
   recordHookTrace,
   SLUG_TAG_REGEX,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { humanReport } from "../../dist/claude/.claude/tools/aidlc-doctor.ts";
 import {
+  type DoctorReport,
   MERGE_DISPATCH_TIMEOUT_SEC,
   PRACTICES_STALENESS_DAYS,
 } from "../../dist/claude/.claude/tools/aidlc-utility.ts";
@@ -691,6 +693,57 @@ describe("t37 aidlc-utility doctor — graph-level checks", () => {
     expect(expanded.out).toContain("aidlc-write-audit-log.ts present");
     expect(expanded.out).toContain("Schema validation:");
     expect(expanded.out).not.toContain("to see every check.");
+  });
+
+  test("17d: humanReport renderSection uses singular for 1 check and omits 'all' at count 1", () => {
+    const p = track(createTestProject());
+    const makeReport = (checks: DoctorReport["checks"]): DoctorReport => ({
+      checks,
+      passed: checks.filter((c) => c.pass && c.severity !== "warn").length,
+      warnings: checks.filter((c) => c.severity === "warn").length,
+      failed: checks.filter((c) => !c.pass && c.severity !== "warn").length,
+      parked_attempts: [],
+    });
+
+    const zero = humanReport(makeReport([{ pass: false, severity: "warn", label: "Sample warning" }]), p, false);
+    expect(zero).not.toMatch(/\bok\s+.*passed/);
+
+    const oneWithAttention = humanReport(
+      makeReport([
+        { pass: true, label: "Sample passing 1" },
+        { pass: false, severity: "warn", label: "Sample warning" },
+      ]),
+      p,
+      false,
+    );
+    expect(oneWithAttention).toContain("  ok    1 check passed\n");
+    expect(oneWithAttention).not.toContain("1 checks");
+
+    const oneClean = humanReport(makeReport([{ pass: true, label: "Sample passing 1" }]), p, false);
+    expect(oneClean).toContain("  ok    1 check passed\n");
+    expect(oneClean).not.toContain("all 1");
+
+    const twoWithAttention = humanReport(
+      makeReport([
+        { pass: true, label: "Sample passing 1" },
+        { pass: true, label: "Sample passing 2" },
+        { pass: false, severity: "warn", label: "Sample warning" },
+      ]),
+      p,
+      false,
+    );
+    expect(twoWithAttention).toContain("  ok    2 checks passed\n");
+    expect(twoWithAttention).not.toContain("all 2");
+
+    const twoClean = humanReport(
+      makeReport([
+        { pass: true, label: "Sample passing 1" },
+        { pass: true, label: "Sample passing 2" },
+      ]),
+      p,
+      false,
+    );
+    expect(twoClean).toContain("  ok    all 2 checks passed\n");
   });
 
   // Hook-drop probe (issue: recordHookDrop wrote .drops telemetry for doctor,

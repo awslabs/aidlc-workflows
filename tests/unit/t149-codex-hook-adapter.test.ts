@@ -2290,6 +2290,20 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
     }
   });
 
+  test("2b: a session record named in code is refused with how to read it, said once", () => {
+    const dir = scratchProject(false);
+    try {
+      const r = runAdapter(dir, "guard-tool-call", shellCall(
+        dir,
+        `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"`,
+      ));
+      const step = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+      expect((codexRefusal(r) ?? "").split(step)).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("3: dispatching the developer before plan approval is refused with the plan-approval guard's words", () => {
     const dir = scratchProject(true);
     try {

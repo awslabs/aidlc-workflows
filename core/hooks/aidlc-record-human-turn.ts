@@ -108,6 +108,7 @@ import {
 } from "../tools/aidlc-lib.ts";
 import { appendAuditEntryUnlocked, maskSecretShapes, saySecretMaskedOnce } from "../tools/aidlc-audit.ts";
 import { aidlcToolInvocation, runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
+import { readStdinText } from "../tools/aidlc-stdin.ts";
 import { normalizeRetiredGuardPolicyField } from "../tools/aidlc-guard-switch.ts";
 import {
   type PlanApprovalPickerQuestion,
@@ -126,6 +127,7 @@ import { updateCommitAskedMark } from "../tools/aidlc-unit-teams.ts";
 import { claudeTurnKey, noteClaudeTurnPending } from "../tools/aidlc-claude-turn-origin.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
 import { openPlanQuestion } from "../tools/aidlc-question-store.ts";
+import { clearRefusalStreak } from "../tools/aidlc-refusal-streak.ts";
 import { boxQuestionId, QUESTION_ID_FIELD, turnQuestionFields } from "../tools/aidlc-questions.ts";
 import { aidlcEntryWords, isAidlcCommandPrompt, recommendedChoices } from "../tools/aidlc-reply-reader.ts";
 import { MESSAGE_PICKER_MAX_CHARS, MESSAGE_TEXT_MAX_CHARS, type NewMessage, saveMessage } from "../tools/aidlc-message-store.ts";
@@ -774,6 +776,10 @@ try {
   if (promptSubmitted && sessionId) {
     try { clearSessionIntentHandoff(projectDir, sessionId); } catch { /* per-user runtime state */ }
   }
+  // The person wrote: the agent's run of identical refusals starts over, so its
+  // first try after their answer is never the one that stops the turn (#1344).
+  // An answer in a question box already did: the box's own call went through.
+  if (promptSubmitted && sessionId && turnOrigin.kind !== "host") clearRefusalStreak(projectDir, sessionId);
   // A conversation that has not joined the selected workflow is not a human at
   // its gates: it mints nothing there.
   // What the person said in it is still theirs: its message record (the chat's
@@ -1190,5 +1196,5 @@ if (
   process.argv.includes("--internal-aidlc-record-human-turn") &&
   (process.env.AIDLC_INTERNAL_HUMAN_TURN_TOKEN ?? "") !== ""
 ) {
-  process.exit(await run(await Bun.stdin.text()));
+  process.exit(await run(await readStdinText()));
 }

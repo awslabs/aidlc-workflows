@@ -887,10 +887,10 @@ describe("t327 team construction dispatcher", () => {
     expect(teamPicker).toMatchObject({ kind: "ask" });
     const question = teamPicker.question as string;
     expect(question).toContain(
-      "`team-work` (record: `team-work-11111111`) (team construction, 2 units claimable)",
+      "`team-work` (record: `team-work-11111111`) (built by teams, 2 Units open to take)",
     );
     expect(question).toContain(
-      "`parked-work` (record: `parked-work-22222222`) (parked at code-generation)",
+      "`parked-work` (record: `parked-work-22222222`) (paused in Construction)",
     );
     // Finished work has nothing to carry on: not listed, not counted.
     expect(question).not.toContain("done-work-33333333");
@@ -912,9 +912,7 @@ describe("t327 team construction dispatcher", () => {
       validParked.replace(/^- \*\*Parked\*\*:.*\n/m, ""),
     );
     const markerMissing = nextDirective(team, {}, ["--scope", "feature"]);
-    expect(markerMissing.question as string).not.toContain(
-      "`parked-work` (record: `parked-work-22222222`) (parked at",
-    );
+    expect(markerMissing.question as string).not.toContain("(paused");
     writeFileSync(
       parkedPath,
       validParked.replace(
@@ -923,9 +921,7 @@ describe("t327 team construction dispatcher", () => {
       ),
     );
     const staleByProgress = nextDirective(team, {}, ["--scope", "feature"]);
-    expect(staleByProgress.question as string).not.toContain(
-      "`parked-work` (record: `parked-work-22222222`) (parked at",
-    );
+    expect(staleByProgress.question as string).not.toContain("(paused");
 
     const solo = pickerFixture(false, 3);
     const soloQuestion = nextDirective(
@@ -940,8 +936,8 @@ describe("t327 team construction dispatcher", () => {
     );
     expect(soloQuestion).not.toContain("done-work-33333333");
     expect(soloQuestion).toContain("2 pieces of work in progress");
-    expect(soloQuestion).not.toContain("team construction");
-    expect(soloQuestion).not.toContain("parked at");
+    expect(soloQuestion).not.toContain("built by teams");
+    expect(soloQuestion).not.toContain("(paused");
     // Stage by stage, Current Stage is where the work is, so it is named.
     for (const record of ["team-work-11111111", "parked-work-22222222"]) {
       const statePath = join(solo, "aidlc", "spaces", "default", "intents", record, "aidlc-state.md");
@@ -957,7 +953,68 @@ describe("t327 team construction dispatcher", () => {
       kind: "run-stage",
       stage: "functional-design",
     });
-    expect(JSON.stringify(singleDirective)).not.toContain("team construction");
+    expect(JSON.stringify(singleDirective)).not.toContain("built by teams");
+  });
+
+  test("picker notes for team work and paused work: one Unit, none, unreadable plan, stage by stage, and the new-work question", () => {
+    const uuid = "00000000-0000-0000-0000-000011111111";
+    const id8 = "11111111";
+    const teamRecord = "team-work-11111111";
+    const parkedPath = (project: string) =>
+      join(project, "aidlc", "spaces", "default", "intents", "parked-work-22222222", "aidlc-state.md");
+    const claimed = (unit: string) => ({
+      status: "claimed" as const,
+      owner: `${unit}-team`,
+      generation: 1,
+      nonce: `${unit}-nonce`,
+      ref: `refs/heads/claim/${id8}/${unit}`,
+      oid: "c".repeat(40),
+      observed_at: "2026-08-20T12:00:00Z",
+    });
+    const questionOf = (project: string) => nextDirective(project, {}, ["--scope", "feature"]).question as string;
+
+    // Beta is claimed, so one Unit is open (alpha).
+    const oneOpen = pickerFixture(true, 3);
+    writeUnitClaimRegistryCache(oneOpen, { version: 1, space: "default", intent_uuid: uuid, claims: { beta: claimed("beta") } });
+    expect(questionOf(oneOpen)).toContain("`team-work` (record: `team-work-11111111`) (built by teams, 1 Unit open to take)");
+
+    // Both claimed: no Unit is open.
+    const noneOpen = pickerFixture(true, 3);
+    writeUnitClaimRegistryCache(noneOpen, {
+      version: 1,
+      space: "default",
+      intent_uuid: uuid,
+      claims: { alpha: claimed("alpha"), beta: claimed("beta") },
+    });
+    expect(questionOf(noneOpen)).toContain("(built by teams, no Unit open to take)");
+
+    // The unit-dependency file is missing, so the plan cannot be read.
+    const unreadable = pickerFixture(true, 3);
+    rmSync(join(unreadable, "aidlc", "spaces", "default", "intents", teamRecord, "inception", "units-generation", "unit-of-work-dependency.md"));
+    expect(questionOf(unreadable)).toContain("(built by teams, cannot tell which Units are open to take)");
+
+    // Parked at a stage run stage by stage: the paused note names the stage.
+    const stageByStage = pickerFixture(true, 3);
+    writeFileSync(
+      parkedPath(stageByStage),
+      readFileSync(parkedPath(stageByStage), "utf-8").replace(
+        "- **Construction Iteration**: unit-major",
+        "- **Construction Iteration**: stage-major",
+      ),
+    );
+    expect(questionOf(stageByStage)).toContain("`parked-work` (record: `parked-work-22222222`) (paused at Code Generation)");
+
+    // The new-work question lists the same rows, in the same words.
+    // The engine's own option rides ahead of the request's words on a `next` line.
+    const newWorkRun = spawnSync(
+      process.execPath,
+      [ORCH, "next", "--project-dir", oneOpen, "--scope", "feature", "a brand new standalone thing"],
+      { cwd: oneOpen, encoding: "utf-8" },
+    );
+    const newWork = JSON.parse(newWorkRun.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1)!) as Record<string, unknown>;
+    expect(newWork.ask_type).toBe("new-work-routing");
+    expect(newWork.question as string).toContain("(built by teams, 1 Unit open to take)");
+    expect(newWork.question as string).toContain("(paused in Construction)");
   });
 
   test("doctor detects stale stamps, inactive claims, and orphan refs and stays silent when clean", () => {
@@ -1169,7 +1226,7 @@ describe("t327 team construction dispatcher", () => {
     expect(legacy.stdout).not.toContain("Team Construction Snapshot");
     const picker = nextDirective(project, {}, ["--scope", "feature"]);
     expect(picker).toMatchObject({ kind: "run-stage" });
-    expect(JSON.stringify(picker)).not.toContain("team construction");
+    expect(JSON.stringify(picker)).not.toContain("built by teams");
 
     const board = run(ORCH, ["team-board", "--snapshot"], project);
     expect(board.status).not.toBe(0);

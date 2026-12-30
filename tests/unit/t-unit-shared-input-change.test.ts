@@ -29,6 +29,7 @@ import {
   HOME_RECORD,
   hook,
   inSpace,
+  makePlanHome,
   mergeOnHost,
   next,
   ORCH,
@@ -46,6 +47,7 @@ import {
   planFrom,
   planRefOf,
   recordHostOf,
+  teamWorkspace,
   tempDir,
 } from "../harness/team-build.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
@@ -100,6 +102,56 @@ describe("a change to a shared input", () => {
     git(taken.home.dir, ["fetch", "-q", "origin"]);
     return taken;
   }
+
+  describe("unit propose --input", () => {
+    test("a shared file name needs a path before anything is sent", () => {
+      const home = makePlanHome({ share: false });
+      const record = join(home.dir, "aidlc", "spaces", "default", "intents", HOME_RECORD);
+      const first = "inception/requirements-analysis/traceability.json";
+      const trace = "inception/units-generation/traceability.json";
+      for (const path of [first, trace]) writeFileSync(join(record, path), "{}\n");
+      const shared = run(UNIT, ["share", "--plan"], home.dir);
+      expect(shared.status, shared.out).toBe(0);
+      const alice = teamWorkspace(home.hosts, "alice");
+      const took = takeIn("payments", ["refunds", ...planFrom(home)], alice);
+      expect(took.status, took.out).toBe(0);
+
+      const file = fileOf(home, '{"entries":[]}\n', "edited.json");
+      const propose = (input: string) => run(UNIT, ["propose", "--input", input, "--file", file, "--person-words", "update the trace"], alice);
+      const refused = propose("traceability.json");
+      expect(refused.status, refused.out).not.toBe(0);
+      const message = String(refused.json?.error ?? refused.out);
+      expect(message).toContain(first);
+      expect(message).toContain(trace);
+      expect(recordAt(home, "refunds")?.json.proposals ?? []).toEqual([]);
+
+      const sent = propose(trace);
+      expect(sent.status, sent.out).toBe(0);
+      expect(recordAt(home, "refunds")?.json.proposals).toEqual([expect.objectContaining({ input: trace })]);
+    });
+
+    test("an unapproved path inside the record is not a short name for an approved file", () => {
+      const { home, alice, record } = refundsTakenInClone();
+      const extra = join(record, "requirements.md");
+      writeFileSync(extra, "Not an approved input.\n");
+      const refused = run(UNIT, ["propose", "--input", extra, "--person-words", "change requirements"], alice);
+      expect(refused.status).not.toBe(0);
+      expect(String(refused.json?.error ?? refused.out)).toContain(REQUIREMENTS);
+      expect(recordAt(home, "refunds")?.json.proposals ?? []).toEqual([]);
+    });
+
+    for (const kind of ["project-relative", "absolute"]) {
+      test(`the ${kind} path selects the approved file`, () => {
+        const { home, alice, record } = refundsTakenInClone();
+        const file = join(record, REQUIREMENTS);
+        writeFileSync(file, "# Requirements\n\nFR1 partial refunds.\n");
+        const input = kind === "absolute" ? file : relative(alice, file);
+        const sent = run(UNIT, ["propose", "--input", input, "--person-words", "partial refunds"], alice);
+        expect(sent.status, sent.out).toBe(0);
+        expect(recordAt(home, "refunds")?.json.proposals).toEqual([expect.objectContaining({ input: REQUIREMENTS })]);
+      });
+    }
+  });
 
   // A live run (S4 12): the team's second change to the same input reached the
   // lead with the first change's text beside it, so the lead decided on words
@@ -1199,7 +1251,7 @@ describe("a change to a shared input", () => {
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
     expect(notices(next(home.dir))).toContain(
-      "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+      "You turned down alice's change to the requirements, and when they pushed, their copy was not the same as your text: what they built uses theirs.",
     );
   });
 
@@ -1233,6 +1285,20 @@ describe("a change to a shared input", () => {
     expect(said).toContain(CARRYING_ON);
     expect(said.join(" ")).not.toContain(PUT_BACK);
     expect(readFileSync(copy, "utf-8")).toBe(approved);
+  });
+
+  // The lead's newer text lies beside their copy, so there is none to ask the lead for.
+  test("turned down, their text put back on purpose, then the lead changes that input: a new chat hears that the copy still has it, and nothing of asking for the approved one", () => {
+    const { home, alice, copy } = turnedDownInPlace();
+    next(alice);
+    writeFileSync(copy, REJECTED);
+    leadChanges(home, STORE_CREDIT, alice);
+    const said = notices(personsNext(alice, personsChat("alice-later"), "alice-later"));
+    expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
+    expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
+    expect(said).toContain('The lead turned down your change to the requirements: "full refunds only". ' +
+      "Your copy still has the text that was turned down, and I'm carrying on with it.");
+    expect(said.join(" ")).not.toContain("ask the lead for");
   });
 
   // The chat heard the lead's answer; a later edit of the copy is the builder's own, and is no reason to tell it again.
@@ -1305,7 +1371,7 @@ describe("a change to a shared input", () => {
       expect(run(UNIT, ["push"], alice).status).toBe(0);
       fetchRecords(home.dir);
       expect(notices(next(home.dir))).toContain(
-        "You turned down alice's change to the requirements, but their copy still has their own text: what they built uses theirs.",
+        "You turned down alice's change to the requirements, and when they pushed, their copy was not the same as your text: what they built uses theirs.",
       );
     });
   }
@@ -1325,7 +1391,7 @@ describe("a change to a shared input", () => {
     codeGenerated(alice, record);
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
-    expect(notices(next(home.dir)).join(" ")).not.toContain("their own text");
+    expect(notices(next(home.dir)).join(" ")).not.toContain("their copy was not the same as your text");
   });
 
   // Nothing is chosen before the no is heard: the copy they proposed takes the lead's newer text, as an answer to it.

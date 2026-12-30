@@ -162,6 +162,40 @@ export function docsRoot(projectDir: string, intent?: string, space?: string): s
   return resolved.dir ?? spaceRecordRoot(projectDir, resolved.space);
 }
 
+// Contribution-file evidence is owed only by the contribution-producing
+// topologies (subagent hub-and-spoke, mob mesh) AND only when the stage
+// actually has collaborators this run. Callers pass a node whose
+// `support_agents` is already the effective list (collaborators switch
+// applied), so an empty list, a lead-only run, owes nothing. Equivalent to
+// the historical "mob always, subagent-with-supports" form for the authored
+// graph (every authored mob has supports), but correct when the switch empties
+// the list. Pipeline owes link receipts, not contribution files, so it is out.
+export function requiresEnsembleEvidence(node: { mode?: string; support_agents?: readonly string[] }): boolean {
+  return (node.mode === "mob" || node.mode === "subagent") &&
+    (node.support_agents ?? []).length > 0;
+}
+
+// Where a stage's collaborators each write their note, `<agent>.md`.
+export function collaboratorNotesDir(recordDir: string, phase: string, slug: string): string {
+  return join(recordDir, phase, slug, "contributions");
+}
+
+export function collaboratorNotePath(notesDir: string, agent: string): string {
+  return join(notesDir, `${agent}.md`);
+}
+
+// At an open gate only (supportAgentsAtOpenGate): the gate of a stage that owes
+// notes opened with one of every declared collaborator or, for a lead that worked
+// alone, with none. With some of them there this cannot say, and answers no.
+export function notesSayLeadAlone(
+  projectDir: string,
+  stage: { slug: string; phase?: string; mode?: string; support_agents?: readonly string[] },
+): boolean {
+  if (!stage.phase || !requiresEnsembleEvidence(stage)) return false;
+  const notes = collaboratorNotesDir(docsRoot(projectDir), stage.phase, stage.slug);
+  return !(stage.support_agents ?? []).some((agent) => existsSync(collaboratorNotePath(notes, agent)));
+}
+
 // All record-local framework state lives here. Review audit references retain
 // their exact legacy paths; sensors, hook health, and summary authorizations
 // have read-only directory fallbacks, and source-review snapshots fall back per
@@ -3715,7 +3749,9 @@ export function addPendingPersonLines(
 // the shell hook after it shows; one an earlier command left (its hook did not
 // run, or waited beside an engine error) rides this step as any line does. `tool:
 // "only"` hands the marked ones to the hook, which takes them (`take()`) before
-// it prints them. `carried` (a prompt hook that ran `next` ahead of the agent
+// it prints them. `lead` keeps `tool` to the lines marked `tool` that open with
+// it, never one kept for the reply, where a hook shows only those. `carried` (a
+// prompt hook that ran `next` ahead of the agent
 // and wrote its step) keeps to the lines that step carried, queued by the time
 // that `next` ended: one of its notices, or within its narration (where a line
 // said as the stage comes is joined).
@@ -3726,6 +3762,7 @@ export function pendingPersonLines(
     replyOnly?: boolean;
     ordinaryOnly?: boolean;
     tool?: "leave" | "only";
+    lead?: string;
     carried?: { notices: readonly string[]; narration: string; by: number };
   } = {},
 ): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
@@ -3753,8 +3790,10 @@ export function pendingPersonLines(
   const saved = readPendingPersonLines(path, turn, work, read);
   // When this command started: a line written since is its own.
   const started = Date.now() - process.uptime() * 1000;
-  const marked = (entry: PendingPersonLine): boolean => entry.tool === true || entry.reply === true;
-  const hookShows = (entry: PendingPersonLine): boolean => entry.reply === true || (entry.tool === true && entry.at >= started);
+  const marked = (entry: PendingPersonLine): boolean => options.lead === undefined
+    ? entry.tool === true || entry.reply === true
+    : entry.tool === true && entry.line.startsWith(options.lead);
+  const hookShows = (entry: PendingPersonLine): boolean => marked(entry) && (entry.reply === true || entry.at >= started);
   const leftBehind = (entry: PendingPersonLine): boolean => entry.handed === true && entry.reply !== true;
   const handed = saved.lines.filter((entry) =>
     !leftBehind(entry) &&
@@ -3940,6 +3979,10 @@ export function showReplyLinesWithThisCall(projectDir: string, sessionId: string
 // The opening words of the line Reverse Engineering's redo says; aidlc-jump.ts
 // builds that line from them (reverseEngineeringRedoNotice).
 export const REVERSE_ENGINEERING_REDO_LEAD = "Once you approve the code's documentation, we're back at ";
+
+// The opening words of the line on what a cut step goes without (tellMessagesLeftOut in aidlc-orchestrate.ts), the one
+// waiting line a hook shows in Codex's terminal (linesAHookShows in aidlc-plan-approval-ask.ts).
+export const MESSAGES_LEFT_OUT_LEAD = "What you wrote earlier was too much for AI-DLC to pass on in full, so your ";
 
 /**
  * The agent left the step that carried these lines for a skip, for any reason,

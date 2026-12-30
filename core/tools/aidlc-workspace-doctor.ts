@@ -16,7 +16,7 @@
 // one unit; collectDoctorReport calls workspaceManifestChecks() and adds its rows.
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   discoverSiblingRepos,
   errorMessage,
@@ -31,7 +31,9 @@ import { onlyOwnLookRows } from "./aidlc-record-core.ts";
 import { discoverProjectHarnesses, workspaceSyncInvocation } from "./aidlc-runtime-paths.ts";
 import { generatedList } from "./aidlc-workspace-sync.ts";
 import {
+  notRegularFile,
   parseWorkspaceManifest,
+  readReposListFile,
   readWorkspaceRepos,
   reposManifestPath,
   type WorkspaceManifest,
@@ -295,12 +297,18 @@ export function workspaceManifestChecks(projectDir: string): DoctorCheck[] {
 
   // W2/W3 - only when a repos.json manifest is present (the declared multi-repo signal).
   const manifestPath = reposManifestPath(projectDir);
-  if (existsSync(manifestPath)) {
+  if (notRegularFile(manifestPath)) {
+    // A FIFO would hold doctor on the read; a device could exhaust its memory.
+    results.push({
+      pass: true,
+      label: `Workspace repos: ${relative(projectDir, manifestPath).replaceAll("\\", "/")} is not a regular file, so it is not read (advisory)`,
+    });
+  } else if (existsSync(manifestPath)) {
     // Parse through the exact schema used by sync so doctor never reports a
     // manifest as synchronized when sync would reject it.
     let manifest: WorkspaceManifest | null = null;
     try {
-      manifest = parseWorkspaceManifest(readFileSync(manifestPath, "utf-8"));
+      manifest = parseWorkspaceManifest(readReposListFile(manifestPath));
     } catch (e) {
       results.push({
         pass: true,

@@ -249,6 +249,8 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(normalizeModel("claude-fable-5-2")).toBe("fable-5-2");
     expect(normalizeModel("us.anthropic.claude-opus-4-5-20251101-v1:0")).toBe("opus-4-5");
     expect(normalizeModel("claude-sonnet-4-5")).toBe("sonnet-4-5");
+    expect(normalizeModel("claude-opus-5-6[1m]")).toBe("opus-5-6");
+    expect(normalizeModel("global.anthropic.claude-sonnet-5-6")).toBe("sonnet-5-6");
     // The major versions keep their own rows.
     expect(normalizeModel("claude-opus-5")).toBe("opus-5");
     expect(normalizeModel("global.anthropic.claude-sonnet-5")).toBe("sonnet-5");
@@ -297,6 +299,8 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(price("claude-fable-5-2")).toEqual([8, 40, 10, 16, 0.2]);
     expect(price("claude-opus-4-5")).toEqual([5, 25, 6.25, 10, 0.5]);
     expect(price("claude-sonnet-4-5")).toEqual([3, 15, 3.75, 6, 0.3]);
+    expect(price("claude-opus-5-6")).toEqual([4, 20, 5, 8, 0.2]);
+    expect(price("claude-sonnet-5-6")).toEqual([2, 10, 2.5, 4, 0.1]);
     expect(price("claude-sonnet-5")).toEqual([2, 10, 2.5, 4, 0.2]);
     expect(price("claude-opus-5")).toEqual([5, 25, 6.25, 10, 0.5]);
     expect(price("claude-fable-5")).toEqual([10, 50, 12.5, 20, 1]);
