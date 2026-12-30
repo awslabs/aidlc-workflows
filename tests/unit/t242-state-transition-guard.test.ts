@@ -2567,9 +2567,45 @@ describe("t242 state-transition ownership guard", () => {
     expect(stage).toContain(`\`${COPY_ORCHESTRATE} next --skip feasibility --project-dir ${project}\``);
     expect(stage.indexOf("next --skip")).toBeLessThan(stage.indexOf(`orchestrate.ts next --project-dir`));
     expect(unfilledSlots(stage)).toEqual([]);
-    // A Unit's skip, or a slug that is no stage, names next alone.
-    expect(said("feasibility", "--unit", "u1")).not.toContain("--skip");
+    // One Unit's skip is the engine's report that skips its step as the person
+    // asked, with the message they asked in when the call named it; a slug that
+    // is no stage names next alone.
+    const unit = said("feasibility", "--unit", "u1", "--message", "42");
+    expect(unit).not.toContain("--skip");
+    expect(unit).toContain(
+      `\`${COPY_ORCHESTRATE} report --stage feasibility --unit u1 --result skipped --reason 'the person asked to skip it' --message 42 --project-dir ${project}\``,
+    );
+    expect(unfilledSlots(unit)).toEqual([]);
     expect(said("not-a-stage")).not.toContain("--skip");
+    expect(said("not-a-stage")).not.toContain("--result skipped");
+  });
+
+  test("#1593: a refused decision carries the decision arguments the call named, and leaves out what the report does not take", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const said = (verb: string, ...extra: string[]): string => refusalText(
+      spawnSync(process.execPath, [STATE, verb, "feasibility", ...extra, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    // A finding the person accepted, and the message they decided in, ride the approval.
+    const approved = said("approve", "--accept-finding", "review.md#R-03=we carry it", "--message", "42", "--artifacts", "a.md");
+    expect(approved).toContain(
+      `report --stage feasibility --result approved --user-input Approve --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
+    );
+    expect(approved).not.toContain("--artifacts");
+    // The reply the call carried stands in for the default one.
+    expect(said("approve", "--user-input", "Approve")).toContain("--result approved --user-input Approve --project-dir");
+    expect(said("approve", "--user-input", "Approve")).not.toContain("--user-input Approve --user-input");
+    // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
+    const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
+    expect(rejected).toContain(
+      `--result rejected --user-input 'Request Changes' --reject-finding 'review.md#R-01=not a defect' --reason 'needs the API first' --message 7 --project-dir ${project}\``,
+    );
+    for (const text of [approved, rejected]) expect(unfilledSlots(text)).toEqual([]);
   });
 
   test("#1593: a pause refused through the state tool keeps its own step, so a person's stop is not turned into carrying on", () => {

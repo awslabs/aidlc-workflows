@@ -249,6 +249,7 @@ import {
   setField,
   setFieldStrict,
   requestChangesReportCommand,
+  PERSON_ASKED_SKIP_REASON,
   harnessDir,
   setOrInsertField,
   setPhaseProgress,
@@ -1397,24 +1398,53 @@ function refusalOf(e: unknown): { plain: string } | { logged: EmitErrorMessage }
 // reject's is requestChangesReportCommand's. A report carries only the choice:
 // the person's words are already on record.
 const DECISION_REPORTS: Readonly<Record<string, { when: string; args: string[] }>> = {
-  approve: { when: "If the person's reply already approved this stage", args: ["--result", "approved", "--user-input", "Approve"] },
+  approve: { when: "If the person's reply already approved this stage", args: ["--result", "approved"] },
   revise: { when: "If the revision is made", args: ["--result", "revised"] },
   "gate-start": { when: "If this stage's work is done", args: ["--result", "awaiting-approval"] },
 };
 
+// The report's own decision arguments a refused call named, kept as given so
+// the step records what the person decided (#1593): a finding they accepted
+// or rejected, the message they decided in, their reply. The state tool's
+// `--feedback` is the report's `--reason`. `--unit` is the step's own, and an
+// argument the report does not take is left out rather than refused by it.
+const CARRIED_VALUE_FLAGS: Readonly<Record<string, string>> = {
+  "--user-input": "--user-input", "--reason": "--reason", "--feedback": "--reason", "--message": "--message",
+  "--accept-finding": "--accept-finding", "--reject-finding": "--reject-finding",
+  "--reopen-finding": "--reopen-finding", "--fix-finding": "--fix-finding",
+};
+const CARRIED_FLAGS = new Set(["--override-blocking-sensors", "--person-approves", "--recovered"]);
+
+function carriedDecisionArgs(rest: readonly string[]): string[] {
+  const carried: string[] = [];
+  for (let i = 1; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === "--unit") {
+      i++;
+    } else if (CARRIED_VALUE_FLAGS[flag] !== undefined && i + 1 < rest.length && !rest[i + 1].startsWith("--")) {
+      carried.push(CARRIED_VALUE_FLAGS[flag], rest[++i]);
+    } else if (CARRIED_FLAGS.has(flag)) {
+      carried.push(flag);
+    }
+  }
+  return carried;
+}
+
 // The engine-owned step for a lifecycle verb refused through the state tool
 // (#1593): written out in full, rendered as every recovery step is
-// (renderEngineInvocation), for the project the refused call named. A report
-// comes first where the verb records one: for approve and reject, the answer
-// the person's reply already gave (a Request Changes as the engine renders it,
-// the one Unit's own step included); for gate-start and revise, the agent's
-// own work (the stage's work done, the revision made). A team Unit's report
-// names its gate stage, as the engine records it. Then `next`, which is the
-// whole step where no report applies. A pause and a whole-stage skip keep
-// their own routes, so a stop or a skip is never turned into carrying on. The
-// project selector follows the one rule every printed command keeps
-// (projectDirArgument): where cmd.exe could split the path, the step says to
-// run from the project's folder instead of printing it.
+// (renderEngineInvocation), for the project the refused call named, with the
+// decision arguments the call carried. A report comes first where the verb
+// records one: for approve and reject, the answer the person's reply already
+// gave (a Request Changes as the engine renders it; the one Unit's own
+// `--change` step prints what follows it itself); for gate-start and revise,
+// the agent's own work (the stage's work done, the revision made); for one
+// Unit's skip, the report that skips its step as the person asked. A team
+// Unit's report names its gate stage, as the engine records it. Then `next`,
+// which is the whole step where no report applies. A pause and a whole-stage
+// skip keep their own routes, so a stop or a skip is never turned into
+// carrying on. The project selector follows the one rule every printed
+// command keeps (projectDirArgument): where cmd.exe could split the path, the
+// step says to run from the project's folder instead of printing it.
 function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
   // The selector the refused call was given, as this tool parsed it (after a
   // host such as Kiro's Command Prompt rejoined its words).
@@ -1435,14 +1465,31 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
   } catch {
     isStage = false;
   }
-  if (subcommand === "skip" && !rest.includes("--unit") && isStage) {
-    return `${from}If the person asked to skip this stage, run ${step(render(["next", "--skip", stage]))}; if not, run ${next}`;
-  }
   const at = rest.indexOf("--unit");
   const rawUnit = at >= 0 ? rest[at + 1] : undefined;
+  const carried = carriedDecisionArgs(rest);
+  if (subcommand === "skip" && isStage && stage !== undefined) {
+    if (at < 0) {
+      return `${from}If the person asked to skip this stage, run ${step(render(["next", "--skip", stage]))}; if not, run ${next}`;
+    }
+    if (rawUnit) {
+      const message = carried.indexOf("--message");
+      const skipped = render([
+        "report", "--stage", stage, "--unit", rawUnit, "--result", "skipped", "--reason", PERSON_ASKED_SKIP_REASON,
+        ...(message >= 0 ? ["--message", carried[message + 1]] : []),
+      ]);
+      return `${from}If the person asked to skip this Unit's step, run ${step(skipped)} first. Then run ${next}`;
+    }
+  }
   let first: { when: string; command: string } | null = null;
   if (subcommand === "reject" && isStage && stage !== undefined) {
-    first = { when: "If the person's reply already asked for changes to this stage", command: requestChangesReportCommand(pd, stage, rawUnit) };
+    const command = requestChangesReportCommand(pd, stage, rawUnit, carried);
+    if (command.includes(" --change")) {
+      // The one Unit's own step: it prints what follows it, so no `next` is added after it.
+      return `${from}If the person's reply already asked for changes to this Unit's step, run ${step(command)} and follow ` +
+        `the step it prints; if not, run ${next}`;
+    }
+    first = { when: "If the person's reply already asked for changes to this stage", command };
   } else if (DECISION_REPORTS[subcommand] !== undefined && isStage && stage !== undefined && (at < 0 || rawUnit)) {
     let teamGate: ReturnType<typeof teamUnitGateStatus>;
     try {
@@ -1452,7 +1499,12 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
     }
     const gateStage = teamGate?.resolved === true && rawUnit ? teamGate.gateStage : stage;
     const { when, args } = DECISION_REPORTS[subcommand];
-    first = { when, command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args]) };
+    // An approval records the choice; the person's words are already on record.
+    const userInput = subcommand === "approve" && !carried.includes("--user-input") ? ["--user-input", "Approve"] : [];
+    first = {
+      when,
+      command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
+    };
   }
   if (first !== null) {
     // The report first: a person who already answered is not shown the gate

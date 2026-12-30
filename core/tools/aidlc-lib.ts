@@ -30780,8 +30780,15 @@ function unitChangeCommand(stage: string, unit: string): string {
 }
 
 // The same Request Changes step, rendered for this checkout, from the record's
-// own state.
-export function requestChangesReportCommand(projectDir: string, stage: string, unit: string | undefined): string {
+// own state. `carried` are the report's own decision arguments a refused call
+// already named (finding dispositions, the message id); the one Unit's reopen
+// takes the person's words from their messages, so they ride only the report.
+export function requestChangesReportCommand(
+  projectDir: string,
+  stage: string,
+  unit: string | undefined,
+  carried: readonly string[] = [],
+): string {
   let teamGate: GuardRefusalInput["teamGate"];
   let stateContent: string | null = null;
   try {
@@ -30793,7 +30800,7 @@ export function requestChangesReportCommand(projectDir: string, stage: string, u
   const own = stateContent === null ? null : requestChangesUnit({ stateContent, stage, unit, teamGate, projectDir });
   if (own !== null) return unitChangeCommand(stage, own);
   return renderEngineInvocation(
-    { route: "orchestrate", args: requestChangesReportArgs(stage, unit, teamGate) },
+    { route: "orchestrate", args: [...requestChangesReportArgs(stage, unit, teamGate), ...carried] },
     { harnessDir: harnessDir() },
   );
 }
