@@ -223,7 +223,7 @@ describe("t-knowledge-read-again: one sync reads again what an older reader read
     const locked = rowOf(proj, "locked.xlsx").extraction;
     expect(sync(proj)).toEqual(["retried spec.docx"]);
     expect(shown(proj, "spec.docx").content).toContain("WOMBAT-3306");
-    expect(rowOf(proj, "locked.xlsx").extraction).toEqual({ ...locked, extractor: { name: "builtin-ooxml", version: "3" } } as typeof locked);
+    expect(rowOf(proj, "locked.xlsx").extraction).toEqual({ ...locked, extractor: { name: "builtin-ooxml", version: "4" } } as typeof locked);
     expect(sync(proj)).toEqual([]);
   });
 
