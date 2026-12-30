@@ -6,7 +6,7 @@
 // (the §12a reviewer step). Orchestrator-callable; state tool doesn't own these
 // because they fire per-question / per-review, not per state transition.
 
-import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
+import { requestedUnitSourceStands, reviewedSourceMoved } from "./aidlc-swarm-source.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { waveSettlesUnit } from "./aidlc-construction-checkpoints.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
@@ -129,7 +129,9 @@ import {
   isPerUnitStage,
   SUMMARY_AUTHORIZATION_FIELD,
   SUMMARY_EVIDENCE_EVENTS,
+  type ReviewRequestBinding,
   type SummaryAuthorization,
+  type WorkspaceSourceState,
   summaryAttemptFloors,
   summaryAttemptIdentity,
   summaryAuthorizationId,
@@ -4773,6 +4775,12 @@ function handleReview(args: string[]): void {
           );
   };
 
+  // Whether the Unit's requested source still counts where its value differs.
+  const unitRequestStands = (request: ReviewRequestBinding, current: WorkspaceSourceState | null): boolean => {
+    const manifest = readUnitSourceManifest(pd, flags.stage as string, flags.unit as string);
+    return manifest.ok && requestedUnitSourceStands(pd, flags.stage as string, flags.unit as string, request, current, manifest);
+  };
+
   const mintReviewRequestId = (): string =>
     `review:${randomBytes(16).toString("hex")}`;
   // The reviewer writes its review into this slot; the verdict consumes it into
@@ -5305,7 +5313,8 @@ function handleReview(args: string[]): void {
             const currentUnitSource = fields["Unit Source Fingerprint"];
             if (
               requestBinding.unitSourceFingerprint !== null &&
-              currentUnitSource !== requestBinding.unitSourceFingerprint
+              currentUnitSource !== requestBinding.unitSourceFingerprint &&
+              !unitRequestStands(requestBinding, workspaceSourceState(pd, intent, space))
             ) {
               refuseReview(
                 `Refusing review retry for "${flags.stage}": unit source or ` +
@@ -6092,9 +6101,10 @@ function handleReview(args: string[]): void {
             );
           }
           const unitSourceMoved = unitFingerprint !== requestBinding.unitSourceFingerprint;
-          if (unitSourceMoved && changesAccepted) {
+          if (unitSourceMoved && (changesAccepted || unitRequestStands(requestBinding, sourceState))) {
             // The verdict covers the Unit source the reviewer was given; its
-            // request-time snapshot carries the comparison to the gate.
+            // request-time snapshot carries the comparison to the gate. So it does
+            // where only a rule of the walk moved since the request.
             unitFingerprint = requestBinding.unitSourceFingerprint;
           } else if (unitSourceMoved) {
             refuseReview(

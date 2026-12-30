@@ -6644,6 +6644,10 @@ function publishCodeGenerationStart(
     // committed, a successful retry still owes that source-change notice.
     changeNotices.push(...(recordedNotices.length > 0 ? recordedNotices : [judged.accepted.notice]));
     keepWorkspaceSourceSnapshot(projectDir, stateBefore);
+  } else if (receipt.certifiedSourceSha256 !== sourceBefore) {
+    // The value approved stands by the listing kept with it. The one certified
+    // below differs from it, so it keeps its own.
+    keepWorkspaceSourceSnapshot(projectDir, stateBefore);
   }
   // Publication is the generation boundary. It sits between two source
   // fingerprints while both authority locks are held: neither another
