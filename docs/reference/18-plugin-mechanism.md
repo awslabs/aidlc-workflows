@@ -320,7 +320,12 @@ edits and path-only renames are visible.
 stamps. Default output deliberately has only three actions: `current`,
 `run: aidlc engine plugin sync`, or `needs attention: <remediation>`. On a host with no
 plugin list, a composed plugin reads `not compared: no host plugin list` and
-needs nothing. Verbose and JSON output retain the internal reason: version differs,
+needs nothing. A plugin that is off reads `off:`, which switch turned it off (the
+project's plugin selection, the host's own setting, or both) and how to turn it
+on, for example `off: your plugin selection leaves it out. To turn it on: /aidlc
+plugin select aidlc,test-pro`. `plugin select` refuses a plugin this project has
+never composed, so that row names `aidlc config project --plugins all` instead.
+Verbose and JSON output retain the internal reason: version differs,
 source changed, not composed, legacy unstamped, disabled, missing,
 invalid/ambiguous, inventory unavailable, held for its base or for an engine
 outside its declared core range

@@ -4050,7 +4050,9 @@ doctor exit code.
 
 ### Plugin state
 
-`/aidlc plugin list` prints installed plugin names and whether each is enabled.
+`/aidlc plugin list` prints each installed plugin with its versions and where it
+stands. A plugin that is off says so, with what turned it off (your plugin
+selection or your tool's own setting) and how to turn it on.
 `/aidlc plugin select [names]` is the public command. `select-plugins` is its
 direct utility form; it is not an `/aidlc select-plugins` command.
 `bun .claude/tools/aidlc-utility.ts select-plugins` prints the current selection

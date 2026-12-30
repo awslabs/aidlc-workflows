@@ -33,6 +33,7 @@ import {
   fragmentProseHash,
   main as pluginMain,
   normalizeInstalledPlugin,
+  pluginOffLines,
   pluginSourceHash,
   projectDiffPlan,
   recordedContributionGaps,
@@ -47,7 +48,7 @@ import {
   type StageContribRecord,
 } from "../../core/tools/aidlc-plugin.ts";
 import { committedTextBytes } from "../../core/tools/aidlc-lib.ts";
-import { aidlcInvocation } from "../../core/tools/aidlc-runtime-paths.ts";
+import { aidlcInvocation, entrySkillInvocation } from "../../core/tools/aidlc-runtime-paths.ts";
 import { executePlan } from "../../core/tools/aidlc-transaction.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -621,7 +622,7 @@ describe("t242 pure status comparator", () => {
     }
   });
 
-  test("default rendering exposes only the three actions and verbose keeps taxonomy", () => {
+  test("default rendering gives a plugin that is on one of the three actions, and verbose keeps taxonomy", () => {
     const rows = comparePluginState(
       inventory([
         installed("current", "1.0.0", "sha256:a"),
@@ -643,7 +644,96 @@ describe("t242 pure status comparator", () => {
     expect(rendered).not.toContain("aidlc config");
     expect(rendered).toContain("needs attention: invalid manifest");
     expect(rendered).not.toContain("[source-changed]");
-    expect(renderPluginStatuses(rows, true)).toContain("[source-changed]");
+    expect(renderPluginStatuses(rows, new Map(), true)).toContain("[source-changed]");
+  });
+
+  // The row of a plugin that is off, as `plugin list` prints it.
+  const offRow = (
+    plugin: InstalledPlugin,
+    selection: string[] | null,
+    state: ProjectEvidence = evidence([stamp("test-pro", "1.0.0", "sha256:a")]),
+    host: Partial<PluginInventory> = {},
+  ): { line: string; verbose: string } => {
+    const listed = { ...inventory([plugin]), ...host };
+    const selected = selection === null ? null : new Set(selection);
+    const rows = comparePluginState(listed, state, selected);
+    expect(rows).toEqual([expect.objectContaining({
+      state: "installed-disabled",
+      action: "current",
+      message: "installed, disabled",
+    })]);
+    const off = pluginOffLines(listed, state, selected);
+    const status = (verbose: boolean): string =>
+      renderPluginStatuses(rows, off, verbose).split("\n")[1].replace(/^test-pro +1\.0\.0 +(?:1\.0\.0|-) +/, "");
+    return { line: status(false), verbose: status(true) };
+  };
+  const on = { ...installed("test-pro", "1.0.0", "sha256:a"), hostId: "aidlc-test-pro@aidlc-plugins" };
+  const hostOff = { ...on, enabled: false };
+
+  test("a plugin the selection leaves out reads as off, with the select that keeps the rest on", () => {
+    const { line, verbose } = offRow(on, ["zeta", "aidlc"]);
+    expect(line).toBe(
+      `off: your plugin selection leaves it out. To turn it on: ${entrySkillInvocation()} plugin select aidlc,test-pro,zeta`,
+    );
+    expect(verbose).toBe(`${line} [installed-disabled]`);
+  });
+
+  test("a plugin the host disabled reads as off, with the host's own way back", () => {
+    expect(offRow(hostOff, null).line).toBe(
+      "off: disabled in Claude Code. To turn it on: /plugin enable aidlc-test-pro@aidlc-plugins",
+    );
+    expect(offRow(hostOff, ["aidlc", "test-pro"]).line).toStartWith("off: disabled in Claude Code. ");
+    expect(offRow(hostOff, null, undefined, { harness: "codex", source: "/home/.codex/config.toml" }).line).toBe(
+      "off: disabled in Codex. To turn it on: set enabled = true for aidlc-test-pro@aidlc-plugins in /home/.codex/config.toml",
+    );
+  });
+
+  test("a plugin both switches turned off names both", () => {
+    expect(offRow(hostOff, ["aidlc"]).line).toBe(
+      "off: disabled in Claude Code, and your plugin selection leaves it out. " +
+        `To turn it on: /plugin enable aidlc-test-pro@aidlc-plugins, then ${entrySkillInvocation()} plugin select aidlc,test-pro`,
+    );
+  });
+
+  // plugin select refuses a name this project has never composed.
+  test("a left-out plugin the project never composed is not sent to a select that refuses it", () => {
+    const { line } = offRow(on, ["aidlc"], evidence());
+    expect(line).toBe(
+      `off: your plugin selection leaves it out. To turn every plugin on: ${aidlcInvocation()} config project --plugins all`,
+    );
+    expect(offRow(on, ["aidlc"], evidence([], ["test-pro"])).line).toContain("plugin select aidlc,test-pro");
+  });
+
+  test("plugin list prints the off row, and its JSON has no new field", async () => {
+    const root = pluginRoot();
+    withClaudeFixture(root);
+    const project = temp("aidlc-plugin-off-");
+    const data = join(project, ".claude", "tools", "data");
+    mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "harness.json"), '{"plugins":["aidlc"]}\n');
+    writeFileSync(join(data, "plugin-compose-test-pro.json"), JSON.stringify(stamp("test-pro", "0.1.0", pluginSourceHash(root))));
+    const list = async (...flags: string[]): Promise<string> => {
+      const write = process.stdout.write;
+      let out = "";
+      process.stdout.write = ((chunk: string) => { out += chunk; return true; }) as typeof process.stdout.write;
+      try {
+        await pluginMain(["list", "--project-dir", project, ...flags]);
+      } finally {
+        process.stdout.write = write;
+      }
+      return out;
+    };
+    expect(await list()).toContain("off: your plugin selection leaves it out. To turn it on: ");
+    const { data: json } = JSON.parse(await list("--json")) as { data: Record<string, unknown> };
+    expect(Object.keys(json).sort()).toEqual(["inventory", "statuses"]);
+    expect(json.statuses).toEqual([{
+      key: "test-pro",
+      installedVersion: "0.1.0",
+      composedVersion: "0.1.0",
+      state: "installed-disabled",
+      action: "current",
+      message: "installed, disabled",
+    }]);
   });
 
   test("current-root-only never infers disabled or missing aggregate state", () => {
