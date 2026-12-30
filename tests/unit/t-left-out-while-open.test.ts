@@ -15,6 +15,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as lib from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { pendingPersonLinesPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { aidlcInvocation } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import * as swarmSource from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
 import { resetAidlcEnv, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
@@ -400,6 +401,42 @@ describe("a project over the size when the work began", () => {
     const later = step(project, chat);
     expect(later).not.toContain("Building without a check");
     expect(JSON.parse(later)).not.toHaveProperty("offer_note");
+  });
+
+  /** The build begun by a first write, with the offer waiting for the chat's next step. */
+  function offerWaits(): { project: string; chat: NodeJS.ProcessEnv; lines: string } {
+    const project = grown(approved("relaxed", { release: NOW, files: DATA }));
+    const session = "01995000-7a11-7000-8000-000000000003";
+    const chat = { AIDLC_SESSION_OVERRIDE: session, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" };
+    step(project, chat);
+    firstWrite(project);
+    const lines = pendingPersonLinesPath(project, session);
+    expect(readFileSync(lines, "utf-8")).toContain("tell me and I'll leave it out");
+    return { project, chat, lines };
+  }
+
+  test.each(["in the same turn", "after they wrote in between"])("relaxed: the build runs past the 15 minutes a waiting line has, %s: the offer comes with the step after it, once", (turn) => {
+    const { project, chat, lines } = offerWaits();
+    const kept = JSON.parse(readFileSync(lines, "utf-8")) as { lines: { at: number }[] };
+    for (const line of kept.lines) line.at -= 16 * 60 * 1000;
+    writeFileSync(lines, JSON.stringify(kept));
+    if (turn === "after they wrote in between") says(NOW, project, "how far are you?");
+    const then = JSON.parse(step(project, chat)) as { change_notices?: string[]; offer_note?: string };
+    expect((then.change_notices ?? []).filter((line) => line.startsWith(`Building without a check of the project's files: ${WHY}`))).toHaveLength(1);
+    expect(then.offer_note).toMatch(/ engine source leave-out <path> --message <id>`/);
+    expect(step(project, chat)).not.toContain("Building without a check");
+  });
+
+  test.each([
+    ["the folder it names", "data/cache", false], ["a folder around it", "data", false], ["another one", "docs", true],
+  ])("relaxed: they leave out %s before the offer was said", (_which, folder, offered) => {
+    const { project, chat } = offerWaits();
+    put(project, "docs/scan.txt", "a scan\n");
+    says(NOW, project, `${folder} is not our code, leave it out`);
+    const turn = lib.readAuditShardEvents(project).filter((row) => row.event === "HUMAN_TURN").at(-1);
+    const message = lib.auditBlockField(turn?.block ?? "", "Message Id") as string;
+    ok(run(NOW, project, "aidlc.ts", ["engine", "source", "leave-out", folder, "--message", message], undefined, chat));
+    expect(step(project, chat).includes("tell me and I'll leave it out")).toBe(offered);
   });
 
   test("strict: doctor and the fingerprint command name the folder and who decides", () => {

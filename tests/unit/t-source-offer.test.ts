@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { intentRepos, lastWorkspaceSourceFailure, workspaceSourceState } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { withAgentNotes } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
-import { buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
+import { buildOfferNames, buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import * as words from "../../dist/claude/.claude/tools/aidlc-source-words.ts";
 import { cleanupTestProject, createTestProject, resetAidlcEnv, seededStateFile } from "../harness/fixtures.ts";
 
@@ -353,6 +353,20 @@ describe("the lines, as each place puts them together", () => {
     expect(buildSourceOffer(big)).toBe(`Building without a check of the project's files: ${big.why}. If that folder is not your code, tell me ` +
       "and I'll leave it out, so they can be checked from then on.");
     expect(buildSourceOffer(one)).toContain("one of them can't be read: key.txt. If it is not your code, tell me");
+  });
+
+  test("a build's offer is over once what it names is left out, or a folder around that", () => {
+    const at = (why: string, kind: "folder" | "file" | "path") => buildSourceOffer({ why, path: "", kind, repair: "" }) as string;
+    const folder = at(`${MORE}. Most of what it met is in web/old scans (6.0 GB, ignored by git)`, "folder");
+    const file = at(`${MORE}. Most of what it met is data/big.bin (5.0 GB)`, "file");
+    const unread = at("one of them can't be read: data/locked", "path");
+    for (const [line, path] of [[folder, "web/old scans"], [folder, "web"], [file, "data/big.bin"], [file, "data"], [unread, "data/locked"], [unread, "data"]]) {
+      expect(buildOfferNames(line, path), `${path}: ${line}`).toBe(true);
+    }
+    for (const [line, path] of [[folder, "old scans"], [folder, "scans"], [folder, "web/old"], [folder, "web/old scans/2019"], [file, "big.bin"], [file, "dat"], [unread, "locked"]]) {
+      expect(buildOfferNames(line, path), `${path}: ${line}`).toBe(false);
+    }
+    expect(buildOfferNames("data/cache is left out from now on: what changes in it is no longer checked or reviewed.", "data/cache")).toBe(false);
   });
 
   test("doctor, whose row names the path before it", () => {
