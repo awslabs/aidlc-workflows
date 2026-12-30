@@ -2714,7 +2714,7 @@ export function approvedUnitBuildHasNotStarted(projectDir: string, unit: string,
   return approvedUnitBuild(projectDir, unit, state, "on record")?.started === false;
 }
 
-/** The field of a review request recorded before the build its Unit was sent back for: that review saw nothing of it. */
+/** The field of a review request recorded before an ordered build of its Unit had started: that review saw nothing of it. */
 export const REVIEW_BEFORE_BUILD_FIELD = "Before Build";
 
 /**
