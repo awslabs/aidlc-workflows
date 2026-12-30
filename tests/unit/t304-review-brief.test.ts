@@ -2914,7 +2914,7 @@ describe("t304 executable review brief scenarios", () => {
         "**Looks correct** - record this confirmation and generate",
       );
       expect(rendered).toContain(
-        "- **Request changes** - nothing is generated yet; say what to change in your answers, and they are updated first.",
+        "- **Request changes** - say what to change in your answers, and they are updated first.",
       );
       expect(rendered).not.toContain("ungenerated");
     }
