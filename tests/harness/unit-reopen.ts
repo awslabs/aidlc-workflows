@@ -463,3 +463,142 @@ export function lookAfterTheContractMoved(
   planApprovedAgain(p);
   return { p, code };
 }
+
+// A built Unit sent back at its checkpoint, whose new plan the person has reviewed before it is built ("the look").
+export const STRICT = "strict (set by you)";
+export const RELAXED = "relaxed (set by you)";
+export const LOOK_FIRST = "Before you build it, have the reviewer look at the new plan and tell me what it finds";
+
+export type Step = Directive & { gate?: boolean; narration?: string; unit_record_step?: string };
+export const step = (p: string, args: string[] = []): Step => next(p, args);
+
+export const requests = (p: string): string[] => readAuditShardEvents(p)
+  .filter((row) => row.event === "REVIEW_REQUESTED").map((row) => row.block);
+
+export const planFile = (p: string): string => join(stageDir(p), "code-generation-plan.md");
+const sourceFile = (p: string): string => join(p, "src", `${UNIT}.ts`);
+
+export function editState(p: string, from: string, to: string): void {
+  const state = seededStateFile(p);
+  const text = readFileSync(state, "utf-8");
+  expect(text).toContain(from);
+  writeFileSync(state, text.replace(from, to));
+}
+
+export interface SendBack {
+  planApproval?: "on" | "off";
+  /** Classic caps its reviews at one pass; most scopes do not, and Code Generation then has two. */
+  passes?: 1 | 2;
+  /** The code changed after the Unit's last review and the change was accepted, before it is sent back. */
+  fixedBefore?: boolean;
+  /** Sent back to look at it once more: the plan gets a note and no step. */
+  nothingToBuild?: boolean;
+}
+
+// The plan the send-back leaves stands approved, its first step still ticked, and its build has not started.
+export function sentBack(policy: string, how: SendBack = {}): string {
+  return stagedCopy(JSON.stringify(["sent back", policy, how]), () => {
+    const p = fixture(true, CG, policy);
+    seedBoltDag(p, [UNIT]);
+    if (how.planApproval === "off") planApprovalOff(p);
+    if (how.passes === 2) editState(p, "## Runtime State\n", "## Runtime State\n- **Review Override**: adversarial\n");
+    writePlan(p);
+    if (how.planApproval === "off") expect(next(p).plan_approval?.status).toBe("approved");
+    else approvePlan(p);
+    build(p, { ticked: true });
+    reviewReady(p, 1);
+    if (how.fixedBefore) writeFileSync(sourceFile(p), `export const ${UNIT} = 1; // a finding fixed\n`);
+    expect(checkpoint(p, "verify").json?.verified).toBe(true);
+    expect(checkpoint(p, "ask").status).toBe(0);
+    const change = how.nothingToBuild ? "look at alpha once more, its code stays." : "add a null check to alpha.";
+    says(p, `Request changes: ${change}`);
+    const rejected = checkpoint(p, "reject", ["--user-input", "Request Changes", "--reason", change]);
+    expect(rejected.status, rejected.out).toBe(0);
+    // Records keep whole seconds: what follows comes in a later one than the send-back.
+    Bun.sleepSync(1100);
+    next(p);
+    writePlan(p, how.nothingToBuild ? "\nThe code stays as it is.\n" : "- [ ] Step 2: add a null check to alpha\n");
+    writeFileSync(planFile(p), readFileSync(planFile(p), "utf-8").replace("- [ ] Step 1", "- [x] Step 1"));
+    // The plan check as most scopes ship it builds a changed plan with no new question.
+    if (policy === STRICT) planApprovedAgain(p);
+    else expect(next(p).plan_approval?.status).toBe("approved");
+    return p;
+  });
+}
+
+const reviewArgs = (iteration: number): string[] =>
+  ["review", "--stage", CG, "--reviewer", REVIEWER, "--unit", UNIT, "--iteration", String(iteration)];
+
+// A review request the engine takes; the file its reviewer writes.
+export function reviewAsked(p: string, iteration: number, extra: string[] = []): string {
+  const asked = tool(p, "log", [...reviewArgs(iteration), ...extra]);
+  expect(asked.status, asked.out).toBe(0);
+  expect(asked.json?.emitted, asked.out).toBe("REVIEW_REQUESTED");
+  return join(p, String(asked.json?.reviewFile));
+}
+
+export function verdictGiven(p: string, iteration: number, file: string, verdictIs: "READY" | "NOT-READY" = "READY"): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const findings = verdictIs === "READY" ? "No blocking findings." :
+    "| ID | Severity | Location | Finding | Required action | Status |\n|---|---|---|---|---|---|\n" +
+    "| R-01 | Major | code-generation-plan.md > Steps | The null check has no test. | Add one. | New |";
+  writeFileSync(file, `**Verdict:** ${verdictIs}\n**Reviewer:** ${REVIEWER}\n**Iteration:** ${iteration}\n\n### Findings\n\n${findings}\n`);
+  const verdict = tool(p, "log", [...reviewArgs(iteration), "--verdict", verdictIs]);
+  expect(verdict.status, verdict.out).toBe(0);
+}
+
+export function reviewed(p: string, iteration: number, extra: string[] = [], verdictIs: "READY" | "NOT-READY" = "READY"): void {
+  verdictGiven(p, iteration, reviewAsked(p, iteration, extra), verdictIs);
+}
+
+// What the person types to have the plan reviewed, as the agent hands it on: the request's flags.
+export function personAsksForIt(p: string, words = LOOK_FIRST, session = SESSION): string[] {
+  says(p, words, session);
+  const turn = readAuditShardEvents(p).filter((row) => row.event === "HUMAN_TURN").at(-1);
+  return ["--person-asked", "--message", auditBlockField(turn?.block ?? "", "Message Id") as string];
+}
+
+// The agent's own commands in the person's chat, so a request keeps their words.
+export function inTheirChat<T>(run: () => T, session = SESSION): T {
+  process.env.AIDLC_SESSION_OVERRIDE = session;
+  try {
+    return run();
+  } finally {
+    delete process.env.AIDLC_SESSION_OVERRIDE;
+  }
+}
+
+// The new plan reviewed on the person's word, its build still to come.
+export function planReviewedFirst(policy: string, how: SendBack & { verdict?: "READY" | "NOT-READY" } = {}): string {
+  const { verdict = "READY", ...back } = how;
+  return stagedCopy(JSON.stringify(["looked at", policy, how]), () => {
+    const p = sentBack(policy, back);
+    const asked = personAsksForIt(p);
+    inTheirChat(() => reviewed(p, 1, asked, verdict));
+    return p;
+  });
+}
+
+export function changeBuilt(p: string): void {
+  writeFileSync(sourceFile(p), `export const ${UNIT} = 2;\n`);
+  build(p, { ticked: true, finished: false });
+}
+
+export function buildStarted(p: string): void {
+  const begun = tool(p, "testing-posture", ["begin", "--unit", UNIT]);
+  expect(begun.status, begun.out).toBe(0);
+}
+
+export function handsTheBuildOut(d: Step): void {
+  expect(d, JSON.stringify(d).slice(0, 800)).toMatchObject({
+    kind: "run-stage", stage: CG, unit: UNIT, gate: false, plan_approval: { status: "approved" },
+  });
+  expect(d.unit_record_step).toBeUndefined();
+  expect(d.narration).toStartWith(`Generating ${UNIT}'s code for `);
+}
+
+export function owesItsCompletion(p: string, args: string[] = []): string {
+  const owed = step(p, args);
+  expect(String(owed.unit_record_step), JSON.stringify(owed).slice(0, 800)).toContain("its completion is not recorded");
+  return String(owed.unit_record_step);
+}
