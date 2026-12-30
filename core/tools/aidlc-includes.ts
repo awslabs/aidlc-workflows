@@ -436,7 +436,7 @@ function kiroWorkerResources(projectDir: string): string[] {
 export function chatActiveMemoryCopyDir(projectDir: string, harness: string): string {
   const file = harness === "opencode"
     ? rootIntegrationTarget(projectDir, "opencode.json")
-    : { claude: ".claude/rules/aidlc.md", kiro: ".kiro/agents/aidlc.json", copilot: "AGENTS.md", cursor: ".cursor/rules/aidlc.mdc" }[harness];
+    : { claude: ".claude/rules/aidlc.md", kiro: ".kiro/agents/aidlc.json", copilot: "AGENTS.md", cursor: ".cursor/rules/aidlc.mdc", antigravity: ".agents/rules/aidlc-onboarding.md" }[harness];
   const text = file === undefined ? "" : readSafe(join(projectDir, file)) ?? "";
   return text.includes(`${EARLIER_ACTIVE_MEMORY_DIR}/`) ? EARLIER_ACTIVE_MEMORY_DIR : ACTIVE_MEMORY_DIR;
 }

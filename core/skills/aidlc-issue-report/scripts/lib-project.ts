@@ -44,6 +44,9 @@ export function ownTree<T extends { dir: string }>(
 ): T | undefined {
   const rel = relative(resolve(project), resolve(scriptDir));
   const top = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(/[\\/]/)[0] : "";
+  if (top === ".agents" && harnessDir && trees.some((t) => t.dir === harnessDir)) {
+    return trees.find((t) => t.dir === harnessDir);
+  }
   const dir = top ? SKILL_HOMES[top] ?? top : harnessDir;
   return trees.find((t) => t.dir === dir) ?? trees[0];
 }
@@ -88,6 +91,7 @@ function channelOf(project: string, dir: string): Tree["channel"] {
   }
   for (const f of ["settings.json", "hooks.json", join("agents", "aidlc.json")]) candidates.push(join(project, dir, f));
   candidates.push(join(project, ".github", "hooks", "aidlc.json"));
+  candidates.push(join(project, ".agents", "hooks.json"));
   for (const path of candidates) {
     if (!existsSync(path)) continue;
     const text = readFileSync(path, "utf8");

@@ -57,7 +57,7 @@ Scan signals:
 - Documentation (README, docs/, wiki/)
 
 **Exclude from analysis** (framework scaffolding, not application code):
-- The harness directory (`.claude/`, `.kiro/`, `.codex/`, `.opencode/`, `.aidlc/`, or `.cursor/`) — AI-DLC framework files (skills, agents, hooks, tools, knowledge)
+- The harness directory (`.claude/`, `.kiro/`, `.codex/`, `.opencode/`, `.aidlc/`, or `.cursor/`) and AI-DLC-owned files under `.agents/` (`.agents/hooks.json`, `.agents/rules/aidlc-onboarding.md`, `.agents/skills/aidlc*`) — AI-DLC framework files (skills, agents, hooks, tools, knowledge)
 - `aidlc/` — AI-DLC workspace root (the space tree at `aidlc/spaces/<space>/...`)
 - The root files AI-DLC wrote whole (Cursor's `install.ts`), as listed by the installed harness (see above)
 - `node_modules/`, `.git/`
@@ -81,7 +81,7 @@ Signals are evaluated at the root first; if none fires, the nested-project fallb
 - No package manifest, OR manifest with only scaffolding/dev tooling
 - No application source directories
 
-Does NOT make a project brownfield: README, .gitignore, LICENSE, editor configs, empty directories, CI/CD boilerplate without application code, the harness directory (`.claude/`, `.kiro/`, `.codex/`, `.opencode/`, `.aidlc/`, or `.cursor/`, AI-DLC framework), `aidlc/` directory (AI-DLC workspace artifacts), the root files AI-DLC wrote whole (Cursor's `install.ts`, opencode's `opencode.json`).
+Does NOT make a project brownfield: README, .gitignore, LICENSE, editor configs, empty directories, CI/CD boilerplate without application code, the harness directory (`.claude/`, `.kiro/`, `.codex/`, `.opencode/`, `.aidlc/`, or `.cursor/`, AI-DLC framework), AI-DLC-owned files under `.agents/`, `aidlc/` directory (AI-DLC workspace artifacts), the root files AI-DLC wrote whole (Cursor's `install.ts`, opencode's `opencode.json`).
 
 ### Step 4: Verify Classification
 
