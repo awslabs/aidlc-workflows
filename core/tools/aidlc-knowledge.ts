@@ -3320,7 +3320,8 @@ export interface UnreadDocument {
   /** The row's own key: the path under the space's knowledge/ folder. */
   path: string;
   reason: UnreadReason;
-  /** For a file edited or deleted since it was added: the bytes it was added with, so the next change is named too. */
+  /** For a file that gave text and was edited since it was added, or any that was deleted: the bytes it was added
+   *  with, so the next change is named too. */
   since?: string;
 }
 
@@ -3366,9 +3367,10 @@ function readThroughCopy(original: string, readable: readonly string[]): boolean
 }
 
 /**
- * The files under documents/ the stages cannot read yet (not in the index, or
- * in it with no text), each with why. A redirected knowledge root is refused as
- * every reader refuses it; the engine and doctor then say nothing.
+ * The files under documents/ the stages have no current text of, each with why:
+ * not in the index, in it with no text, edited since their text was read, or
+ * deleted. A redirected knowledge root is refused as every reader refuses it;
+ * the engine and doctor then say nothing.
  */
 export function unreadDocuments(projectDir: string, space: string): UnreadDocument[] {
   assertKnowledgeRootTrusted(projectDir, space);
@@ -3382,8 +3384,10 @@ export function unreadDocuments(projectDir: string, space: string): UnreadDocume
     const path = portableSourcePath(projectDir, space, abs);
     const row = rows.get(path);
     if (row === undefined) return { path, reason: "new" };
-    if (!managedSourceMatches(projectDir, space, row)) return { path, reason: "changed", since: row.sha256 };
-    return { path, reason: unreadReason(row, abs) };
+    // A row that already has a reason keeps it: a file that gave no text has no old text to leave out.
+    const reason = unreadReason(row, abs);
+    if (reason !== null || managedSourceMatches(projectDir, space, row)) return { path, reason };
+    return { path, reason: "changed", since: row.sha256 };
   });
   const there = new Set(found.map((file) => file.path));
   for (const [path, row] of rows) {
@@ -3393,7 +3397,11 @@ export function unreadDocuments(projectDir: string, space: string): UnreadDocume
       found.push({ path, reason: "removed", since: row.sha256 });
     }
   }
-  const readable = found.filter((file) => file.reason === null).map((file) => file.path);
+  // A copy whose file was edited still stands for its original: it is named itself, and the next sync reads it.
+  // One that a rebind left to be read again has no text until the next sync, so it does not stand.
+  const readable = found
+    .filter((file) => file.reason === null || (file.reason === "changed" && file.since !== undefined))
+    .map((file) => file.path);
   return found.filter((file): file is UnreadDocument =>
     file.reason !== null &&
     (file.reason === "new" || file.reason === "changed" || file.reason === "removed" || !readThroughCopy(file.path, readable))

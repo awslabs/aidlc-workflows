@@ -33,6 +33,7 @@ import {
   markUnreadDocumentsSaid,
   onboard,
   readIndex,
+  rebindDocument,
   unreadDocuments,
   unreadDocumentsNotice,
   WORD_DOCX_MIME,
@@ -242,6 +243,23 @@ describe("t-knowledge-unread-line: documents the agents cannot read are named on
     add();
     // The copy beside mapping.xls covers it; codes.md is in another folder, so sub/codes.xls is still named.
     expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([{ path: "documents/sub/codes.xls", reason: "no-reader" }]);
+
+    // The copy saved again before the next sync still stands for its original, also when that was saved again too.
+    const named = (): string[][] => unreadDocuments(proj, DEFAULT_SPACE).map((file) => [file.path, file.reason]);
+    const copyOnly = [["documents/mapping-Rules.csv", "changed"], ["documents/sub/codes.xls", "no-reader"]];
+    put("mapping-Rules.csv", "Section,Rule\n4.1,Second approver over 9000\n");
+    expect(named()).toEqual(copyOnly);
+    put("mapping.xls", Buffer.concat([XLS_BYTES, Buffer.from([0x03])]));
+    expect(named()).toEqual(copyOnly);
+
+    // A copy that a rebind left to be read again has no text until the next sync, so its original is named too.
+    const copy = readIndex(proj, DEFAULT_SPACE).documents.find((row) => row.source.path === "documents/mapping-Rules.csv")!;
+    rebindDocument(proj, DEFAULT_SPACE, copy.id, join(documentsDir(proj, DEFAULT_SPACE), "mapping-Rules.csv"), new Date().toISOString());
+    expect(named().map(([path]) => path)).toEqual(["documents/mapping-Rules.csv", "documents/mapping.xls", "documents/sub/codes.xls"]);
+
+    // A deleted copy does not stand for its original either.
+    rmSync(join(documentsDir(proj, DEFAULT_SPACE), "mapping-Rules.csv"));
+    expect(named().map(([path]) => path)).toContain("documents/mapping.xls");
   });
 
   test("a document edited or deleted since it was added is named and its old text leaves the card; a touch is quiet", () => {
@@ -279,10 +297,13 @@ describe("t-knowledge-unread-line: documents the agents cannot read are named on
   });
 
   test("a text document whose line endings alone changed is the same document; other bytes are not", () => {
+    seedStateFile(proj, "state-mid-ideation.md");
     const stale = (): string[] => unreadDocuments(proj, DEFAULT_SPACE).map((file) => file.path);
+    const word = readFileSync(join(FIXTURES_DIR, "documents", "spec.docx"));
     put("unix.md", "# Rules\nRefunds within 30 days.\n");
     put("windows.txt", "# Rules\r\nRefunds within 30 days.\r\n");
     put("old.xls", Buffer.concat([XLS_BYTES, Buffer.from("one\ntwo\n")]));
+    put("spec.docx", word);
     add();
     const before = stale();
     put("unix.md", "# Rules\r\nRefunds within 30 days.\r\n");
@@ -290,8 +311,15 @@ describe("t-knowledge-unread-line: documents the agents cannot read are named on
     expect(stale()).toEqual(before);
     expect(documentsCard(proj, DEFAULT_SPACE, null)).toContain("within 30 days");
 
-    // A binary file's bytes are compared as they are.
+    // The old spreadsheet gave no text: edited, it keeps its own sentence, and no new text is promised.
     put("old.xls", Buffer.concat([XLS_BYTES, Buffer.from("one\r\ntwo\r\n")]));
-    expect(unreadDocuments(proj, DEFAULT_SPACE).find((file) => file.path === "documents/old.xls")?.reason).toBe("changed");
+    const line = unreadDocumentsNotice(proj)?.line;
+    expect(line).toContain('The knowledge base has no reader for "old.xls": save it as .md, .txt or .csv beside it.');
+    expect(line).not.toContain("to pick up the new text");
+    expect(unreadDocuments(proj, DEFAULT_SPACE)).toEqual([{ path: "documents/old.xls", reason: "no-reader" }]);
+
+    // A Word file's bytes are compared as they are.
+    put("spec.docx", Buffer.from(word.toString("latin1").replace(/\n/g, "\r\n"), "latin1"));
+    expect(unreadDocuments(proj, DEFAULT_SPACE).find((file) => file.path === "documents/spec.docx")?.reason).toBe("changed");
   });
 });
