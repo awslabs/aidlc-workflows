@@ -171,13 +171,13 @@ import {
   personAskedForThisLowering,
   RECORDABLE_PROJECT_BYPASSES,
   type ProjectFlagsRecord,
-  normalizeDriveLetter,
   pausedBySelection,
   pausedLine,
   resolveInvokingSessionId,
   resolveProjectDir,
   resumedLine,
   runningWorkflows,
+  sameDirectory,
   sameFileIdentity,
   withAuditLock,
   workflowDisplayName,
@@ -2890,8 +2890,11 @@ function commandToken(value: string): string {
     : JSON.stringify(value);
 }
 
+// The shell's folder is always its real path, while the project is spelled as
+// it was given, so a project reached through a link (a home that is a link,
+// macOS's /var under /private) is compared by where both lead.
 function ranFromProject(projectDir: string): boolean {
-  return normalizeDriveLetter(resolve(projectDir)) === normalizeDriveLetter(resolve(process.cwd()));
+  return sameDirectory(projectDir, process.cwd());
 }
 
 // A concrete follow-up command runs from the same shell, so it names the
