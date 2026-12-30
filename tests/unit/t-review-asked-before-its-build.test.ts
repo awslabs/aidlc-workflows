@@ -104,6 +104,18 @@ for (const [policy, label] of [[STRICT, "strict"], [SHIPPED, "as shipped"]] as c
       expect(auditBlockField(built, "Recovery")).toBe("stale-receipt");
     });
 
+    // It was so before the two reviews were told apart: with reviews off `next` asks whether the build ran, never for a review.
+    test("with reviews switched off, as ever: the review they ask for runs, then the build, and no review of it is named", () => {
+      const p = sentBack(policy);
+      editState(p, "## Runtime State\n", "## Runtime State\n- **Review Override**: none\n");
+      const asked = personAsksForIt(p);
+      verdictGiven(p, 1, inTheirChat(() => reviewAsked(p, 1, asked)));
+      handsTheBuildOut(step(p));
+      changeBuilt(p);
+      owesItsCompletion(p);
+      expect(requests(p)).toHaveLength(2);
+    });
+
     test("the change built first, then reviewed: next names the completion", () => {
       const p = sentBack(policy);
       changeBuilt(p);
