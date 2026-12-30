@@ -270,7 +270,8 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
 
    Under `relaxed` or `off`, the receipt stays valid and the engine asks for no
    recovery review on its own (a review the person asks for still runs, as
-   above): the gate or completion records one `CHANGE_ACCEPTED` row, the engine's `report`
+   above; a Unit's review taken before its build saw nothing of it, so `next`
+   names one of the built work): the gate or completion records one `CHANGE_ACCEPTED` row, the engine's `report`
    directive (or the tool's JSON) carries one `change_notices` line for the
    human, and the Review brief below marks each open finding whose Location names a
    changed path `Changed after review` (also one on a document in AI-DLC's own record, whose changes the list names only when the engine recorded the write, or whose Location names no file AI-DLC can find; every open finding when the change names no paths or more paths than it lists; a Unit's own brief, with `--unit`, marks only that Unit's). The reviewer's verdict is never altered. Under `relaxed` or

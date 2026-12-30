@@ -135,7 +135,8 @@ refuses; each approval of the Unit by the person opens a fresh one), dispatch
 `recordVerdict` command the request returned, re-run `next`, and verify. Either
 verdict is final for this re-check. The re-check runs under Guard Policy
 `strict` only. Under `relaxed` and `off` a change to a Unit's code or documents
-after their review is accepted: no checkpoint carries `rereview`, the Unit's
+after their review is accepted (a review taken before the Unit's build is none
+of the built work: `next` names that one): no checkpoint carries `rereview`, the Unit's
 approval or readiness stands, and its one line arrives in `change_notices`.
 The same holds with reviews off: under `relaxed` and `off` a later change to an
 approved Unit's work keeps its approval, and its one line arrives in
