@@ -11,12 +11,13 @@
 // a review waits for its verdict, a shell line the guard cannot read that names
 // no code is let through and recorded as before, and starts nothing. What says
 // that it builds still starts the build then, and once the verdict is in such a
-// line does too.
+// line does too. With reviews switched off the one review there is, the one the
+// person asks for, is held the same way.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
-import { cleanupTestProject, resetAidlcEnv } from "../harness/fixtures.ts";
+import { cleanupTestProject, resetAidlcEnv, seededStateFile } from "../harness/fixtures.ts";
 import {
   answer, auditEvents, DEVELOPER, next, openCodeGenerationGate, reply, reviewText, runNamed, SESSION, SHAPES, stageDir, writePlan,
   type RunResult, type ToolCall,
@@ -131,6 +132,41 @@ describe("the review of the new plan waits", () => {
       expect(plan(proj)).toBe(before);
     });
   }
+});
+
+describe("reviews are switched off for the work", () => {
+  // The switch of the person, as it stands in the state once the change is planned.
+  function reviewsOff(policy: Policy): string {
+    const proj = sentBack(policy);
+    const state = readFileSync(seededStateFile(proj), "utf-8");
+    writeFileSync(seededStateFile(proj), state.replace("- **Scope**: poc", "- **Scope**: poc\n- **Review Override**: none"));
+    expect(readFileSync(seededStateFile(proj), "utf-8")).not.toBe(state);
+    // The switch puts the step on record out of date; the agent asks for it again.
+    expect(next(proj).plan_approval?.status).toBe("approved");
+    expect(keepsItsTicks(proj)).toBe(true);
+    return proj;
+  }
+
+  for (const policy of ["strict", "off"] as const) {
+    test(`Guard Policy ${policy}: the review the person asks for keeps the plan's ticks, and its verdict is taken`, async () => {
+      const proj = reviewsOff(policy);
+      reply(proj, "Before you build it, have the reviewer look at the new plan");
+      const message = auditBlockField(auditEvents(proj).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id");
+      const asked = review(proj, ` --person-asked --message ${message}`);
+      expect(asked.status, `${asked.stdout}${asked.stderr}`).toBe(0);
+      const before = plan(proj);
+      await guardLetsThrough(proj, { tool: "Bash", command: TESTS_AND_STATUS });
+      verdictGiven(proj, (JSON.parse(asked.stdout) as { reviewFile: string }).reviewFile);
+      expect(plan(proj)).toBe(before);
+      expect(keepsItsTicks(proj)).toBe(true);
+    });
+  }
+
+  test("Guard Policy strict: with no review asked for, a line the guard cannot read starts the build", async () => {
+    const proj = reviewsOff("strict");
+    await guardLetsThrough(proj, { tool: "Bash", command: TESTS_AND_STATUS });
+    expect(keepsItsTicks(proj)).toBe(false);
+  });
 });
 
 describe("what still starts the build", () => {
