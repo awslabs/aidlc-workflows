@@ -285,8 +285,41 @@ describe("t2477 the work list of a chat in another space", () => {
     expect(util(["intent", team]).stdout).toBe(
       `Now working on \`spike-billing\` in space \`teamx\`. You were on \`${own}\`: \`/aidlc intent ${own}\` goes back.\n`,
     );
-    expect(util(["intent", own]).stdout).toStartWith("Now working on `build-auth`.");
+    expect(util(["intent", own]).stdout).toStartWith("Now working on `build-auth` in space `default`.");
     expect(spaceCursor()).toBe("default");
+  });
+
+  // A lead works in the default space; a teammate made and chose a space of their own.
+  function chatInItsOwnSpace(): string {
+    const [record] = chatInDefault([["default", "spike-billing"]]);
+    expect(util(["space-create", "web"]).code).toBe(0);
+    expect(util(["space", "web"]).code).toBe(0);
+    return record;
+  }
+
+  test("a chat in a space of its own with no work: the heading names the default space the work is in", () => {
+    const record = chatInItsOwnSpace();
+    const row = `  spike-billing (record ${record}): at Functional Design\n\n`;
+
+    expect(util(["status"]).stdout).toStartWith(
+      `No work is selected in this conversation. Work in this project (space "default"):\n${row}`,
+    );
+
+    writeFileSync(join(proj, "aidlc", "active-space"), "default\n", "utf-8");
+    openChat(SECOND);
+    expect(util(["status"], SECOND).stdout).toStartWith(`No work is selected in this conversation. Work in this project:\n${row}`);
+  });
+
+  test("intent <record> from a space of one's own says that the chat goes to the default space", () => {
+    const record = chatInItsOwnSpace();
+
+    const switched = util(["intent", record]);
+
+    expect(switched.code, switched.stderr).toBe(0);
+    expect(switched.stdout).toBe("Now working on `spike-billing` in space `default`.\n");
+    expect(spaceCursor()).toBe("default");
+    expect(readSessionBinding(proj, SESSION)).toMatchObject({ space: "default", intent: record });
+    expect(util(["intent", record]).stdout).toBe("Now working on `spike-billing`.\n");
   });
 
   test("a name no space has, or that two other spaces have, is refused as before", () => {

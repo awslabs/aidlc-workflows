@@ -2288,7 +2288,7 @@ function workHereStatus(projectDir: string, space: string): string | null {
   const list = ({ name, rows }: { name: string; rows: string[] }): string => {
     const archived = name !== space ? 0
       : listIntents(projectDir, name, null).filter((intent) => intent.dirName !== null).length - rows.length;
-    return `Work in this project${name === DEFAULT_SPACE && lists.length === 1 ? "" : ` (space "${name}")`}:\n` +
+    return `Work in this project${name === DEFAULT_SPACE && name === space && lists.length === 1 ? "" : ` (space "${name}")`}:\n` +
       rows.map((row) => `  ${row}\n`).join("") +
       (archived > 0 ? `  (${archived} archived; ${entry} intent list --all shows ${archived === 1 ? "it" : "them"})\n` : "");
   };
@@ -10215,7 +10215,7 @@ function handleIntent(
   }
   // What the person sees after picking or switching: the work they are on now,
   // by the name they know it by.
-  const where = space === DEFAULT_SPACE ? "" : ` in space \`${space}\``;
+  const where = space === DEFAULT_SPACE && space === selection.space ? "" : ` in space \`${space}\``;
   // The way back, when this chat was on another record: by the name they know
   // it by, or its record dir when two records share the slug.
   const there = space === selection.space ? intents : listIntents(projectDir, selection.space, selection.intent);
