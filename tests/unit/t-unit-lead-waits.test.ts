@@ -179,7 +179,8 @@ describe("while the lead's project waits on the teams at Code Generation", () =>
     });
     expect(read.status, read.out).toBe(0);
     expect(write(home.dir, "aidlc/notes-for-data.md").status).toBe(0);
-    expect(allowed(home.dir)).toHaveLength(2);
+    // The read is no change, so the one row is the note's.
+    expect(allowed(home.dir).map((row) => auditBlockField(row.block, "Tool"))).toEqual(["Write"]);
     // A command of AI-DLC's inside text handed to a shell keeps its own wait.
     expect(call(home.dir, "Bash", { command: 'sh -c "aidlc engine jump execute --target build-and-test"' }).status).toBe(2);
   });

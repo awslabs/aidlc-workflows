@@ -16,6 +16,7 @@
 //   - a line the guard cannot read is refused in words that say so and name the
 //     way on, never that nothing is changed, and so is AI-DLC's command in a
 //     form the guard does not take (`timeout 60 aidlc ...`);
+//   - an escaped bar inside quotes is text, as in `grep 'a\|b'`;
 //   - what the plan holds stays refused on such a line, in the person's
 //     sentence: a write, a jump or a switch nobody asked for; and so do the
 //     developer and a tool that is not the installed one.
@@ -241,6 +242,30 @@ describe("AI-DLC's command beside a program the guard does not know", () => {
     // A line that names a file it writes is read as before, a word like AI-DLC's in it too.
     const listed = "strings aidlc.exe > notes.txt";
     expect(typedIn(state, proj, listed).code, listed).toBe(2);
+  });
+});
+
+describe("an escaped bar inside quotes", () => {
+  test("a search with one runs before the plan is written, in every harness's call shape", async () => {
+    const state = build("S1");
+    const refused: string[] = [];
+    for (const shape of SHAPES) {
+      shape.install(state.proj);
+      for (const command of ["find src -type f | grep -v 'test\\|spec'", 'find src -type f | grep -v "test\\|spec"']) {
+        const verdict = await shape.call(state.proj, state.session, { tool: "Bash", command });
+        if (verdict.code !== 0) refused.push(`[${shape.name}] ${command} -> ${verdict.said}`);
+      }
+    }
+    expect(refused).toEqual([]);
+  });
+
+  test("a write to the code after one is still seen", () => {
+    const state = build("S3");
+    for (const command of ["find src -type f | grep 'a\\|b' > src/slugify.ts", "echo 'a\\|b' > src/slugify.ts; node --version"]) {
+      const verdict = typedIn(state, state.proj, command);
+      expect(verdict.code, command).toBe(2);
+      expect(verdict.said, command).toBe(PLAN_WAITS);
+    }
   });
 });
 

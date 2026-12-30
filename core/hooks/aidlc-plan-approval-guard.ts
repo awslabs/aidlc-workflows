@@ -223,6 +223,7 @@ import {
 import {
   certainMoves,
   codexPatchMode,
+  escapesOperator,
   exportsExecutableResolution,
   RG_SHORT_VALUE_OPTIONS,
   RG_VALUE_OPTIONS,
@@ -2598,12 +2599,12 @@ async function mutationIntent(
     if (opaqueShell && read !== command) {
       return mutationIntent(projectDir, toolName, toolInput, cwd, powerShellHint, context, false);
     }
-    // An escaped operator (`\>`, `\&`) is read as the lexer decodes it, which
-    // is not trusted here; a variable, substitution or backtick (`dynamic`) can
-    // hide a command or a write target, and a shell script run by name, or a
-    // program a read command starts through an option or a variable on its
-    // line, hides commands the lexer never sees.
-    readable = !dynamic && !/[^\S \t\n]/u.test(read) && !read.includes("\\\n") && !/\\[<>&|;]/.test(read) &&
+    // An escaped operator (`\>`, `\&`; inside quotes it is text) is read as the
+    // lexer decodes it, which is not trusted here; a variable, substitution or
+    // backtick (`dynamic`) can hide a command or a write target, and a shell
+    // script run by name, or a program a read command starts through an option or
+    // a variable on its line, hides commands the lexer never sees.
+    readable = !dynamic && !/[^\S \t\n]/u.test(read) && !read.includes("\\\n") && !escapesOperator(read) &&
       !(powerShellHint && powerShellCommand === null) && !wildcardTargets && unseen === null && !handedProgram &&
       !invocations.some((invocation) => {
         const program = normalizedCommandName(invocation.executable ?? invocation.name);

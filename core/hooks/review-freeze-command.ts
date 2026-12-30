@@ -20,6 +20,24 @@ export function posixBackslashEscapes(
   );
 }
 
+// Whether a backslash escapes a shell operator (`\>`, `\&`). Inside quotes the
+// two characters are text, as in `grep 'a\|b'`.
+export function escapesOperator(command: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (posixBackslashEscapes(command, i, quote)) {
+      if (quote === null && "<>&|;".includes(command[i + 1] ?? " ")) return true;
+      i++;
+    } else if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    }
+  }
+  return false;
+}
+
 function shellWords(command: string): string[] {
   const words: string[] = [];
   let word = "";

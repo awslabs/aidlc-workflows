@@ -2154,8 +2154,8 @@ not a sandbox. A program the agent runs (a test run, a build, `python
 script.py`) passes it by design, and whether that program may run at all is for
 the host tool's permission prompt and the person's own settings.
 A command the guard cannot read whole keeps the build's verdict: one with
-whitespace, a line continuation or an escaped operator (`\>`, `\&`) the lexer
-does not decode, one that can hide a command or a write target (a variable, a
+whitespace, a line continuation or an escaped operator outside quotes (`\>`,
+`\&`; a `\|` inside them is text, as in `grep 'a\|b'`) the lexer does not decode, one that can hide a command or a write target (a variable, a
 `$(...)`, `<(...)` or backtick substitution, a changed `PATH`), one that hands text to a
 shell or evaluator (`bash -c`, `sh -c`, `eval`, `source`, `pwsh`, a shell
 script run by name such as `./run.sh` or `deploy.ps1`, or a runtime given its

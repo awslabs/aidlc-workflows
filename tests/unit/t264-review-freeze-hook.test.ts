@@ -1,4 +1,4 @@
-// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:certainMoves, function:exportsExecutableResolution, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
+// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:certainMoves, function:exportsExecutableResolution, function:escapesOperator, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
 //
 // t264 - the deterministic PreToolUse enforcement of the §12a terminal-receipt
 // ordering (the receipt-invalidation loop's hook half; the prose half is
@@ -64,6 +64,7 @@ import {
 } from "../../dist/claude/.claude/hooks/aidlc-review-freeze.ts";
 import {
   certainMoves,
+  escapesOperator,
   exportsExecutableResolution,
   powerShellCommandWords,
 } from "../../dist/claude/.claude/hooks/review-freeze-command.ts";
@@ -853,6 +854,15 @@ describe("t264 (a) judgeFreeze decision table", () => {
     }
     for (const command of ["export FOO=PATH=/x; a", "export PATH; a", "PATH=/x a", "echo export PATH=/x", "npm test"]) {
       expect(exportsExecutableResolution(command), command).toBe(false);
+    }
+  });
+
+  test("escapesOperator sees an escaped operator outside quotes alone", () => {
+    for (const command of [String.raw`printf x\>&1`, String.raw`printf x\<&0`, String.raw`a \| b`, String.raw`a \; b`, String.raw`echo 'a'\&'b'`]) {
+      expect(escapesOperator(command), command).toBe(true);
+    }
+    for (const command of [String.raw`grep 'a\|b' f`, String.raw`grep "a\|b" f`, String.raw`grep -v '^\.claude/\|^aidlc/' f`, String.raw`echo a\ b`, "a | b; c", String.raw`echo "\\" ; b`]) {
+      expect(escapesOperator(command), command).toBe(false);
     }
   });
 
