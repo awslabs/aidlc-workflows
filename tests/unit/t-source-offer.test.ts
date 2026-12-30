@@ -366,7 +366,8 @@ describe("the agent's step on a yes comes beside every line that offers it, and 
   const big = { why: `${MORE}. Most of what it met is in data/cache (60 files)`, path: "data/cache", kind: "folder", repair: "run it" } as const;
   const one = { why: "one of them can't be read: key.txt", path: "key.txt", kind: "path", repair: "run it" } as const;
   const here = { unattended: false, unreadNow: true };
-  const cannot = { code: "budget-entries", detail: "", path: "data" } as const;
+  const nobody = { unattended: true, unreadNow: true };
+  const atEnd = (then: string, review: typeof here) => words.unreadBoundaryStep({ checkout: null, then, ...review });
   const LINES: [string, string | null][] = [
     ["the plan question, a folder", planSourceOffer("I can't yet:", big, null)],
     ["the plan question, a file that cannot be read", planSourceOffer("I can't yet:", one, null)],
@@ -374,22 +375,24 @@ describe("the agent's step on a yes comes beside every line that offers it, and 
     ["a changed path at the end of a stage", words.notSourceLine({ list: ".aidlc-source-paths.json", lastOfThree: true })],
     ["the choice to redo an approved stage", words.keepApprovalLine(here)],
     ["an approved stage whose files cannot be read", words.approvedUnreadRepair({ stage: "code-generation", jump: "/aidlc --stage code-generation", cost: "", ...here })],
-    ["the end of a stage whose files cannot be read", words.unreadBoundaryStep(words.unreadStageEnd(cannot, ".", false))],
+    ["the end of a stage whose files cannot be read", atEnd(".", here)],
   ];
   const NOTE = /^When the person says that what is named here is not their code, run `[^`]+ engine source leave-out <path> --message <id>` with the message they said it in/;
 
   test.each(LINES)("%s", (_where, line) => {
     expect(line).not.toBeNull();
     expect(line).not.toMatch(/leave-out|--message/);
-    expect(words.offerStep(line as string)).toMatch(NOTE);
-    // As a step of the engine carries it: beside the line, whichever field the line is in.
+    // As a step of the engine carries it: beside the line, whichever field the line is in. The step is found by the
+    // words of the offer, so a line that offers in other words loses its note, and this case fails.
     for (const directive of [
       { kind: "error", message: line }, { kind: "run-stage", change_notices: [line] },
       { kind: "ask", question: "How do you want to go on?", choices: [{ label: "Redo it", detail: line }] },
+      { kind: "ask", question: "How do you want to go on?", remedies: [{ op: "restore-or-jump", action: line }] },
     ]) {
       const sent = withAgentNotes(directive, "bun x/aidlc-orchestrate.ts") as { offer_note?: string };
       expect(sent.offer_note, JSON.stringify(directive)).toMatch(NOTE);
     }
+    expect(words.offerStep(line as string)).toMatch(NOTE);
   });
 
   test("a step that knows the path keeps the command for that path", () => {
@@ -399,7 +402,7 @@ describe("the agent's step on a yes comes beside every line that offers it, and 
   test("a line that offers nothing brings no step", () => {
     for (const line of [
       "Repair .aidlc-source-paths.json or the workspace source boundary.", "data/cache is left out from now on: what changes in it is no longer checked or reviewed.",
-      words.unreadBoundaryStep(words.unreadStageEnd(cannot, ".", true)), words.keepApprovalLine({ unattended: true, unreadNow: true }),
+      atEnd(".", nobody), words.keepApprovalLine(nobody),
     ]) {
       expect(words.offerStep(line), line).toBeNull();
       expect(withAgentNotes({ kind: "error", message: line }, "bun x/aidlc-orchestrate.ts")).not.toHaveProperty("offer_note");

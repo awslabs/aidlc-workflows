@@ -39,7 +39,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { validateDirective } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
+import { validateDirective, withAgentNotes } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import {
   approvalCoversOpenFindings,
   approvalOpenFindings,
@@ -1197,6 +1197,12 @@ describe("bounded guard-remedy liveness", () => {
     expect(remedy.action).toContain(`This stage is already approved; ${repair}, or jump back with `);
     expect(remedy.description).toStartWith("Functional Design is already approved, but I can't check the project's source files. I'll reopen it and redo it " +
       `from the top. ${choice}`);
+    // As the engine asks it: the offer stands in the choices alone, and the agent's step on a yes comes beside them.
+    const ask = guardRecoveryAskForRefusal(unreadSource("x", unattended))!;
+    expect(ask.question).not.toContain("leave it out");
+    const sent = withAgentNotes(ask, "bun x/aidlc-orchestrate.ts") as { offer_note?: string };
+    if (unattended) expect(sent).not.toHaveProperty("offer_note");
+    else expect(sent.offer_note).toMatch(/ engine source leave-out <path> --message <id>`/);
   });
 
   test.each([

@@ -384,6 +384,24 @@ describe("a project over the size when the work began", () => {
     expect(JSON.parse(again)).not.toHaveProperty("offer_note");
   });
 
+  // Where hooks run, the build starts by the agent's first write, and what the hook prints there reaches no agent.
+  test.each(["relaxed", "off"] as const)("%s: the build starts by the first write: the hook offers nothing, and the chat's next step brings the offer with the agent's step, once", (policy) => {
+    const project = grown(approved(policy, { release: NOW, files: DATA }));
+    const chat = { AIDLC_SESSION_OVERRIDE: "01995000-7a11-7000-8000-000000000003", AIDLC_SESSION_OVERRIDE_SOURCE: "payload" };
+    expect(step(project, chat)).not.toContain("Building without a check");
+    expect(firstWrite(project)).toBe("Building without a check of the project's files: there are more of them than AI-DLC can check (250,000 files and folders or 4 GB).\n");
+    const then = JSON.parse(step(project, chat)) as { change_notices?: string[]; offer_note?: string };
+    expect(then.change_notices).toHaveLength(1);
+    expect(then.change_notices?.[0]).toStartWith(`Building without a check of the project's files: ${WHY}`);
+    expect(then.change_notices?.[0]).toEndWith("If that folder is not your code, tell me and I'll leave it out, so they can be checked from then on.");
+    expect(then.change_notices?.[0]).not.toContain("leave-out");
+    expect(then.offer_note).toMatch(/ engine source leave-out <path> --message <id>`/);
+    expect(firstWrite(project)).toBe("");
+    const later = step(project, chat);
+    expect(later).not.toContain("Building without a check");
+    expect(JSON.parse(later)).not.toHaveProperty("offer_note");
+  });
+
   test("strict: doctor and the fingerprint command name the folder and who decides", () => {
     const project = unitPlanned("strict", "earlier release");
     const doctor = run(NOW, project, "aidlc-utility.ts", ["doctor", "--verbose", "--project-dir", project]).text;
@@ -450,6 +468,18 @@ describe("a project over the size when the work began", () => {
         .replace("- **Construction Execution**: serial\n", "- **Construction Execution**: swarm\n"));
       expect(lib.isAutonomousSwarmStage(project, readFileSync(seededStateFile(project), "utf-8"), lib.findStageBySlug(STAGE)!)).toBe(true);
       expect(swarmSource.restartAheadLine(project, false)).toBeNull();
+    });
+
+    // The stage's end takes the stage's own review class there, whatever this work set for its reviews, so it asks.
+    test("strict, one Unit after the other in a stage that can be built side by side, no reviews for this work: they hear that its end will ask", () => {
+      const project = unitPlanned("strict", "unbindable", "none");
+      expect(swarmSource.restartAheadLine(project, false)).toBeNull();
+      const state = readFileSync(seededStateFile(project), "utf-8");
+      expect(state).toContain("- **Construction Iteration**: unit-major\n");
+      writeFileSync(seededStateFile(project), state.replace("- **Construction Execution**: serial\n", "- **Construction Execution**: swarm\n"));
+      expect(swarmSource.restartAheadLine(project, false)).toBe(FIRST);
+      const content = readFileSync(seededStateFile(project), "utf-8");
+      expect(swarmSource.stageEndReviews(project, content, lib.findStageBySlug(STAGE)!)).toMatchObject({ autonomousSwarm: true, perUnit: true });
     });
 
     test("the project is read to its limit once for this line, not twice", () => {
