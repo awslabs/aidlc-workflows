@@ -1,8 +1,10 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
-import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
-export { committedTextBytes } from "./aidlc-review-manifest.ts";
+import {
+  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
+} from "./aidlc-review-manifest.ts";
+export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { claimedCheckoutReopens } from "./aidlc-unit-landing.ts";
 import {
@@ -247,6 +249,7 @@ import {
   isTeamUnitOwnership,
   keepIntentEntryInRecord,
   keepRecordKeptEntries,
+  notesSayLeadAlone,
   writeTextIfChanged,
   knownAuditShardName,
   legacyBoltName,
@@ -16087,31 +16090,6 @@ export function committedTextSha256(bytes: Buffer): string {
   return current;
 }
 
-// Fingerprints this process computed both in an older form (the raw bytes, as
-// recorded before line endings were read as LF; in the first map only, a
-// review's reviewManifestForms) and as read now. Only content this process
-// read, or found unchanged since an earlier walk read it
-// (aidlc-source-file-record.ts), is here, so a recorded older value maps to
-// the current form of the same content and nothing else.
-const RAW_FINGERPRINTS = new Map<string, string>();
-const CURRENT_FINGERPRINTS = new Map<string, string>();
-export function rememberRawFingerprint(raw: string, current: string): void {
-  if (raw === current) return;
-  RAW_FINGERPRINTS.set(raw, current);
-  CURRENT_FINGERPRINTS.set(current, raw);
-}
-// A recorded fingerprint in its current form: the value as recorded, or, when
-// it was taken over raw line endings of content read here, that content's
-// current fingerprint.
-export function currentFingerprintForm(value: string | null): string | null {
-  return value === null ? null : RAW_FINGERPRINTS.get(value) ?? value;
-}
-// The raw-bytes form of a current fingerprint this process computed, if it
-// differs.
-export function rawFingerprintForm(value: string | null): string | null {
-  return value === null ? null : CURRENT_FINGERPRINTS.get(value) ?? null;
-}
-
 function reviewArtifactContentsFingerprint(
   contents: ReviewArtifactContent[],
   options: {
@@ -23496,11 +23474,8 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
-  let earlierOutputFiles = 0;
-  let earlierOutputBytes = 0;
   const embeddedGitPaths = new Set<string>();
   const excludedOutputPathspecs = new Set<string>();
   const excludedSymlinkPathspecs = new Set<string>();
@@ -23574,6 +23549,8 @@ function filesystemSourceIdentity(
     JSON.stringify([carriesWorkspaceShell, [...excludedPaths].sort(), symlinkTargetMode, dotnetOutputs]),
     (rel) => (carriesWorkspaceShell && rel.startsWith("aidlc/")) || exactPathExcluded(rel),
   );
+  // The earlier walk's .NET outputs count against the same bounds.
+  const earlierOutputPast = earlierOutputLimit(legacyMaxFiles, legacyMaxBytes, record.keep);
   const registry = sourceFingerprintRegistry(
     rootReal,
     carriesWorkspaceShell,
@@ -23740,12 +23717,8 @@ function filesystemSourceIdentity(
       return noteSourceFailure(false, "budget-bytes", `more than ${maxBytes} bytes of source`, rel);
     }
     if (earlierOutputDepth > 0) {
-      earlierOutputFiles += 1;
-      earlierOutputBytes += size;
-      if (earlierOutputFiles > legacyMaxFiles || earlierOutputBytes > legacyMaxBytes) {
-        const code = earlierOutputFiles > legacyMaxFiles ? "budget-files" : "budget-bytes";
-        return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
-      }
+      const code = earlierOutputPast(size);
+      if (code !== null) return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
     }
     if (sourceOnly) {
       sourceOnlyFiles += 1;
@@ -33223,7 +33196,7 @@ export function pipelineLinks(
  */
 export function effectiveSupportAgentsForProject(
   projectDir: string,
-  stage: Pick<StageEntry, "slug" | "support_agents">,
+  stage: Pick<StageEntry, "slug" | "support_agents"> & Partial<StageEntry>,
   options: { singleRun?: boolean } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
@@ -33243,32 +33216,26 @@ export function effectiveSupportAgentsForProject(
 }
 
 /**
- * The collaborators a stage's open gate holds it to. While a stage waits at its
- * gate, "Approve, and bring the specialists in" flips the switch for the next
- * stage; the finished stage is never re-checked against a setting it did not run
- * under (the rule finishedBeforeSummaryOn applies to summary confirmation).
- * The anchor is the stage's LAST organic STAGE_AWAITING_APPROVAL row in the
- * current attempt (a relaxed Guard Policy keeps the floor after a GATE_REJECTED,
- * so a gate shown again has a later row) that no GATE_APPROVED, GATE_REJECTED or
- * STAGE_COMPLETED for the stage has closed. The FIRST CEREMONY_SET collaborators
- * row after that anchor carries, in Old, the setting the gate opened under. The
- * current setting applies under the AIDLC_DISABLE_COLLABORATORS kill switch, when
- * there is no organic gate row (a gate synthesized as Recovered is written after
- * the check), no flip after it, an Old that does not parse, or a cross-shard
- * timestamp tie.
+ * The collaborators a stage's open gate holds it to: what it ran with, not a
+ * switch moved while it waits (finishedBeforeSummaryOn is the same rule for
+ * summary confirmation). The anchor is the LAST organic STAGE_AWAITING_APPROVAL
+ * row of the attempt (relaxed keeps the floor after a GATE_REJECTED) that nothing
+ * has closed. The last link row of each repo before it says it for a pipeline
+ * stage: Position i/n, n the links the gate was checked for, 1 the lead alone.
+ * A stage with notes says it by them (notesSayLeadAlone). Without either, or where
+ * repos disagree, Old of the FIRST CEREMONY_SET collaborators row after it does.
+ * Else, and for a Recovered gate row (written after the check), the current setting.
  */
 export function supportAgentsAtOpenGate(
   projectDir: string,
-  stage: Pick<StageEntry, "slug" | "support_agents">,
+  stage: Pick<StageEntry, "slug" | "support_agents"> & Partial<StageEntry>,
   scope: string | null | undefined,
   stateContent: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const declared = stage.support_agents ?? [];
   const current = effectiveSupportAgents(stage, scope, stateContent, env);
-  // The kill switch forces the lead alone for the whole run; a flip recorded while
-  // it is set carries the saved value as Old, never the lead-only run it made.
-  if (declared.length === 0 || resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
+  if (declared.length === 0) return current;
   let events: OrderedPipelineEvidenceEvent[];
   try {
     events = orderedPipelineEvidenceEvents(projectDir);
@@ -33277,12 +33244,16 @@ export function supportAgentsAtOpenGate(
   }
   const floor = pipelineAttemptFloor(events, stage.slug, false, guardPolicyAcceptsChanges(projectDir));
   let gate: OrderedPipelineEvidenceEvent | null = null;
+  const links = new Map<string | null, string | undefined>();
+  let ran = new Set<string | undefined>();
   for (const entry of events) {
     if (!pipelineEventAfterFloor(entry, floor)) continue;
     if (auditBlockField(entry.block, "Workflow")?.startsWith("single-stage:")) continue;
     if (auditBlockField(entry.block, "Stage") !== stage.slug) continue;
-    if (entry.event === "STAGE_AWAITING_APPROVAL") {
-      if (!auditBlockField(entry.block, "Recovered")) gate = entry;
+    if (entry.event === "PIPELINE_LINK_COMPLETED") {
+      links.set(auditBlockField(entry.block, "Repo"), auditBlockField(entry.block, "Position")?.split("/")[1]);
+    } else if (entry.event === "STAGE_AWAITING_APPROVAL") {
+      if (!auditBlockField(entry.block, "Recovered")) [gate, ran] = [entry, new Set(links.values())];
     } else if (
       entry.event === "GATE_APPROVED" ||
       entry.event === "GATE_REJECTED" ||
@@ -33292,6 +33263,12 @@ export function supportAgentsAtOpenGate(
     }
   }
   if (gate === null) return current;
+  const [chain, ...others] = ran;
+  if (chain !== undefined && others.length === 0) return chain === "1" ? [] : declared;
+  if (!isPerUnitStage(stage) && notesSayLeadAlone(projectDir, stage)) return [];
+  // A flip recorded under the kill switch carries the saved value as Old, never
+  // the lead-only run it made.
+  if (resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
   const opened: PipelineAttemptFloor = { timestamp: gate.timestamp, rows: [gate] };
   const flip = events.find((entry) =>
     entry.event === "CEREMONY_SET" &&
@@ -39205,7 +39182,7 @@ export const CEREMONY_FIELDS: Record<CeremonyKey, string> = {
   collaborators: "Collaborators",
 };
 /** Global kill switches; "1" forces off. Recordable via config flags --bypass. */
-export const CEREMONY_ENV: Record<CeremonyKey, string> = {
+export const CEREMONY_ENV: Record<CeremonyKey, RecordableProjectBypass> = {
   sensors: "AIDLC_DISABLE_SENSORS",
   learnings: "AIDLC_DISABLE_LEARNINGS",
   summary_confirmation: "AIDLC_DISABLE_SUMMARY_CONFIRMATION",

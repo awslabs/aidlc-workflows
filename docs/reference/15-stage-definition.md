@@ -610,11 +610,12 @@ Scope frontmatter also accepts five ceremony switches, each `on` | `off`
 The last is distinct from a stage's `summary_confirmation: required | if-present`:
 the scope/intent policy decides whether that checkpoint applies at all.
 `/aidlc --sensors on|off`, `/aidlc --learnings on|off`,
-`/aidlc --summary-confirmation on|off`, and `/aidlc --plan-approval on|off`
-override an intent's scope default (only the person turns plan approval off).
-`AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, and `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`
-force the respective ceremony off. Classic enables sensors, learnings, and plan
+`/aidlc --summary-confirmation on|off`, `/aidlc --plan-approval on|off`, and
+`/aidlc --collaborators on|off` override an intent's scope default (only the
+person turns plan approval off). `AIDLC_DISABLE_SENSORS=1`,
+`AIDLC_DISABLE_LEARNINGS=1`, `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`,
+`AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`, and `AIDLC_DISABLE_COLLABORATORS=1` force
+the respective ceremony off. Classic enables sensors, learnings, and plan
 approval and disables summary confirmation; bugfix disables learnings and
 summary confirmation; express and poc disable plan approval. Apart from plan
 approval off, which builds each code plan without asking, stage approvals,

@@ -106,19 +106,24 @@ export interface HookGroupMember {
   readonly hook: string;
   /** The tools this member runs for. */
   readonly matcher: string;
+  /** The matcher of the member's own row as 2.8.0 to 2.11.0 shipped it. */
+  readonly releasedRow: string;
 }
 
-const READ_WRITE_OR_SHELL =
-  "^(?:Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash)$";
-const WRITE_SHELL_OR_DISPATCH =
-  "^(?:Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent)$";
+const READ_WRITE_OR_BASH = "Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash";
+const WRITE_BASH_OR_DISPATCH = "Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent";
+// Claude Code on Windows also runs shell commands through its PowerShell tool,
+// which the group hands its members as a Bash call read as PowerShell
+// (runGroupMembers in aidlc.ts).
+const READ_WRITE_OR_SHELL = `^(?:${READ_WRITE_OR_BASH}|PowerShell)$`;
+const WRITE_SHELL_OR_DISPATCH = `^(?:${WRITE_BASH_OR_DISPATCH}|PowerShell)$`;
 
 const HOOK_GROUPS: Readonly<Record<string, ReadonlyArray<HookGroupMember>>> = {
   [PRE_TOOL_USE_GROUP_TARGET]: [
-    { hook: "state-transition-guard", matcher: READ_WRITE_OR_SHELL },
-    { hook: "reviewer-scope", matcher: READ_WRITE_OR_SHELL },
-    { hook: "review-freeze", matcher: READ_WRITE_OR_SHELL },
-    { hook: "plan-approval-guard", matcher: WRITE_SHELL_OR_DISPATCH },
+    { hook: "state-transition-guard", matcher: READ_WRITE_OR_SHELL, releasedRow: READ_WRITE_OR_BASH },
+    { hook: "reviewer-scope", matcher: READ_WRITE_OR_SHELL, releasedRow: READ_WRITE_OR_BASH },
+    { hook: "review-freeze", matcher: READ_WRITE_OR_SHELL, releasedRow: READ_WRITE_OR_BASH },
+    { hook: "plan-approval-guard", matcher: WRITE_SHELL_OR_DISPATCH, releasedRow: WRITE_BASH_OR_DISPATCH },
   ],
 };
 
@@ -146,7 +151,7 @@ export function replacedByHookGroup(
   matcher: unknown,
 ): boolean {
   return event === "PreToolUse" && (hookGroupMembers(target) ?? []).some((member) =>
-    member.hook === hook && member.matcher === `^(?:${matcher})$`
+    member.hook === hook && member.releasedRow === matcher
   );
 }
 

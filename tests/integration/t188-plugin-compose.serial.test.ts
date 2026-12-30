@@ -5784,6 +5784,81 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(drops).not.toContain("after-step:6");
   });
 
+  test("section and step anchors skip a heading inside a fenced example (#4724)", () => {
+    // code-generation's Step 2 carries a fenced plan template whose `## Summary`
+    // line is code, not the end of `## Steps` or of Step 2.
+    const name = "syn-fenced";
+    const anchors = ["end-of-steps", "in:Steps", "after-step:2"];
+    const { drops, proj } = composeSynthetic(name, {
+      "contributions/construction/code-generation.md": [
+        "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+        ...anchors.flatMap((anchor) => [`  - anchor: ${anchor}`, "    order: 100"]),
+        "---", "",
+        ...anchors.flatMap((anchor) => [`## fragment: ${anchor}`, "", `syn-fenced prose at ${anchor}`, ""]),
+      ].join("\n"),
+    });
+    expect(drops).not.toContain(name);
+    const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+    const at = (text: string): number => {
+      const index = body.indexOf(text);
+      expect(index).toBeGreaterThan(-1);
+      return index;
+    };
+    const fencedSummary = at("\n## Summary\n");
+    for (const anchor of ["end-of-steps", "in:Steps"]) {
+      expect(at(`syn-fenced prose at ${anchor}`)).toBeGreaterThan(at("\n### Step 7: Completion"));
+      expect(at(`syn-fenced prose at ${anchor}`)).toBeLessThan(at("\n## Sensors\n"));
+    }
+    expect(at("syn-fenced prose at after-step:2")).toBeGreaterThan(fencedSummary);
+    expect(at("syn-fenced prose at after-step:2")).toBeLessThan(at("\n### Step 3: Plan Approval"));
+  });
+
+  test("a fragment that ends in a closing tag or an open fence does not hide the next step's heading (#4724)", () => {
+    for (const [label, prose] of [
+      ["tag", ["<example>", "One plan step.", "</example>"]],
+      ["fence", ["```text", "One plan step."]],
+    ] as const) {
+      const name = `syn-ends-in-${label}`;
+      // Placed first by its order; last in the file, so the open fence hides no `## fragment:` line.
+      const { drops, proj } = composeSynthetic(name, {
+        "contributions/construction/code-generation.md": [
+          "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+          "  - anchor: after-step:3", "    order: 100",
+          "  - anchor: after-step:2", "    order: 90",
+          "---", "",
+          "## fragment: after-step:3", "", `${name} prose at after-step:3`, "",
+          "## fragment: after-step:2", "", `${name} prose at after-step:2`, "", ...prose, "",
+        ].join("\n"),
+      });
+      expect(drops, label).not.toContain("after-step:3");
+      const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+      const at = ["\n### Step 2", `${name} prose at after-step:2`, "\n### Step 3", `${name} prose at after-step:3`, "\n### Step 4"]
+        .map((text) => body.indexOf(text));
+      expect(at, label).not.toContain(-1);
+      expect(at, label).toEqual([...at].sort((left, right) => left - right));
+    }
+  });
+
+  test("an anchor on a heading that stands only in an example keeps its place (#4724)", () => {
+    const name = "syn-example-heading";
+    const { drops, proj } = composeSynthetic(name, {
+      "contributions/construction/code-generation.md": [
+        "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+        "  - anchor: in:Summary", "    order: 100",
+        "  - anchor: in:Sensors", "    order: 100",
+        "---", "",
+        "## fragment: in:Summary", "", `${name} prose at in:Summary`, "",
+        "## fragment: in:Sensors", "", `${name} prose at in:Sensors`, "",
+      ].join("\n"),
+    });
+    expect(drops).not.toContain("in:Summary");
+    const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+    const at = ["\n### Step 7", `${name} prose at in:Summary`, "\n## Sensors\n", `${name} prose at in:Sensors`, "\n## Learn\n"]
+      .map((text) => body.indexOf(text));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((left, right) => left - right));
+  });
+
   test("stage-slug collision is dropped-with-log, not a silent no-op (R4-4)", () => {
     const { drops, proj } = composeSynthetic("syn-collide", {
       "stages/construction/build-and-test.md":

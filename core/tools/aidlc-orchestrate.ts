@@ -616,7 +616,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -22162,14 +22162,17 @@ function emitTeamUnitMajorRunStage(
     }
   }
   const signOffAsks = teamHome && leadSignOffOn(stateContent, projectDir);
-  // A team kept its own edit of a shared input: tell the lead once.
+  // A team built with a copy of a shared input that was not the lead's text: tell the lead once. After the lead's no and
+  // over a later change of the lead's are two things to know, so both are said where both are so.
   for (const claim of teamHome && !isReadOnlyEngineProbe() ? overview?.claims.values() ?? [] : []) {
     for (const input of claim.status === "claimed" ? claim.payload.result?.kept_edits ?? [] : []) {
-      const rejected = claim.payload.proposals?.some((entry) => entry.input === input && entry.answer === "turned down");
-      sayWithStepOnce(projectDir, rejected
-        ? `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, but their copy still has their own text: what they built uses theirs.`
-        : `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
-          "made on the version before your change, and they kept it: what they built uses theirs.");
+      const down = claim.payload.proposals?.find((entry) => entry.input === input && entry.answer === "turned down");
+      const notTheLeadsText = `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, and when they pushed, their copy was not the same as your text: what they built uses theirs.`;
+      if (down !== undefined) sayWithStepOnce(projectDir, notTheLeadsText);
+      // After a no the list alone does not say whether their text also lacks a later change: the build's push does.
+      if (down !== undefined && !/^sha256:[0-9a-f]{64}$/.test(claim.payload.result?.kept_over?.[input] ?? "")) continue;
+      sayWithStepOnce(projectDir, `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
+        "made on the version before your change, and they kept it: what they built uses theirs.");
     }
     // What a team's build ran with otherwise than the plan, where the lead's sign-off is off (with it on, the sign-off
     // question says it): once in each chat until the Unit is merged. The step whose look first finds the merge still
@@ -26696,19 +26699,6 @@ function checkSingleCodekbArtifacts(
   };
 }
 
-// Contribution-file evidence is owed only by the contribution-producing
-// topologies (subagent hub-and-spoke, mob mesh) AND only when the stage
-// actually has collaborators this run. Callers pass a node whose
-// `support_agents` is already the effective list (collaborators switch
-// applied), so an empty list — a lead-only run — owes nothing. Equivalent to
-// the historical "mob always, subagent-with-supports" form for the authored
-// graph (every authored mob has supports), but correct when the switch empties
-// the list. Pipeline owes link receipts, not contribution files, so it is out.
-function requiresEnsembleEvidence(node: GraphStage): boolean {
-  return (node.mode === "mob" || node.mode === "subagent") &&
-    (node.support_agents ?? []).length > 0;
-}
-
 // Validate the structural completion evidence required by mob and
 // subagent-with-supports stages. Per-unit stages carry one contribution set
 // under every unit's stage directory; ordinary stages carry one set under the
@@ -26772,13 +26762,13 @@ function checkEnsembleEvidence(
         unit,
       }))
     : [{
-        path: join(pd, prefix, node.phase, slug, "contributions"),
+        path: collaboratorNotesDir(join(pd, prefix), node.phase, slug),
         unit: null,
       }];
   const missing: string[] = [];
   for (const { path, unit } of contributionDirs) {
     for (const agent of node.support_agents ?? []) {
-      const f = join(path, `${agent}.md`);
+      const f = collaboratorNotePath(path, agent);
       const subject = unit === null ? agent : `${agent} for unit "${unit}"`;
       let firstLine = "";
       try {

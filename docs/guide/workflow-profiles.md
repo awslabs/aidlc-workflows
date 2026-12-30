@@ -63,11 +63,12 @@ for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approva
 still asked, by the engine. Human-turn authority and audit remain in force.
 
 Use `/aidlc --sensors on|off`, `/aidlc --learnings on|off`,
-`/aidlc --summary-confirmation on|off`, or `/aidlc --plan-approval on|off` to
-override the scope for an intent (only you turn plan approval off).
-`AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, and `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`
-force the respective ceremony off, even when the intent says on.
+`/aidlc --summary-confirmation on|off`, `/aidlc --plan-approval on|off`, or
+`/aidlc --collaborators on|off` to override the scope for an intent (only you turn
+plan approval off). `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
+`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`, and
+`AIDLC_DISABLE_COLLABORATORS=1` force the respective ceremony off, even when the
+intent says on.
 
 Do not choose Classic when the problem itself is still unclear and would benefit
 from market research, feasibility analysis, or explicit scope discovery; choose

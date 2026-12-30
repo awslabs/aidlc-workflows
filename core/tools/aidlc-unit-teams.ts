@@ -405,7 +405,7 @@ export function leadRules(
   };
 }
 
-function readTextOrNull(path: string): string | null {
+export function readTextOrNull(path: string): string | null {
   try {
     return readFileSync(path, "utf-8");
   } catch {
@@ -1487,6 +1487,10 @@ export interface UnitResult {
   // Shared inputs the team's own edit was kept for, made on the version before
   // the home's change (record-relative).
   kept_edits?: string[];
+  // Of those, each input whose change the lead had turned down and whose copy
+  // lacks a later change of the lead's that had arrived at the build: the
+  // fingerprint of the lead's text it was kept over.
+  kept_over?: Record<string, string>;
   // The plan settings the build ran with otherwise than the plan it was taken
   // from, by name (OWN_SETTING_VALUES), as the build reads them (ownSettingsOf),
   // and under Guards Off and Guards On the checks its own lists switch from
@@ -1503,7 +1507,7 @@ function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out:
 // A Unit's paths in runs of at most 16,000 characters, under the 32,767
 // Windows allows a whole command line, so a git call over them starts for a
 // Unit of any size; nearly every Unit is one run, so the merge walk stays one
-// call a commit.
+// call for each commit it reads.
 export function pathRuns(paths: readonly string[]): string[][] {
   const runs: string[][] = [];
   for (let at = 0; at < paths.length;) {
@@ -1563,10 +1567,11 @@ export function knownPaths(result: RepoResult): string[] {
 // after it); or one first-parent commit, or a run of consecutive ones (a
 // rebase merge that replays the Unit's commits one by one), is the same change
 // by patch-id. Anything else is not merged yet.
-// The walk reads the latest 500 first-parent commits after the base, and a run is
+// The walk goes over the latest 500 first-parent commits after the base and reads
+// the oldest of them and those that change one of the Unit's files, and a run is
 // at most MERGE_RUN_MAX commits long, so the check is one bounded walk on a busy
-// integration branch: a squash or rebase merge further back than that is not found
-// and reads as not merged yet.
+// integration branch: a squash or rebase merge further back than that is found only
+// where the oldest of them still has the result, and else reads as not merged yet.
 // `since`: what went in before that commit does not count, but for a head that is in the branch; a run of commits
 // counts where it ends there or after. Where the walk does not reach that commit, everything counts.
 const MERGE_RUN_MAX = 50;
@@ -1581,17 +1586,24 @@ export function unitMergeVerdict(dir: string, integration: string, result: RepoR
   const commits = gitIn(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", range])
     .out.split("\n").filter(Boolean);
   const first = since === undefined ? 0 : Math.max(0, firstWith(dir, integration, commits, since));
-  for (const commit of commits.slice(first)) {
+  // A commit that changes none of the Unit's files has them as the one before it has, so only the oldest one here and those
+  // that change one can be the first with the result. git names those in one call for each run of paths; a call for each
+  // commit of a busy integration branch is slow on Windows. Where such a call fails, every commit is read, but the runs of
+  // commits below still go by what git named: between every two commits they would be thousands of calls.
+  const named = pathRuns(paths).map((run) => gitIn(dir, ["rev-list", "--first-parent", "--max-count=500", range, "--", ...run]));
+  const touching = new Set(named.flatMap((run) => run.out.split("\n").filter(Boolean)));
+  const allNamed = named.every((run) => run.ok);
+  const read = commits.slice(first).filter((commit, at) => !allNamed || at === 0 || touching.has(commit));
+  for (const commit of read) {
     if (hasAs(blobsAt(dir, commit, paths), paths, result)) {
       return { merged: true, commit, how: "same content" };
     }
   }
   if (result.patch_id) {
-    for (const commit of commits.slice(first)) {
+    for (const commit of read) {
       if (patchIdOf(dir, `${commit}^`, commit, paths) === result.patch_id) return { merged: true, commit, how: "same change" };
     }
     // A run starts and ends at a commit that changes the Unit's files.
-    const touching = new Set(gitIn(dir, ["rev-list", "--first-parent", "--max-count=500", range, "--", ...paths]).out.split("\n").filter(Boolean));
     const ends = commits.flatMap((commit, at) => (touching.has(commit) ? [at] : []));
     for (const [n, from] of ends.entries()) {
       for (const to of ends.slice(n + 1)) {

@@ -10,7 +10,8 @@
 // platform: blob ids are what git stores, so a CRLF checkout reads the same.
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { writeFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { blobsAt, pathRuns, patchIdOf, type RepoResult, unitMergeVerdict } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import { cleanupTeamBuild, git, tempDir } from "../harness/team-build.ts";
@@ -174,6 +175,112 @@ describe("not merged yet", () => {
     expect(unitMergeVerdict(dir, "main", both)).toEqual({ merged: false });
     git(dir, ["cherry-pick", fix]);
     expect(unitMergeVerdict(dir, "main", both)).toMatchObject({ merged: true });
+  });
+});
+
+// The check reads the oldest commit since the base and those that change a file of the Unit; git names them in one call for
+// each run of paths.
+describe("on an integration branch where most commits change no file of the Unit", () => {
+  const elsewhere = (dir: string, count: number): string[] =>
+    Array.from({ length: count }, (_, at) => commit(dir, `elsewhere ${at + 1}`, { "notes.txt": `more notes, ${at + 1}\n` }));
+  const squash = (dir: string): string => {
+    git(dir, ["merge", "-q", "--squash", "refunds"]);
+    git(dir, ["commit", "-q", "-m", "refunds (squashed)"]);
+    return git(dir, ["rev-parse", "HEAD"]);
+  };
+
+  test("a squash among them is the commit found", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    elsewhere(dir, 3);
+    const squashed = squash(dir);
+    commit(dir, "elsewhere again", { "notes.txt": "notes once more\n" });
+    expect(unitMergeVerdict(dir, "main", unit)).toEqual({ merged: true, commit: squashed, how: "same content" });
+  });
+
+  test("counted from a later commit on, one that changes nothing of the Unit: main has the result there", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    squash(dir);
+    commit(dir, "elsewhere", { "notes.txt": "more notes\n" });
+    const later = commit(dir, "elsewhere again", { "notes.txt": "notes once more\n" });
+    expect(unitMergeVerdict(dir, "main", unit, later)).toEqual({ merged: true, commit: later, how: "same content" });
+  });
+
+  test("made again on a side branch that a merge commit brings: that merge is the commit found", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    git(dir, ["switch", "-q", "-c", "side"]);
+    squash(dir);
+    git(dir, ["switch", "-q", "main"]);
+    elsewhere(dir, 2);
+    git(dir, ["merge", "-q", "--no-ff", "-m", "the side branch", "side"]);
+    const brought = git(dir, ["rev-parse", "HEAD"]);
+    commit(dir, "elsewhere again", { "notes.txt": "notes once more\n" });
+    expect(unitMergeVerdict(dir, "main", unit)).toEqual({ merged: true, commit: brought, how: "same content" });
+  });
+
+  test("a squash further back than the check reads: the oldest commit it reads has the result", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    squash(dir);
+    const stream = Array.from({ length: 510 }, (_, at) => {
+      const text = `more notes, ${at + 1}\n`;
+      return `commit refs/heads/main\ncommitter lead <lead@example.test> ${1_800_000_000 + at} +0000\ndata 9\nelsewhere\n` +
+        `${at === 0 ? "from refs/heads/main^0\n" : ""}M 100644 inline notes.txt\ndata ${text.length}\n${text}\n`;
+    }).join("");
+    const made = spawnSync("git", ["fast-import", "--quiet"], { cwd: dir, input: stream, encoding: "utf-8" });
+    expect(made.status, made.stderr).toBe(0);
+    const oldest = git(dir, ["rev-parse", "main~499"]);
+    expect(unitMergeVerdict(dir, "main", unit)).toEqual({ merged: true, commit: oldest, how: "same content" });
+  });
+
+  test("a Unit whose files take two command lines, the changed ones on the second: its squash is found", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    const gone = Array.from({ length: 200 }, (_, at) => `src/${"nested/".repeat(14)}file-${String(at).padStart(3, "0")}.ts`);
+    const wide: RepoResult = { ...unit, paths: { ...Object.fromEntries(gone.map((path) => [path, null])), ...unit.paths } };
+    const runs = pathRuns(Object.keys(wide.paths));
+    expect([runs.length, runs[0].includes("a.txt")]).toEqual([2, false]);
+    elsewhere(dir, 2);
+    const squashed = squash(dir);
+    expect(unitMergeVerdict(dir, "main", wide)).toEqual({ merged: true, commit: squashed, how: "same content" });
+  });
+
+  // A clone can lack an object git needs to name them: here, the list of one commit's files.
+  const losesTheFilesOf = (dir: string, at: string): void => {
+    const tree = git(dir, ["rev-parse", `${at}^{tree}`]);
+    renameSync(join(dir, ".git", "objects", tree.slice(0, 2), tree.slice(2)), join(tempDir("merge-check-object"), tree));
+    expect(blobsAt(dir, at, ["a.txt"])).toEqual({ said: expect.stringContaining("fatal: ") });
+  };
+
+  test("where git cannot name them, every commit is read and the squash is found", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    const before = elsewhere(dir, 2)[1];
+    const squashed = squash(dir);
+    losesTheFilesOf(dir, before);
+    expect(unitMergeVerdict(dir, "main", unit)).toEqual({ merged: true, commit: squashed, how: "same content" });
+  });
+
+  // Counted from the event log git writes for each of its own processes where GIT_TRACE2_EVENT names a file. A run of
+  // commits looked for between every two of these twelve would be 66 comparisons more.
+  test("where git cannot name them, a Unit that is not merged costs one comparison for each commit", () => {
+    const dir = repo();
+    const unit = unitBranch(dir);
+    losesTheFilesOf(dir, elsewhere(dir, 12)[5]);
+    const log = join(tempDir("merge-check-log"), "events.json").replaceAll("\\", "/");
+    const before = process.env.GIT_TRACE2_EVENT;
+    process.env.GIT_TRACE2_EVENT = log;
+    try {
+      expect(unitMergeVerdict(dir, "main", unit)).toEqual({ merged: false });
+    } finally {
+      if (before === undefined) delete process.env.GIT_TRACE2_EVENT;
+      else process.env.GIT_TRACE2_EVENT = before;
+    }
+    const compared = readFileSync(log, "utf-8").split("\n").filter((line) => line.includes('"event":"start"'))
+      .filter((line) => (JSON.parse(line) as { argv: string[] }).argv[1] === "diff");
+    expect(compared.length).toBe(12);
   });
 });
 
