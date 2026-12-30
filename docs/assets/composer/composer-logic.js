@@ -119,7 +119,89 @@ export function planSummary(data, state) {
     const effective = rank[ceiling] < rank[stage.reviewClass] ? ceiling : stage.reviewClass;
     if (effective !== "none") reviews[effective]++;
   }
-  return { total: data.stages.length, execute, skip: data.stages.length - execute, gates, reviews };
+  const hasUnitDag = grid["units-generation"] === "EXECUTE";
+  let shown = 0;
+  let perUnitStages = 0;
+  for (const stage of data.stages) {
+    if (grid[stage.slug] !== "EXECUTE") continue;
+    if (!isInitialization(stage)) shown++;
+    if (hasUnitDag && stage.perUnit) perUnitStages++;
+  }
+  return {
+    total: data.stages.length,
+    execute,
+    skip: data.stages.length - execute,
+    gates,
+    // The count the plan offer and /aidlc --help give: the stages after
+    // Initialization (`shown` in gridCostSummary), out of that many stages.
+    shown,
+    shownTotal: data.stages.filter((stage) => !isInitialization(stage)).length,
+    perUnitStages,
+    reviews,
+  };
+}
+
+/** A scope's stage count as the plan offer gives it: the stages it runs
+ *  after Initialization. */
+export function scopeShown(data, scopeName) {
+  const scope = findScope(data, scopeName);
+  return data.stages.filter((stage) => !isInitialization(stage) && scope.stages[stage.slug] === "EXECUTE").length;
+}
+
+/** Ticks every stage of a phase, or clears them all when every one is already
+ *  ticked. Initialization never changes. */
+export function togglePhase(data, state, phase) {
+  const slugs = data.stages.filter((stage) => stage.phase === phase && !isInitialization(stage)).map((s) => s.slug);
+  if (slugs.length === 0) return state;
+  const on = !slugs.every((slug) => state.grid[slug]);
+  const grid = { ...state.grid };
+  for (const slug of slugs) grid[slug] = on;
+  return { ...state, grid };
+}
+
+/** The page address for a state: the scope, then only what differs from it,
+ *  so a shared link opens the same plan. The description stays out. */
+export function toHash(data, state) {
+  const scope = findScope(data, state.scope);
+  const params = new URLSearchParams({ scope: scope.name });
+  if (state.projectType !== "detect") params.set("project", state.projectType);
+  if (state.guardPolicy !== scope.guardPolicy) params.set("guard", state.guardPolicy);
+  if (state.depth !== scope.depth) params.set("depth", state.depth);
+  if (state.testStrategy !== null) params.set("tests", state.testStrategy);
+  if (state.review !== null) params.set("review", state.review);
+  for (const { key } of data.flags.ceremony) {
+    if (state.ceremony[key] !== scope.ceremony[key]) params.set(key, state.ceremony[key]);
+  }
+  const { skip, add } = planChanges(data, state);
+  if (skip.length > 0) params.set("skip", skip.join(","));
+  if (add.length > 0) params.set("add", add.join(","));
+  return `#${params.toString().replace(/%2C/g, ",")}`;
+}
+
+/** The state a page address names. Unknown scopes, values and stages are
+ *  ignored, so a stale or hand-edited link still opens a valid plan. */
+export function fromHash(data, hash, fallbackScope) {
+  const params = new URLSearchParams(String(hash ?? "").replace(/^#/, ""));
+  const name = params.get("scope");
+  const scopeName = data.scopes.some((s) => s.name === name) ? name : fallbackScope;
+  const state = scopeDefaults(data, scopeName);
+  const pick = (key, allowed) => {
+    const value = params.get(key);
+    return value !== null && allowed.includes(value) ? value : undefined;
+  };
+  state.projectType = pick("project", ["detect", ...data.flags.projectType]) ?? state.projectType;
+  state.guardPolicy = pick("guard", data.flags.guardPolicy) ?? state.guardPolicy;
+  state.depth = pick("depth", data.flags.depth) ?? state.depth;
+  state.testStrategy = pick("tests", data.flags.testStrategy) ?? null;
+  state.review = pick("review", data.flags.review) ?? null;
+  for (const { key } of data.flags.ceremony) {
+    state.ceremony[key] = pick(key, data.flags.ceremonyValues) ?? state.ceremony[key];
+  }
+  const tailorable = new Set(data.stages.filter((stage) => !isInitialization(stage)).map((stage) => stage.slug));
+  const list = (key) => (params.get(key) ?? "").split(",").filter((slug) => tailorable.has(slug));
+  for (const slug of list("skip")) state.grid[slug] = false;
+  for (const slug of list("add")) state.grid[slug] = true;
+  return state;
 }
 
 /** Each required input a grid leaves unmade, in stage then consume order

@@ -274,6 +274,7 @@ import {
 import { questionsFileHasPendingPlanApproval } from "./aidlc-plan-approval-guard.ts";
 import { pendingPersonLinesPath } from "../tools/aidlc-record-core.ts";
 import { parkAnswersPlainNext } from "../tools/aidlc-state-upgrade.ts";
+import { takeRefusalStop } from "../tools/aidlc-refusal-streak.ts";
 
 const HOOK_NAME = "continue-workflow";
 
@@ -1713,6 +1714,10 @@ export async function run(input: string): Promise<number> {
   const workflow = enterHookWorkflow(projectDir, payloadSession);
   try {
     if (hookStandsOutside(workflow)) return allowStop();
+    // The guard group just ended this turn on the same refusal over and over
+    // (`continue: false`, aidlc-refusal-streak.ts): the person decides what
+    // comes next, so the stop is never carried on, in any run mode (#1344).
+    if (takeRefusalStop(projectDir, payloadSession)) return allowStop();
     return await stop(input, projectDir);
   } finally {
     workflow.restore();

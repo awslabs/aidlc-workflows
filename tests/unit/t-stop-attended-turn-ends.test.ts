@@ -1,4 +1,4 @@
-// covers: hook:aidlc-continue-workflow, subcommand:aidlc-orchestrate:next
+// covers: hook:aidlc-continue-workflow, subcommand:aidlc-orchestrate:next, function:takeRefusalStop
 //
 // Kiro CLI, both engines (measure-kiro-loops F2, two in each run): the agent
 // asked the person a question in its own words and ended its turn without
@@ -168,6 +168,78 @@ describe("t-stop-attended-turn-ends", () => {
       expect(stop(proj, shape, { AIDLC_UNATTENDED: "1" })).toContain("AI-DLC is carrying on with Requirements Analysis.");
     });
   }
+});
+
+// #1344: the guard group ends Claude Code's turn (`continue: false`) when the
+// agent tries the same refused call five times in a row. The Stop hook may run
+// after that stop; it must not carry the turn straight on with "AI-DLC is
+// carrying on", in a gated run or under Continue automatically, or the stop
+// would hand the agent back the loop it was stopped for. A helper's stop ends
+// only the helper, so the main agent's Stop stays as it was.
+describe("the same refusal over and over ends the turn, and the Stop hook does not carry it on", () => {
+  // A real check's refusal: a tool call that runs one of AI-DLC's hooks itself.
+  const REFUSED = "bun .claude/tools/aidlc.ts engine hook record-human-turn";
+
+  function refused(proj: string, agent?: string) {
+    const result = engine(proj, ["engine", "hook", "guard-tool-call"], JSON.stringify({
+      hook_event_name: "PreToolUse",
+      session_id: SESSION,
+      ...(agent ? { agent_id: agent } : {}),
+      tool_name: "Bash",
+      tool_input: { command: REFUSED },
+    }));
+    expect(result.status, result.out).toBe(2);
+    return JSON.parse(result.stdout) as {
+      continue?: boolean;
+      stopReason?: string;
+      hookSpecificOutput?: { permissionDecision?: string };
+    };
+  }
+
+  function fiveTimes(proj: string, agent?: string): void {
+    for (let i = 1; i < 5; i++) expect(refused(proj, agent).continue, `refusal ${i}`).toBeUndefined();
+    const fifth = refused(proj, agent);
+    expect(fifth.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(fifth.continue).toBe(false);
+    expect(fifth.stopReason).toContain("the same Bash call 5 times in a row");
+  }
+
+  const modes: Array<[string, boolean, NodeJS.ProcessEnv]> = [
+    ["a gated run", false, {}],
+    ["Continue automatically", true, {}],
+    ["a run nobody attends", false, { AIDLC_UNATTENDED: "1" }],
+  ];
+  for (const [mode, autonomous, extra] of modes) {
+    test(`${mode}: the Stop after the fifth refusal ends the turn in silence`, async () => {
+      const proj = project(autonomous);
+      await askedInProse(proj);
+      fiveTimes(proj);
+      expect(stop(proj, "claude", extra)).toBe("");
+    });
+  }
+
+  test("the stop is spent once: the next Stop under Continue automatically carries the work on as before", async () => {
+    const proj = project(true);
+    await askedInProse(proj);
+    fiveTimes(proj);
+    expect(stop(proj, "claude")).toBe("");
+    expect(stop(proj, "claude")).toContain("AI-DLC is carrying on with Requirements Analysis.");
+  });
+
+  test("the person's next message spends it too", async () => {
+    const proj = project(true);
+    await askedInProse(proj);
+    fiveTimes(proj);
+    await personSays(proj, "Do what the refusal says.");
+    expect(stop(proj, "claude")).toContain("AI-DLC is carrying on with Requirements Analysis.");
+  });
+
+  test("a helper's stop ends only the helper: the main agent's Stop under Continue automatically is unchanged", async () => {
+    const proj = project(true);
+    await askedInProse(proj);
+    fiveTimes(proj, "helper-1");
+    expect(stop(proj, "claude")).toContain("AI-DLC is carrying on with Requirements Analysis.");
+  });
 });
 
 // A landing settled by hand under Continue automatically keeps its line, with the landing commit and its undo, for the
