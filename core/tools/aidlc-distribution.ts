@@ -805,6 +805,15 @@ export function releaseBlocksCovering(
   return picked;
 }
 
+// Whether two marked parts hold the same lines, whatever order they stand in.
+// Line endings aside, every line counts, also a comment, a blank line and a
+// line twice: this asks whether anyone changed the part. ignoreEntries asks
+// another question, which paths a part ignores, so it leaves those out.
+export function sameLinesInAnyOrder(left: string, right: string): boolean {
+  const lines = (text: string): string => text.split(/\r?\n/).sort().join("\n");
+  return lines(left) === lines(right);
+}
+
 function ignoreEntries(text: string): string {
   return text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).sort().join("\n");
 }
