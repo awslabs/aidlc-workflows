@@ -14,7 +14,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statfsSync, statSync, unlinkSync, utimesSync } from "node:fs";
 import { join, sep } from "node:path";
-import { type FileIdentity, isReadOnlyEngineProbe, sameFileIdentity, writeFileAtomic } from "./aidlc-locks.ts";
+import { ATOMIC_TEMP_LEFT_MS, type FileIdentity, isReadOnlyEngineProbe, sameFileIdentity, writeFileAtomic } from "./aidlc-locks.ts";
 import { committedTextParts } from "./aidlc-review-manifest.ts";
 import { ensureWorkspaceEngineFolder, isRealFolder, realFolderChain, syncServiceHolding, WORKSPACE_ENGINE_DIR } from "./aidlc-runtime-paths.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
@@ -319,7 +319,7 @@ function sweep(folder: string, own: string): void {
     try {
       if (name === own) continue;
       if (name.endsWith(".tmp")) {
-        if (Date.now() - statSync(path).mtimeMs > 60_000) unlinkSync(path);
+        if (Date.now() - statSync(path).mtimeMs > ATOMIC_TEMP_LEFT_MS) unlinkSync(path);
         continue;
       }
       if (!name.endsWith(".txt")) continue;

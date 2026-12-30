@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from "node:path";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import {
+  atomicTempOf,
   acceptsSyncUploadLinks,
   hardLinkRefusal,
   knownActiveSpace,
@@ -1941,7 +1942,7 @@ function replaceAtomically(tmp: string, path: string): void {
 
 export function writeFileAtomic(path: string, data: string): void {
   refuseEngineObserverWrite("writeFileAtomic");
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const tmp = atomicTempOf(path);
   let fd: number | undefined;
   let ownsTmp = false;
   try {
@@ -1989,7 +1990,7 @@ function modeToKeep(path: string): number | undefined {
 export function writeBufferAtomic(path: string, data: Buffer | Uint8Array, options: { keepMode?: boolean } = {}): void {
   refuseEngineObserverWrite("writeBufferAtomic");
   const mode = options.keepMode ? modeToKeep(path) : undefined;
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const tmp = atomicTempOf(path);
   let fd: number | undefined;
   let ownsTmp = false;
   try {
@@ -2402,6 +2403,10 @@ export function readAtomicReplacedFileNoFollowOrThrow(
     }
   }
 }
+
+/** An older temp was left by a process that was stopped. Stays well above
+ *  ATOMIC_RENAME_RETRY_MS, for which a writer may still be at its rename. */
+export const ATOMIC_TEMP_LEFT_MS = 60_000;
 
 // The read boundary for FRAMEWORK-OWNED APPEND-ONLY files — audit shards.
 // Same open-once O_NOFOLLOW|O_NONBLOCK discipline as

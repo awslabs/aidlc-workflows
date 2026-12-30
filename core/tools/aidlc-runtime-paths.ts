@@ -1432,6 +1432,11 @@ const LEGACY_NAMES: ReadonlyMap<string, string> = new Map(
 
 const SETTLED_ENGINE_FOLDERS = new Set<string>();
 
+// The file beside `path` that a writer fills before it renames it over `path`: the one place that names it.
+export function atomicTempOf(path: string, writer = `${process.pid}.${randomUUID()}`): string {
+  return `${path}.${writer}.tmp`;
+}
+
 export function isRealFolder(path: string): boolean {
   try {
     const stat = lstatSync(path);
@@ -1465,7 +1470,7 @@ function copyOver(source: string, target: string): void {
   } catch {
     return;
   }
-  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  const temporary = atomicTempOf(target);
   try {
     copyFileSync(source, temporary);
     renameSync(temporary, target);
@@ -1517,7 +1522,7 @@ function moveEngineFile(from: string, to: string, root: string, newPlaceWins: bo
   } catch {
     // Copied below.
   }
-  const temporary = `${to}.${process.pid}.${randomUUID()}.tmp`;
+  const temporary = atomicTempOf(to);
   try {
     copyFileSync(from, temporary);
     renameSync(temporary, to);
