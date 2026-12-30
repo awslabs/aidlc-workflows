@@ -135,7 +135,7 @@ const covers = (entry: string, path: string): boolean => path === entry || path.
 // ---- What they mean, on the disk --------------------------------------------
 
 interface Named {
-  /** The folder whose own list reaches it, and its path below that folder. */
+  /** The folder whose own list reaches it, and its path below that folder: "" for all of it, which only "check it again" takes. */
   root: string;
   path: string;
   /** As the walk lists it: `<repo>\0<path>`. */
@@ -176,8 +176,8 @@ function realOf(path: string): string {
 }
 
 // A whole repo or checkout can be taken out of the work instead, by the command
-// that does it; null where that is no way on: the work's only repo, which the
-// command keeps, or one they want checked again.
+// that does it; null for the work's only repo, which that command keeps but
+// where the project's own folder can take its place (handleIntentRepos).
 function wholeOf(shown: string, instead: "remove-repo" | "remove-checkout" | null): string {
   if (shown === "") return "I can't leave out the whole project.";
   const line = `I can't leave out the whole of ${inertPath(shown)}.`;
@@ -198,12 +198,12 @@ function named(project: string, said: string, verb: Verb): Named {
   const checkouts = readRecordedSourceCheckouts(projectDir);
   const repos = intentRepos(projectDir);
   const place = (root: string, path: string, repo: string, prefix = "", shownRoot = repo): Named => {
-    if (path === "") stop(wholeOf(shownRoot, verb === "keep" ? null : prefix !== "" ? "remove-checkout" : repos.length > 1 ? "remove-repo" : null));
+    if (path === "" && verb === "leave-out") stop(wholeOf(shownRoot, prefix !== "" ? "remove-checkout" : repos.length > 1 ? "remove-repo" : null));
     const real = asOnDisk(root, path);
     const at = real ?? path;
     return {
       root, path: at, key: sourcePathKey(repo, `${prefix}${at}`), here: real !== null, shell: repo === "" || root === projectDir,
-      shown: inertPath(shownRoot === "" ? at : `${shownRoot}/${at}`),
+      shown: at === "" ? inertPath(shownRoot) || "the whole project" : inertPath(shownRoot === "" ? at : `${shownRoot}/${at}`),
     };
   };
   // A recorded checkout by the name the walk lists it under, a repo by its own.
@@ -214,7 +214,9 @@ function named(project: string, said: string, verb: Verb): Named {
     : !isAbsolute(given) && repos.includes(head)
       ? join(repoDir(projectDir, head), given.slice(head.length + 1))
       : resolve(projectDir, given);
-  const inCheckout = checkouts.map((checkout) => ({ checkout, rel: below(checkout.real, full) })).find(({ rel }) => rel !== null);
+  // By its real place or as it was recorded, which differ in a project opened through a link.
+  const inCheckout = checkouts.map((checkout) => ({ checkout, rel: below(checkout.real, full) ?? below(resolve(projectDir, checkout.path), full) }))
+    .find(({ rel }) => rel !== null);
   if (inCheckout !== undefined) {
     const { checkout, rel } = inCheckout;
     return place(checkout.real, rel as string, "", `${sourceCheckoutListingRel(checkout.label)}/`, posix(checkout.path).replace(/\/+$/, ""));
@@ -257,8 +259,27 @@ function readList(at: Named, file: string, verb: Verb): { text: string | null; p
 
 type Verb = "leave-out" | "keep";
 
+// All of a repo, a checkout or the project is to be checked again: what the lists
+// in it leave out is named, all of it and as the command takes it on a yes, and
+// asked about, as the lists are the team's.
+function wholeAgain(projectDir: string, at: Named): string {
+  const own = resolve(projectDir);
+  const project = at.root === own;
+  const inside = project ? [...intentRepos(projectDir), ...readRecordedSourceCheckouts(projectDir).map(({ path }) => path)] : [];
+  const roots = new Map([at, ...inside.map((said) => named(projectDir, said, "keep"))].map((each) => [each.root, each]));
+  const left = [...roots.values()].flatMap((each) => {
+    const { paths, excludes } = readList(each, sourceKeyRegistryFiles(projectDir, [`${each.key}${LIST}`])[0] ?? LIST, "keep");
+    return excludes.filter((entry) => !paths.some((path) => covers(path, entry))).sort()
+      .map((entry) => `${each.root === own ? "" : `${each.shown}/`}${inertPath(entry)}`);
+  });
+  if (left.length === 0) return `${project ? "The whole project" : at.shown} is checked already.`;
+  const [which, are, them] = left.length === 1 ? [left[0], "is", "it"] : [`${left.slice(0, -1).join(", ")} and ${left.at(-1)}`, "are", "them"];
+  return `${which} ${are} left out. Do you want ${them} checked again?`;
+}
+
 /** Writes what they said into the list; the one line for the person. */
 function change(projectDir: string, verb: Verb, at: Named): { line: string; wrote: boolean } {
+  if (at.path === "") return { line: wholeAgain(projectDir, at), wrote: false };
   const file = sourceKeyRegistryFiles(projectDir, [at.key])[0] ?? LIST;
   const { shown } = at;
   const { text, paths, excludes } = readList(at, file, verb);

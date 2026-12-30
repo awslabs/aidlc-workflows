@@ -251,7 +251,6 @@ describe("a folder the person leaves out", () => {
     writeFileSync(registry, JSON.stringify(entries));
     const repos = (): string[] => [...new Set([...workspaceSourceState(root)?.listing.keys() ?? []].map((key) => key.slice(0, key.indexOf("\0"))))];
     expect(repos()).toContain("api");
-    expect(keep(root, "api").text).not.toContain("not part of this work");
     takenOutOnAYes(root, leaveOut(root, "api"), "api", "remove-repo");
     expect(repos()).not.toContain("api");
     expect(repos()).toContain("web");
@@ -282,6 +281,18 @@ describe("a folder the person leaves out", () => {
     expect(existsSync(join(root, LIST))).toBe(false);
     expect(counted(root)).not.toContain("feature@checkout/data/cache/a.bin");
     expect(counted(root)).toContain("data/cache/a.bin");
+    expect(keep(root, "feature@checkout").text.trim()).toBe(".claude/worktrees/feature/data/cache is left out. Do you want it checked again?");
+    const asked = keep(root, ".").text.trim();
+    expect(asked).toBe(".claude/worktrees/feature/data/cache is left out. Do you want it checked again?");
+    // The path the line names is one the command takes, also where the project was opened through a link.
+    const aside = realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-")));
+    created.push(aside);
+    symlinkSync(root, join(aside, "project"), "junction");
+    const [path] = asked.split(" is left out");
+    expect(keep(join(aside, "project"), path).text.trim()).toBe(".claude/worktrees/feature/data/cache is checked again from now on. I took it out of " +
+      ".claude/worktrees/feature/.aidlc-source-paths.json.");
+    expect(leaveOut(root, path).code).toBe(0);
+    expect(keep(root, path).text).toContain(".claude/worktrees/feature/data/cache is checked again from now on.");
     takenOutOnAYes(root, leaveOut(root, "feature@checkout"), ".claude/worktrees/feature", "remove-checkout");
     expect(counted(root).filter((path) => path.startsWith("feature@checkout/"))).toEqual([]);
     expect(existsSync(join(checkout, "src", "main.ts"))).toBe(true);
@@ -353,6 +364,66 @@ describe("a folder the person wants checked again", () => {
     const root = project({ [LIST]: body });
     expect(keep(root, "data/cache").text.trim()).toBe("data/cache is left out because the list names data. Do you want all of data checked again?");
     expect(list(root)).toBe(body);
+  });
+});
+
+/** Two repositories recorded with the work, each with a list of its own where one is given. */
+function repositories(lists: Readonly<Record<string, unknown>>): string {
+  const files = Object.fromEntries(Object.entries(lists).map(([path, body]) => [`${path}${LIST}`, typeof body === "string" ? body : JSON.stringify(body)]));
+  const root = project({ "api/main.ts": "export const api = 1;\n", "web/main.ts": "export const web = 1;\n", ...files });
+  const registry = join(root, "aidlc", "spaces", "default", "intents", "intents.json");
+  const entries = JSON.parse(readFileSync(registry, "utf-8"));
+  entries[0].repos = ["api", "web"];
+  writeFileSync(registry, JSON.stringify(entries));
+  return root;
+}
+
+describe("all of a repository, or of the project, is to be checked again", () => {
+  const exclude = (...paths: string[]): unknown => ({ version: 1, paths: [], exclude: paths });
+
+  test("15. what its list leaves out is named and asked about, nothing is written, and a yes takes each path the line names", () => {
+    const root = repositories({ "api/": exclude("old", "data/cache"), "web/": exclude("dump") });
+    const before = readFileSync(join(root, "api", LIST), "utf-8");
+    const asked = keep(root, "api");
+    expect(asked.code, asked.text).toBe(0);
+    expect(asked.text.trim()).toBe("api/data/cache and api/old are left out. Do you want them checked again?");
+    expect(readFileSync(join(root, "api", LIST), "utf-8")).toBe(before);
+    // The command is handed the very words of the line.
+    const [cache, old] = asked.text.split(" are left out")[0].split(" and ");
+    expect(keep(root, cache).text.trim()).toBe("api/data/cache is checked again from now on. I took it out of api/.aidlc-source-paths.json.");
+    expect(keep(root, "api").text.trim()).toBe("api/old is left out. Do you want it checked again?");
+    expect(keep(root, old).code).toBe(0);
+    expect(keep(root, "api").text.trim()).toBe("api is checked already.");
+  });
+
+  test("15b. nothing in it is left out: no list, an empty one, or an entry its own paths list overrules", () => {
+    const root = repositories({ "api/": { version: 1, paths: ["data"], exclude: ["data", "data/cache"] } });
+    for (const repo of ["api", "web"]) expect(keep(root, repo).text.trim()).toBe(`${repo} is checked already.`);
+    writeFileSync(join(root, "web", LIST), JSON.stringify(exclude()));
+    expect(keep(root, "web").text.trim()).toBe("web is checked already.");
+    expect(keep(root, ".").text.trim()).toBe("The whole project is checked already.");
+    expect(existsSync(join(root, LIST))).toBe(false);
+  });
+
+  test("15c. the whole project: its own list and that of each repository in it", () => {
+    const root = repositories({ "": exclude("notes.bin"), "api/": exclude("data/cache", "old") });
+    expect(keep(root, ".").text.trim()).toBe("notes.bin, api/data/cache and api/old are left out. Do you want them checked again?");
+    const alone = project({ [LIST]: JSON.stringify(exclude("data/cache")) });
+    expect(keep(alone, ".").text.trim()).toBe("data/cache is left out. Do you want it checked again?");
+    expect(keep(alone, "data/cache").code).toBe(0);
+    expect(keep(alone, ".").text.trim()).toBe("The whole project is checked already.");
+  });
+
+  test("15d. a list that cannot be used: the line says what is wrong in it, and it stays as it is", () => {
+    const root = repositories({ "api/": "{" });
+    for (const said of ["api", "."]) {
+      const { code, text } = keep(root, said);
+      expect(code, text).toBe(1);
+      expect(text).toMatch(/^I left api\/\.aidlc-source-paths\.json as it is, because .+\. Once that is put right I can have api checked again\.$/m);
+    }
+    expect(readFileSync(join(root, "api", LIST), "utf-8")).toBe("{");
+    const alone = project({ [LIST]: "{" });
+    expect(keep(alone, ".").text).toContain("Once that is put right I can have the whole project checked again.");
   });
 });
 
