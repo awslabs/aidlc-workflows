@@ -3677,11 +3677,16 @@ describe("t314 multi-unit source attribution", () => {
     expect(refused.out).toContain("5 changes made during Code Generation that no Unit's review covers");
     expect(refused.out).toContain("apps/web/.jest-cache/haste-map-abc");
     expect(refused.out).toContain(NOT_SOURCE);
+    // The agent's step on a yes stands beside the refusal, not in it.
+    const { error, offer_note: step } = JSON.parse(refused.out.trim().split("\n").at(-1) ?? "") as { error: string; offer_note: string };
+    expect(error).not.toContain("leave-out");
+    expect(step).toContain(" engine source leave-out <path> --message <id>`");
     // Nobody to say so: the words such a run read before.
     const nobody = guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], { AIDLC_UNATTENDED: "1" });
     expect(nobody.rc).toBe(1);
     expect(nobody.out).toContain("a change nobody meant is undone; a path that is not source (a tool's cache, a build output, a folder that is not this " +
       'project\'s code) is left out of the source checks by naming it under \\"exclude\\" in .aidlc-source-paths.json.');
+    expect(nobody.out).not.toContain("offer_note");
     expect(refused.out).not.toContain("aidlc-log.ts");
     expect(refused.out).not.toContain("RFC");
     const requests = reviewRequestCount(proj);

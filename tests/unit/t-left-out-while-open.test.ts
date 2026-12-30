@@ -312,16 +312,20 @@ describe("a project over the size when the work began", () => {
     const project = overTheSize("strict");
     const said = run(NOW, project, "aidlc-orchestrate.ts", ["next", "--project-dir", project]).text;
     expect(said).toContain("I can't ask you to approve the plan yet. Your project is set to have its files checked before a build, " +
-      "and there are more of them than AI-DLC can check (250,000 files or 4 GB). Most of what it met is in data/cache (");
+      "and there are more of them than AI-DLC can check (250,000 files and folders or 4 GB). Most of what it met is in data/cache (");
     expect(said).toContain("If that folder is not your code, I can leave it out; what changes in it is then no longer checked or reviewed. " +
       "If you want the plan built anyway, say so, and it is recorded as your approval with no check of the project's files.");
     expect(offeredAnyway(project)).toBe(true);
     // Work without Units: nothing is started over at the end, so nothing is said of it.
     expect(said).not.toContain("start it over");
     expect(said).not.toMatch(/workspace source cannot be bound|challenge was minted|exclude list|budget-/);
+    // The agent's step on a yes comes in a field of its own, with the path in it, and is no part of what they read.
+    const { message, offer_note: note } = JSON.parse(said) as { message: string; offer_note: string };
+    expect(message).not.toMatch(/`|leave-out|--message/);
+    expect(note).toMatch(/^If the person says that the folder is not their code, run `.* engine source leave-out data\/cache --message <id>`, then run next\.$/);
   });
 
-  const WHY = "there are more of them than AI-DLC can check (250,000 files or 4 GB). Most of what it met is in data/cache (";
+  const WHY = "there are more of them than AI-DLC can check (250,000 files and folders or 4 GB). Most of what it met is in data/cache (";
   const LEAVE = "If that folder is not your code, I can leave it out; what changes in it is then no longer checked or reviewed.";
   const ANYWAY = "If you want the plan built anyway, say so, and it is recorded as your approval with no check of the project's files.";
   const BY_HAND = "Repair the source boundary: add the offending path to the exclude list in .aidlc-source-paths.json, declare real source " +
@@ -364,7 +368,10 @@ describe("a project over the size when the work began", () => {
 
   test("relaxed: as the build starts they are told once, with the offer, and a no is not asked again", () => {
     const project = grown(approved("relaxed", { release: NOW, files: DATA }));
-    expect(begins(NOW, project)).toContain(`Building without a check of the project's files: ${WHY}`);
+    const begun = JSON.parse(begins(NOW, project)) as { change_notices: string[]; offer_note?: string };
+    expect(begun.change_notices.join("\n")).toContain(`Building without a check of the project's files: ${WHY}`);
+    expect(begun.change_notices.join("\n")).not.toContain("leave-out");
+    expect(begun.offer_note).toMatch(/ engine source leave-out <path> --message <id>`/);
     const [receipt] = lib.readPlanApprovalReceipts(project);
     expect(receipt.receipt).toMatchObject({ status: "generation", certifiedSourceSha256: lib.UNBINDABLE_FINGERPRINT });
     // Another plan of the same work, approved and not built yet.
@@ -374,6 +381,7 @@ describe("a project over the size when the work began", () => {
     const again = begins(NOW, project);
     expect(again).toContain("Building without a check of the project's files: they could not all be read (reason: budget-entries; ");
     expect(again).not.toContain("tell me and I'll leave it out");
+    expect(JSON.parse(again)).not.toHaveProperty("offer_note");
   });
 
   test("strict: doctor and the fingerprint command name the folder and who decides", () => {

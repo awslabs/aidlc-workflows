@@ -16,7 +16,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkS
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { intentRepos, lastWorkspaceSourceFailure, workspaceSourceState } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { withAgentNotes } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import { buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
+import * as words from "../../dist/claude/.claude/tools/aidlc-source-words.ts";
 import { cleanupTestProject, createTestProject, resetAidlcEnv, seededStateFile } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -65,7 +67,7 @@ function unread(root: string, code: string): ReturnType<typeof unreadSource> {
 }
 const command = (path: string): string => `source leave-out ${path} --message <id>\`, then run next.`;
 
-const MORE = "there are more of them than AI-DLC can check (250,000 files or 4 GB)";
+const MORE = "there are more of them than AI-DLC can check (250,000 files and folders or 4 GB)";
 
 describe("the size is the matter: the folder most of it is in", () => {
   test("too many files, in one folder", () => {
@@ -223,14 +225,14 @@ describe("one file or link is the matter: that one", () => {
     put(outside, "in/big.ts", "");
     truncateSync(join(outside, "in/big.ts"), 65 * 1024 * 1024);
     const found = unread(project((root) => link(root, "lib/shared", outside)), "source-only-budget");
-    expect(found).toMatchObject({ why: "a link in the project leads to more files than AI-DLC can check there (10,000 files or 64 MB)", path: "lib/shared", kind: "link" });
+    expect(found).toMatchObject({ why: "a link in the project leads to more files than AI-DLC can check there (10,000 files or 64 MB): lib/shared", path: "lib/shared", kind: "link" });
     expect(found?.repair).toStartWith("If the person says that the path is not their code, run `");
     expect(found?.repair).toEndWith(command("lib/shared"));
   });
 
   test.skipIf(WINDOWS)("a link that leads in a circle", () => {
     const found = unread(project((root) => symlinkSync("a", join(root, "a"))), "symlink-loop");
-    expect(found).toMatchObject({ why: "a link in the project leads in a circle", path: "a", kind: "link" });
+    expect(found).toMatchObject({ why: "a link in the project leads in a circle: a", path: "a", kind: "link" });
   });
 
   test.skipIf(WINDOWS || ROOT)("a folder or a file that cannot be read, and a link to one", () => {
@@ -242,7 +244,7 @@ describe("one file or link is the matter: that one", () => {
       put(root, "data/locked/a.bin");
       lock(join(root, "data/locked"));
     }), "unreadable");
-    expect(dir).toMatchObject({ why: "one of them can't be read", path: "data/locked", kind: "path" });
+    expect(dir).toMatchObject({ why: "one of them can't be read: data/locked", path: "data/locked", kind: "path" });
     const file = unread(project((root) => {
       put(root, "key.txt");
       lock(join(root, "key.txt"));
@@ -252,7 +254,7 @@ describe("one file or link is the matter: that one", () => {
     put(outside, "t/a.ts");
     lock(join(outside, "t"));
     const linked = unread(project((root) => link(root, "shared", join(outside, "t"))), "unreadable");
-    expect(linked).toMatchObject({ why: "one of them can't be read", path: "shared", kind: "link" });
+    expect(linked).toMatchObject({ why: "one of them can't be read: shared", path: "shared", kind: "link" });
   });
 
   test("a name with a space or a quote in it is one word of the command", () => {
@@ -332,14 +334,14 @@ describe("leaving a path out would mend nothing: nothing is offered", () => {
 
 describe("the lines, as each place puts them together", () => {
   const big = { why: `${MORE}. Most of what it met is in data/cache (60 files)`, path: "data/cache", kind: "folder", repair: "run it" } as const;
-  const one = { why: "one of them can't be read", path: "key.txt", kind: "path", repair: "run it" } as const;
+  const one = { why: "one of them can't be read: key.txt", path: "key.txt", kind: "path", repair: "run it" } as const;
   const BUILD_ANYWAY = "If you want the plan built anyway, say so, and it is recorded as your approval with no check of the project's files.";
 
   test("the plan question, with and without what they should know first", () => {
     expect(planSourceOffer("I can't yet:", big, null)).toBe(`I can't yet: ${big.why}. If that folder is not your code, I can leave it out; ` +
       `what changes in it is then no longer checked or reviewed. ${BUILD_ANYWAY}`);
-    expect(planSourceOffer("I can't yet:", one, "One thing first: this.")).toBe("I can't yet: one of them can't be read. If it is not your code, " +
-      `I can leave it out, or you can put it right; doctor names it. One thing first: this. ${BUILD_ANYWAY}`);
+    expect(planSourceOffer("I can't yet:", one, "One thing first: this.")).toBe("I can't yet: one of them can't be read: key.txt. If it is not your code, " +
+      `I can leave it out, or you can put it right. One thing first: this. ${BUILD_ANYWAY}`);
     expect(planSourceOffer("I can't yet:", null, null)).toBeNull();
   });
 
@@ -350,13 +352,58 @@ describe("the lines, as each place puts them together", () => {
   test("a build that starts without the check", () => {
     expect(buildSourceOffer(big)).toBe(`Building without a check of the project's files: ${big.why}. If that folder is not your code, tell me ` +
       "and I'll leave it out, so they can be checked from then on.");
-    expect(buildSourceOffer(one)).toContain("one of them can't be read. If it is not your code, tell me");
+    expect(buildSourceOffer(one)).toContain("one of them can't be read: key.txt. If it is not your code, tell me");
   });
 
   test("doctor, whose row names the path before it", () => {
     expect(doctorSourceOffer(big)).toBe("If data/cache is not your code, ask the assistant in chat to leave it out.");
     expect(doctorSourceOffer({ ...one, path: "shared", kind: "link" }))
       .toBe("If shared is not your code, ask the assistant in chat to leave it out, or remove the link.");
+  });
+});
+
+describe("the agent's step on a yes comes beside every line that offers it, and in none of them", () => {
+  const big = { why: `${MORE}. Most of what it met is in data/cache (60 files)`, path: "data/cache", kind: "folder", repair: "run it" } as const;
+  const one = { why: "one of them can't be read: key.txt", path: "key.txt", kind: "path", repair: "run it" } as const;
+  const here = { unattended: false, unreadNow: true };
+  const cannot = { code: "budget-entries", detail: "", path: "data" } as const;
+  const LINES: [string, string | null][] = [
+    ["the plan question, a folder", planSourceOffer("I can't yet:", big, null)],
+    ["the plan question, a file that cannot be read", planSourceOffer("I can't yet:", one, null)],
+    ["the start of a build", buildSourceOffer(big)],
+    ["a changed path at the end of a stage", words.notSourceLine({ list: ".aidlc-source-paths.json", lastOfThree: true })],
+    ["the choice to redo an approved stage", words.keepApprovalLine(here)],
+    ["an approved stage whose files cannot be read", words.approvedUnreadRepair({ stage: "code-generation", jump: "/aidlc --stage code-generation", cost: "", ...here })],
+    ["the end of a stage whose files cannot be read", words.unreadBoundaryStep(words.unreadStageEnd(cannot, ".", false))],
+  ];
+  const NOTE = /^When the person says that what is named here is not their code, run `[^`]+ engine source leave-out <path> --message <id>` with the message they said it in/;
+
+  test.each(LINES)("%s", (_where, line) => {
+    expect(line).not.toBeNull();
+    expect(line).not.toMatch(/leave-out|--message/);
+    expect(words.offerStep(line as string)).toMatch(NOTE);
+    // As a step of the engine carries it: beside the line, whichever field the line is in.
+    for (const directive of [
+      { kind: "error", message: line }, { kind: "run-stage", change_notices: [line] },
+      { kind: "ask", question: "How do you want to go on?", choices: [{ label: "Redo it", detail: line }] },
+    ]) {
+      const sent = withAgentNotes(directive, "bun x/aidlc-orchestrate.ts") as { offer_note?: string };
+      expect(sent.offer_note, JSON.stringify(directive)).toMatch(NOTE);
+    }
+  });
+
+  test("a step that knows the path keeps the command for that path", () => {
+    expect(withAgentNotes({ kind: "error", message: LINES[0][1], offer_note: "for data/cache" }, "bun x/aidlc-orchestrate.ts")).toMatchObject({ offer_note: "for data/cache" });
+  });
+
+  test("a line that offers nothing brings no step", () => {
+    for (const line of [
+      "Repair .aidlc-source-paths.json or the workspace source boundary.", "data/cache is left out from now on: what changes in it is no longer checked or reviewed.",
+      words.unreadBoundaryStep(words.unreadStageEnd(cannot, ".", true)), words.keepApprovalLine({ unattended: true, unreadNow: true }),
+    ]) {
+      expect(words.offerStep(line), line).toBeNull();
+      expect(withAgentNotes({ kind: "error", message: line }, "bun x/aidlc-orchestrate.ts")).not.toHaveProperty("offer_note");
+    }
   });
 });
 

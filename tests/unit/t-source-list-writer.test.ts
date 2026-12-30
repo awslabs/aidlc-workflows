@@ -78,6 +78,21 @@ const leftOutLine = (where: string): string => `data/cache is left out from now 
   "Tell me when you want it checked again.";
 /** In a project with no git, where there is no team to get the file by a commit. */
 const LEFT_OUT = leftOutLine("I wrote this in .aidlc-source-paths.json.");
+/**
+ * What the command prints where it asks the person: their line, and apart from it
+ * the agent's step on a yes, so that no command stands in what they read.
+ */
+function asks(said: Said, question: string): string {
+  const [line, note, ...more] = said.text.trim().split("\n");
+  expect(line).toBe(question);
+  expect(line).not.toMatch(/`|source keep|--message/);
+  expect(more).toEqual([]);
+  const step = JSON.parse(note) as { offer_note: string };
+  expect(Object.keys(step)).toEqual(["offer_note"]);
+  return step.offer_note;
+}
+/** The one path the step names, as the agent's shell hands it over. */
+const keeps = (step: string): string | undefined => /^On a yes run `.* engine source keep (.+) --message <id>` with the message they said it in, then run next\.$/.exec(step)?.[1];
 const LEFT_OUT_IN_GIT = leftOutLine("I wrote this in .aidlc-source-paths.json, which your team gets when you commit it.");
 const CHECKED = "data/cache is checked again from now on. I took it out of .aidlc-source-paths.json.";
 
@@ -146,6 +161,18 @@ describe("a folder the person leaves out", () => {
     expect(leaveOut(root, "data/notes.md").text).toContain("data/notes.md is left out from now on: what changes in it");
     expect(JSON.parse(list(root)).exclude).toEqual(["old scans", "data/notes.md"]);
     expect(counted(root)).toEqual(["data/cache/a.bin", "data/cache/b.bin", "src/main.ts"]);
+  });
+
+  // The person named one folder of two words, or three in one breath: the command never takes a part of it.
+  test.each(["leave-out", "keep"])("2d. more than one word of a path handed to %s: refused to the agent with the one step, and nothing is written", (verb) => {
+    const root = project({ "old/a.bin": "a\n", "old scans/b.bin": "b\n", ...(verb === "keep" ? { [LIST]: '{"version":1,"exclude":["old"]}' } : {}) });
+    const before = counted(root);
+    const said = engine(root, ["source", verb, "old", "scans", "--message", says(root, "old scans is not our code")]);
+    expect(said.code, said.text).toBe(1);
+    expect(said.text.trim()).toBe(`source ${verb} takes one path, in quotes where it holds a space, and more than one word was handed over; nothing was ` +
+      "written. Run it again with the path in quotes, or once for each path they named.");
+    expect(counted(root)).toEqual(before);
+    expect(existsSync(join(root, LIST))).toBe(verb === "keep");
   });
 
   test("3. something in it the team registered stays checked, and the line says so", () => {
@@ -233,12 +260,10 @@ describe("a folder the person leaves out", () => {
 
   /** The offer about a whole repo or checkout, then what the agent runs on a yes, as the line gives it. */
   function takenOutOnAYes(root: string, said: Said, shown: string, verb: string): void {
-    const [offer, step, ...more] = said.text.trim().split("\n");
     expect(said.code, said.text).toBe(1);
-    expect(offer).toBe(`I can't leave out the whole of ${shown}. If ${shown} is not part of this work, tell me and I'll take it out of the work.`);
+    const step = asks(said, `I can't leave out the whole of ${shown}. If ${shown} is not part of this work, tell me and I'll take it out of the work.`);
     const command = /^On a yes run `.* engine intent (\S+) (.+)`, then run next\.$/.exec(step);
     expect(command?.slice(1), said.text).toEqual([verb, shown]);
-    expect(more).toEqual([]);
     const taken = engine(root, ["intent", verb, shown, "--project-dir", root]);
     expect(taken.code, taken.text).toBe(0);
   }
@@ -281,9 +306,9 @@ describe("a folder the person leaves out", () => {
     expect(existsSync(join(root, LIST))).toBe(false);
     expect(counted(root)).not.toContain("feature@checkout/data/cache/a.bin");
     expect(counted(root)).toContain("data/cache/a.bin");
-    expect(keep(root, "feature@checkout").text.trim()).toBe(".claude/worktrees/feature/data/cache is left out. Do you want it checked again?");
-    const asked = keep(root, ".").text.trim();
-    expect(asked).toBe(".claude/worktrees/feature/data/cache is left out. Do you want it checked again?");
+    expect(keeps(asks(keep(root, "feature@checkout"), ".claude/worktrees/feature/data/cache is left out. Do you want it checked again?")))
+      .toBe(".claude/worktrees/feature/data/cache");
+    const asked = keeps(asks(keep(root, "."), ".claude/worktrees/feature/data/cache is left out. Do you want it checked again?")) as string;
     // The path the line names is one the command takes, also where the project was opened through a link.
     const aside = realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-")));
     created.push(aside);
@@ -344,6 +369,12 @@ describe("a folder the person wants checked again", () => {
     expect(keep(root, folder).text.trim()).toBe(`${folder} is not checked: ${why}`);
     expect(leaveOut(root, folder).text.trim()).toBe(`${folder} is already left out.`);
     expect(existsSync(join(root, LIST))).toBe(false);
+    // The same with an entry in the list, as the guide once told people to write one: it goes, and the folder is still not called checked.
+    put(root, LIST, `{"version":1,"exclude":["${folder}"]}\n`);
+    expect(keep(root, ".").text.trim()).toBe("Nothing is left out by the list but what AI-DLC leaves out by itself.");
+    expect(keep(root, folder).text.trim()).toBe(`I took ${folder} out of .aidlc-source-paths.json. ${folder} is not checked: ${why}`);
+    expect(list(root)).toBe('{"version":1,"exclude":[]}\n');
+    expect(counted(root).filter((path) => path.startsWith(`${folder}/`))).toEqual([]);
   });
 
   test("10d. a folder of those names where it is the person's code: checked, and left out on their word", () => {
@@ -362,7 +393,7 @@ describe("a folder the person wants checked again", () => {
   test("11. a wider entry leaves it out: the person is asked about the wider folder, and nothing is written", () => {
     const body = '{"version":1,"exclude":["data"]}\n';
     const root = project({ [LIST]: body });
-    expect(keep(root, "data/cache").text.trim()).toBe("data/cache is left out because the list names data. Do you want all of data checked again?");
+    expect(keeps(asks(keep(root, "data/cache"), "data/cache is left out because the list names data. Do you want all of data checked again?"))).toBe("data");
     expect(list(root)).toBe(body);
   });
 });
@@ -386,32 +417,33 @@ describe("all of a repository, or of the project, is to be checked again", () =>
     const before = readFileSync(join(root, "api", LIST), "utf-8");
     const asked = keep(root, "api");
     expect(asked.code, asked.text).toBe(0);
-    expect(asked.text.trim()).toBe("api/data/cache and api/old are left out. Do you want them checked again?");
+    const step = asks(asked, "api/data/cache and api/old are left out. Do you want them checked again?");
+    expect(step).toMatch(/^On a yes run `.* engine source keep <path> --message <id>` once for each path the question names, in quotes where it holds a space, with the message they said it in, then run next\.$/);
     expect(readFileSync(join(root, "api", LIST), "utf-8")).toBe(before);
     // The command is handed the very words of the line.
     const [cache, old] = asked.text.split(" are left out")[0].split(" and ");
     expect(keep(root, cache).text.trim()).toBe("api/data/cache is checked again from now on. I took it out of api/.aidlc-source-paths.json.");
-    expect(keep(root, "api").text.trim()).toBe("api/old is left out. Do you want it checked again?");
+    expect(keeps(asks(keep(root, "api"), "api/old is left out. Do you want it checked again?"))).toBe("api/old");
     expect(keep(root, old).code).toBe(0);
-    expect(keep(root, "api").text.trim()).toBe("api is checked already.");
+    expect(keep(root, "api").text.trim()).toBe("Nothing in api is left out by the list.");
   });
 
   test("15b. nothing in it is left out: no list, an empty one, or an entry its own paths list overrules", () => {
     const root = repositories({ "api/": { version: 1, paths: ["data"], exclude: ["data", "data/cache"] } });
-    for (const repo of ["api", "web"]) expect(keep(root, repo).text.trim()).toBe(`${repo} is checked already.`);
+    for (const repo of ["api", "web"]) expect(keep(root, repo).text.trim()).toBe(`Nothing in ${repo} is left out by the list.`);
     writeFileSync(join(root, "web", LIST), JSON.stringify(exclude()));
-    expect(keep(root, "web").text.trim()).toBe("web is checked already.");
-    expect(keep(root, ".").text.trim()).toBe("The whole project is checked already.");
+    expect(keep(root, "web").text.trim()).toBe("Nothing in web is left out by the list.");
+    expect(keep(root, ".").text.trim()).toBe("Nothing is left out by the list.");
     expect(existsSync(join(root, LIST))).toBe(false);
   });
 
   test("15c. the whole project: its own list and that of each repository in it", () => {
     const root = repositories({ "": exclude("notes.bin"), "api/": exclude("data/cache", "old") });
-    expect(keep(root, ".").text.trim()).toBe("notes.bin, api/data/cache and api/old are left out. Do you want them checked again?");
+    asks(keep(root, "."), "notes.bin, api/data/cache and api/old are left out. Do you want them checked again?");
     const alone = project({ [LIST]: JSON.stringify(exclude("data/cache")) });
-    expect(keep(alone, ".").text.trim()).toBe("data/cache is left out. Do you want it checked again?");
+    expect(keeps(asks(keep(alone, "."), "data/cache is left out. Do you want it checked again?"))).toBe("data/cache");
     expect(keep(alone, "data/cache").code).toBe(0);
-    expect(keep(alone, ".").text.trim()).toBe("The whole project is checked already.");
+    expect(keep(alone, ".").text.trim()).toBe("Nothing is left out by the list.");
   });
 
   test("15d. a list that cannot be used: the line says what is wrong in it, and it stays as it is", () => {

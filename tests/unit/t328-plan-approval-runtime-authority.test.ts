@@ -1705,7 +1705,7 @@ describe("t328 decision refuses a challenge no answer could ever accept", () => 
     expect(refused.exitCode).not.toBe(0);
     const stderr = refused.stderr!.toString();
     expect(stderr).toContain("I couldn't record your approval yet. Your project is set to have its files checked before a build, and there are more of them " +
-      "than AI-DLC can check (250,000 files or 4 GB). Most of what it met is in data/cache (200 files). If that folder is not your code, I can leave it out");
+      "than AI-DLC can check (250,000 files and folders or 4 GB). Most of what it met is in data/cache (200 files). If that folder is not your code, I can leave it out");
     const typed = JSON.parse(stderr.split("\n").find((line) => line.includes('"remedies"'))!) as { remedies: Array<{ requiresHuman: boolean; action: string }> };
     expect(typed.remedies[0].requiresHuman).toBe(true);
     expect(typed.remedies[0].action).toContain(" engine source leave-out data/cache --message ");
