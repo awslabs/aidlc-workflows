@@ -246,7 +246,7 @@ absent, malformed, or cyclic block omits the node entirely
 dependencies are satisfied by prior levels, so a batch's Units have no edge
 between them and can fan out together.
 
-The five **per-Unit** Construction stages each
+The six **per-Unit** Construction stages each
 declaring `for_each: unit-of-work` in its frontmatter:
 
 For human team ownership, delivery planning can combine
@@ -263,6 +263,7 @@ uses the checkpoint-enabled or legacy path selected by its recorded state.
 | `nfr-design` | once per Unit |
 | `infrastructure-design` | once per Unit |
 | `code-generation` | once per Unit |
+| `code-review` | once per Unit |
 
 For the four design stages the per-Unit coverage is further **kind-filtered**:
 each Unit's `kind` (tagged in the 2.7 edge block) selects, via the stage's

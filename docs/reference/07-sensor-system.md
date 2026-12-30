@@ -214,7 +214,7 @@ compile. On a native install the six shipped sensors run their bundled worker
 by id, so editing their `command` changes nothing. Recompile after any sensor
 edit.
 
-### Per-stage sensor matrix (33 framework stages)
+### Per-stage sensor matrix (34 framework stages)
 
 | Stages | `sensors:` |
 |---|---|
@@ -226,6 +226,7 @@ edit.
 | `ci-pipeline` | `[required-sections, upstream-coverage, linter, type-check]` |
 | 4 per-Unit construction-design stages (`functional-design`, `infrastructure-design`, `nfr-design`, `nfr-requirements`) | `[required-sections, upstream-coverage, linter, type-check, traceability]` |
 | `code-generation` | `[required-sections, traceability]` (`linter` and `type-check` not imported: they ran on every file write and nothing read their results) |
+| `code-review` | `[required-sections]` |
 
 `traceability` runs at the gate (`fire_on: gate`), on each stage's finished
 tables. Requirements Analysis imports no check for its own

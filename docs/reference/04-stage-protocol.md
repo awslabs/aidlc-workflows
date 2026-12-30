@@ -1060,7 +1060,7 @@ and problem complexity.
 | refactor | Minimal | Minimal | 10 | Targeted |
 | infra | Standard | Standard | ~15 | Infra-focused |
 | security-patch | Minimal | Minimal | ~10 | Security-focused |
-| classic | Standard | Standard | 18 | The implicit default: no Ideation, Inception and Construction through Build and Test, no CI Pipeline or Operation |
+| classic | Standard | Standard | 18 | The implicit default: no Ideation, Inception and Construction through Build and Test, no Code Review, CI Pipeline or Operation |
 | workshop | Standard | Minimal | 26 | Facilitated lifecycle with teaching test floor |
 | express | Minimal | Minimal | 10 | Requirements to conditional deploy, reviewers disabled |
 

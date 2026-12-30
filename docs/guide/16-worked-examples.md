@@ -206,7 +206,7 @@ This example builds a notification service for a task management application. Th
 
 The 3 Initialization stages run automatically inside `aidlc-utility intent-create`. Workspace Detection identifies: TypeScript, Node.js 20, Express, PostgreSQL, brownfield project with existing task and user services.
 
-> Setting up the feature workflow for this: 30 stages, 30 approval gates, 5 stages repeat per unit of work in Construction.
+> Setting up the feature workflow for this: 31 stages, 31 approval gates, 6 stages repeat per unit of work in Construction.
 
 ### Ideation Phase (stages 1.1-1.7)
 
@@ -419,7 +419,7 @@ as verification of a failed check.
 
 **Stage 3.6 — Code Review** (aidlc-code-reviewer-agent, after each Unit's Code Generation)
 
-Reads each Unit's claimed source, runs its targeted tests and the project's linter, and writes one advisory review. Its findings are shown at the Unit's checkpoint, where you decide.
+Reads each Unit's claimed source, runs its targeted tests and the project's linter, and writes one advisory review. Its findings are in the Unit's `code-review/reviews/` folder.
 
 **Stage 3.7 — Build and Test** (aidlc-quality-agent, runs once after all Units)
 

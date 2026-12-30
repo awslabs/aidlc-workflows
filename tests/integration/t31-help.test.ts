@@ -17,7 +17,7 @@
 // CONTRACT CONFIRMED: help text is no longer a static constant — renderHelpText()
 // (aidlc-utility.ts) compiles the scope block live from
 // loadScopeMapping() (aidlc-lib.ts) over validScopes() (aidlc-lib.ts),
-// so stage counts ("All 31 stages" / "7 of 31 stages") are derived from the
+// so stage counts ("All 31 stages" / "6 of 31 stages") are derived from the
 // shipped scope-grid, not hardcoded: the stages a scope runs after
 // Initialization, of the stages after Initialization, the count its plan offer
 // gives on existing code. This guards stale counts.
@@ -150,10 +150,10 @@ describe("t31 aidlc-utility help — CLI contract (migrated from t31-help-text-c
     expect(HELP.stdout).toContain("All 31 stages");
   });
 
-  test("bugfix shows compiled '7 of 31 stages' count", () => {
-    // Otherwise "<run> of <total> stages": bugfix runs 7 of the 31 stages after
+  test("bugfix shows compiled '6 of 31 stages' count", () => {
+    // Otherwise "<run> of <total> stages": bugfix runs 6 of the 31 stages after
     // Initialization, the count its plan offer gives on existing code.
-    expect(HELP.stdout).toContain("7 of 31 stages");
+    expect(HELP.stdout).toContain("6 of 31 stages");
   });
 
   test("every scope's row counts the stages it runs after Initialization", () => {

@@ -24,7 +24,7 @@
 //     — and emit.ts writes only aidlc-named files into .github/.
 //   - .github/ carries ONLY natively-consumed emissions (emit.ts): the hook
 //     wiring (.github/hooks/aidlc.json → the adapter in .aidlc/hooks/), the
-//     14 persona agents (.github/agents/aidlc-*-agent.md), and the full
+//     15 persona agents (.github/agents/aidlc-*-agent.md), and the full
 //     skills tree (.github/skills/: orchestrator + generated runners +
 //     session skills — Copilot discovers project skills there, so the
 //     standard <harnessDir>/skills/ runner-gen step is skipped).

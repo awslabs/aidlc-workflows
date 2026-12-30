@@ -158,7 +158,7 @@ utility shortcuts are `/aidlc-status`, `/aidlc-jump --stage <slug>` (or
 - **A real session-end moment exists** (unlike Codex): `sessionEnd` fires, so
   `SESSION_ENDED` audit events are emitted. Pre-compaction validation also fires
   (`preCompact`).
-- **Personas are native subagents.** The 14 persona `.md` files in
+- **Personas are native subagents.** The 15 persona `.md` files in
   `.cursor/agents/` are discovered by frontmatter `name`; the conductor adopts
   them inline for most stages and delegates via the `task` tool. Worker agents
   do not get the `task` tool, so a delegate cannot delegate again.

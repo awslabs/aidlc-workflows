@@ -26,10 +26,10 @@ graph LR
         N1 -.->|"9 stages"| N7
     end
 
-    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.7)"]
+    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.8)"]
         C1["Functional Design"]
         C7["CI Pipeline"]
-        C1 -.->|"5 stages per unit, then 2 once"| C7
+        C1 -.->|"6 stages per unit, then 2 once"| C7
     end
 
     subgraph OPERATION["OPERATION (4.1-4.7)"]

@@ -5461,11 +5461,12 @@ function replaceGeneratedRegion(
 
 // Releases 2.8.0 to 2.11.0 kept the scope and stage tables inside the skill,
 // and a plugin sync there rewrote them, so the skill no longer matches its
-// record. With its tables put back to the ones this release ships, or to its
-// stage graph and the scope grid 2.9.0 to 2.11.0 shipped
-// (EARLIER_SKILL_SCOPE_GRID_BODY), it is the file the record says AI-DLC wrote,
-// and the refresh writes this release's skill over it. A skill recorded with
-// other tables, or changed anywhere else, keeps the conflict.
+// record. With its tables put back to the ones this release ships, or with the
+// scope grid, the stage graph or both that 2.9.0 to 2.11.0 shipped in their
+// place (EARLIER_SKILL_SCOPE_GRID_BODY, EARLIER_SKILL_STAGE_GRAPH_BODY), it is
+// the file the record says AI-DLC wrote, and the refresh writes this release's
+// skill over it. A skill recorded with other tables, or changed anywhere else,
+// keeps the conflict.
 function earlierSkillTablesOnly(
   skillPath: string,
   releaseTablesPath: string,

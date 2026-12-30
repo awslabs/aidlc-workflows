@@ -22,7 +22,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Building a regulated enterprise feature that requires full audit trail, compliance review, and production-grade operations.
 
-- **Stages:** All 30
+- **Stages:** All 31
 - **Default depth:** Comprehensive
 - **Includes:** Full compliance, security, and operations stages
 
@@ -30,7 +30,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Building a new feature of any size with the full 34-stage lifecycle. Select it explicitly with `--scope feature` or `/aidlc-feature`.
 
-- **Stages:** All 30
+- **Stages:** All 31
 - **Default depth:** Standard
 - **Includes:** All stages, standard artifact detail
 
@@ -38,15 +38,15 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Building a greenfield minimum viable product. Skips late-stage operations but retains full design and construction.
 
-- **Stages:** 20 of 30
+- **Stages:** 20 of 31
 - **Default depth:** Standard
-- **Skips:** All 7 Operation stages (deployment pipeline, environment provisioning, deployment execution, observability, incident response, performance validation, feedback) plus Market Research, Team Formation, and Approval Handoff from Ideation (10 skipped, 20 executed)
+- **Skips:** All 7 Operation stages (deployment pipeline, environment provisioning, deployment execution, observability, incident response, performance validation, feedback) plus Market Research, Team Formation, and Approval Handoff from Ideation, and Code Review (3.6) (11 skipped, 20 executed)
 
 ### poc
 
 **Use when:** Proving feasibility quickly. Skips most Ideation and Inception stages, focuses on getting to code fast.
 
-- **Stages:** 5 of 30
+- **Stages:** 5 of 31
 - **Default depth:** Minimal
 - **Skips:** Market Research, Feasibility, Team Formation, Mockups, User Stories, all Operation stages
 - **Plan approval:** Off. Once a code plan is written you see one line naming it, code generation starts, and the line says you can ask to go over the plan at any time; you can also ask to see a plan before it is built, or to be asked about every plan
@@ -55,7 +55,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Fixing a specific bug. Streamlined path through code generation and testing.
 
-- **Stages:** 6 of 30
+- **Stages:** 6 of 31
 - **Default depth:** Minimal
 - **Includes:** Deployment Pipeline and Deployment Execution so the verified fix ships
 - **Skips:** Market Research, Feasibility, Team Formation, Mockups, design and architecture stages, environment provisioning, and broader operational readiness
@@ -65,7 +65,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Cleaning up or restructuring existing code without changing functionality.
 
-- **Stages:** 7 of 30
+- **Stages:** 7 of 31
 - **Default depth:** Minimal
 - **Includes:** Functional Design plus Deployment Pipeline and Deployment Execution
 - **Skips:** Similar to bugfix — focused on code analysis, design, implementation, and deployment through the existing path
@@ -74,7 +74,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Making infrastructure changes (new environments, CDK/CloudFormation updates, cost optimization).
 
-- **Stages:** 12 of 30
+- **Stages:** 12 of 31
 - **Default depth:** Standard
 - **Skips:** User-facing stages (stories, mockups, user flows) — focuses on architecture, infrastructure, and deployment
 - **Writes the IaC in:** Code Generation, under Plan Approval, from the Infrastructure Design; Build and Test then runs the IaC checks, and Environment Provisioning applies it
@@ -83,7 +83,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Responding to a CVE or security vulnerability. Fast path through security-relevant stages.
 
-- **Stages:** 7 of 30
+- **Stages:** 7 of 31
 - **Default depth:** Minimal
 - **Skips:** Market Research, Team Formation, Mockups, non-security design stages
 
@@ -91,7 +91,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** You want v1-style ceremony: Inception and Construction, with a human approval at each stage (in Construction, per Unit when the work has Units). Conditional stages adapt to the project at runtime; Operation remains a placeholder. Stage-declared execution modes are unchanged; collaborators are off, so each stage runs with its lead agent only (`/aidlc --collaborators on` brings the support agents in).
 
-- **Stages:** 15 of 30
+- **Stages:** 15 of 31
 - **Default depth:** Standard
 - **Default test strategy:** Standard
 - **Skips:** All Ideation stages (1.1-1.7), Code Review (3.6), CI Pipeline (3.8), and all Operation stages (4.1-4.7)
@@ -149,17 +149,17 @@ Preserve a production Standard test strategy if needed by adding
 **Use when:** Running a facilitated workshop or training lab with the established
 full Inception-through-Operation lifecycle and a lighter teaching test floor.
 
-- **Stages:** 23 of 30
+- **Stages:** 23 of 31
 - **Default depth:** Standard
 - **Default test strategy:** Minimal
-- **Skips:** All Ideation stages (1.1-1.7)
+- **Skips:** All Ideation stages (1.1-1.7) and Code Review (3.6)
 - **Keywords:** `workshop`, `lab`, and `training`
 
 ### express
 
 **Use when:** You want the lightest path from requirements through code and test to a conditional deploy tail, with no design pass or reviewer dispatch.
 
-- **Stages:** 7 of 30
+- **Stages:** 7 of 31
 - **Default depth:** Minimal
 - **Review cap:** None
 - **Includes:** Initialization, conditional Reverse Engineering, Requirements Analysis, Code Generation, Build and Test, and the conditional Deployment Pipeline, Deployment Execution, and Observability Setup stages

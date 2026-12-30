@@ -1354,11 +1354,13 @@ conventions, its tests and its security.
 
 ### Approval Gate
 
-The review's open findings are shown at the Unit's approval. Approve takes the
-Unit on as it is. Request Changes sends the person's words to the developer,
-who changes the Unit's source and tests, and a fresh review pass follows. On a
-Unit-major walk the Unit's checkpoint is that approval, and its Request Changes
-goes back to Code Generation's developer.
+The stage's own approval (work without Units, or Units built stage by stage)
+names the review's open findings. Approve takes the Unit on as it is. Request
+Changes sends the person's words to the developer, who changes the Unit's source
+and tests, and a fresh review pass follows. On a Unit-major walk the Unit's
+checkpoint is the approval: its question gives the check's result and not the
+findings, which are in `code-review/reviews/`, and its Request Changes starts
+the Unit again at its first stage.
 
 ### Notes
 
@@ -1684,7 +1686,7 @@ Strictly 2-option: Approve / Request Changes.
   tests, E2E tests, and accessibility tests are only generated when relevant
   conditions are met (NFR requirements exist, microservice architecture,
   UI-driven application, user-facing interfaces).
-- **Cross-unit scope**: Unlike stages 3.1-3.5 which are per-unit, Build and
+- **Cross-unit scope**: Unlike stages 3.1-3.6 which are per-unit, Build and
   Test runs once across all code produced by all units. It validates the
   integrated codebase, not individual units.
 - **Phase completion**: This stage (along with 3.8 if applicable) marks the

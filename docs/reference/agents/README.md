@@ -67,7 +67,7 @@ On Claude Code, every agent *can* reach Bash and WebSearch by inheritance; the t
 | Tier | Agents |
 |------|--------|
 | judgment | aidlc-architect-agent, aidlc-product-agent, aidlc-design-agent, aidlc-developer-agent, aidlc-quality-agent, aidlc-devsecops-agent, aidlc-compliance-agent, aidlc-aws-platform-agent, aidlc-composer-agent |
-| balanced | aidlc-architecture-reviewer-agent, aidlc-product-lead-agent |
+| balanced | aidlc-architecture-reviewer-agent, aidlc-code-reviewer-agent, aidlc-product-lead-agent |
 | templated | aidlc-delivery-agent, aidlc-pipeline-deploy-agent, aidlc-operations-agent |
 
 Every shipped agent declares a `tier:` in its authored frontmatter; the
@@ -86,7 +86,7 @@ multi-constraint reasoning whose decisions cascade downstream. Architectural
 boundaries, interpretation of ambiguous intent, UX trade-offs, code synthesis
 under dense context, risk-based test strategy, threat prioritisation,
 regulatory edge-cases, and cloud architecture trade-offs all fall in this
-category. The two balanced reviewers evaluate novel input against explicit
+category. The three balanced reviewers evaluate novel input against explicit
 criteria. The shipped balanced baseline uses Sonnet at medium effort on Claude
 Code; Codex and opencode inherit the session model and apply medium reasoning
 effort. On Kiro, Cursor, and Copilot all tiers inherit the session model and
@@ -159,6 +159,7 @@ serve as lead (L) or support (S) in that phase.
 | aidlc-quality-agent | -- | -- | S (practices-discovery, user-stories) | L (build-and-test), S (nfr-requirements) | L (performance-validation) |
 | aidlc-pipeline-deploy-agent | -- | -- | L (practices-discovery) | L (ci-pipeline) | L (deployment-pipeline, deployment-execution) |
 | aidlc-operations-agent | -- | -- | -- | -- | L (observability-setup, incident-response, feedback-optimization) |
+| aidlc-code-reviewer-agent | -- | -- | -- | L (code-review) | -- |
 
 ---
 

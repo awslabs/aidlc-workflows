@@ -51,9 +51,9 @@ const at = (...parts: string[]): string => join(AIDLC_SRC, ...parts);
 const mem = (...parts: string[]): string =>
   join(AIDLC_SRC, "..", "aidlc", "spaces", "default", "memory", ...parts);
 
-// The 14 agents (11 original domain-expert personas + the two reviewer
-// personas product-lead and architecture-reviewer + the adaptive-workflows
-// composer), in roster order (SKILL.md / CLAUDE.md agent roster order).
+// The 15 agents (11 original domain-expert personas + the three reviewer
+// personas product-lead, architecture-reviewer and code-reviewer + the
+// adaptive-workflows composer), in roster order (SKILL.md / CLAUDE.md agent roster order).
 const AGENTS = [
   "product",
   "design",

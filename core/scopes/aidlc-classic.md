@@ -48,7 +48,7 @@ recorded with `aidlc config flags --bypass <NAME>`.
 
 AI-DLC v1 had no Ideation phase, so `classic` skips all seven Ideation stages.
 It keeps all Inception stages and the Construction stages through Build and
-Test. CI Pipeline and all seven Operation stages are skipped: customers bring
+Test, except Code Review. CI Pipeline and all seven Operation stages are skipped: customers bring
 their own CI and downstream, and Build and Test is the one integrated build
 across every unit. Only eight stages are unconditional: the three Initialization stages,
 Requirements Analysis, Units Generation, Delivery Planning, Code Generation,

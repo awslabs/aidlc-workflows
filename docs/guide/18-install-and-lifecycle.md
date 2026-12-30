@@ -536,7 +536,7 @@ The public groups are:
 | Group | Agents | Shipped tier |
 |-------|--------|--------------|
 | Deciding | 9 design, implementation, product, security, and quality agents | judgment |
-| Reviewing | product lead and architecture reviewer | balanced |
+| Reviewing | product lead, architecture reviewer and code reviewer | balanced |
 | Writing up | delivery, pipeline and deploy, and operations | templated |
 
 Policy resolves per agent in this order:

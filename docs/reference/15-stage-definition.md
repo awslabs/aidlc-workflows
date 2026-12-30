@@ -104,9 +104,9 @@ relying on alphabetical accident.
 Names an artifact whose instances drive iteration. The stage runs once per
 instance.
 
-Today's use case: five Construction stages (`functional-design`,
-`nfr-requirements`, `nfr-design`, `infrastructure-design`, `code-generation`)
-run once per Unit — they each declare `for_each: unit-of-work` (the artifact
+Today's use case: six Construction stages (`functional-design`,
+`nfr-requirements`, `nfr-design`, `infrastructure-design`, `code-generation`,
+`code-review`) run once per Unit — they each declare `for_each: unit-of-work` (the artifact
 `units-generation` produces).
 
 Tomorrow's use cases: a stage that runs per environment, per tenant, per
@@ -116,7 +116,7 @@ generic; Construction happens to exercise it first.
 **Aggregation is inferred, not declared.** A stage that consumes an artifact
 produced by a `for_each` stage, without declaring its own `for_each`, is an
 aggregation step by definition. `build-and-test` is the canonical example —
-it runs once after all five Construction `for_each` stages have iterated
+it runs once after all six Construction `for_each` stages have iterated
 across Units, consuming their aggregated outputs. No explicit `fan_in` or
 aggregation field — graph traversal figures it out.
 
@@ -748,7 +748,7 @@ the source-tree gate.
 
 ## Known limits
 
-- **`for_each` is used by Construction only.** The five per-Unit Construction
+- **`for_each` is used by Construction only.** The six per-Unit Construction
   stages declare `for_each: unit-of-work`; the other 28 stages omit the field.
 - **`when:` is accepted but not evaluated.** See the field note above.
 - **Only the frontmatter is validated at compile.** The body prose is not

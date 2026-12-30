@@ -20976,10 +20976,10 @@ function settleBookkeepingGate(
 
 // The in-scope, not-yet-settled per-unit Construction stages, in GRAPH order.
 // This is the unit-major walk's inner list: functional-design,
-// nfr-requirements, nfr-design, infrastructure-design, code-generation (each
-// `for_each: unit-of-work`), minus any this scope SKIPs or the state has
+// nfr-requirements, nfr-design, infrastructure-design, code-generation, code-review
+// (each `for_each: unit-of-work`), minus any this scope SKIPs or the state has
 // already completed/skipped. code-generation joins the walk (no mode filter):
-// graph order puts it last per unit because it requires all four design
+// graph order puts it last but Code Review per unit because it requires all four design
 // stages, so each unit is designed and then BUILT before the next unit begins
 // - the walk owns the build and the autonomous swarm is suppressed under
 // unit-major (see eligibleAutonomousSwarmBatches). Graph order is preserved by
@@ -24188,7 +24188,7 @@ export function soloJumpBackRefusal(
 // is stage-outer / unit-inner (all units of the current stage before the next
 // stage), this is unit-outer / stage-inner: it walks the ordered unit list
 // (Bolt DAG topo order) OUTER and the per-unit construction block (graph
-// order: the four design stages then code-generation) INNER, emitting the
+// order: the four design stages then code-generation, code-review) INNER, emitting the
 // first uncovered (stage, unit) pair with the gate suppressed. So a unit's
 // four design documents are authored consecutively and the unit is BUILT
 // before the next unit begins - the first working code lands after ONE unit's

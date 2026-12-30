@@ -2,8 +2,8 @@
 //
 // Code Review (#801) is a first-class stage after Code Generation and before
 // Build and Test. The code reviewer reviews each Unit's source in one advisory
-// pass, and its findings are shown at the Unit's approval, where the person
-// decides.
+// pass, and the person decides at the Unit's approval. What that approval shows
+// of the findings is not checked here.
 //
 // Placement: the compiled graph orders Code Generation, Code Review, Build and
 // Test; enterprise and feature run it, every other scope does not, and any
@@ -254,7 +254,7 @@ function verify(p: string, unit: string) {
   });
 }
 
-describe("t-code-review-stage: one advisory pass, shown at the Unit's approval", () => {
+describe("t-code-review-stage: one advisory pass, then the Unit's approval", () => {
   test("after Code Generation the Unit goes to Code Review, an advisory review with no repair agent", () => {
     const p = fixture();
     writeOutputs(p, CG, "alpha");

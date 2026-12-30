@@ -175,15 +175,15 @@ the canonical `traceability` artifact is the structured-data exception and
 resolves to `traceability.json`, and Refined Mockups' `mockups-preview` is the
 viewable exception and resolves to `mockups-preview.html`. Two placement shapes apply:
 
-- **Non-per-unit stages (25 of 30):**
+- **Non-per-unit stages (25 of 31):**
   `<record>/<phase>/<stage>/<artifact-filename>`
   Example: `feasibility-assessment` (produced by the Ideation
   `feasibility` stage) lives at
   `<record>/ideation/feasibility/feasibility-assessment.md`.
 
-- **Per-unit Construction stages (5 of 30):** `nfr-requirements`,
-  `nfr-design`, `functional-design`, `infrastructure-design`, and
-  `code-generation`. These emit one copy of each artifact per Unit of
+- **Per-unit Construction stages (6 of 31):** `nfr-requirements`,
+  `nfr-design`, `functional-design`, `infrastructure-design`,
+  `code-generation`, and `code-review`. These emit one copy of each artifact per Unit of
   Work during Construction:
   `<record>/construction/{unit-name}/<stage>/<artifact-filename>`
   Example: `functional-spec` (produced by `functional-design`) lives
@@ -191,7 +191,7 @@ viewable exception and resolves to `mockups-preview.html`. Two placement shapes 
   `<record>/construction/{unit-name}/functional-design/functional-spec.md`.
 
 Per-unit status is declared by the stage's `for_each: unit-of-work`
-frontmatter field — the five Construction stages that run once per Unit carry
+frontmatter field — the six Construction stages that run once per Unit carry
 it; the rest omit it. A future helper could compute the path mechanically from
 stage graph + canonical name.
 

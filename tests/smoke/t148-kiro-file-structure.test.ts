@@ -1167,7 +1167,7 @@ describe("t148 dist/kiro file structure", () => {
         }
       }
     }
-    // The Kiro IDE conductor and its 14 personas, in both channels.
+    // The Kiro IDE conductor and its 15 personas, in both channels.
     expect(checked).toBeGreaterThanOrEqual(30);
     // The forms the rules exist for still reach the person on the conductor.
     for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
