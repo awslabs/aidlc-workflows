@@ -1691,6 +1691,28 @@ describe("t328 decision refuses a challenge no answer could ever accept", () => 
     expect(readAuditShardEvents(project).some((entry) => entry.event === "DECISION_RECORDED")).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("the project grew past the size between the question and the answer: the answer names the folder and what they can say, and keeps that it was offered", () => {
+    const project = createProject();
+    const questions = seedPlan(project);
+    const session = "answer-past-the-size";
+    appendAuditEntry("SESSION_STARTED", { Source: "startup", Session: session }, project);
+    expect(runLog(project, ["decision", ...decisionArgs(questions, session), ...DECISION_TAIL]).exitCode).toBe(0);
+    expect(humanPrompt(project, session, "Approve Plan").exitCode).toBe(0);
+    markAnswered(questions);
+    mkdirSync(join(project, "data", "cache"), { recursive: true });
+    for (let at = 0; at < 200; at++) writeFileSync(join(project, "data", "cache", `${at}.bin`), `${at}\n`);
+    const refused = runLog(project, ["answer", ...decisionArgs(questions, session), "--details", "Approve Plan"], { AIDLC_TEST_SOURCE_MAX_ENTRIES: "150" });
+    expect(refused.exitCode).not.toBe(0);
+    const stderr = refused.stderr!.toString();
+    expect(stderr).toContain("I couldn't record your approval yet. Your project is set to have its files checked before a build, and there are more of them " +
+      "than AI-DLC can check (250,000 files or 4 GB). Most of what it met is in data/cache (200 files). If that folder is not your code, I can leave it out");
+    const typed = JSON.parse(stderr.split("\n").find((line) => line.includes('"remedies"'))!) as { remedies: Array<{ requiresHuman: boolean; action: string }> };
+    expect(typed.remedies[0].requiresHuman).toBe(true);
+    expect(typed.remedies[0].action).toContain(" engine source leave-out data/cache --message ");
+    expect(existsSync(join(seededRecordDir(project), ".aidlc-engine", "plan-approval-override-offered.json"))).toBe(true);
+    expect(readAuditShardEvents(project).some((entry) => entry.event === "PLAN_APPROVAL_RECORDED")).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("a planned source recorded as unbindable is judged as drift once the workspace binds", () => {
     const project = createProject();
     const questions = seedPlan(project);

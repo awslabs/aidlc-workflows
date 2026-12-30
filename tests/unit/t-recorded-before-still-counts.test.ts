@@ -14,39 +14,30 @@
 // own commands. The folders come from those tables: one that is added to them
 // is covered here with no line of its own.
 
-import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
+import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import * as audit from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import type * as audit from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import * as lib from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import * as outputTree from "../../dist/claude/.claude/tools/aidlc-source-output-tree.ts";
-import * as posture from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import type * as posture from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { REPO_ROOT, resetAidlcEnv, seedBoltDagBatches, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
+import type * as swarmFixture from "../harness/swarm-checkpoint.ts";
+import * as work from "../harness/work-under-way.ts";
 import {
-  AIDLC_SRC, cleanupTestProject, createTestProject, FIXTURES_DIR, REPO_ROOT, resetAidlcEnv,
-  runOrchestrateNext, seedAidlcMemory, seedBoltDag, seedBoltDagBatches, seededRecordDir, seededStateFile,
-} from "../harness/fixtures.ts";
-import { testGuardEnvironment } from "../harness/runner-profile.ts";
-import * as swarmFixture from "../harness/swarm-checkpoint.ts";
+  approvesPlan, approveUnit, begins, buildUnit, cleanUpWorkspaces, commitAll, events, firstWrite, git, next, nextUnitStep, NOW,
+  ok, personChanges, POLICIES, type Policy, put, putAll, REGISTRY, type Release, report, review, REVIEWER, says,
+  source, STAGE, type State, twoUnits, unitCheckpoint, workspace,
+} from "../harness/work-under-way.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 resetAidlcEnv();
 
 // ---- The engine of before the update, and the folders that left since ------
-
-/** One engine: its folder, and its own modules for what a fixture writes itself. */
-interface Release {
-  src: string;
-  lib: typeof lib;
-  audit: typeof audit;
-  posture: typeof posture;
-  swarm: typeof swarmFixture;
-}
-const NOW: Release = { src: AIDLC_SRC, lib, audit, posture, swarm: swarmFixture };
 
 const NAMES_TABLE = /(const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = \[)([^\]]*)(\] as const;)/;
 const ROWS_TABLE =
@@ -97,27 +88,16 @@ const BEFORE: Release = {
   swarm: await load("tests/harness/swarm-checkpoint.ts") as typeof swarmFixture,
 };
 
-const created: string[] = [];
 afterEach(() => {
-  while (created.length) cleanupTestProject(created.pop());
+  cleanUpWorkspaces();
   BEFORE.swarm.cleanupCheckpointFixtures();
 });
 afterAll(() => rmSync(earlierRoot, { recursive: true, force: true }));
 
 // ---- What stands in a project ----------------------------------------------
 
-const STAGE = "code-generation";
-const REVIEWER = "aidlc-architecture-reviewer-agent";
-const REGISTRY = ".aidlc-source-paths.json";
 const registering = (...paths: string[]): string => `${JSON.stringify({ version: 1, paths })}\n`;
 
-function put(root: string, path: string, body: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), body);
-}
-function putAll(root: string, files: Readonly<Record<string, string>>): void {
-  for (const [path, body] of Object.entries(files)) put(root, path, body);
-}
 /** Each folder with a file of its tool's in it, beside its manifest, under `at`. */
 function toolFolders(at: string, folders: readonly Folder[] = FOLDERS): Record<string, string> {
   const files: Record<string, string> = {};
@@ -135,31 +115,8 @@ function toolsRan(root: string, at: string, folders: readonly Folder[] = FOLDERS
   }
 }
 
-/** A project with work under way in it, so what is recorded has a place. */
-function workspace(): string {
-  const project = createTestProject();
-  created.push(project);
-  cpSync(join(FIXTURES_DIR, "state-brownfield-feature.md"), seededStateFile(project));
-  return project;
-}
-function git(dir: string, ...args: string[]): void {
-  const said = spawnSync("git", ["-C", dir, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "core.autocrlf=false", ...args], { encoding: "utf-8" });
-  expect(said.status, said.stderr).toBe(0);
-}
-function commitAll(dir: string): void {
-  git(dir, "init", "-q");
-  git(dir, "add", "-A");
-  git(dir, "commit", "-qm", "one");
-}
-
 // ---- The recorded value and the list kept with it --------------------------
 
-type State = { fingerprint: string; listing: Map<string, string> };
-function source(project: string, release: Release = NOW): State {
-  const state = release.lib.workspaceSourceState(project);
-  if (state === null) throw new Error(`the source did not bind: ${JSON.stringify(release.lib.lastWorkspaceSourceFailure())}`);
-  return state;
-}
 /** The value and its list as `release` records them for the project as it is now. */
 function recorded(project: string, release: Release = BEFORE): State {
   const state = source(project, release);
@@ -516,55 +473,6 @@ describe("what a value recorded before never passes over", () => {
 
 // ---- The next step after the update, through the engine's commands ---------
 
-type Policy = "off" | "relaxed" | "strict";
-const POLICY: Readonly<Record<Policy, string>> = { off: "off (from scope poc)", relaxed: "relaxed (set by you)", strict: "strict (set by you)" };
-const POLICIES: Policy[] = ["off", "relaxed", "strict"];
-interface Said { code: number; text: string }
-
-function run(release: Release, project: string, tool: string, args: string[], input?: unknown): Said {
-  const result = spawnSync(process.execPath, [join(release.src, "tools", tool), ...args], {
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-    cwd: project,
-    encoding: "utf-8",
-    env: {
-      ...testGuardEnvironment(process.env, "production"),
-      AIDLC_UNATTENDED: "0",
-      AIDLC_PROJECT_DIR: project,
-      CLAUDE_PROJECT_DIR: project,
-      // Not the subject: the checks of the made documents and the summary question.
-      AIDLC_DISABLE_SENSORS: "1",
-      AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1",
-    },
-    ...(input === undefined ? {} : { input: JSON.stringify({ session_id: "01995000-7a11-7000-8000-000000000003", cwd: project, ...input }) }),
-  });
-  return { code: result.status ?? -1, text: `${result.stdout ?? ""}${result.stderr ?? ""}` };
-}
-function ok(said: Said): string {
-  expect(said.code, said.text).toBe(0);
-  return said.text;
-}
-const next = (release: Release, project: string): string =>
-  ok(run(release, project, "aidlc-orchestrate.ts", ["next", "--project-dir", project]));
-const says = (release: Release, project: string, prompt: string): string =>
-  ok(run(release, project, "aidlc.ts", ["engine", "hook", "record-human-turn"], { hook_event_name: "UserPromptSubmit", prompt }));
-const approvesPlan = (release: Release, project: string): string => {
-  says(release, project, "approve");
-  return ok(run(release, project, "aidlc-log.ts", ["answer", "--stage", STAGE, "--checkpoint", "plan-approval", "--details", "Approve Plan", "--project-dir", project]));
-};
-const review = (release: Release, project: string, ...verdict: string[]): Said =>
-  run(release, project, "aidlc-log.ts", ["review", "--stage", STAGE, "--reviewer", REVIEWER, "--iteration", "1", ...verdict, "--project-dir", project]);
-const report = (project: string, ...args: string[]): string =>
-  ok(run(NOW, project, "aidlc-orchestrate.ts", ["report", "--stage", STAGE, ...args, "--project-dir", project]));
-const begins = (release: Release, project: string): string =>
-  ok(run(release, project, "aidlc-testing-posture.ts", ["begin", "--stage-level", "--project-dir", project]));
-const firstWrite = (project: string): string =>
-  ok(run(NOW, project, "aidlc.ts", ["engine", "hook", "guard-tool-call"], {
-    hook_event_name: "PreToolUse", tool_name: "Write",
-    tool_input: { file_path: join(project, "src/made.ts"), content: "export const made = 1;\n" },
-  }));
-const events = (project: string): string[] => lib.readAuditShardEvents(project).map((row) => row.event);
-const personChanges = (project: string): void => put(project, "src/base.ts", "export const base = false;\n");
-
 interface Started {
   release?: Release;
   /** Git leaves the tools' folders out, as most projects have it. */
@@ -572,62 +480,13 @@ interface Started {
   files?: Readonly<Record<string, string>>;
   link?: (project: string) => void;
 }
-/** Code Generation began with the tools' folders in the project; its plan is written and not asked about yet. */
-function planned(policy: Policy, { release = BEFORE, ignored = true, files = toolFolders("web"), link }: Started = {}): string {
-  const project = workspace();
-  cpSync(join(REPO_ROOT, "dist", "claude", "aidlc"), join(project, "aidlc"), { recursive: true });
-  const state = readFileSync(join(FIXTURES_DIR, "state-brownfield-feature.md"), "utf-8")
-    .replace("- **Scope**: feature", "- **Scope**: poc")
-    .replace("- **Change Control**: strict (from scope feature)", `- **Guard Policy**: ${POLICY[policy]}\n- **Plan Approval**: on (set by you)`)
-    .replace(/^- \[[ xSR?-]\] code-generation(\s+\S\s+)EXECUTE$/m, "- [-] code-generation$1EXECUTE")
-    .replace(/^- \*\*Current Stage\*\*:.*$/m, `- **Current Stage**: ${STAGE}`);
-  expect(state).toContain("- **Plan Approval**: on (set by you)");
-  writeFileSync(seededStateFile(project), state);
-  putAll(project, {
-    "src/base.ts": "export const base = true;\n",
-    ".gitignore": ["aidlc/", ...(ignored ? FOLDERS.map(({ dir }) => `${dir}/`) : []), ""].join("\n"),
-  });
-  commitAll(project);
-  putAll(project, files);
-  link?.(project);
-  const dir = join(seededRecordDir(project), "construction", STAGE);
-  put(dir, "code-generation-plan.md",
-    "# Code Generation Plan\n\n## Summary\n\n- Builds: one small file\n- Touches: `src/made.ts`\n\n## Steps\n\n- [ ] Step 1: write `src/made.ts`\n\n" +
-    release.posture.renderTestingContract(release.posture.resolveTestingPosture(project)));
-  put(dir, "unit-test-instructions.md", "# Unit Test Instructions\n\nRun `bun test src/made.test.ts`.\n");
-  const start = release.lib.writeBaselineSourceSnapshot(project, STAGE, source(project, release).listing);
-  release.audit.appendAuditEntry("WORKFLOW_STARTED", { Scope: "poc", "Source Baseline": start }, project);
-  release.audit.appendAuditEntry("STAGE_STARTED", { Stage: STAGE, Agent: "aidlc-developer-agent", "Source Baseline": start }, project);
-  says(release, project, "go on");
-  return project;
-}
-/** That project with the plan question on the screen. */
-function asked(policy: Policy, started: Started = {}): string {
-  const project = planned(policy, started);
-  expect(next(started.release ?? BEFORE, project)).toContain("plan-approval");
-  return project;
-}
-/** That project once the person approved the plan. */
-function approved(policy: Policy, started: Started = {}): string {
-  const project = asked(policy, started);
-  approvesPlan(started.release ?? BEFORE, project);
-  return project;
-}
-/** Built, its review asked for, and the reviewer has written it. */
-function built(policy: Policy, started: Started = {}): string {
-  const release = started.release ?? BEFORE;
-  const project = approved(policy, started);
-  next(release, project);
-  begins(release, project);
-  put(project, "src/made.ts", "export const made = 1;\n");
-  const dir = join(seededRecordDir(project), "construction", STAGE);
-  put(dir, "code-generation-plan.md", readFileSync(join(dir, "code-generation-plan.md"), "utf-8").replace("- [ ] Step 1", "- [x] Step 1"));
-  put(dir, "code-summary.md", "# Code Summary\n\n- `src/made.ts` written.\n");
-  put(dir, "traceability.json", "{}\n");
-  const slot = /have it write (\S+\.review\.md):/.exec(ok(review(release, project)))?.[1] as string;
-  put(project, slot, `## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`);
-  return project;
-}
+/** Begun before the update with the tools' folders in the project, unless the case says otherwise. */
+const begun = ({ release = BEFORE, ignored = true, files = toolFolders("web"), link }: Started = {}): work.Started =>
+  ({ release, files, link, ignores: ignored ? FOLDERS.map(({ dir }) => `${dir}/`) : [] });
+const planned = (policy: Policy, started?: Started): string => work.planned(policy, begun(started));
+const asked = (policy: Policy, started?: Started): string => work.asked(policy, begun(started));
+const approved = (policy: Policy, started?: Started): string => work.approved(policy, begun(started));
+const built = (policy: Policy, started?: Started): string => work.built(policy, begun(started));
 
 /** No file of a tool's named (they all lie under web/ or .fvm/), and nothing called changed or deleted. */
 function quiet(text: string): void {
@@ -777,140 +636,9 @@ test.each([["before", () => BEFORE], ["after", () => NOW]] as const)("a file the
 
 // ---- Units built one after the other ---------------------------------------
 
-const UNIT_STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", STAGE];
-// The state file's separator between a stage slug and its action.
-const SEPARATOR = "\u2014";
-
-function unitTool(release: Release, project: string, name: string, args: string[], env: NodeJS.ProcessEnv = process.env): string {
-  const said = spawnSync(process.execPath, [join(release.src, "tools", `aidlc-${name}.ts`), ...args, "--project-dir", project],
-    { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env });
-  expect(said.status, `${said.stdout}${said.stderr}`).toBe(0);
-  return said.stdout;
-}
-function unitHuman(release: Release, project: string, prompt: string, session: string): void {
-  const env: NodeJS.ProcessEnv = { ...process.env, AIDLC_PROJECT_DIR: project, CLAUDE_PROJECT_DIR: project };
-  delete env.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
-  delete env.AIDLC_UNATTENDED;
-  const said = spawnSync(process.execPath, [join(release.src, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
-    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: project, env,
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: session, prompt }),
-  });
-  expect(said.status, `${said.stdout}${said.stderr}`).toBe(0);
-}
-
-/** Two Units in the classic scope, each approved at its own checkpoint. */
-function twoUnits(policy: Policy, reviews: "advisory" | "none"): string {
-  const project = workspace();
-  seedAidlcMemory(project);
-  writeFileSync(seededStateFile(project), `# AI-DLC State Tracking
-## Project Information
-- **Project**: Units over an update
-- **Project Type**: Greenfield
-- **Project Type Source**: you
-- **Scope**: classic
-- **State Version**: 8
-## Runtime State
-- **Revision Count**: 0
-- **Skeleton Stance**: off
-- **Construction Iteration**: unit-major
-- **Construction Checkpoints**: enabled
-- **Construction Execution**: serial
-- **Construction Autonomy Mode**: gated
-- **Review Override**: ${reviews}
-- **Guard Policy**: ${policy === "off" ? "off (from scope classic)" : POLICY[policy]}
-## Scope Configuration
-- **Stages to Execute**: all
-- **Stages to Skip**: none
-- **Depth**: Standard
-- **Test Strategy**: Standard
-## Stage Progress
-### CONSTRUCTION PHASE
-${UNIT_STAGES.map((stage, index) => `- [${index === 0 ? "-" : " "}] ${stage} ${SEPARATOR} EXECUTE`).join("\n")}
-- [ ] build-and-test ${SEPARATOR} EXECUTE
-## Current Status
-- **Lifecycle Phase**: CONSTRUCTION
-- **Current Stage**: functional-design
-- **Status**: Running
-`);
-  seedBoltDag(project, ["alpha", "beta"]);
-  putAll(project, { "src/alpha.ts": "export const alpha = 1;\n", "src/beta.ts": "export const beta = 1;\n" });
-  BEFORE.audit.appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, project);
-  return project;
-}
-
-/** A Unit's outputs, its claim on `claims`, its reviews where the scope has them, and its completions; returns what was said. */
-function buildUnit(release: Release, project: string, unit: string, claims: readonly string[], reviewed: boolean): string {
-  let said = "";
-  for (const slug of UNIT_STAGES) {
-    const stage = release.lib.findStageBySlug(slug);
-    if (!stage) throw new Error(`no stage ${slug}`);
-    const output = join(seededRecordDir(project), "construction", unit, slug);
-    for (const name of stage.produces ?? []) put(output, release.lib.artifactFilename(name), `# ${unit} ${name}\n`);
-    if (stage.workspace_requires) {
-      put(output, "source-manifest.json", JSON.stringify({ stage: slug, unit, version: 1, writes: claims.map((path) => ({ path })) }));
-    }
-    if (reviewed) {
-      const args = ["review", "--stage", slug, "--reviewer", stage.reviewer as string, "--unit", unit, "--iteration", "1"];
-      const asked = unitTool(release, project, "log", args, { ...process.env, AIDLC_DISABLE_SENSORS: "1" });
-      said += asked;
-      const request = JSON.parse(asked.trim().split(/\r?\n/).at(-1) as string) as { reviewFile: string };
-      put(project, request.reviewFile, `**Verdict:** READY\n**Reviewer:** ${stage.reviewer}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`);
-      unitTool(release, project, "log", [...args, "--verdict", "READY"]);
-    }
-    release.audit.appendAuditEntry("UNIT_COMPLETED", {
-      Stage: slug, Unit: unit,
-      "Run floor": release.lib.latestMainWorkflowStageRunFloorForProject(project, slug, true, unit),
-      ...(reviewed ? {} : {
-        Mode: "wave",
-        "Artifact Fingerprint": release.lib.reviewArtifactFingerprint(project, stage, unit, { requireRequiredArtifacts: true }) as string,
-      }),
-    }, project);
-  }
-  return said;
-}
-
-function recordUnitCheck(release: Release, project: string): void {
-  if (readFileSync(seededStateFile(project), "utf-8").includes("- **Construction Verification Command**:")) return;
-  const script = join(seededRecordDir(project), "check.cjs");
-  writeFileSync(script, "const fs=require('node:fs'); for(const unit of ['alpha','beta']) if(!fs.readFileSync('src/'+unit+'.ts','utf8').includes(unit))process.exit(1);");
-  const quote = (value: string): string => process.platform === "win32"
-    ? `"${value.replaceAll('"', '""')}"`
-    : `'${value.replaceAll("'", "'\\''")}'`;
-  const command = `${quote(process.execPath)} ${quote(script)}`;
-  const session = "recorded-before-command";
-  const identity = ["--stage", STAGE, "--checkpoint", "verification-command", "--command", command, "--session", session];
-  const env = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" };
-  unitTool(release, project, "log", ["decision", ...identity, "--decision", "Use this command to verify each completed Unit?", "--options", "Approve,Request Changes"], env);
-  unitHuman(release, project, "Approve", session);
-  unitTool(release, project, "log", ["answer", ...identity, "--details", "Approve"], env);
-  unitTool(release, project, "state", ["set-construction-verification-command", command], env);
-}
-
-interface UnitCheckpoint { verified?: boolean; approved?: boolean; errors?: string[]; change_notices?: string[] }
-const unitCheckpoint = (release: Release, project: string, unit: string, ...args: string[]): UnitCheckpoint =>
-  JSON.parse(unitTool(release, project, "bolt", ["checkpoint", "--unit", unit, "--kind", "unit", "--action", ...args])) as UnitCheckpoint;
-
-/** The Unit checked, asked about and approved (by `answered`); returns the lines said about an earlier one. */
-function approveUnit(release: Release, project: string, unit: string, answered = release): string[] {
-  recordUnitCheck(release, project);
-  const verified = unitCheckpoint(release, project, unit, "verify");
-  expect(verified.errors).toEqual([]);
-  expect(verified.verified).toBe(true);
-  const session = `recorded-before-${unit}`;
-  unitCheckpoint(release, project, unit, "ask", "--session", session);
-  unitHuman(answered, project, "Approve", session);
-  expect(unitCheckpoint(answered, project, unit, "approve", "--session", session, "--user-input", "Approve").approved).toBe(true);
-  return verified.change_notices ?? [];
-}
-function nextUnitStep(project: string, observer: NodeJS.ProcessEnv = {}): unknown {
-  const said = runOrchestrateNext(join(NOW.src, "tools", "aidlc-orchestrate.ts"), project, [], { env: { ...process.env, ...observer } });
-  expect(said.directive, said.stderr).not.toBeNull();
-  return said.directive;
-}
-
 describe("a Unit approved before the update over a whole folder with a tool's folder in it", () => {
   test.each(POLICIES)("reviewed, Guard Policy %s: it stays approved, and the work goes on to the next Unit", (policy) => {
-    const project = twoUnits(policy, "advisory");
+    const project = twoUnits(BEFORE, policy, "advisory");
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra") });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
     expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
@@ -926,7 +654,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
     const files = (project: string): string[] => readdirSync(project, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).sort()
       .map((path) => `${path} ${createHash("sha256").update(readFileSync(path)).digest("hex")}`);
-    const project = twoUnits("strict", "advisory");
+    const project = twoUnits(BEFORE, "strict", "advisory");
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra") });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
     expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
@@ -977,7 +705,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
 
   // A Unit's own files do not show the registry at the root: the review's row names the whole listing of its moment.
   test("reviewed, strict, a registry at the root: it stays approved, and is asked about once the registry changed", () => {
-    const project = twoUnits("strict", "advisory");
+    const project = twoUnits(BEFORE, "strict", "advisory");
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra"), [REGISTRY]: `${JSON.stringify({ version: 1, exclude: ["scratch"] })}\n` });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
     expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
@@ -989,7 +717,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
   // A release before 2.11.1 kept no listing of the whole project with a Unit's review, and .NET's outputs left in 2.11.0:
   // every such Unit with them in its own listing is one whose registry then cannot be told, so today's is asked.
   test.each(POLICIES)("reviewed with no whole listing kept, Guard Policy %s: .NET's output, built again, leaves it approved; a file the team registers there and deletes is named", (policy) => {
-    const project = twoUnits(policy, "advisory");
+    const project = twoUnits(BEFORE, policy, "advisory");
     const ours = `infra/${DOTNET[0].dir}/ours.txt`;
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra", DOTNET), [ours]: "written by the team\n" });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
@@ -1014,7 +742,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
   // This change decides it so: the team itself took the file out of the source, so what became of it since is not asked about.
   // Without the change the Unit was sent back, also where nobody touched the file.
   test.each(["off", "strict"] as const)("reviewed, Guard Policy %s: a file in .NET's output the team took out of the registry since, edited or deleted: it stays approved and nothing is said", (policy) => {
-    const project = twoUnits(policy, "advisory");
+    const project = twoUnits(BEFORE, policy, "advisory");
     const ours = `infra/${DOTNET[0].dir}/ours.txt`;
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra", DOTNET), [ours]: "written by the team\n", [REGISTRY]: registering(ours, "infra/kept.txt") });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
@@ -1028,7 +756,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
   });
 
   test("reviewed, strict: the person changed a file beside the folder, so the Unit is asked about", () => {
-    const project = twoUnits("strict", "advisory");
+    const project = twoUnits(BEFORE, "strict", "advisory");
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra") });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
     expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
@@ -1037,7 +765,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
   });
 
   test.each(["reviewed", "not reviewed"] as const)("%s, off: a file the person changed beside the folder is named alone", (reviewed) => {
-    const project = twoUnits("off", reviewed === "reviewed" ? "advisory" : "none");
+    const project = twoUnits(BEFORE, "off", reviewed === "reviewed" ? "advisory" : "none");
     putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra", NAMES) });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], reviewed === "reviewed");
     expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
@@ -1050,7 +778,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
 
   test.each([["reviewed", "off"], ["reviewed", "strict"], ["not reviewed", "off"], ["not reviewed", "strict"]] as const)(
     "%s, Guard Policy %s: a question on the screen about it takes its answer after the update", (reviewed, policy) => {
-      const project = twoUnits(policy, reviewed === "reviewed" ? "advisory" : "none");
+      const project = twoUnits(BEFORE, policy, reviewed === "reviewed" ? "advisory" : "none");
       putAll(project, { "infra/main.txt": "the person's\n", ...toolFolders("infra", reviewed === "reviewed" ? FOLDERS : NAMES) });
       buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], reviewed === "reviewed");
       expect(approveUnit(BEFORE, project, "alpha", NOW)).toEqual([]);
@@ -1059,7 +787,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
 
   // An approval without a review keeps the list of its files up to 50 of them.
   const claiming = (policy: Policy, files: number, folder: Folder): string => {
-    const project = twoUnits(policy, "none");
+    const project = twoUnits(BEFORE, policy, "none");
     const tools = toolFolders("infra", [folder]);
     putAll(project, tools);
     for (let index = Object.keys(tools).length + 1; index < files; index++) put(project, `infra/part${index}.txt`, "the person's\n");

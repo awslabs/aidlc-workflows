@@ -91,6 +91,7 @@ import {
   teamUnitGateStatus,
   worktreeReviewAttemptProjection,
   writeActiveDirectiveMarker,
+  workspaceSourceState,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { guardPreflight } from "../../dist/claude/.claude/tools/aidlc-state.ts";
 import {
@@ -1145,25 +1146,67 @@ describe("bounded guard-remedy liveness", () => {
     ).not.toContain("Restart this stage");
   });
 
-  test("unbindable completed source names boundary repair, not source revert", () => {
-    const refusal = evaluateGuardRefusal({
-      code: "SOURCE_BOUNDARY_UNBINDABLE",
-      blockedAction: "complete",
-      stage: "functional-design",
-      stateContent: state("x"),
-      invariant: "Reviewed source has a bindable boundary.",
-      userMessage: "blocked",
-      attempt: {
-        recovery: "spent",
-        summaryCoverage: "current",
-        reviewCoverage: "stale",
-        sourceCoverage: "unbindable",
-      },
-      humanAuthority: { freshTurn: false, unattended: false },
+  // Whether a path is the person's code is theirs to say; the list is AI-DLC's
+  // to write once they have. A run nobody attends has nobody to ask.
+  const unreadSource = (marker: "x" | "-", unattended: boolean, readsNow = false) => {
+    // The look this refusal stands on: the project cannot be read now either, or it can again.
+    const looked = createTestProject();
+    projects.push(looked);
+    if (!readsNow) for (let at = 0; at < 9; at++) mkdirSync(join(looked, "data", String(at)), { recursive: true });
+    process.env.AIDLC_TEST_SOURCE_MAX_DIRECTORIES = readsNow ? "" : "5";
+    try {
+      expect(workspaceSourceState(looked) === null).toBe(!readsNow);
+    } finally {
+      delete process.env.AIDLC_TEST_SOURCE_MAX_DIRECTORIES;
+    }
+    return evaluateGuardRefusal({
+    code: "SOURCE_BOUNDARY_UNBINDABLE",
+    blockedAction: "complete",
+    stage: "functional-design",
+    stateContent: state(marker),
+    invariant: "Reviewed source has a bindable boundary.",
+    userMessage: "blocked",
+    attempt: {
+      recovery: "spent",
+      summaryCoverage: "current",
+      reviewCoverage: "stale",
+      sourceCoverage: "unbindable",
+    },
+    humanAuthority: { freshTurn: false, unattended },
     });
-    const text = refusal.remedies.map((remedy) => remedy.action).join(" ");
-    expect(text).toContain(".aidlc-source-paths.json");
-    expect(text).not.toContain("restore the reviewed source state");
+  };
+
+  // The review was recorded while the project could not be read, and it can be read again: no path stands in the way.
+  test.each([false, true])("the project can be read again, nobody attends %p: a fresh review is the way on, and no path is asked about", (unattended) => {
+    expect(unreadSource("x", unattended, true).remedies.find(({ op }) => op === "restore-or-jump")!.action)
+      .toContain("repair .aidlc-source-paths.json or the workspace source boundary so the application source can be checked, or jump back with");
+    expect(unreadSource("-", unattended, true).remedies.find(({ op }) => op === "repair-source-boundary")).toMatchObject({
+      action: "Repair .aidlc-source-paths.json or the workspace source boundary so the application source can be checked, then request a fresh review.",
+      requiresHuman: false,
+    });
+  });
+
+  test.each([
+    [false, "repair the path doctor names, or leave it out on the person's word, so the application source can be checked",
+      "To keep the approval instead, tell me which folder is not your code, and I'll leave it out so the files can be checked."],
+    [true, "repair .aidlc-source-paths.json or the workspace source boundary so the application source can be checked",
+      "To keep the approval instead, fix the list of source folders in .aidlc-source-paths.json so the files can be checked."],
+  ])("a stage already approved whose files cannot be read, nobody attends %p: the repair is named, not source revert", (unattended, repair, choice) => {
+    const remedy = unreadSource("x", unattended).remedies.find(({ op }) => op === "restore-or-jump")!;
+    expect(remedy.action).toMatch(/^This stage is already approved; .*, or jump back with \S+ --stage functional-design to redo it\./);
+    expect(remedy.action).toContain(`This stage is already approved; ${repair}, or jump back with `);
+    expect(remedy.description).toStartWith("Functional Design is already approved, but I can't check the project's source files. I'll reopen it and redo it " +
+      `from the top. ${choice}`);
+  });
+
+  test.each([
+    [false, "Repair the path doctor names, or leave it out if the person says it is not their code"],
+    [true, "Repair .aidlc-source-paths.json or the workspace source boundary"],
+  ])("files that cannot be read at a stage's end, nobody attends %p: the agent's repair", (unattended, repair) => {
+    const remedy = unreadSource("-", unattended).remedies.find(({ op }) => op === "repair-source-boundary");
+    expect(remedy).toMatchObject({
+      action: `${repair} so the application source can be checked, then request a fresh review.`, requiresHuman: false, executableNow: true,
+    });
   });
 });
 

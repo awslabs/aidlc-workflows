@@ -6,6 +6,7 @@
 // the step that stop names is one AI-DLC accepts in that state; a stage-start
 // record missing on this machine (a fresh clone) is said once under strict too.
 
+import { testGuardEnvironment } from "../harness/runner-profile.ts";
 import {
   NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -15,7 +16,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import {
   auditBlockField,
@@ -429,6 +430,47 @@ describe("the record of where the stage started is missing or changed on this ma
     const refused = approve(dir);
     expect(refused.rc).toBe(1);
     expect(JSON.parse(refused.out.trim().split(/\r?\n/).at(-1)!).error).toBe(NO_SNAPSHOT_TAKEN);
+  });
+
+  // It could not be taken because of a folder that is not their code. They
+  // leave it out before anything is built: the start on record stays what it is,
+  // so the end names the restart, as the plan question told them it would.
+  describe("the person leaves out the folder that kept it from being taken", () => {
+    function couldNotBeTaken(): { project: string; record: string } {
+      const work = restartable("strict", "set by you");
+      mkdirSync(join(work.project, "data", "cache"), { recursive: true });
+      writeFileSync(join(work.project, "data", "cache", "a.bin"), "a\n");
+      for (const name of readdirSync(join(work.record, "audit"))) {
+        const path = join(work.record, "audit", name);
+        writeFileSync(path, readFileSync(path, "utf-8").replace(/(\*\*Source Baseline\*\*: )sha256:[0-9a-f]+/g, "$1unbindable"));
+      }
+      return work;
+    }
+    function saysLeaveOut(dir: string): void {
+      const env = { ...testGuardEnvironment(process.env, "production"), AIDLC_UNATTENDED: "0", AIDLC_PROJECT_DIR: dir, CLAUDE_PROJECT_DIR: dir };
+      const engine = join(dirname(STATE), "aidlc.ts");
+      const run = (args: string[], input?: string): void => {
+        const said = spawnSync(process.execPath, [engine, "engine", ...args], {
+          timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: dir, env, ...(input === undefined ? {} : { input }),
+        });
+        expect(said.status, `${said.stdout}${said.stderr}`).toBe(0);
+      };
+      run(["hook", "record-human-turn"], JSON.stringify({
+        hook_event_name: "UserPromptSubmit", session_id: "leave-out", cwd: dir, prompt: "data/cache is not our code, leave it out",
+      }));
+      const turn = readAllAuditShards(dir).split(/\n---\n/).filter((block) => auditBlockField(block, "Event") === "HUMAN_TURN").at(-1) ?? "";
+      run(["source", "leave-out", "data/cache", "--message", auditBlockField(turn, "Message Id") ?? ""]);
+    }
+
+    test("strict, work with Units: the way to start the stage over is named at its end", () => {
+      const { project: dir, record } = couldNotBeTaken();
+      saysLeaveOut(dir);
+      review(dir, record, "alpha", ["app.ts"]);
+      review(dir, record, "beta", []);
+      const refused = approve(dir);
+      expect(refused.rc).toBe(1);
+      expect(JSON.parse(refused.out.trim().split(/\r?\n/).at(-1)!).error).toBe(NO_SNAPSHOT_TAKEN);
+    });
   });
 });
 
