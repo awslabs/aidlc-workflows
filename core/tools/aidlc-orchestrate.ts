@@ -13451,7 +13451,7 @@ function skippedBefore(projectDir: string, slug: string): boolean {
 // (`required: false`) input that does not exist simply is not an input — it
 // is dropped from the directive entirely, never flagged as a gap. Each
 // required absent entry is annotated: `expected: true` when no producer of
-// the artifact is on the active scope's path, or every on-path producer has
+// the artifact is on this work's plan, or every on-path producer has
 // audit provenance for a conditional runtime skip. In both cases the producer
 // did not run, so the stage's documented fallback owns the absence.
 // `expected: false` means an on-path producer was not conditionally skipped
@@ -13512,7 +13512,14 @@ function splitConsumesByPresence(
   stateContent?: string | null,
 ): { present: string[]; absent: Array<{ path: string; expected: boolean }> } {
   if (!codekbCtx) return { present: consumes.map((c) => c.path), absent: [] };
-  const onPath = new Set(subgraphForScope(scope).map((s) => s.slug));
+  // On the path means on this work's plan: the scope's grid with the stage
+  // changes its state records (creation's --skip/--add, recompose), so a
+  // producer the person left out reads as expected, and one they added does not.
+  const onPath = new Set(
+    loadGraph()
+      .filter((s) => effectivePlanAction(s.slug, scope, stateContent ?? null) === "EXECUTE")
+      .map((s) => s.slug),
+  );
   const conditionallySkipped = conditionalRuntimeSkipStages(
     codekbCtx.projectDir,
   );
