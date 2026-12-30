@@ -1,4 +1,4 @@
-// covers: function:workspaceSourceState, function:sameWorkspaceSource
+// covers: function:workspaceSourceState, function:sameWorkspaceSource, function:earlierOutputLimit
 //
 // Each step hashes the source tree, and on a big project most files have not
 // changed since the step before. A file whose size, times and identity are the
@@ -15,7 +15,7 @@
 //      notes returns what a full read returns and opens the changed file,
 //   4. notes damaged, deleted, from another release, or written by several
 //      processes at once never change what a walk returns, and a walk that
-//      fails writes none,
+//      fails writes none (9 has the one exception),
 //   5. notes are kept only in the project's aidlc/.aidlc-engine/source-files/:
 //      never by a read-only look, never in a repo beside the project or in a
 //      synced folder, and a drive that cannot be trusted for this is read in
@@ -24,7 +24,11 @@
 //      by name, still compares in a process that opened nothing,
 //   7. a file another process keeps open and rewrites in place is read again,
 //   8. on Windows, a file another program holds locked, unchanged since it was
-//      noted, does not stop the walk.
+//      noted, does not stop the walk,
+//   9. a comparison nothing matches walks a .NET project a second time with its
+//      build output taken in, and stops past 10,000 such files or 256 MB. What
+//      it read by then is noted as at the end of any walk: the next command
+//      opens only what has changed, and answers what a full read answers.
 //
 // A file changed moments before a walk is read again by the next one, so a
 // tree is left to settle before it is first walked.
@@ -42,12 +46,13 @@ import {
   realpathSync,
   renameSync,
   statSync,
+  truncateSync,
   unlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import {
   cleanupTestProject,
   createTestProject,
@@ -305,6 +310,127 @@ function exited(child: ChildProcess): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) resolve();
     else child.once("exit", () => resolve());
   });
+}
+
+// What `during` returns while another Windows program holds `path` open and shares it with nobody.
+async function whileLocked<T>(path: string, during: () => T): Promise<T> {
+  const shell = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command",
+    "$f = [System.IO.File]::Open($env:LOCKED_FILE, 'Open', 'ReadWrite', 'None'); [Console]::Out.WriteLine('locked'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $f.Close()",
+  ], { env: { ...process.env, LOCKED_FILE: path }, stdio: ["pipe", "pipe", "pipe"] });
+  try {
+    await said(shell, "locked");
+    const result = during();
+    shell.stdin.write("done\n");
+    await exited(shell);
+    return result;
+  } finally {
+    if (shell.exitCode === null && shell.signalCode === null) shell.kill();
+  }
+}
+
+// The .NET tree of group 9. In the order a walk takes: 20 sources in App/Code,
+// the project file's bin/ (6 files), the project file, its obj/ (4 files), and 5
+// sources in Later/. A size of 8 output files is passed in obj/, so the second
+// walk reads all but two outputs and what is in Later/.
+const OVER_SIZE = { AIDLC_TEST_SOURCE_LEGACY_MAX_FILES: "8" };
+const READ_BEFORE_THE_STOP = [
+  ...Array.from({ length: 20 }, (_, i) => `App/Code/kept-${i}.cs`),
+  ...Array.from({ length: 6 }, (_, i) => `App/bin/kept-${30 + i}.dll`),
+  "App/kept-90.csproj",
+  "App/obj/kept-36.json",
+  "App/obj/kept-37.json",
+];
+
+function seedDotnet(project: string): void {
+  for (const folder of ["App/Code", "App/bin", "App/obj", "Later"]) mkdirSync(join(project, folder), { recursive: true });
+  writeFileSync(join(project, "App", "kept-90.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+  for (let i = 0; i < 20; i++) {
+    writeFileSync(join(project, "App", "Code", `kept-${i}.cs`), `class C${i} {}${i < 4 ? "\r\n" : "\n"}`.repeat(20));
+  }
+  for (let i = 30; i < 36; i++) writeFileSync(join(project, "App", "bin", `kept-${i}.dll`), `MZ\0build ${i}`);
+  seedObj(project);
+  for (let i = 50; i < 55; i++) writeFileSync(join(project, "Later", `kept-${i}.cs`), `class L${i} {}\n`);
+}
+
+function seedObj(project: string): void {
+  for (let i = 36; i < 40; i++) writeFileSync(join(project, "App", "obj", `kept-${i}.json`), `{"restore":${i}}\n`);
+}
+
+function emptyObj(project: string): void {
+  for (const name of readdirSync(join(project, "App", "obj"))) unlinkSync(join(project, "App", "obj", name));
+}
+
+function dotnetTree(): string {
+  const project = createTestProject();
+  created.push(project);
+  seedDotnet(project);
+  Bun.sleepSync(SETTLE_MS);
+  return project;
+}
+
+const NOTHING_RECORDED = "0".repeat(64);
+
+// One command that compares recorded values with the tree. The first one matches
+// nothing, so the second walk runs in every command: the engine's own count of its walks says so.
+function comparing(project: string, options: WalkOptions = {}): Walk {
+  const folder = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-test-"));
+  created.push(folder);
+  const trace = join(folder, "walks.txt");
+  const result = walk(project, {
+    ...options,
+    env: { ...options.env, AIDLC_TEST_SOURCE_WALK_TRACE: trace },
+    compare: { nothing: NOTHING_RECORDED, ...options.compare },
+  });
+  expect(readFileSync(trace, "utf-8").split("\n").filter(Boolean).length, "walks in one command").toBe(2);
+  expect(result.compared.nothing).toBe(false);
+  expect(result.failure).toBeNull();
+  return result;
+}
+
+// The files a command opened, each once.
+function openedOnce(result: Walk): string[] {
+  return [...new Set(result.opened)].sort();
+}
+
+function namesOf(paths: string[]): string[] {
+  return paths.map((path) => path.slice(path.lastIndexOf("/") + 1)).sort();
+}
+
+// The project's notes files, each with its first three lines and its line for each file. A
+// path is written as the platform writes it. The second walk's file is the one with build output.
+function notesFiles(project: string): { head: string[]; noted: Map<string, string> }[] {
+  return notes(project).map((name) => {
+    const lines = readFileSync(join(notesDir(project), name), "utf-8").split("\n");
+    const noted = lines.filter((line) => line.split("\t").length === 9)
+      .map((line): [string, string] => [line.split("\t")[8].split(sep).join("/"), line]);
+    return { head: lines.slice(0, 3), noted: new Map(noted) };
+  });
+}
+
+function notedBySecondWalk(project: string): string[] {
+  return [...notesFiles(project).find(({ noted }) => noted.has("App/bin/kept-30.dll"))?.noted.keys() ?? []].sort();
+}
+
+// The value a release from before .NET build output left the boundary recorded for the tree as it is now.
+function recordedWithOutputs(project: string): string {
+  const files = new Map(walk(project).listing.map(([key, entry]): [string, string] => [key.slice(1), entry]));
+  for (const folder of ["App/bin", "App/obj"]) {
+    for (const name of readdirSync(join(project, folder))) {
+      files.set(`${folder}/${name}`, `100644 ${sha256(readFileSync(join(project, folder, name)))}`);
+    }
+  }
+  const inWalkOrder = (left: string, right: string): number => {
+    const a = left.split("/");
+    const b = right.split("/");
+    let at = 0;
+    while (a[at] === b[at]) at += 1;
+    return a[at] < b[at] ? -1 : 1;
+  };
+  const lines = [...files.keys()].sort(inWalkOrder).map((path) => {
+    const [mode, sha] = (files.get(path) as string).split(" ");
+    return `file:${path}:${mode === "100755" ? "x" : "-"}=${sha}`;
+  });
+  return sha256(["aidlc-workspace-source-v2", `filesystem=${sha256(["aidlc-filesystem-source-v2", ...lines].join("\n"))}`].join("\n"));
 }
 
 describe("t-source-walk-unchanged-files: a walk does not read again a file that has not changed", () => {
@@ -635,18 +761,161 @@ describe("t-source-walk-unchanged-files: a walk does not read again a file that 
     const project = tree();
     const first = walk(project);
     walk(project);
-    const shell = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command",
-      "$f = [System.IO.File]::Open($env:LOCKED_FILE, 'Open', 'ReadWrite', 'None'); [Console]::Out.WriteLine('locked'); [Console]::Out.Flush(); [void][Console]::In.ReadLine(); $f.Close()",
-    ], { env: { ...process.env, LOCKED_FILE: join(project, "src", "kept-25.ts") }, stdio: ["pipe", "pipe", "pipe"] });
-    try {
-      await said(shell, "locked");
-      const locked = walk(project);
-      expect(locked.fingerprint).toBe(first.fingerprint);
-      expect(locked.listing).toEqual(first.listing);
-      shell.stdin.write("done\n");
-      await exited(shell);
-    } finally {
-      if (shell.exitCode === null && shell.signalCode === null) shell.kill();
+    const locked = await whileLocked(join(project, "src", "kept-25.ts"), () => walk(project));
+    expect(locked.fingerprint).toBe(first.fingerprint);
+    expect(locked.listing).toEqual(first.listing);
+  });
+
+  test("9. over the size in files, a second command opens no file again", () => {
+    const project = dotnetTree();
+    const first = comparing(project, { env: OVER_SIZE });
+    // The first walk reads every source; the second reads up to the stop.
+    expect(openedOnce(first)).toEqual(namesOf([...READ_BEFORE_THE_STOP, ...Array.from({ length: 5 }, (_, i) => `Later/kept-${50 + i}.cs`)]));
+    const again = comparing(project, { env: OVER_SIZE });
+    expect(again.fingerprint).toBe(first.fingerprint);
+    expect(again.listing).toEqual(first.listing);
+    expect(again.opened).toEqual([]);
+  });
+
+  test("9b. over the size in bytes, a second command opens no file again", () => {
+    const project = dotnetTree();
+    // Its length alone passes 256 MB: the walk stops there and never opens it.
+    truncateSync(join(project, "App", "obj", "kept-38.json"), 256 * 1024 * 1024 + 1);
+    const first = comparing(project);
+    expect(first.opened).toContain("kept-37.json");
+    expect(first.opened).not.toContain("kept-38.json");
+    expect(comparing(project).opened).toEqual([]);
+  });
+
+  test("9c. over the size, only a file changed since the last command, or too new to be noted, is read again", () => {
+    const project = dotnetTree();
+    comparing(project, { env: OVER_SIZE });
+    sameSize(join(project, "App", "Code", "kept-5.cs"));
+    sameSize(join(project, "App", "bin", "kept-31.dll"));
+    expect(openedOnce(comparing(project, { env: OVER_SIZE }))).toEqual(["kept-31.dll", "kept-5.cs"]);
+    // Times ahead of the clock are never noted, so each command reads that file.
+    const ahead = new Date(Date.now() + 3_600_000);
+    utimesSync(join(project, "App", "bin", "kept-32.dll"), ahead, ahead);
+    Bun.sleepSync(SETTLE_MS);
+    comparing(project, { env: OVER_SIZE });
+    for (const label of ["a command later", "one more"]) {
+      expect(openedOnce(comparing(project, { env: OVER_SIZE })), label).toEqual(["kept-32.dll"]);
     }
   });
+
+  test("9d. with the notes of a walk that stopped, every answer is a full read's", () => {
+    const project = dotnetTree();
+    comparing(project, { env: OVER_SIZE });
+    const steps: [string, boolean, () => void][] = [
+      ["nothing changed", false, () => {}],
+      ["a source before the stop changed", false, () => sameSize(join(project, "App", "Code", "kept-7.cs"))],
+      ["a source past the stop changed", false, () => sameSize(join(project, "Later", "kept-51.cs"))],
+      ["obj/ emptied, the output under the size", true, () => emptyObj(project)],
+      ["a build output changed, its old time put on it", true, () => {
+        const dll = join(project, "App", "bin", "kept-33.dll");
+        timesPutBack(dll, () => sameSize(dll));
+      }],
+      ["obj/ filled again, over the size", false, () => seedObj(project)],
+      ["obj/ emptied again", true, () => emptyObj(project)],
+    ];
+    let before = recordedWithOutputs(project);
+    for (const [label, finishes, change] of steps) {
+      change();
+      const now = recordedWithOutputs(project);
+      const options = { env: OVER_SIZE, compare: { now, before } };
+      const noted = comparing(project, options);
+      forget(project);
+      const full = comparing(project, options);
+      // A walk that stopped matches nothing; one that finished matches the tree as it is and not as it was.
+      expect(noted.compared, label).toEqual({ nothing: false, now: finishes, before: finishes && now === before });
+      expect({ ...noted, opened: [] }, label).toEqual({ ...full, opened: [] });
+      expect(noted.opened.length, label).toBeLessThan(full.opened.length);
+      before = now;
+    }
+  });
+
+  test("9e. a second walk that stops at another limit keeps nothing", () => {
+    const project = dotnetTree();
+    comparing(project, { env: OVER_SIZE });
+    const kept = notesBytes(project);
+    sameSize(join(project, "App", "bin", "kept-34.dll"));
+    // As many folder entries as the first walk meets: the second passes them in bin/.
+    const entries = readdirSync(project).length + 4 + 20 + 5;
+    comparing(project, { env: { AIDLC_TEST_SOURCE_MAX_ENTRIES: String(entries) } });
+    expect(notesBytes(project)).toEqual(kept);
+    forget(project);
+    comparing(project, { env: { AIDLC_TEST_SOURCE_MAX_ENTRIES: String(entries) } });
+    // The first walk's own.
+    expect(notes(project).length).toBe(1);
+  });
+
+  test("9f. over the size, a route check and a turn-end look write nothing, and open nothing once a step has kept notes", () => {
+    const looks: Record<string, string>[] = [{ AIDLC_ROUTE_CHECK: "1" }, { AIDLC_STOP_HOOK_PROBE: "1" }];
+    const project = dotnetTree();
+    for (const look of looks) comparing(project, { env: { ...OVER_SIZE, ...look } });
+    expect(notes(project)).toEqual([]);
+    comparing(project, { env: OVER_SIZE });
+    const kept = notesBytes(project);
+    for (const look of looks) {
+      expect(comparing(project, { env: { ...OVER_SIZE, ...look } }).opened, JSON.stringify(look)).toEqual([]);
+      expect(notesBytes(project), JSON.stringify(look)).toEqual(kept);
+    }
+  });
+
+  test("9g. over the size in a synced folder, every command reads the files and none keeps notes", () => {
+    const { project, beside: home } = projectWithASibling("home");
+    mkdirSync(home);
+    seedDotnet(project);
+    Bun.sleepSync(SETTLE_MS);
+    const synced = { env: { ...syncedFolderEnv(project, home), ...OVER_SIZE } };
+    const first = comparing(project, synced);
+    expect(comparing(project, synced)).toEqual(first);
+    expect(openedOnce(first)).toContain("kept-37.json");
+    expect(notes(project)).toEqual([]);
+  });
+
+  test("9h. what a walk that stopped keeps is a line for each file it read, letter for letter as any walk notes it", () => {
+    const project = dotnetTree();
+    comparing(project, { env: OVER_SIZE });
+    const files = notesFiles(project);
+    expect(files.length).toBe(2);
+    const [stopped, finished] = files[0].noted.has("App/bin/kept-30.dll") ? files : [files[1], files[0]];
+    expect([...stopped.noted.keys()].sort()).toEqual([...READ_BEFORE_THE_STOP].sort());
+    expect(stopped.head).toEqual(finished.head);
+    for (const [path, line] of finished.noted) {
+      if (!path.startsWith("Later/")) expect(stopped.noted.get(path), path).toBe(line);
+    }
+  });
+
+  test("9k. a walk that stops after one that finished keeps nothing past its stop, and those files are read once more under the size", () => {
+    const project = dotnetTree();
+    emptyObj(project);
+    comparing(project, { env: OVER_SIZE });
+    const past = Array.from({ length: 5 }, (_, i) => `Later/kept-${50 + i}.cs`);
+    expect(notedBySecondWalk(project)).toEqual([...READ_BEFORE_THE_STOP.filter((path) => !path.startsWith("App/obj/")), ...past].sort());
+    seedObj(project);
+    Bun.sleepSync(SETTLE_MS);
+    comparing(project, { env: OVER_SIZE });
+    expect(notedBySecondWalk(project)).toEqual([...READ_BEFORE_THE_STOP].sort());
+    emptyObj(project);
+    const compare = { now: recordedWithOutputs(project) };
+    const under = comparing(project, { env: OVER_SIZE, compare });
+    expect(under.compared).toEqual({ nothing: false, now: true });
+    expect(openedOnce(under)).toEqual(namesOf(past));
+    expect(comparing(project, { env: OVER_SIZE, compare }).opened).toEqual([]);
+  });
+
+  // A build output another program holds locked, unchanged since a second walk
+  // noted it, after a walk that finished and after one that stopped at the size.
+  for (const [name, stops] of [["9i. after a second walk that finished", false], ["9j. after a second walk that stopped at the size", true]] as const) {
+    test.skipIf(process.platform !== "win32")(`${name}, a locked build output it noted does not stop the next one`, async () => {
+      const project = dotnetTree();
+      if (!stops) emptyObj(project);
+      comparing(project, { env: OVER_SIZE });
+      if (stops) emptyObj(project);
+      const compare = { now: recordedWithOutputs(project) };
+      const locked = await whileLocked(join(project, "App", "bin", "kept-31.dll"), () => comparing(project, { env: OVER_SIZE, compare }));
+      expect(locked.compared).toEqual({ nothing: false, now: true });
+    });
+  }
 });

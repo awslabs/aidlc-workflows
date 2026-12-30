@@ -55,7 +55,7 @@ function workspace(open = true) {
   // from it either: a variable of the switch's name decides over the files.
   for (const key of Object.keys(env)) {
     if (/^(CLAUDECODE|CLAUDE_CODE_|CODEX_|CURSOR_|KIRO_|TERM_PROGRAM$|AIDLC_PROJECT_DIR$)/.test(key)) delete env[key];
-    if (/^AIDLC_(DISABLE_PLAN_APPROVAL_GUARD|DISABLE_SUMMARY_CONFIRMATION|DISABLE_REVIEW_FREEZE_HOOK|DISABLE_SENSORS|DISABLE_LEARNINGS|DISABLE_USAGE_TRACKING)$/.test(key)) {
+    if (/^AIDLC_(DISABLE_PLAN_APPROVAL_GUARD|DISABLE_SUMMARY_CONFIRMATION|DISABLE_REVIEW_FREEZE_HOOK|DISABLE_SENSORS|DISABLE_LEARNINGS|DISABLE_COLLABORATORS|DISABLE_USAGE_TRACKING)$/.test(key)) {
       delete env[key];
     }
   }
@@ -180,6 +180,21 @@ describe("t-back-on-clears-your-own-switch: back on while a settings file keeps 
       "The project's shared settings in aidlc.settings.json keep learnings off for everyone on this project. Changing that file changes it.",
     );
     expect(w.run(["engine", "config", "get", "learnings"])).toStartWith("off");
+  });
+
+  test("collaborators: your own entry is cleared, and the team's file is named", () => {
+    const w = workspace();
+    w.off("AIDLC_DISABLE_COLLABORATORS", "local");
+    expect(w.backOn("collaborators", "bring the specialists back")).toBe(
+      "Collaborators are back on: aidlc.settings.local.json had kept them off for this project, and that entry is cleared.",
+    );
+    expect(w.recorded("local")).toEqual([]);
+    expect(w.run(["engine", "config", "get", "collaborators"])).toStartWith("on");
+    w.off("AIDLC_DISABLE_COLLABORATORS", "project");
+    expect(w.backOn("collaborators", "bring the specialists back")).toBe(
+      "The project's shared settings in aidlc.settings.json keep collaborators off for everyone on this project. Changing that file changes it.",
+    );
+    expect(w.run(["engine", "config", "get", "collaborators"])).toStartWith("off");
   });
 
   test("the team's committed file keeps it off: one line names it, nothing is asked, and the file is left as it is", () => {

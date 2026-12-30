@@ -976,8 +976,10 @@ Get it merged in each repo your usual way (a pull request, where your host has
 them): a merge commit, a squash or a rebase. The push also sends the result
 back on the Unit's claim: in each repo the branch, every head pushed and each
 changed file's blob, and the Unit outputs the lead's project's later stages read (Code
-Generation's summary and test instructions). A review fix pushed later goes
-back the same way.
+Generation's summary and test instructions). A review fix pushed later through
+AI-DLC goes back the same way. One you push by hand does not go back with the
+push: AI-DLC reads it from the Unit's branch the next time it looks there, or
+from the merge where the merge still shows it.
 
 At the lead's project, while teams build, AI-DLC fetches the work's claims from the
 lead's project's remote once per chat, after your messages while a team is building

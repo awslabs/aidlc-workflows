@@ -1,4 +1,4 @@
-// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:leadingDirectoryChange, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
+// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
 //
 // t264 - the deterministic PreToolUse enforcement of the §12a terminal-receipt
 // ordering (the receipt-invalidation loop's hook half; the prose half is
@@ -62,6 +62,7 @@ import {
   shellCommandVariables,
   writeTargets,
 } from "../../dist/claude/.claude/hooks/aidlc-review-freeze.ts";
+import { powerShellCommandWords } from "../../dist/claude/.claude/hooks/review-freeze-command.ts";
 import {
   auditBlockField,
   MESSAGE_FILL,
@@ -546,6 +547,32 @@ describe("t264 (a) judgeFreeze decision table", () => {
       .toEqual(["/a/e.md", "/a/f.md"].map(hostPath).sort());
   });
 
+  test("powerShellCommandWords: each command PowerShell runs, groups included, with its words as PowerShell hands them over", () => {
+    const read = (command: string) =>
+      powerShellCommandWords(command).map(({ name, words, dynamic }) => ({ name, words, dynamic }));
+    expect(read("& 'C:\\tools\\AIDLC.CMD' next --resume")).toEqual([
+      { name: "aidlc", words: ["next", "--resume"], dynamic: false },
+    ]);
+    expect(read("$n = a`idlc next")).toEqual([{ name: "aidlc", words: ["next"], dynamic: false }]);
+    expect(read("Get-Content -Path:a,b | Select-String x")).toEqual([
+      { name: "get-content", words: ["-Path", "a", "b"], dynamic: false },
+      { name: "select-string", words: ["x"], dynamic: false },
+    ]);
+    expect(read("Write-Output (aidlc status)")).toEqual([
+      { name: "write-output", words: ["(aidlc status)"], dynamic: false },
+      { name: "aidlc", words: ["status"], dynamic: false },
+    ]);
+    expect(read(". aidlc status")).toEqual([{ name: "aidlc", words: ["status"], dynamic: false }]);
+    expect(read("& $tool next")[0]).toMatchObject({ name: null, dynamic: true });
+    expect(read(". $tool next")[0]).toMatchObject({ name: null, dynamic: true });
+    expect(read("$x = 5")).toEqual([{ name: null, words: ["5"], dynamic: false }]);
+    // A script block written out is read with its commands, not as a computed name.
+    expect(read("& { aidlc status }").map(({ name, dynamic }) => ({ name, dynamic }))).toEqual([
+      { name: null, dynamic: false },
+      { name: "aidlc", dynamic: false },
+    ]);
+  });
+
   test("writeTargets: content cmdlets bind their path, never a value passed by name (#1639)", () => {
     const read = (shell: "posix" | "powershell") => (command: string): string[] =>
       writeTargets("Bash", { command }, "/p", shell)
@@ -1015,6 +1042,17 @@ function runHook(
   return { code: r.status ?? -1, stderr: r.stderr ?? "" };
 }
 
+/** Claude Code's one tool-call registration, as its settings.json runs it, over this tree's checks. */
+function runToolCallGroup(p: string, payload: Record<string, unknown>): { code: number; stderr: string } {
+  const r = spawnSync(BUN, [join(DIST_CLAUDE, "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    input: JSON.stringify(payload),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: p },
+    encoding: "utf-8",
+  });
+  return { code: r.status ?? -1, stderr: r.stderr ?? "" };
+}
+
 function raArtifact(p: string): string {
   return join(seededRecordDir(p), "inception", "requirements-analysis", "requirements.md");
 }
@@ -1022,6 +1060,33 @@ function raArtifact(p: string): string {
 function writePayload(file: string): Record<string, unknown> {
   return { hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: file } };
 }
+
+describe("t264 (b) Claude Code's PowerShell tool (#4698)", () => {
+  test("after READY, a PowerShell write of the frozen artifact is refused through the tool-call group; a read runs", () => {
+    const p = projBeforeGate();
+    const file = raArtifact(p);
+    const powerShell = (command: string) => ({
+      hook_event_name: "PreToolUse",
+      tool_name: "PowerShell",
+      tool_input: { command },
+      cwd: p,
+    });
+    const write = `Set-Content -Path '${file}' -Value changed`;
+    expect(runToolCallGroup(p, powerShell(write)).code).toBe(0);
+
+    recordReview(p, "READY");
+    openGate(p);
+    const blocked = runToolCallGroup(p, powerShell(write));
+    expect(blocked.code).toBe(2);
+    expect(blocked.stderr).toContain("review-freeze");
+    const read = runToolCallGroup(p, powerShell(`Get-Content -Path '${file}'`));
+    expect(read.code, read.stderr).toBe(0);
+    // The Bash spelling is refused as before.
+    expect(
+      runToolCallGroup(p, { ...powerShell(`echo changed > '${file}'`), tool_name: "Bash" }).code,
+    ).toBe(2);
+  });
+});
 
 describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
   test("allow before any receipt; block after READY; release on GATE_REJECTED; re-block after fresh READY", () => {

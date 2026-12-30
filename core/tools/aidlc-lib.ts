@@ -1,8 +1,10 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { holdsNonFolder } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
-import { committedTextBytes, reviewManifestForms } from "./aidlc-review-manifest.ts";
-export { committedTextBytes } from "./aidlc-review-manifest.ts";
+import {
+  committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
+} from "./aidlc-review-manifest.ts";
+export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
 import { claimedCheckoutReopens } from "./aidlc-unit-landing.ts";
 import {
@@ -247,6 +249,7 @@ import {
   isTeamUnitOwnership,
   keepIntentEntryInRecord,
   keepRecordKeptEntries,
+  notesSayLeadAlone,
   writeTextIfChanged,
   knownAuditShardName,
   legacyBoltName,
@@ -13646,18 +13649,23 @@ export function recordFileTargetOrThrow(recordRoot: string, relativePath: string
   return assertNoSymlinkInChainOrThrow(realpathSync(recordRoot), relativePath);
 }
 
-/** Write a framework-owned record file under `recordRoot` through no symlink, creating parents. */
+/**
+ * Write a framework-owned record file under `recordRoot` through no symlink,
+ * creating parents. With `keepMode` the new file takes the permission bits of
+ * the one it replaces (writeBufferAtomic).
+ */
 export function writeRecordFileNoFollow(
   recordRoot: string,
   relativePath: string,
   data: string | Buffer,
+  options: { keepMode?: boolean } = {},
 ): string {
   const anchorReal = realpathSync(recordRoot);
   const target = assertNoSymlinkInChainOrThrow(anchorReal, relativePath);
   mkdirSync(dirname(target), { recursive: true });
   // The parents exist now; none of them, nor the leaf, may be a link.
   assertNoSymlinkInChainOrThrow(anchorReal, relativePath);
-  writeBufferAtomic(target, typeof data === "string" ? Buffer.from(data, "utf-8") : data);
+  writeBufferAtomic(target, typeof data === "string" ? Buffer.from(data, "utf-8") : data, options);
   return target;
 }
 
@@ -16080,31 +16088,6 @@ export function committedTextSha256(bytes: Buffer): string {
   const current = createHash("sha256").update(text).digest("hex");
   if (text !== bytes) rememberRawFingerprint(createHash("sha256").update(bytes).digest("hex"), current);
   return current;
-}
-
-// Fingerprints this process computed both in an older form (the raw bytes, as
-// recorded before line endings were read as LF; in the first map only, a
-// review's reviewManifestForms) and as read now. Only content this process
-// read, or found unchanged since an earlier walk read it
-// (aidlc-source-file-record.ts), is here, so a recorded older value maps to
-// the current form of the same content and nothing else.
-const RAW_FINGERPRINTS = new Map<string, string>();
-const CURRENT_FINGERPRINTS = new Map<string, string>();
-export function rememberRawFingerprint(raw: string, current: string): void {
-  if (raw === current) return;
-  RAW_FINGERPRINTS.set(raw, current);
-  CURRENT_FINGERPRINTS.set(current, raw);
-}
-// A recorded fingerprint in its current form: the value as recorded, or, when
-// it was taken over raw line endings of content read here, that content's
-// current fingerprint.
-export function currentFingerprintForm(value: string | null): string | null {
-  return value === null ? null : RAW_FINGERPRINTS.get(value) ?? value;
-}
-// The raw-bytes form of a current fingerprint this process computed, if it
-// differs.
-export function rawFingerprintForm(value: string | null): string | null {
-  return value === null ? null : CURRENT_FINGERPRINTS.get(value) ?? null;
 }
 
 function reviewArtifactContentsFingerprint(
@@ -23491,11 +23474,8 @@ function filesystemSourceIdentity(
       if (legacyUnavailable) return;
     }
   };
-  // The earlier walk's .NET outputs count against the same bounds.
   let dotnetOutputSeen = false;
   let earlierOutputDepth = 0;
-  let earlierOutputFiles = 0;
-  let earlierOutputBytes = 0;
   const embeddedGitPaths = new Set<string>();
   const excludedOutputPathspecs = new Set<string>();
   const excludedSymlinkPathspecs = new Set<string>();
@@ -23569,6 +23549,8 @@ function filesystemSourceIdentity(
     JSON.stringify([carriesWorkspaceShell, [...excludedPaths].sort(), symlinkTargetMode, dotnetOutputs]),
     (rel) => (carriesWorkspaceShell && rel.startsWith("aidlc/")) || exactPathExcluded(rel),
   );
+  // The earlier walk's .NET outputs count against the same bounds.
+  const earlierOutputPast = earlierOutputLimit(legacyMaxFiles, legacyMaxBytes, record.keep);
   const registry = sourceFingerprintRegistry(
     rootReal,
     carriesWorkspaceShell,
@@ -23735,12 +23717,8 @@ function filesystemSourceIdentity(
       return noteSourceFailure(false, "budget-bytes", `more than ${maxBytes} bytes of source`, rel);
     }
     if (earlierOutputDepth > 0) {
-      earlierOutputFiles += 1;
-      earlierOutputBytes += size;
-      if (earlierOutputFiles > legacyMaxFiles || earlierOutputBytes > legacyMaxBytes) {
-        const code = earlierOutputFiles > legacyMaxFiles ? "budget-files" : "budget-bytes";
-        return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
-      }
+      const code = earlierOutputPast(size);
+      if (code !== null) return noteSourceFailure(false, code, "the .NET build outputs are too large to compare old evidence", rel);
     }
     if (sourceOnly) {
       sourceOnlyFiles += 1;
@@ -28737,10 +28715,8 @@ export function stageStartFloorRefusal(
 }
 
 // What the person said to a stage gate, for its record: every reply turn of
-// theirs in `session` on this clone's shard after the later of the last
-// decision that spent a reply (MESSAGE_SPENDING_EVENTS) and the stage's latest
-// start (stageReplyFloor), in the order they came. A reply an answer on record
-// already names (its Message Id or Message Ids) was said for that question and
+// theirs in `session` in unspentStageTurns' window, in order. A reply an answer
+// on record names (its Message Id or Message Ids) was said for that question and
 // is left to it, unless it is their latest, which may answer this one too: an
 // answer spends no reply, but its words are not this decision's. With
 // `asked`, an answer's own question row on this clone's shard, their latest is
@@ -28769,21 +28745,23 @@ export interface GateReply {
 }
 // The person's turns on this clone's shard that a decision at a stage gate may
 // stand on: after the later of the stage's floor (stageReplyFloor) and the last
-// decision that spent a reply here, and not spent by a decision on another
-// clone, which is ordered by its time (a turn in the same second is not spent
-// by it, as the message record reads a tie). `from` is where that window
-// starts in `mine`.
+// decision that spent a reply here (an autonomous grant too, as humanTurnState
+// reads it), and not spent by one on another clone, by its time (a turn in the
+// same second is not, as the message record reads a tie). `from` is where that
+// window starts in `mine`.
 function unspentStageTurns(
   mine: readonly AuditShardEvent[],
   others: readonly AuditShardEvent[],
   stage: string,
 ): { from: number; unspent: AuditShardEvent[] } {
+  const spends = (row: AuditShardEvent) => MESSAGE_SPENDING_EVENTS.has(row.event) ||
+    (row.event === "AUTONOMY_MODE_SET" && auditBlockField(row.block, "Mode") === "autonomous");
   let from = stageReplyFloor(mine, stage);
   mine.forEach((row, index) => {
-    if (MESSAGE_SPENDING_EVENTS.has(row.event) && index > from) from = index;
+    if (spends(row) && index > from) from = index;
   });
   const spentElsewhere = others.reduce<string | null>((latest, row) =>
-    MESSAGE_SPENDING_EVENTS.has(row.event) && (latest === null || row.timestamp > latest) ? row.timestamp : latest, null);
+    spends(row) && (latest === null || row.timestamp > latest) ? row.timestamp : latest, null);
   const unspent = mine.slice(from + 1).filter((row) =>
     row.event === "HUMAN_TURN" && (spentElsewhere === null || row.timestamp >= spentElsewhere));
   return { from, unspent };
@@ -33218,7 +33196,7 @@ export function pipelineLinks(
  */
 export function effectiveSupportAgentsForProject(
   projectDir: string,
-  stage: Pick<StageEntry, "slug" | "support_agents">,
+  stage: Pick<StageEntry, "slug" | "support_agents"> & Partial<StageEntry>,
   options: { singleRun?: boolean } = {},
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
@@ -33238,32 +33216,26 @@ export function effectiveSupportAgentsForProject(
 }
 
 /**
- * The collaborators a stage's open gate holds it to. While a stage waits at its
- * gate, "Approve, and bring the specialists in" flips the switch for the next
- * stage; the finished stage is never re-checked against a setting it did not run
- * under (the rule finishedBeforeSummaryOn applies to summary confirmation).
- * The anchor is the stage's LAST organic STAGE_AWAITING_APPROVAL row in the
- * current attempt (a relaxed Guard Policy keeps the floor after a GATE_REJECTED,
- * so a gate shown again has a later row) that no GATE_APPROVED, GATE_REJECTED or
- * STAGE_COMPLETED for the stage has closed. The FIRST CEREMONY_SET collaborators
- * row after that anchor carries, in Old, the setting the gate opened under. The
- * current setting applies under the AIDLC_DISABLE_COLLABORATORS kill switch, when
- * there is no organic gate row (a gate synthesized as Recovered is written after
- * the check), no flip after it, an Old that does not parse, or a cross-shard
- * timestamp tie.
+ * The collaborators a stage's open gate holds it to: what it ran with, not a
+ * switch moved while it waits (finishedBeforeSummaryOn is the same rule for
+ * summary confirmation). The anchor is the LAST organic STAGE_AWAITING_APPROVAL
+ * row of the attempt (relaxed keeps the floor after a GATE_REJECTED) that nothing
+ * has closed. The last link row of each repo before it says it for a pipeline
+ * stage: Position i/n, n the links the gate was checked for, 1 the lead alone.
+ * A stage with notes says it by them (notesSayLeadAlone). Without either, or where
+ * repos disagree, Old of the FIRST CEREMONY_SET collaborators row after it does.
+ * Else, and for a Recovered gate row (written after the check), the current setting.
  */
 export function supportAgentsAtOpenGate(
   projectDir: string,
-  stage: Pick<StageEntry, "slug" | "support_agents">,
+  stage: Pick<StageEntry, "slug" | "support_agents"> & Partial<StageEntry>,
   scope: string | null | undefined,
   stateContent: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const declared = stage.support_agents ?? [];
   const current = effectiveSupportAgents(stage, scope, stateContent, env);
-  // The kill switch forces the lead alone for the whole run; a flip recorded while
-  // it is set carries the saved value as Old, never the lead-only run it made.
-  if (declared.length === 0 || resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
+  if (declared.length === 0) return current;
   let events: OrderedPipelineEvidenceEvent[];
   try {
     events = orderedPipelineEvidenceEvents(projectDir);
@@ -33272,12 +33244,16 @@ export function supportAgentsAtOpenGate(
   }
   const floor = pipelineAttemptFloor(events, stage.slug, false, guardPolicyAcceptsChanges(projectDir));
   let gate: OrderedPipelineEvidenceEvent | null = null;
+  const links = new Map<string | null, string | undefined>();
+  let ran = new Set<string | undefined>();
   for (const entry of events) {
     if (!pipelineEventAfterFloor(entry, floor)) continue;
     if (auditBlockField(entry.block, "Workflow")?.startsWith("single-stage:")) continue;
     if (auditBlockField(entry.block, "Stage") !== stage.slug) continue;
-    if (entry.event === "STAGE_AWAITING_APPROVAL") {
-      if (!auditBlockField(entry.block, "Recovered")) gate = entry;
+    if (entry.event === "PIPELINE_LINK_COMPLETED") {
+      links.set(auditBlockField(entry.block, "Repo"), auditBlockField(entry.block, "Position")?.split("/")[1]);
+    } else if (entry.event === "STAGE_AWAITING_APPROVAL") {
+      if (!auditBlockField(entry.block, "Recovered")) [gate, ran] = [entry, new Set(links.values())];
     } else if (
       entry.event === "GATE_APPROVED" ||
       entry.event === "GATE_REJECTED" ||
@@ -33287,6 +33263,12 @@ export function supportAgentsAtOpenGate(
     }
   }
   if (gate === null) return current;
+  const [chain, ...others] = ran;
+  if (chain !== undefined && others.length === 0) return chain === "1" ? [] : declared;
+  if (!isPerUnitStage(stage) && notesSayLeadAlone(projectDir, stage)) return [];
+  // A flip recorded under the kill switch carries the saved value as Old, never
+  // the lead-only run it made.
+  if (resolveProjectFlag(CEREMONY_ENV.collaborators, env, projectDir) === "1") return current;
   const opened: PipelineAttemptFloor = { timestamp: gate.timestamp, rows: [gate] };
   const flip = events.find((entry) =>
     entry.event === "CEREMONY_SET" &&
@@ -39200,7 +39182,7 @@ export const CEREMONY_FIELDS: Record<CeremonyKey, string> = {
   collaborators: "Collaborators",
 };
 /** Global kill switches; "1" forces off. Recordable via config flags --bypass. */
-export const CEREMONY_ENV: Record<CeremonyKey, string> = {
+export const CEREMONY_ENV: Record<CeremonyKey, RecordableProjectBypass> = {
   sensors: "AIDLC_DISABLE_SENSORS",
   learnings: "AIDLC_DISABLE_LEARNINGS",
   summary_confirmation: "AIDLC_DISABLE_SUMMARY_CONFIRMATION",

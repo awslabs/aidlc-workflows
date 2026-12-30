@@ -502,7 +502,9 @@ function pdfGoesPastPageCap(absPath: string, out: string): boolean {
   return r.error === undefined && r.status === 0 && (r.stdout ?? "").length > 0;
 }
 
-const BUILTIN_PDF = Object.freeze({ name: "builtin-pdf", version: "1" });
+// One step up whenever this reader reads a PDF it used to fail on: `shouldRetryExtraction` then tries each failed one
+// once more. A PDF that was read keeps its number, which owes it nothing, unlike BUILTIN_OOXML's and BUILTIN_HTML's.
+const BUILTIN_PDF = Object.freeze({ name: "builtin-pdf", version: "2" });
 
 /** AI-DLC's own PDF reader as a child of this engine: its `engine knowledge read-pdf` in a compiled binary, the
  *  reader's own file under Bun. The PDF goes on stdin, so the child opens no path. */
@@ -4256,8 +4258,10 @@ function syncPass(
  * -- the row's own message says the next sync re-extracts, so this is that
  * promise kept, not a second gate re-litigating it.
  *
- * A row an older one of AI-DLC's own readers wrote is not decided here:
- * `readByOlderReader` is, and `sync` asks it first.
+ * A row an older one of AI-DLC's own Word, Excel and HTML readers wrote is not
+ * decided here: `readByOlderReader` is, and `sync` asks it first. Of the older
+ * PDF reader's rows only the failed ones are owed a read, and that is decided
+ * here. Older, never just different, as there.
  *
  * A row recorded before AI-DLC read its kind is `builtinReadsRow`'s to answer,
  * the same answer doctor's unread line gives; `abs` is the document on disk,
@@ -4280,6 +4284,9 @@ export function shouldRetryExtraction(row: DocumentRow, abs: string): boolean {
   if (rec.state === "extraction_failed" && rec.extractor !== undefined) {
     const argv = extractorArgvFor(detectMimeFromRow(row));
     if (argv === null) return false;
+    // A PDF an older version of AI-DLC's own reader failed on is tried once more: the retry stores this version's number.
+    if (argv === DEFAULT_PDF_ARGV && rec.extractor.name === BUILTIN_PDF.name &&
+        Number(rec.extractor.version) < Number(BUILTIN_PDF.version)) return true;
     const probe = probeExtractor(argv[0]);
     return probe.available && probe.version !== null && probe.version !== rec.extractor.version;
   }
