@@ -6637,7 +6637,7 @@ export function fenceKeyBypassed(projectDir: string, sessionId: string | null): 
 
 // Every receipt on disk, newest-irrelevant (callers filter). Reading the dir is
 // how the store is enumerated; there is no index.
-function readPlanApprovalReceipts(
+export function readPlanApprovalReceipts(
   projectDir: string,
 ): Array<{ path: string; receipt: PlanApprovalRuntimeReceipt }> {
   let names: string[];
@@ -22489,7 +22489,7 @@ function sourceFingerprintRegistryPaths(
 // build output) that no shipped name covers, so a project is never left with
 // "delete it or override" when such a tree makes the boundary unbindable. Both
 // lists are optional.
-function sourceFingerprintRegistry(
+export function sourceFingerprintRegistry(
   root: string,
   carriesWorkspaceShell: boolean,
   suppliedHarnessShellDirs?: ReadonlySet<string>,

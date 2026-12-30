@@ -362,6 +362,20 @@ describe("a project over the size when the work began", () => {
     expect(said).not.toMatch(/approve the plan yet|recorded as your approval/);
   });
 
+  test("relaxed: as the build starts they are told once, with the offer, and a no is not asked again", () => {
+    const project = grown(approved("relaxed", { release: NOW, files: DATA }));
+    expect(begins(NOW, project)).toContain(`Building without a check of the project's files: ${WHY}`);
+    const [receipt] = lib.readPlanApprovalReceipts(project);
+    expect(receipt.receipt).toMatchObject({ status: "generation", certifiedSourceSha256: lib.UNBINDABLE_FINGERPRINT });
+    // Another plan of the same work, approved and not built yet.
+    const other = { ...receipt.receipt, status: "approved" as const, certifiedSourceSha256: receipt.receipt.plannedSourceSha256 };
+    lib.writePlanApprovalReceipt(project, { ...receipt.receipt, targetId: "unit:another" });
+    lib.writePlanApprovalReceipt(project, other);
+    const again = begins(NOW, project);
+    expect(again).toContain("Building without a check of the project's files: they could not all be read (reason: budget-entries; ");
+    expect(again).not.toContain("tell me and I'll leave it out");
+  });
+
   test("strict: doctor and the fingerprint command name the folder and who decides", () => {
     const project = unitPlanned("strict", "earlier release");
     const doctor = run(NOW, project, "aidlc-utility.ts", ["doctor", "--verbose", "--project-dir", project]).text;
