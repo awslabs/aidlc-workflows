@@ -594,20 +594,20 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, producedOf(step), ...lines].join("\n\n"));
   });
 
-  test("the offer to leave a folder out, still waiting: the box shows it, and not once the folder is left out; the answer takes what the box showed", async () => {
+  test.each(["not left out", "left out before the box", "left out while the box stands open"])("the offer to leave a folder out, still waiting, the folder %s: the box shows it while it is not, and the answer takes the gate's lines and the offer", async (state) => {
     const lines = await gateLines();
     const offer = buildSourceOffer({ why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "" }) as string;
-    for (const leftOut of [false, true]) {
-      const proj = await atGate();
-      const step = await report(proj, "awaiting-approval", CLI);
-      expect(addPendingPersonLines(proj, SESSION, [offer])).toBe(true);
-      if (leftOut) writeFileSync(join(proj, ".aidlc-source-paths.json"), '{ "version": 1, "paths": [], "exclude": ["data"] }\n');
-      const shown = beforeBox(proj, gateBox()) as Box;
-      expect(shown.question).toBe([QUESTION, producedOf(step), ...lines, ...(leftOut ? [] : [offer])].join("\n\n"));
-      answered(proj, shown, "Request Changes");
-      const kept = existsSync(join(proj, KEPT)) ? readFileSync(join(proj, KEPT), "utf-8") : "";
-      for (const line of lines) expect(kept).not.toContain(JSON.stringify(line).slice(1, -1));
-    }
+    const proj = await atGate();
+    const step = await report(proj, "awaiting-approval", CLI);
+    expect(addPendingPersonLines(proj, SESSION, [offer])).toBe(true);
+    const leaveOut = (): void => writeFileSync(join(proj, ".aidlc-source-paths.json"), '{ "version": 1, "paths": [], "exclude": ["data"] }\n');
+    if (state === "left out before the box") leaveOut();
+    const shown = beforeBox(proj, gateBox()) as Box;
+    expect(shown.question).toBe([QUESTION, producedOf(step), ...lines, ...(state === "left out before the box" ? [] : [offer])].join("\n\n"));
+    if (state === "left out while the box stands open") leaveOut();
+    answered(proj, shown, "Request Changes");
+    const kept = existsSync(join(proj, KEPT)) ? readFileSync(join(proj, KEPT), "utf-8") : "";
+    for (const line of [...lines, offer]) expect(kept).not.toContain(JSON.stringify(line).slice(1, -1));
   });
 
   test("a box that is another question open in this chat is left as the agent wrote it", async () => {

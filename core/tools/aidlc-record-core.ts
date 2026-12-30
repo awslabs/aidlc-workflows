@@ -3802,8 +3802,8 @@ export function joinReplyLine(
 // and wrote its step) keeps to the lines that step carried, queued by the time
 // that `next` ended: one of its notices, or within its narration (where a line
 // said as the stage comes is joined). `over` names a line with nothing left to
-// say (an offer whose folder is left out by now): it is handed out no more and
-// goes with the next step that calls `said()`. `which` keeps to the lines it
+// say (an offer whose folder is left out by now): this read does not hand it
+// out, and its `said()` takes it off the record. `which` keeps to the lines it
 // accepts; the others stay waiting as they are.
 export function pendingPersonLines(
   projectDir: string,
