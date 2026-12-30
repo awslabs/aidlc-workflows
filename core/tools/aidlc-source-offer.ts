@@ -18,6 +18,7 @@ import {
   sourceCheckoutListingRel,
   sourceFingerprintRegistry,
 } from "./aidlc-lib.ts";
+import { UNCHECKED_BUILD_LEAD } from "./aidlc-record-core.ts";
 import { inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import { leftOutAmong } from "./aidlc-source-output-tree.ts";
 import { leaveOutCommand, OTHERS, SIZES, type Unread } from "./aidlc-source-words.ts";
@@ -308,13 +309,19 @@ export function planSourceOffer(lead: string, unread: UnreadSource | null, ahead
 
 /** The offer as a build starts without the check. */
 export function buildSourceOffer(unread: UnreadSource | null): string | null {
-  return unread === null ? null : `Building without a check of the project's files: ${unread.why}. If ${unread.kind === "folder" || unread.kind === "file" ? `that ${unread.kind}` : "it"} ` +
+  return unread === null ? null : `${UNCHECKED_BUILD_LEAD}${unread.why}. If ${unread.kind === "folder" || unread.kind === "file" ? `that ${unread.kind}` : "it"} ` +
     "is not your code, tell me and I'll leave it out, so they can be checked from then on.";
 }
 
 /** That start without the offer, where it goes out with a later step of the engine: the reason alone. */
 export function buildStartLine(unread: UnreadSource | null): string {
-  return `Building without a check of the project's files: ${SIZES[lastWorkspaceSourceFailure()?.code ?? ""]?.said ?? unread?.why}.`;
+  return `${UNCHECKED_BUILD_LEAD}${SIZES[lastWorkspaceSourceFailure()?.code ?? ""]?.said ?? unread?.why}.`;
+}
+
+/** Whether that offer names what is no longer checked once `path` is left out: the path itself or one in it. */
+export function buildOfferNames(line: string, path: string): boolean {
+  return line.startsWith(UNCHECKED_BUILD_LEAD) &&
+    ["met is in ", "met is ", ": "].some((before) => [" (", "/", ". If it is not"].some((after) => line.includes(before + path + after)));
 }
 
 /** The offer in doctor's row, which has the reason and the path before it. */

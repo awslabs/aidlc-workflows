@@ -198,6 +198,7 @@ import {
   removeField,
 } from "./aidlc-lib.ts";
 import { leftOutInTheirWords, swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
+import { UNCHECKED_BUILD_LEAD } from "./aidlc-record-core.ts";
 import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
 import { buildSourceOffer, buildStartLine, planSourceOffer, sizeAlone, type UnreadSource, unreadSource } from "./aidlc-source-offer.ts";
 import { offerStep, offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
@@ -650,7 +651,7 @@ function buildWithoutSourceNotice(
   const saidBefore = readPlanApprovalReceipts(projectDir).some(({ receipt: earlier }) =>
     earlier.intentId === receipt.intentId && earlier.status === "generation" && earlier.certifiedSourceSha256 === UNBINDABLE_FINGERPRINT);
   const unread = saidBefore ? null : unreadSource(projectDir);
-  const today = `Building without a check of the project's files: they could not all be read${workspaceSourceFailureSuffix()}.`;
+  const today = `${UNCHECKED_BUILD_LEAD}they could not all be read${workspaceSourceFailureSuffix()}.`;
   const line = unreadSourceLine({ unread, alone: sizeAlone(unread), offer: buildSourceOffer(unread), today, stops: null });
   if (offerLater === undefined || line === today) return line;
   offerLater(line);

@@ -3614,8 +3614,8 @@ export function shownSkipReason(reason: string): string {
 // the person's current turn, and a line still waiting when that turn ends is
 // carried into the next one (carryPendingPersonLines, from the prompt hook and
 // from creation), so one the person has not heard yet is not lost because they
-// answered something in between; an age past PENDING_PERSON_LINES_MAX_AGE_MS
-// ends the wait, and nothing surfaces in another chat. The same file keeps,
+// answered something in between; its age ends the wait (personLineAged), and
+// nothing surfaces in another chat. The same file keeps,
 // per work, the lines this chat has already heard that the engine would
 // otherwise repeat (a finished stage that is out of date).
 //
@@ -3635,6 +3635,18 @@ export function shownSkipReason(reason: string): string {
 // message was never read. Everywhere else, and to an engine that does not know
 // the mark, it is an ordinary line and rides a step.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
+// The opening words of the line on a build that starts without the check of the
+// project's files; aidlc-source-offer.ts builds the offer that waits from them.
+export const UNCHECKED_BUILD_LEAD = "Building without a check of the project's files: ";
+// Whether a waiting line has waited too long to be said. A line kept for the
+// reply never has. Nor has the offer to leave a folder out that a build's start
+// keeps: that build outlasts the limit in the very project the offer is for, and
+// the offer is what the line is for. It is the one line told by its words: a
+// second that wants no age is a matter of a mark in the record, which is the
+// maintainer's to decide by name.
+function personLineAged({ line, at, reply }: PendingPersonLine, now: number): boolean {
+  return reply !== true && !line.startsWith(UNCHECKED_BUILD_LEAD) && now - at > PENDING_PERSON_LINES_MAX_AGE_MS;
+}
 const PERSON_LINES_SAID_MAX = 20;
 
 interface PendingPersonLine {
@@ -3687,7 +3699,7 @@ function readPendingPersonLines(path: string, turn: string, work: string, text?:
       if (!entry || typeof entry !== "object") return false;
       const { line, at, turn: lineTurn } = entry as Partial<PendingPersonLine>;
       if (typeof line !== "string" || typeof at !== "number") return false;
-      return lineTurn === turn && ((entry as PendingPersonLine).reply === true || now - at <= PENDING_PERSON_LINES_MAX_AGE_MS);
+      return lineTurn === turn && !personLineAged(entry as PendingPersonLine, now);
     });
     const said = saved.work === work && Array.isArray(saved.said)
       ? saved.said.filter((line): line is string => typeof line === "string")
@@ -3943,8 +3955,7 @@ export function pendingPersonLines(
  * agent asked of its own accord, which is how a switch line went unsaid on Kiro
  * CLI). Either way the line is still about what they just asked for, so it
  * follows them and the next step the agent speaks from says it. Each line keeps
- * the time it was first queued, so the age cap still ends an ordinary line's
- * wait; a line kept for the reply has none.
+ * the time it was first queued, so its age still ends its wait (personLineAged).
  */
 export function carryPendingPersonLines(
   projectDir: string,
@@ -3966,7 +3977,7 @@ export function carryPendingPersonLines(
       entry !== null && typeof entry === "object" &&
       typeof (entry as PendingPersonLine).line === "string" &&
       typeof (entry as PendingPersonLine).at === "number" &&
-      ((entry as PendingPersonLine).reply === true || now - (entry as PendingPersonLine).at <= PENDING_PERSON_LINES_MAX_AGE_MS) &&
+      !personLineAged(entry as PendingPersonLine, now) &&
       !carried(entry as PendingPersonLine));
     const dropped = (Array.isArray(raw.lines) ? raw.lines : [])
       .some((entry) => entry !== null && typeof entry === "object" && carried(entry as PendingPersonLine));
@@ -3987,6 +3998,20 @@ export function carryPendingPersonLines(
     });
   } catch {
     // A line the person may miss never blocks the turn or creation.
+  }
+}
+
+// What a waiting line offers is done: the lines `gone` names are said to this chat no more, and to no other.
+export function dropPendingPersonLines(projectDir: string, sessionId: string, gone: (line: string) => boolean): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const lines = saved.lines.filter((entry) => !gone(entry.line));
+    if (lines.length < saved.lines.length) writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+  } catch {
+    /* the line is said once more */
   }
 }
 

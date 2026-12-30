@@ -25,6 +25,7 @@ import {
   recordAcceptedChanges,
   recordedCheckoutOfListingPath,
   renderSourcePathKeys,
+  resolveInvokingSessionId,
   resolveProjectDir,
   sourceCheckoutListingRel,
   sourceFingerprintRegistry,
@@ -38,6 +39,8 @@ import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pend
 import { unitsHeldByApproval } from "./aidlc-construction-checkpoints.ts";
 import { errorMessage, withAuditLock, writeBufferAtomic } from "./aidlc-locks.ts";
 import { proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
+import { dropPendingPersonLines } from "./aidlc-record-core.ts";
+import { buildOfferNames } from "./aidlc-source-offer.ts";
 import { leftOutAmong, listedPath } from "./aidlc-source-output-tree.ts";
 import { aidlcDispatcherInvocation, inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import { plansInForce } from "./aidlc-testing-posture.ts";
@@ -416,6 +419,9 @@ function carryOut(verb: Verb, args: string[]): void {
   // Two chats at once: the second reads what the first wrote.
   const said = withAuditLock(projectDir, () => change(projectDir, verb, at));
   process.stdout.write(printed(said.line, said.onYes));
+  // An offer to leave it out that still waits for this chat (the plan-approval guard hook keeps it as a build starts) is answered.
+  const chat = verb === "leave-out" ? resolveInvokingSessionId(projectDir) : null;
+  if (chat !== null) dropPendingPersonLines(projectDir, chat, (line) => buildOfferNames(line, at.shown));
   const now = held === null || !said.wrote ? undefined : workspaceSourceState(projectDir)?.fingerprint;
   if (held === null || now === undefined || now === held.value) return;
   recordAcceptedChanges(projectDir, held.approvals.map((approval) => ({
