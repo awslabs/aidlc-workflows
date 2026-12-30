@@ -1213,7 +1213,7 @@ function besideTheBuild(projectDir: string, mutation: MutationIntent, planPaths:
 // a file-tool write of exactly one of the asked plans' own plan or test
 // instructions (planApprovalReplyEditableFiles), reached through no symlink and
 // not hard-linked to another file, carries out what they asked with their
-// answer. Their answer approves no plan changed after it was shown: `next` asks
+// answer. Their answer approves no plan changed after they sent it: `next` asks
 // about the changed one.
 function isRepliedPlanFileTarget(projectDir: string, target: string, editable: string[]): boolean {
   try {

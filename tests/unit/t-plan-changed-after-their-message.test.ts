@@ -1,35 +1,41 @@
-// covers: function:recordPlanApprovalAnswer, subcommand:aidlc-log:answer
+// covers: function:recordPlanApprovalAnswer, function:notePlanApprovalAskReply, subcommand:aidlc-log:answer
 //
-// An approval is of the plan the person was shown. At the open code plan question
-// a person answered "yes, fix them" (the review points left open); the agent
+// An approval is of the plan as it stood when the person last wrote. At the open
+// code plan question a person answered "yes, fix them" (the review points left open); the agent
 // fixed them, changed the plan, and recorded Approve Plan behind those words, and
 // the build began on a plan they had not seen.
 //
 // These cases drive the real `next`, the real human-turn hook and the real
 // `log answer`:
 //
-//   - a plan (or its test instructions) changed since the question was shown is
-//     not approved by the answer to that question: `next` shows the changed plan
-//     once, and their answer to it is recorded;
-//   - nobody is asked twice who chose to edit the files and then said done, who
-//     answered after the changed plan was shown, or whose plan did not change.
+//   - a plan (or its test instructions) changed after the person's last message
+//     is not approved by that message: `next` shows the changed plan once, and
+//     their answer to it is recorded;
+//   - nobody is asked twice who edited the plan and then said so, who answered
+//     after the change, or whose plan did not change.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { planApprovalRuntimeFile } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { PLAN_APPROVAL_CHOICES } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
 import { evaluateCodeGenerationApproval } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { cleanupTestProject, cleanupWorktreeFixture, seededStateFile } from "../harness/fixtures.ts";
+import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import {
   answer,
   askFor,
   auditText,
   BUN,
   created,
+  DISPATCHER,
   groupedProject,
   next,
   ORCHESTRATE,
+  OTHER_SESSION,
   project,
   reply,
+  SESSION,
   STATE,
   stageDir,
   swarmState,
@@ -53,10 +59,18 @@ const instructionsFile = (proj: string, unit: string | null = null): string =>
 const addTo = (path: string, line: string): void => writeFileSync(path, `${readFileSync(path, "utf-8")}\n${line}\n`, "utf-8");
 
 // What the agent reads when their words are not for the plan as it stands.
-const notTaken = (target: string, step = "Run next and follow the step it returns."): string =>
-  "AIDLC Plan Approval: the plan or its test instructions changed since the question was shown. " +
+const notTaken = (
+  target: string,
+  step = "Run next and follow the step it returns.",
+  since = "changed after the person's last reply",
+): string =>
+  `AIDLC Plan Approval: the plan or its test instructions ${since}. ` +
   `Nothing was approved for ${target}. ${step}`;
 const shownAgain = (proj: string): number => auditText(proj).split("**Event**: QUESTION_SHOWN").length - 1;
+
+// The engine's own record of the open question, by its file name.
+const askRecordName = (proj: string): string =>
+  readdirSync(dirname(planApprovalRuntimeFile(proj, "ask"))).find((name) => /^ask-[0-9a-f]{24}\.json$/.test(name)) as string;
 
 // Their words behind the change approve nothing; the question comes back once,
 // with the plan as it now stands, and their answer to it builds.
@@ -79,7 +93,7 @@ function askedOnceMore(proj: string): void {
   expect(next(proj).plan_approval).toEqual({ status: "approved" });
 }
 
-describe("the plan changed since the question was shown", () => {
+describe("the plan changed after the person's last message", () => {
   test.each(["strict", "relaxed", "off"] as const)(
     "\"yes, fix them\", then the agent changes the plan: it is shown and asked once (Guard Policy %s)", (policy) => {
       const proj = project(policy);
@@ -94,6 +108,18 @@ describe("the plan changed since the question was shown", () => {
     askFor(proj);
     reply(proj, "yes, fix them");
     addTo(instructionsFile(proj), "Run `bun test src/empty.test.ts`.");
+    askedOnceMore(proj);
+  });
+
+  test("they said done after editing, then the agent changes the plan: the changed plan is asked about, not their edit again", () => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "I'll edit the files");
+    expect(answer(proj, "I'll edit the files").code).toBe(0);
+    expect(next(proj).plan_approval.editing).toBe(true);
+    writePlan(proj, "- [ ] Step 2: handle unicode\n");
+    reply(proj, "done");
+    writePlan(proj, EXTRA_STEP);
     askedOnceMore(proj);
   });
 
@@ -124,7 +150,7 @@ describe("the plan changed since the question was shown", () => {
     const taken = answer(proj, "Approve Plan");
     expect(taken.code, taken.message).toBe(0);
     expect(taken.recorded).toBe("nothing");
-    expect(taken.message).toBe(notTaken("this piece of work"));
+    expect(taken.message).toBe(notTaken("this piece of work", undefined, "changed since the question was shown"));
     askedOnceMore(proj);
   });
 
@@ -165,6 +191,27 @@ describe("the plan changed since the question was shown", () => {
     expect(next(proj).ask_type).toBe("plan-approval");
     expect(next(proj).ask_type).toBe("plan-approval");
     expect(shownAgain(proj)).toBe(shown);
+  });
+
+  // The agent may tell them of the change in its own words and end the turn
+  // with no next: their reply to that is after the change, so it is taken, and
+  // nobody goes round, in edit mode as elsewhere.
+  test.each([false, true])("with no next after it, their next reply ends it (they had edited the files: %s)", (editing) => {
+    const proj = project();
+    askFor(proj);
+    if (editing) {
+      reply(proj, "I'll edit the files");
+      expect(answer(proj, "I'll edit the files").code).toBe(0);
+      writePlan(proj, "- [ ] Step 2: handle unicode\n");
+    }
+    reply(proj, editing ? "done" : "yes, fix them");
+    writePlan(proj, EXTRA_STEP);
+    expect(answer(proj, "Approve Plan").recorded).toBe("nothing");
+    reply(proj, "good, approve it");
+    const recorded = answer(proj, "Approve Plan");
+    expect(recorded.message).toContain('Recorded "Approve Plan"');
+    expect(approvals(proj)).toBe(1);
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
   // The setting is theirs and is written; with it the next step asks nothing,
@@ -242,6 +289,38 @@ describe("nobody is asked twice", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   };
 
+  test("they edited the plan themselves, then approved it", () => {
+    const proj = project();
+    askFor(proj);
+    writePlan(proj, EXTRA_STEP);
+    reply(proj, "I added a step, approve it");
+    recordedOnce(proj);
+  });
+
+  test("they edited the plan themselves, then picked Approve Plan in the question box", () => {
+    const proj = project();
+    askFor(proj);
+    writePlan(proj, EXTRA_STEP);
+    const asked = [{
+      question: "Approve the code plan?", header: "Plan", multiSelect: false,
+      options: PLAN_APPROVAL_CHOICES.map((label) => ({ label, description: "" })),
+    }];
+    const picked = spawnSync(BUN, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+      cwd: proj,
+      input: JSON.stringify({
+        hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
+        tool_input: { questions: asked },
+        tool_response: { questions: asked, answers: { "Approve the code plan?": "Approve Plan" } },
+      }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "0" },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(picked.status, picked.stderr).toBe(0);
+    expect(approvals(proj)).toBe(1);
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
+  });
+
   test("they chose to edit the files, then said done", () => {
     const proj = project();
     askFor(proj);
@@ -262,6 +341,15 @@ describe("nobody is asked twice", () => {
     recordedOnce(proj);
   });
 
+  test("they wrote again after the change, in another chat", () => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "yes, fix them");
+    writePlan(proj, EXTRA_STEP);
+    reply(proj, "good, approve it now", OTHER_SESSION);
+    recordedOnce(proj);
+  });
+
   test("the plan did not change: the same text in CRLF, saved again, and a ticked step are the same plan", () => {
     const proj = project();
     askFor(proj);
@@ -269,6 +357,60 @@ describe("nobody is asked twice", () => {
     for (const path of [planFile(proj), instructionsFile(proj)]) {
       writeFileSync(path, readFileSync(path, "utf-8").replace("- [ ] Step 1", "- [x] Step 1").replace(/\n/g, "\r\n"), "utf-8");
     }
+    recordedOnce(proj);
+  });
+
+  // A reply kept by a release that did not record how the plan stood then: the
+  // plan as shown is what is known. Unchanged since, their yes is for it;
+  // changed, nobody can tell when, so it is shown and asked once.
+  test.each([[false, 1], [true, 0]] as const)(
+    "a reply kept before an update (plan changed since it was shown: %s)", (changed, recorded) => {
+      const proj = project();
+      askFor(proj);
+      reply(proj, "approve");
+      const file = planApprovalRuntimeFile(proj, askRecordName(proj));
+      const record = JSON.parse(readFileSync(file, "utf-8")) as { replies: Array<Record<string, unknown>> };
+      expect(record.replies.length).toBe(1);
+      for (const kept of record.replies) {
+        expect(kept.plans).toBeDefined();
+        delete kept.plans;
+      }
+      writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf-8");
+      if (changed) writePlan(proj, EXTRA_STEP);
+      const said = answer(proj, "Approve Plan");
+      expect(approvals(proj), said.message).toBe(recorded);
+      if (changed) expect(said.message).toBe(notTaken("this piece of work", undefined, "changed since the question was shown"));
+      if (changed) expect(next(proj).ask_type).toBe("plan-approval");
+      else expect(next(proj).plan_approval).toEqual({ status: "approved" });
+    });
+
+  // The same in edit mode: whether the plan is still as they left it is not
+  // known, so it is shown and asked about once, as the plain question.
+  test("a \"done\" kept before an update: the edited plan is asked about once, and their answer builds", () => {
+    const proj = project();
+    askFor(proj);
+    reply(proj, "I'll edit the files");
+    expect(answer(proj, "I'll edit the files").code).toBe(0);
+    writePlan(proj, EXTRA_STEP);
+    reply(proj, "done");
+    const file = planApprovalRuntimeFile(proj, askRecordName(proj));
+    const record = JSON.parse(readFileSync(file, "utf-8")) as { replies: Array<Record<string, unknown>> };
+    for (const kept of record.replies) delete kept.plans;
+    writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`, "utf-8");
+    const said = answer(proj, "Approve Plan");
+    expect(said.recorded).toBe("nothing");
+    expect(said.message).toBe(notTaken("this piece of work", undefined, "changed since the question was shown"));
+    askedOnceMore(proj);
+  });
+
+  // The hook keeps their message whatever the plan's file holds at that moment.
+  test("the plan cannot be read as they write: the reply is kept, and the plan as shown is what it approves", () => {
+    const proj = project();
+    askFor(proj);
+    const shown = readFileSync(planFile(proj), "utf-8");
+    writeFileSync(planFile(proj), "", "utf-8");
+    reply(proj, "approve");
+    writeFileSync(planFile(proj), shown, "utf-8");
     recordedOnce(proj);
   });
 
