@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { type Assessment as ProductAssessment, validateAssessment } from "./ai-product-decision.ts";
+import type { Assessment as ProductAssessment } from "./ai-product-decision.ts";
 import {
   acceptedRisks,
   actorHasWrite,
@@ -742,14 +742,14 @@ export function normalizeDiscussion(
   return { discussion, currentAiReviews };
 }
 
-export function authoritativeDiscussion(discussion: ReviewDiscussion): ReviewDiscussion {
+export function authoritativeDiscussion(discussion: ReviewDiscussion): Omit<ReviewDiscussion, "comments"> {
   return {
-    ...discussion,
+    version: discussion.version,
+    pullRequest: discussion.pullRequest,
     reviews: discussion.reviews.filter(
       entry => entry.actor.maintainer || entry.kind === "ai-review",
     ),
     reviewComments: discussion.reviewComments.filter(entry => entry.actor.maintainer),
-    comments: discussion.comments.filter(entry => entry.actor.maintainer),
   };
 }
 
@@ -771,7 +771,10 @@ export function buildDiscussion(
     ghExecutable,
   );
   const comments = paginatedRecords(`repos/${repository}/issues/${pullRequest}/comments`, ghExecutable);
+  // GitHub may answer the permission question with an error for an author it marks as anything
+  // but a user, which would stop the review. No mark leaves the question open, so it is asked.
   const logins = new Set([...reviews, ...reviewComments, ...comments]
+    .filter(value => ["User", ""].includes(text((value.user as { type?: unknown } | null | undefined)?.type)))
     .map(value => actor(value.user, value.author_association).login));
   const maintainers = new Set([...logins].filter(login =>
     actorHasWrite(repository, login, ghExecutable, { requireVerified: true })));
@@ -2176,6 +2179,8 @@ function main(): void {
     let product: ProductAssessment | null | undefined;
     if (args.includes("--product")) {
       try {
+        // Loaded only here: a run on an older workflow file has no copy of it and asks for no product section.
+        const { validateAssessment } = require("./ai-product-decision.ts") as typeof import("./ai-product-decision.ts");
         const discussion = args.includes("--discussion")
           ? JSON.parse(readFileSync(argValue(args, "--discussion"), "utf8")) as ReviewDiscussion
           : undefined;

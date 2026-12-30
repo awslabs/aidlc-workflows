@@ -53,6 +53,8 @@ Unavailable permission lookups are retried up to three times. If GitHub still
 cannot confirm access, context collection stops before model calls; unknown
 authority is never recorded as verified lack of permission. Rerun the review
 when GitHub is available again.
+An author GitHub marks as anything but a user is not looked up and is never a
+maintainer.
 Product generation or validation failures do not prevent
 the technical review from publishing; product details yield to technical findings
 when the comment reaches GitHub's size limit.

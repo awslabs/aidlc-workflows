@@ -85,7 +85,9 @@ describe("advisory product decisions", () => {
       const identity = authoritativeDiscussion(discussion);
       const revised = normalizeDiscussion(42, HEAD, kind === "review" ? [{ ...entry, body: "Do not ship YAML." }] : [], [],
         kind === "comment" ? [{ ...entry, body: "Do not ship YAML." }] : [], new Set(["owner"])).discussion;
-      expect(authoritativeDiscussion(revised)).not.toEqual(identity);
+      // An edited review ends a running review of the bot; an edited ordinary comment does not.
+      if (kind === "review") expect(authoritativeDiscussion(revised)).not.toEqual(identity);
+      else expect(authoritativeDiscussion(revised)).toEqual(identity);
       expect(() => validateAssessment(decided, MANIFEST)).toThrow();
       const outsider = normalizeDiscussion(42, HEAD, kind === "review" ? [{ ...entry, author_association: "NONE" }] : [], [],
         kind === "comment" ? [{ ...entry, author_association: "NONE" }] : []).discussion;
@@ -239,6 +241,32 @@ describe("advisory product decisions", () => {
         expect(payload.body).toContain("decision=maintainer/merge");
         expect(payload.event).toBe("COMMENT");
       }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("a run with no copy of the product script still posts its technical review", () => {
+    const root = mkdtempSync(join(tmpdir(), "aida-product-absent-"));
+    try {
+      // What an older workflow file copies: these three scripts and no product script.
+      for (const name of ["ai-pr-review.ts", "ai-pr-ledger.ts", "prepare-ai-review-runtime.sh"]) {
+        cpSync(join(REPO_ROOT, ".github/scripts", name), join(root, name));
+      }
+      for (const [name, data] of Object.entries({ "review.json": review(), "product.json": assessment(),
+        "manifest.json": MANIFEST, "metadata.json": { title: "Support YAML projects", body: "Add a project format." } })) {
+        writeFileSync(join(root, name), JSON.stringify(data));
+      }
+      const posted = (...product: string[]): string => {
+        const result = spawnSync(process.execPath, [join(root, "ai-pr-review.ts"), "validate", "--base", BASE, "--head", HEAD,
+          "--context-id", CONTEXT, "--input", join(root, "review.json"), "--manifest", join(root, "manifest.json"),
+          "--metadata", join(root, "metadata.json"), "--output", join(root, "out.json"), ...product],
+          { encoding: "utf8", timeout: 30_000 });
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout.trim()).toBe("COMMENT");
+        return JSON.parse(readFileSync(join(root, "out.json"), "utf8")).body;
+      };
+      expect(posted()).toBe(renderReview(enforceDecision(review()), CONTEXT).body);
+      expect(posted("--product", join(root, "product.json")))
+        .toContain("Product assessment unavailable. The technical review is complete.");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

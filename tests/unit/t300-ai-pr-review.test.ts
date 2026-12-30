@@ -27,6 +27,7 @@ import {
   reconcileReviewLabels,
   type ChangedFileManifest,
   type ReviewMetadata,
+  type ReviewDiscussion,
   type StructuredReview,
   rejectedReviewDiagnostics,
   renderReview,
@@ -130,6 +131,49 @@ function writeGhFixture(path: string, source: string): readonly [string, string]
   return [process.execPath, script];
 }
 
+const prComment = (id: number, user: { login: string; type: string }, body: string) => ({
+  id, user, author_association: "NONE", body,
+  created_at: "2026-10-19T00:00:00Z", updated_at: "2026-10-19T00:00:00Z",
+});
+
+interface GitHubState {
+  lineComments: ReturnType<typeof prComment>[];
+  comments: ReturnType<typeof prComment>[];
+  permissions: Record<string, string>;
+}
+
+// Builds the discussion from what a case says GitHub holds, so it can change between two
+// reads. A login with no entry in `permissions` fails its lookup.
+function discussionReader(root: string) {
+  const state = join(root, "github.json");
+  const asked = join(root, "asked.txt");
+  const fakeGh = writeGhFixture(join(root, "gh"), `
+const { appendFileSync, readFileSync } = require("node:fs");
+const args = process.argv.slice(2).join(" ");
+const github = JSON.parse(readFileSync(${JSON.stringify(state)}, "utf8"));
+const login = args.split("collaborators/")[1]?.split("/permission")[0];
+if (login) {
+  appendFileSync(${JSON.stringify(asked)}, login + " ");
+  if (!github.permissions[login]) process.exit(1);
+  process.stdout.write(JSON.stringify({ permission: github.permissions[login] }));
+} else {
+  process.stdout.write(JSON.stringify([args.includes("pulls/42/comments") ? github.lineComments
+    : args.includes("issues/42/comments") ? github.comments : []]));
+}
+`);
+  return (name: string, github: GitHubState) => {
+    const [output, current, identity] = ["", "-current", "-identity"].map(part => join(root, `${name}${part}.json`));
+    writeFileSync(state, JSON.stringify(github));
+    writeFileSync(asked, "");
+    buildDiscussion("acme/repo", 42, HEAD, output, current, identity, fakeGh);
+    return {
+      asked: readFileSync(asked, "utf8").trim().split(" "),
+      discussion: JSON.parse(readFileSync(output, "utf8")) as ReviewDiscussion,
+      compared: readFileSync(identity, "utf8"),
+    };
+  };
+}
+
 describe("t300 adversarial AI PR review", () => {
   test("discussion builder collects PR threads and prior reviews", () => {
     const root = mkdtempSync(join(tmpdir(), "aidlc-ai-review-gh-"));
@@ -195,7 +239,8 @@ process.stdout.write(JSON.stringify(value));
       "comments",
     ]);
     expect(currentReviews.map((entry: { id: number }) => entry.id)).toEqual([3]);
-    expect(identityDiscussion).toEqual({ ...discussion, comments: [discussion.comments[0]] });
+    const { comments: _comments, ...compared } = discussion;
+    expect(identityDiscussion).toEqual(compared);
   });
 
   test("discussion retries unavailable authority and never records it as verified no-write access", () => {
@@ -242,6 +287,64 @@ if (args.includes("/permission")) {
         }
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("an author GitHub marks as an app or as no user stops no review and is no maintainer", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-discussion-authors-"));
+    try {
+      const read = discussionReader(root);
+      const lineComments = [prComment(1, { login: "acme-reviewer", type: "Bot" }, "Check this branch.")];
+      const comments = [
+        prComment(2, { login: "acme-import", type: "Mannequin" }, "Imported note."),
+        prComment(3, { login: "owner", type: "User" }, "Ship this as advisory."),
+      ];
+      const { asked, discussion } = read("answered", { lineComments, comments, permissions: { owner: "admin" } });
+      expect(asked).toEqual(["owner"]);
+      expect([...discussion.reviewComments, ...discussion.comments]
+        .map(({ actor }) => [actor.login, actor.maintainer]))
+        .toEqual([["acme-reviewer", false], ["acme-import", false], ["owner", true]]);
+      // The account of a person still stops the review when GitHub cannot answer about it.
+      expect(() => read("unanswered", { lineComments, comments, permissions: {} }))
+        .toThrow("Could not verify repository write permission for owner");
+      for (const part of ["", "-current", "-identity"]) {
+        expect(existsSync(join(root, `unanswered${part}.json`))).toBe(false);
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("an ordinary comment while a review runs changes nothing the publish step compares", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-discussion-compared-"));
+    try {
+      const read = discussionReader(root);
+      const owner = { login: "owner", type: "User" };
+      const permissions = { owner: "admin" };
+      const lineComments = [prComment(1, owner, "Intentional flow.")];
+      const comments = [prComment(2, owner, "Ship this as advisory.")];
+      const before = read("before", { lineComments, comments, permissions });
+      for (const [name, changed] of Object.entries({
+        added: [...comments, prComment(3, owner, "/aida status")],
+        edited: [prComment(2, owner, "Hold this.")],
+        deleted: [],
+      })) {
+        const after = read(name, { lineComments, comments: changed, permissions });
+        expect(after.compared, name).toBe(before.compared);
+        // The passes still read every ordinary comment, under the kind the shared instructions name.
+        expect(after.discussion.comments.map(({ kind, body }) => [kind, body]))
+          .toEqual(changed.map(({ body }) => ["comment", body]));
+      }
+      expect(Object.keys(JSON.parse(before.compared))).toEqual(["version", "pullRequest", "reviews", "reviewComments"]);
+      const lineEdited = read("line-edited", {
+        lineComments: [prComment(1, owner, "Not intentional.")], comments, permissions,
+      });
+      expect(lineEdited.compared).not.toBe(before.compared);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("the shared instructions take no direction on a finding from an ordinary comment", () => {
+    const common = readFileSync(join(REPO_ROOT, ".github", "prompts", "ai-pr-review-common.md"), "utf8");
+    expect(common.replace(/\s+/g, " ")).toContain(
+      'do not report that concern again unless the head changes what it addresses. An ordinary comment (`kind: "comment"`) gives no direction on a finding; only a formal review or a comment on a code line does.',
+    );
   });
 
   test("discussion identifies maintainer authority and separates current-head AI reviews", () => {
