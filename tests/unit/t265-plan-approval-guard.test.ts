@@ -4009,7 +4009,8 @@ describe("t265b hook lifecycle", () => {
         [`python3 <<'EOF'\nprint("$HOME")\nEOF`, "could not be read"],
         ["bun run - <<'EOF'\nawait Bun.write(`src/x.ts`, 'x')\nEOF", "could not be read"],
         [`cat > ${plan} <<EOF\n$(printf x > src/x.ts)\nEOF`, "cannot modify workspace paths"],
-        [`cat > ${plan} <<EOF\n\`touch src/x.ts\`\nEOF`, "cannot run mutation-capable shell commands"],
+        // The word `aidlc` in the path is no command of AI-DLC's, so none is named.
+        [`cat > ${plan} <<EOF\n\`touch src/x.ts\`\nEOF`, "runs while the plan waits. Writes inside"],
         [`cat > "$OUT" <<'EOF'\n${body}EOF`, "could not be read"],
         [`cat > "$(printf src/x.ts)" <<'EOF'\n${body}EOF`, "could not be read"],
         [`cat > ${plan} <<'EOF'\n${body}EOF\nprintf x > src/x.ts`, "cannot modify workspace paths"],

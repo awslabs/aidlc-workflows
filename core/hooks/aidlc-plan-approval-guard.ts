@@ -371,9 +371,16 @@ const UNIT_BUILT_SENTENCE = "Your Unit is built and approved: its code changes o
 // (`log change`), set where the build is read.
 let unitBuiltSaid: string | null = null;
 const UNIT_CHANGE_OTHERWISE = "tell the person what you would change. It is made once they say so.";
-// An AI-DLC command whose spelling the shell reading refused, in such a build.
-const UNIT_BUILT_ENGINE_SPELLING = "Run AI-DLC's command exactly as the step gives it, as a command of its own (no " +
-  "`cd` before it, no pipe or second command after it).";
+// An AI-DLC command whose spelling the shell reading refused: in such a build,
+// and while the plan question is open.
+const ENGINE_SPELLING = "Run AI-DLC's command exactly as the step gives it, as a command of its own.";
+// A line the guard could not read, and the way a read on it gets through.
+const UNREAD_SHELL = "This shell command could not be read, so AI-DLC cannot tell whether it writes files.";
+const READ_WRITTEN_OUT = "A read written out, naming each file (for example `cat src/app.ts`), runs while the plan waits.";
+// What the open plan question's refusal says of a line held only for how it is
+// written, set where the question is read: nothing of the build is refused
+// there, so the person's sentence would not be true.
+let heldForFormSaid: string | null = null;
 // The lead's project at Code Generation while its Units wait on the teams: the
 // board is the step there, so `next` cannot be the way on (leadWaitsOnTeams).
 const TEAMS_WAIT_ASKED = "the lead's project waits on its Units, and its files change only at the person's word";
@@ -777,9 +784,10 @@ export function receiptDetail(
 // shell command the guard could not read (a variable, a loop, inline code) may
 // only read, so it is said to be unread, not a write, with the way a read gets
 // through: written out plainly, the POSIX and the PowerShell readings both read
-// it. AI-DLC's own command in a spelling the reading refused, and a tool that is
-// no shell, get the general refusal: the way on for them is not a read. A line
-// that also hands apply_patch a patch nobody has read is the unread kind.
+// it. AI-DLC's own command on a line read whole, in a spelling the reading
+// refused, and a tool that is no shell, get the general refusal: the way on for
+// them is not a read. A line that also hands apply_patch a patch nobody has read
+// is the unread kind.
 export function mutationBlockReason(
   unit: string | null,
   opaqueShell = false,
@@ -791,10 +799,12 @@ export function mutationBlockReason(
   // Codex on Windows: an agent there takes the heredoc form for one PowerShell
   // cannot run, and Codex applies it before any shell does.
   codexOnWindows = false,
+  // AI-DLC's own command stands on the unread line, so its way on is said too.
+  engineOnLine = false,
 ): string {
   const scope = unit === null ? "the zero-Unit stage-level implementation" : `unit ${unit}`;
   const unread = opaqueShell && unreadShell;
-  const unreadLine = unread ? "This shell command could not be read, so AI-DLC cannot tell whether it writes files. " : "";
+  const unreadLine = unread ? `${UNREAD_SHELL} ` : "";
   const action = unread
     ? "run it"
     : opaqueShell
@@ -819,7 +829,7 @@ export function mutationBlockReason(
     `Code generation cannot ${action} for ${scope} because ` +
     `the plan, unit-test instructions, and current Testing Contract do not have a current ` +
     `matching approval.${detail ? ` Reason: ${detail.replace(/\.+$/, "")}.` : ""}` +
-    (unread ? " A read written out, naming each file (for example `cat src/app.ts`), runs while the plan waits." : "") +
+    (unread ? ` ${READ_WRITTEN_OUT}${engineOnLine ? ` ${ENGINE_SPELLING}` : ""}` : "") +
     (unread && patchUnseen
       ? " An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`, the patch, then `PATCH` on its own line) is read as the writes it names." +
         (codexOnWindows ? " On Windows Codex applies that form itself, before PowerShell reads it, so it works there too." : "")
@@ -866,7 +876,7 @@ function authorityRemedy(
 ): string {
   if (reason === ENGINE_QUESTION_OPEN) return engineQuestionOpenReason();
   if (reason === UNIT_BUILT_ASKED) return unitBuiltSaid ?? UNIT_BUILT_SENTENCE;
-  if (reason === UNIT_BUILT_ENGINE_SPELLING) return UNIT_BUILT_ENGINE_SPELLING;
+  if (reason === ENGINE_SPELLING) return ENGINE_SPELLING;
   if (reason === TEAMS_WAIT_ASKED) return teamsWaitSaid ?? reason;
   if (reason === PLAN_APPROVAL_ASK_OPEN) {
     // The question is still open, so only an approval of these exact files is
@@ -888,8 +898,9 @@ function authorityRemedy(
           `they are done, run ${nextOnItsOwn()}, and follow the step it prints.`;
     }
     // Some hosts show this refusal to the person as written, so it is only their
-    // sentence; the agent's steps for it are in the skill's refusal clause.
-    return "Nothing is built or changed while the plan waits for your approval.";
+    // sentence; the agent's steps for it are in the skill's refusal clause. That
+    // clause ends the turn, so a line held for how it is written says that.
+    return heldForFormSaid ?? "Nothing is built or changed while the plan waits for your approval.";
   }
   const stands = standing === null
     ? ""
@@ -917,7 +928,7 @@ function authorityBlockReason(
   }
   if (
     reason === ENGINE_QUESTION_OPEN || reason === PLAN_APPROVAL_ASK_OPEN || reason === UNIT_BUILT_ASKED ||
-    reason === UNIT_BUILT_ENGINE_SPELLING || reason === TEAMS_WAIT_ASKED
+    reason === ENGINE_SPELLING || reason === TEAMS_WAIT_ASKED
   ) {
     return authorityRemedy(reason, standing, asked, editingReply);
   }
@@ -1424,6 +1435,14 @@ interface MutationIntent {
   patchUnseen?: boolean;
   /** AI-DLC's own command refused as the line's only command, read whole. */
   engineAlone?: boolean;
+  /** `engineRefused` for how the line is written: no AI-DLC command on it is held
+   *  for a condition of its own (engineCommandAdmitted). */
+  engineForm?: boolean;
+  /** A command on the line is AI-DLC's by its name or its tool path, not only
+   *  by a word the reading takes for one (runsHiddenCommand). */
+  engineNamed?: boolean;
+  /** The line writes to a word no file could be read from (a pattern, a variable). */
+  unnamedWrite?: boolean;
   /** AI-DLC's own `next` on the line that carries a request file, when its reading admits it. */
   ownNext?: EngineInvocation;
 }
@@ -2421,6 +2440,9 @@ async function mutationIntent(
   let engineRefused = false;
   let hidesEngine = false;
   let engineAlone = false;
+  let engineForm = false;
+  let engineNamed = false;
+  let unnamedWrite = false;
   let ownNext: EngineInvocation | undefined;
   let patchUnseen = false;
   if (toolName === "Bash") {
@@ -2474,16 +2496,19 @@ async function mutationIntent(
     // values (New-Item -ItemType Directory) are not paths, and a \ separates
     // a path on every host. Each move above was one of its commands.
     const targetWords: string[] = [];
+    // Every word a POSIX line writes to, those no target could be read from too.
+    const posixWords: string[] = [];
     targets = powerShellLine
       ? shellWriteTargets(command.slice(powerShellLine.starts[moves]), from, targetWords, "powershell")
       : [
-        ...shellWriteTargets(analysed, from),
+        ...shellWriteTargets(analysed, from, posixWords),
         // The patches the reading blanked, read from the command as written.
         ...(reading ? shellPatchTargets(command.slice(command.length - analysed.length), from) : []),
       ];
     // A PowerShell wildcard in a bound path names files the reading cannot
     // list, and the reading drops it from the targets.
     const wildcardTargets = targetWords.some((word) => /[*?[\]]/.test(word));
+    unnamedWrite = wildcardTargets || posixWords.some((word) => /[$`*?]/.test(word));
     const concreteTargets = targets.length > 0 && !wildcardTargets;
     const invocations = shellCommandInvocationDetails(analysed);
     // An apply_patch whose patch the command holds writes what its patch names;
@@ -2517,14 +2542,24 @@ async function mutationIntent(
     // command beside it, or a command engineCommandAdmitted refuses. The passes
     // below for a command that writes nothing never admit it: it lives or dies
     // by the shell reading.
-    const looksLikeEngine = invocations.some((invocation) =>
-      normalizedCommandName(invocation.executable ?? invocation.name).replace(/\.(?:cmd|ps1)$/, "") === "aidlc" ||
-      invocation.args.some((arg) => /^aidlc(?:-[A-Za-z0-9._-]+)?\.ts$/.test(basename(arg)))) ||
+    const nativeName = (invocation: { name: string; executable?: string }): boolean =>
+      normalizedCommandName(invocation.executable ?? invocation.name).replace(/\.(?:cmd|ps1)$/, "") === "aidlc";
+    const toolPath = (invocation: { args: string[] }): boolean =>
+      invocation.args.some((arg) => /^aidlc(?:-[A-Za-z0-9._-]+)?\.ts$/.test(basename(arg)));
+    engineNamed = invocations.some((invocation) => nativeName(invocation) ||
+      (normalizedCommandName(invocation.executable ?? invocation.name) === "bun" && toolPath(invocation)));
+    const looksLikeEngine = invocations.some((invocation) => nativeName(invocation) || toolPath(invocation)) ||
       (dynamic && (ENGINE_WORD.test(analysed) || (/\baidlc\b/i.test(analysed) && invocations.some(runsHiddenCommand))));
     engineRefused = looksLikeEngine && opaqueShell;
     // Refused as the line's one command, read whole: what holds it is the
     // command's own condition, not a pipe or a second command beside it.
     engineAlone = engineRefused && !dynamic && invocations.length === 1;
+    engineForm = engineRefused && !invocations.some((invocation) => {
+      const engineArgs = installedEngineArgs(
+        projectDir, from, invocation.executable ?? invocation.name, invocation.args, true, dialect.enginePaths,
+      );
+      return engineArgs !== null && !engineCommandAdmitted(projectDir, engineArgs, context);
+    });
     // The same reading without the dynamic condition: AI-DLC named inside text
     // handed to a shell or evaluator (`eval "aidlc engine jump ..."`), which
     // the pass for finished work keeps waiting.
@@ -2579,6 +2614,9 @@ async function mutationIntent(
     ...(engineRefused ? { engineRefused } : {}),
     ...(hidesEngine ? { hidesEngine } : {}),
     ...(engineAlone ? { engineAlone } : {}),
+    ...(engineForm ? { engineForm } : {}),
+    ...(engineNamed ? { engineNamed } : {}),
+    ...(unnamedWrite ? { unnamedWrite } : {}),
     ...(ownNext ? { ownNext } : {}),
     ...(patchUnseen ? { patchUnseen } : {}),
   };
@@ -2744,6 +2782,7 @@ async function evaluate(
   judgedNext = null;
   teamsWaitSaid = null;
   unitBuiltSaid = null;
+  heldForFormSaid = null;
   // Runtime integrity is not a fence and cannot be disabled with this hook.
   if (refuseRuntimeIntegrityViolation(parsed)) return 2;
   // Kept whatever this guard then decides, in a chat that joined no work too:
@@ -2884,17 +2923,19 @@ async function evaluate(
   // and starts no build: a person may have a changed plan reviewed before it is
   // built, and what the reviewer runs is no build. A start made for it opens the
   // plan's ticks under the review. Not `unreadShell` below, which words a
-  // refusal: that one leaves out AI-DLC's own command and any line that names a
-  // file outside the build's own record folder.
+  // refusal: that one leaves out AI-DLC's own command held on a line read whole,
+  // and any line that names a file outside the build's own record folder.
   let unseenShell = false;
   let blockedMutation: {
     target: string;
     unit: string | null;
     opaqueShell: boolean;
-    /** A shell command the reading could not read that is not AI-DLC's own. */
+    /** A shell command the reading could not read, AI-DLC's own on it or not. */
     unreadShell?: boolean;
     /** That command hands apply_patch a patch nobody has read (MutationIntent.patchUnseen). */
     patchUnseen?: boolean;
+    /** AI-DLC's own command stands on that line (MutationIntent.engineNamed). */
+    engineOnLine?: boolean;
     detail: string | null;
     finished: boolean;
   } | null = null;
@@ -3238,7 +3279,7 @@ async function evaluate(
           ? null
           : `${UNIT_BUILT_ASKED[0].toUpperCase()}${UNIT_BUILT_ASKED.slice(1)}. ${step}`;
       }
-      authorityFailure = mutation.engineRefused ? UNIT_BUILT_ENGINE_SPELLING : UNIT_BUILT_ASKED;
+      authorityFailure = mutation.engineRefused ? ENGINE_SPELLING : UNIT_BUILT_ASKED;
       verdict = { block: true, mentioned: [] };
     } else if (
       activeDirective?.version !== 2 ||
@@ -3313,6 +3354,18 @@ async function evaluate(
         // under every Guard Policy.
         if (knownMutationTool && besideTheBuild(projectDir, mutation, () => planApprovalPlanNamedPaths(projectDir))) return 0;
         authorityFailure = PLAN_APPROVAL_ASK_OPEN;
+        // Held for how the line is written, with no write the plan holds on it.
+        if (
+          mutation.engineForm && !mutation.unnamedWrite && mutation.targets.every((candidate) =>
+            isOutsideProject(projectDir, candidate) || isStageRecordOutput(projectDir, candidate) ||
+            isPlanWaitSideWrite(projectDir, candidate, planApprovalPlanNamedPaths(projectDir)))
+        ) {
+          heldForFormSaid = [
+            ...(mutation.readable === false ? [UNREAD_SHELL, READ_WRITTEN_OUT] : []),
+            // On a line read whole, AI-DLC's command is what is held.
+            ...(mutation.engineNamed || mutation.readable !== false ? [ENGINE_SPELLING] : []),
+          ].join(" ");
+        }
         standing = planStanding(projectDir, activeDirective);
         // Loaded only here: the question's own record, read the way its owner
         // reads it, and kept off the path every other tool call takes.
@@ -3453,8 +3506,9 @@ async function evaluate(
             unit,
             opaqueShell: named === undefined,
             unreadShell: named === undefined && toolName === "Bash" &&
-              (!mutation.engineRefused || mutation.patchUnseen === true),
+              (!mutation.engineRefused || mutation.readable === false || mutation.patchUnseen === true),
             patchUnseen: mutation.patchUnseen === true,
+            engineOnLine: mutation.engineRefused === true && mutation.engineNamed === true,
             detail: receiptDetail([evidence], verdict.mentioned),
             finished: !approval.ok && buildFinishes(projectDir, unit),
           };
@@ -3499,6 +3553,7 @@ async function evaluate(
           blockedMutation.unreadShell === true,
           blockedMutation.patchUnseen === true,
           process.platform === "win32" && runtimeHarnessName(projectDir) === "codex",
+          blockedMutation.engineOnLine === true,
         )
       : verdict.appendixInBrief
       ? appendixBlockReason(verdict.mentioned)
@@ -3580,7 +3635,7 @@ async function evaluate(
       if (authorityFailure && !swarmBatchOut) {
         // The plan or push question is open: the same words as with the fence on.
         const waiting = authorityFailure === PLAN_APPROVAL_ASK_OPEN || authorityFailure === UNIT_BUILT_ASKED ||
-          authorityFailure === UNIT_BUILT_ENGINE_SPELLING || authorityFailure === TEAMS_WAIT_ASKED;
+          authorityFailure === ENGINE_SPELLING || authorityFailure === TEAMS_WAIT_ASKED;
         return refuseExecutionIneligible(
           authorityRemedy(authorityFailure, standing, asked, editingReply, jumpWayOn), !waiting, !waiting,
           planRefusalReason(),

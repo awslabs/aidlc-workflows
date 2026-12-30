@@ -2226,10 +2226,18 @@ every Guard Policy: a shell command that names no file it writes (a commit, an
 install, a test run), a file-tool or shell write to any other file in the
 project outside `aidlc/` and the harness folder, reached through no symlink,
 AI-DLC's own commands and records (above and below), and a call to one of the
-person's MCP servers (above). When the plans name no
+person's MCP servers (above). A shell command the guard cannot read whole
+(`eval "$STEP"`, `sh -c "$STEP"`) runs the same way when it names no file it writes,
+or only files in the project that the plans do not hold (outside `aidlc/` and the
+harness folder, through no symlink), and AI-DLC's own command is not on it: a write
+inside it is not seen, and the plan question still comes before the build starts. When the plans name no
 path at all, only a Markdown or plain-text document (`.md`, `.markdown`, `.txt`,
 `.rst`, `.adoc`) is beside the build. The conductor does what was asked and says
-"Done. The code plan still waits for your approval." Once the person's approval
+"Done. The code plan still waits for your approval." A refused
+write or command gets that wait in the person's own sentence, with one exception:
+a line held for how AI-DLC's own command on it is written (a wrapper, a copy of the tools, a
+line not read whole), with no write the plans hold, is told to run that
+command on its own, and that the line could not be read where that is so. Once the person's approval
 is on record, a write made together with the `next` that carries it out goes
 through the same way, and so does a write made while the plan is written and its
 question not yet asked: a file-tool or shell write to a file the plan on disk
