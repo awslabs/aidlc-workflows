@@ -36671,7 +36671,7 @@ export function parseStageFrontmatter(
   // Discover every top-level key in the frontmatter block. Passing
   // unknown keys through (rather than silently dropping them) is what
   // lets stage-schema.ts's validator reject reserved names like
-  // `when:` / `on_failure:` with target-release messages. Scalar keys
+  // `on_failure:` by name. Scalar keys
   // parse via scalarField, list keys via listField, and `consumes:`
   // goes through objectListField.
   const topLevelKeys = new Set<string>();

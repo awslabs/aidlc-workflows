@@ -10131,7 +10131,7 @@ function unmetPlanInputLines(scope: string, planChanges?: PlanChanges): string[]
   const stages = planned && planned.errors.length === 0 ? planned.stages : loadScopeMapping()[scope]?.stages;
   if (!stages) return [];
   return unmetProducerInPlan(loadGraph(), stages).map(({ stage, artifact }) =>
-    `${nodeForSlug(stage)?.name ?? stage} will run without ${artifact}, because nothing in this plan builds it.`
+    `${stageLabel(nodeForSlug(stage), stage) ?? stage} will run without ${artifact}, because nothing in this plan builds it.`
   );
 }
 
