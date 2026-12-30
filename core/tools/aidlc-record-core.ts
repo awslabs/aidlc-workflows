@@ -3634,8 +3634,15 @@ export function shownSkipReason(reason: string): string {
 // turn with no message before it, so a line handed to the agent for its last
 // message was never read. Everywhere else, and to an engine that does not know
 // the mark, it is an ordinary line and rides a step.
+//
+// The agent is handed nothing of a line a hook shows, and the person may answer
+// it ("yes, fix them"). So the line stays in `said` behind SHOWN_MARK until they
+// write again, and the message hook hands it to the agent with what they wrote
+// (changeShownPersonLines). A line shown is not counted as heard. An older AI-DLC
+// keeps such an entry and says nothing of it.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
 const PERSON_LINES_SAID_MAX = 20;
+const SHOWN_MARK = "shown\u0000";
 
 interface PendingPersonLine {
   line: string;
@@ -3653,7 +3660,8 @@ interface PendingPersonLine {
 
 interface PendingPersonLines {
   lines: PendingPersonLine[];
-  // Lines this chat already heard on this work.
+  // Lines this chat already heard on this work, and behind SHOWN_MARK those a
+  // hook showed the person since they last wrote.
   said: string[];
 }
 
@@ -3705,6 +3713,19 @@ function writePendingPersonLines(projectDir: string, path: string, work: string,
   }
   mkdirSync(sessionsDir(projectDir), { recursive: true });
   writeFileSync(path, `${JSON.stringify({ work, ...saved })}\n`, "utf-8");
+}
+
+function shownIn(said: readonly string[]): string[] {
+  return said.filter((entry) => entry.startsWith(SHOWN_MARK)).map((entry) => entry.slice(SHOWN_MARK.length));
+}
+
+// `said` with `shown` as its shown lines, after the heard ones: each once, in the
+// order last shown.
+function saidWithShown(said: readonly string[], shown: readonly string[]): string[] {
+  return [
+    ...said.filter((entry) => !entry.startsWith(SHOWN_MARK)),
+    ...shown.filter((line, index) => shown.lastIndexOf(line) === index).map((line) => `${SHOWN_MARK}${line}`),
+  ].slice(-PERSON_LINES_SAID_MAX);
 }
 
 // Keep the lines for the next step the agent speaks from. False when they
@@ -3802,7 +3823,7 @@ export function pendingPersonLines(
     carried?: { notices: readonly string[]; narration: string; by: number };
     which?: (line: string) => boolean;
   } = {},
-): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
+): { lines: string[]; reply: boolean; said(): void; take(as?: { shown: true }): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const none = { lines: [], reply: false, said: () => {}, take: () => [] };
   if (!path || !existsSync(path)) return none;
@@ -3891,14 +3912,15 @@ export function pendingPersonLines(
         /* the next step says them again rather than never */
       }
     },
-    // The handed lines still on the record, taken off it before a hook prints
-    // them. The take holds the workspace's audit lock, so a second hook reads
+    // The handed lines still waiting on the record, taken off the waiting ones
+    // before a hook prints them. The take holds the workspace's audit lock, so a second hook reads
     // the record after the first wrote and finds them gone; a lock another
     // command still holds after a short wait (six tries, 20 ms apart) takes
     // nothing, and the lines wait for the next call. The record is rewritten in
     // place with what is on it then, a line written since the read included,
-    // less the lines taken, so a failure part way takes nothing.
-    take: () => {
+    // less the lines taken, so a failure part way takes nothing. `shown` keeps
+    // them as shown to the person; without it nobody read what was taken.
+    take: (as) => {
       if (read === "" || handed.length === 0) return [];
       try {
         return withAuditLock(projectDir, () => {
@@ -3923,9 +3945,10 @@ export function pendingPersonLines(
             taken.push((entry as PendingPersonLine).line);
           }
           if (taken.length === 0) return [];
+          const said = entries(current.said).filter((line): line is string => typeof line === "string");
           writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
             lines: kept,
-            said: entries(current.said).filter((line): line is string => typeof line === "string"),
+            said: as?.shown === true ? saidWithShown(said, [...shownIn(said), ...taken]) : said,
           });
           return taken;
         }, undefined, undefined, 5, 20);
@@ -4078,6 +4101,41 @@ export function markPersonLinesHeard(projectDir: string, sessionId: string, line
   }
 }
 
+/**
+ * The lines a hook showed the person in this chat, on the selected work, since they
+ * last wrote. `change` gives back those that stay so; the lines as they were
+ * before it come back. The change is made under the audit lock, with take()'s
+ * short wait: while another command holds it nothing changes and none come back,
+ * so they are there for the next call.
+ */
+export function changeShownPersonLines(
+  projectDir: string,
+  sessionId: string,
+  change: (shown: string[]) => string[],
+): string[] {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return [];
+  try {
+    const { work } = personTurnAndWork(projectDir);
+    if (work === "none") return [];
+    const read = (): { lines: PendingPersonLine[]; before: string[]; shown: string[]; after: string[] } => {
+      const saved = JSON.parse(readFileSync(path, "utf-8")) as { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      const before = saved.work === work ? (saved.said ?? []).filter((entry): entry is string => typeof entry === "string") : [];
+      const shown = shownIn(before);
+      return { lines: saved.lines ?? [], before, shown, after: saidWithShown(before, change(shown)) };
+    };
+    const now = read();
+    if (JSON.stringify(now.after) === JSON.stringify(now.before)) return now.shown;
+    return withAuditLock(projectDir, () => {
+      const { lines, after, shown } = read();
+      writePendingPersonLines(projectDir, path, work, { lines, said: after });
+      return shown;
+    }, undefined, undefined, 5, 20);
+  } catch {
+    return [];
+  }
+}
+
 export interface HeardIn {
   chat: string;
   // Marked as heard there.
@@ -4106,7 +4164,7 @@ export function chatsThatHeard(projectDir: string, isOne: (line: string) => bool
       const saved = JSON.parse(readFileSync(pendingPersonLinesPath(projectDir, chat), "utf-8")) as
         { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
       if (saved.work !== work) return [];
-      const said = (saved.said ?? []).some((line) => typeof line === "string" && isOne(line));
+      const said = (saved.said ?? []).some((line) => typeof line === "string" && !line.startsWith(SHOWN_MARK) && isOne(line));
       const waiting = (saved.lines ?? []).filter((entry) => entry.handed !== true && isOne(entry.line));
       if (!said && waiting.length === 0) return [];
       // A line set to show with the call that ends the turn carries that call's

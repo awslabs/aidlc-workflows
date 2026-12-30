@@ -164,8 +164,7 @@ describe("t-shown-lines-told-to-the-agent: with the person's next message the ag
     completes(HERE, terminal());
     const line = oneLine(proj, HERE, "1 major point", ["R-01 (major: No limit is set on failed sign-ins)"], 1);
     movesOn(SECOND, terminal());
-    logged(proj, terminal());
-    expect(shellHook(proj)).toBe(shows(line));
+    expect(stopHook(proj)).toBe(shows(line));
     expect(types("yes, fix them")).toBe(`${idNote()}\n${told(line)}`);
     // The new chat: once more, shown and handed; its mark that the line was heard stays.
     tick();
@@ -190,6 +189,19 @@ describe("t-shown-lines-told-to-the-agent: with the person's next message the ag
     shownUnderACall(MOVED);
     expect(personLineHeard(proj, SESSION, MOVED)).toBe(false);
     expect(chatsThatHeard(proj, (line) => line.includes("Moved to NFR Requirements"))).toEqual([]);
+  });
+
+  // A heard line pushed off the list is said once more, as with twenty heard lines before.
+  test("the list of heard and shown lines keeps its newest twenty, a shown line among them", () => {
+    work();
+    const heard = Array.from({ length: 20 }, (_, i) => `Heard line ${i + 1}.`);
+    markPersonLinesHeard(proj, SESSION, heard);
+    shownUnderACall(MOVED);
+    expect(said()).toHaveLength(20);
+    expect(personLineHeard(proj, SESSION, heard[0]!)).toBe(false);
+    expect(personLineHeard(proj, SESSION, heard[1]!)).toBe(true);
+    expect(types("go back to it")).toBe(`${idNote()}\n${told(MOVED)}`);
+    expect(said()).toEqual(heard.slice(1));
   });
 
   test("work that finished in that turn: the line is handed with the next message, and off the list", () => {

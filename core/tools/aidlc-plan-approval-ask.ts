@@ -1483,7 +1483,8 @@ export function composedPlanBoxInput(
 
 // The hook's line for the chat's marked lines, where the host draws a hook's
 // line to the person: taken off the chat's waiting lines first, so they are
-// shown once and no step hands them out. The shell hook shows the ordinary ones
+// shown once and no step hands them out; the agent hears of them with the
+// person's next message (changeShownPersonLines). The shell hook shows the ordinary ones
 // (a move forward's; on Codex what a cut step goes without, linesAHookShows) under
 // the call that made them; one kept for the reply (a
 // landing settled by hand, a plan closed) waits for the call that ends the turn
@@ -1506,7 +1507,7 @@ export function markedLinesMessage(
       if (!conversationHasNotJoined(workflow)) {
         taken = pendingPersonLines(projectDir, session, {
           [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only", ...shown,
-        }).take();
+        }).take({ shown: true });
         // One that may no longer be said is off the list all the same.
         if (reply) taken = taken.filter(stillToSay(projectDir, session));
       }
