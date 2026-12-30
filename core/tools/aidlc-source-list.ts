@@ -140,7 +140,7 @@ interface Named {
   path: string;
   /** As the walk lists it: `<repo>\0<path>`. */
   key: string;
-  /** As the person reads it, and as a line of changed files would name it. */
+  /** As the person reads it. */
   shown: string;
   here: boolean;
   /** Whether AI-DLC's own folders lie in that root, as in the project's and a recorded checkout's. */

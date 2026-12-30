@@ -7,7 +7,7 @@
 //
 // These pin what stands in the file afterwards, byte for byte, what is never
 // touched, and the one line the person reads each time. The file, its place and
-// its form are those the source walk has always read: every case that writes
+// its form are those the source walk reads: every case that writes
 // also asks the walk what it now leaves out.
 
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";

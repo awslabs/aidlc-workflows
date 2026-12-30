@@ -2,8 +2,10 @@
 // not all be read: which folder, file or link to leave out, and why in words
 // about the project. The walk says why it stopped (lastWorkspaceSourceFailure);
 // where that was a size, the folder most of the files are in, or the one file that
-// is most of it, is found here, by a count that opens no file. aidlc-source-words.ts says the lines and
-// aidlc-source-list.ts writes the list on the person's word.
+// is most of it, is found here, by a count that opens no file of the project but the
+// list and the small one that tells a folder AI-DLC is installed in.
+// aidlc-source-words.ts says the lines and aidlc-source-list.ts writes the list on
+// the person's word.
 
 import { spawnSync } from "node:child_process";
 import { type Dirent, lstatSync, readdirSync, realpathSync } from "node:fs";
@@ -34,7 +36,7 @@ type Kind = keyof Count;
 // Enough to tell the folders apart in a project past every limit of the walk.
 const COUNT_ENTRIES = 1_000_000;
 const COUNT_MS = 20_000;
-// A folder this deep is counted in the one above it.
+// A folder deeper than this is counted in the one above it.
 const COUNT_DEPTH = 5;
 
 interface Root {
@@ -230,8 +232,9 @@ const OTHERS: Partial<Record<string, string>> = {
 
 /**
  * What can be offered for the look at the project that has just failed. Null
- * where leaving a path out mends nothing: the list itself cannot be used, no
- * path is named, or the list's own `paths` names it, which wins over `exclude`.
+ * where leaving a path out mends nothing (the list itself cannot be used, no
+ * path is named, or the list's own `paths` names it, which wins over `exclude`),
+ * and where a size is the matter and nothing stands out (sizeAlone).
  */
 export function unreadSource(projectDir: string): UnreadSource | null {
   const failure = lastWorkspaceSourceFailure();
