@@ -344,8 +344,8 @@ describe("a project over the size when the work began", () => {
   const step = (project: string, env: NodeJS.ProcessEnv = {}): string =>
     run(NOW, project, "aidlc-orchestrate.ts", ["next", "--project-dir", project], undefined, env).text;
   /** The folder took the project past the size since. */
-  function grown(project: string): string {
-    putAll(project, Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`data/cache/more-${at}.bin`, `${at}\n`])));
+  function grown(project: string, folder = "data/cache/"): string {
+    putAll(project, Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`${folder}more-${at}.bin`, `${at}\n`])));
     process.env[LIMIT] = "40";
     return project;
   }
@@ -361,14 +361,14 @@ describe("a project over the size when the work began", () => {
   }
 
   /** The first Unit's steps before the code are done, its plan is written, and the project is past the size. */
-  function unitPlanned(policy: Policy, start: "unbindable" | "earlier release", reviews: "advisory" | "none" = "advisory"): string {
+  function unitPlanned(policy: Policy, start: "unbindable" | "earlier release", reviews: "advisory" | "none" = "advisory", folder?: string): string {
     const project = twoUnits(NOW, policy, reviews);
     putAll(project, DATA);
     if (start === "unbindable") startedFrom(project, lib.UNBINDABLE_FINGERPRINT);
     buildUnit(NOW, project, "alpha", [], reviews === "advisory", ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design"]);
     expect(nextUnitStep(project)).toMatchObject({ kind: "run-stage", stage: STAGE, unit: "alpha" });
     planFor(project, "alpha");
-    return grown(project);
+    return grown(project, folder);
   }
 
   test("strict: a plan they approved before the folder grew: they are not told that it waits to be approved", () => {
@@ -377,6 +377,50 @@ describe("a project over the size when the work began", () => {
     expect(said).toContain(`I can't check your project's files against the plan you approved: ${WHY}`);
     expect(said).toContain(`). ${LEAVE} If you want it built anyway, say so, and it is built with no check of the project's files.`);
     expect(said).not.toMatch(/approve the plan yet|recorded as your approval/);
+  });
+
+  /** Many files side by side, and one folder with under a tenth of them: which of it is not their code only they can say. */
+  function sideBySide(policy: Policy): string {
+    const beside = (folder: string, count: number): [string, string][] => Array.from({ length: count }, (_, at) => [`${folder}${at}.txt`, `${at}\n`]);
+    const project = planned(policy, { release: NOW, files: Object.fromEntries([...beside("notes-", 200), ...beside("scans/", 19)]) });
+    process.env[LIMIT] = "210";
+    return project;
+  }
+  const doctorSays = (project: string): string => run(NOW, project, "aidlc-utility.ts", ["doctor", "--verbose", "--project-dir", project]).text;
+
+  test("strict, no folder stands out: they are asked which, the one they name is left out, and the plan is asked about", () => {
+    const project = sideBySide("strict");
+    const said = step(project);
+    expect(said).toContain("I can't ask you to approve the plan yet. Your project is set to have its files checked before a build, and there are more of them than " +
+      `AI-DLC can check (250,000 files and folders or 4 GB). If a folder or a file in your project is not your code, tell me which and I'll leave it out. ${ANYWAY}`);
+    expect(said).not.toMatch(/workspace source cannot be bound|challenge was minted|exclude list|budget-|aidlc-source-paths/);
+    expect(offeredAnyway(project)).toBe(true);
+    // The agent's step on their answer comes beside it.
+    const { message, offer_note: note } = JSON.parse(said) as { message: string; offer_note: string };
+    expect(message).not.toMatch(/`|leave-out/);
+    expect(note).toContain(" engine source leave-out <folder or file> --message <id>`, then run next.");
+    // The turn ends on it: what to do is theirs to say.
+    const stop = run(NOW, project, "aidlc.ts", ["engine", "hook", "continue-workflow"], { hook_event_name: "Stop", stop_hook_active: false });
+    expect(stop.text).not.toContain('"decision":"block"');
+    expect(doctorSays(project)).toContain("fix: Plan Approval decisions are refused while the source cannot be bound. If a folder or a file in this project is not your code, ask the " +
+      "assistant in chat to leave it out. Last resort, only on your own word: ask the assistant in chat to build the plan anyway");
+    saysAboutFolder(project, "leave-out", "scans");
+    expect(next(NOW, project)).toContain('"ask_type":"plan-approval"');
+  });
+
+  const BUILDS_UNCHECKED = "The plan question is asked as usual, and the build starts without a check of the project's files.";
+  const PLAN_OFF = "Plan approval is off for this piece of work, so the plan is built as written, without a check of the project's files.";
+  test.each<[Policy, "on" | "off", string]>([
+    ["relaxed", "on", BUILDS_UNCHECKED], ["off", "on", BUILDS_UNCHECKED], ["strict", "off", PLAN_OFF], ["off", "off", PLAN_OFF],
+  ])("no folder stands out, Guard Policy %s, plan approval %s: doctor asks which, the one they name is left out, and the files are checked again", (policy, plan, first) => {
+    const project = sideBySide(policy);
+    const state = seededStateFile(project);
+    writeFileSync(state, readFileSync(state, "utf-8").replace("- **Plan Approval**: on (set by you)", `- **Plan Approval**: ${plan} (set by you)`));
+    const before = doctorSays(project);
+    expect(before).toContain(`fix: ${first} If a folder or a file in this project is not your code, ask the assistant in chat to leave it out.\n`);
+    expect(before).not.toContain("build the plan anyway");
+    saysAboutFolder(project, "leave-out", "scans");
+    expect(doctorSays(project)).toMatch(/\bok\s+Workspace source boundary binds: [0-9a-f]{12}\b/);
   });
 
   test("relaxed: as the build starts they are told once, with the offer, and a no is not asked again", () => {
@@ -603,6 +647,10 @@ describe("a project over the size when the work began", () => {
     test("strict: the stage's end will ask them to restart it, and they hear so before they choose", () => {
       const said = step(unitPlanned("strict", "unbindable"));
       expect(said).toContain(`${LEAVE} ${FIRST} ${ANYWAY}`);
+    });
+
+    test("strict, no folder stands out: they hear it there too", () => {
+      expect(step(unitPlanned("strict", "unbindable", "advisory", ""))).toContain(`tell me which and I'll leave it out. ${FIRST} ${ANYWAY}`);
     });
 
     test.each([

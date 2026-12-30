@@ -519,9 +519,24 @@ describe("a run nobody attends: the one line it stops with", () => {
     expect(stopped.offersBuildAnyway).toBe(false);
     expect(stopped.remedies).toEqual([{ op: "repair-source-boundary", action: SAY, requiresHuman: true, executableNow: false }]);
     expect(words.unreadSourceNote(null, sizeAlone(null))).toBe("");
-    // With somebody there the line names the list file, and offers to build it anyway.
+    // With somebody there they are asked which, and can have it built anyway.
     process.env.AIDLC_UNATTENDED = "0";
-    expect(new PlanApprovalUnbindableError(root, { when, units: ["alpha"] })).toMatchObject({ offersBuildAnyway: true });
+    const asked = new PlanApprovalUnbindableError(root, { when, units: ["alpha"], ahead: () => "One thing first: this." });
+    const ASKED = {
+      ask: ["I can't ask you to approve the plan yet. Your project is set to have its files checked before a build, and", "If you want the plan built anyway, say so, " +
+        "and it is recorded as your approval with no check of the project's files."],
+      answer: ["I couldn't record your approval yet. Your project is set to have its files checked before a build, and", "If you want the plan built anyway, say so, and it " +
+        "is recorded as your approval with no check of the project's files."],
+      approved: ["I can't check your project's files against the plan you approved:", "If you want it built anyway, say so, and it is built with no check of the project's files."],
+    }[when];
+    expect(asked.message).toBe(`${ASKED[0]} ${MORE}. If a folder or a file in your project is not your code, tell me which and I'll leave it out. One thing first: this. ${ASKED[1]}`);
+    expect(asked.offersBuildAnyway).toBe(true);
+    // Beside it the agent has the command, and no repair of the list to do by itself.
+    const [repair] = asked.remedies;
+    expect(repair).toMatchObject({ op: "repair-source-boundary", requiresHuman: true, executableNow: false });
+    expect(repair.action).toMatch(/^If the person says that a folder or a file in the project is not their code, run `.* source leave-out <folder or file> --message <id>`, then run next\.$/);
+    expect(words.unreadSourceNote(null, sizeAlone(null))).toBe(` ${repair.action}`);
+    expect(asked.onYes).toBe(repair.action);
   });
 
   test.skipIf(WINDOWS)("one large file: the line names it", () => {

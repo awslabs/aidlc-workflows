@@ -1648,9 +1648,17 @@ describe("t328 decision refuses a challenge no answer could ever accept", () => 
     "Approve Plan,Request Changes",
   ];
 
-  test("an unbindable workspace is refused before any challenge is minted, with ordered remedies", () => {
+  test.each([
+    { state: "a list that cannot be used", list: "{", env: {},
+      says: ["Plan Approval cannot be presented: the workspace source cannot be bound", "no challenge was minted"],
+      repair: ".aidlc-source-paths.json", way: "Repair the source boundary", last: "Last resort, only on the person's own word" },
+    { state: "more files than can be checked and no one folder that stands out", list: null, env: UNBINDABLE_ENV,
+      says: ["I can't ask you to approve the plan yet. "], repair: "source leave-out <folder or file>", way: "tell me which and I'll leave it out",
+      last: "If you want the plan built anyway, say so" },
+  ])("an unbindable workspace is refused before any challenge is minted, with ordered remedies: $state", ({ list, env, says, repair, way, last }) => {
     const project = createProject();
     const questions = seedPlan(project);
+    if (list !== null) writeFileSync(join(project, ".aidlc-source-paths.json"), list);
     const session = "decision-unbindable";
     appendAuditEntry("SESSION_STARTED", { Source: "startup", Session: session }, project);
     const refused = Bun.spawnSync(
@@ -1658,15 +1666,14 @@ describe("t328 decision refuses a challenge no answer could ever accept", () => 
       {
         timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
         cwd: project,
-        env: { ...process.env, CLAUDE_PROJECT_DIR: project, ...UNBINDABLE_ENV },
+        env: { ...process.env, CLAUDE_PROJECT_DIR: project, ...env },
         stdout: "pipe",
         stderr: "pipe",
       },
     );
     expect(refused.exitCode).not.toBe(0);
     const stderr = refused.stderr.toString();
-    expect(stderr).toContain("Plan Approval cannot be presented: the workspace source cannot be bound");
-    expect(stderr).toContain("no challenge was minted");
+    for (const words of says) expect(stderr).toContain(words);
     const remedyLine = stderr.split("\n").find((line) => line.includes('"remedies"'));
     expect(remedyLine).toBeDefined();
     const typed = JSON.parse(remedyLine!) as {
@@ -1678,12 +1685,14 @@ describe("t328 decision refuses a challenge no answer could ever accept", () => 
       "repair-source-boundary",
       "break-glass-override",
     ]);
-    expect(typed.remedies[0].action).toContain(".aidlc-source-paths.json");
+    expect(typed.remedies[0].action).toContain(repair);
     expect(typed.remedies[1]).toMatchObject({ requiresHuman: true, executableNow: false });
     expect(typed.remedies[1].action).toContain("built anyway");
     expect(typed.remedies[1].action).not.toContain("type exactly");
-    // Repair first, break glass last, in the human sentence as well.
-    expect(stderr.indexOf(".aidlc-source-paths.json")).toBeLessThan(stderr.indexOf("Last resort, only on the person's own word"));
+    // The way to mend it first, building anyway last, in the human sentence as well.
+    const { error } = JSON.parse(stderr.split("\n").find((line) => line.startsWith('{"error"')) ?? "{}") as { error: string };
+    expect(error).toContain(way);
+    expect(error.indexOf(way)).toBeLessThan(error.indexOf(last));
     const runtimeDir = join(sessionsDir(project), "plan-approval");
     expect(
       existsSync(runtimeDir) && readdirSync(runtimeDir).some((name) => name.startsWith("challenge-")),

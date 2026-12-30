@@ -76,21 +76,23 @@ export interface Unread {
   repair: string;
 }
 
+/** The same where a size is the matter and nothing stands out to leave out. */
+export type Unnamed = Pick<Unread, "why" | "repair">;
+
 /**
  * Files that could not all be read. `offer` is the line for the person where
- * leaving a path out mends it (`unread`), `today` the one where it does not, which
- * names .aidlc-source-paths.json and what can be wrong in it.
- * `alone` is the reason where the size is the matter and nothing stands out to
- * leave out. `stops` starts the line that names the step a run nobody attends
- * stops at; null where it stops at nothing.
+ * leaving a path out mends it, one AI-DLC can name (`unread`) or not (`alone`);
+ * `today` the one where it does not, which names .aidlc-source-paths.json and what
+ * can be wrong in it. `stops` starts the line that names the step a run nobody
+ * attends stops at; null where it stops at nothing.
  */
 export function unreadSourceLine(
   { today, offer, unread, alone, stops }:
-    { today: string; offer: string | null; unread: Unread | null; alone: string | null; stops: string | null },
+    { today: string; offer: string | null; unread: Unread | null; alone: Unnamed | null; stops: string | null },
 ): string {
-  if (atHand()) return offer !== null && unread !== null ? offer : today;
+  if (atHand()) return offer ?? today;
   if (stops === null || (unread === null && alone === null)) return today;
-  return unread === null ? `${stops} ${alone}. ${onlyTheySay(NOTHING_NAMED, "say so")}`
+  return unread === null ? `${stops} ${alone?.why}. ${onlyTheySay(NOTHING_NAMED, "say so")}`
     : `${stops} ${unread.why}. ${unreadIsTheirs(unread)}`;
 }
 
@@ -110,20 +112,20 @@ export function doctorSourceLine(
 }
 
 /** Whether that line offers to have the plan built all the same, so that a later reply can take it up. */
-export function offersToBuildAnyway(unread: Unread | null, alone: string | null): boolean {
+export function offersToBuildAnyway(unread: Unread | null, alone: Unnamed | null): boolean {
   return atHand() || (unread === null && alone === null);
 }
 
 /** The first remedy beside that line, and whose it is. */
-export function unreadSourceRepair(unread: Unread | null, alone: string | null): { action: string; requiresHuman: boolean; executableNow: boolean } {
-  const theirs = unread !== null ? (atHand() ? unread.repair : unreadIsTheirs(unread))
-    : alone !== null && !atHand() ? onlyTheySay(NOTHING_NAMED, "say so") : null;
+export function unreadSourceRepair(unread: Unread | null, alone: Unnamed | null): { action: string; requiresHuman: boolean; executableNow: boolean } {
+  const theirs = atHand() ? (unread ?? alone)?.repair ?? null
+    : unread !== null ? unreadIsTheirs(unread) : alone !== null ? onlyTheySay(NOTHING_NAMED, "say so") : null;
   return theirs !== null ? { action: theirs, requiresHuman: true, executableNow: false }
     : { action: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, requiresHuman: false, executableNow: true };
 }
 
 /** The same as the note of a command that is no decision of its own, after its first sentence. */
-export function unreadSourceNote(unread: Unread | null, alone: string | null): string {
+export function unreadSourceNote(unread: Unread | null, alone: Unnamed | null): string {
   // `next` says the stop, one command later.
   return !atHand() && (unread !== null || alone !== null) ? "" : ` ${unreadSourceRepair(unread, alone).action}`;
 }

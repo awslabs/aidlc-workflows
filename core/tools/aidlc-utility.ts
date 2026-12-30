@@ -6316,9 +6316,10 @@ export async function collectDoctorReport(
       }
       const builds = codeGenerationBuildsWithoutSource(projectDir, { unit: null }, planApprovalOff);
       const unread = unreadSource(projectDir);
+      const alone = sizeAlone(unread);
       const repair = (last: string): string => doctorSourceLine({
-        path: unread?.path ?? null, unnamed: sizeAlone(unread) !== null || leavingOutMends(failure),
-        offer: doctorSourceOffer(unread), today: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, last,
+        path: unread?.path ?? null, unnamed: alone !== null || leavingOutMends(failure),
+        offer: doctorSourceOffer(unread, alone), today: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, last,
       });
       results.push({
         pass: false,
