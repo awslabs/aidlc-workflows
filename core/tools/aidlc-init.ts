@@ -177,7 +177,7 @@ import {
   resolveProjectDir,
   resumedLine,
   runningWorkflows,
-  sameDirectory,
+  ranFromProject,
   sameFileIdentity,
   withAuditLock,
   workflowDisplayName,
@@ -2888,13 +2888,6 @@ function commandToken(value: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value)
     ? value
     : JSON.stringify(value);
-}
-
-// The shell's folder is always its real path, while the project is spelled as
-// it was given, so a project reached through a link (a home that is a link,
-// macOS's /var under /private) is compared by where both lead.
-function ranFromProject(projectDir: string): boolean {
-  return sameDirectory(projectDir, process.cwd());
 }
 
 // A concrete follow-up command runs from the same shell, so it names the

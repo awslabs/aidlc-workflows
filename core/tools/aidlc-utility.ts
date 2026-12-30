@@ -569,7 +569,6 @@ import {
   legacyBoltName,
   legacyParkedRefPrefix,
   parkedRefPrefix,
-  normalizeDriveLetter,
   humanPresenceGuardDisabled,
   OWN_TERMINAL_PRESENCE_STEP,
   personAtOwnTerminal,
@@ -599,6 +598,7 @@ import {
   sameDirectory,
   splitKiroCommandArgs,
   asksForHelp,
+  ranFromProject,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
 import { unitRowMerged } from "./aidlc-unit-landing.ts";
@@ -4316,7 +4316,7 @@ export function harnessTreeVersionsCheck(projectDir: string): DoctorCheck | null
     .sort((left, right) => compareVersions(right.frameworkVersion ?? "", left.frameworkVersion ?? ""))[0];
   const release = pinned ?? (native ? AIDLC_VERSION : newest.frameworkVersion ?? AIDLC_VERSION);
   const behind = trees.filter((tree) => tree.frameworkVersion !== release);
-  const fromProject = normalizeDriveLetter(resolve(projectDir)) === normalizeDriveLetter(resolve(process.cwd()));
+  const fromProject = ranFromProject(projectDir);
   const target = fromProject ? "" : ` --project-dir ${quoteCommandArgument(projectDir)}`;
   // The commands run through the tool running this check, which takes every
   // flag they use; an older tree's tool may not.

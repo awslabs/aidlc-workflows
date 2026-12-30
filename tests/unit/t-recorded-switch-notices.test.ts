@@ -17,9 +17,9 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -487,6 +487,11 @@ describe("a check switched off for the project is always said, never refused", (
   test("the way back, printed from another folder, names the project so the shell reads it as one path", () => {
     const back = `config flags --clear-bypass ${NAME} --yes`;
     expect(clearSwitchCommand(NAME, process.cwd(), "win32")).toEndWith(back);
+    // The project reached through a link is still the folder the shell is in.
+    const linked = join(mkdtempSync(join(tmpdir(), "aidlc-switch-link-")), "here");
+    symlinkSync(process.cwd(), linked, process.platform === "win32" ? "junction" : "dir");
+    expect(clearSwitchCommand(NAME, linked)).toEndWith(back);
+    rmSync(dirname(linked), { recursive: true, force: true });
     expect(clearSwitchCommand(NAME, "/work/Jo's app", "linux")).toEndWith(`${back} --project-dir '/work/Jo'"'"'s app'`);
     expect(clearSwitchCommand(NAME, "C:\\Users\\O'Brien\\app", "win32"))
       .toEndWith(`${back} --project-dir 'C:\\Users\\O''Brien\\app'`);

@@ -10,7 +10,7 @@
 // the clone's protected runtime directory, and every read or write of it
 // fails open: it can only ever change a sentence.
 import { existsSync, mkdirSync, statSync } from "node:fs";
-import { basename, join, relative, resolve } from "node:path";
+import { basename, join, relative } from "node:path";
 import {
   assertNoSymlinkInChainOrThrow,
   CEREMONY_ENV,
@@ -28,12 +28,12 @@ import {
   delegatedWorktreeIntent,
   isoTimestamp,
   memoryGuardPolicyDeclarations,
-  normalizeDriveLetter,
   readRegularFileNoFollowOrThrow,
   commandAtPersonsTerminal,
   sessionsDir,
   writeFileAtomic,
   personsWordsText,
+  ranFromProject,
 } from "./aidlc-lib.ts";
 import { proveMessage, type StoredMessage } from "./aidlc-message-store.ts";
 import { aidlcInvocation, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
@@ -199,12 +199,7 @@ export function clearSwitchCommand(
   place?: SettingsTarget,
 ): string {
   const command = `${aidlcInvocation()} config flags --clear-bypass ${name}${place ? ` --${place}` : ""} --yes`;
-  if (
-    projectDir === undefined ||
-    normalizeDriveLetter(resolve(projectDir)) === normalizeDriveLetter(resolve(process.cwd()))
-  ) {
-    return command;
-  }
+  if (projectDir === undefined || ranFromProject(projectDir)) return command;
   if (platform !== "win32") return `${command} --project-dir ${quoteCommandArgument(projectDir, "posix")}`;
   return /[&|<>^%]/.test(projectDir)
     ? `${command}, run from the project's folder`
