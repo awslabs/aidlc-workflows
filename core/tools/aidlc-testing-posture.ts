@@ -85,6 +85,8 @@ import {
   engineAskMark,
   readApprovedPlanCopy,
   readPlanApprovalReceipt,
+  readPlanApprovalReceipts,
+  unitPlainName,
   readPlanApprovalResponse,
   readPlanApprovalViolation,
   readProtectedQuestion,
@@ -197,6 +199,9 @@ import {
 } from "./aidlc-lib.ts";
 import { leftOutInTheirWords, swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
 import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
+import { buildSourceOffer, planSourceOffer, sizeAlone, type UnreadSource, unreadSource } from "./aidlc-source-offer.ts";
+import { offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
+export { PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY } from "./aidlc-source-words.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
 import { CHECK_GLOSS } from "./aidlc-guard-fences.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
@@ -367,39 +372,53 @@ export interface PlanApprovalRemedy {
   executableNow: boolean;
 }
 
-export const PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY =
-  "Repair the source boundary: add the offending path to the exclude list in " +
-  ".aidlc-source-paths.json, declare real source under an excluded directory in its " +
-  "paths list, or remove the broken symlink; then run next.";
-
-export function planApprovalUnbindableRemedies(): PlanApprovalRemedy[] {
+export function planApprovalUnbindableRemedies(unread: UnreadSource | null, alone: string | null): PlanApprovalRemedy[] {
   return [
-    {
-      op: "repair-source-boundary",
-      action: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY,
-      requiresHuman: false,
-      executableNow: true,
-    },
-    {
-      op: BREAK_GLASS_REMEDY_OP,
-      action: PLAN_APPROVAL_BREAK_GLASS_REMEDY,
-      requiresHuman: true,
-      executableNow: false,
-    },
+    { op: "repair-source-boundary", ...unreadSourceRepair(unread, alone) },
+    ...(offersToBuildAnyway(unread, alone)
+      ? [{ op: BREAK_GLASS_REMEDY_OP, action: PLAN_APPROVAL_BREAK_GLASS_REMEDY, requiresHuman: true, executableNow: false } as const] : []),
   ];
 }
+
+/** The plan or plans a source that cannot be read stands in the way of. */
+export interface UnreadPlans {
+  /** Not asked about yet, answered just now, or approved before. */
+  when: "ask" | "answer" | "approved";
+  units: readonly (string | null)[];
+  /** What they should know before they decide (restartAheadLine, aidlc-swarm-source.ts). */
+  ahead?: () => string | null;
+}
+
+const UNREAD_LEADS: Record<UnreadPlans["when"], string> = {
+  ask: "I can't ask you to approve the plan yet. Your project is set to have its files checked before a build, and",
+  answer: "I couldn't record your approval yet. Your project is set to have its files checked before a build, and",
+  approved: "I can't check your project's files against the plan you approved:",
+};
 
 export class PlanApprovalUnbindableError extends Error {
   readonly code = PLAN_APPROVAL_SOURCE_UNBINDABLE_CODE;
   readonly remedies: PlanApprovalRemedy[];
-  constructor(blocked: "presented" | "recorded") {
-    const remedies = planApprovalUnbindableRemedies();
-    super(
-      `Plan Approval cannot be ${blocked}: the workspace source cannot be bound${workspaceSourceFailureSuffix()}, so ` +
-        `${blocked === "presented" ? "no challenge was minted" : "no receipt was written"}. ` +
+  /** The message offers to have the plan built all the same (notePlanApprovalOverrideOffered). */
+  readonly offersBuildAnyway: boolean;
+  constructor(projectDir: string, { when, units, ahead }: UnreadPlans) {
+    const unread = unreadSource(projectDir);
+    const alone = sizeAlone(unread);
+    const remedies = planApprovalUnbindableRemedies(unread, alone);
+    const named = units.map((unit) => unit === null ? "Code Generation" : unitPlainName(unit));
+    const many = named.length > 1;
+    const plan = many ? `Units ${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : units[0] === null ? named[0] : `Unit ${named[0]}`;
+    super(unreadSourceLine({
+      unread,
+      alone,
+      offer: planSourceOffer(UNREAD_LEADS[when], unread, unread === null ? null : ahead?.() ?? null, when === "approved"),
+      today: `Plan Approval cannot be ${when === "answer" ? "recorded" : "presented"}: the workspace source cannot be ` +
+        `bound${workspaceSourceFailureSuffix()}, so ${when === "answer" ? "no receipt was written" : "no challenge was minted"}. ` +
         "Remedies, in order: " +
         remedies.map((remedy, index) => `(${index + 1}) ${remedy.action}`).join(" "),
-    );
+      stops: when === "approved" ? `I can't check the project's files against the plan${many ? "s" : ""} approved for ${plan}:`
+        : `I can't ${when === "ask" ? "ask for" : "record"} the approval of the plan${many ? "s" : ""} for ${plan} yet:`,
+    }));
+    this.offersBuildAnyway = offersToBuildAnyway(unread, alone);
     this.name = "PlanApprovalUnbindableError";
     this.remedies = remedies;
   }
@@ -425,6 +444,7 @@ export function planSourceDriftStrictMessage(paths: string[] | null, unbound = f
     ? `${describeSourceDrift(paths, true)} ${PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY} ${PLAN_APPROVAL_BREAK_GLASS_REMEDY}`
     : `${describeSourceDrift(paths)} Look them over and approve the plan again to continue.`;
 }
+
 
 /** The relaxed human sentence for source drift after the plan was approved. */
 export function planSourceDriftRelaxedNotice(paths: string[] | null, unbound = false): string {
@@ -606,8 +626,20 @@ export function codeGenerationBuildsWithoutSource(
   }
 }
 
-export function buildWithoutSourceNotice(): string {
-  return `Building without a check of the project's files: they could not all be read${workspaceSourceFailureSuffix()}.`;
+// It offers to leave a folder out once in a piece of work, so a no is not asked
+// again: not where an earlier build of this work started without the check,
+// which that build's own receipt says.
+function buildWithoutSourceNotice(projectDir: string, receipt: PlanApprovalRuntimeReceipt): string {
+  const saidBefore = readPlanApprovalReceipts(projectDir).some(({ receipt: earlier }) =>
+    earlier.intentId === receipt.intentId && earlier.status === "generation" && earlier.certifiedSourceSha256 === UNBINDABLE_FINGERPRINT);
+  const unread = saidBefore ? null : unreadSource(projectDir);
+  return unreadSourceLine({
+    unread,
+    alone: sizeAlone(unread),
+    offer: buildSourceOffer(unread),
+    today: `Building without a check of the project's files: they could not all be read${workspaceSourceFailureSuffix()}.`,
+    stops: null,
+  });
 }
 
 // Re-baseline the `[Planned Source]` tag in a questions file to `fingerprint`.
@@ -4776,7 +4808,7 @@ export function recordPlanApprovalBatchReceipts(
       );
     }
     const source = workspaceSourceState(projectDir);
-    if (source === null) throw new PlanApprovalUnbindableError("recorded");
+    if (source === null) throw new PlanApprovalUnbindableError(projectDir, { when: "answer", units: evidence.map((entry) => entry.authority.unit) });
     if (evidence.some((entry) => !sameWorkspaceSource(entry.plannedSourceSha256, source.fingerprint))) {
       throw new Error("Plan Approval batch source changed; re-fingerprint and re-present every plan");
     }
@@ -5312,7 +5344,7 @@ function certifyPlanApprovalReceipt(
   const stateBefore = workspaceSourceState(projectDir);
   const sourceBefore = stateBefore?.fingerprint ?? null;
   if (sourceBefore === null) {
-    throw new PlanApprovalUnbindableError("recorded");
+    throw new PlanApprovalUnbindableError(projectDir, { when: "answer", units: [evidence.authority.unit] });
   }
   const changeNotices: string[] = [];
   if (!sameWorkspaceSource(evidence.plannedSourceSha256, sourceBefore)) {
@@ -5558,7 +5590,7 @@ function planApprovalQuestionEvidence(
   const currentState = options.breakGlass ? null : workspaceSourceState(projectDir);
   const currentSource = currentState?.fingerprint ?? null;
   if (!options.breakGlass && currentSource === null) {
-    throw new PlanApprovalUnbindableError(expectedAnswer === "" ? "presented" : "recorded");
+    throw new PlanApprovalUnbindableError(projectDir, { when: expectedAnswer === "" ? "ask" : "answer", units: [authority.unit] });
   }
   let questions = artifacts.questions;
   let boundSource = plannedSource;
@@ -6681,14 +6713,15 @@ function publishCodeGenerationStart(
       throw new Error(generationSourceUnavailableMessage());
     }
     // Nothing to compare at the start or after it: the build begins from the
-    // files as they are, said in one line.
+    // files as they are, said in one line, which reads the receipts before this one.
+    const notice = buildWithoutSourceNotice(projectDir, receipt);
     writePlanApprovalReceipt(projectDir, {
       ...receipt,
       ...startedOn,
       certifiedSourceSha256: UNBINDABLE_FINGERPRINT,
       status: "generation",
     });
-    return [...changeNotices, buildWithoutSourceNotice()];
+    return [...changeNotices, notice];
   }
   const moved = !sameWorkspaceSource(receipt.certifiedSourceSha256, sourceBefore);
   if (
@@ -6990,12 +7023,13 @@ export function main(argv: string[]): void {
         if (plannedState === null) {
           // The tag stays machine-readable; the reason rides on stderr so the
           // conductor can relay which budget or path failed before presenting.
+          const unread = unreadSource(projectDir);
           console.error(
             JSON.stringify({
               note:
                 `the workspace source cannot be bound${workspaceSourceFailureSuffix()}; ` +
-                "a decision on this plan will be refused until the boundary is repaired. " +
-                PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY,
+                "a decision on this plan will be refused until the boundary is repaired." +
+                unreadSourceNote(unread, sizeAlone(unread)),
             }),
           );
         }

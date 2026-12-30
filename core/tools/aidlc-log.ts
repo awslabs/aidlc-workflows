@@ -7,6 +7,8 @@
 // because they fire per-question / per-review, not per state transition.
 
 import { requestedUnitSourceStands, reviewedSourceMoved } from "./aidlc-swarm-source.ts";
+import { largestFoldersRead, leaveOutCommand } from "./aidlc-source-offer.ts";
+import { longReadLine } from "./aidlc-source-words.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { waveSettlesUnit } from "./aidlc-construction-checkpoints.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
@@ -4094,15 +4096,16 @@ function unitStartRouted(pd: string, stage: string, unit: string): boolean {
 export function engineRouteCheckFailure(
   result: { error?: Error; signal?: NodeJS.Signals | null; stderr?: string | null },
   timeoutMs: number,
+  // The project it read.
+  pd: string,
 ): string {
   if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
     const limit = timeoutMs % 60_000 === 0
       ? `${timeoutMs / 60_000} minute${timeoutMs === 60_000 ? "" : "s"}`
       : `${timeoutMs / 1_000} seconds`;
     return `: its route check (\`orchestrate next\`) was stopped after ${limit}, before it finished, ` +
-      "because routing takes longer than that in this workspace. Running the same command again stops the same way; " +
-      "leave large dependency or generated folders outside the source boundary with the `exclude` list in " +
-      ".aidlc-source-paths.json, then try again.";
+      "because routing takes longer than that in this workspace. " +
+      longReadLine({ folders: largestFoldersRead(pd), command: leaveOutCommand("<folder>") });
   }
   if (result.signal) return ` (\`orchestrate next\` was stopped by ${result.signal}).`;
   return ` (${(result.stderr ?? "").trim() || "no diagnostic"}).`;
@@ -4139,7 +4142,7 @@ export function readEngineUnitDirective(
     if (result.status !== 0) {
       refuse(
         `Refusing to ${action} unit "${unit}" for "${stage}": the orchestration engine could not resolve ` +
-          `the current routed unit${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
+          `the current routed unit${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS, pd)}`,
       );
     }
     try {

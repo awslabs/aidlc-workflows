@@ -3430,7 +3430,7 @@ function requireEngineRoutedWaveUnit(
     if (result.status !== 0) {
       error(
         `Refusing wave completion for unit "${unit}" of "${stage}": the orchestration ` +
-          `engine could not resolve the current wave${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
+          `engine could not resolve the current wave${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS, pd)}`,
       );
     }
     try {

@@ -169,6 +169,7 @@ function copyCore(root: string, relativePath: string): void {
       "aidlc-answer-mode.ts",
       "aidlc-runtime-budget.ts",
       "aidlc-source-output-tree.ts",
+      "aidlc-source-words.ts",
       "aidlc-lock-line.ts",
       "aidlc-review-manifest.ts",
       "aidlc-command.ts",

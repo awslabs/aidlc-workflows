@@ -527,6 +527,8 @@ function scratchProject(): string {
     "aidlc-runtime-paths.ts",
     "aidlc-runtime-budget.ts",
     "aidlc-source-output-tree.ts",
+    "aidlc-source-words.ts",
+    "aidlc-source-offer.ts",
     "aidlc-lock-line.ts",
     "aidlc-review-manifest.ts",
     "aidlc-guard-fences.ts",

@@ -22403,7 +22403,7 @@ function sourceIdentityBudget(name: string, fallback: number): number {
   return fallback;
 }
 
-function isSourceHarnessShellDir(root: string, name: string): boolean {
+export function isSourceHarnessShellDir(root: string, name: string): boolean {
   if (!isHarnessDirName(name)) return false;
   try {
     const manifestPath = join(

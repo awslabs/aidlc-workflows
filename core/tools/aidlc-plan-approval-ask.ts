@@ -1560,7 +1560,7 @@ function onlyTheirAnswerDiffers(onDisk: string, template: string): boolean {
 type TargetState =
   | { unit: string | null; kind: "approved" }
   | { unit: string | null; kind: "skip" }
-  | { unit: string | null; kind: "ask"; repaired: boolean }
+  | { unit: string | null; kind: "ask"; repaired: boolean; approvedBefore: boolean }
   | { unit: string | null; kind: "plan" | "revise" | "repair"; note?: string; feedback?: string };
 
 function intentIdFor(projectDir: string): string {
@@ -1728,7 +1728,11 @@ function targetState(
   // Plan approval is off: build the plan as written, unless the person asked to
   // review it first. That request is for this plan only; later Units still build.
   if (planApprovalOff && !reviewRequested) return { unit, kind: "skip" };
-  return { unit, kind: "ask", repaired: result?.choice === "repair" && result.edited === true };
+  return {
+    unit, kind: "ask", repaired: result?.choice === "repair" && result.edited === true,
+    // An approval stands, and only the files it is held against cannot be read now.
+    approvedBefore: approval.executionFailure !== undefined,
+  };
 }
 
 /**
@@ -1865,7 +1869,9 @@ function routedPlanApproval(projectDir: string, directive: Directive): Directive
     workspaceSourceState(projectDir) === null &&
     !units.every((unit) => codeGenerationBuildsWithoutSource(projectDir, { unit }, asking.length === 0))
   ) {
-    const refusal: Directive = { kind: "error", message: new PlanApprovalUnbindableError("presented").message };
+    const when = asking.length > 0 && asking.every((state) => state.approvedBefore) ? "approved" : "ask";
+    const stopped = new PlanApprovalUnbindableError(projectDir, { when, units });
+    const refusal: Directive = { kind: "error", message: stopped.message };
     planApprovalOverrideOffers.add(refusal);
     return refusal;
   }

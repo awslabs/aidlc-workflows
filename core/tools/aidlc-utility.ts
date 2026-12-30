@@ -93,6 +93,8 @@ import {
   VALID_DEPTHS,
   VALID_TEST_STRATEGIES,
 } from "./aidlc-guard-switch.ts";
+import { doctorSourceOffer, sizeAlone, unreadSource } from "./aidlc-source-offer.ts";
+import { doctorSourceLine, leavingOutMends } from "./aidlc-source-words.ts";
 import { compareVersions, projectPinnedVersion, VERSION_ID } from "./aidlc-channel.ts";
 import { main as pluginBuildMain } from "./aidlc-plugin-build.ts";
 import { DROPPED_PLUGINS_FOLDER, droppedPluginRegistrations, unreadableDroppedPluginsNote } from "./aidlc-plugin-emit.ts";
@@ -6308,6 +6310,11 @@ export async function collectDoctorReport(
         planApprovalOff = false;
       }
       const builds = codeGenerationBuildsWithoutSource(projectDir, { unit: null }, planApprovalOff);
+      const unread = unreadSource(projectDir);
+      const repair = (last: string): string => doctorSourceLine({
+        path: unread?.path ?? null, unnamed: sizeAlone(unread) !== null || leavingOutMends(failure),
+        offer: doctorSourceOffer(unread), today: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, last,
+      });
       results.push({
         pass: false,
         label: `Workspace source boundary binds: no (${where})`,
@@ -6315,10 +6322,10 @@ export async function collectDoctorReport(
           ? `${planApprovalOff
             ? "Plan approval is off for this piece of work, so the plan is built as written, without a check of the project's files."
             : "The plan question is asked as usual, and the build starts without a check of the project's files."} ` +
-            PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY
+            repair("")
           : "Plan Approval decisions are refused while the source cannot be bound. " +
-            `${PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY} Last resort, only on your own word: ask the assistant ` +
-            "in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files.",
+            repair(" Last resort, only on your own word: ask the assistant " +
+              "in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files."),
       });
     }
   }
