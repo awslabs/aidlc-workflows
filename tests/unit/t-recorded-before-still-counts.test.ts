@@ -1153,7 +1153,7 @@ describe("a batch side by side, its Unit's claim a folder with tools' folders th
   });
 
   // As on a teammate's clone, or here once git pruned it: the listing the review committed stands in for its commit.
-  // Beside a manifest a folder is a tool's only with the registry then, which no listing here shows; .NET's outputs go by today's.
+  // Beside a manifest a folder is a tool's only with the registry then, which no listing here shows; .NET's outputs and NuGet's packages/ go by today's.
   test.each([["by its name", NAMES, true], ["beside its manifest", ROWS, false], ["beside a .NET project", DOTNET, true]] as const)("strict, the reviewed commit gone, a folder left out %s: approved %p", (_how, folders, stays) => {
     const project = reviewedInWorktree("strict", folders);
     finalize(BEFORE, project);
