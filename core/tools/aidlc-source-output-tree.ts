@@ -13,6 +13,7 @@
 
 import { type Dirent, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { nugetPackagesFolders } from "./aidlc-nuget-packages.ts";
 
 // Past this many folders the probe stops and answers as if it found a file.
 const MAX_FOLDERS = 10_000;
@@ -117,7 +118,9 @@ function registeredUnder(paths: ReadonlySet<string>, path: string): boolean {
  * for a `recorded` that holds only a Unit's files; null where none is here, and
  * then such a folder's files stay in. For a .NET output today's registry answers
  * where that one cannot be told: those outputs left in 2.11.0, and a release
- * before 2.11.1 kept no whole listing with a Unit's review.
+ * before 2.11.1 kept no whole listing with a Unit's review. NuGet's packages/ goes
+ * with them: it stands in the same projects, and a Unit would else stand with its
+ * bin/ in the record and be asked about for its packages/.
  */
 export function listingUnderBoundary(
   recorded: Listing,
@@ -139,6 +142,15 @@ export function listingUnderBoundary(
       }
     }
     return projects.has(folder);
+  };
+  // NuGet's packages/ has no manifest of one name for a row: its own module says which folder it is, by what stands beside
+  // it today and, where a listing of the whole project is here, stood there then. The restored package itself is looked for
+  // in the record: a reviewed commit's listing is today's walk of it, which leaves the folder out.
+  let nuget: ReadonlyArray<(folder: string) => boolean> | null = null;
+  const nugetOwns = (folder: string): boolean => {
+    whole = whole === undefined ? then() : whole;
+    nuget ??= (whole === null ? [current] : [current, whole]).map((beside) => nugetPackagesFolders(beside, recorded));
+    return nuget.every((owns) => owns(folder));
   };
   // By the registry then: null where the record cannot say, with no whole listing or another registry. Or by today's.
   const registered = (key: string, today = false): boolean | null => {
@@ -165,7 +177,8 @@ export function listingUnderBoundary(
         (recorded.has(folder + manifest) || was(folder + manifest) !== undefined) && registered(key) === false
       ) return true;
     }
-    return boundary.dotnetOutputs.has(name) && besideDotnetProject(folder) && (registered(key) ?? registered(key, true)) === false;
+    const dotnets = boundary.dotnetOutputs.has(name) ? besideDotnetProject(folder) : name === "packages" && nugetOwns(folder);
+    return dotnets && (registered(key) ?? registered(key, true)) === false;
   };
   const leavesOut = (key: string, entry: string): boolean => {
     if (/^100(?:644|755) /.test(entry) && boundary.leavesOutFile(key)) return true;

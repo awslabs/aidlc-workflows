@@ -6,7 +6,7 @@ import {
 } from "./aidlc-review-manifest.ts";
 export { committedTextBytes, currentFingerprintForm, rawFingerprintForm, rememberRawFingerprint } from "./aidlc-review-manifest.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
-import { nugetOwnsPackages, withoutNugetPackageFiles } from "./aidlc-nuget-packages.ts";
+import { nugetOwnsPackages } from "./aidlc-nuget-packages.ts";
 import { claimedCheckoutReopens } from "./aidlc-unit-landing.ts";
 import {
   cachedClaimFanoutActive,
@@ -21287,7 +21287,7 @@ export function recordedSourceListingUnderCurrentBoundary(
   current: ReadonlyMap<string, string>,
   then: () => ReadonlyMap<string, string> | null = () => recorded,
 ): WorkspaceSourceListing {
-  return withoutNugetPackageFiles(listingUnderBoundary(recorded, current, then), current, recorded);
+  return listingUnderBoundary(recorded, current, then);
 }
 const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
   SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES.map(

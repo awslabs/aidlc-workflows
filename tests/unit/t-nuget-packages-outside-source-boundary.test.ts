@@ -1,4 +1,4 @@
-// covers: function:workspaceSourceState, function:codekbSourceSize, function:codekbSourceFingerprint, function:shapeSourceSnapshotIndex, function:recordedSourceListingUnderCurrentBoundary, function:nugetOwnsPackages, function:nugetPackagesFolders, function:withoutNugetPackageFiles
+// covers: function:workspaceSourceState, function:codekbSourceSize, function:codekbSourceFingerprint, function:shapeSourceSnapshotIndex, function:recordedSourceListingUnderCurrentBoundary, function:nugetOwnsPackages, function:nugetPackagesFolders
 //
 // NuGet's packages.config restore fills `packages/` beside the solution, and a
 // repo-local global packages folder sits at `.nuget/packages`. The source-boundary

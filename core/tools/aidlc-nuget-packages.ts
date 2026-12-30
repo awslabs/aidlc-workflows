@@ -63,27 +63,3 @@ export function nugetPackagesFolders(
   }
   return (prefix) => marked.has(prefix) || /[\0/]\.nuget\/$/i.test(prefix);
 }
-
-/**
- * `kept`, a recorded listing read under today's walk, less each path `current`
- * lacks under NuGet's packages/ (nugetPackagesFolders), so evidence recorded
- * before that folder left the source names no package file as changed.
- */
-export function withoutNugetPackageFiles(
-  kept: Map<string, string>,
-  current: ReadonlyMap<string, unknown>,
-  recorded: ReadonlyMap<string, unknown>,
-): Map<string, string> {
-  const nuget = nugetPackagesFolders(current, recorded);
-  for (const key of kept.keys()) {
-    if (current.has(key)) continue;
-    let at = key.indexOf("\0") + 1;
-    for (let end = key.indexOf("/", at); end !== -1; at = end + 1, end = key.indexOf("/", at)) {
-      if (key.slice(at, end) === "packages" && nuget(key.slice(0, at))) {
-        kept.delete(key);
-        break;
-      }
-    }
-  }
-  return kept;
-}

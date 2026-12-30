@@ -668,15 +668,14 @@ still matches until something outside them changes: the listing kept with it,
 less what the boundary leaves out today, is compared with today's. A directory
 left out beside its manifest counts so only while the manifest and
 `.aidlc-source-paths.json` are as they were then, and a registered path in it is
-still compared; for .NET outputs, where the registry of then cannot be told,
-today's is asked instead. Where that listing is not on the machine, evidence on
-the whole project from before .NET outputs left the boundary matches until the
-source or those outputs change, and other evidence from before no longer
-matches. A unit approved without a review, or reviewed on a release before
-2.11.1, keeps no listing of the whole project, so for it a directory beside its
-manifest is not left out. Evidence recorded before NuGet's `packages/` left the
-boundary no longer matches, but its changed-files lines leave those package
-files out. fvm 3.0.0 to 3.0.6 writes no
+still compared; for .NET outputs and NuGet's `packages/`, where the registry of
+then cannot be told, today's is asked instead. Where that listing is not on the
+machine, evidence on the whole project from before .NET outputs left the
+boundary matches until the source or those outputs change, and other evidence
+from before no longer matches. A unit approved without a review, or reviewed on
+a release before 2.11.1, keeps no listing of the whole project, so for it a
+directory beside its manifest is not left out, NuGet's `packages/` apart. fvm
+3.0.0 to 3.0.6 writes no
 `fvm_config.json`, so its link is still followed there, and an `exclude` entry
 for `.fvm` (below) leaves it out; the small `release` and `version` files newer
 fvm writes in `.fvm/` stay bound.
