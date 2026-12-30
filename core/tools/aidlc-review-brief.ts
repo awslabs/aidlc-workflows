@@ -2165,7 +2165,11 @@ function stagesLeftOpen(
           auditBlockField(row.block, "Checkpoint") !== "swarm-batch" || auditBlockField(row.block, "Stage") !== stage.slug ||
           auditBlockField(row.block, "Run floor") !== latestMainWorkflowStageRunFloorForProject(projectDir, stage.slug)
         ) continue;
-        for (const unit of gateUnits(row) ?? []) last.set(unit, row);
+        // It finished a Unit in the run it was given in, as the batch's own checkpoint records it: a Unit reopened since is being built again.
+        const floors = JSON.parse(auditBlockField(row.block, "Run floors") ?? "{}") as Record<string, string>;
+        for (const unit of gateUnits(row) ?? []) {
+          if (floors[unit] === latestMainWorkflowStageRunFloorForProject(projectDir, stage.slug, false, unit, audit)) last.set(unit, row);
+        }
       }
       return [...last].flatMap(([unit, row]) =>
         row.event === "UNIT_COMPLETED" || row.event === "GATE_APPROVED" ? [{ ...row, stage, unit }] : []
