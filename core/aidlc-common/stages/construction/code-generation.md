@@ -404,9 +404,10 @@ Turning it back on (`config set plan-approval on --message <id>`) is fine whenev
 
 #### When the workspace source cannot be read
 
-If `next` returns an error saying the workspace source cannot be bound, show it
-to the person. The fix is its first remedy: repair the source boundary it names
-(`{{INVOKE}} doctor` names the path; run it yourself), then run `next`. Only when the person asks you to build it
+If `next` returns an error saying that the project's files cannot be checked, show it
+to the person. The fix is to mend what it names (`{{INVOKE}} doctor` names the path; run it yourself). Where it offers
+to leave a folder or a file out, do it only when they say that it is not their code, with
+`{{INVOKE}} engine source leave-out <folder> --message <id>`; then run `next`. Only when the person asks you to build it
 anyway, in their reply to that error (never suggest it), record the break glass: this is the one
 case where you write the approval record yourself. Print the tags (use
 `--stage-level` instead of `--unit` for zero-Unit work):

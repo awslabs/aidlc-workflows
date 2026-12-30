@@ -1739,7 +1739,7 @@ Doctor checks the folder it runs in. When that folder is not set up and sits in 
 | Claude managed hook policy | On the Claude harness only, uses the existing managed-settings resolver (`AIDLC_MANAGED_SETTINGS_PATH`, current and legacy Windows paths, macOS, Linux/WSL) plus alphabetical `managed-settings.d/` fragments and fails when effective `allowManagedHooksOnly` is `true` |
 | Your replies are not being recorded | When stage/gate events exist but the audit has no `HUMAN_TURN`, warns that the person's replies are not being recorded (so the next approval will be refused), with the harness's own hook step as the fix |
 | Hook drops | Surfaces any `.aidlc-engine/hooks-health/<hook>.drops` telemetry - each records a failure a hook swallowed to avoid breaking your tool call - with the drop count, last timestamp, and most frequent reasons per hook, and the remediation (inspect, then delete the file). A hook whose latest failure is under 24 hours old is a warning shown without `--verbose` (`Hook failures, the latest within the last day`), counting every failure; it clears a day later or when the file is deleted. Each reason is shown only up to its first colon, the hook's own summary, with secrets redacted; the detail after it stays in the file. Older failures, and `[advisory]` lines from the plugin compose hook, are a passing advisory row. A hook's normal decisions (the Stop hook letting a turn end because you have to answer first) go to `<hook>.trace` instead and are never counted. On GitHub Copilot, the times AI-DLC worked out a step and could not pass it to the agent (for example because working out the step took longer than GitHub Copilot will wait, or because the chat moved on first) are counted apart, in their own row (`Steps not passed to the agent`). It says how many times in the last day (and in all, when that is more), when the latest was, what can cause it, and what to do; it is a warning while the latest is under a day old and a passing row after that. Only a `[degraded]` drop (a half-applied plugin compose) fails |
-| Workspace source boundary binds | Only when workflow state exists: runs the same workspace source walk Plan Approval binds a plan to. Passes with the first 12 hex characters of the fingerprint; fails naming the reason code and path (for example `budget-entries at .`, `dangling-symlink at linked/src`, `excluded-path at node_modules/pkg`), says what the plan question does under the settings in force, and gives the repair text: add the offending path to the exclude list in `.aidlc-source-paths.json`, declare real source under an excluded directory in its paths list, or remove the broken symlink, then run `next`. Under Guard Policy strict with plan approval on it says Plan Approval decisions are refused and adds the last resort, only on your own word: ask the assistant in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files. Otherwise it says the plan question is asked as usual (with plan approval off, the plan is built as written) and the build starts without a check of the project's files |
+| Workspace source boundary binds | Only when workflow state exists: runs the same workspace source walk Plan Approval binds a plan to. Passes with the first 12 hex characters of the fingerprint; fails naming the reason code and path (for example `budget-entries at .`, `dangling-symlink at linked/src`, `excluded-path at node_modules/pkg`), says what the plan question does under the settings in force, and what to do: for a folder, file or link that is not your code, ask the assistant in chat to leave it out; where leaving it out would mend nothing (the list in `.aidlc-source-paths.json` itself is wrong, or its paths list names the path), and where no one folder or file stands out as the large one, the repair text for that file. Under Guard Policy strict with plan approval on it says Plan Approval decisions are refused and adds the last resort, only on your own word: ask the assistant in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files. Otherwise it says the plan question is asked as usual (with plan approval off, the plan is built as written) and the build starts without a check of the project's files |
 | Current step out of date | Only while it lasts: the step the assistant was working from went out of date (the chat was compacted, or the workflow state changed after the step was issued). Says when and why, and, when known, which state lines changed and which AI-DLC command wrote them; the fix is `next` as its own command, which hands the current step out again and keeps an approval that still matches (warning - never fails) |
 | State drift | the active intent's `aidlc-state.md` matches the last `WORKFLOW_COMPLETED` in the audit |
 | Pending approval | When the current stage has waited at an organic approval gate for more than 24 hours, identifies it as waiting for a human rather than stuck and points to `/aidlc --status` (advisory - never fails) |
@@ -3488,6 +3488,24 @@ batch's prepare and stage completion keep the change, each recorded as
 Unit being built names in its plan (that change goes through the Unit's own
 checkpoint). Under a strict Guard Policy the team holds in memory it changes
 nothing and says in one line where that is set.
+
+### `aidlc engine source leave-out` and `keep` - what counts as the person's code
+
+```bash
+aidlc engine source leave-out <folder or file> --message <id>
+aidlc engine source keep <folder or file> --message <id>
+```
+
+When the person says that a folder or a file is not their code, or that they want
+one checked again, the assistant runs this with the message they said it in. It
+proves the message, writes or takes out that one entry under `exclude` in
+`.aidlc-source-paths.json` (the project root's, or a recorded repo's or checkout's
+own), leaves everything else in the file as it stands, and prints one line for
+them. It commits nothing, and it never writes an entry of the `paths` list, which
+wins over `exclude`. Where a plan or a Unit is approved, leaving a folder out also records
+one `CHANGE_ACCEPTED` row for that approval with the message, so the folder's files
+are no change to what they approved. A list AI-DLC cannot use is left as it is, and
+the line says what is wrong in it.
 
 ### `aidlc engine swarm take-over` - build in this chat the Units another chat started
 

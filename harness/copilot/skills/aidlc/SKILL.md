@@ -164,6 +164,8 @@ When the engine's `print` names the composer agent (a compose request, `--new-sc
 
 **Collaborators in plain chat.** When the person asks in their own words to bring in the specialists who work alongside the lead agent, or to run with the lead agent only, for this piece of work ("bring the specialists in", "turn collaborators on", "lead agent only from here"), run `{{INVOKE}} engine config set collaborators on --message <id>` (or `off`), with `<id>` the message they asked in, yourself, then say in one line what changed for this piece of work and that they can ask you to switch it back; never hand them a command to type. Then run `next` and follow its directive.
 
+**A folder that is not their code.** When the person says that a folder or a file is not their code, or that they want one checked again, run `{{INVOKE}} engine source leave-out <folder> --message <id>` (or `source keep`), with `<id>` the message they said it in, yourself, say its line to them and run `next`; never hand them the command or the file.
+
 **Saving a plan for next time.** A plan applies only to the piece of work it was approved for. When the human asks to keep the running plan ("save this plan as quick-fix"), run `{{INVOKE}} engine scope save --name <name>` with the name built as lowercase words joined by hyphens, and relay its output (it names the command that reuses the scope); if the name is taken, ask for another. No gate: they asked for it.
 
 ---
