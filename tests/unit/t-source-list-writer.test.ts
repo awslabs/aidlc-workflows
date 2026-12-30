@@ -228,8 +228,36 @@ describe("a folder the person leaves out", () => {
     expect(JSON.parse(readFileSync(join(root, "api", LIST), "utf-8")).exclude).toEqual(["data"]);
     expect(existsSync(join(root, LIST))).toBe(false);
     expect(existsSync(join(root, "web", LIST))).toBe(false);
-    expect(leaveOut(root, "api").text.trim()).toBe("I can't leave out the whole of api.");
     expect(keep(root, "api/data").text.trim()).toBe("api/data is checked again from now on. I took it out of api/.aidlc-source-paths.json.");
+  });
+
+  /** The offer about a whole repo or checkout, then what the agent runs on a yes, as the line gives it. */
+  function takenOutOnAYes(root: string, said: Said, shown: string, verb: string): void {
+    const [offer, step, ...more] = said.text.trim().split("\n");
+    expect(said.code, said.text).toBe(1);
+    expect(offer).toBe(`I can't leave out the whole of ${shown}. If ${shown} is not part of this work, tell me and I'll take it out of the work.`);
+    const command = /^On a yes run `.* engine intent (\S+) (.+)`, then run next\.$/.exec(step);
+    expect(command?.slice(1), said.text).toEqual([verb, shown]);
+    expect(more).toEqual([]);
+    const taken = engine(root, ["intent", verb, shown, "--project-dir", root]);
+    expect(taken.code, taken.text).toBe(0);
+  }
+
+  test("8a. a whole repository: not left out, and taken out of the work on a yes; the only one of the work has no such offer", () => {
+    const root = project({ "api/main.ts": "export const api = 1;\n", "web/main.ts": "export const web = 1;\n" });
+    const registry = join(root, "aidlc", "spaces", "default", "intents", "intents.json");
+    const entries = JSON.parse(readFileSync(registry, "utf-8"));
+    entries[0].repos = ["api", "web"];
+    writeFileSync(registry, JSON.stringify(entries));
+    const repos = (): string[] => [...new Set([...workspaceSourceState(root)?.listing.keys() ?? []].map((key) => key.slice(0, key.indexOf("\0"))))];
+    expect(repos()).toContain("api");
+    expect(keep(root, "api").text).not.toContain("not part of this work");
+    takenOutOnAYes(root, leaveOut(root, "api"), "api", "remove-repo");
+    expect(repos()).not.toContain("api");
+    expect(repos()).toContain("web");
+    expect(existsSync(join(root, "api", "main.ts"))).toBe(true);
+    expect(leaveOut(root, "web").text.trim()).toBe("I can't leave out the whole of web.");
+    for (const repo of ["", "api", "web"]) expect(existsSync(join(root, repo, LIST))).toBe(false);
   });
 
   test("8b. a folder of a checkout recorded with the work, by the name a line of changed files gives it, goes into that checkout's own list", () => {
@@ -254,6 +282,9 @@ describe("a folder the person leaves out", () => {
     expect(existsSync(join(root, LIST))).toBe(false);
     expect(counted(root)).not.toContain("feature@checkout/data/cache/a.bin");
     expect(counted(root)).toContain("data/cache/a.bin");
+    takenOutOnAYes(root, leaveOut(root, "feature@checkout"), ".claude/worktrees/feature", "remove-checkout");
+    expect(counted(root).filter((path) => path.startsWith("feature@checkout/"))).toEqual([]);
+    expect(existsSync(join(checkout, "src", "main.ts"))).toBe(true);
   });
 });
 

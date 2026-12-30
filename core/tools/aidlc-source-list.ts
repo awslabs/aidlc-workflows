@@ -39,7 +39,7 @@ import { unitsHeldByApproval } from "./aidlc-construction-checkpoints.ts";
 import { errorMessage, withAuditLock, writeBufferAtomic } from "./aidlc-locks.ts";
 import { proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
 import { leftOutAmong } from "./aidlc-source-output-tree.ts";
-import { inertPath } from "./aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import { plansInForce } from "./aidlc-testing-posture.ts";
 import { repoDir } from "./aidlc-workspace-manifest.ts";
 
@@ -175,7 +175,18 @@ function realOf(path: string): string {
   }
 }
 
-function named(project: string, said: string): Named {
+// A whole repo or checkout can be taken out of the work instead, by the command
+// that does it; null where that is no way on: the work's only repo, which the
+// command keeps, or one they want checked again.
+function wholeOf(shown: string, instead: "remove-repo" | "remove-checkout" | null): string {
+  if (shown === "") return "I can't leave out the whole project.";
+  const line = `I can't leave out the whole of ${inertPath(shown)}.`;
+  return instead === null ? line
+    : `${line} If ${inertPath(shown)} is not part of this work, tell me and I'll take it out of the work.\n` +
+      `On a yes run \`${aidlcDispatcherInvocation(`intent ${instead} ${quoteCommandArgument(shown)}`)}\`, then run next.`;
+}
+
+function named(project: string, said: string, verb: Verb): Named {
   const projectDir = resolve(project);
   const posix = (path: string): string => path.replaceAll("\\", "/");
   const below = (root: string, path: string): string | null => {
@@ -187,7 +198,7 @@ function named(project: string, said: string): Named {
   const checkouts = readRecordedSourceCheckouts(projectDir);
   const repos = intentRepos(projectDir);
   const place = (root: string, path: string, repo: string, prefix = "", shownRoot = repo): Named => {
-    if (path === "") stop(shownRoot === "" ? "I can't leave out the whole project." : `I can't leave out the whole of ${inertPath(shownRoot)}.`);
+    if (path === "") stop(wholeOf(shownRoot, verb === "keep" ? null : prefix !== "" ? "remove-checkout" : repos.length > 1 ? "remove-repo" : null));
     const real = asOnDisk(root, path);
     const at = real ?? path;
     return {
@@ -350,7 +361,7 @@ function carryOut(verb: Verb, args: string[]): void {
   }
   const proof = proveMessage(projectDir, id, "request", { request: true });
   if ("refusal" in proof) stop(proof.refusal);
-  const at = named(projectDir, path);
+  const at = named(projectDir, path, verb);
   const held = verb === "leave-out" ? heldNow(projectDir, at) : null;
   // Two chats at once: the second reads what the first wrote.
   const said = withAuditLock(projectDir, () => change(projectDir, verb, at));
