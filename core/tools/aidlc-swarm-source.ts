@@ -10,13 +10,20 @@
 // fingerprint, receipt or recorded listing changes. A build in the project
 // itself keeps its own compare, `reviewedSourceMoved`, which finalize and the
 // landing also read for a review: there an ignored file can be source.
+//
+// It also answers whether a value recorded before a folder left the source
+// still counts (standsByKeptListing for the project's, unitSourceStands for a
+// Unit's): it does where the listing kept with it shows that only a rule moved.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmdirSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { listingStands, namesPathOutside } from "./aidlc-source-output-tree.ts";
 import {
   type AuditShardEvent,
+  type ReviewRequestBinding,
+  type SourceClaimModel,
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
   aidlcOwnedSourceKey,
@@ -24,6 +31,7 @@ import {
   auditBlockField,
   baselineSourceSnapshotMissing,
   committedTextBytes,
+  currentFingerprintForm,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
   entrySkillInvocation,
@@ -32,17 +40,22 @@ import {
   intentRepos,
   isLinkTargetListingKey,
   namesSourceCheckout,
+  parseSourceListing,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
+  readUnitSourceSnapshot,
+  readWorkspaceSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
   repoDir,
   resolveGuardPolicy,
   sortAttemptEvents,
   sourceChangedOutsideAidlc,
+  sourceClaimCovers,
   sourceKeysChangedOutsideAidlcSince,
   sourceListingChangedKeys,
   sourcePathIsRegistered,
+  sourceSnapshotDir,
   splitSourcePathKey,
   unitPlainName,
   withRepoBaselineAdditions,
@@ -468,4 +481,93 @@ export function reviewedSourceMoved(
   const owned = aidlcOwnedSourceKey(dir);
   const moved = counted === null || counted.size > 0 || [...sourceListingChangedKeys(reviewed, current.listing)].some(owned);
   return { moved, listing };
+}
+
+/**
+ * Whether the project's recorded value stands by the listing kept with it,
+ * against the source this process walked (listingStands), read once per value.
+ * Null where none is here or it does not read back. A listing with a link in it
+ * may name what lies behind the link as an earlier release did, so where such a
+ * one does not stand the caller's own compare still decides.
+ */
+export function standsByKeptListing(
+  walked: { projectDir: string; listing: WorkspaceSourceListing; stands: Map<string, boolean> } | undefined,
+  recorded: string,
+): boolean | null {
+  if (walked === undefined) return null;
+  const known = walked.stands.get(recorded);
+  if (known !== undefined) return known;
+  const kept = keptListing(walked.projectDir, recorded, walked.listing);
+  if (kept === null) return null;
+  const stands = listingStands(kept, walked.listing, () => kept);
+  if (!stands && [...kept.values()].some((entry) => entry.startsWith("120000 "))) return null;
+  walked.stands.set(recorded, stands);
+  return stands;
+}
+
+// The listing kept for a project's value: a plan's lies under Code Generation, a
+// review request's under its own stage, and the value names neither. Read whole
+// only where it names a path `current` lacks: without one nothing left the
+// source since, and an empty listing says so.
+function keptListing(
+  projectDir: string, recorded: string, current: WorkspaceSourceListing,
+): WorkspaceSourceListing | null {
+  const dir = sourceSnapshotDir(projectDir, "code-generation");
+  let stages: string[] = [];
+  try {
+    if (dir !== null) stages = readdirSync(dirname(dir));
+  } catch {
+    // None kept there; an earlier release's place is still read below.
+  }
+  for (const stage of new Set(["code-generation", ...stages])) {
+    const kept = readWorkspaceSourceSnapshot(projectDir, stage, recorded, (text) =>
+      namesPathOutside(text, current) ? parseSourceListing(text) : new Map());
+    if (kept !== null) return kept;
+  }
+  return null;
+}
+
+/**
+ * Whether a Unit's recorded value stands: its own listing (`files`, which that
+ * value is the sum of), less what today's walk leaves out, is what the Unit
+ * claims today. `then` is the whole listing of the record's own moment, null
+ * where none is here.
+ */
+export function unitSourceStands(
+  files: WorkspaceSourceListing,
+  current: ReadonlyMap<string, string>,
+  claims: SourceClaimModel,
+  then: () => ReadonlyMap<string, string> | null,
+): boolean {
+  return listingStands(files, current, then, (key) => sourceClaimCovers(key, claims));
+}
+
+/**
+ * The whole project's listing of a reviewed Unit's own moment, from the review's
+ * row: the one the verdict kept, which proves itself by its sum, else the one the
+ * request kept under its value, cut from the same walk as the Unit's files. A
+ * verdict taken over source that moved since its request keeps none of its own.
+ */
+export function reviewedWholeListing(projectDir: string, stageSlug: string, block: string): WorkspaceSourceListing | null {
+  const verdict = auditBlockField(block, "Source Listing");
+  const request = auditBlockField(block, "Source Fingerprint");
+  return (verdict === null ? null : readBaselineSourceSnapshot(projectDir, stageSlug, verdict)) ??
+    (request === null ? null : readWorkspaceSourceSnapshot(projectDir, stageSlug, request));
+}
+
+/** unitSourceStands for the value a review's request recorded: the request kept both listings from its one walk. */
+export function requestedUnitSourceStands(
+  projectDir: string,
+  stageSlug: string,
+  unit: string,
+  request: Pick<ReviewRequestBinding, "sourceFingerprint" | "unitSourceFingerprint">,
+  current: WorkspaceSourceState | null,
+  manifest: SourceClaimModel & { rawBytesSha256: string },
+): boolean {
+  const { sourceFingerprint, unitSourceFingerprint } = request;
+  if (unitSourceFingerprint === null || current === null) return false;
+  const kept = readUnitSourceSnapshot(projectDir, stageSlug, unit, unitSourceFingerprint);
+  if (kept === null || currentFingerprintForm(kept.manifestSha256) !== manifest.rawBytesSha256) return false;
+  return unitSourceStands(kept.listing, current.listing, manifest, () =>
+    sourceFingerprint === null ? null : readWorkspaceSourceSnapshot(projectDir, stageSlug, sourceFingerprint));
 }
