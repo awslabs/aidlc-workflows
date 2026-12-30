@@ -314,7 +314,7 @@ recovery protocol's Session resume says, never as Request Changes.
 - **They approved and asked for something** ("looks fine but rename the
   handler"): record the approval, do what they asked, and say in one line what
   you changed. At Plan Approval the change comes first: make it in the plan,
-  then record "Approve Plan", so the approval covers the plan as it stands then.
+  then run `next`.
   A setting in the same reply ("approve, and turn plan approval off") rides the
   approval: put its `config set` flag on the report (`--plan-approval off`), or
   at Plan Approval on the `log answer`, and say the line it prints. At any other

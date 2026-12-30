@@ -2104,11 +2104,13 @@ function enginePlanApprovalChoices(): readonly string[] {
 // What was recorded, when the stop the person asked for with it was not.
 const PARK_FAILED_LEAD = {
   approve: "The person's Plan Approval is recorded",
+  nothing: "Nothing was approved",
   "request-changes": "The person's change request for the plan is recorded",
   edit: "The person's choice to edit the plan files is recorded",
 } as const;
 const PARK_FAILED_SAID = {
   approve: "the plan is approved",
+  nothing: "the plan waits for their approval",
   "request-changes": "their change request is saved",
   edit: "their choice to edit the files is saved",
 } as const;
@@ -2243,7 +2245,7 @@ function answerEnginePlanApproval(
     if ("refusal" in set) error(`${set.refusal} Nothing was recorded: record their choice again without the setting.`);
     if (set.lines.length > 0) said = `Say to the person, as it is: "${set.lines.join(" ")}" `;
   }
-  let result: { message: string; complete: boolean };
+  let result: ReturnType<typeof recordPlanApprovalAnswer>;
   try {
     result = recordPlanApprovalAnswer(pd, resolveInvokingSessionId(pd) ?? "", {
       choice,
@@ -2255,6 +2257,7 @@ function answerEnginePlanApproval(
     error(`${said}${errorMessage(e)}`);
   }
   const message = `${said}${result.message}`;
+  const recorded = result.nothingApproved ? "nothing" as const : choice;
   if (flags.park === "true") {
     // The person replied to this question and asked to stop: their stop wins
     // over an autonomous grant. Loaded on demand: the state tool's module graph
@@ -2270,14 +2273,14 @@ function answerEnginePlanApproval(
       // say to go on. The whole message is replaced, since the recorded one
       // ends by naming next.
       .catch((e: unknown) => humanTurnMintAllowed()
-        ? `${PARK_FAILED_LEAD[choice]}, but the stop they asked for could not be recorded (${errorMessage(e)}). ` +
-          `Tell them in one line that ${PARK_FAILED_SAID[choice]} and that nothing more runs until they say to go on. ` +
+        ? `${PARK_FAILED_LEAD[recorded]}, but the stop they asked for could not be recorded (${errorMessage(e)}). ` +
+          `Tell them in one line that ${PARK_FAILED_SAID[recorded]} and that nothing more runs until they say to go on. ` +
           "Do not run next or start any work until they do."
         : `${message} It could not be parked (${errorMessage(e)}); run next.`)
-      .then((text) => console.log(JSON.stringify({ recorded: choice, message: text })));
+      .then((text) => console.log(JSON.stringify({ recorded, message: text })));
     return;
   }
-  console.log(JSON.stringify({ recorded: choice, message }));
+  console.log(JSON.stringify({ recorded, message }));
 }
 
 // The person's message behind the answer to the verification command or a
