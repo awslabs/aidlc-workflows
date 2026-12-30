@@ -490,19 +490,12 @@ export function forgetRecordQuestions(projectDir: string, auditPath: string): vo
 }
 
 function writeQuestionsFile(projectDir: string, path: string, file: string): void {
-  if (readRecordFile<{ file?: string }>(path, "Stage questions file")?.file === file) return;
+  if (readPlanApprovalRuntimeRecord<{ file?: string }>(path, "Stage questions file")?.file === file) return;
   writePlanApprovalRuntimeRecord(projectDir, path, `${JSON.stringify({ version: 1, file })}\n`);
 }
 
-// A record not written yet is read as empty without waiting on it: the runtime
-// reader waits out an atomic replace in progress, which a missing file costs
-// on every turn.
-function readRecordFile<T>(path: string, what: string): T | null {
-  return existsSync(path) ? readPlanApprovalRuntimeRecord<T>(path, what) : null;
-}
-
 function readLedger(path: string): Ledger {
-  const ledger = readRecordFile<Ledger>(path, "Open questions");
+  const ledger = readPlanApprovalRuntimeRecord<Ledger>(path, "Open questions");
   return ledger?.version === 1 && Array.isArray(ledger.questions) ? ledger : { version: 1, questions: [] };
 }
 
@@ -680,7 +673,7 @@ export function turnQuestionFields(projectDir: string, chat: string): Record<str
   try {
     const open = openIn(projectDir, chat).map((entry) => entry.id);
     const fields: Record<string, string> = open.length > 0 ? { [OPEN_QUESTIONS_FIELD]: open.join(", ") } : {};
-    const file = readRecordFile<{ file?: unknown }>(questionsFilePath(projectDir), "Stage questions file")?.file;
+    const file = readPlanApprovalRuntimeRecord<{ file?: unknown }>(questionsFilePath(projectDir), "Stage questions file")?.file;
     if (typeof file === "string" && file !== "") {
       const path = join(projectDir, file);
       if (existsSync(path)) {

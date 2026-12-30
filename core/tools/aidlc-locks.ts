@@ -2404,9 +2404,57 @@ export function readAtomicReplacedFileNoFollowOrThrow(
   }
 }
 
+// A record that is usually not there (a violation, a review request, the receipt
+// of an approval nobody gave) is read the same way, except that one nobody ever
+// wrote is told at once. A look alone cannot tell it from one being replaced: on
+// Windows the name can be gone for a moment, to lstat, to exists and to open
+// (measured on Windows Server 2025). A record that exists always has its own
+// name or its writer's temp in the folder, so it is not there only when the
+// folder lists neither and a second look, after the listing, finds nothing. A
+// look or a listing that fails says nothing: the reader above decides.
+export function readRecordOrThrow(path: string, what: string): Buffer {
+  if (hasNoEntry(path) && !recordOrTempListed(path) && hasNoEntry(path)) {
+    throw Object.assign(new Error(`${what} is not there: ${path}`), { code: "ENOENT" });
+  }
+  return readAtomicReplacedFileNoFollowOrThrow(path, what);
+}
+
 /** An older temp was left by a process that was stopped. Stays well above
  *  ATOMIC_RENAME_RETRY_MS, for which a writer may still be at its rename. */
 export const ATOMIC_TEMP_LEFT_MS = 60_000;
+
+function hasNoEntry(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+}
+
+function recordOrTempListed(path: string): boolean {
+  const folder = dirname(path);
+  const own = basename(path);
+  const [lead, end] = atomicTempOf(own, "\0").split("\0");
+  let names: string[];
+  try {
+    names = readdirSync(folder);
+  } catch (error) {
+    // No folder: no record, and no writer, which makes its temp in it.
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  return names.some((name) => {
+    if (name === own) return true;
+    if (!name.startsWith(lead) || !name.endsWith(end)) return false;
+    try {
+      // One gone since the listing has just been renamed, and one stamped ahead
+      // of this clock was not left behind: both are a writer's.
+      const temp = lstatSync(join(folder, name), { throwIfNoEntry: false });
+      return temp === undefined || Date.now() - temp.mtimeMs < ATOMIC_TEMP_LEFT_MS;
+    } catch {
+      return true;
+    }
+  });
+}
 
 // The read boundary for FRAMEWORK-OWNED APPEND-ONLY files — audit shards.
 // Same open-once O_NOFOLLOW|O_NONBLOCK discipline as

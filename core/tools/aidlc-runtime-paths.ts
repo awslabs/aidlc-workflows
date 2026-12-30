@@ -1432,7 +1432,8 @@ const LEGACY_NAMES: ReadonlyMap<string, string> = new Map(
 
 const SETTLED_ENGINE_FOLDERS = new Set<string>();
 
-// The file beside `path` that a writer fills before it renames it over `path`: the one place that names it.
+// The file beside `path` that a writer fills before it renames it over `path`: the one place that names it, for
+// every such writer and for the reader that looks for one (readRecordOrThrow in aidlc-locks.ts).
 export function atomicTempOf(path: string, writer = `${process.pid}.${randomUUID()}`): string {
   return `${path}.${writer}.tmp`;
 }
