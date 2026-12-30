@@ -199,6 +199,8 @@ next step. A line kept for the reply (a landing settled by hand, a plan closed, 
 after the gate's own lines when both fit, or after the line of what the stage
 produced when the gate has none, and the answer takes what the box showed. The human-turn hook takes the lines off the list when the box's
 answer comes back, and `QUESTION_REPLIED` keeps the box as the person saw it.
+The lines a box holds are marked as shown when it is filled, so when Esc closes it (no hook runs then) or nobody
+answers, the agent gets them with the person's next message.
 The no-git line counts as said for the project only once a box's answer or a
 written step carried it. Under the SDK, `claude -p`, unattended and on every
 other harness the step carries these lines as before. The rule is

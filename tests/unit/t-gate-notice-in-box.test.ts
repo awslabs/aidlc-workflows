@@ -792,6 +792,24 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
     expect(types(proj, "make it shorter")).not.toContain(TOLD);
   });
 
+  test("answered in a turn that showed a line under a call too: that line is handed, and nothing of the box", async () => {
+    const proj = await atGate();
+    keep(proj);
+    await report(proj, "awaiting-approval", CLI);
+    const moved = "Moved to Requirements Analysis; skipped Feasibility & Constraints. You can go back to Feasibility & Constraints any time.";
+    expect(addPendingPersonLines(proj, SESSION, [moved], { tool: true })).toBe(true);
+    const shell = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "rebuild-stage-graph"], {
+      cwd: proj, env: env(proj, { env: CLI }), encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: SESSION, cwd: proj, tool_name: "Bash",
+        tool_input: { command: "git status --short" }, tool_response: { stdout: "", stderr: "", interrupted: false } }),
+    });
+    expect(shell.stdout.trim(), shell.stderr).toBe(shownAtStop(moved));
+    const shown = beforeBox(proj, gateBox())!;
+    expect(shown.question).not.toContain(moved);
+    const handed = answered(proj, shown, "Request Changes");
+    expect(handed.endsWith(`\n${told(moved)}`), handed).toBe(true);
+  });
+
   test("closed with Esc and own words typed: what the box held is handed with them; the reply line still waits, is shown once more and handed once more", async () => {
     const lines = await gateLines();
     const proj = await atGate();
