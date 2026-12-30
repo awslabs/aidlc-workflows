@@ -219,14 +219,21 @@ export function unreadBoundaryStep({ checkout, then, unattended, unreadNow }: Un
 const takeOut = ({ name, command }: { name: string; command: string }): string =>
   `the checkout recorded as ${name} does not hold this work's code, take it out with \`${command}\``;
 
+/** The review is sound and the project cannot be read now: the same stop, and with somebody there `today`, which sends them to doctor for the path. */
+export function unreadHereStep(today: string, end: UnreadStageEnd): string {
+  return end.unattended && end.unreadNow ? unreadBoundaryStep(end) : today;
+}
+
 /**
  * The one way such a run is handed there, the person's own: null where the
  * refusal is no such stop. `report` hands on the ways and not the refusal's own
  * sentence, so why it stops is said in it; what is asked is whether the path is
  * their code, and not what should change, which would send the stage back.
  */
-export function unreadBoundaryStop(refusal: { code: string }, failure: { code: string; path?: string } | null): string | null {
-  return refusal.code === "SOURCE_BOUNDARY_UNBINDABLE" && leavingOutMends(failure)
+export function unreadBoundaryStop(
+  { code, attempt }: { code: string; attempt: { sourceCoverage: string } }, failure: { code: string; path?: string } | null,
+): string | null {
+  return (code === "SOURCE_BOUNDARY_UNBINDABLE" || (code === "SOURCE_REVIEW_STALE" && attempt.sourceCoverage === "unreadable")) && leavingOutMends(failure)
     ? `${theirsToSay(THE_PATH, "name the path")} Unset AIDLC_UNATTENDED when a person takes over, and end the turn.`
     : null;
 }

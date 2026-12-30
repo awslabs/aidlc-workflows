@@ -542,8 +542,9 @@ describe("a project over the size when the work began", () => {
     return from === "after its review" ? grown(project) : project;
   }
   // The stage's end reaches the run as the ways on alone, so its reason stands in the one way that is left.
-  test("nobody attends, the end of a stage whose review could not read the project: the run reads why it stops, and is handed no work", () => {
-    const project = reviewedPastTheSize("before its review");
+  test.each([["whose review could not read the project", "before its review"], ["with a sound review, the project cannot be read now", "after its review"]] as const)(
+    "nobody attends, the end of a stage %s: the run reads why it stops, and is handed no work", (_name, from) => {
+    const project = reviewedPastTheSize(from);
     const { kind, remedies, agent_work } = JSON.parse(ok(run(NOW, project, "aidlc-orchestrate.ts",
       ["report", "--stage", STAGE, "--result", "awaiting-approval", "--project-dir", project], undefined, NOBODY)));
     expect({ kind, agent_work }).toEqual({ kind: "ask", agent_work: undefined });

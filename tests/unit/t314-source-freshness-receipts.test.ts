@@ -2919,6 +2919,19 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
     expect(r.out).not.toContain("revert the source change");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 
+  test("a sound review and a project that cannot be read now: they are sent to doctor, and a run nobody attends stops there", () => {
+    recordReview(proj);
+    mkdirSync(join(proj, "data", "cache"), { recursive: true });
+    const approve = (env: Record<string, string>): string =>
+      guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], { AIDLC_TEST_SOURCE_MAX_DIRECTORIES: "1", ...env }).out;
+    const SAID = `the project source could not be read on this machine to check it against the review by ${REVIEWER}; nothing is known to have changed. `;
+    expect(approve({})).toMatch(new RegExp(`${SAID.replace(".", "\\.")}Run .{1,20} --doctor.{1,3}, which names the path that could not be read, fix that path, then try again\\.`));
+    const nobody = approve({ AIDLC_UNATTENDED: "1" });
+    expect(nobody).toContain(`${SAID}Only the person can say whether the path that stops it (doctor names it) is not their code, and nobody attends this run: ` +
+      "stop here and name the path in your report.");
+    expect(nobody).not.toContain("fix that path");
+  }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
+
   test("a true advance replay stays idempotent even if source later changes", () => {
     recordReview(proj);
     expect(guarded(proj, ["approve", "code-generation", "--user-input", "ship it"]).rc).toBe(0);

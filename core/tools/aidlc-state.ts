@@ -184,6 +184,7 @@ import {
   isConstructionSwarmEnabled,
   isAutonomousMode,
   isAutonomousSwarmStage,
+  lastWorkspaceSourceFailure,
   isTeamUnitOwnership,
   isNonAnswer,
   isRegularFile,
@@ -323,7 +324,7 @@ import {
   landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageEndReviews, stageStartCheck, stageStartHeldLine, stageStartUncheckedLine,
   swarmSourceChangedSince, teamGuardPolicyLock, unitsOwingReview,
 } from "./aidlc-swarm-source.ts";
-import { notSourceLine } from "./aidlc-source-words.ts";
+import { notSourceLine, unreadHereStep, unreadStageEnd } from "./aidlc-source-words.ts";
 import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts, withStageProgressRow } from "./aidlc-graph.ts";
 import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire } from "./aidlc-sensor-record.ts";
 import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStartBrought, HOME_LOCATION_FIELD, homeLocation, workspaceHomeLocation } from "./aidlc-unit-teams.js";
@@ -6247,9 +6248,11 @@ function staleSourcePreconditionError(
   if (reason === "source-unreadable") {
     const message =
       `Refusing to complete "${slug}": the project source could not be read on this machine to ` +
-        `check it against the review by ${reviewer}; nothing is known to have changed. Run ` +
-        `\`${entrySkillInvocation()} --doctor\`, which names the path that could not be read, fix that ` +
-        "path, then try again.";
+        `check it against the review by ${reviewer}; nothing is known to have changed. ` +
+        unreadHereStep(
+          `Run \`${entrySkillInvocation()} --doctor\`, which names the path that could not be read, fix that path, then try again.`,
+          unreadStageEnd(lastWorkspaceSourceFailure(), "", humanAuthorityState(null).unattended),
+        );
     refuseStateGuard(pd, content, stage, {
       code: "SOURCE_REVIEW_STALE",
       blockedAction: action,
