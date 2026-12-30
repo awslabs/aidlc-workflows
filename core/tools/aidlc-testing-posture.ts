@@ -5214,7 +5214,7 @@ export function clearPlanApprovalOverrideOffered(projectDir: string): void {
 
 /** Whether `error` is a refusal whose remedies offer building the plan anyway. */
 export function offersPlanApprovalOverride(error: unknown): boolean {
-  return error instanceof PlanApprovalUnbindableError ||
+  return (error instanceof PlanApprovalUnbindableError && error.offersBuildAnyway) ||
     (error instanceof PlanApprovalSourceDriftError && error.unbound);
 }
 

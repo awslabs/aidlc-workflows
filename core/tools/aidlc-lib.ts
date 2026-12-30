@@ -38,6 +38,7 @@ export {
 import { KIRO_SESSION_DIR_RE, kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { openSourceFileRecord, type SourceFileShas } from "./aidlc-source-file-record.ts";
 export { stableFileSha256 } from "./aidlc-source-file-record.ts";
+import { approvedUnreadRepair, leavingOutMends, unreadBoundaryRemedy, type UnreadStageEnd } from "./aidlc-source-words.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, cpSync, type Dirent, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
@@ -22368,16 +22369,14 @@ function noteSourceFailure<T extends null | false>(
   return result;
 }
 
-// The way to repair a source boundary the walk could not finish: the source
-// registry, or, when the walk stopped in a checkout the work recorded, taking
-// that checkout out again.
-export function sourceBoundaryRepairStep(): string {
+// The way to repair a source boundary the walk could not finish, as `say` words
+// it (aidlc-source-words.ts): the path, or, when the walk stopped in a checkout
+// the work recorded, taking that checkout out again. `then` ends the sentence.
+export function sourceBoundaryRepairStep<T>(say: (end: UnreadStageEnd) => T, then: string, unattended: boolean): T {
   const repo = lastSourceFailure?.repo;
-  return repo?.endsWith("@checkout")
-    ? "Repair .aidlc-source-paths.json or the workspace source boundary, or, if the checkout recorded as " +
-      `${repo} does not hold this work's code, take it out with ` +
-      `\`${aidlcDispatcherInvocation("intent remove-checkout <its path>")}\``
-    : "Repair .aidlc-source-paths.json or the workspace source boundary";
+  const checkout = repo?.endsWith("@checkout")
+    ? { name: repo, command: aidlcDispatcherInvocation("intent remove-checkout <its path>") } : null;
+  return say({ checkout, then, unattended, unreadNow: leavingOutMends(lastSourceFailure) });
 }
 
 export function lastWorkspaceSourceFailure(): WorkspaceSourceFailure | null {
@@ -31028,11 +31027,12 @@ function lifecycleResetRemedies(
       op: "restore-or-jump",
       action:
         (input.attempt.sourceCoverage === "unbindable"
-          ? "This stage is already approved; repair .aidlc-source-paths.json or the " +
-            "workspace source boundary so the application source can be checked, or jump back with " +
-            `${entrySkillInvocation()} --stage ${input.stage} to redo it.`
+          ? approvedUnreadRepair({
+            stage: input.stage, jump: `${entrySkillInvocation()} --stage ${input.stage}`, cost: cost("jump"),
+            unattended: input.humanAuthority.unattended, unreadNow: leavingOutMends(lastSourceFailure),
+          })
           : "This stage is already approved; restore the reviewed source state, or " +
-            `jump back with ${entrySkillInvocation()} --stage ${input.stage} to redo it.`) + cost("jump"),
+            `jump back with ${entrySkillInvocation()} --stage ${input.stage} to redo it.` + cost("jump")),
       ...guardOperation({ kind: "restart-stage", stage: input.stage }),
       requiresHuman: true,
       executableNow: true,
@@ -31289,15 +31289,14 @@ export function evaluateGuardRefusal(
         executableNow: input.attempt.summaryCoverage === "current" && openForReview,
       });
     }
-    if (
-      input.attempt.sourceCoverage === "unbindable" &&
-      state !== "revising"
-    ) {
+    const repair = input.attempt.sourceCoverage === "unbindable" && state !== "revising"
+      ? sourceBoundaryRepairStep(unreadBoundaryRemedy, " so the application source can be checked, then request a fresh review.",
+        input.humanAuthority.unattended)
+      : null;
+    if (repair !== null) {
       remedies.push({
         op: "repair-source-boundary",
-        action:
-          `${sourceBoundaryRepairStep()} so ` +
-          "the application source can be checked, then request a fresh review.",
+        action: repair,
         requiresHuman: false,
         executableNow: state !== "completed",
       });
@@ -31475,6 +31474,8 @@ export function evaluateGuardRefusal(
     ...(wordingUnit ? { unit: wordingUnit } : {}),
     ...(input.fence ? { fence: input.fence } : {}),
     sourceUnbindable: input.attempt.sourceCoverage === "unbindable",
+    unattended: input.humanAuthority.unattended,
+    unreadNow: leavingOutMends(lastSourceFailure),
     everyUnit: soloUnitMajorRefusal(input) !== null,
   };
   // Request Changes about one Unit's step throws away nothing of the others.

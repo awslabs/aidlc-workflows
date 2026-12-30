@@ -138,6 +138,7 @@ import {
   noReplySince, PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
 } from "./aidlc-message-store.ts";
 import { openPlanQuestion, planQuestionWindow } from "./aidlc-question-store.ts";
+import { restartAheadLine } from "./aidlc-swarm-source.ts";
 import {
   askedQuestionFields,
   boxQuestionId,
@@ -1870,9 +1871,10 @@ function routedPlanApproval(projectDir: string, directive: Directive): Directive
     !units.every((unit) => codeGenerationBuildsWithoutSource(projectDir, { unit }, asking.length === 0))
   ) {
     const when = asking.length > 0 && asking.every((state) => state.approvedBefore) ? "approved" : "ask";
-    const stopped = new PlanApprovalUnbindableError(projectDir, { when, units });
+    const ahead = (): string | null => restartAheadLine(projectDir, directive.kind === "invoke-swarm");
+    const stopped = new PlanApprovalUnbindableError(projectDir, { when, units, ahead });
     const refusal: Directive = { kind: "error", message: stopped.message };
-    planApprovalOverrideOffers.add(refusal);
+    if (stopped.offersBuildAnyway) planApprovalOverrideOffers.add(refusal);
     return refusal;
   }
   if (asking.length === 0 && setting !== null) {

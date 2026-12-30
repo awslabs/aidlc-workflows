@@ -17,7 +17,7 @@ import { join } from "node:path";
 import * as lib from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { aidlcInvocation } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import * as swarmSource from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
-import { resetAidlcEnv, seededRecordDir } from "../harness/fixtures.ts";
+import { resetAidlcEnv, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
   approved, approvesPlan, approveUnit, asked, begins, buildUnit, built, cleanUpWorkspaces, events, firstWrite, next,
   nextUnitStep, NOW, ok, personChanges, planFor, planned, POLICIES, type Policy, put, putAll, REGISTRY, report, review, REVIEWER, run,
@@ -426,6 +426,34 @@ describe("a project over the size when the work began", () => {
       const said = step(unitPlanned("strict", start, reviews));
       expect(said).toContain(`${LEAVE} ${ANYWAY}`);
       expect(said).not.toContain("One thing first");
+    });
+
+    test("strict, the list of Units cannot be read: nothing is said of a restart, and no other refusal comes", () => {
+      const project = unitPlanned("strict", "unbindable");
+      expect(swarmSource.restartAheadLine(project, false)).toBe(FIRST);
+      put(seededRecordDir(project), "inception/units-generation/unit-of-work-dependency.md", "```yaml\nunits: [\n```\n");
+      expect(swarmSource.restartAheadLine(project, false)).toBeNull();
+    });
+
+    test("strict, a step for one Unit where the Units are built side by side: whether the end will ask cannot be told, so nothing is said", () => {
+      const project = unitPlanned("strict", "unbindable");
+      const state = readFileSync(seededStateFile(project), "utf-8");
+      writeFileSync(seededStateFile(project), state.replace("- **Construction Iteration**: unit-major\n", "")
+        .replace("- **Construction Execution**: serial\n", "- **Construction Execution**: swarm\n"));
+      expect(lib.isAutonomousSwarmStage(project, readFileSync(seededStateFile(project), "utf-8"), lib.findStageBySlug(STAGE)!)).toBe(true);
+      expect(swarmSource.restartAheadLine(project, false)).toBeNull();
+    });
+
+    test("the project is read to its limit once for this line, not twice", () => {
+      const project = unitPlanned("strict", "unbindable");
+      const trace = join(seededRecordDir(project), "walks.txt");
+      process.env.AIDLC_TEST_SOURCE_WALK_TRACE = trace;
+      try {
+        expect(swarmSource.restartAheadLine(project, false)).toBe(FIRST);
+      } finally {
+        delete process.env.AIDLC_TEST_SOURCE_WALK_TRACE;
+      }
+      expect(existsSync(trace)).toBe(false);
     });
   });
 

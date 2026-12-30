@@ -37,9 +37,13 @@ import {
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
   entrySkillInvocation,
+  filterProducesByKind,
   findStageBySlug,
+  freshReviewReceipts,
   gitCommitSourceListing,
+  guardPolicyAcceptsChanges,
   intentRepos,
+  isAutonomousSwarmStage,
   isLinkTargetListingKey,
   namesSourceCheckout,
   parseSourceListing,
@@ -53,7 +57,9 @@ import {
   renderChangedPaths,
   renderSourcePathKeys,
   repoDir,
+  resolveBoltDag,
   resolveGuardPolicy,
+  resolveReviewClass,
   sortAttemptEvents,
   sourceChangedOutsideAidlc,
   sourceClaimCovers,
@@ -63,9 +69,12 @@ import {
   sourceSnapshotDir,
   splitSourcePathKey,
   unitPlainName,
+  unitSkippedUnits,
+  usesStageLevelPerUnitArtifacts,
   withRepoBaselineAdditions,
   writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
+import { getField, readStateFile } from "./aidlc-record-core.ts";
 
 // Deeper than this, a submodule's paths are asked of nobody and stay source.
 const SUBMODULE_DEPTH = 16;
@@ -257,6 +266,79 @@ export function stageStartUncheckedLine(
   return acceptsChanges || state === "missing"
     ? `I couldn't check whether anything else in your project changed during ${stageName}, so I carried on without that check.`
     : null;
+}
+
+// The Units whose review the stage's end asks for. A kind-pruned unit with no
+// applicable produces[] never receives a stage directive, so it cannot owe a
+// review. If every unit is vacuous, no stage-level fallback review is required.
+// A unit skipped for this stage (UNIT_SKIPPED) wrote nothing to review, the same way.
+export function unitsOwingReview(
+  pd: string,
+  content: string,
+  stage: { slug: string; produces?: string[]; produces_kinds?: Record<string, string[]> },
+  resolution: Extract<ReturnType<typeof resolveBoltDag>, { state: "ok" }>,
+): string[] {
+  const produces = stage.produces ?? [];
+  const skipped = unitSkippedUnits(pd, stage.slug, undefined, content);
+  return resolution.units.filter(
+    (unit) =>
+      !skipped.has(unit) &&
+      filterProducesByKind(
+        stage.produces_kinds,
+        produces,
+        resolution.unitKinds?.get(unit) ?? null,
+      ).length > 0,
+  );
+}
+
+// What the stage's end meets when it asks whether anything outside the Units
+// changed since the stage started: the start's record as it was taken, or why
+// that record says nothing. Null where the end does not ask.
+export function stageStartCheck(
+  stage: { workspace_requires?: boolean },
+  receipts: ReturnType<typeof freshReviewReceipts>,
+  settledSwarm: boolean,
+): "as recorded" | "unbindable" | "invalid" | "missing" | null {
+  if (stage.workspace_requires !== true || process.env.AIDLC_SKIP_SOURCE_FRESHNESS === "1" || settledSwarm) return null;
+  const { state } = receipts.sourceBaseline;
+  return state === "unbindable" || state === "invalid" || state === "missing" ? state : "as recorded";
+}
+
+/**
+ * Said before the person decides about a plan whose project cannot be read now:
+ * it could not be read when Code Generation started either, so the end, or
+ * with the Units side by side the first merge, will ask them to restart it. It
+ * asks the tests the end and the merge ask, and judges nothing. Null where they
+ * will not stop for that, and where one of those tests cannot tell. Only for a
+ * start that could not be taken: one that is here and damaged can be put right
+ * by a review before then.
+ */
+export function restartAheadLine(pd: string, sideBySide: boolean): string | null {
+  try {
+    const stage = findStageBySlug("code-generation");
+    const content = readStateFile(pd);
+    if (stage === undefined || stageStartUncheckedLine("unbindable", stage.name, guardPolicyAcceptsChanges(pd, content)) !== null) return null;
+    const ahead = (when: string): string => `One thing first: I couldn't take a snapshot of your project before ${stage.name} started, so ${when} ` +
+      `I'll have to ask you to restart ${stage.name}`;
+    if (sideBySide) {
+      const opening = currentSwarmSourceOpeningFingerprint(pd, stage.slug);
+      if (opening.state !== "invalid" || opening.baseline !== "unbindable") return null;
+      return `${ahead("before I merge the first Unit")}${teamGuardPolicyLock(pd, content) === null ? ", or to go ahead without that check" : ""}.`;
+    }
+    const reviewClass = resolveReviewClass(stage.review_class ?? "adversarial", getField(content, "Scope") ?? "", content);
+    const resolution = resolveBoltDag(pd);
+    if (
+      !stage.reviewer || reviewClass === "none" || stage.for_each !== "unit-of-work" || resolution.state !== "ok" ||
+      usesStageLevelPerUnitArtifacts(getField(content, "Scope"), content) || unitsOwingReview(pd, content, stage, resolution).length === 0 ||
+      // Built side by side, the end does not ask once every Unit is back; whether they are is the end's own to tell.
+      (getField(content, "Construction Iteration")?.trim() !== "unit-major" && isAutonomousSwarmStage(pd, content, stage))
+    ) return null;
+    // The look that has just failed, so the project is not read to its limit again.
+    const receipts = freshReviewReceipts(pd, content, stage, { reviewClass, sourceState: null });
+    return stageStartCheck(stage, receipts, false) === "unbindable" ? `${ahead("at its end")}.` : null;
+  } catch {
+    return null;
+  }
 }
 
 // Whether what sits at a baseline listing's address (the first 12 hex of the

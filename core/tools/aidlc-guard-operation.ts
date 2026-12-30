@@ -7,6 +7,7 @@ import {
   runtimeHarnessDir,
   withoutBunLaunchOptions,
 } from "./aidlc-runtime-paths.ts";
+import { keepApprovalLine, type UnreadReview } from "./aidlc-source-words.ts";
 
 // The step a Construction policy refusal names. Built when said, so it names
 // the state tool of the tree the refusal runs in.
@@ -380,7 +381,7 @@ export function guardOperationMatchesEngineArgs(
   });
 }
 
-export interface GuardRemedyWordingContext {
+export interface GuardRemedyWordingContext extends UnreadReview {
   code: string;
   // The stage's plain name, and with its Unit ("Code Generation for beta").
   stage: string;
@@ -428,8 +429,7 @@ export const GUARD_REMEDY_WORDING = {
     label: "Reopen the approved stage",
     description: (c.sourceUnbindable
       ? `${c.stage} is already approved, but I can't check the project's source files. I'll ` +
-        "reopen it and redo it from the top. To keep the approval instead, fix the list of " +
-        "source folders in .aidlc-source-paths.json so the files can be checked."
+        `reopen it and redo it from the top.${keepApprovalLine(c)}`
       : `${c.stage} is already approved. I'll reopen it and redo it from the top. To keep the ` +
         "approval instead, put the files back the way they were when it was reviewed.") +
       guardResetCost(c, "jump"),
