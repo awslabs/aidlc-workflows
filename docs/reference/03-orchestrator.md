@@ -495,8 +495,9 @@ conductor runs those commands and `next`, without rebuilding the stage body or
 presenting the whole stage's gate. For a solo Unit after its first attempt, where
 the build-start check applies, a review recorded before an ordered build has
 started is no proof of that build: the build is handed out, not the completion.
-Once it has started, and something changed since that review, `next` prints the
-request for one review of the work as it is now before it names the completion.
+Once it has started, something changed since that review, and the attempt's one
+recovery review is still free, `next` prints the request for one review of the
+work as it is now before it names the completion.
 Normal directive publication refreshes stale state authority before the Plan
 Approval hook sees the command. Normal plan
 routing still applies: a changed or unapproved plan gets its repair or approval
