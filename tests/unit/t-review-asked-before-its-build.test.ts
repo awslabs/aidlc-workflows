@@ -8,7 +8,7 @@
 // completion step.
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { readdirSync, unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTestProject, resetAidlcEnv, seedBoltDag } from "../harness/fixtures.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -16,7 +16,7 @@ import {
   projects, removeStaged, CG, UNIT, SHIPPED, STRICT, LOOK_FIRST, fixture, tool, says, writePlan, approvePlan, build, reviewReady,
   planApprovedAgain, checkpointApproved, work, lookedAtAgain, editState, sentBack, planReviewedFirst, changeBuilt, reviewed,
   hookBefore, hookBeforeCall, personAsksForIt, inTheirChat, reviewAsked, verdictGiven, developerSent, keepsItsTicks,
-  TESTS_AND_STATUS,
+  TESTS_AND_STATUS, buildStarted, planFile,
   handsTheBuildOut, owesItsCompletion, requests, step,
 } from "../harness/unit-reopen.ts";
 
@@ -79,6 +79,24 @@ for (const [policy, label] of [[STRICT, "strict"], [SHIPPED, "as shipped"]] as c
       expect(keepsItsTicks(p)).toBe(true);
       hookBefore(p, TESTS_AND_STATUS);
       expect(keepsItsTicks(p)).toBe(false);
+      // That start makes the review stale under strict, so the change is still built.
+      if (policy === STRICT) handsTheBuildOut(step(p));
+    });
+
+    // Under relaxed and off what is there is reviewed as it is: row 7 of t-built-change-reviewed-after-look.test.ts.
+    if (policy === STRICT) test("the build stopped half way: it is taken up where it stopped, then reviewed once", () => {
+      const p = planReviewedFirst(policy);
+      handsTheBuildOut(step(p));
+      buildStarted(p);
+      writeFileSync(join(p, "src", `${UNIT}.ts`), `export const ${UNIT} = 2; // no null check yet\n`);
+      writeFileSync(planFile(p), readFileSync(planFile(p), "utf-8").replace("- [ ] Step", "- [x] Step"));
+      const { kind, unit, gate, narration, unit_record_step } = step(p);
+      expect({ kind, unit, gate, unit_record_step }).toEqual({ kind: "run-stage", unit: UNIT, gate: false, unit_record_step: undefined });
+      expect(narration).toStartWith(`Picking up ${UNIT}'s code at step 2 of 2`);
+      changeBuilt(p);
+      reviewed(p, 2);
+      owesItsCompletion(p);
+      expect(requests(p)).toHaveLength(3);
     });
 
     // Under relaxed and off: t-built-change-reviewed-after-look.test.ts.
@@ -104,7 +122,7 @@ for (const [policy, label] of [[STRICT, "strict"], [SHIPPED, "as shipped"]] as c
       expect(auditBlockField(built, "Recovery")).toBe("stale-receipt");
     });
 
-    // It was so before the two reviews were told apart: with reviews off `next` asks whether the build ran, never for a review.
+    // With reviews off `next` asks whether the build ran, never for a review.
     test("with reviews switched off, as ever: the review they ask for runs, then the build, and no review of it is named", () => {
       const p = sentBack(policy);
       editState(p, "## Runtime State\n", "## Runtime State\n- **Review Override**: none\n");
