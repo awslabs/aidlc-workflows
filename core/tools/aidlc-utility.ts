@@ -8174,6 +8174,18 @@ export const LANG_BY_EXT: Record<string, string> = {
   ".hpp": "C++",
   ".swift": "Swift",
   ".php": "PHP",
+  ".dart": "Dart",
+  ".scala": "Scala",
+  ".ex": "Elixir",
+  ".exs": "Elixir",
+  ".lua": "Lua",
+  // Extensions are compared lowercased, so this is `.R` as well.
+  ".r": "R",
+  // Objective-C++ only: a `.m` file is as often MATLAB as Objective-C.
+  ".mm": "Objective-C",
+  ".sql": "SQL",
+  ".vue": "Vue",
+  ".svelte": "Svelte",
   // Scripts are code: installers, ops tooling and admin modules are often
   // nothing but shell or PowerShell.
   ".sh": "Shell",
