@@ -268,8 +268,9 @@ const INPUT_TARGETS = new Set([
   ...Object.keys(KIRO_HOOK_GROUPS),
 ]);
 const LEGACY_SESSION_ID = "kiro-ide-legacy-current";
-// The core hooks the guard card runs before a call: the checks, and what the
-// call before it left to do. They run inside this process (runCoreHere).
+// The core hooks that run inside this process (runCoreHere): the guard card's
+// checks, and the pair that catches up with the last command, which runs first
+// in the guard card, in the message card and at the turn's end.
 const CARD_HOOKS: ReadonlySet<string> = new Set([
   "aidlc-plan-approval-guard.ts",
   "aidlc-review-freeze.ts",

@@ -93,6 +93,7 @@ import { resolveAction } from "../../core/tools/aidlc.ts";
 import { SECRET_MASKED_LINE } from "../../core/tools/aidlc-audit.ts";
 import { addPendingPersonLines, resolveWorkflowSelection } from "../../core/tools/aidlc-lib.ts";
 import { SAY_ONCE_BEFORE_THEY_REPLY } from "../../core/tools/aidlc-directive.ts";
+import { CLAUDE_TURNS_PENDING_DIR } from "../../core/tools/aidlc-claude-turn-pending.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -7298,7 +7299,7 @@ describe("t218 one card runs the checks that had their own cards (#2022)", () =>
 // run their core hook inside the adapter's process, as on Codex, Copilot and
 // Cursor. The same cards through a twin project whose hook files export no run()
 // show that each answer is the one the hook's own process gave (without run()
-// the adapter starts the hook as a child, as it always did).
+// the adapter starts the hook as a child).
 describe("t218 the guard card runs its checks and the catch-up hooks in one process (#4779)", () => {
   const CATCH_UP_HOOKS = ["aidlc-rebuild-stage-graph.ts", "aidlc-sync-workflow-state.ts"];
   const CHECKS = ["aidlc-plan-approval-guard.ts", "aidlc-review-freeze.ts", "aidlc-state-transition-guard.ts"];
@@ -7414,17 +7415,20 @@ describe("t218 the guard card runs its checks and the catch-up hooks in one proc
   });
 
   test("under the compiled engine a Claude Code turn waiting in the project is settled before the first hook", () => {
-    inTree((dir) => {
-      const pending = join(dir, "aidlc", ".aidlc-sessions", "claude-turns", "chat-waiting.json");
-      mkdirSync(dirname(pending), { recursive: true });
-      writeFileSync(pending, "[]\n");
-      const ran = standIns(dir, Object.fromEntries(CHECKS.map((file) => [file, { code: 0, sees: pending }])));
-      const r = card(dir, "execute_bash", { command: "node --version", cwd: dir }, {
-        AIDLC_COMPILED_EXECUTABLE: join(dir, "no-engine-here"),
+    // On the copy channel the card settles nothing, so every check still sees the file.
+    for (const compiled of [true, false]) {
+      inTree((dir) => {
+        const pending = join(dir, CLAUDE_TURNS_PENDING_DIR, "chat-waiting.json");
+        mkdirSync(dirname(pending), { recursive: true });
+        writeFileSync(pending, "[]\n");
+        const ran = standIns(dir, Object.fromEntries(CHECKS.map((file) => [file, { code: 0, sees: pending }])));
+        const r = card(dir, "execute_bash", { command: "node --version", cwd: dir }, {
+          AIDLC_COMPILED_EXECUTABLE: compiled ? join(dir, "no-engine-here") : "",
+        });
+        expect(r.code, r.stderr).toBe(0);
+        expect(ran().map((hook) => hook.sees), `compiled: ${compiled}`).toEqual(CHECKS.map(() => !compiled));
       });
-      expect(r.code, r.stderr).toBe(0);
-      expect(ran().map((hook) => hook.sees)).toEqual([false, false, false]);
-    });
+    }
   });
 
   test("every answer is byte for byte the one the hook's own process gave", () => {
@@ -7464,6 +7468,23 @@ describe("t218 the guard card runs its checks and the catch-up hooks in one proc
           return r;
         },
         code: 0,
+      },
+      {
+        // The check refuses on what this card's own catch-up wrote: until then the
+        // state names an earlier stage, and the same write passes.
+        name: "a code write right after the command that started code generation",
+        seed: (dir) => {
+          appendStageStarted(dir, "code-generation", "2026-06-30T10:00:00.000Z");
+          expect(write(dir, join(dir, "src", "blocked.ts")).code).toBe(0);
+          expect(shell(dir).code).toBe(0);
+          expect(stateField(dir, "Current Stage")).not.toBe("code-generation");
+        },
+        run: (dir) => {
+          const r = write(dir, join(dir, "src", "blocked.ts"));
+          expect(stateField(dir, "Current Stage")).toBe("code-generation");
+          return r;
+        },
+        code: 2,
       },
     ];
     for (const item of cases) {
