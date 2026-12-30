@@ -1,21 +1,34 @@
 // covers: function:mutationIntent, function:evaluate, hook:aidlc-plan-approval-guard
 //
-// While the code plan waits for the person's answer, a refusal says what is so.
-// Seen with Claude Code: the person answered "yes, fix them" to AI-DLC's line on
-// three review points, a shell line of the agent was refused with "Nothing is
-// built or changed while the plan waits for your approval.", so the agent
+// While the code plan waits for the person's answer, a shell line that only
+// reads runs, wherever its `cd` stands. Seen with Claude Code: the person
+// answered "yes, fix them" to AI-DLC's line on three review points, the agent
+// read the documents and AI-DLC's status in one line with a `cd` in its middle,
+// and the refusal said nothing is changed while the plan waits, so the agent
 // changed nothing and told the person it could not.
 //
+//   - that line runs, typed in the folder of the documents, with the installed
+//     `aidlc` and with a copied install's `bun <harness-dir>/tools/...`, in
+//     every harness's call shape and read as PowerShell;
+//   - AI-DLC's command is held for itself, never for another command on its
+//     line: beside a program the guard does not know (`node --version`, `jq`) it
+//     runs, before the plan is written, while it waits and on finished work;
 //   - a line the guard cannot read is refused in words that say so and name the
 //     way on, never that nothing is changed, and so is AI-DLC's command in a
 //     form the guard does not take (`timeout 60 aidlc ...`);
-//   - a jump, a switch or a setting nobody asked for keeps the person's sentence, and the
-//     developer its own refusal.
+//   - what the plan holds stays refused on such a line, in the person's
+//     sentence: a write, a jump or a switch nobody asked for; and so do the
+//     developer and a tool that is not the installed one.
+//
+// opencode's and Copilot's adapters take a line that begins with AI-DLC's command
+// only as one simple command, whatever its verb, at every stage and in their own
+// words. So the lines typed in every harness's shape begin with another command,
+// and one case holds what the two say of a joined line that begins with it.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { cpSync, existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { cleanupTestProject } from "../harness/fixtures.ts";
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
@@ -27,6 +40,7 @@ import {
   cleanupWorktreeFixtures,
   createCodeGenerationProject,
   DEVELOPER,
+  finishedAtCodeGeneration,
   next,
   reply,
   SESSION,
@@ -75,6 +89,160 @@ function typedIn(state: BuiltState, cwd: string, command: string, mark: Record<s
   });
   return { code: result.status ?? -1, said: (result.stderr ?? "").trim() };
 }
+
+/** Whether a folder is written Git Bash's way on Windows, `/c/...` for any drive. */
+const inGitBash = (folder: string): boolean => process.platform === "win32" && folder.startsWith("/");
+
+/** The spellings of a folder an agent types in a POSIX shell: Git Bash's `/c/...` too on Windows. */
+function spellings(dir: string): string[] {
+  const written = process.platform === "win32"
+    ? [`/${dir[0].toLowerCase()}${dir.slice(2).replaceAll("\\", "/")}`, dir.replaceAll("\\", "/")]
+    : [dir];
+  return [...new Set([`'${dir}'`, ...written.flatMap((path) => path.includes(" ") ? [`'${path}'`] : [path, `'${path}'`]), `"${dir}"`])];
+}
+
+describe("a line that only reads, with a cd in its middle, while the plan question is open", () => {
+  test("the documents and AI-DLC's status in one line run from the documents' folder", () => {
+    const state = build("S3");
+    const refused: string[] = [];
+    for (const project of spellings(state.proj)) {
+      for (const command of [
+        `${READS}; cd ${project} && aidlc engine status`,
+        `${READS}; cd ${project} && bun .claude/tools/aidlc.ts engine status`,
+        `cd ${project}; ${READS.split("; ")[0]}; bun .claude/tools/aidlc.ts engine status`,
+        `${READS}; cd ${project} && aidlc engine orchestrate next`,
+        `${READS}\ncd ${project}\naidlc engine status`,
+      ]) {
+        const verdict = typedIn(state, stageDir(state.proj), command);
+        if (verdict.code !== 0) refused.push(`${command} -> ${verdict.said}`);
+      }
+    }
+    expect(refused).toEqual([]);
+  });
+
+  test("the same line runs in every harness's call shape", async () => {
+    const state = build("S3");
+    const refused: string[] = [];
+    for (const shape of SHAPES) {
+      shape.install(state.proj);
+      for (const folder of spellings(join(state.proj, "src")).slice(0, 2)) {
+        const command = `cat README.md; cd ${folder} && aidlc engine status`;
+        const verdict = await shape.call(state.proj, state.session, { tool: "Bash", command });
+        if (verdict.code !== 0) refused.push(`[${shape.name}] ${command} -> ${verdict.said}`);
+      }
+    }
+    expect(refused).toEqual([]);
+  });
+
+  // `&&` is not plain PowerShell, so a line with it is read as POSIX: Copilot and
+  // Kiro CLI mark every shell call on Windows this way.
+  test("the same line runs where the harness runs it in PowerShell", () => {
+    const marked = { aidlc_shell: "powershell" };
+    for (const id of ["S1", "S3"]) {
+      const state = build(id);
+      const src = join(state.proj, "src");
+      const refused: string[] = [];
+      for (const command of [
+        `Get-Content nfr-requirements/security-requirements.md; Set-Location '${state.proj}'; aidlc engine status`,
+        `cat nfr-requirements/security-requirements.md; cd '${state.proj}'; bun .claude/tools/aidlc.ts engine status`,
+        `cat nfr-requirements/security-requirements.md; cd '${state.proj}' && aidlc engine status`,
+        `cat nfr-requirements/security-requirements.md; cd '${state.proj}' && bun .claude/tools/aidlc.ts engine status`,
+        // The native command is the same from any folder the `cd` surely leads to.
+        `cat nfr-requirements/security-requirements.md; cd '${src}' && aidlc engine status`,
+      ]) {
+        const verdict = typedIn(state, stageDir(state.proj), command, marked);
+        if (verdict.code !== 0) refused.push(`[${id}] ${command} -> ${verdict.said}`);
+      }
+      expect(refused).toEqual([]);
+      // A tool by a relative path is not, nor is a folder the line does not name for sure.
+      for (const command of [
+        `cat README.md; cd '${src}' && bun .claude/tools/aidlc.ts engine status`,
+        "cat README.md; cd src && aidlc engine status",
+      ]) {
+        const verdict = typedIn(state, state.proj, command, marked);
+        expect(verdict.code, command).toBe(2);
+        if (id === "S3") expect(verdict.said, command).toBe(`${UNREAD} ${OWN_COMMAND}`);
+      }
+    }
+  });
+});
+
+describe("AI-DLC's command beside a program the guard does not know", () => {
+  const BESIDE = [
+    "cat src/base.ts; node --version; aidlc engine testing-posture render",
+    "find src -type f | sort; aidlc engine status",
+    "cd src; aidlc engine status",
+    "sed -n '/base.*true/p' src/base.ts; aidlc engine status",
+  ];
+
+  for (const [id, when] of [["S1", "before the plan is written"], ["S3", "while the plan question is open"]]) {
+    test(`${when} the line runs in every harness's call shape`, async () => {
+      const state = build(id);
+      const refused: string[] = [];
+      for (const shape of SHAPES) {
+        shape.install(state.proj);
+        for (const command of BESIDE) {
+          const verdict = await shape.call(state.proj, state.session, { tool: "Bash", command });
+          if (verdict.code !== 0) refused.push(`[${shape.name}] ${command} -> ${verdict.said}`);
+        }
+      }
+      expect(refused).toEqual([]);
+    });
+  }
+
+  test("a joined line that begins with AI-DLC's command runs on five harnesses; opencode and Copilot say their own rule", async () => {
+    const state = build("S3");
+    const own: Record<string, string> = {
+      copilot: "Use one simple direct, source-dispatcher, or compiled AI-DLC command",
+      opencode: "AIDLC bash permission allows one direct invocation of a framework tool only.",
+    };
+    for (const shape of SHAPES) {
+      shape.install(state.proj);
+      const { code, said } = await shape.call(state.proj, state.session, { tool: "Bash", command: "aidlc engine status | jq ." });
+      const rule = own[shape.name];
+      expect(code, `[${shape.name}] ${said}`).toBe(rule === undefined ? 0 : 2);
+      if (rule !== undefined) expect(said, shape.name).toStartWith(rule);
+    }
+  });
+
+  // An agent on Codex on Windows types PowerShell, and no mark says so: the line
+  // is read as POSIX, where `C:\\p` loses its backslashes.
+  test("typed as PowerShell with no mark: the installed aidlc runs, a tool path after a move that is not certain is held", () => {
+    const state = build("S3");
+    for (const command of [
+      "Get-Content a.md; cd C:\\p; aidlc engine status",
+      `Set-Location -LiteralPath '${state.proj}'; aidlc engine status | Select-Object -Last 1`,
+    ]) {
+      const verdict = typedIn(state, stageDir(state.proj), command);
+      expect(verdict.code, `${command}\n${verdict.said}`).toBe(0);
+    }
+    const tool = "bun .claude/tools/aidlc.ts engine status";
+    for (const move of ["cd C:\\p", "cd src", "Set-Location src", "pushd src", "popd", "Push-Location src"]) {
+      const command = `Get-Content a.md; ${move}; ${tool}`;
+      expect(typedIn(state, state.proj, command), command).toEqual({ code: 2, said: OWN_COMMAND });
+    }
+  });
+
+  test("a line that sets where commands are looked for holds AI-DLC's command after it", () => {
+    const state = build("S3");
+    for (const command of ["export PATH=/tmp/x:/usr/bin; aidlc engine status", "declare -x PATH=/tmp/x; aidlc engine status"]) {
+      expect(typedIn(state, state.proj, command), command).toEqual({ code: 2, said: OWN_COMMAND });
+    }
+  });
+
+  test("on work that finished at Code Generation the line runs", () => {
+    const proj = finishedAtCodeGeneration("strict", "on");
+    created.push(proj);
+    const state: BuiltState = { proj, session: SESSION, approved: true, how: "finished at Code Generation" };
+    for (const command of [...BESIDE, "aidlc engine status | jq ."]) {
+      const verdict = typedIn(state, proj, command);
+      expect(verdict.code, `${command}\n${verdict.said}`).toBe(0);
+    }
+    // A line that names a file it writes is read as before, a word like AI-DLC's in it too.
+    const listed = "strings aidlc.exe > notes.txt";
+    expect(typedIn(state, proj, listed).code, listed).toBe(2);
+  });
+});
 
 describe("what the refusal says", () => {
   test("while the plan question is open, a line the guard cannot read is said to be unread, with the way on", async () => {
@@ -170,5 +338,163 @@ describe("what the refusal says", () => {
     const sent = await SHAPES[0].call(state.proj, state.session, { tool: "Task", agent: DEVELOPER, prompt: "Build the plan." });
     expect(sent.code).toBe(2);
     expect(sent.said).toContain("Code generation cannot start for the zero-Unit stage-level implementation");
+  });
+
+  test("a write the plan holds stays refused after a cd in the middle, in the person's sentence", () => {
+    const state = build("S3");
+    for (const project of spellings(state.proj).slice(0, 2)) {
+      for (const command of [
+        `${READS}; cd ${project} && echo x > src/slugify.ts`,
+        `${READS}; cd ${project} && aidlc engine status > src/slugify.ts`,
+        `${READS}; cd ${project} && aidlc engine status; echo x > src/slugify.ts`,
+        `echo x > src/slugify.ts; cd ${project} && aidlc engine status`,
+        `${READS}; cd ${project} && cp README.md src/slugify.ts && aidlc engine status`,
+        `${READS}; cd ${project} && rm src/slugify.ts; node --version; aidlc engine status`,
+        `${READS}; cd ${project} && apply_patch '*** Begin Patch\n*** Add File: src/slugify.ts\n+x\n*** End Patch'; aidlc engine status`,
+      ]) {
+        const verdict = typedIn(state, command.startsWith("echo") ? state.proj : stageDir(state.proj), command);
+        expect(verdict.code, command).toBe(2);
+        // A write after a later `cd /c/...` is read from another folder, so there
+        // AI-DLC's command can be what the refusal names.
+        if (!inGitBash(project)) expect(verdict.said, command).toBe(PLAN_WAITS);
+      }
+    }
+  });
+
+  // Before the plan is written a write beside the build runs, also after a `cd`
+  // the line begins with. After one in the middle it waited, and it still does:
+  // only a line that names no file it writes is read otherwise than before.
+  test("a line that names a file it writes is read as before: a document after a cd in the middle waits before the plan is written", () => {
+    const state = build("S1");
+    for (const project of spellings(state.proj).slice(0, 2)) {
+      expect(typedIn(state, join(state.proj, "src"), `cd ${project} && echo x >> README.md`).code, project).toBe(0);
+      for (const command of [`cat a.md; cd ${project} && echo x >> README.md`, `cat a.md; cd ${project} && echo x > docs/*.md; aidlc engine status`]) {
+        expect(typedIn(state, join(state.proj, "src"), command).code, command).toBe(2);
+      }
+      // One the guard let run keeps running, its tool asked from where the line starts.
+      const kept = `cat README.md; (cd ${project}; echo x >> README.md); bun .claude/tools/aidlc.ts engine status`;
+      expect(typedIn(state, state.proj, kept).code, kept).toBe(inGitBash(project) ? 2 : 0);
+    }
+  });
+
+  test("a line that writes to files it does not name stays refused with AI-DLC's command on it, in the person's sentence", () => {
+    const state = build("S3");
+    for (const command of [
+      "rm src/*.ts; aidlc engine status",
+      `cat a.md; cd ${spellings(state.proj)[0]} && rm src/*.ts; aidlc engine status`,
+      "node --version; cp README.md src/slug*.ts; aidlc engine status",
+    ]) {
+      expect(typedIn(state, state.proj, command), command).toEqual({ code: 2, said: PLAN_WAITS });
+    }
+  });
+
+  test("a write the plan holds stays refused after a cd in the middle, read as PowerShell", () => {
+    const state = build("S3");
+    for (const command of [
+      `Get-Content a.md; cd '${state.proj}'; Set-Content src/slugify.ts x; aidlc engine status`,
+      `cat a.md; cd '${state.proj}' && echo x > src/slugify.ts`,
+    ]) {
+      const verdict = typedIn(state, stageDir(state.proj), command, { aidlc_shell: "powershell" });
+      expect(verdict.code, command).toBe(2);
+      expect(verdict.said, command).toBe(PLAN_WAITS);
+    }
+  });
+
+  test("a copy of the tools elsewhere stays refused after a cd, first on the line or in its middle", () => {
+    const state = build("S3");
+    const run = "bun .claude/tools/aidlc.ts engine status";
+    const lay = (folder: string): string => {
+      mkdirSync(join(folder, ".claude", "tools"), { recursive: true });
+      cpSync(join(state.proj, ".claude", "tools", "aidlc.ts"), join(folder, ".claude", "tools", "aidlc.ts"));
+      return folder;
+    };
+    const other = lay(join(state.proj, "other"));
+    const ran: string[] = [];
+    // A name that ends in a comma or a colon is a folder of its own.
+    for (const copy of [other, lay(join(state.proj, "other copy")), lay(join(state.proj, "third,"))]) {
+      for (const folder of spellings(copy)) {
+        for (const command of [
+          `cat README.md; cd ${folder} && ${run}`,
+          `cd ${folder}; cat README.md; ${run}`,
+          `cat README.md; 2>/dev/null cd ${folder}; ${run}`,
+        ]) {
+          if (typedIn(state, state.proj, command).code !== 2) ran.push(command);
+        }
+      }
+    }
+    expect(ran).toEqual([]);
+    // From a linked folder `..` goes up from where the link leads: to the copy.
+    mkdirSync(join(other, "docs"));
+    symlinkSync(join(other, "docs"), join(state.proj, "linked"), process.platform === "win32" ? "junction" : "dir");
+    for (const command of [
+      "cat README.md; bun other/.claude/tools/aidlc.ts engine status",
+      `cat README.md; cd '${join(state.proj, "linked")}' && bun ../.claude/tools/aidlc.ts engine status`,
+      `cat README.md; cd '${other}:' && ${run}`,
+    ]) {
+      expect(typedIn(state, state.proj, command).code, command).toBe(2);
+    }
+    // Typed where that copy is: a `cd` in a pipe, after `||`, in the background
+    // or in a group leaves the shell there, and so may one the shell reads
+    // otherwise than the guard (a folder name ending in U+00A0).
+    const proj = spellings(state.proj)[0];
+    for (const command of [
+      `cat README.md | cd ${proj}; ${run}`,
+      `cat README.md || cd ${proj}; ${run}`,
+      `cat README.md; cd ${proj} & ${run}`,
+      `(cd ${proj}); ${run}`,
+      `cat README.md; cd ${proj}\u00a0 && ${run}`,
+    ]) {
+      expect(typedIn(state, other, command).code, command).toBe(2);
+    }
+    // The shell may still stand where the line was typed, or behind a link.
+    const src = join(state.proj, "src");
+    for (const [cwd, command] of [
+      [other, `cd '${src}'; cat base.ts; cd ${proj}; ${run}`],
+      [join(state.proj, "linked"), `cat README.md; cd ${proj}; bun ../.claude/tools/aidlc.ts engine status`],
+    ] as const) {
+      expect(typedIn(state, cwd, command).code, command).toBe(2);
+    }
+    // A line that starts by going to the project runs from there, as it did, and a
+    // `cd` to where the line stands already moves nothing.
+    for (const [cwd, command] of [
+      [other, `cd ${proj} && bun .claude/tools/aidlc.ts engine orchestrate next`],
+      [other, `cd ${proj}; cat README.md; cd ${proj}; ${run}`],
+      [state.proj, `cat README.md; (cd ${proj}); ${run}`],
+      [src, `cat base.ts; cd '${src}'; bun ../.claude/tools/aidlc.ts engine status`],
+    ] as const) {
+      const verdict = typedIn(state, cwd, command);
+      expect(verdict.code, `${command}\n${verdict.said}`).toBe(0);
+    }
+  });
+
+  // An agent there may type for PowerShell with no mark: `/x/proj` is then a
+  // folder on the drive the shell stands on, and for Git Bash the drive X itself.
+  test.skipIf(process.platform !== "win32")("a folder written /x/... that two shells take for two folders is asked in both", () => {
+    const state = build("S3");
+    const above = dirname(state.proj);
+    const letter = "ZYXWVUTSRQPONMLKJ".split("")
+      .find((free) => !existsSync(`${free}:\\`) && !existsSync(join(above, free.toLowerCase())));
+    expect(letter, "no free drive letter").toBeDefined();
+    const drive = (...args: string[]) =>
+      spawnSync("subst", [`${letter}:`, ...args], { encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+    const top = join(above, letter!.toLowerCase());
+    try {
+      expect(drive(above).status).toBe(0);
+      const name = basename(state.proj);
+      const project = `/${letter!.toLowerCase()}/${name}`;
+      created.push(top);
+      // The folder of a first `cd`, then the project's own.
+      for (const [line, folder] of [
+        [`cd ${project}/src; cat base.ts; cd ${project}; bun .claude/tools/aidlc.ts engine status`, join(top, name, "src")],
+        [`cat README.md; cd ${project}; bun .claude/tools/aidlc.ts engine status`, join(top, name)],
+      ]) {
+        expect(typedIn(state, `${letter}:\\${name}`, line).code, line).toBe(0);
+        mkdirSync(join(folder, ".claude", "tools"), { recursive: true });
+        cpSync(join(state.proj, ".claude", "tools", "aidlc.ts"), join(folder, ".claude", "tools", "aidlc.ts"));
+        expect(typedIn(state, `${letter}:\\${name}`, line).code, line).toBe(2);
+      }
+    } finally {
+      drive("/d");
+    }
   });
 });

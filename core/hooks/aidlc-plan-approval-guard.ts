@@ -220,7 +220,15 @@ import {
   stepNextCommand,
   WORKER_BRIEF_SECTIONS,
 } from "../tools/aidlc-testing-posture.ts";
-import { codexPatchMode, RG_SHORT_VALUE_OPTIONS, RG_VALUE_OPTIONS, shellPatchPaths } from "./review-freeze-command.ts";
+import {
+  certainMoves,
+  codexPatchMode,
+  exportsExecutableResolution,
+  RG_SHORT_VALUE_OPTIONS,
+  RG_VALUE_OPTIONS,
+  shellDirectoryRoots,
+  shellPatchPaths,
+} from "./review-freeze-command.ts";
 import { refuseRuntimeIntegrityViolation } from "./runtime-integrity.ts";
 import { unaskedSystemInstall } from "./system-install.ts";
 
@@ -899,7 +907,7 @@ function authorityRemedy(
     }
     // Some hosts show this refusal to the person as written, so it is only their
     // sentence; the agent's steps for it are in the skill's refusal clause. That
-    // clause ends the turn, so a line held for how it is written says that.
+    // clause ends the turn, so a line held for how it is written gets its own words.
     return heldForFormSaid ?? "Nothing is built or changed while the plan waits for your approval.";
   }
   const stands = standing === null
@@ -1858,6 +1866,40 @@ function isNativeEngine(name: string, args: readonly string[], enginePaths: bool
     (engine === "launcher" && args.every((arg) => arg !== "" && !/["%&<>^|!\r\n]/.test(arg)));
 }
 
+// Where the commands of a line stand.
+interface LineFolders {
+  /** Where the line starts, once the moves it begins with are followed. */
+  start: string;
+  /** The folders a tool named by a relative path is asked from. */
+  tools: readonly string[];
+  /** The later moves on the line are followed, so none is held. */
+  followed: boolean;
+}
+
+// The same line read once more, for one that names no file it writes and is held as
+// it stands, so a line that runs as it stands is asked nothing more. Its later moves
+// are followed where every one is certain. A tool named by a relative path counts
+// only after a `cd` to the project (or back to the start), and is then asked from
+// there and from every folder a reading names for the shell before that: where the
+// line was typed, where its first moves lead, and the folder PowerShell takes Git
+// Bash's `/c/x` for, on the drive the line stands on.
+function followedFolders(
+  projectDir: string,
+  line: { whole: string; typedIn: string },
+  command: string,
+  start: string,
+  shell: "posix" | "powershell",
+): LineFolders {
+  const moves = certainMoves(command, start, shell);
+  if (moves === null) return { start, tools: [], followed: false };
+  if (moves.length === 0) return { start, tools: [start], followed: false };
+  const away = moves.filter((dir) => !sameDirectoryIdentity(dir, start));
+  if (!away.every((dir) => sameDirectoryIdentity(dir, projectDir))) return { start, tools: [], followed: true };
+  const roots = shellDirectoryRoots(line.whole, line.typedIn, shell);
+  const named = [start, ...roots, ...roots.map((dir) => resolve(line.typedIn, dir.replace(/^[A-Za-z]:(?=[\\/])/, "")))];
+  return { start, tools: away.length === 0 ? named : [projectDir, ...named], followed: true };
+}
+
 // The engine's own arguments when a shell invocation runs AI-DLC as installed:
 // the native engine, or Bun running `aidlc.ts` or an `aidlc-<route>.ts` that is
 // a real file under this harness's tools directory (no symlink, no wrapper, no
@@ -1867,7 +1909,7 @@ function isNativeEngine(name: string, args: readonly string[], enginePaths: bool
 // other program, which the shell reading judges.
 function installedEngineArgs(
   projectDir: string,
-  cwd: string,
+  toolFolders: readonly string[],
   name: string,
   args: string[],
   unwrapped: boolean,
@@ -1884,11 +1926,11 @@ function installedEngineArgs(
   // A copy launch's two Bun options read as the launch without them, when the
   // config file is the install's own: another file could preload code.
   const options = bunLaunchOptionWords(args, 0);
-  if (options > 0 && !isTrustedToolFile(projectDir, cwd, args[0].slice("--config=".length))) return null;
+  if (options > 0 && !isTrustedToolFile(projectDir, toolFolders, args[0].slice("--config=".length))) return null;
   const scriptIndex = options + (args[options] === "run" ? 1 : 0);
   const script = args[scriptIndex];
-  if (!script || script.startsWith("-") || !isTrustedToolFile(projectDir, cwd, script)) return null;
-  const stem = basename(isAbsolute(script) ? resolve(script) : resolve(cwd, script));
+  if (!script || script.startsWith("-") || !isTrustedToolFile(projectDir, toolFolders, script)) return null;
+  const stem = basename(resolve(script));
   const toolArgs = args.slice(scriptIndex + 1);
   if (stem === "aidlc.ts") return toolArgs;
   const route = /^aidlc-([A-Za-z0-9._-]+)\.ts$/.exec(stem)?.[1];
@@ -1925,8 +1967,8 @@ function isSelectedGuardRestartContinuation(
   const script = words[1 + options] ?? "";
   if (
     continuation === null ||
-    (options > 0 && !isTrustedToolFile(projectDir, cwd, words[1].slice("--config=".length))) ||
-    (command.startsWith("bun ") && !isTrustedToolFile(projectDir, cwd, script)) ||
+    (options > 0 && !isTrustedToolFile(projectDir, [cwd], words[1].slice("--config=".length))) ||
+    (command.startsWith("bun ") && !isTrustedToolFile(projectDir, [cwd], script)) ||
     marker?.version !== 2 ||
     marker.kind !== "ask" ||
     marker.ask_type !== GUARD_RECOVERY_ASK_TYPE ||
@@ -2258,12 +2300,22 @@ function isThisBun(name: string): boolean {
   });
 }
 
-// The script is a real file in this harness's installed tools directory, with
-// no symlink anywhere in its path, so the installed tool is what runs.
-function isTrustedToolFile(projectDir: string, cwd: string, script: string): boolean {
-  if (!script) return false;
+// The script is the installed tool. A relative path is asked from each folder the
+// line can stand in: it is the installed tool from one of them, and from each
+// other one that or no file, so no copy of the tools runs in its place. A `..`
+// goes up from where a link leads, which the name of a folder does not show, so
+// such a path is asked only where the line stands in one folder.
+function isTrustedToolFile(projectDir: string, folders: readonly string[], script: string): boolean {
+  if (!script || (folders.length > 1 && !isAbsolute(script) && script.split(/[\\/]+/).includes(".."))) return false;
+  const readings = isAbsolute(script) ? [resolve(script)] : folders.map((folder) => resolve(folder, script));
+  const installed = readings.map((path) => isInstalledTool(projectDir, path));
+  return installed.includes(true) && readings.every((path, index) => installed[index] || !existsSync(path));
+}
+
+// A real file in this harness's installed tools directory, with no symlink
+// anywhere in its path, so the installed tool is what runs.
+function isInstalledTool(projectDir: string, written: string): boolean {
   const projectLexical = resolve(projectDir);
-  const written = isAbsolute(script) ? resolve(script) : resolve(cwd, script);
   const trustedToolsDir = resolve(projectLexical, harnessDir(), "tools");
   // One folder has several spellings (another case on Windows, an 8.3 short
   // name, a linked parent), so the folder itself decides, and the checks below
@@ -2285,7 +2337,7 @@ function isTrustedToolFile(projectDir: string, cwd: string, script: string): boo
 
 function shellInvocationNeedsApproval(
   projectDir: string,
-  cwd: string,
+  folders: LineFolders,
   invocation: {
     name: string;
     args: string[];
@@ -2314,8 +2366,9 @@ function shellInvocationNeedsApproval(
     // The shared lexer is intentionally not a full Bash parser. Do not grant
     // this exception where its whitespace/continuation decoding differs.
     if (/[^\S \t\n]/u.test(rawCommand) || rawCommand.includes("\\\n")) return true;
+    if (folders.followed) return false;
     // A literal, absolute return to the current directory changes no execution
-    // context. Keep every actual cwd change, wrapper and dynamic operand opaque.
+    // context. Keep every other cwd change, wrapper and dynamic operand opaque.
     const args = invocation.args[0] === "--" ||
         (dialect.powerShell && /^-(?:literal)?path$/i.test(invocation.args[0] ?? ""))
       ? invocation.args.slice(1)
@@ -2327,7 +2380,7 @@ function shellInvocationNeedsApproval(
     if (!direct || args.length !== 1 || !target || !isAbsolute(target) ||
       ["*", "?", "[", "]", "{", "}"].some((part) => target.includes(part)) ||
       target.split(/[\\/]+/).some((part) => part === "." || part === "..")) return true;
-    const current = resolve(cwd);
+    const current = resolve(folders.start);
     const destination = resolve(target);
     // The same folder however it is spelled (see isTrustedToolFile).
     return !sameDirectoryIdentity(current, destination);
@@ -2353,7 +2406,7 @@ function shellInvocationNeedsApproval(
   // AI-DLC's own command, run as installed and unwrapped: the engine judges its
   // own verbs (generation start, a gate approval, a receipt), so this guard does
   // not, except for the conditions owned by engineCommandAdmitted.
-  const engineArgs = installedEngineArgs(projectDir, cwd, executable, invocation.args, unwrapped, dialect.enginePaths);
+  const engineArgs = installedEngineArgs(projectDir, folders.tools, executable, invocation.args, unwrapped, dialect.enginePaths);
   if (engineArgs !== null) return !engineCommandAdmitted(projectDir, engineArgs, context);
   if (
     TRACKED_SHELL_MUTATORS.has(name) &&
@@ -2482,8 +2535,11 @@ async function mutationIntent(
     };
     // `cd <folder> && <command>` runs <command> from <folder>, so it is read
     // from there, each time the line starts by moving to a folder the reader
-    // is certain of. Any other move stays opaque (shellInvocationNeedsApproval).
-    let analysed = powerShellCommand ?? read;
+    // is certain of. A later move is not: what the line writes is read from every
+    // folder it names (shellDirectoryRoots), and the move stays opaque
+    // (shellInvocationNeedsApproval) unless followedFolders follows it.
+    const whole = powerShellCommand ?? read;
+    let analysed = whole;
     let from = cwd;
     const shell = dialect.powerShell ? "powershell" : "posix";
     let moves = 0;
@@ -2509,6 +2565,7 @@ async function mutationIntent(
     // list, and the reading drops it from the targets.
     const wildcardTargets = targetWords.some((word) => /[*?[\]]/.test(word));
     unnamedWrite = wildcardTargets || posixWords.some((word) => /[$`*?]/.test(word));
+    const namesWrite = targets.length + targetWords.length + posixWords.length > 0;
     const concreteTargets = targets.length > 0 && !wildcardTargets;
     const invocations = shellCommandInvocationDetails(analysed);
     // An apply_patch whose patch the command holds writes what its patch names;
@@ -2523,62 +2580,23 @@ async function mutationIntent(
       shellCommandAltersExecutableResolution(analysed);
     const handedProgram = shellCommandVariables(analysed).some(({ invocation, variables }) =>
       startsProgram(normalizedCommandName(invocation.executable ?? invocation.name), invocation.args, variables));
-    opaqueShell =
-      dynamic || unseen !== null || handedProgram ||
-      invocations.some((invocation) =>
+    const heldFrom = (at: LineFolders) =>
+      invocations.filter((invocation) =>
         !isPatchCall(invocation, from) &&
-        shellInvocationNeedsApproval(projectDir, from, invocation, concreteTargets, analysed, dialect, context)
-      );
+        shellInvocationNeedsApproval(projectDir, at, invocation, concreteTargets, analysed, dialect, context));
+    let folders: LineFolders = { start: from, tools: [from], followed: false };
+    let held = heldFrom(folders);
+    if (!namesWrite && held.length > 0) {
+      folders = followedFolders(projectDir, { whole, typedIn: cwd }, analysed, from, shell);
+      held = heldFrom(folders);
+    }
+    opaqueShell = dynamic || unseen !== null || handedProgram || held.length > 0;
     // Codex's patch mode on a line read only in part: a quote inside its patch
     // can turn the reading over, so the patch is one nobody has read.
     patchUnseen ||= opaqueShell && invocations.some(codexPatchMode);
     // The rest of a line it cannot read is read as before, its heredoc too.
     if (opaqueShell && read !== command) {
       return mutationIntent(projectDir, toolName, toolInput, cwd, powerShellHint, context, false);
-    }
-    // A command that names AI-DLC and that the shell reading refused: an
-    // untrusted spelling (a retained version, a copy of the tools outside the
-    // trusted folder, a shim), a wrapper or a `cd` it cannot follow, a second
-    // command beside it, or a command engineCommandAdmitted refuses. The passes
-    // below for a command that writes nothing never admit it: it lives or dies
-    // by the shell reading.
-    const nativeName = (invocation: { name: string; executable?: string }): boolean =>
-      normalizedCommandName(invocation.executable ?? invocation.name).replace(/\.(?:cmd|ps1)$/, "") === "aidlc";
-    const toolPath = (invocation: { args: string[] }): boolean =>
-      invocation.args.some((arg) => /^aidlc(?:-[A-Za-z0-9._-]+)?\.ts$/.test(basename(arg)));
-    engineNamed = invocations.some((invocation) => nativeName(invocation) ||
-      (normalizedCommandName(invocation.executable ?? invocation.name) === "bun" && toolPath(invocation)));
-    const looksLikeEngine = invocations.some((invocation) => nativeName(invocation) || toolPath(invocation)) ||
-      (dynamic && (ENGINE_WORD.test(analysed) || (/\baidlc\b/i.test(analysed) && invocations.some(runsHiddenCommand))));
-    engineRefused = looksLikeEngine && opaqueShell;
-    // Refused as the line's one command, read whole: what holds it is the
-    // command's own condition, not a pipe or a second command beside it.
-    engineAlone = engineRefused && !dynamic && invocations.length === 1;
-    engineForm = engineRefused && !invocations.some((invocation) => {
-      const engineArgs = installedEngineArgs(
-        projectDir, from, invocation.executable ?? invocation.name, invocation.args, true, dialect.enginePaths,
-      );
-      return engineArgs !== null && !engineCommandAdmitted(projectDir, engineArgs, context);
-    });
-    // The same reading without the dynamic condition: AI-DLC named inside text
-    // handed to a shell or evaluator (`eval "aidlc engine jump ..."`), which
-    // the pass for finished work keeps waiting.
-    hidesEngine = opaqueShell && (looksLikeEngine || ENGINE_WORD.test(analysed) ||
-      (/\baidlc(?=$|[\s"'`;|&)])/i.test(analysed) && invocations.some(runsHiddenCommand)));
-    // Its `next` that carries a request file, read where the engine reads the
-    // flag (before `--`), however it was wrapped (judgedNext).
-    for (const invocation of invocations) {
-      const engineArgs = installedEngineArgs(
-        projectDir, from, invocation.executable ?? invocation.name, invocation.args, true, dialect.enginePaths,
-      );
-      const args = engineArgs && nextArguments(engineArgs);
-      if (
-        engineArgs && args && beforeDelimiter(args).includes("--request-file") &&
-        engineCommandAdmitted(projectDir, engineArgs, context)
-      ) {
-        ownNext = { route: "orchestrate", args: ["next", ...args] };
-        break;
-      }
     }
     // An escaped operator (`\>`, `\&`) is read as the lexer decodes it, which
     // is not trusted here; a variable, substitution or backtick (`dynamic`) can
@@ -2594,6 +2612,54 @@ async function mutationIntent(
           /\.(?:ps1|sh|bash|zsh|ksh|cmd|bat)$/.test(program) ||
           (INLINE_CODE_RUNTIMES.has(program) && invocation.args.some((arg) => INLINE_CODE_FLAGS.has(arg)));
       });
+    // A command that names AI-DLC and that the shell reading refused: an
+    // untrusted spelling (a retained version, a copy of the tools outside the
+    // trusted folder, a shim), a wrapper, a tool script named by a relative path
+    // after a `cd` to another folder than the project, a command engineCommandAdmitted
+    // refuses, or one beside a held command on a line that names a file it
+    // writes, is not read whole or sets where commands are looked for. The passes
+    // below for a command that writes nothing never admit it: it lives or dies by
+    // the shell reading. On a line that names no file it writes, AI-DLC's command
+    // is judged for itself: another command there that is held never marks it.
+    const nativeName = (invocation: { name: string; executable?: string }): boolean =>
+      normalizedCommandName(invocation.executable ?? invocation.name).replace(/\.(?:cmd|ps1)$/, "") === "aidlc";
+    const toolPath = (invocation: { args: string[] }): boolean =>
+      invocation.args.some((arg) => /^aidlc(?:-[A-Za-z0-9._-]+)?\.ts$/.test(basename(arg)));
+    engineNamed = invocations.some((invocation) => nativeName(invocation) ||
+      (normalizedCommandName(invocation.executable ?? invocation.name) === "bun" && toolPath(invocation)));
+    const looksLikeEngine = invocations.some((invocation) => nativeName(invocation) || toolPath(invocation)) ||
+      (dynamic && (ENGINE_WORD.test(analysed) || (/\baidlc\b/i.test(analysed) && invocations.some(runsHiddenCommand))));
+    engineRefused = held.some((invocation) => nativeName(invocation) || toolPath(invocation)) ||
+      (looksLikeEngine && opaqueShell && (namesWrite || !readable || exportsExecutableResolution(analysed)));
+    // Refused as the line's one command, read whole: what holds it is the
+    // command's own condition, not a pipe or a second command beside it.
+    engineAlone = engineRefused && !dynamic && invocations.length === 1;
+    engineForm = engineRefused && !invocations.some((invocation) => {
+      const engineArgs = installedEngineArgs(
+        projectDir, folders.tools, invocation.executable ?? invocation.name, invocation.args, true, dialect.enginePaths,
+      );
+      return engineArgs !== null && !engineCommandAdmitted(projectDir, engineArgs, context);
+    });
+    // The same reading without the dynamic condition: AI-DLC named inside text
+    // handed to a shell or evaluator (`eval "aidlc engine jump ..."`), which
+    // the pass for finished work keeps waiting.
+    hidesEngine = engineRefused || (opaqueShell && (namesWrite || !readable) && (ENGINE_WORD.test(analysed) ||
+      (/\baidlc(?=$|[\s"'`;|&)])/i.test(analysed) && invocations.some(runsHiddenCommand))));
+    // Its `next` that carries a request file, read where the engine reads the
+    // flag (before `--`), however it was wrapped (judgedNext).
+    for (const invocation of invocations) {
+      const engineArgs = installedEngineArgs(
+        projectDir, [from], invocation.executable ?? invocation.name, invocation.args, true, dialect.enginePaths,
+      );
+      const args = engineArgs && nextArguments(engineArgs);
+      if (
+        engineArgs && args && beforeDelimiter(args).includes("--request-file") &&
+        engineCommandAdmitted(projectDir, engineArgs, context)
+      ) {
+        ownNext = { route: "orchestrate", args: ["next", ...args] };
+        break;
+      }
+    }
   } else if (WRITE_TOOLS.has(toolName)) {
     const input = toolInput ?? {};
     const add = (value: unknown) => {
@@ -3149,8 +3215,8 @@ async function evaluate(
     // `next`. Archived work is judged as before.
     // Nobody asked means no turn of theirs with no decision after it, the
     // strictest reading a held command waits on, so the approval that
-    // finished the work is no ask. Held for its form (a pipe, a second
-    // command, a line it cannot read), it keeps the refusal below.
+    // finished the work is no ask. Held with another command beside it on its
+    // line, or on a line it cannot read, it keeps the refusal below.
     if (walkEnded && mutation.engineAlone && !personTurnStands(projectDir, "plain", { requests: true })) {
       verdict = { block: true, mentioned: [] };
       blockedMutation = {
@@ -3160,10 +3226,11 @@ async function evaluate(
     }
     // What the plan never governs, at any point of Code Generation and under
     // every Guard Policy: a command the lexer read whole that names no file it
-    // writes and is not AI-DLC's own (a read, a scan, a test run), and a write
-    // whose every target is outside the project. The build waits:
-    // the developer, the plan's files and the code, AI-DLC's records and
-    // AI-DLC's own commands, and a command whose writes cannot be seen.
+    // writes (a read, a scan, a test run, with a command of AI-DLC's own that
+    // the admission takes beside it or not), and a write whose every target is
+    // outside the project. The build waits: the developer, the plan's files and
+    // the code, AI-DLC's records, AI-DLC's own commands the admission holds, and
+    // a command whose writes cannot be seen.
     if (
       !guardedDispatch && knownMutationTool && mutation.readable !== false && !mutation.engineRefused &&
       mutation.targets.every((candidate) => isOutsideProject(projectDir, candidate))
