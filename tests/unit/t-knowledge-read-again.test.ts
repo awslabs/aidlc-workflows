@@ -173,6 +173,18 @@ describe("t-knowledge-read-again: one sync reads again what an older reader read
     expect(shown(proj, "same.html").summary_text).toBe("Summary of same.html");
   });
 
+  // The reader at 4 left a Word file's notes out: its rows are owed a read as much as the first reader's.
+  test("a Word file and a workbook that the reader just before this one read are read again, once", () => {
+    const proj = project();
+    put(proj, "spec.docx", fixture("spec.docx"));
+    put(proj, "mapping.xlsx", fixture("mapping.xlsx"));
+    addedByOlderReader(proj, { "spec.docx": "old Word text", "mapping.xlsx": "old Excel text" }, "4");
+    expect(sync(proj)).toEqual(["retried mapping.xlsx", "retried spec.docx"]);
+    expect(shown(proj, "spec.docx").content).toContain("WOMBAT-3306");
+    expect(shown(proj, "mapping.xlsx").content).toContain("QUOKKA-7731");
+    expect(sync(proj)).toEqual([]);
+  });
+
   test("a row a newer reader wrote is left alone, so two teammates on different versions do not undo each other", () => {
     const proj = project();
     put(proj, "terms.html", page("Keep for 10-20 days."));
@@ -223,7 +235,7 @@ describe("t-knowledge-read-again: one sync reads again what an older reader read
     const locked = rowOf(proj, "locked.xlsx").extraction;
     expect(sync(proj)).toEqual(["retried spec.docx"]);
     expect(shown(proj, "spec.docx").content).toContain("WOMBAT-3306");
-    expect(rowOf(proj, "locked.xlsx").extraction).toEqual({ ...locked, extractor: { name: "builtin-ooxml", version: "4" } } as typeof locked);
+    expect(rowOf(proj, "locked.xlsx").extraction).toEqual({ ...locked, extractor: { name: "builtin-ooxml", version: "5" } } as typeof locked);
     expect(sync(proj)).toEqual([]);
   });
 
