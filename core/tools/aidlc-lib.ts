@@ -38,7 +38,7 @@ export {
 import { KIRO_SESSION_DIR_RE, kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { openSourceFileRecord, type SourceFileShas } from "./aidlc-source-file-record.ts";
 export { stableFileSha256 } from "./aidlc-source-file-record.ts";
-import { approvedUnreadRepair, leavingOutMends, unreadBoundaryRemedy, unreadBoundaryStep, unreadStageEnd } from "./aidlc-source-words.ts";
+import { approvedUnreadRepair, leavingOutMends, unreadBoundaryRemedy, unreadBoundaryStep, unreadBoundaryStop, unreadStageEnd } from "./aidlc-source-words.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, cpSync, type Dirent, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
@@ -30949,12 +30949,12 @@ function lifecycleResetRemedies(
       return [
         {
           op: "request-changes",
-          action:
-            "Halt unattended execution and ask a human what should change. " +
+          action: unreadBoundaryStop(input, lastSourceFailure) ??
+            ("Halt unattended execution and ask a human what should change. " +
             `Unset AIDLC_UNATTENDED, ask "What should change?" for stage ` +
             `"${reportStage}"${unitContext}, and end the turn. Only after the human ` +
             `answers, ${submitRequestChanges}.` +
-            cost("reject"),
+            cost("reject")),
           requiresHuman: true,
           executableNow: true,
         },

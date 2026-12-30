@@ -17,8 +17,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { intentRepos, lastWorkspaceSourceFailure, workspaceSourceState } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { withAgentNotes } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
-import { buildOfferNames, buildOfferOver, buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
+import { buildOfferNames, buildOfferOver, buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, sizeAlone, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import * as words from "../../dist/claude/.claude/tools/aidlc-source-words.ts";
+import { PlanApprovalUnbindableError, type UnreadPlans } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { cleanupTestProject, createTestProject, resetAidlcEnv, seededStateFile } from "../harness/fixtures.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -449,6 +450,88 @@ describe("the agent's step on a yes comes beside every line that offers it, and 
       expect(words.offerStep(line), line).toBeNull();
       expect(withAgentNotes({ kind: "error", message: line }, "bun x/aidlc-orchestrate.ts")).not.toHaveProperty("offer_note");
     }
+  });
+});
+
+describe("a run nobody attends: the one line it stops with", () => {
+  const before = process.env.AIDLC_UNATTENDED;
+  afterEach(() => {
+    if (before === undefined) delete process.env.AIDLC_UNATTENDED;
+    else process.env.AIDLC_UNATTENDED = before;
+  });
+  const stop = (root: string, plans: UnreadPlans): string => {
+    process.env.AIDLC_UNATTENDED = "1";
+    expect(workspaceSourceState(root)).toBeNull();
+    const stopped = new PlanApprovalUnbindableError(root, plans);
+    expect(stopped.onYes).toBeUndefined();
+    return stopped.message;
+  };
+  const only = (what: string): string => `Only the person can say whether ${what} is not their code, and nobody attends this run: stop here and name it in your report.`;
+
+  test.each<[string, UnreadPlans["when"], UnreadPlans["units"], string]>([
+    ["one Unit's plan", "ask", ["alpha"], "I can't ask for the approval of the plan for Unit alpha yet, as the project's files cannot all be checked"],
+    ["one Unit's plan, just answered", "answer", ["alpha"], "I can't record the approval of the plan for Unit alpha yet, as the project's files cannot all be checked"],
+    ["two Units' plans", "approved", ["alpha", "beta"], "I can't check the project's files against the plans approved for Units alpha and beta"],
+    ["three Units' plans", "ask", ["alpha", "beta", "gamma"], "I can't ask for the approval of the plans for Units alpha, beta and gamma yet, as the project's files cannot all be checked"],
+    ["the stage's plan", "approved", [null], "I can't check the project's files against the plan approved for Code Generation"],
+  ])("%s", (_name, when, units, lead) => {
+    process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = "40";
+    expect(stop(project((root) => many(root, "data/cache", 60)), { when, units }))
+      .toBe(`${lead}: ${MORE}. Most of what it met is in data/cache (60 files). ${only("that folder")}`);
+  });
+
+  // Three stops send the run to doctor for the path, so its row says whose it is to say, and tells it to write no list.
+  test("doctor's row: the path that could be left out, or, where the size is the matter and nothing stands out, what only they can say", () => {
+    process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = "40";
+    const row = (root: string): string => {
+      const found = unread(root, "budget-entries");
+      process.env.AIDLC_UNATTENDED = "1";
+      return words.doctorSourceLine({ path: found?.path ?? null, unnamed: sizeAlone(found) !== null, offer: doctorSourceOffer(found), today: "Repair it.", last: " Last resort." });
+    };
+    expect(row(project((root) => many(root, "data/cache", 60)))).toBe("Only the person can say whether data/cache is not their code.");
+    expect(row(project((root) => {
+      for (let at = 0; at < 60; at++) put(root, `${at}.bin`);
+    }))).toBe("Only the person can say what in this project is not their code.");
+    const broken = project((root) => put(root, ".aidlc-source-paths.json", "{"));
+    expect(unread(broken, "registered-sources-invalid")).toBeNull();
+    expect(words.doctorSourceLine({ path: null, unnamed: sizeAlone(null) !== null, offer: null, today: "Repair it.", last: " Last resort." })).toBe("Repair it. Last resort.");
+  });
+
+  // The files lie flat, or in many small folders: the count names none, and what to leave out is theirs to say all the same.
+  test.each<[string, UnreadPlans["when"], string, (root: string) => void]>([
+    ["flat, a plan not approved yet", "ask", "I can't ask for the approval of the plan for Unit alpha yet, as the project's files cannot all be checked", (root) => {
+      for (let at = 0; at < 60; at++) put(root, `${at}.bin`);
+    }],
+    ["in many small folders, a plan just answered", "answer", "I can't record the approval of the plan for Unit alpha yet, as the project's files cannot all be checked", (root) => {
+      for (let at = 0; at < 30; at++) many(root, `data-${at}`, 2);
+    }],
+    ["flat, a plan approved before", "approved", "I can't check the project's files against the plan approved for Unit alpha", (root) => {
+      for (let at = 0; at < 60; at++) put(root, `${at}.bin`);
+    }],
+  ])("%s, and nothing stands out: it stops there too, and is offered no build", (_name, when, lead, fill) => {
+    process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = "40";
+    const root = project(fill);
+    process.env.AIDLC_UNATTENDED = "1";
+    expect(workspaceSourceState(root)).toBeNull();
+    const stopped = new PlanApprovalUnbindableError(root, { when, units: ["alpha"] });
+    const SAY = "Only the person can say what in this project is not their code, and nobody attends this run: stop here and say so in your report.";
+    expect(stopped.message).toBe(`${lead}: ${MORE}. ${SAY}`);
+    expect(stopped.offersBuildAnyway).toBe(false);
+    expect(stopped.remedies).toEqual([{ op: "repair-source-boundary", action: SAY, requiresHuman: true, executableNow: false }]);
+    expect(words.unreadSourceNote(null, sizeAlone(null))).toBe("");
+    // With somebody there the line names the list file, and offers to build it anyway.
+    process.env.AIDLC_UNATTENDED = "0";
+    expect(new PlanApprovalUnbindableError(root, { when, units: ["alpha"] })).toMatchObject({ offersBuildAnyway: true });
+  });
+
+  test.skipIf(WINDOWS)("one large file: the line names it", () => {
+    expect(stop(project((root) => gigabytes(root, "backup.zip", 5)), { when: "ask", units: ["alpha"] })).toBe("I can't ask for the approval of the plan for Unit alpha " +
+      `yet, as the project's files cannot all be checked: ${MORE}. Most of what it met is backup.zip (5.0 GB). ${only("that file")}`);
+  });
+
+  test.skipIf(WINDOWS)("a file or a link: the line names it", () => {
+    expect(stop(project((root) => symlinkSync("a", join(root, "a"))), { when: "approved", units: [null] })).toBe("I can't check the project's files against the " +
+      `plan approved for Code Generation: a link in the project leads in a circle: a. ${only("it")}`);
   });
 });
 

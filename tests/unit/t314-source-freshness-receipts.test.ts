@@ -2908,8 +2908,13 @@ describe("t314 receipt stamping + completion guard (cli)", () => {
     mkdirSync(join(proj, "data", "cache"), { recursive: true });
     const unread = { AIDLC_TEST_SOURCE_MAX_DIRECTORIES: "1" };
     expect(approve(unread)).toContain(`${SAID}Repair the path doctor names, or leave it out if the person says it is not their code${FRESH}`);
-    // Nobody to say so: the words such a run read before.
-    expect(approve({ ...unread, AIDLC_UNATTENDED: "1" })).toContain(BY_HAND);
+    // Nobody to say so: the run stops there, with nothing left for it to do and no list written.
+    const nobody = approve({ ...unread, AIDLC_UNATTENDED: "1" });
+    expect(nobody).toContain(`Refusing to complete \\"code-generation\\": ${SAID}Only the person can say whether the path that stops it (doctor names it) ` +
+      "is not their code, and nobody attends this run: stop here and name the path in your report.");
+    expect(nobody).not.toContain(FRESH);
+    expect(nobody).not.toContain(".aidlc-source-paths.json");
+    expect(existsSync(join(proj, ".aidlc-source-paths.json"))).toBe(false);
     expect(r.out).not.toContain("project source changed after");
     expect(r.out).not.toContain("revert the source change");
   }, NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -3681,11 +3686,13 @@ describe("t314 multi-unit source attribution", () => {
     const { error, offer_note: step } = JSON.parse(refused.out.trim().split("\n").at(-1) ?? "") as { error: string; offer_note: string };
     expect(error).not.toContain("leave-out");
     expect(step).toContain(" engine source leave-out <path> --message <id>`");
-    // Nobody to say so: the words such a run read before.
+    // Nobody to say so: the run stops there, and the paths are in the line. The other two ways stay the agent's.
     const nobody = guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], { AIDLC_UNATTENDED: "1" });
     expect(nobody.rc).toBe(1);
-    expect(nobody.out).toContain("a change nobody meant is undone; a path that is not source (a tool's cache, a build output, a folder that is not this " +
-      'project\'s code) is left out of the source checks by naming it under \\"exclude\\" in .aidlc-source-paths.json.');
+    expect(nobody.out).toContain('Refusing to complete \\"code-generation\\": 5 changes made during Code Generation');
+    expect(nobody.out).toContain("a change nobody meant is undone; for a path that is neither, stop here and name it in your report: whether it is not " +
+      "this project's code only the person can say, and nobody attends this run.");
+    expect(nobody.out).not.toContain(".aidlc-source-paths.json");
     expect(nobody.out).not.toContain("offer_note");
     expect(refused.out).not.toContain("aidlc-log.ts");
     expect(refused.out).not.toContain("RFC");
@@ -3837,10 +3844,6 @@ describe("t314 multi-unit source attribution", () => {
     // repo and the path as two fields, so the line does not say to copy it.
     expect(refused.out).not.toContain("exactly as");
     expect(refused.out).toContain(NOT_SOURCE);
-    // Nobody to say so: the line names the registry file of the path's own repo
-    // folder, since the top-level file does not reach a recorded repo's paths.
-    expect(guarded(proj, ["approve", "code-generation", "--user-input", "ship it"], { AIDLC_UNATTENDED: "1" }).out)
-      .toContain('under \\"exclude\\" in the .aidlc-source-paths.json of the path\'s own folder (repo-a/.aidlc-source-paths.json)');
     recordReview(proj, "code-generation", REVIEWER, "alpha", "READY", [
       { repo: "repo-a", path: "alpha.ts" },
       { repo: "repo-a", path: "gamma.ts" },

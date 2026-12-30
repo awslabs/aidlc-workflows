@@ -196,6 +196,10 @@ events retain interactive behavior. With it set, every harness withholds the
 authority-bearing `HUMAN_TURN`, so approval and interview gates continue to
 wait. When a person takes over, unset `AIDLC_UNATTENDED` and submit a fresh
 response. Presence-related refusal messages name the flag when it is still set.
+Such a run also does not decide which folder is not your code: where that is the
+only way on (the project's files cannot all be checked, or take too long to
+check, or a change belongs to no Unit), it stops there, says so with the folder
+where it can name one, and waits for you.
 
 ### Approval Gate Flow
 

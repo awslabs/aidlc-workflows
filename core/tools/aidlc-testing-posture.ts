@@ -419,10 +419,10 @@ export class PlanApprovalUnbindableError extends Error {
         "Remedies, in order: " +
         remedies.map((remedy, index) => `(${index + 1}) ${remedy.action}`).join(" "),
       stops: when === "approved" ? `I can't check the project's files against the plan${many ? "s" : ""} approved for ${plan}:`
-        : `I can't ${when === "ask" ? "ask for" : "record"} the approval of the plan${many ? "s" : ""} for ${plan} yet:`,
+        : `I can't ${when === "ask" ? "ask for" : "record"} the approval of the plan${many ? "s" : ""} for ${plan} yet, as the project's files cannot all be checked:`,
     }));
     this.offersBuildAnyway = offersToBuildAnyway(unread, alone);
-    this.onYes = remedies[0].requiresHuman ? remedies[0].action : undefined;
+    this.onYes = offerStep(this.message) === null ? undefined : remedies[0].action;
     this.name = "PlanApprovalUnbindableError";
     this.remedies = remedies;
   }
