@@ -2708,44 +2708,63 @@ function startClearsPlanTicks(
  * stands aside where no hook can record that start: the local hook-off switch, a
  * work no hook ever ran for or whose plan-approval hook no longer runs, a
  * command the person types at their own terminal. Changing only the work's plan
- * setting does not disable it, except at the stage gate (below). `issuing` reads
- * it for the Unit's run-stage this `next` issues, whatever step is on record now.
+ * setting does not disable it, except at the stage gate (below).
  */
-export function approvedUnitBuildHasNotStarted(
+export function approvedUnitBuildHasNotStarted(projectDir: string, unit: string, state: string): boolean {
+  return approvedUnitBuild(projectDir, unit, state, "on record")?.started === false;
+}
+
+/** The field of a review request recorded before the build its Unit was sent back for: that review saw nothing of it. */
+export const REVIEW_BEFORE_BUILD_FIELD = "Before Build";
+
+/**
+ * Whether the approved build of a solo Code Generation Unit has started in this
+ * attempt; null where no build is due or its start cannot be read (above). A
+ * start on the receipt counts wherever the hooks are now. `step` says whose
+ * Unit it is: the one the step on record names, the one of the run-stage this
+ * `next` issues, or any, as a request's row keeps it (REVIEW_BEFORE_BUILD_FIELD).
+ * `ownReceipt` is false where the approval on record stands in for a receipt this
+ * checkout does not hold: that one never shows a start another machine made.
+ */
+export function approvedUnitBuild(
   projectDir: string,
   unit: string,
   state: string,
-  issuing = false,
-): boolean {
+  step: "on record" | "issued now" | "any",
+): { started: boolean; ownReceipt: boolean } | null {
   // A team Unit is built in its teammate's own checkout; this record does not
   // see that start, so the check is for the target this chat builds itself.
-  if (isTeamUnitOwnership(state) || localPlanApprovalHookDisabled(projectDir)) return false;
-  // No hook to record the start: waiting for it would refuse the review for good.
-  if (noHookRecordsHere(projectDir) || commandAtPersonsTerminal()) return false;
-  const marker = issuing ? null : readActiveDirectiveMarker(projectDir, state);
-  if (!issuing && (
+  if (isTeamUnitOwnership(state)) return null;
+  const marker = step === "issued now" ? null : readActiveDirectiveMarker(projectDir, state);
+  if (step === "on record" && (
     marker?.stage !== CODE_GENERATION_STAGE ||
     (marker.kind !== "run-stage" && marker.kind !== "load-steering") ||
     marker.unit !== unit
-  )) return false;
+  )) return null;
 
   try {
-    const earlier = earlierPlanApproval(projectDir, { unit }, issuing ? { kind: "run-stage", unit } : undefined);
-    if (earlier === null ||
-      !startClearsPlanTicks(earlier.receipt, earlier.authority, earlier.carried === true, false)) return false;
+    const earlier = earlierPlanApproval(projectDir, { unit }, step === "on record" ? undefined : { kind: "run-stage", unit });
+    if (earlier === null || earlier.receipt.delegation !== undefined) return null;
     const { authority, receipt } = earlier;
+    const ownReceipt = earlier.carried === true || readPlanApprovalReceipt(projectDir, {
+      targetId: authority.targetId, runFloor: authority.runFloor, fingerprint: receipt.fingerprint,
+    }) !== null;
+    if (!startClearsPlanTicks(receipt, authority, earlier.carried === true, false)) return { started: true, ownReceipt };
+    const notStarted = { started: false, ownReceipt };
+    // No hook to record the start: waiting for it would refuse the review for good.
+    if (localPlanApprovalHookDisabled(projectDir) || noHookRecordsHere(projectDir) || commandAtPersonsTerminal()) return null;
     const rows = readAuditShardEvents(projectDir);
     // What began this attempt, read once. Of the reopens only `jump` orders no
     // build: a send-back carries no `Reopen`, `change` and `redo` say so.
     const rejection = rejectionAtRunFloor(rows, CODE_GENERATION_STAGE, unit, authority.runFloor);
-    if (rejection !== undefined && auditBlockField(rejection.block, "Reopen") !== "jump") return true;
+    if (rejection !== undefined && auditBlockField(rejection.block, "Reopen") !== "jump") return notStarted;
     // The stage gate is issued once routing finds every Unit covered. Under the
     // engine's plan-approval-off receipt no build is due there, so its review
     // goes ahead; a plan the person approved is judged below.
-    if (rejection === undefined && receipt.skipped !== undefined && marker && signedGateStep(projectDir, marker)) return false;
-    return !keptOnTheSamePlan(projectDir, rows, authority, receipt);
+    if (rejection === undefined && receipt.skipped !== undefined && marker && signedGateStep(projectDir, marker)) return null;
+    return keptOnTheSamePlan(projectDir, rows, authority, receipt) ? null : notStarted;
   } catch {
-    return false;
+    return null;
   }
 }
 
