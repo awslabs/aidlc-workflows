@@ -10,11 +10,11 @@ anyone who was not in the room.
 ## Roles and authority
 
 Any account with repository write access can merge a queued pull request and
-promote a release; the maintainers are the people who answer for how that
-authority is used. The tooling — required checks, review-thread resolution, the
-merge queue, and AIDA's advisory review — informs their judgment; it does not
-replace it. AIDA never blocks a merge ([`CONTRIBUTING.md`](CONTRIBUTING.md));
-the decision is always a maintainer's.
+promote a release; the maintainers ([`MAINTAINERS.md`](MAINTAINERS.md)) are the
+people who answer for how that authority is used. The tooling — required
+checks, review-thread resolution, the merge queue, and AIDA's advisory review —
+informs their judgment; it does not replace it. AIDA never blocks a merge
+([`CONTRIBUTING.md`](CONTRIBUTING.md)); the decision is always a maintainer's.
 
 ## Merging
 
