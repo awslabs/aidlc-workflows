@@ -1405,15 +1405,16 @@ const DECISION_REPORTS: Readonly<Record<string, { when: string; args: string[] }
 
 // The report's own decision arguments a refused call named, kept as given so
 // the step records what the person decided (#1593): a finding they accepted
-// or rejected, the message they decided in, their reply. The state tool's
-// `--feedback` is the report's `--reason`. `--unit` is the step's own, and an
-// argument the report does not take is left out rather than refused by it.
+// or rejected, the message they decided in, their reply, a sensor override.
+// The state tool's `--feedback` is the report's `--reason`. `--unit` is the
+// step's own, and an argument the report does not take (`--recovered`,
+// `--person-approves`, `--artifacts`) is left out rather than refused by it.
 const CARRIED_VALUE_FLAGS: Readonly<Record<string, string>> = {
   "--user-input": "--user-input", "--reason": "--reason", "--feedback": "--reason", "--message": "--message",
   "--accept-finding": "--accept-finding", "--reject-finding": "--reject-finding",
   "--reopen-finding": "--reopen-finding", "--fix-finding": "--fix-finding",
 };
-const CARRIED_FLAGS = new Set(["--override-blocking-sensors", "--person-approves", "--recovered"]);
+const CARRIED_FLAGS = new Set(["--override-blocking-sensors"]);
 
 function carriedDecisionArgs(rest: readonly string[]): string[] {
   const carried: string[] = [];
@@ -1498,9 +1499,12 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
       teamGate = undefined;
     }
     const gateStage = teamGate?.resolved === true && rawUnit ? teamGate.gateStage : stage;
-    const { when, args } = DECISION_REPORTS[subcommand];
+    // A gate the engine backfills for the person's own approval (gate-start
+    // --recovered --person-approves) is that approval's report.
+    const approves = subcommand === "approve" || (subcommand === "gate-start" && rest.includes("--person-approves"));
+    const { when, args } = approves ? DECISION_REPORTS.approve : DECISION_REPORTS[subcommand];
     // An approval records the choice; the person's words are already on record.
-    const userInput = subcommand === "approve" && !carried.includes("--user-input") ? ["--user-input", "Approve"] : [];
+    const userInput = approves && !carried.includes("--user-input") ? ["--user-input", "Approve"] : [];
     first = {
       when,
       command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),

@@ -488,10 +488,14 @@ describe("a check switched off for the project is always said, never refused", (
     const back = `config flags --clear-bypass ${NAME} --yes`;
     expect(clearSwitchCommand(NAME, process.cwd(), "win32")).toEndWith(back);
     expect(clearSwitchCommand(NAME, "/work/Jo's app", "linux")).toEndWith(`${back} --project-dir '/work/Jo'"'"'s app'`);
-    // PowerShell and Git Bash quote an apostrophe differently; the double-quoted
-    // form is the one both read alike.
+    // cmd.exe (stock opencode), PowerShell and Git Bash read only the
+    // double-quoted form alike: a space, an apostrophe.
     expect(clearSwitchCommand(NAME, "C:\\Users\\O'Brien\\app", "win32"))
       .toEndWith(`${back} --project-dir "C:\\Users\\O'Brien\\app"`);
+    expect(clearSwitchCommand(NAME, "C:\\Work Space\\app", "win32"))
+      .toEndWith(`${back} --project-dir "C:\\Work Space\\app"`);
+    // A path the shells read differently inside double quotes is not printed either.
+    expect(clearSwitchCommand(NAME, "C:\\work\\$env\\app", "win32")).toEndWith(`${back}, run from the project's folder`);
     // cmd.exe, which runs native Windows aidlc, would split or expand these.
     for (const dir of ["C:\\R&D\\app", "C:\\work\\%USERNAME%\\app", "C:\\a^b\\app"]) {
       const shown = clearSwitchCommand(NAME, dir, "win32");

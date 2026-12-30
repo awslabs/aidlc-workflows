@@ -2597,6 +2597,14 @@ describe("t242 state-transition ownership guard", () => {
       `report --stage feasibility --result approved --user-input Approve --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
     );
     expect(approved).not.toContain("--artifacts");
+    // A gate the engine backfills for the person's approval is that approval's
+    // report; the state tool's own flags never reach the report.
+    const backfilled = said("gate-start", "--recovered", "--person-approves");
+    expect(backfilled).toContain("report --stage feasibility --result approved --user-input Approve --project-dir");
+    expect(backfilled).not.toMatch(/--recovered|--person-approves/);
+    const reopened = said("gate-start", "--recovered");
+    expect(reopened).toContain("report --stage feasibility --result awaiting-approval --project-dir");
+    expect(reopened).not.toContain("--recovered");
     // The reply the call carried stands in for the default one.
     expect(said("approve", "--user-input", "Approve")).toContain("--result approved --user-input Approve --project-dir");
     expect(said("approve", "--user-input", "Approve")).not.toContain("--user-input Approve --user-input");

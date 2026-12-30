@@ -209,14 +209,18 @@ export function clearSwitchCommand(
 
 // The one rule for the `--project-dir` tail a printed command carries (#1593):
 // the project folder quoted for the platform's shell. On Windows the agent's
-// command may run in PowerShell or in Git Bash, which quote an apostrophe
-// differently, so the form both read alike is used ("windows"). Native Windows
-// `aidlc` is aidlc.cmd, and cmd.exe acts on & | < > ^ in an argument with no
-// space and on %NAME% even inside quotes, so for a folder holding one this is
-// null and the caller says to run from the project's folder instead.
+// command may run in cmd.exe (stock opencode), PowerShell or Git Bash, and only
+// the double-quoted form is read alike by all three (single quotes are
+// PowerShell's), so that is the form printed. Native Windows `aidlc` is
+// aidlc.cmd, and cmd.exe acts on & | < > ^ in an argument with no space and on
+// %NAME% even inside quotes; a path holding one, or one the shells read
+// differently inside double quotes (a `$`, a backtick, a quote), is not
+// printed: this is null and the caller says to run from the project's folder.
 export function projectDirArgument(projectDir: string, platform: NodeJS.Platform = process.platform): string | null {
   if (platform !== "win32") return ` --project-dir ${quoteCommandArgument(projectDir, "posix")}`;
-  return /[&|<>^%]/.test(projectDir) ? null : ` --project-dir ${quoteCommandArgument(projectDir, "windows")}`;
+  if (/[&|<>^%]/.test(projectDir)) return null;
+  const quoted = quoteCommandArgument(projectDir, "windows", "pasted");
+  return quoted.startsWith("'") ? null : ` --project-dir ${quoted}`;
 }
 
 /**
