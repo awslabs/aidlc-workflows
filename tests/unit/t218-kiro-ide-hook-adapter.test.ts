@@ -93,6 +93,7 @@ import { resolveAction } from "../../core/tools/aidlc.ts";
 import { SECRET_MASKED_LINE } from "../../core/tools/aidlc-audit.ts";
 import { addPendingPersonLines, resolveWorkflowSelection } from "../../core/tools/aidlc-lib.ts";
 import { SAY_ONCE_BEFORE_THEY_REPLY } from "../../core/tools/aidlc-directive.ts";
+import { CLAUDE_TURNS_PENDING_DIR } from "../../core/tools/aidlc-claude-turn-pending.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -7289,6 +7290,219 @@ describe("t218 one card runs the checks that had their own cards (#2022)", () =>
       expect(forwarded.session_id).toBe("S-DISPATCH");
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// A child process loads the whole engine again, so a card whose checks and
+// catch-up hooks each ran as a child cost up to six engine loads (#4779). They
+// run their core hook inside the adapter's process, as on Codex, Copilot and
+// Cursor. The same cards through a twin project whose hook files export no run()
+// show that each answer is the one the hook's own process gave (without run()
+// the adapter starts the hook as a child).
+describe("t218 the guard card runs its checks and the catch-up hooks in one process (#4779)", () => {
+  const CATCH_UP_HOOKS = ["aidlc-rebuild-stage-graph.ts", "aidlc-sync-workflow-state.ts"];
+  const CHECKS = ["aidlc-plan-approval-guard.ts", "aidlc-review-freeze.ts", "aidlc-state-transition-guard.ts"];
+  const CARD_HOOKS = [...CATCH_UP_HOOKS, ...CHECKS];
+  type Answer = { code: number; stderr?: string; throws?: string; sees?: string };
+
+  // A hook that records the process it ran in (and, with `sees`, whether that
+  // path existed then) and answers as told.
+  function standIns(dir: string, answers: Record<string, Answer> = {}): () => Array<{ file: string; pid: number; sees?: boolean }> {
+    const capture = join(dir, "card-hooks.jsonl");
+    for (const file of CARD_HOOKS) {
+      const answer = answers[file] ?? { code: 0 };
+      writeFileSync(join(dir, ".kiro", "hooks", file), [
+        'import { appendFileSync, existsSync } from "node:fs";',
+        "export async function run(_input: string): Promise<number> {",
+        `  appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ file: ${JSON.stringify(file)}, pid: process.pid${
+          answer.sees ? `, sees: existsSync(${JSON.stringify(answer.sees)})` : ""
+        } }) + "\\n");`,
+        answer.throws ? `  throw new Error(${JSON.stringify(answer.throws)});` : "",
+        answer.stderr ? `  process.stderr.write(${JSON.stringify(answer.stderr)});` : "",
+        `  return ${answer.code};`,
+        "}",
+        "if (import.meta.main) process.exit(await run(await Bun.stdin.text()));",
+      ].join("\n"), "utf-8");
+    }
+    return () => {
+      if (!existsSync(capture)) return [];
+      const lines = readFileSync(capture, "utf-8").trim().split("\n");
+      rmSync(capture);
+      return lines.map((line) => JSON.parse(line) as { file: string; pid: number; sees?: boolean });
+    };
+  }
+
+  // The shipped hooks, each behind a file whose run is no function. The file
+  // keeps the hook's other exports, since one hook imports from another.
+  function childOnly(dir: string): void {
+    for (const file of CARD_HOOKS) {
+      const path = join(dir, ".kiro", "hooks", file);
+      const real = file.replace(/\.ts$/, ".real.ts");
+      cpSync(path, join(dir, ".kiro", "hooks", real));
+      writeFileSync(path, [
+        `export * from "./${real}";`,
+        "export const run = undefined;",
+        "if (import.meta.main) {",
+        `  const { run } = await import("./${real}");`,
+        "  process.exit(await run(await Bun.stdin.text()));",
+        "}",
+      ].join("\n"), "utf-8");
+    }
+  }
+
+  const card = (dir: string, tool_name: string, tool_input: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) =>
+    runIdeStdin(
+      dir,
+      "guard-tool-call",
+      JSON.stringify({ hook_event_name: "PreToolUse", cwd: dir, session_id: "S-ONE", tool_name, tool_input }),
+      { AIDLC_COMPILED_EXECUTABLE: "", ...env },
+    );
+  const shell = (dir: string, command = "node --version") => card(dir, "execute_bash", { command, cwd: dir });
+  const write = (dir: string, path: string) => card(dir, "fs_write", { path, text: "x" });
+
+  function inTree(check: (dir: string) => void): void {
+    const dir = scratchProject(true);
+    try {
+      check(dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  test("a card runs the catch-up hooks and the three checks in one process, in order", () => {
+    inTree((dir) => {
+      const ran = standIns(dir);
+      expect(shell(dir).code).toBe(0);
+      expect(ran().map((r) => r.file)).toEqual(CHECKS);
+      for (const next of [() => write(dir, join(dir, "README.md")), () => shell(dir)]) {
+        // The command before it left the two catch-up hooks to run.
+        expect(shell(dir).code).toBe(0);
+        ran();
+        const r = next();
+        expect(r.code, r.stderr).toBe(0);
+        const hooks = ran();
+        expect(hooks.map((hook) => hook.file)).toEqual(CARD_HOOKS);
+        expect(new Set(hooks.map((hook) => hook.pid)).size).toBe(1);
+      }
+    });
+  });
+
+  test("a check that throws fails alone, and a later refusal still reaches the agent", () => {
+    inTree((dir) => {
+      const ran = standIns(dir, {
+        "aidlc-plan-approval-guard.ts": { code: 0, throws: "STANDIN-THREW" },
+        "aidlc-state-transition-guard.ts": { code: 2, stderr: "STANDIN-REFUSED\n" },
+      });
+      const r = shell(dir);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toBe("STANDIN-REFUSED\n");
+      expect(ran().map((hook) => hook.file)).toEqual(CHECKS);
+    });
+  });
+
+  // With no engine to start, a check that fell back to its own process could not
+  // run: the shipped checks answering at all shows each one ran here.
+  test("the shipped checks answer with no engine child to start", () => {
+    inTree((dir) => {
+      const env = { AIDLC_COMPILED_EXECUTABLE: join(dir, "no-engine-here") };
+      const allowed = card(dir, "execute_bash", { command: "node --version", cwd: dir }, env);
+      expect(allowed.code, allowed.stderr).toBe(0);
+      const refused = card(dir, "fs_write", { path: ".kiro/hooks/aidlc-kiro-adapter.ts", text: "// probe" }, env);
+      expect(refused.code, refused.stderr).toBe(2);
+      expect(refused.stderr).toContain("AIDLC runtime records and hooks belong to the harness");
+    });
+  });
+
+  test("under the compiled engine a Claude Code turn waiting in the project is settled before the first hook", () => {
+    // On the copy channel the card settles nothing, so every check still sees the file.
+    for (const compiled of [true, false]) {
+      inTree((dir) => {
+        const pending = join(dir, CLAUDE_TURNS_PENDING_DIR, "chat-waiting.json");
+        mkdirSync(dirname(pending), { recursive: true });
+        writeFileSync(pending, "[]\n");
+        const ran = standIns(dir, Object.fromEntries(CHECKS.map((file) => [file, { code: 0, sees: pending }])));
+        const r = card(dir, "execute_bash", { command: "node --version", cwd: dir }, {
+          AIDLC_COMPILED_EXECUTABLE: compiled ? join(dir, "no-engine-here") : "",
+        });
+        expect(r.code, r.stderr).toBe(0);
+        expect(ran().map((hook) => hook.sees), `compiled: ${compiled}`).toEqual(CHECKS.map(() => !compiled));
+      });
+    }
+  });
+
+  test("every answer is byte for byte the one the hook's own process gave", () => {
+    const cases: Array<{ name: string; seed?: (dir: string) => void; run: (dir: string) => ReturnType<typeof shell>; code: number }> = [
+      { name: "an ordinary command", run: (dir) => shell(dir), code: 0 },
+      { name: "a write into the hooks folder", run: (dir) => write(dir, ".kiro/hooks/aidlc-kiro-adapter.ts"), code: 2 },
+      {
+        name: "a code write before the plan is approved",
+        seed: (dir) => seedCodeGenerationDirective(dir),
+        run: (dir) => write(dir, join(dir, "src", "blocked.ts")),
+        code: 2,
+      },
+      {
+        name: "a shell code write before the plan is approved",
+        seed: (dir) => seedCodeGenerationDirective(dir),
+        run: (dir) => shell(dir, "uniq input.txt src/blocked.txt"),
+        code: 2,
+      },
+      {
+        name: "a developer hand-off before the plan is approved",
+        seed: (dir) => seedCodeGenerationDirective(dir),
+        run: (dir) => card(dir, "invoke_sub_agent", { name: "aidlc-developer-agent", prompt: "AIDLC-STAGE: code-generation\nBuild it." }),
+        code: 2,
+      },
+      {
+        // The command before it started a stage the state does not name yet: the
+        // card moves the state there and builds the runtime graph before the checks.
+        name: "a card that first catches up with a stage start",
+        seed: (dir) => {
+          expect(shell(dir).code).toBe(0);
+          appendStageStarted(dir, "user-stories", "2026-06-30T10:00:00.000Z");
+        },
+        run: (dir) => {
+          const r = write(dir, join(dir, "README.md"));
+          expect(stateField(dir, "Current Stage")).toBe("user-stories");
+          expect(existsSync(join(seededRecordDir(dir), "runtime-graph.json"))).toBe(true);
+          return r;
+        },
+        code: 0,
+      },
+      {
+        // The check refuses on what this card's own catch-up wrote: until then the
+        // state names an earlier stage, and the same write passes.
+        name: "a code write right after the command that started code generation",
+        seed: (dir) => {
+          appendStageStarted(dir, "code-generation", "2026-06-30T10:00:00.000Z");
+          expect(write(dir, join(dir, "src", "blocked.ts")).code).toBe(0);
+          expect(shell(dir).code).toBe(0);
+          expect(stateField(dir, "Current Stage")).not.toBe("code-generation");
+        },
+        run: (dir) => {
+          const r = write(dir, join(dir, "src", "blocked.ts"));
+          expect(stateField(dir, "Current Stage")).toBe("code-generation");
+          return r;
+        },
+        code: 2,
+      },
+    ];
+    for (const item of cases) {
+      const answers = [false, true].map((child) => {
+        const dir = scratchProject(true);
+        try {
+          if (child) childOnly(dir);
+          item.seed?.(dir);
+          const r = item.run(dir);
+          const state = readFileSync(seededStateFile(dir), "utf-8").replace(/^- \*\*Last Updated\*\*:.*$/m, "");
+          const text = (value: string) => value.replaceAll(JSON.stringify(dir).slice(1, -1), "<project>").replaceAll(dir, "<project>");
+          return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), state };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+      expect(answers[0].code, `${item.name}: ${answers[0].stderr}`).toBe(item.code);
+      expect(answers[0], item.name).toEqual(answers[1]);
     }
   });
 });
