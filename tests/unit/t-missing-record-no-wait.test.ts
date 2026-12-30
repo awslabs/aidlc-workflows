@@ -294,7 +294,7 @@ describe("one record of Plan Approval", () => {
       process.on("exit", () => console.error("missed " + missed));
     `);
     expect(result.record).toEqual({ kept: 1 });
-    expect(result.stderr).toContain("missed ");
+    expect(result.stderr, "the first look missed, and the listing was enough").toContain("missed 1");
   });
 
   test("a look that fails answers nothing: the reader reads the record, and waits for a temp nobody can look at", () => {
