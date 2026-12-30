@@ -88,10 +88,27 @@ interface SourceBoundary {
   /** Whether a file is left out by its own name, or as AI-DLC's own setting. */
   leavesOutFile: (key: string) => boolean;
   sameEntry: (left: string | undefined, right: string | undefined) => boolean;
+  /** Folders left out by their name too, unless the registry's `paths` name something in one. */
+  outputs: ReadonlySet<string>;
 }
 let boundary: SourceBoundary;
 export function handOverSourceBoundary(tables: SourceBoundary): void {
   boundary = tables;
+}
+
+/**
+ * Why today's walk leaves a folder out of the one that holds the entries
+ * `names`: a tool's own by its name alone, which nothing brings back; a build's
+ * output, or what a package manager fills beside its manifest, which the
+ * registry's `paths` can; null where it leaves it in.
+ */
+export function leftOutAmong(names: readonly string[]): (name: string) => "a tool's own" | "a build's output" | "a package manager's" | null {
+  const { names: always, outputs, rows, dotnetOutputs, dotnetProject } = boundary;
+  const filled = new Set(names.flatMap((name) => [...rows.get(name) ?? []]));
+  const dotnet = names.some((name) => dotnetProject.test(name));
+  return (name) => always.has(name) ? "a tool's own"
+    : outputs.has(name) || (dotnet && dotnetOutputs.has(name)) ? "a build's output"
+      : filled.has(name) ? "a package manager's" : null;
 }
 
 // The `paths` of each registry a walk of this process read, by that file's own
@@ -120,12 +137,14 @@ function registeredUnder(paths: ReadonlySet<string>, path: string): boolean {
  * where that one cannot be told: those outputs left in 2.11.0, and a release
  * before 2.11.1 kept no whole listing with a Unit's review. NuGet's packages/ goes
  * with them: it stands in the same projects, and a Unit would else stand with its
- * bin/ in the record and be asked about for its packages/.
+ * bin/ in the record and be asked about for its packages/. `theirs` says which
+ * paths the person left out themselves since (leftOutInTheirWords).
  */
 export function listingUnderBoundary(
   recorded: Listing,
   current: Listing,
   then: () => Listing | null,
+  theirs: (key: string) => boolean = () => false,
 ): Map<string, string> {
   let whole: Listing | null | undefined;
   const was = (key: string): string | undefined => {
@@ -200,7 +219,7 @@ export function listingUnderBoundary(
   };
   const kept = new Map<string, string>();
   for (const [key, entry] of recorded) {
-    if (current.has(key) || !leavesOut(key, entry)) kept.set(key, entry);
+    if (current.has(key) || !(theirs(key) || leavesOut(key, entry))) kept.set(key, entry);
   }
   return kept;
 }
@@ -208,7 +227,8 @@ export function listingUnderBoundary(
 /**
  * Whether the value recorded with the listing `recorded` stands: `recorded`, less
  * what today's walk leaves out, is today's listing (its part under `claims`, for a
- * Unit's), and at least one path was left out, so nothing but a rule moved. The
+ * Unit's), and at least one path was left out, so nothing but a rule (or, by
+ * `theirs`, the person's own word) moved. The
  * commit of a repository inside is in the listing and in no value. Reads only.
  */
 export function listingStands(
@@ -216,6 +236,7 @@ export function listingStands(
   current: Listing,
   then: () => Listing | null,
   claims: (key: string) => boolean = () => true,
+  theirs?: (key: string) => boolean,
 ): boolean {
   let lacks = false;
   for (const key of recorded.keys()) {
@@ -225,7 +246,7 @@ export function listingStands(
     }
   }
   if (!lacks) return false;
-  const drawn = listingUnderBoundary(recorded, current, then);
+  const drawn = listingUnderBoundary(recorded, current, then, theirs);
   if (drawn.size === recorded.size) return false;
   const commit = (entry: string | undefined): boolean => entry === undefined || entry.startsWith("160000 ");
   for (const [key, entry] of drawn) {

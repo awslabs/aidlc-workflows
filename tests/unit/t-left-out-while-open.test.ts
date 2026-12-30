@@ -16,6 +16,7 @@ import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from "no
 import { join } from "node:path";
 import * as lib from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { aidlcInvocation } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import * as swarmSource from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
 import { resetAidlcEnv, seededRecordDir } from "../harness/fixtures.ts";
 import {
   approved, approvesPlan, approveUnit, asked, begins, buildUnit, built, cleanUpWorkspaces, events, firstWrite, next,
@@ -195,6 +196,36 @@ describe("a folder the person leaves out while the work is open", () => {
     saysAboutFolder(project, "leave-out", "data/notes.md");
     put(project, REGISTRY, `${JSON.stringify({ version: 1, paths: [], exclude: ["data/notes.md", "data/cache"] })}\n`);
     expect(withoutStartNote(`${next(NOW, project)}${firstWrite(project)}`)).toContain("data/cache/a.bin");
+  });
+
+  test("a row speaks for the one approval it names, given before it, while the list leaves the folder out", () => {
+    const project = approved("relaxed", { ...open, files: { ...DATA, "data/cache2/c.bin": "c\n" } });
+    const recorded = source(project).listing;
+    saysAboutFolder(project, "leave-out", "data/cache");
+    const current = source(project).listing;
+    const rows = lib.readAuditShardEvents(project);
+    const given = rows.find((row) => row.event === "PLAN_APPROVAL_RECORDED");
+    const approval = { checkpoint: "plan-approval", stage: STAGE, unit: null, given } as const;
+    const without = (approvalOf: Parameters<typeof swarmSource.leftOutInTheirWords>[1], of = rows): string[] =>
+      [...recorded.keys()].filter(swarmSource.leftOutInTheirWords(project, approvalOf, of, recorded, current)).map((key) => key.slice(1)).sort();
+    const changed = (from: string | RegExp, to: string): typeof rows =>
+      rows.map((row) => row.event === "CHANGE_ACCEPTED" ? { ...row, block: row.block.replace(from, to) } : row);
+    expect(without(approval)).toEqual(["data/cache/a.bin", "data/cache/b.bin"]);
+    // A folder beside it whose name begins the same, left out by hand: data/cache does not speak for it.
+    put(project, REGISTRY, `${JSON.stringify({ version: 1, exclude: ["data/cache", "data/cache2"] })}\n`);
+    current.delete("\0data/cache2/c.bin");
+    expect(without(approval)).toEqual(["data/cache/a.bin", "data/cache/b.bin"]);
+    expect(without({ ...approval, checkpoint: "construction-unit" })).toEqual([]);
+    expect(without({ ...approval, stage: "build-and-test" })).toEqual([]);
+    expect(without({ ...approval, unit: "alpha" })).toEqual([]);
+    // Given again since, over the files as they were then.
+    expect(without({ ...approval, given: rows.at(-1) })).toEqual([]);
+    // A record cut short, or an approval by "build it anyway", which has a row of another kind: the files are named as any change is.
+    expect(without({ ...approval, given: undefined })).toEqual([]);
+    expect(without(approval, changed(/\*\*Message Id\*\*: .*\n/, ""))).toEqual([]);
+    expect(without(approval, changed("**Changed**: data/cache", "**Changed**: data/cach"))).toEqual([]);
+    put(project, REGISTRY, `${JSON.stringify({ version: 1, exclude: ["docs"] })}\n`);
+    expect(without(approval)).toEqual([]);
   });
 
   // Where the plan question or a review stands, the hooks read each command before it runs.

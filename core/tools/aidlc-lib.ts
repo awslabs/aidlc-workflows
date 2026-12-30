@@ -21380,6 +21380,7 @@ handOverSourceBoundary({
     return sourceFingerprintHardExcludedFile(basename(path)) || (separator <= 0 && aidlcRootSettingsExcluded(path, true));
   },
   sameEntry: sourceListingEntriesEqual,
+  outputs: SOURCE_FINGERPRINT_CONDITIONAL_DIRS,
 });
 
 // The size of the code a repository folder holds, by git's own count: the lines

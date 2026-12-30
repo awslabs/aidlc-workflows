@@ -192,10 +192,11 @@ import {
   CEREMONY_ENV,
   resolveProjectFlag,
   readWorkspaceSourceSnapshot,
-  recordedSourceListingUnderCurrentBoundary,
+  readStateFile,
   removeField,
 } from "./aidlc-lib.ts";
-import { swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
+import { leftOutInTheirWords, swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
+import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
 import { CHECK_GLOSS } from "./aidlc-guard-fences.ts";
 import { withoutLearnedDate } from "./aidlc-learned-date.ts";
@@ -527,6 +528,18 @@ function onlyAidlcFilesMovedSinceApproval(
   return approval !== undefined && attemptEventDefinitelyBefore(since.since, approval);
 }
 
+/**
+ * The Units (null: the stage as a whole) whose plan may be built now, while Code
+ * Generation is open: approved, or built with plan approval off.
+ */
+export function plansInForce(projectDir: string, rows: readonly AuditShardEvent[]): (string | null)[] {
+  const stage = parseCheckboxes(readStateFile(projectDir)).find((line) => line.slug === CODE_GENERATION_STAGE);
+  if (stage === undefined || stage.state === "completed" || stage.state === "skipped") return [];
+  const units = rows.filter((row) => row.event === "PLAN_APPROVAL_RECORDED" || row.event === "PLAN_APPROVAL_SKIPPED")
+    .map((row) => auditBlockField(row.block, "Unit"));
+  return [...new Set(units)].filter((unit) => codeGenerationExecutionAllowed(projectDir, { unit }));
+}
+
 // The row that recorded the approval (or the skipped one) of the plan a receipt names.
 function approvalRowOf(rows: readonly AuditShardEvent[], receipt: PlanApprovalRuntimeReceipt): AuditShardEvent | undefined {
   return sortAttemptEvents(rows.filter((row) =>
@@ -538,7 +551,8 @@ function approvalRowOf(rows: readonly AuditShardEvent[], receipt: PlanApprovalRu
 // The listing kept for the source the person approved, under the current
 // boundary, with each repo that joined the work since that approval as it was
 // when it joined (withRepoBaselineAdditions, from the approval's row); as kept
-// when a joined repo's snapshot is not on this machine. Null when none was kept.
+// when a joined repo's snapshot is not on this machine. A folder the person left
+// out themselves since is not in it. Null when none was kept.
 function approvedSourceListing(
   projectDir: string,
   receipt: PlanApprovalRuntimeReceipt,
@@ -547,10 +561,14 @@ function approvedSourceListing(
   const recorded = readWorkspaceSourceSnapshot(projectDir, CODE_GENERATION_STAGE, receipt.certifiedSourceSha256);
   if (recorded === null) return null;
   const rows = readAuditShardEvents(projectDir);
+  const given = approvalRowOf(rows, receipt);
   const joined = withRepoBaselineAdditions(
-    projectDir, CODE_GENERATION_STAGE, { state: "ready", listing: recorded }, rows, approvalRowOf(rows, receipt) ?? null,
+    projectDir, CODE_GENERATION_STAGE, { state: "ready", listing: recorded }, rows, given ?? null,
   );
-  return recordedSourceListingUnderCurrentBoundary(joined.state === "ready" ? joined.listing : recorded, current.listing);
+  const listing = joined.state === "ready" ? joined.listing : recorded;
+  return listingUnderBoundary(listing, current.listing, () => listing, leftOutInTheirWords(projectDir, {
+    checkpoint: "plan-approval", stage: CODE_GENERATION_STAGE, unit: auditBlockField(given?.block ?? "", "Unit"), given,
+  }, rows, listing, current.listing));
 }
 
 /** Keep the listing behind the current fingerprint so a later drift can name paths. */

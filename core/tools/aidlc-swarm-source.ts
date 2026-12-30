@@ -13,7 +13,8 @@
 //
 // It also answers whether a value recorded before a folder left the source
 // still counts (standsByKeptListing for the project's, unitSourceStands for a
-// Unit's): it does where the listing kept with it shows that only a rule moved.
+// Unit's): it does where the listing kept with it shows that only a rule moved,
+// or a folder the person left out themselves since (leftOutInTheirWords).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync } from "node:fs";
@@ -22,6 +23,7 @@ import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { listingStands, namesPathOutside } from "./aidlc-source-output-tree.ts";
 import {
   type AuditShardEvent,
+  type ChangeCheckpoint,
   type ReviewRequestBinding,
   type SourceClaimModel,
   type WorkspaceSourceListing,
@@ -47,6 +49,9 @@ import {
   readWorkspaceSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
+  registryExcludedSourceKeys,
+  renderChangedPaths,
+  renderSourcePathKeys,
   repoDir,
   resolveGuardPolicy,
   sortAttemptEvents,
@@ -538,8 +543,42 @@ export function unitSourceStands(
   current: ReadonlyMap<string, string>,
   claims: SourceClaimModel,
   then: () => ReadonlyMap<string, string> | null,
+  theirs?: (key: string) => boolean,
 ): boolean {
-  return listingStands(files, current, then, (key) => sourceClaimCovers(key, claims));
+  return listingStands(files, current, then, (key) => sourceClaimCovers(key, claims), theirs);
+}
+
+/**
+ * Which paths of a listing kept with one approval are no change to it because
+ * the person said since that their folder is not their code. A CHANGE_ACCEPTED
+ * row says so (aidlc-source-list.ts writes it): it names that approval, the
+ * message they said it in and the folder, and the list has to leave the folder
+ * out still. An entry someone wrote into the list by hand has no such row, so
+ * its files are named as any other change is. A row speaks for no other approval,
+ * and where the row that gave this one is not found (`given`) none speaks for it.
+ * No other row at these two checkpoints carries a message; one that comes to
+ * could speak only for paths under its own Changed that the list leaves out.
+ */
+export function leftOutInTheirWords(
+  projectDir: string,
+  approval: { checkpoint: ChangeCheckpoint; stage: string; unit: string | null; given: AuditShardEvent | null | undefined },
+  rows: readonly AuditShardEvent[],
+  recorded: ReadonlyMap<string, string>,
+  current: ReadonlyMap<string, string>,
+): (key: string) => boolean {
+  const { checkpoint, stage, unit, given } = approval;
+  const folders = !given ? [] : rows.filter((row) =>
+    row.event === "CHANGE_ACCEPTED" && auditBlockField(row.block, "Message Id") !== null &&
+    auditBlockField(row.block, "Checkpoint") === checkpoint && auditBlockField(row.block, "Stage") === stage &&
+    (auditBlockField(row.block, "Unit") ?? null) === unit && attemptEventDefinitelyBefore(given, row),
+  ).map((row) => auditBlockField(row.block, "Changed") as string);
+  if (folders.length === 0) return () => false;
+  const left = registryExcludedSourceKeys(projectDir, [...recorded.keys()].filter((key) => !current.has(key)));
+  return (key) => {
+    if (!left.has(key)) return false;
+    const path = renderChangedPaths(renderSourcePathKeys([key]));
+    return folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
+  };
 }
 
 /**
