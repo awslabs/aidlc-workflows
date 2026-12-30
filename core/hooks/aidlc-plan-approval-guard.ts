@@ -153,7 +153,6 @@ import {
   resolveBoltDag,
   runStateContent,
   resolveProjectFlag,
-  resolveReviewClass,
   resolveProjectDirFromHook,
   jumpClaimSha256,
   nextStageClaimSha256,
@@ -1215,13 +1214,13 @@ function besideTheBuild(projectDir: string, mutation: MutationIntent, planPaths:
 // Whether a review of the target waits for its verdict; false where that cannot
 // be read, so the build starts as ever. Asked last, since it walks the record.
 // `sourceState: null`: the answer needs no walk of the project's source.
+// `reviewClass`: any but `none` reads the same requests, and with reviews off for
+// the work the person may still ask for one, so the work's own is not asked.
 function reviewWaits(projectDir: string, state: string, unit: string | null): boolean {
   try {
     const stage = findStageBySlug(GUARDED_STAGE);
-    if (!stage?.reviewer) return false;
-    const reviewClass = resolveReviewClass(stage.review_class ?? "adversarial", getField(state, "Scope") ?? "", state);
-    return reviewClass !== "none" &&
-      freshReviewReceipts(projectDir, state, stage, { reviewClass, sourceState: null }).awaitingVerdict?.has(unit ?? "") === true;
+    return !!stage?.reviewer &&
+      freshReviewReceipts(projectDir, state, stage, { reviewClass: "adversarial", sourceState: null }).awaitingVerdict?.has(unit ?? "") === true;
   } catch {
     return false;
   }
