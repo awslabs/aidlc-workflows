@@ -678,9 +678,10 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
         ? readPlanApprovalReceipt(projectDir, { targetId, runFloor, fingerprint })
         : null;
       const recorded = receipt === null ? null : readWorkspaceSourceSnapshot(projectDir, STAGE, receipt.plannedSourceSha256);
-      start = recorded === null ? null : recordedSourceListingUnderCurrentBoundary(recorded, current.listing);
+      start = recorded;
     }
     if (start === null) return null;
+    start = recordedSourceListingUnderCurrentBoundary(start, current.listing);
     const joined = withRepoBaselineAdditions(projectDir, STAGE, { state: "ready", listing: start }, events, last);
     if (joined.state !== "ready") return null;
     // The plans approved since this stage started: what they name is their build.

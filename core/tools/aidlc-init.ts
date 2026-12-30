@@ -83,6 +83,7 @@ import {
   copyStartsWithout,
   rootBlockPath,
   rootIntegrationTarget,
+  sameLinesInAnyOrder,
   sha256Bytes,
   sha256File,
   sha256FileMatching,
@@ -11070,6 +11071,18 @@ function planRootIntegrations(
             shipped = unionBlocks(contributors);
             merged = mergeBlock(integration.path, current, shipped, marker, legacyWholeFileHashes, recordedHashes);
           }
+        }
+      }
+      // The very lines config would write, in another order, are what another
+      // harness's config left there for a teammate: the part stays as it is and
+      // is recorded as it stands, or two clones would refuse or rewrite each
+      // other's order in turn. Not .gitattributes, where the last matching line wins.
+      if (!force && integration.path === ".gitignore") {
+        const standing = markedPart(integration.path, current, marker)?.block;
+        const planned = markedPart(integration.path, merged.value as string, marker)?.block;
+        if (standing && planned && sameLinesInAnyOrder(standing, planned)) {
+          const hash = recordedHashes.find((known) => known === merged.currentHash) ?? sha256Lf(standing);
+          merged = { ...merged, value: current, currentHash: hash, nextHash: hash };
         }
       }
       if (missingCopy && !force && merged.value !== current) {
