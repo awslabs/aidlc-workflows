@@ -1873,7 +1873,7 @@ function routedPlanApproval(projectDir: string, directive: Directive): Directive
     const when = asking.length > 0 && asking.every((state) => state.approvedBefore) ? "approved" : "ask";
     const ahead = (): string | null => restartAheadLine(projectDir, directive.kind === "invoke-swarm");
     const stopped = new PlanApprovalUnbindableError(projectDir, { when, units, ahead });
-    const refusal: Directive = { kind: "error", message: stopped.message };
+    const refusal: Directive = { kind: "error", message: stopped.message, ...(stopped.onYes === undefined ? {} : { offer_note: stopped.onYes }) };
     if (stopped.offersBuildAnyway) planApprovalOverrideOffers.add(refusal);
     return refusal;
   }

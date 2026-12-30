@@ -7,9 +7,10 @@
 // Where a person is there, AI-DLC offers to leave the folder out and they
 // decide. A run nobody attends has nobody to ask: `atHand` is the one fork.
 // aidlc-lib.ts imports this module, so nothing here may import it back; what a
-// line needs from there (the command, the folder's size) is handed in.
+// line needs from there (the folder's size, why the look stopped) is handed in.
 
 import { humanTurnMintAllowed } from "./aidlc-git-name.ts";
+import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 
 /** Somebody is there who can say whether a folder is their code. */
 const atHand = humanTurnMintAllowed;
@@ -18,6 +19,41 @@ export const PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY =
   "Repair the source boundary: add the offending path to the exclude list in " +
   ".aidlc-source-paths.json, declare real source under an excluded directory in its " +
   "paths list, or remove the broken symlink; then run next.";
+
+const MANY = "there are more of them than AI-DLC can check (250,000 files and folders or 4 GB)";
+/** The sizes a look at the project stops at, each with what is counted for it. */
+export const SIZES: Partial<Record<string, { kind: "files" | "folders" | "links" | "bytes"; said: string }>> = {
+  "budget-files": { kind: "files", said: MANY },
+  "budget-entries": { kind: "files", said: MANY },
+  "budget-bytes": { kind: "bytes", said: MANY },
+  "budget-directories": { kind: "folders", said: "there are more folders than AI-DLC can check (100,000)" },
+  "budget-symlinks": { kind: "links", said: "there are more links than AI-DLC can check (100,000)" },
+};
+/** The other reasons it stops for that leaving the path out mends; the path is said after them. */
+export const OTHERS: Partial<Record<string, string>> = {
+  "source-only-budget": "a link in the project leads to more files than AI-DLC can check there (10,000 files or 64 MB)",
+  unreadable: "one of them can't be read",
+  "symlink-loop": "a link in the project leads in a circle",
+};
+
+/** The command that leaves a path out, once the person said that it is not their code. */
+export function leaveOutCommand(path: string): string {
+  return aidlcDispatcherInvocation(`source leave-out ${path} --message <id>`);
+}
+
+// How the lines here, and the offers of aidlc-source-offer.ts, end where they
+// offer to leave a path out.
+const OFFERED = ["I can leave it out", "I'll leave it out", "say so and I'll do it", "leave it out on the person's word", "leave it out if the person says"];
+/**
+ * The agent's step for a line that offers it, sent beside the line and never in
+ * it (`offer_note`), so that a yes does not rest on what the agent remembers of
+ * its skill. Null where `said` offers nothing.
+ */
+export function offerStep(said: string): string | null {
+  return !OFFERED.some((words) => said.includes(words)) ? null
+    : `When the person says that what is named here is not their code, run \`${leaveOutCommand("<path>")}\` with the message they said it in, ` +
+      "the path in quotes where it holds a space, once for each path they name; say to them the line it prints, then run next.";
+}
 
 /** What leaving a path out would mend (aidlc-source-offer.ts finds it). */
 export interface Unread {
@@ -105,12 +141,11 @@ export interface UnreadReview {
   unreadNow: boolean;
 }
 
-/** The reasons a look at the project stops for that leaving a path out mends. */
-const MENDED = new Set([
-  "budget-files", "budget-entries", "budget-bytes", "budget-directories", "budget-symlinks", "source-only-budget", "unreadable", "symlink-loop",
-]);
-export function leavingOutMends(failure: { code: string; path?: string } | null): boolean {
-  return failure !== null && MENDED.has(failure.code) && ![undefined, ".", ".aidlc-source-paths.json"].includes(failure.path);
+/** Why a look at the project stopped (lastWorkspaceSourceFailure, aidlc-lib.ts), as far as a line needs it. */
+type StoppedLook = { code: string; path?: string; repo?: string } | null;
+/** Whether leaving a path out mends that. */
+export function leavingOutMends(failure: StoppedLook): boolean {
+  return failure !== null && (failure.code in SIZES || failure.code in OTHERS) && ![undefined, ".", ".aidlc-source-paths.json"].includes(failure.path);
 }
 
 /** A stage already approved whose files cannot be read: the way on. `jump` is what the person types to redo it, `cost` what that costs. */
@@ -135,6 +170,11 @@ export interface UnreadStageEnd extends UnreadReview {
   checkout: { name: string; command: string } | null;
   /** What follows the repair, from the rest of its sentence on. */
   then: string;
+}
+export function unreadStageEnd(failure: StoppedLook, then: string, unattended: boolean): UnreadStageEnd {
+  const checkout = failure?.repo?.endsWith("@checkout")
+    ? { name: failure.repo, command: aidlcDispatcherInvocation("intent remove-checkout <its path>") } : null;
+  return { checkout, then, unattended, unreadNow: leavingOutMends(failure) };
 }
 /** What to do there. */
 export function unreadBoundaryStep({ checkout, then, unattended, unreadNow }: UnreadStageEnd): string {

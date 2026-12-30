@@ -3217,11 +3217,14 @@ Writes the `exclude` list of `.aidlc-source-paths.json` on the person's word
 (`engine source leave-out|keep <path> --message <id>`): the one writer of a file
 the source walk alone reads. It changes that entry in the text as it stands, so
 the team's other entries, unknown keys, indent and line endings stay. Where a plan
-or a Unit is approved, `leave-out` also records the folder for that approval
+is approved, or a Unit is approved where no review checks its stage again, `leave-out`
+also records the folder for that approval
 ([State Machine](12-state-machine.md) says how it counts). What
 AI-DLC offers to leave out, and why, is worked out in `aidlc-source-offer.ts`
 (the reason the walk stopped for, and where that was a size, the folder most of it
-is in), and the lines are said by `aidlc-source-words.ts`.
+is in), and the lines are said by `aidlc-source-words.ts`. Every line that offers it
+goes out with the assistant's step on a yes beside it, in `offer_note`: on an engine step, a
+refusal's error line, `testing-posture begin` and `swarm prepare` alike (`offerStep`).
 
 ### `aidlc-learnings.ts` — Learning-gate tool
 

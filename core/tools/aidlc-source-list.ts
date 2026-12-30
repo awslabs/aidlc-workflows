@@ -38,18 +38,24 @@ import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pend
 import { unitsHeldByApproval } from "./aidlc-construction-checkpoints.ts";
 import { errorMessage, withAuditLock, writeBufferAtomic } from "./aidlc-locks.ts";
 import { proveMessage, requestMessageStep } from "./aidlc-message-store.ts";
-import { leftOutAmong } from "./aidlc-source-output-tree.ts";
+import { leftOutAmong, listedPath } from "./aidlc-source-output-tree.ts";
 import { aidlcDispatcherInvocation, inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import { plansInForce } from "./aidlc-testing-posture.ts";
 import { repoDir } from "./aidlc-workspace-manifest.ts";
 
 const LIST = ".aidlc-source-paths.json";
 
-/** Said to whoever runs the command, which then exits 1. */
-class NotWritten extends Error {}
-function stop(line: string): never {
-  throw new NotWritten(line);
+/** Said to whoever runs the command, which then exits 1. `onYes`: the agent's step where the line asks the person. */
+class NotWritten extends Error {
+  constructor(line: string, readonly onYes?: string) {
+    super(line);
+  }
 }
+function stop(line: string, onYes?: string): never {
+  throw new NotWritten(line, onYes);
+}
+/** What it prints: the line, and apart from it the agent's step, which the person is not shown. */
+const printed = (line: string, onYes?: string): string => `${line}\n${onYes === undefined ? "" : `${JSON.stringify({ offer_note: onYes })}\n`}`;
 
 // ---- The list's text --------------------------------------------------------
 
@@ -120,7 +126,7 @@ function withoutEntry(text: string, entry: string): string {
   for (;;) {
     const { value } = excludeOf(text);
     const items = value !== null && text[value.start] === "[" ? partsOf(text, value.start) : [];
-    const at = items.findIndex((item) => asListed(JSON.parse(text.slice(item.start, item.end)) as string) === entry);
+    const at = items.findIndex((item) => listedPath(JSON.parse(text.slice(item.start, item.end)) as string) === entry);
     if (value === null || at === -1) return text;
     const from = at > 0 ? items[at - 1].end : items.length > 1 ? items[0].start : value.start + 1;
     const to = at > 0 ? items[at].end : items.length > 1 ? items[1].start : value.end - 1;
@@ -128,8 +134,6 @@ function withoutEntry(text: string, entry: string): string {
   }
 }
 
-/** An entry as its reader takes it. */
-const asListed = (raw: string): string => raw.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
 const covers = (entry: string, path: string): boolean => path === entry || path.startsWith(`${entry}/`);
 
 // ---- What they mean, on the disk --------------------------------------------
@@ -178,12 +182,12 @@ function realOf(path: string): string {
 // A whole repo or checkout can be taken out of the work instead, by the command
 // that does it; null for the work's only repo, which that command keeps but
 // where the project's own folder can take its place (handleIntentRepos).
-function wholeOf(shown: string, instead: "remove-repo" | "remove-checkout" | null): string {
-  if (shown === "") return "I can't leave out the whole project.";
+function wholeOf(shown: string, instead: "remove-repo" | "remove-checkout" | null): never {
+  if (shown === "") stop("I can't leave out the whole project.");
   const line = `I can't leave out the whole of ${inertPath(shown)}.`;
-  return instead === null ? line
-    : `${line} If ${inertPath(shown)} is not part of this work, tell me and I'll take it out of the work.\n` +
-      `On a yes run \`${aidlcDispatcherInvocation(`intent ${instead} ${quoteCommandArgument(shown)}`)}\`, then run next.`;
+  if (instead === null) stop(line);
+  stop(`${line} If ${inertPath(shown)} is not part of this work, tell me and I'll take it out of the work.`,
+    `On a yes run \`${aidlcDispatcherInvocation(`intent ${instead} ${quoteCommandArgument(shown)}`)}\`, then run next.`);
 }
 
 function named(project: string, said: string, verb: Verb): Named {
@@ -198,7 +202,7 @@ function named(project: string, said: string, verb: Verb): Named {
   const checkouts = readRecordedSourceCheckouts(projectDir);
   const repos = intentRepos(projectDir);
   const place = (root: string, path: string, repo: string, prefix = "", shownRoot = repo): Named => {
-    if (path === "" && verb === "leave-out") stop(wholeOf(shownRoot, prefix !== "" ? "remove-checkout" : repos.length > 1 ? "remove-repo" : null));
+    if (path === "" && verb === "leave-out") wholeOf(shownRoot, prefix !== "" ? "remove-checkout" : repos.length > 1 ? "remove-repo" : null);
     const real = asOnDisk(root, path);
     const at = real ?? path;
     return {
@@ -258,28 +262,46 @@ function readList(at: Named, file: string, verb: Verb): { text: string | null; p
 }
 
 type Verb = "leave-out" | "keep";
+/** One line for the person; `onYes` where it asks them. */
+interface Answer { line: string; wrote: boolean; onYes?: string }
+const keepsOnYes = (path: string, more = ""): string =>
+  `On a yes run \`${aidlcDispatcherInvocation(`source keep ${path} --message <id>`)}\`${more} with the message they said it in, then run next.`;
 
 // All of a repo, a checkout or the project is to be checked again: what the lists
 // in it leave out is named, all of it and as the command takes it on a yes, and
 // asked about, as the lists are the team's.
-function wholeAgain(projectDir: string, at: Named): string {
+function wholeAgain(projectDir: string, at: Named): Answer {
   const own = resolve(projectDir);
   const project = at.root === own;
   const inside = project ? [...intentRepos(projectDir), ...readRecordedSourceCheckouts(projectDir).map(({ path }) => path)] : [];
   const roots = new Map([at, ...inside.map((said) => named(projectDir, said, "keep"))].map((each) => [each.root, each]));
+  let byItself = false;
   const left = [...roots.values()].flatMap((each) => {
     const { paths, excludes } = readList(each, sourceKeyRegistryFiles(projectDir, [`${each.key}${LIST}`])[0] ?? LIST, "keep");
-    return excludes.filter((entry) => !paths.some((path) => covers(path, entry))).sort()
-      .map((entry) => `${each.root === own ? "" : `${each.shown}/`}${inertPath(entry)}`);
+    return excludes.filter((entry) => {
+      if (paths.some((path) => covers(path, entry))) return false;
+      // With its entry gone AI-DLC would still leave it out, so there is nothing to ask.
+      const still = leftOutByAidlc({ root: each.root, path: entry }, paths) !== null;
+      byItself ||= still;
+      return !still;
+    }).sort().map((entry) => ({ path: `${each.root === own ? "" : `${each.shown}/`}${entry}`, said: `${each.root === own ? "" : `${each.shown}/`}${inertPath(entry)}` }));
   });
-  if (left.length === 0) return `${project ? "The whole project" : at.shown} is checked already.`;
-  const [which, are, them] = left.length === 1 ? [left[0], "is", "it"] : [`${left.slice(0, -1).join(", ")} and ${left.at(-1)}`, "are", "them"];
-  return `${which} ${are} left out. Do you want ${them} checked again?`;
+  if (left.length === 0) {
+    return { line: `Nothing ${project ? "" : `in ${at.shown} `}is left out by the list${byItself ? " but what AI-DLC leaves out by itself" : ""}.`, wrote: false };
+  }
+  const names = left.map(({ said }) => said);
+  const [which, are, them] = left.length === 1 ? [names[0], "is", "it"] : [`${names.slice(0, -1).join(", ")} and ${names.at(-1)}`, "are", "them"];
+  return {
+    line: `${which} ${are} left out. Do you want ${them} checked again?`,
+    wrote: false,
+    onYes: left.length === 1 ? keepsOnYes(quoteCommandArgument(left[0].path))
+      : keepsOnYes("<path>", " once for each path the question names, in quotes where it holds a space,"),
+  };
 }
 
 /** Writes what they said into the list; the one line for the person. */
-function change(projectDir: string, verb: Verb, at: Named): { line: string; wrote: boolean } {
-  if (at.path === "") return { line: wholeAgain(projectDir, at), wrote: false };
+function change(projectDir: string, verb: Verb, at: Named): Answer {
+  if (at.path === "") return wholeAgain(projectDir, at);
   const file = sourceKeyRegistryFiles(projectDir, [at.key])[0] ?? LIST;
   const { shown } = at;
   const { text, paths, excludes } = readList(at, file, verb);
@@ -290,20 +312,21 @@ function change(projectDir: string, verb: Verb, at: Named): { line: string; wrot
   }
   const wider = excludes.find((entry) => entry !== at.path && covers(entry, at.path));
   const above = paths.find((entry) => covers(entry, at.path));
-  const unchanged = (line: string) => ({ line, wrote: false });
+  const unchanged = (line: string, onYes?: string): Answer => ({ line, wrote: false, onYes });
   let next: string;
+  // What an entry gone from the list does not change.
+  const by = verb === "keep" ? leftOutByAidlc(at, paths) : null;
+  const byItself = by === null ? null
+    : by.kind === "a tool's own" ? `${shown} is not checked: AI-DLC never checks a tool's own folder such as ${by.name}.`
+      : `${shown} is not checked: AI-DLC leaves ${by.kind === "a build's output" ? "a build's output" : "a package manager's folder"} out by itself. ` +
+        `Code in it is checked once the paths list in ${file} names it.`;
   if (verb === "keep") {
     if (wider !== undefined && above === undefined) {
-      const all = shown.slice(0, shown.length - at.path.length) + inertPath(wider);
-      return unchanged(`${shown} is left out because the list names ${all}. Do you want all of ${all} checked again?`);
+      const root = shown.slice(0, shown.length - at.path.length);
+      const all = root + inertPath(wider);
+      return unchanged(`${shown} is left out because the list names ${all}. Do you want all of ${all} checked again?`, keepsOnYes(quoteCommandArgument(root + wider)));
     }
-    if (!own) {
-      const by = leftOutByAidlc(at, paths);
-      return unchanged(by === null ? `${shown} is checked already.`
-        : by.kind === "a tool's own" ? `${shown} is not checked: AI-DLC never checks a tool's own folder such as ${by.name}.`
-          : `${shown} is not checked: AI-DLC leaves ${by.kind === "a build's output" ? "a build's output" : "a package manager's folder"} out by itself. ` +
-            `Code in it is checked once the paths list in ${file} names it.`);
-    }
+    if (!own) return unchanged(byItself ?? `${shown} is checked already.`);
     next = withoutEntry(text as string, at.path);
   } else {
     if (above !== undefined) {
@@ -320,7 +343,9 @@ function change(projectDir: string, verb: Verb, at: Named): { line: string; wrot
   } catch (error) {
     stop(`I could not write ${file} (${errorMessage(error)}), so ${shown} is ${verb === "keep" ? "still left out" : "still checked"}.`);
   }
-  if (verb === "keep") return { line: `${shown} is checked again from now on. I took it out of ${file}.`, wrote: true };
+  if (verb === "keep") {
+    return { line: byItself === null ? `${shown} is checked again from now on. I took it out of ${file}.` : `I took ${shown} out of ${file}. ${byItself}`, wrote: true };
+  }
   const kept = paths.filter((entry) => entry.startsWith(`${at.path}/`)).map((entry) => shown + inertPath(entry.slice(at.path.length)));
   return {
     line: `${shown} is left out from now on: what changes in it is no longer checked or reviewed. I wrote this in ${file}` +
@@ -334,7 +359,7 @@ function change(projectDir: string, verb: Verb, at: Named): { line: string; wrot
 // The folder on the way to the path, or the path itself, that one of the walk's
 // own rules leaves out, and which kind; null where the walk goes there, or where
 // the list's `paths` name something in it, so that it is partly checked.
-function leftOutByAidlc(at: Named, paths: readonly string[]): { name: string; kind: string } | null {
+function leftOutByAidlc(at: Pick<Named, "root" | "path">, paths: readonly string[]): { name: string; kind: string } | null {
   if (paths.some((entry) => covers(at.path, entry))) return null;
   let dir = at.root;
   for (const name of at.path.split("/")) {
@@ -373,8 +398,12 @@ function carryOut(verb: Verb, args: string[]): void {
     const at = args.indexOf(name);
     return at === -1 ? undefined : args[at + 1];
   };
-  const [path] = args;
-  if (path === undefined || path.trim() === "" || path.startsWith("--")) stop(USAGE);
+  const [path, ...more] = args.filter((word, at) => !word.startsWith("--") && !["--message", "--project-dir"].includes(args[at - 1]));
+  if (path === undefined || path.trim() === "") stop(USAGE);
+  if (more.length > 0) {
+    stop(`source ${verb} takes one path, in quotes where it holds a space, and more than one word was handed over; nothing was written. ` +
+      "Run it again with the path in quotes, or once for each path they named.");
+  }
   const projectDir = resolveProjectDir(flag("--project-dir"));
   const id = flag("--message");
   if (id === undefined || id.startsWith("--")) {
@@ -386,7 +415,7 @@ function carryOut(verb: Verb, args: string[]): void {
   const held = verb === "leave-out" ? heldNow(projectDir, at) : null;
   // Two chats at once: the second reads what the first wrote.
   const said = withAuditLock(projectDir, () => change(projectDir, verb, at));
-  process.stdout.write(`${said.line}\n`);
+  process.stdout.write(printed(said.line, said.onYes));
   const now = held === null || !said.wrote ? undefined : workspaceSourceState(projectDir)?.fingerprint;
   if (held === null || now === undefined || now === held.value) return;
   recordAcceptedChanges(projectDir, held.approvals.map((approval) => ({
@@ -412,7 +441,7 @@ export function main(argv: string[]): void {
     }
   } catch (error) {
     if (!(error instanceof NotWritten)) throw error;
-    process.stderr.write(`${error.message}\n`);
+    process.stderr.write(printed(error.message, error.onYes));
     process.exitCode = 1;
   }
 }

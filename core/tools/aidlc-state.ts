@@ -320,10 +320,10 @@ import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
 import {
-  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageStartCheck, stageStartHeldLine, stageStartUncheckedLine,
+  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageEndReviews, stageStartCheck, stageStartHeldLine, stageStartUncheckedLine,
   swarmSourceChangedSince, teamGuardPolicyLock, unitsOwingReview,
 } from "./aidlc-swarm-source.ts";
-import { notSourceLine, unreadBoundaryStep } from "./aidlc-source-words.ts";
+import { notSourceLine } from "./aidlc-source-words.ts";
 import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts, withStageProgressRow } from "./aidlc-graph.ts";
 import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire } from "./aidlc-sensor-record.ts";
 import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStartBrought, HOME_LOCATION_FIELD, homeLocation, workspaceHomeLocation } from "./aidlc-unit-teams.js";
@@ -5728,27 +5728,11 @@ function verifyReviewerPrecondition(
   personCall?: PersonApproval,
   keptReview?: KeptReview,
 ): void {
-  if (!stage.reviewer) return; // stage declares no reviewer — nothing to enforce
+  const asked = stageEndReviews(pd, content, stage);
+  if (asked === null) return;
+  const { autonomousSwarm, reviewClass, perUnit } = asked;
 
-  // Interactive directives omit the reviewer when the effective class resolves
-  // to `none`; their completion path must use that same resolution or it asks
-  // for a receipt the conductor was explicitly told not to create. Autonomous
-  // swarm stages are the exception: their declared reviewer is the only
-  // pre-merge verification inside each Bolt, so caps/overrides do not silence
-  // the receipt requirement there.
-  const autonomousSwarm = isAutonomousSwarmStage(pd, content, stage);
-  const reviewClass = autonomousSwarm
-    ? stage.review_class ?? "adversarial"
-    : resolveReviewClass(
-        stage.review_class ?? "adversarial",
-        getField(content, "Scope") ?? "",
-        content,
-      );
-  if (reviewClass === "none") {
-    return;
-  }
-
-  const reviewer = stage.reviewer;
+  const reviewer = stage.reviewer as string;
 
   // The fresh-receipt scan lives in aidlc-lib.ts (freshReviewReceipts) so the
   // review-freeze PreToolUse hook and this precondition read the SAME window:
@@ -5771,9 +5755,6 @@ function verifyReviewerPrecondition(
     autonomousSwarm && stage.slug === "code-generation" && constructionCheckpointGaps(pd, content, stage)?.length === 0;
   const receipts = unchanged?.receipts ?? freshReviewReceipts(pd, content, stage, { reviewClass, batchesApproved });
   observeChangeControl(pd, content, receipts);
-  const perUnit =
-    stage.for_each === "unit-of-work" &&
-    !usesStageLevelPerUnitArtifacts(getField(content, "Scope"), content);
   // A Unit the person approved at its checkpoint as it was owes this stage no
   // recovery review either.
   const pendingRecoveryUnits = Array.from(receipts.unitPending)
@@ -6248,7 +6229,6 @@ function staleSourcePreconditionError(
       `Refusing to complete "${slug}": the reviewed source boundary could not be ` +
         "fingerprinted, so this is not evidence that application source changed. " +
         sourceBoundaryRepairStep(
-          unreadBoundaryStep,
           `, then record a fresh review by ${reviewer}. ${recoveryGuidance(pd, content, slug)}` +
             (recoverySpent && requestChangesResetIsExecutable(content, slug)
               ? " Only a human Request Changes decision resets the review attempt; do not " +

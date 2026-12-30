@@ -7,8 +7,8 @@
 // because they fire per-question / per-review, not per state transition.
 
 import { requestedUnitSourceStands, reviewedSourceMoved } from "./aidlc-swarm-source.ts";
-import { largestFoldersRead, leaveOutCommand } from "./aidlc-source-offer.ts";
-import { longReadLine } from "./aidlc-source-words.ts";
+import { largestFoldersRead } from "./aidlc-source-offer.ts";
+import { leaveOutCommand, longReadLine } from "./aidlc-source-words.ts";
 import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
 import { waveSettlesUnit } from "./aidlc-construction-checkpoints.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";

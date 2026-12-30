@@ -41,6 +41,7 @@ import {
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
 import { briefHandedByTool } from "./aidlc-testing-posture.ts";
+import { offerStep } from "./aidlc-source-words.ts";
 import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE } from "./aidlc-answer-mode.ts";
 
 // --- Public types ---
@@ -1198,6 +1199,8 @@ export type Directive = DirectivePayload & {
   stage_validity_note?: string;
   /** CHANGE_NOTICES_NOTE, beside change_notices on every kind but a rules part. */
   change_notices_note?: string;
+  /** offerStep(), beside a line that offers to leave a path out of the source checks. */
+  offer_note?: string;
 };
 
 export type ValidationResult =
@@ -1429,6 +1432,8 @@ const STAGE_VALIDITY_FIELD = "stage_validity" as const;
 const CHANGE_NOTICES_FIELD = "change_notices" as const;
 const STAGE_VALIDITY_NOTE_FIELD = "stage_validity_note" as const;
 const CHANGE_NOTICES_NOTE_FIELD = "change_notices_note" as const;
+// The agent's step on a yes, where a line for the person offers to leave a path out (offerStep).
+const OFFER_NOTE_FIELD = "offer_note" as const;
 // The commands for the person's words about the Units: at a team home, every
 // step's for the teams' Units; while who builds them can still be said, its setter.
 const BOARD_NOTE_FIELD = "board_note" as const;
@@ -1438,7 +1443,7 @@ const BOARD_NOTE_FIELD = "board_note" as const;
 function withNarration(fields: readonly string[]): readonly string[] {
   return [
     ...fields, NARRATION_FIELD, STAGE_VALIDITY_FIELD, CHANGE_NOTICES_FIELD,
-    STAGE_VALIDITY_NOTE_FIELD, CHANGE_NOTICES_NOTE_FIELD, BOARD_NOTE_FIELD,
+    STAGE_VALIDITY_NOTE_FIELD, CHANGE_NOTICES_NOTE_FIELD, OFFER_NOTE_FIELD, BOARD_NOTE_FIELD,
   ];
 }
 
@@ -2165,6 +2170,10 @@ export function withAgentNotes<T extends object>(
   if (Array.isArray(d.change_notices) && d.change_notices.length > 0) {
     notes.change_notices_note = [CHANGE_NOTICES_NOTE, ...new Set(changeNoticesFollowUps)].join(" ");
   }
+  if (d.offer_note === undefined) {
+    const step = offerStep(JSON.stringify([d.message, d.change_notices, d.question, d.choices, d.remedies, d.detail]));
+    if (step !== null) notes.offer_note = step;
+  }
   if (d.kind === "ask" && d.agent_work !== true) {
     if (!Array.isArray(d.choices)) {
       const choices = askChoices(d, invocation, logInvocation);
@@ -2337,6 +2346,7 @@ export function validateDirective(obj: unknown): ValidationResult {
     o, CHANGE_NOTICES_NOTE_FIELD,
     Array.isArray(o[CHANGE_NOTICES_FIELD]) && o[CHANGE_NOTICES_FIELD].length > 0, kind, errors,
   );
+  checkAgentNote(o, OFFER_NOTE_FIELD, true, kind, errors);
   checkAgentNote(o, "question_note", true, kind, errors);
   checkOptionalRepoFacts(o, kind, errors);
   checkAgentNote(o, "estimate_note", "repo_facts" in o, kind, errors);

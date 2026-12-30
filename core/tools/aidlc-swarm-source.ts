@@ -268,6 +268,29 @@ export function stageStartUncheckedLine(
     : null;
 }
 
+// Whether the stage's end asks for reviews, of which class, and whether for each
+// Unit: asked there (verifyReviewerPrecondition, aidlc-state.ts) and by the line
+// that says before what that end will ask (restartAheadLine). Null where it asks
+// for none. Interactive directives omit the reviewer when the effective class
+// resolves to `none`; their completion path must use that same resolution or it
+// asks for a receipt the conductor was explicitly told not to create. Autonomous
+// swarm stages are the exception: their declared reviewer is the only pre-merge
+// verification inside each Bolt, so caps/overrides do not silence the receipt
+// requirement there.
+export function stageEndReviews(
+  pd: string,
+  content: string,
+  stage: { slug: string; phase: string; mode?: string; for_each?: string; reviewer?: string; review_class?: "adversarial" | "advisory" },
+): { autonomousSwarm: boolean; reviewClass: "adversarial" | "advisory"; perUnit: boolean } | null {
+  if (!stage.reviewer) return null; // stage declares no reviewer - nothing to enforce
+  const scope = getField(content, "Scope");
+  const autonomousSwarm = isAutonomousSwarmStage(pd, content, stage);
+  const declared = stage.review_class ?? "adversarial";
+  const reviewClass = autonomousSwarm ? declared : resolveReviewClass(declared, scope ?? "", content);
+  return reviewClass === "none" ? null
+    : { autonomousSwarm, reviewClass, perUnit: stage.for_each === "unit-of-work" && !usesStageLevelPerUnitArtifacts(scope, content) };
+}
+
 // The Units whose review the stage's end asks for. A kind-pruned unit with no
 // applicable produces[] never receives a stage directive, so it cannot owe a
 // review. If every unit is vacuous, no stage-level fallback review is required.
@@ -325,16 +348,15 @@ export function restartAheadLine(pd: string, sideBySide: boolean): string | null
       if (opening.state !== "invalid" || opening.baseline !== "unbindable") return null;
       return `${ahead("before I merge the first Unit")}${teamGuardPolicyLock(pd, content) === null ? ", or to go ahead without that check" : ""}.`;
     }
-    const reviewClass = resolveReviewClass(stage.review_class ?? "adversarial", getField(content, "Scope") ?? "", content);
+    const reviews = stageEndReviews(pd, content, stage);
     const resolution = resolveBoltDag(pd);
     if (
-      !stage.reviewer || reviewClass === "none" || stage.for_each !== "unit-of-work" || resolution.state !== "ok" ||
-      usesStageLevelPerUnitArtifacts(getField(content, "Scope"), content) || unitsOwingReview(pd, content, stage, resolution).length === 0 ||
+      reviews === null || !reviews.perUnit || resolution.state !== "ok" || unitsOwingReview(pd, content, stage, resolution).length === 0 ||
       // Built side by side, the end does not ask once every Unit is back; whether they are is the end's own to tell.
-      (getField(content, "Construction Iteration")?.trim() !== "unit-major" && isAutonomousSwarmStage(pd, content, stage))
+      (reviews.autonomousSwarm && getField(content, "Construction Iteration")?.trim() !== "unit-major")
     ) return null;
     // The look that has just failed, so the project is not read to its limit again.
-    const receipts = freshReviewReceipts(pd, content, stage, { reviewClass, sourceState: null });
+    const receipts = freshReviewReceipts(pd, content, stage, { reviewClass: reviews.reviewClass, sourceState: null });
     return stageStartCheck(stage, receipts, false) === "unbindable" ? `${ahead("at its end")}.` : null;
   } catch {
     return null;

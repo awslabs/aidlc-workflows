@@ -18,9 +18,9 @@ import {
   sourceCheckoutListingRel,
   sourceFingerprintRegistry,
 } from "./aidlc-lib.ts";
-import { aidlcDispatcherInvocation, inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
+import { inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import { leftOutAmong } from "./aidlc-source-output-tree.ts";
-import type { Unread } from "./aidlc-source-words.ts";
+import { leaveOutCommand, OTHERS, SIZES, type Unread } from "./aidlc-source-words.ts";
 import { readWorkspaceRepos, repoDir } from "./aidlc-workspace-manifest.ts";
 
 const within = (folder: string, path: string): boolean => path === folder || path.startsWith(`${folder}/`);
@@ -205,30 +205,12 @@ export function largestFoldersRead(projectDir: string): string[] {
   return largest.map(({ root, path, count }) => sized(root, path, count, "files"));
 }
 
-/** The command that leaves a path out, once the person said that it is not their code. */
-export function leaveOutCommand(path: string): string {
-  return aidlcDispatcherInvocation(`source leave-out ${path} --message <id>`);
-}
-
 // ---- The offer --------------------------------------------------------------
 
 export interface UnreadSource extends Unread {
   /** The path to leave out, as the person reads it. */
   path: string;
 }
-
-const SIZES: Partial<Record<string, { kind: Kind; said: string }>> = {
-  "budget-files": { kind: "files", said: "there are more of them than AI-DLC can check (250,000 files or 4 GB)" },
-  "budget-entries": { kind: "files", said: "there are more of them than AI-DLC can check (250,000 files or 4 GB)" },
-  "budget-bytes": { kind: "bytes", said: "there are more of them than AI-DLC can check (250,000 files or 4 GB)" },
-  "budget-directories": { kind: "folders", said: "there are more folders than AI-DLC can check (100,000)" },
-  "budget-symlinks": { kind: "links", said: "there are more links than AI-DLC can check (100,000)" },
-};
-const OTHERS: Partial<Record<string, string>> = {
-  "source-only-budget": "a link in the project leads to more files than AI-DLC can check there (10,000 files or 64 MB)",
-  unreadable: "one of them can't be read",
-  "symlink-loop": "a link in the project leads in a circle",
-};
 
 /**
  * What can be offered for the look at the project that has just failed. Null
@@ -271,7 +253,7 @@ export function unreadSource(projectDir: string): UnreadSource | null {
     const named = failure.path;
     if (named === undefined || named === "." || named === ".aidlc-source-paths.json") return null;
     path = linkOn(root.dir, named) ?? named;
-    why = other as string;
+    why = `${other}: ${inertPath(root.prefix + path)}`;
     try {
       kind = lstatSync(join(root.dir, path)).isSymbolicLink() ? "link" : "path";
     } catch {
@@ -314,7 +296,7 @@ export function sizeAlone(unread: UnreadSource | null): string | null {
 /** What is said of the path itself: what a yes means, or the other way to mend it. */
 const ifNotTheirs = ({ kind }: UnreadSource): string => kind === "folder" || kind === "file"
   ? `If that ${kind} is not your code, I can leave it out; what changes in it is then no longer checked or reviewed.`
-  : "If it is not your code, I can leave it out, or you can put it right; doctor names it.";
+  : "If it is not your code, I can leave it out, or you can put it right.";
 
 /** The offer where the plan question, their approval or an approved plan needs the files: `lead` says which, `ahead` what else they should know first, `approved` that they have approved it. */
 export function planSourceOffer(lead: string, unread: UnreadSource | null, ahead: string | null, approved = false): string | null {

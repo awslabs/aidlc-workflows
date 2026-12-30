@@ -15,6 +15,11 @@ import { type Dirent, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { nugetPackagesFolders } from "./aidlc-nuget-packages.ts";
 
+/** An entry of .aidlc-source-paths.json as the walk reads it, whatever way it was written. */
+export function listedPath(entry: string): string {
+  return entry.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+}
+
 // Past this many folders the probe stops and answers as if it found a file.
 const MAX_FOLDERS = 10_000;
 

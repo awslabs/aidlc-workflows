@@ -1,5 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listedPath, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import {
   committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms, sumMovedSince,
@@ -38,7 +38,7 @@ export {
 import { KIRO_SESSION_DIR_RE, kiroChatRecordPaths } from "./aidlc-kiro-chat-record.ts";
 import { openSourceFileRecord, type SourceFileShas } from "./aidlc-source-file-record.ts";
 export { stableFileSha256 } from "./aidlc-source-file-record.ts";
-import { approvedUnreadRepair, leavingOutMends, unreadBoundaryRemedy, type UnreadStageEnd } from "./aidlc-source-words.ts";
+import { approvedUnreadRepair, leavingOutMends, unreadBoundaryRemedy, unreadBoundaryStep, unreadStageEnd } from "./aidlc-source-words.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, cpSync, type Dirent, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
@@ -22369,14 +22369,9 @@ function noteSourceFailure<T extends null | false>(
   return result;
 }
 
-// The way to repair a source boundary the walk could not finish, as `say` words
-// it (aidlc-source-words.ts): the path, or, when the walk stopped in a checkout
-// the work recorded, taking that checkout out again. `then` ends the sentence.
-export function sourceBoundaryRepairStep<T>(say: (end: UnreadStageEnd) => T, then: string, unattended: boolean): T {
-  const repo = lastSourceFailure?.repo;
-  const checkout = repo?.endsWith("@checkout")
-    ? { name: repo, command: aidlcDispatcherInvocation("intent remove-checkout <its path>") } : null;
-  return say({ checkout, then, unattended, unreadNow: leavingOutMends(lastSourceFailure) });
+// The way to repair a source boundary the walk could not finish.
+export function sourceBoundaryRepairStep(then: string, unattended: boolean): string {
+  return unreadBoundaryStep(unreadStageEnd(lastSourceFailure, then, unattended));
 }
 
 export function lastWorkspaceSourceFailure(): WorkspaceSourceFailure | null {
@@ -22541,10 +22536,7 @@ export function sourceFingerprintRegistry(
     }
     // A relative path inside the project, or null for anything else.
     const normalizedPath = (raw: unknown): string | null => {
-      const path = String(raw)
-        .replace(/\\/g, "/")
-        .replace(/^\.\/+/, "")
-        .replace(/\/+$/, "");
+      const path = listedPath(String(raw));
       return (
         path.length === 0 ||
         path.length > 4096 ||
@@ -31290,8 +31282,8 @@ export function evaluateGuardRefusal(
       });
     }
     const repair = input.attempt.sourceCoverage === "unbindable" && state !== "revising"
-      ? sourceBoundaryRepairStep(unreadBoundaryRemedy, " so the application source can be checked, then request a fresh review.",
-        input.humanAuthority.unattended)
+      ? unreadBoundaryRemedy(unreadStageEnd(lastSourceFailure, " so the application source can be checked, then request a fresh review.",
+        input.humanAuthority.unattended))
       : null;
     if (repair !== null) {
       remedies.push({

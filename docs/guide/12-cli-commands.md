@@ -3501,10 +3501,13 @@ one checked again, the assistant runs this with the message they said it in. It
 proves the message, writes or takes out that one entry under `exclude` in
 `.aidlc-source-paths.json` (the project root's, or a recorded repo's or checkout's
 own), leaves everything else in the file as it stands, and prints one line for
-them. It commits nothing, and it never writes an entry of the `paths` list, which
-wins over `exclude`. Where a plan or a Unit is approved, leaving a folder out also records
-one `CHANGE_ACCEPTED` row for that approval with the message, so the folder's files
-are no change to what they approved. A list AI-DLC cannot use is left as it is, and
+them. It takes one path at a time, in quotes where the path holds a space. Where the
+line asks them something, what the assistant runs on a yes comes in a field of its own,
+`offer_note`. It commits nothing, and it never writes an entry of the `paths` list, which
+wins over `exclude`. Where a plan is approved, or a Unit is approved where no review
+checks its stage again, leaving a folder out also records one `CHANGE_ACCEPTED` row for
+that approval with the message, so the folder's files are no change to what they
+approved. A list AI-DLC cannot use is left as it is, and
 the line says what is wrong in it.
 
 ### `aidlc engine swarm take-over` - build in this chat the Units another chat started

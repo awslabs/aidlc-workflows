@@ -200,7 +200,7 @@ import {
 import { leftOutInTheirWords, swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
 import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
 import { buildSourceOffer, planSourceOffer, sizeAlone, type UnreadSource, unreadSource } from "./aidlc-source-offer.ts";
-import { offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
+import { offerStep, offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
 export { PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY } from "./aidlc-source-words.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
 import { CHECK_GLOSS } from "./aidlc-guard-fences.ts";
@@ -400,6 +400,8 @@ export class PlanApprovalUnbindableError extends Error {
   readonly remedies: PlanApprovalRemedy[];
   /** The message offers to have the plan built all the same (notePlanApprovalOverrideOffered). */
   readonly offersBuildAnyway: boolean;
+  /** What the agent runs on their yes to leave a path out; none where that is not offered. */
+  readonly onYes: string | undefined;
   constructor(projectDir: string, { when, units, ahead }: UnreadPlans) {
     const unread = unreadSource(projectDir);
     const alone = sizeAlone(unread);
@@ -419,6 +421,7 @@ export class PlanApprovalUnbindableError extends Error {
         : `I can't ${when === "ask" ? "ask for" : "record"} the approval of the plan${many ? "s" : ""} for ${plan} yet:`,
     }));
     this.offersBuildAnyway = offersToBuildAnyway(unread, alone);
+    this.onYes = remedies[0].requiresHuman ? remedies[0].action : undefined;
     this.name = "PlanApprovalUnbindableError";
     this.remedies = remedies;
   }
@@ -7055,11 +7058,13 @@ export function main(argv: string[]): void {
       case "begin": {
         const target = targetFromArgs(argv, "begin");
         const changeNotices = beginCodeGeneration(projectDir, target);
+        const step = offerStep(changeNotices.join("\n"));
         console.log(
           JSON.stringify({
             status: "generation",
             target,
             ...(changeNotices.length > 0 ? { change_notices: changeNotices } : {}),
+            ...(step === null ? {} : { offer_note: step }),
           }),
         );
         return;
