@@ -874,6 +874,7 @@ function reviewerReceiptError(
         return { error: `worktree Plan Approval is no longer current: ${error instanceof Error ? error.message : String(error)}` };
       }
       if (delegatedBaseline !== null) {
+        delegatedBaseline = recordedSourceListingUnderCurrentBoundary(delegatedBaseline, currentListing);
         verifiedBaseListing = delegatedBaseline;
         for (const path of outside) {
           if (sourceListingEntriesEqual(currentListing.get(`\0${path}`), delegatedBaseline.get(`\0${path}`))) {
