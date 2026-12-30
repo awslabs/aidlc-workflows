@@ -2568,7 +2568,7 @@ carry `question`, `options`, and `askedAt`; pairs also carry `answer` and
 `answeredAt`. Optional `recommended` lists the choices the question's row keeps
 as `Recommended`. For an ordinary question, `log decision --recommended-options
 <positions>` selects labels by comma-separated, one-based positions in display
-order. The command also accepts legacy "(Recommended)" label suffixes when
+order. The command also accepts "(Recommended)" label suffixes when
 the flag is omitted. A row without the field lists none. Optional `unit`,
 `attemptGeneration`, and `workflow` preserve
 the interaction scope. A `DECISION_RECORDED` pairs only with a later

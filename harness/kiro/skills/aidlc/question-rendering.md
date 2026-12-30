@@ -189,7 +189,9 @@ Rules:
   and add the note that it comes after one more revision. Never count the
   rounds yourself.
 - **Bold the header**, then the prompt, then the numbered options in spec
-  order. For an ordinary stage question, keep the choice labels and order
+  order. When a question has a recommended option, list it FIRST and append
+  "(Recommended)" to its label.
+  For an ordinary stage question, keep the choice labels and order
   from `log decision`. Explain any recommendation in the conversation
   language beside the recommended option.
 - **Fresh local numbering**: start every question at `1`, independent of

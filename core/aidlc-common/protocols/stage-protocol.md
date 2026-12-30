@@ -741,8 +741,6 @@ At each logged non-gate question (Critical Compliance Checklist item 2):
 For an ordinary stage question, log the exact question and its choice labels
 in display order. Add `--recommended-options 1` if you recommend the first
 choice, or `--recommended-options 1,3` for the first and third choices.
-Explain the recommendation in the conversation language, in the option's
-description or beside its numbered line. Keep the choice label as logged.
 
 This pair is also a deterministic human-wait signal for the forwarding-loop Stop
 hook. Once `decision` succeeds for every question you are about to show, render

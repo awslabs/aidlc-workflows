@@ -169,9 +169,8 @@ reviewer, learnings, or approval steps.
   harness-neutral.)
 - **Answer capture**: the user's selection returns as the exact option label;
   record it verbatim (protocol: never summarize User Input).
-- **Ordinary stage questions**: keep the choice labels and order from
-  `log decision`. Explain any recommendation in the conversation language in
-  that option's description or beside its numbered line when using prose.
+- **Recommended option**: When a question has a recommended option, list it
+  FIRST and append "(Recommended)" to its label.
 - **Long prompts**: the question body renders at full terminal width and wraps
   gracefully (multi-line wrap verified on macOS before each release) — see
   `{{HARNESS_DIR}}/knowledge/aidlc-shared/worktree-info-schema.md` for the long-path fallback.

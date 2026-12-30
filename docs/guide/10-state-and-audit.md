@@ -246,6 +246,12 @@ keeps that choice as `Recommended`: on the question's `Decision Recorded`
 entry when the logged choices carry the mark, and on the `Question Replied`
 entry when you answer in Claude Code's or Codex's question box, beside the
 box's `Options` and your `Reply`, so you can see whether you went with it.
+The agent can also name the recommended choices by their positions in the
+list (`log decision --recommended-options`), so a question in another language
+keeps its recommendation however its mark is written: the `Decision Recorded`
+entry then keeps the choices at those positions, and the `Question Replied`
+entry takes them when the box showed that question with the same choices in
+the same order.
 `log answers` lists a logged question's `Recommended` as `recommended` beside
 its `options` and your answer. Entries written before this have no
 `Recommended`, and read as they always did.

@@ -69,6 +69,8 @@ Map the spec fields 1:1:
 | `options[].label` | option label |
 | `options[].description` | option description |
 
+- When a question has a recommended option, list it FIRST and append
+  "(Recommended)" to its label — the tool renders recommended-first natively.
 - For an ordinary stage question, keep the choice labels and order from
   `log decision`. Explain any recommendation in the conversation language in
   the recommended option's description.

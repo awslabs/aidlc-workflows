@@ -1339,7 +1339,7 @@ function handleDecision(args: string[]): void {
         indexes.some((index) => !choices[index - 1])) {
       error("--recommended-options needs comma-separated positions of offered choices, starting at 1.");
     }
-    explicitRecommendations = choices.filter((_label, index) => indexes.includes(index + 1));
+    explicitRecommendations = choices.filter((_label, index) => indexes.includes(index + 1)).map(stripRecommendedDecorator).filter(Boolean);
   }
   if (stageWaitsAtItsGate(flags, "decision")) return;
   refusePlainSummaryConfirmation(flags, "decision");

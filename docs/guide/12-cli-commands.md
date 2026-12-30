@@ -2931,6 +2931,14 @@ answer too: `log answer --request-file aidlc/.aidlc-engine/request-text/request.
 it as `next` does and removes it once the answer is taken, so a refused answer
 keeps it; it is not passed beside `--details` or `--details-file`.
 
+`log decision --recommended-options <positions>` names the choices the agent
+recommends by their positions in the choices it passes, counting from 1 (`1`,
+or `1,3` for the first and third), and the record keeps those choices in any
+language. Positions in another shape, a position no choice holds, or the flag
+on a checkpoint question are refused before anything is recorded. Without the
+flag, a choice whose label ends in "(Recommended)" is kept. Either way that
+mark is cut from the kept label.
+
 A plain `log answer` needs a reply of the person's in this chat that no
 decision has used yet, sent before or after the question was logged: which
 question it answers is the agent's reading. For a question with choices,

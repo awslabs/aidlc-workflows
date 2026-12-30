@@ -4,7 +4,7 @@
 // A question records which of its choices the agent recommended, beside its
 // choices and the answer, so a report can say whether the person followed it.
 // `log decision` records recommended labels by position. The human-turn hook
-// carries them into each matching picker reply. Legacy "(Recommended)" labels
+// carries them into each matching picker reply. "(Recommended)" labels
 // still work, and `log answers` lists `recommended` only when the row has it.
 //
 // Mechanism: function - `log decision`, `log answers` and the human-turn hook
@@ -127,7 +127,7 @@ describe("t-question-recommended-option: log decision keeps the choice the agent
     expect(field(proj, "DECISION_RECORDED", "Recommended")).toBe("toLowerCase()");
   });
 
-  test("legacy marks in a combined batch row are preserved", async () => {
+  test("marks in a combined batch row are preserved", async () => {
     const proj = requirements();
     await decision(proj, [
       "--option", "Q1: Trim the name (Recommended)", "--option", "Q1: Keep it as given",
@@ -225,6 +225,16 @@ describe("t-question-recommended-option: a question box keeps the choice it show
     await decision(proj, ["--options", "Standard,Minimal", "--recommended-options", "1"]);
     await claudeBox(proj, ["Minimal", "Custom"], "Minimal");
     expect(field(proj, "QUESTION_REPLIED", "Recommended")).toBeNull();
+  });
+
+  test("a marked label passed by its position records the choice with the mark cut, on the decision and on the box reply", async () => {
+    const proj = requirements();
+    const labels = ["Standard (Recommended)", "Minimal"];
+    await decision(proj, [...labels.flatMap((label) => ["--option", label]), "--recommended-options", "1"]);
+    expect(field(proj, "DECISION_RECORDED", "Recommended")).toBe("Standard");
+    await claudeBox(proj, labels, labels[0]);
+    expect(field(proj, "QUESTION_REPLIED", "Question Id")).not.toBeNull();
+    expect(field(proj, "QUESTION_REPLIED", "Recommended")).toBe(JSON.stringify(["Standard"]));
   });
 
   test("Claude Code: the reply row names the marked choice beside the box's choices and the pick", async () => {
