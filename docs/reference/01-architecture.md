@@ -778,7 +778,6 @@ dist/claude/.claude/
 |   +-- aidlc-product-agent/
 |   |   +-- requirements-guide.md
 |   |   +-- product-guide.md
-|   |   +-- functional-design-guide.md
 |   |   +-- requirements-elicitation.md
 |   |   +-- prioritization-frameworks.md
 |   |   +-- user-story-patterns.md
@@ -786,6 +785,8 @@ dist/claude/.claude/
 |   |   +-- corner-checklist.md
 |   +-- aidlc-architect-agent/
 |   |   +-- architecture-guide.md
+|   |   +-- functional-design-guide.md
+|   |   +-- nfr-requirements-guide.md
 |   |   +-- nfr-design-guide.md
 |   |   +-- ddd-patterns.md
 |   |   +-- architecture-patterns.md

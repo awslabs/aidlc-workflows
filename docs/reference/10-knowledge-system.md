@@ -27,7 +27,6 @@ AI-DLC uses a two-tier knowledge system that separates framework methodology fro
 +-- aidlc-product-agent/
 |   +-- requirements-guide.md
 |   +-- product-guide.md
-|   +-- functional-design-guide.md
 |   +-- requirements-elicitation.md
 |   +-- prioritization-frameworks.md
 |   +-- user-story-patterns.md
@@ -35,6 +34,8 @@ AI-DLC uses a two-tier knowledge system that separates framework methodology fro
 |   +-- corner-checklist.md
 +-- aidlc-architect-agent/
 |   +-- architecture-guide.md
+|   +-- functional-design-guide.md
+|   +-- nfr-requirements-guide.md
 |   +-- nfr-design-guide.md
 |   +-- ddd-patterns.md
 |   +-- architecture-patterns.md

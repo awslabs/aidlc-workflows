@@ -21,7 +21,7 @@ import { AIDLC_SRC } from "../harness/fixtures.ts";
 const KNOWLEDGE_DIR = join(AIDLC_SRC, "knowledge");
 
 const AGENT_COUNTS: ReadonlyArray<readonly [string, number]> = [
-  ["aidlc-architect-agent", 6],
+  ["aidlc-architect-agent", 8],
   ["aidlc-architecture-reviewer-agent", 1],
   ["aidlc-aws-platform-agent", 4],
   ["aidlc-compliance-agent", 1],
@@ -29,10 +29,10 @@ const AGENT_COUNTS: ReadonlyArray<readonly [string, number]> = [
   ["aidlc-delivery-agent", 3],
   ["aidlc-design-agent", 5],
   ["aidlc-developer-agent", 6],
-  ["aidlc-devsecops-agent", 4],
+  ["aidlc-devsecops-agent", 3],
   ["aidlc-operations-agent", 4],
   ["aidlc-pipeline-deploy-agent", 3],
-  ["aidlc-product-agent", 8],
+  ["aidlc-product-agent", 7],
   ["aidlc-product-lead-agent", 1],
   ["aidlc-quality-agent", 4],
 ];

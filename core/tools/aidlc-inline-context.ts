@@ -168,7 +168,6 @@ const SHIPPED_INLINE_KNOWLEDGE: Readonly<
   ]),
   "aidlc-product-agent": new Set([
     "corner-checklist.md",
-    "functional-design-guide.md",
     "market-research-methods.md",
     "prioritization-frameworks.md",
     "product-guide.md",
@@ -181,8 +180,10 @@ const SHIPPED_INLINE_KNOWLEDGE: Readonly<
     "architecture-guide.md",
     "architecture-patterns.md",
     "ddd-patterns.md",
+    "functional-design-guide.md",
     "nfr-design-guide.md",
     "nfr-design-patterns.md",
+    "nfr-requirements-guide.md",
   ]),
 };
 
