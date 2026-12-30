@@ -103,6 +103,7 @@ import {
   unitLifecycleSnapshot,
   unitMajorConstructionStageSlugs,
   unitSkippedUnits,
+  recordedSourceListingUnderCurrentBoundary,
   unitSourceFingerprint,
   validateUnitName,
   withAuditLock,
@@ -122,6 +123,7 @@ import {
   committedTextSha256,
 } from "./aidlc-lib.ts";
 import { unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
+import { unitSourceStands } from "./aidlc-swarm-source.ts";
 import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import type { ApprovalDecider } from "./aidlc-review-brief.ts";
 
@@ -939,7 +941,8 @@ function approvedWorkChange(
   const sourceMoved = recorded.source !== source;
   const claim = approvedListingClaim(recorded, claimed);
   const paths = !artifactMoved && sourceMoved && claim !== null && listing !== null
-    ? sourceListingChangedPaths(recorded.files!, restrictSourceListing(listing, claim))
+    ? sourceListingChangedPaths(
+      recordedSourceListingUnderCurrentBoundary(recorded.files!, listing, () => null), restrictSourceListing(listing, claim))
     : [];
   const pair = (artifactValue: string, sourceValue: string | null): string =>
     [artifactMoved ? artifactValue : null, sourceMoved ? sourceValue : null]
@@ -1211,6 +1214,7 @@ function snapshot(
       }
     }
     const ownSource = source;
+    let onlyRuleMoved = false;
     let keptFiles: WorkspaceSourceListing | null = null;
     let keptClaim: SourceClaimModel | null = null;
     const reviewClass = stage.reviewer
@@ -1263,20 +1267,22 @@ function snapshot(
       // change to this Unit's approved work: its review's binding still holds.
       // So is source the Guard Policy keeps without a compare: the reviewed
       // listing not on this machine, the Unit's list of files changed after
-      // its review, or source that cannot be read here.
+      // its review, or source that cannot be read here. And so is source where
+      // only a folder left the count since, as the receipts found.
       // Values the review recorded over raw line endings read in their current form.
       const reviewedSource = review ? currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint")) : null;
       const sourceKept = receipts.unitSourceKept.has(unit) && acceptsChanges();
       if (
         stage.workspace_requires && reviewedSource !== null && reviewedSource !== source && (
           sourceKept || (source !== null && (
-            receipts.unitSourceAttributed.has(unit) ||
+            receipts.unitSourceAttributed.has(unit) || receipts.unitRuleMoved.has(unit) ||
             (receipts.unitSourceMoved.has(unit) && acceptsChanges())
           ))
         )
       ) {
         if (source === null && listing === null) sourceKeptUnread++;
         source = reviewedSource;
+        onlyRuleMoved = receipts.unitRuleMoved.has(unit);
       }
       const reviewedArtifact = review ? currentFingerprintForm(auditBlockField(review.block, "Artifact Fingerprint")) : null;
       if (
@@ -1421,6 +1427,16 @@ function snapshot(
       // its Guard Policy accepts, keeps the approved values in the
       // fingerprint and is said once.
       const recorded = inCurrentForm(recordedEvidence?.get(slug));
+      // Work recorded before a folder left the source stands where the files kept
+      // with it show it. No whole listing of that moment is kept without a review,
+      // so a folder left out beside its manifest is compared as recorded.
+      const standing = recorded && recorded.floor === floor && recorded.source !== source && source !== null
+        ? approvedListingClaim(recorded, claimed) : null;
+      if (recorded?.files && standing && listing && unitSourceStands(recorded.files, listing, standing, () => null)) {
+        source = recorded.source;
+        keptFiles = recorded.files;
+        keptClaim = standing;
+      }
       if (
         recorded && recorded.floor === floor && artifact !== null &&
         (source !== null) === Boolean(stage.workspace_requires) &&
@@ -1435,11 +1451,12 @@ function snapshot(
         keptClaim = approvedListingClaim(recorded, claimed);
       }
     }
-    const files = source === null ? null
-      : source === ownSource && claimed && listing ? restrictSourceListing(listing, claimed.model) : keptFiles;
-    const claim = source === ownSource && claimed && listing ? claimed.model : keptClaim;
+    const asClaimed = (source === ownSource || onlyRuleMoved) && claimed && listing;
+    const files = source === null ? null : asClaimed ? restrictSourceListing(asClaimed, claimed!.model) : keptFiles;
+    const claim = asClaimed ? claimed!.model : keptClaim;
     if (files !== null && source !== null) approvedFiles.set(slug, { files, ...(claim ? { claim } : {}) });
-    approvedEvidence[slug] = files !== null && source !== null && files.size <= APPROVED_FILES_CAP
+    // The files recorded beside a value are the ones it is the sum of.
+    approvedEvidence[slug] = files !== null && source !== null && !onlyRuleMoved && files.size <= APPROVED_FILES_CAP
       ? [artifact, source, Object.fromEntries(files)]
       : [artifact, source];
     evidence.push({
