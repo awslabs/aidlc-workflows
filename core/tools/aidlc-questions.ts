@@ -71,7 +71,7 @@ export const ENGINE_ASK_TYPES: ReadonlySet<string> = new Set([
   "construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "guard-recovery", "unit-claim",
   "legacy-plan-approval-recovery", "team-handover",
   "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff",
-  "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change",
+  "unit-turned-down", "unit-lead-change", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change",
   "intent-delete",
 ]);
 

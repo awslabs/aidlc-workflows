@@ -398,7 +398,8 @@ word, is not a stale approval on any value. The lead's project's stages
 that used it are recorded as current with a
 `SHARED_INPUT_AMENDED` row, and each team building with it hears one line from
 the amendment itself, with the offer to redo a stage that used it, on
-`strict`, `relaxed` and `off` alike. Nobody is asked to approve again.
+`strict`, `relaxed` and `off` alike. A team with a change of its own in its copy
+is asked whether to compare the two instead. Nobody is asked to approve again.
 
 **How hard the fences hold.** `strict` leaves all five fences up. `relaxed` lowers plan re-approval and review freeze. `off` lowers those two plus state transition and reviewer read scope. No value lowers human presence or claimed-checkout Unit write ownership. `off` also lowers the one-writer check on a collaborator's contribution file, unless `guard.reviewer-scope` is on for this piece of work. While it is up, on Claude Code and Codex, another dispatch of the same agent cannot replace the file one dispatch wrote unless it was sent after that one finished, that one's chat ended or started again, or, while that one has still not reported back, it was sent again after a message of yours in that chat that gave no decision; `AIDLC_DISABLE_ENSEMBLE_EVIDENCE=1` turns the check off too (see [Hooks](../reference/06-hooks-and-tools.md)). A lowered fence still writes an audit row every time it lets something through. No value softens your team's blocking checks either: a check set to `blocking` stops its gate or Unit checkpoint under `strict`, `relaxed` and `off` alike, and only your Override there, or switching the checks off for the piece of work, lets the work past it.
 

@@ -52,7 +52,7 @@ import {
 } from "../harness/team-build.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { addTeamRules } from "../harness/fixtures.ts";
-import { REQUIREMENTS, notices, LEAD_CHAT, leadSays, leadsOwnChange, amendedRows, planText, receiptHere, homeCopyOf, STORE_CREDIT, amendmentsOf, fileOf } from "../harness/shared-input-change.ts";
+import { REQUIREMENTS, notices, LEAD_CHAT, leadSays, leadsOwnChange, amendedRows, planText, receiptHere, homeCopyOf, STORE_CREDIT, amendmentsOf, fileOf, besideOf, compareCounted, compareQuestion, stepAfter } from "../harness/shared-input-change.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
 afterEach(cleanupTeamBuild);
@@ -256,9 +256,7 @@ describe("a change to a shared input", () => {
     fetchRecords(alice);
     const step = next(alice);
     expect(readFileSync(copy, "utf-8")).toBe(edit);
-    expect(notices(step).join(" ")).toContain(
-      "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it and put the new version beside it, at ",
-    );
+    expect(step.question).toBe(compareQuestion(["FR2 refunds by store credit."]));
   });
 
   // A live run: the lead approved a newer version of a shared input after the
@@ -409,7 +407,7 @@ describe("a change to a shared input", () => {
     const t = firstChangeApproved();
     writeFileSync(t.bobCopy, "# Requirements for the checkout\n\nFR1 refunds.\n");
     fetchRecords(t.bob);
-    expect(notices(next(t.bob)).join(" ")).toContain("so I kept yours as you left it and put the new version beside it");
+    expect(next(t.bob).question).toBe(compareQuestion(["FR1 refunds, partial amounts too."], undefined, "checkout-ui"));
     secondChangeSent(t.bob, t.home);
     const amended = approveSecond(t.home);
     expect(amended.status, amended.out).toBe(0);
@@ -671,6 +669,30 @@ describe("a change to a shared input", () => {
     expect(said.join(" ")).not.toContain("sam changed");
   });
 
+  for (const [what, text, question] of [
+    ["the new line", "# Requirements\n\nFR1 refunds, partial amounts too.\n",
+      compareQuestion(["FR1 refunds, partial amounts too."], "The requirements changed", "checkout-ui")],
+    ["the count", "# Requirements\n\nFR1 refunds.\n\nFR2 receipts.\n\nFR3 reports.\n\nFR4 alerts.\n",
+      compareCounted(" 3 lines changed.", "The requirements changed", "checkout-ui")],
+    ["a line taken out", "# Requirements\n", compareCounted(" 1 line was taken out.", "The requirements changed", "checkout-ui")],
+  ] as const) {
+    test(`the same over a team's own edit: the question whether to compare names nobody, with ${what}`, () => {
+      const { home } = refundsTakenInClone();
+      const bob = cloneOf(home.remote, "bob");
+      expect(takeIn("web", ["checkout-ui", ...planFrom(home)], bob).status).toBe(0);
+      const intents = join(bob, "aidlc", "spaces", "web", "intents");
+      writeFileSync(join(intents, readdirSync(intents).find((name) => name.endsWith("-checkout-ui"))!, ...REQUIREMENTS.split("/")),
+        "# Requirements for the checkout\n\nFR1 refunds.\n");
+      const words = `put these requirements on the plan, ${text.length} letters`;
+      leadSays(home.dir, words);
+      const sent = leadsOwnChange(home.dir, "requirements.md", words, fileOf(home, text));
+      expect(sent.status, sent.out).toBe(0);
+      planCommitsOnTop(home, "sam", 50);
+      fetchRecords(bob);
+      expect(next(bob).question).toBe(question);
+    });
+  }
+
   // The header's 'on every Guard Policy': under strict, the stages that used
   // the changed input read as current in the team's build, so it is asked
   // nothing again.
@@ -719,12 +741,14 @@ describe("a change to a shared input", () => {
     expect(amended.status, amended.out).toBe(0);
     fetchRecords(alice);
     const beside = `${REQUIREMENTS.replace(/\.md$/, "")}.from-lead.md`;
-    const line = "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it " +
-      `and put the new version beside it, at aidlc/spaces/payments/intents/${basename(record)}/${beside}: compare the two and keep what you want.`;
-    expect(notices(next(alice))).toContain(line);
+    expect(stepAfter(alice, "alice-chat").question).toBe(compareQuestion(["FR1 refunds, partial amounts too."]));
     expect(readFileSync(copy, "utf-8")).toBe("# Requirements\n\nFR1 refunds. FR9 the payments team's own note.\n");
     expect(readFileSync(join(record, ...beside.split("/")), "utf-8")).toBe("# Requirements\n\nFR1 refunds, partial amounts too.\n");
-    expect(notices(next(alice))).not.toContain(line);
+    const goesOn = stepAfter(alice, "alice-chat", "2");
+    // Nobody asked yet whether to send that edit to the lead: that offer comes next, as before.
+    expect(goesOn.ask_type).toBe("unit-propose");
+    expect(notices(goesOn)).toContain("I'm building refunds from your copy as it is. The new text is next to it, at " +
+      `aidlc/spaces/payments/intents/${basename(record)}/${beside}.`);
     // Their result tells the lead, once, that their copy was edited on the version before.
     codeGenerated(alice, record);
     const pushed = run(UNIT, ["push"], alice);
@@ -1339,10 +1363,9 @@ describe("a change to a shared input", () => {
     expect(readFileSync(copy, "utf-8")).toBe(approved.replace(/\n/g, "\r\n"));
   });
 
-  // The text a builder kept after the no is their own edit: the lead's next change of that input is put beside it.
-  const besideOf = (copy: string) => `${copy.replace(/\.md$/, "")}.from-lead.md`;
-  const keptBeside = (shown: string) => "lead changed the requirements in the plan, and your copy has your own edits, so I kept yours as you left it and put " +
-    `the new version beside it, at ${besideOf(shown)}: compare the two and keep what you want.`;
+  // The text a builder kept after the no is their own edit: the lead's next change of that input is put beside it, and
+  // they are asked whether to compare the two.
+  const STORE_CREDIT_LINE = "FR1 refunds, by store credit too.";
   const TAKEN_IN = "lead changed the requirements in the plan; refunds uses the new version from here.";
   const TWO_RULES = `${STORE_CREDIT}\nFR2 receipts.\n`;
   function leadChanges(home: { dir: string }, text: string, dir: string) {
@@ -1355,7 +1378,7 @@ describe("a change to a shared input", () => {
 
   for (const [where, take] of [["", refundsTakenInClone], [", in a workspace with no remote", refundsTaken]] as const) {
     test(`turned down, their text put back on purpose, then the lead changes that input: theirs stays with the new version beside it, and the lead hears it${where}`, () => {
-      const { home, alice, record, copy, shown } = turnedDownInPlace(REJECTED, take);
+      const { home, alice, record, copy } = turnedDownInPlace(REJECTED, take);
       const chat = personsChat("alice-chat");
       expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).toContain(PUT_BACK);
       writeFileSync(copy, REJECTED);
@@ -1364,8 +1387,7 @@ describe("a change to a shared input", () => {
       const step = personsNext(alice, chat, "alice-chat");
       expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
       expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
-      expect(notices(step)).toContain(keptBeside(shown));
-      expect(step.ask_type).toBeUndefined();
+      expect(step.question).toBe(compareQuestion([STORE_CREDIT_LINE]));
       expect(notices(personsNext(alice, chat, "alice-chat")).join(" ")).not.toContain("changed the requirements in the plan");
       codeGenerated(alice, record);
       expect(run(UNIT, ["push"], alice).status).toBe(0);
@@ -1463,7 +1485,7 @@ describe("a change to a shared input", () => {
     expect(notices(personsNext(alice, personsChat("alice-later"), "alice-later")).join(" ")).toContain("Your copy still has the text that was turned down");
     // The lead's next change is put beside it, as with any edit of theirs.
     leadChanges(home, STORE_CREDIT, alice);
-    expect(notices(next(alice, chat))).toContain(keptBeside(relative(alice, copy).replaceAll("\\", "/")));
+    expect(next(alice, chat).question).toBe(compareQuestion([STORE_CREDIT_LINE]));
     expect(readFileSync(copy, "utf-8")).toBe(REJECTED);
     expect(readFileSync(besideOf(copy), "utf-8")).toBe(STORE_CREDIT);
   });
@@ -1550,11 +1572,26 @@ describe("a change to a shared input", () => {
       expect(readFileSync(there, "utf-8")).toBe(REJECTED);
       // The lead's next change is put beside it there too.
       leadChanges(t.home, STORE_CREDIT, laptop);
-      expect(look()).toContain(keptBeside(shown));
+      expect(next(laptop).question).toBe(compareQuestion([STORE_CREDIT_LINE]));
       expect(readFileSync(there, "utf-8")).toBe(REJECTED);
       expect(readFileSync(besideOf(there), "utf-8")).toBe(STORE_CREDIT);
     });
   }
+
+  // A limit: that computer has no note that her text was kept over the lead's, and none is made there.
+  test("a second computer that got the lead's version beside her copy with the clone: not asked whether to compare, and the copy is as it was", () => {
+    const t = turnedDownInPlace();
+    next(t.alice);
+    writeFileSync(t.copy, REJECTED);
+    leadChanges(t.home, STORE_CREDIT, t.alice);
+    expect(next(t.alice).question).toBe(compareQuestion([STORE_CREDIT_LINE]));
+    const { laptop, there } = carriedOnAtLaptop(t);
+    const step = next(laptop);
+    expect(step.ask_type).toBeUndefined();
+    expect(notices(step).join(" ")).not.toContain("changed the requirements");
+    expect(readFileSync(there, "utf-8")).toBe(REJECTED);
+    expect(readFileSync(besideOf(there), "utf-8")).toBe(STORE_CREDIT);
+  });
 
   // With no way to the record that computer cannot know the text is on it, so it asks about it: that mark is its own.
   for (const clock of ["right", "an hour slow"]) test(`turned down, a second computer offline at its first step asks about the text; back online it still never writes the copy (its clock ${clock})`, () => {

@@ -71,6 +71,7 @@ import {
   planFrom,
   planRefOf,
 } from "../harness/team-build.ts";
+import { COMPARE, leadChangesInput, MONTHLY, stepAfter, withOwnChange } from "../harness/shared-input-change.ts";
 import { hostFor } from "../harness/scope-hosts.ts";
 import { AgentStandIn, type Directive, PersonScript } from "../harness/scope-run.ts";
 
@@ -290,6 +291,18 @@ describe("a step that waits on the person, and every way on the round added, nev
     expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-propose");
     movesOn(alice, ENV, ask, choice(ask, "Put it on the record"));
   });
+
+  for (const words of ["1", "2", "what is this about?"]) {
+    test(`the lead's change of a shared input a team's own copy stands over: whether to compare, once, answered with ${words}`, () => {
+      const row = withOwnChange(refundsTakenInClone());
+      leadChangesInput(row, MONTHLY);
+      const ask = stepAfter(row.alice, "alice-chat");
+      expect(ask.ask_type, JSON.stringify(ask)).toBe(COMPARE);
+      readsAsOffers(ask);
+      const steps = [stepAfter(row.alice, "alice-chat", words), next(row.alice), stepAfter(row.alice, "alice-later")];
+      expect(steps.map((step) => step.ask_type)).toEqual([undefined, undefined, undefined]);
+    });
+  }
 
   test("the push: a repo the plan did not list goes with it; a result a rule of the lead's host refuses is not offered again in that chat", () => {
     const { hosts, alice, record } = refundsTakenInClone();

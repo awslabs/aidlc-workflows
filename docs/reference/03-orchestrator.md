@@ -1196,15 +1196,41 @@ makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
 answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
 it; an unattended run puts none), with `amend_command` for the person's words and the
 path of the proposed text (`writeProposedText`, under the record's
-`.aidlc-engine/`). In a Unit's build, a copy of an approved input that differs
-from `approved-inputs.md` and was neither sent nor answered (`changedInputs`)
-makes the step `ask_type: unit-propose` once per its text. That question's mark
+`.aidlc-engine/`). The question says one sentence more where that text is an
+earlier one of the lead's, sent over a newer one (`takesBack`).
+In a Unit's build, a copy of an approved input that differs from
+`approved-inputs.md` and was neither sent nor answered (`changedInputs`) makes
+the step `ask_type: unit-propose` once per its text. That question's mark
 (`proposeAskName`) is what a turn-down is settled from: `propose` notes it anew
 and gives the proposal its time, and the first look after the turn-down takes it
 away and, when the copy is exactly the turned-down text, writes the approved one
-back (`settleTurnedDown`). With no mark there, or one of another time (another
-computer of the builder's), the copy is never written; the same
-text there after that look is the team's own edit, so an amendment is put beside it. An amendment goes to
+back (`settleTurnedDown`), but not over the text taken last while it is kept
+over a newer one. The proposal names the text its change was made on (`taken`):
+the one taken last, or, for that very text kept over a newer one of the lead's,
+the newer one. A text that is the same as that one, or as the lead's newest, is
+no change to send. With no mark there, or one of another time (another computer
+of the builder's), the copy is never written; the same
+text there after that look is the team's own edit, so an amendment is put beside it.
+An amendment put beside a copy on this computer (`inputsKeptOverNewer`; one that
+came there with a clone does not count) makes the step
+`ask_type: unit-lead-change` once for each version of the lead's text
+(`unitLeadChangeAsk`, noted with an engine ask mark, `leadChangeAskName`), at a
+plain `next` (a resume counts as one, and so does the `next` a jump goes on
+with) of a build that is not parked where it stands (`parkedWhereItStands`),
+where the change, read by whole lines since the text the copy was made on, is
+not in the copy already (`leadChangesOverKept`, by `changeIsIn`, the check the
+push has for a turned-down text kept over a later change). Once that version has
+its mark, the question alone writes the file beside the copy. It is the step
+until a reply (`engineAskAnswered`), or until none can have been noted
+(`engineAskUnheard`: no hook ran since it was last put, the agent's turn ended
+and no turn is on the record since, or none of this chat's messages is on it).
+Then a second mark of that version (`-said`) ends it, and one line says that the
+build goes on from the copy and where the new text is, while that file is there.
+None is put while a proposal of the team for that input waits, in an unattended
+run, on a claim the build's take is not on (`takeAside`), or once the Unit is
+done, or pushed with its workflow finished. A look that only reads puts none and
+gets one already put, so the Stop hook does not send the agent on while the two
+are compared. An amendment goes to
 the Units whose stages read the input (`teamUnitStageApplies` by Unit kind). `buildClaimNotes` says each note on a
 build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
@@ -1213,6 +1239,10 @@ for the build's stages that used it, so its own validity check stays quiet and
 the line (naming who put the change on the plan, `amendedBy`, and the stage that
 used it, or the follow-up offer for a done Unit) comes from the amendment alone
 (a pushed build hears it as a fact, with no redo offer).
+The line of an amendment put beside the copy of a Unit that is not done is the
+exception: `sayBuildNotes` says it only where `leadChangesOverKept` still has
+that input, and the step that puts the question puts it in the place of that
+line.
 `completionReceiptsFromAudit` reads `SHARED_INPUT_AMENDED`
 as it reads `STAGE_DEFINITION_CHANGED`. A build whose claim was turned down (and is not done) reads as
 work under way again (`reopenTurnedDownBuild` sets `Status: Running`, so the

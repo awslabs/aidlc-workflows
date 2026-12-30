@@ -1123,13 +1123,18 @@ pushed or merged before the answer stays as it was built. If the builder pushes
 with a copy of that input that is not the same as the lead's text, the lead
 hears it once.
 
+A team that keeps the text it last took from the lead over a newer one can send
+that text too, from the computer that took it: the lead is asked as about any
+change, and told when it takes back what a newer text changed; a turn-down
+leaves that copy as it is.
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
 written with `--file <that text>`. The lead can change a shared input themselves, with no team
 proposing it: they say the change or edit their copy, their own words approve it, and the agent
 runs `amend --input <file> [--file <their text>]`; it goes on the plan as an approved change does,
-and each team building with it hears it once. When the plan and every team already have that text,
+and each team building with it hears it once, or, with a change of its own in its copy, is asked
+whether to compare the two. When the plan and every team already have that text,
 nothing is sent. An approved change is written into the lead's project's
 record with `SHARED_INPUT_AMENDED` for each stage there that used it, and goes
 onto the claim of every Unit whose stages read it; a team it did not reach is
