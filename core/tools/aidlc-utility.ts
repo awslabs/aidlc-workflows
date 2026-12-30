@@ -543,7 +543,11 @@ import {
   _resetStageGraphForTests,
   clearSessionRebindOffer,
   type AuditShardEvent,
+  attemptEventDefinitelyBefore,
+  boltSlugForUnit,
+  latestMainWorkflowStageRunFloorForProject,
   maximalAttemptEvents,
+  validateUnitName,
   idSuffix,
   lastWorkspaceSourceFailure,
   fillHookActivationText,
@@ -4463,6 +4467,15 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
   return files;
 }
 
+// A registration file's value. Claude Code runs the hooks of a settings file that
+// starts with a byte order mark, so its two are read past it. Kiro CLI refuses
+// such an agent JSON file and Codex such a hooks.json, so every other file that
+// starts with one still counts as registering nothing.
+function hostRegistrationValue(projectDir: string, path: string): unknown {
+  const claudeSettings = ["settings.json", "settings.local.json"].some((name) => path === join(projectDir, ".claude", name));
+  return claudeSettings ? readJsonFile(path) : JSON.parse(readFileSync(path, "utf-8"));
+}
+
 // The native trust row's fix. A refresh names the harness: in a project already
 // set up, `config` alone at a terminal can walk the setup choices instead of
 // refreshing. The harness named is the one config reads the project as (its
@@ -4523,7 +4536,7 @@ function copyLaunchPreloadRow(projectDir: string): DoctorCheck | null {
     const files = [...hostRegistrationFiles(projectDir, harness, name), join(projectDir, harness, "settings.local.json")];
     const older = files.some((file) => {
       try {
-        return registrationCommands(JSON.parse(readFileSync(file, "utf-8"))).some((command) =>
+        return registrationCommands(hostRegistrationValue(projectDir, file)).some((command) =>
           launch.test(command) && !/aidlc-plugin-compose\.ts|[\\/]hooks[\\/]compose\.ts/.test(command) &&
           withoutBunLaunchOptions(command) === command
         );
@@ -4735,7 +4748,7 @@ export async function collectDoctorReport(
       for (const path of trustFiles) {
         if (!existsSync(path)) continue;
         try {
-          const parsed = JSON.parse(readFileSync(path, "utf-8"));
+          const parsed = hostRegistrationValue(projectDir, path);
           const before = commands.length;
           collectCommands(parsed);
           const allowed = (parsed as {
@@ -6753,6 +6766,43 @@ export async function collectDoctorReport(
       auditBlockField(row.block, "Bolt slug") === slug));
     return frontier.length === 1 && frontier[0].event !== "WORKTREE_CREATED";
   };
+  // The error row of a merge that landed and whose clean-up failed: the worktree
+  // tool guarantees both tags.
+  const landedButNotCleaned = (block: string, slug: string): boolean =>
+    MERGE_SUCCEEDED_TAG_REGEX.test(block) && block.match(SLUG_TAG_REGEX)?.[1] === slug;
+  // A Unit built side by side whose landing is still to come: `swarm finalize`
+  // takes it out of Bolt Refs and leaves its reviewed source in the worktree. Its
+  // latest convergence decides, in the stage attempt the landing takes
+  // (convergedSourceRecord in aidlc-worktree.ts). Only a landing or a discard after
+  // that ends the wait: a Unit sent back is built and lands again. A landing is
+  // its SWARM_SOURCE_MERGED row or, where it could not write one, the error row
+  // above; never WORKTREE_MERGED, which the merge writes before it lands anything
+  // and which stays when a hook or a clash stops it.
+  const boltAwaitingLanding = (record: BoltDoctorRecord, slug: string): boolean => {
+    const ofUnit = (row: AuditShardEvent): boolean => {
+      const unit = auditBlockField(row.block, "Unit name");
+      return unit !== null && validateUnitName(unit) === null && boltSlugForUnit(unit) === slug;
+    };
+    const created = maximalAttemptEvents(record.events.filter((row) =>
+      row.event === "WORKTREE_CREATED" && auditBlockField(row.block, "Bolt slug") === slug));
+    const converged = maximalAttemptEvents(record.events.filter((row) =>
+      row.event === "SWARM_UNIT_CONVERGED" && ofUnit(row)));
+    if (created.length !== 1 || converged.length !== 1 || !attemptEventDefinitelyBefore(created[0], converged[0])) {
+      return false;
+    }
+    const stage = auditBlockField(converged[0].block, "Stage");
+    if (
+      stage === null || stage !== getField(record.state, "Current Stage")?.trim() ||
+      auditBlockField(converged[0].block, "Run floor") !==
+        latestMainWorkflowStageRunFloorForProject(projectDir, stage, false, undefined, record.events)
+    ) return false;
+    // One whose order against the convergence cannot be told counts.
+    return !record.events.some((row) =>
+      ((row.event === "SWARM_SOURCE_MERGED" && ofUnit(row)) ||
+        (row.event === "ERROR_LOGGED" && landedButNotCleaned(row.block, slug)) ||
+        (row.event === "WORKTREE_DISCARDED" && auditBlockField(row.block, "Bolt slug") === slug)) &&
+      !attemptEventDefinitelyBefore(row, converged[0]));
+  };
   // A worktree a Unit was claimed in (aidlc-worktree create, then a claim
   // there) is that Unit's checkout while the claim is live. No Bolt Refs name it
   // and no merge or discard closes it, and its local record keeps rows no
@@ -6845,6 +6895,7 @@ export async function collectDoctorReport(
     const claimedHere: string[] = [];
     const orphanActive: string[] = []; // dir present but no audit/Bolt Refs trail
     const cleanupOrphans: string[] = []; // dir present, merge succeeded, cleanup failed
+    const awaitingLanding: string[] = []; // converged, its landing still to come
 
     // Helper: did this slug get aborted via `aidlc-bolt abort` (BOLT_FAILED
     // with `Reason: aborted` from multi-failure halt-and-ask)?
@@ -6892,17 +6943,18 @@ export async function collectDoctorReport(
           claimedHere.push(name);
           continue;
         }
+        // Before the rows below, which an earlier build of the Unit or a landing
+        // that was stopped may have left.
+        if (boltAwaitingLanding(record, slug)) {
+          awaitingLanding.push(name);
+          continue;
+        }
 
         // Cleanup-orphan: a WORKTREE_MERGED landed (or ERROR_LOGGED carries
         // [merge-succeeded:<sha>] on a post-merge cleanup failure) but the
-        // directory persists. The worktree primitive guarantees the tag.
-        const errBlocks = findAllEvents(record.audit, "ERROR_LOGGED");
-        const matchesMergeSucceeded = errBlocks.some((b) => {
-          const tag = b.block.match(MERGE_SUCCEEDED_TAG_REGEX);
-          if (!tag) return false;
-          const slugTag = b.block.match(SLUG_TAG_REGEX);
-          return slugTag !== null && slugTag[1] === slug;
-        });
+        // directory persists.
+        const matchesMergeSucceeded = findAllEvents(record.audit, "ERROR_LOGGED")
+          .some((b) => landedButNotCleaned(b.block, slug));
         if (matchesMergeSucceeded || findAllEvents(record.audit, "WORKTREE_MERGED", slug).length > 0) {
           cleanupOrphans.push(name);
           continue;
@@ -6925,6 +6977,7 @@ export async function collectDoctorReport(
     } else if (pass) {
       const segments: string[] = [];
       if (activeForks.length > 0) segments.push(`${activeForks.length} active fork${activeForks.length === 1 ? "" : "s"}: ${activeForks.join(", ")}`);
+      if (awaitingLanding.length > 0) segments.push(`${awaitingLanding.length} converged, awaiting landing: ${awaitingLanding.join(", ")}`);
       if (preservedByAbort.length > 0) segments.push(`${preservedByAbort.length} preserved-by-abort (awaiting resume): ${preservedByAbort.join(", ")}`);
       if (claimedHere.length > 0) segments.push(`${claimedHere.length} holding a Unit claim: ${claimedHere.join(", ")}`);
       label = `Orphan worktrees: 0 (${segments.join(", ")})`;
@@ -7036,6 +7089,7 @@ export async function collectDoctorReport(
     const worktreesDir = join(projectDir, ".aidlc", "worktrees");
     const orphan: string[] = [];
     const observed: string[] = [];
+    const awaitingLanding: string[] = [];
 
     if (existsSync(worktreesDir)) {
       for (const entry of readdirSync(worktreesDir)) {
@@ -7057,20 +7111,25 @@ export async function collectDoctorReport(
           : worktreePath(projectDir, intentId8, slug);
         const wtStatePath = worktreeStateFilePath(wtDir, record.recordPrefix);
         if (!existsSync(wtStatePath)) continue;
+        const inUse = record.refs.includes(slug) || claimedWorktree(record, slug, wtDir);
+        if (!inUse && boltAwaitingLanding(record, slug)) {
+          awaitingLanding.push(name);
+          continue;
+        }
         observed.push(name);
-        if (record.refs.includes(slug)) continue;
-        if (claimedWorktree(record, slug, wtDir)) continue;
+        if (inUse) continue;
         if (findAllEvents(record.audit, "WORKTREE_DISCARDED", slug).length > 0) continue;
         orphan.push(name);
       }
     }
 
     if (orphan.length === 0) {
+      const segments: string[] = [];
+      if (observed.length > 0) segments.push(`${observed.length} active: ${observed.join(", ")}`);
+      if (awaitingLanding.length > 0) segments.push(`${awaitingLanding.length} converged, awaiting landing: ${awaitingLanding.join(", ")}`);
       results.push({
         pass: true,
-        label: observed.length === 0
-          ? "Orphan state files: 0 observed"
-          : `Orphan state files: 0 (${observed.length} active: ${observed.join(", ")})`,
+        label: segments.length === 0 ? "Orphan state files: 0 observed" : `Orphan state files: 0 (${segments.join(", ")})`,
       });
     } else {
       results.push({
