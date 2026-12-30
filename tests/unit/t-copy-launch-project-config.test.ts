@@ -383,6 +383,20 @@ describe("t-copy-launch-project-config: a copy install's own launches keep the p
     );
   });
 
+  test("doctor says the same when the settings file that starts Bun without the options has a byte order mark", () => {
+    for (const name of ["settings.json", "settings.local.json"]) {
+      const { project } = copyProject();
+      const settingsPath = join(project, ".claude", "settings.json");
+      const flagged = `bun "--config=$CLAUDE_PROJECT_DIR/.claude/tools/${COPY_LAUNCH_CONFIG}" --no-env-file `;
+      const shipped = readFileSync(settingsPath, "utf-8");
+      writeFileSync(join(project, ".claude", name), `\uFEFF${shipped.replaceAll(JSON.stringify(flagged).slice(1, -1), "bun ")}`);
+      const rows = preloadRows(doctorChecks(project, `${aidlcInvocation()} doctor`));
+      expect(rows.map((row) => row.label), name).toEqual([
+        "Your project's bunfig.toml preloads ./setup.ts, and AI-DLC's hooks here were set up before AI-DLC kept that file out of its own runs, so the preload still runs inside each hook",
+      ]);
+    }
+  });
+
   test("doctor says once when it was itself started without the options, with the command that runs it the same way", () => {
     const { project } = copyProject();
     const rows = preloadRows(doctorChecks(project, "bun .claude/tools/aidlc.ts doctor"));

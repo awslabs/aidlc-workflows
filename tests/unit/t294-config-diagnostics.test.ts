@@ -2385,6 +2385,36 @@ describe("t294 trust diagnostics", () => {
     });
   }
 
+  // Claude Code reads past a byte order mark in its settings, so the row does too.
+  test("claude: native trust passes with a byte order mark in settings.json", async () => {
+    const project = temp("aidlc-t294-trust-bom-claude-");
+    cpSync(join(DIST_RELEASE, "claude"), project, { recursive: true });
+    const settings = join(project, ".claude", "settings.json");
+    writeFileSync(settings, `\uFEFF${readFileSync(settings, "utf-8")}`);
+    expect(await trustRows(project, "claude")).toEqual([{ pass: true, label: NATIVE_TRUST_READY }]);
+  });
+
+  // Kiro CLI refuses an agent JSON file that starts with the mark, and Codex such
+  // a hooks.json, so the row must not count what the file holds. Kiro's two
+  // `.kiro.hook` files stay plain here, so its hooks still count.
+  for (const [harness, folder, marked, hooks] of [
+    ["kiro", ".kiro/agents", /\.json$/, "present"],
+    ["codex", ".codex", /^hooks\.json$/, "missing"],
+  ] as const) {
+    test(`${harness}: native trust counts nothing from a ${folder} JSON file that starts with a byte order mark`, async () => {
+      const project = temp(`aidlc-t294-trust-bom-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      for (const name of readdirSync(join(project, folder)).filter((entry) => marked.test(entry))) {
+        const file = join(project, folder, name);
+        writeFileSync(file, `\uFEFF${readFileSync(file, "utf-8")}`);
+      }
+      expect(await trustRows(project, harness)).toEqual([{
+        pass: false,
+        label: `Native command trust is incomplete: 0 Bun-shaped entries, native hooks ${hooks}, native permission/trust missing`,
+      }]);
+    });
+  }
+
   // A dropped plugin's session-start registration runs through the installed
   // command or Bun, whichever is there, so it says nothing of the project's.
   for (const harness of ["kiro-ide", "kiro"] as const) {
