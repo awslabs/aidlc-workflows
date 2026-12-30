@@ -3285,9 +3285,9 @@ try {
   // graph - expecting it there would force a futile recompile every session.
   const pluginSlugs = pluginStages.map((s) => s.slug).filter((s) => !composeDroppedStageSlugs.has(s));
   const graphPath = join(HARNESS_DIR, "tools", "data", "stage-graph.json");
-  const readGraph = (): Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean }> | null => {
+  const readGraph = (): Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean; runner?: boolean }> | null => {
     try {
-      return JSON.parse(readFileSync(graphPath, "utf-8")) as Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean }>;
+      return JSON.parse(readFileSync(graphPath, "utf-8")) as Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean; runner?: boolean }>;
     } catch { return null; }
   };
   const graphMissingPluginStage = (() => {
@@ -3315,6 +3315,7 @@ try {
       s.plugin.length > 0 &&
       s.enabled !== false &&
       s.phase !== "initialization" &&
+      s.runner !== false &&
       !existsSync(join(SKILLS_DIR, s.slug, "SKILL.md"))
     );
   })();
