@@ -1001,6 +1001,12 @@ describe("t242 state-transition ownership guard", () => {
         `[Environment]::SetEnvironmentVariable("${name}", "1")`,
         `[System.Environment]::SetEnvironmentVariable('${name}', '1', 'User')`,
         `Start-Process aidlc -Environment @{ "${name}" = "1" }`,
+        // A builtin reached through a pattern substitution, where a "/" is not a path.
+        `\${x/#/read} ${name} <<< 1`,
+        `\${x/*/export} ${name}`,
+        `\${x/ /export} ${name}`,
+        `\${x/%/readonly} ${name}`,
+        `"\${x/#/export}" ${name}`,
         // cmd
         `set ${name}=1`,
         `set "${name}=1" && aidlc engine log answers`,
@@ -1037,10 +1043,16 @@ describe("t242 state-transition ownership guard", () => {
       "aidlc config flags --local --clear-bypass AIDLC_DISABLE_PLAN_APPROVAL_GUARD --yes",
       "aidlc config flags --local --bypass AIDLC_DISABLE_REVIEW_FREEZE_HOOK --yes",
       "& 'C:\\Users\\me\\AppData\\Local\\aidlc\\versions\\1.0.0\\aidlc.exe' config flags --clear-bypass AIDLC_DISABLE_PLAN_APPROVAL_GUARD --yes",
-      // A home under /local or /export, as on some company Linux hosts.
+      // A segment that spells a builtin: a home under /local or /export, the
+      // installer's own ~/.local/bin, an nfs-export share, a Windows share.
       "/local/home/me/.aidlc/bin/aidlc config flags --clear-bypass AIDLC_DISABLE_PLAN_APPROVAL_GUARD --yes",
       "& '/local/home/me/.aidlc/versions/1.0.0/aidlc' config flags --clear-bypass AIDLC_DISABLE_PLAN_APPROVAL_GUARD --local --yes",
       "/export/home/me/.aidlc/bin/aidlc config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
+      "/home/me/.local/bin/aidlc config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
+      "~/.local/bin/aidlc config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
+      "/srv/nfs-export/aidlc config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
+      "& '\\export\\home\\me\\aidlc.exe' config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
+      "\\\\export\\share\\aidlc.exe config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
       "C:/Users/me/AppData/Local/aidlc/aidlc.exe config flags --clear-bypass AIDLC_DISABLE_SENSORS --yes",
     ]) {
       expect(refused(command), command).toBe(false);
