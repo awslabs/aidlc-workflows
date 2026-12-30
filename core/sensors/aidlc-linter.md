@@ -34,6 +34,15 @@ where the space and intent come from the active cursors. The fire id is the
 `audit/<host>-<clone-id>.md` shard. The detail contains the linter's structured
 output (file, line, rule, message per violation).
 
+## Cannot run
+
+When an ESLint config file governs the file and ESLint could not start, the
+script exits 3 and the check is recorded as `SENSOR_COULD_NOT_RUN` with
+`Note=script-error: exit-3`, never as a pass. The file is linted once the
+project has the ESLint its config needs, with Node on PATH. A file no config
+file governs still passes with `Note=tool-unavailable`: there is nothing to
+check.
+
 ## v0.6.0 carry-forward
 
 Multi-language detection at framework boundary (read project type from
