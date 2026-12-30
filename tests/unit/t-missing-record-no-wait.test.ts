@@ -281,7 +281,7 @@ describe("one record of Plan Approval", () => {
     expect(result.record).toEqual({ new: 1 });
   });
 
-  test("one two looks miss, each in a gap of its own, is read when the folder lists it", () => {
+  test("one that a look misses is read when the folder lists it", () => {
     const path = join(folder(), "receipt.json");
     writeFileSync(path, '{"kept":1}');
     const result = read(path, `

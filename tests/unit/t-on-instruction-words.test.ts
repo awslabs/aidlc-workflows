@@ -356,6 +356,8 @@ describe("t-on-instruction-words: Use your recommendations, said once for the la
   };
   // Two approvals of the person's, each on a later message of theirs.
   const twoDecisionsLater = (p: string) => {
+    // The record keeps whole seconds, and a decision in the message's own second leaves the message unspent.
+    Bun.sleepSync(1_100);
     for (const stage of ["intent-capture", "market-research"]) {
       typed(p, "Approve");
       appendAuditEntry("GATE_APPROVED", { Stage: stage, "User Input": "Approve", "Message Id": latestId(p) }, p);
