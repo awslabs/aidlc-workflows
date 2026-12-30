@@ -15,6 +15,8 @@ import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude
 import {
   projects, removeStaged, CG, UNIT, SHIPPED, STRICT, LOOK_FIRST, fixture, tool, says, writePlan, approvePlan, build, reviewReady,
   planApprovedAgain, checkpointApproved, work, lookedAtAgain, editState, sentBack, planReviewedFirst, changeBuilt, reviewed,
+  hookBefore, hookBeforeCall, personAsksForIt, inTheirChat, reviewAsked, verdictGiven, developerSent, keepsItsTicks,
+  TESTS_AND_STATUS,
   handsTheBuildOut, owesItsCompletion, requests, step,
 } from "../harness/unit-reopen.ts";
 
@@ -45,6 +47,38 @@ for (const [policy, label] of [[STRICT, "strict"], [SHIPPED, "as shipped"]] as c
       editState(p, "- **Depth**: Standard", "- **Depth**: Comprehensive");
       says(p, "/aidlc --resume", "01995000-7a11-7000-8000-00000000b4ff");
       handsTheBuildOut(step(p, ["--resume"]));
+    });
+
+    // Under relaxed and off: row 22 of t-built-change-reviewed-after-look.test.ts.
+    if (policy === STRICT) test("the reviewer runs the tests before the build and prints their exit status: next still hands the build out", () => {
+      const p = sentBack(policy);
+      const asked = personAsksForIt(p);
+      const file = inTheirChat(() => reviewAsked(p, 1, asked));
+      hookBefore(p, TESTS_AND_STATUS);
+      verdictGiven(p, 1, file);
+      handsTheBuildOut(step(p));
+    });
+
+    for (const [act, starts] of [
+      ["the developer is sent", developerSent],
+      ["a file of the project is written", (p: string) =>
+        hookBeforeCall(p, "Write", { file_path: join(p, "src", `${UNIT}.ts`), content: `export const ${UNIT} = 2;\n` })],
+    ] as const) {
+      test(`that review still waits and ${act}: the build starts`, () => {
+        const p = sentBack(policy);
+        const asked = personAsksForIt(p);
+        inTheirChat(() => reviewAsked(p, 1, asked));
+        expect(keepsItsTicks(p)).toBe(true);
+        starts(p);
+        expect(keepsItsTicks(p)).toBe(false);
+      });
+    }
+
+    test("that review has its verdict and a line the hook cannot read is run: the build starts", () => {
+      const p = planReviewedFirst(policy);
+      expect(keepsItsTicks(p)).toBe(true);
+      hookBefore(p, TESTS_AND_STATUS);
+      expect(keepsItsTicks(p)).toBe(false);
     });
 
     // Under relaxed and off: t-built-change-reviewed-after-look.test.ts.

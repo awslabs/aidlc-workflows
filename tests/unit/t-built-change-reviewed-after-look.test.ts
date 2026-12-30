@@ -13,11 +13,12 @@ import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "
 import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupTestProject, resetAidlcEnv } from "../harness/fixtures.ts";
-import { auditBlockField } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   projects, removeStaged, CG, UNIT, REVIEWER, SESSION, SHIPPED, STRICT, RELAXED, tool, says, next, approves, build, reviewReady, stageDir,
-  hooksStop, checkpoint, checkpointApproved, editState, planFile, sentBack, planReviewedFirst, personAsksForIt, inTheirChat,
+  hooksStop, hookBefore, checkpoint, checkpointApproved, editState, planFile, sentBack, planReviewedFirst, personAsksForIt, inTheirChat,
   reviewAsked, verdictGiven, reviewed, changeBuilt, buildStarted, handsTheBuildOut, owesItsCompletion, requests, step,
+  TESTS, TESTS_AND_STATUS,
 } from "../harness/unit-reopen.ts";
 
 // The stage's checks run once before its review or gate; the fixture's documents
@@ -338,6 +339,33 @@ for (const [policy, label] of [[RELAXED, "relaxed"], [SHIPPED, "off, as shipped"
       reviewed(p, 2);
       finishes(p);
     });
+
+    // The last two are lines the hook reads whole. The middle one differs from the first by its dollar sign alone.
+    for (const [line, how, unread] of [
+      [TESTS_AND_STATUS, "and prints their exit status", true],
+      [TESTS_AND_STATUS.replace("$", ""), "and prints fixed words", false],
+      [TESTS, "and nothing more", false],
+    ] as const) {
+      test(`22. the reviewer runs the tests before the build ${how}: the build is still handed out, and what it built is reviewed`, () => {
+        const p = sentBack(policy);
+        const asked = personAsksForIt(p);
+        const file = inTheirChat(() => reviewAsked(p, 1, asked));
+        const plan = readFileSync(planFile(p), "utf-8");
+        hookBefore(p, line);
+        // Let through and recorded, as any such line under a lowered fence.
+        const aside = readAuditShardEvents(p).filter((row) => row.event === "GUARD_STOOD_ASIDE").map((row) => auditBlockField(row.block, "Details"));
+        expect(aside).toEqual(unread ? [line] : []);
+        verdictGiven(p, 1, file);
+        expect(beforeBuild(p)).toEqual([null, "true"]);
+        handsTheBuildOut(step(p));
+        expect(readFileSync(planFile(p), "utf-8")).toBe(plan);
+        changeBuilt(p);
+        namesTheReview(p, 2);
+        reviewed(p, 2);
+        expect(beforeBuild(p)).toEqual([null, "true", null]);
+        finishes(p);
+      });
+    }
 
     test("21. the look on a machine without the approval's receipt: its row says nothing of the build", () => {
       const p = sentBack(policy);

@@ -139,14 +139,18 @@ export function hooksStop(p: string, minutes = 0): void {
   minutesPass(p, minutes);
 }
 
-// The hook the host runs before a shell call, asked about that call. The command itself runs after it with no other
-// beat, however long the host waits in between.
+// The hook the host runs before a tool call, asked about that call. The call itself runs after it with no other beat,
+// however long the host waits in between.
 export function hookBefore(p: string, command: string, session = SESSION): void {
+  hookBeforeCall(p, "Bash", { command }, session);
+}
+
+export function hookBeforeCall(p: string, tool_name: string, tool_input: Record<string, string>, session = SESSION): void {
   noHooks.add(p);
   const env: NodeJS.ProcessEnv = { ...agentEnv(), ...laterClock(p), AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p };
   const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "guard-tool-call"], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p, env,
-    input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: p, tool_name: "Bash", tool_input: { command } }),
+    input: JSON.stringify({ hook_event_name: "PreToolUse", session_id: session, cwd: p, tool_name, tool_input }),
   });
   expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
 }
@@ -159,7 +163,7 @@ export function tool(p: string, name: string, args: string[]) {
   const last = (result.stdout ?? "").trim().split(/\r?\n/).at(-1) ?? "";
   let json: Record<string, unknown> | null = null;
   try { json = JSON.parse(last); } catch { json = null; }
-  return { status: result.status, json, out: `${result.stdout}${result.stderr}` };
+  return { status: result.status, json, stdout: String(result.stdout), out: `${result.stdout}${result.stderr}` };
 }
 
 export function says(p: string, prompt: string, session = SESSION): void {
@@ -587,6 +591,20 @@ export function changeBuilt(p: string): void {
 export function buildStarted(p: string): void {
   const begun = tool(p, "testing-posture", ["begin", "--unit", UNIT]);
   expect(begun.status, begun.out).toBe(0);
+}
+
+// A command that tries the Unit's code. With the exit status printed behind it the line holds an expansion, so the
+// plan-approval hook cannot read it whole and counts it as a change of the build.
+export const TESTS = `node --test test/${UNIT}.test.js`;
+export const TESTS_AND_STATUS = `${TESTS}; echo "EXIT:$?"`;
+
+// The start of the build of a Unit sent back opens the ticks its plan kept.
+export const keepsItsTicks = (p: string): boolean => readFileSync(planFile(p), "utf-8").includes("- [x] Step");
+
+export function developerSent(p: string): void {
+  const brief = tool(p, "testing-posture", ["brief", "--unit", UNIT]);
+  expect(brief.status, brief.out).toBe(0);
+  hookBeforeCall(p, "Task", { subagent_type: "aidlc-developer-agent", prompt: brief.stdout });
 }
 
 export function handsTheBuildOut(d: Step): void {
