@@ -439,6 +439,28 @@ describe("a project over the size when the work began", () => {
     expect(step(project, chat).includes("tell me and I'll leave it out")).toBe(offered);
   });
 
+  // Whoever wrote it into the list, and from where: the offer is about the folder, not about this chat.
+  test.each<[string, (project: string) => void]>([
+    ["another chat leaves it out", (project) => {
+      const other = "01995000-7a11-7000-8000-000000000004";
+      ok(run(NOW, project, "aidlc.ts", ["engine", "hook", "record-human-turn"],
+        { hook_event_name: "UserPromptSubmit", session_id: other, prompt: "data/cache is not our code, leave it out" }));
+      const turn = lib.readAuditShardEvents(project).filter((row) => row.event === "HUMAN_TURN").at(-1);
+      const message = lib.auditBlockField(turn?.block ?? "", "Message Id") as string;
+      expect(ok(run(NOW, project, "aidlc.ts", ["engine", "source", "leave-out", "data/cache", "--message", message], undefined,
+        { AIDLC_SESSION_OVERRIDE: other, AIDLC_SESSION_OVERRIDE_SOURCE: "payload" }))).toContain("data/cache is left out from now on");
+    }],
+    ["they write a folder around it into the list by hand", (project) =>
+      writeFileSync(join(project, REGISTRY), '{ "version": 1, "paths": [], "exclude": ["./data/"] }\n')],
+  ])("relaxed: %s before the offer was said: the chat where it waits does not say it", (_how, leavesOut) => {
+    const { project, chat } = offerWaits();
+    leavesOut(project);
+    says(NOW, project, "how far are you?");
+    const then = step(project, chat);
+    expect(then).not.toContain("tell me and I'll leave it out");
+    expect(JSON.parse(then)).not.toHaveProperty("offer_note");
+  });
+
   test("strict: doctor and the fingerprint command name the folder and who decides", () => {
     const project = unitPlanned("strict", "earlier release");
     const doctor = run(NOW, project, "aidlc-utility.ts", ["doctor", "--verbose", "--project-dir", project]).text;

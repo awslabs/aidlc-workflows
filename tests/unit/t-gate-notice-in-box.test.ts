@@ -27,6 +27,7 @@ import { composerProposalPath } from "../../dist/claude/.claude/tools/aidlc-lib.
 import { openPlanQuestion } from "../../dist/claude/.claude/tools/aidlc-question-store.ts";
 import { AIDLC_SRC, proposalFollowUp, REPO_ROOT, seededStateFile } from "../harness/fixtures.ts";
 import { SECOND_SESSION } from "../harness/aidlc-input-corpus.ts";
+import { buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -591,6 +592,22 @@ describe("t-gate-notice-in-box: the gate's own lines are said in Claude Code's q
     expect(step.change_notices).toEqual([other]);
     expect(step.change_notices_note).toStartWith(NOTE);
     expect(beforeBox(proj, gateBox())?.question).toBe([QUESTION, producedOf(step), ...lines].join("\n\n"));
+  });
+
+  test("the offer to leave a folder out, still waiting: the box shows it, and not once the folder is left out; the answer takes what the box showed", async () => {
+    const lines = await gateLines();
+    const offer = buildSourceOffer({ why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "" }) as string;
+    for (const leftOut of [false, true]) {
+      const proj = await atGate();
+      const step = await report(proj, "awaiting-approval", CLI);
+      expect(addPendingPersonLines(proj, SESSION, [offer])).toBe(true);
+      if (leftOut) writeFileSync(join(proj, ".aidlc-source-paths.json"), '{ "version": 1, "paths": [], "exclude": ["data"] }\n');
+      const shown = beforeBox(proj, gateBox()) as Box;
+      expect(shown.question).toBe([QUESTION, producedOf(step), ...lines, ...(leftOut ? [] : [offer])].join("\n\n"));
+      answered(proj, shown, "Request Changes");
+      const kept = existsSync(join(proj, KEPT)) ? readFileSync(join(proj, KEPT), "utf-8") : "";
+      for (const line of lines) expect(kept).not.toContain(JSON.stringify(line).slice(1, -1));
+    }
   });
 
   test("a box that is another question open in this chat is left as the agent wrote it", async () => {

@@ -18,6 +18,7 @@ import {
   seededRecordDir, seededStateFile,
 } from "../harness/fixtures.ts";
 import { addPendingPersonLines, pendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { personLinesForRelay } from "../../dist/claude/.claude/tools/aidlc-orchestrate.ts";
 import { inputsNote, planNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 import { carryPendingPersonLines, pendingPersonLinesPath, sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
@@ -191,6 +192,18 @@ describe("t-lines-said-before-they-reply: the lines the person must hear ride ch
     expect(waiting(16)).toEqual([offer, kept]);
     writeFileSync(path, "{}");
     expect(waiting(14)).toEqual([ordinary, offer, kept]);
+  });
+
+  // The lines a prompt hook on Kiro hands over with a command it ran itself, where no step of the engine runs.
+  test("the offer to leave a folder out goes with a typed command's output, and not once the list leaves the folder out", () => {
+    const proj = project();
+    const offer = buildSourceOffer({ why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "" }) as string;
+    expect(addPendingPersonLines(proj, SESSION, ["An ordinary line.", offer])).toBe(true);
+    const handed = (): string | undefined => personLinesForRelay(proj, SESSION, { source: "read-only-flag" })?.lead;
+    expect(handed()).toContain(offer);
+    writeFileSync(join(proj, ".aidlc-source-paths.json"), '{ "version": 1, "paths": [], "exclude": ["data"] }\n');
+    expect(handed()).toContain("An ordinary line.");
+    expect(handed()).not.toContain("leave it out");
   });
 
   test("a line kept for the reply that no step carried follows the person into their next turn", () => {
