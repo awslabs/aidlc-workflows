@@ -177,6 +177,8 @@ import {
   type StageValidityAdvisory,
   type TeamHandover,
   ADD_NOTHING_ABOUT_WHY,
+  AUTONOMY_CHOICE_QUESTION,
+  AUTONOMY_CHOICES,
   bodyRuns,
   numberedProseQuestion,
   otherWorkNote,
@@ -614,7 +616,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -986,12 +988,14 @@ import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinn
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import {
   askedQuestionFields,
+  AUTONOMY_CHOICE_TYPE,
   engineAskQuestionId,
   QUESTION_ID_FIELD,
   gateQuestion,
   newQuestionId,
   nobodyWasAsked,
   noteQuestionsFile,
+  openSlotQuestionId,
   QUESTION_TEXT_FIELD,
   questionShows,
   questionTextSha,
@@ -4002,10 +4006,37 @@ function recordQuestionStep(prepared: PreparedEmission): void {
         if (shown !== null) appendAuditEntryUnlocked("QUESTION_SHOWN", shown, projectDir);
       });
     }
+    if (step.kind === "run-stage" && step.construction_policy?.offer_autonomy === true) {
+      recordAutonomyOffer(projectDir, step, chat);
+    }
     if (prepared.questionsFile !== undefined) noteQuestionsFile(projectDir, prepared.questionsFile);
   } catch {
     // The step goes out either way.
   }
+}
+
+// The Construction autonomy offer is a note on the run-stage
+// (construction_policy_note), not an ask of its own, so its QUESTION_ASKED is
+// written here: once per offer, the offer still open keeping its id on every
+// run-stage that offers it (QUESTION_SHOWN in a chat that had not seen it),
+// until `bolt set-autonomy` answers it.
+function recordAutonomyOffer(projectDir: string, step: RunStageDirective, chat: string | null): void {
+  const shows = questionShows([AUTONOMY_CHOICE_QUESTION, ...AUTONOMY_CHOICES]);
+  withAuditLock(projectDir, () => {
+    const open = openSlotQuestionId(projectDir, { type: AUTONOMY_CHOICE_TYPE });
+    if (open !== null) {
+      const shown = shownAgainFields(projectDir, open, chat, shows);
+      if (shown !== null) appendAuditEntryUnlocked("QUESTION_SHOWN", shown, projectDir);
+      return;
+    }
+    appendAuditEntryUnlocked("QUESTION_ASKED", {
+      ...askedQuestionFields(projectDir, { type: AUTONOMY_CHOICE_TYPE, shows, chat }),
+      Stage: step.stage,
+      ...(step.unit ? { Unit: step.unit } : {}),
+      Options: JSON.stringify(AUTONOMY_CHOICES),
+      [QUESTION_TEXT_FIELD]: questionTextSha(AUTONOMY_CHOICE_QUESTION),
+    }, projectDir);
+  });
 }
 
 // --- Composing sibling CLI tools ---
@@ -4712,8 +4743,8 @@ function scopeConfirmAskDirective(
 // step.
 //
 // Narrow on purpose, because a request names files for every reason. Only the
-// two kinds whose text the agent cannot read for itself (PDF and Word, the live
-// bug), only a word that is already a regular file at that exact path inside
+// kinds whose text the agent cannot read for itself (PDF and Word, the live bug,
+// and Excel), only a word that is already a regular file at that exact path inside
 // the project (so "Write the design to docs/design.md" is a file they asked to
 // create, not material to onboard), and never a secret-looking name (the same
 // rule document-input's own lookup holds, exported from there). Every matching
@@ -4723,7 +4754,7 @@ function scopeConfirmAskDirective(
 // for another reason. A file name is letters and digits of any script
 // (docs/Вимоги.docx, docs/需求.pdf), including accents stored as combining
 // marks (\p{M}).
-const NAMED_DOCUMENT = /(?:^|[\s"'`(<])([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx))(?=$|[\s"'`)>,;])/giu;
+const NAMED_DOCUMENT = /(?:^|[\s"'`(<])([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx|xlsx))(?=$|[\s"'`)>,;])/giu;
 
 function onboardableDocument(raw: string, projectDir: string): string | null {
   for (const match of raw.matchAll(NAMED_DOCUMENT)) {
@@ -10544,6 +10575,14 @@ function composeDispatchDirective(
   return directive;
 }
 
+// The note on a piece of work built by teams: how many of its Units a person
+// can take now. The count is the one the join offer counts; "open to take" is
+// its words too.
+function openToTakeNote(open: number): string {
+  if (open === 0) return "built by teams, no Unit open to take";
+  return `built by teams, ${open} ${open === 1 ? "Unit" : "Units"} open to take`;
+}
+
 type UnselectedRecords = {
   space: string;
   intents: ReturnType<typeof listIntents>;
@@ -10600,7 +10639,8 @@ function unselectedRecords(
       const parkedAt = (getField(state, "Parked At Stage") ?? "").trim();
       const currentStage = (getField(state, "Current Stage") ?? "").trim();
       if (parked && parkedAt && parkedAt === currentStage) {
-        annotation = `parked at ${parkedAt}`;
+        const place = workStanding(state);
+        annotation = place ? `paused ${place}` : "paused";
       } else if (
         intent.dirName &&
         intent.uuid &&
@@ -10617,10 +10657,9 @@ function unselectedRecords(
             stateContent: state,
             dependencyBody,
           });
-          annotation =
-            `team construction, ${overview.claimable.length} units claimable`;
+          annotation = openToTakeNote(overview.claimable.length);
         } catch {
-          annotation = "team construction, claim status unavailable";
+          annotation = "built by teams, cannot tell which Units are open to take";
         }
       }
     }
@@ -21694,6 +21733,8 @@ function teamHomeClaims(
     } catch (e) {
       sayWithStepOnce(projectDir, `The Units' results could not be checked just now: ${errorMessage(e)}`);
     }
+    // The look may have found other code on a signed-off Unit's branch: the rows and the question go by what it found.
+    if (results.size > 0 && leadSignOffOn(readStateFile(projectDir), projectDir)) overview = readOverview();
   }
   for (const candidate of maybe) sayWithStepOnce(projectDir, mergeCandidateLine(candidate.unit, candidate.repo, candidate));
   for (const line of noHead) sayWithStepOnce(projectDir, line);
@@ -22121,14 +22162,17 @@ function emitTeamUnitMajorRunStage(
     }
   }
   const signOffAsks = teamHome && leadSignOffOn(stateContent, projectDir);
-  // A team kept its own edit of a shared input: tell the lead once.
+  // A team built with a copy of a shared input that was not the lead's text: tell the lead once. After the lead's no and
+  // over a later change of the lead's are two things to know, so both are said where both are so.
   for (const claim of teamHome && !isReadOnlyEngineProbe() ? overview?.claims.values() ?? [] : []) {
     for (const input of claim.status === "claimed" ? claim.payload.result?.kept_edits ?? [] : []) {
-      const rejected = claim.payload.proposals?.some((entry) => entry.input === input && entry.answer === "turned down");
-      sayWithStepOnce(projectDir, rejected
-        ? `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, but their copy still has their own text: what they built uses theirs.`
-        : `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
-          "made on the version before your change, and they kept it: what they built uses theirs.");
+      const down = claim.payload.proposals?.find((entry) => entry.input === input && entry.answer === "turned down");
+      const notTheLeadsText = `You turned down ${builderOf(claim)}'s change to the ${inputName(input)}, and when they pushed, their copy was not the same as your text: what they built uses theirs.`;
+      if (down !== undefined) sayWithStepOnce(projectDir, notTheLeadsText);
+      // After a no the list alone does not say whether their text also lacks a later change: the build's push does.
+      if (down !== undefined && !/^sha256:[0-9a-f]{64}$/.test(claim.payload.result?.kept_over?.[input] ?? "")) continue;
+      sayWithStepOnce(projectDir, `${builderOf(claim)}'s copy of the ${inputName(input)} has their own edit, ` +
+        "made on the version before your change, and they kept it: what they built uses theirs.");
     }
     // What a team's build ran with otherwise than the plan, where the lead's sign-off is off (with it on, the sign-off
     // question says it): once in each chat until the Unit is merged. The step whose look first finds the merge still
@@ -26655,19 +26699,6 @@ function checkSingleCodekbArtifacts(
   };
 }
 
-// Contribution-file evidence is owed only by the contribution-producing
-// topologies (subagent hub-and-spoke, mob mesh) AND only when the stage
-// actually has collaborators this run. Callers pass a node whose
-// `support_agents` is already the effective list (collaborators switch
-// applied), so an empty list — a lead-only run — owes nothing. Equivalent to
-// the historical "mob always, subagent-with-supports" form for the authored
-// graph (every authored mob has supports), but correct when the switch empties
-// the list. Pipeline owes link receipts, not contribution files, so it is out.
-function requiresEnsembleEvidence(node: GraphStage): boolean {
-  return (node.mode === "mob" || node.mode === "subagent") &&
-    (node.support_agents ?? []).length > 0;
-}
-
 // Validate the structural completion evidence required by mob and
 // subagent-with-supports stages. Per-unit stages carry one contribution set
 // under every unit's stage directory; ordinary stages carry one set under the
@@ -26731,13 +26762,13 @@ function checkEnsembleEvidence(
         unit,
       }))
     : [{
-        path: join(pd, prefix, node.phase, slug, "contributions"),
+        path: collaboratorNotesDir(join(pd, prefix), node.phase, slug),
         unit: null,
       }];
   const missing: string[] = [];
   for (const { path, unit } of contributionDirs) {
     for (const agent of node.support_agents ?? []) {
-      const f = join(path, `${agent}.md`);
+      const f = collaboratorNotePath(path, agent);
       const subject = unit === null ? agent : `${agent} for unit "${unit}"`;
       let firstLine = "";
       try {

@@ -338,7 +338,7 @@ matches for a numbered pick. When git fails inside a repository or the walk
 hits its cap, it chooses nothing and asks for the path. `project-description` splits a pasted
 document from the person's directions, so no stage splits it by itself. Successful reads emit the same inline untrusted-path and
 untrusted-content notices as DocumentKB. `document-input --onboard` is the one
-form that writes: for a PDF or Word file it copies the bytes it read into the
+form that writes: for a PDF, Word or Excel file it copies the bytes it read into the
 active space's `knowledge/documents/` (a staged file published with `link()`, so
 no existing file is replaced) and calls the knowledge tool's `onboard` and
 `showDocument` in-process. A git-ignored source, or one git cannot check, returns
@@ -374,8 +374,9 @@ A scope is authored as a file (its identity) plus a per-stage membership tag. Th
    - `sensors` (optional): `on` | `off`, absent means on. Controls sensor execution and sensor gate checks. Per-intent flag: `/aidlc --sensors on|off`; global kill switch: `AIDLC_DISABLE_SENSORS=1`.
    - `learnings` (optional): `on` | `off`, absent means on. Controls the stage learnings ritual. Per-intent flag: `/aidlc --learnings on|off`; global kill switch: `AIDLC_DISABLE_LEARNINGS=1`.
    - `summary_confirmation` (optional): `on` | `off`, absent means on. Controls the separate pre-output summary confirmation, not stage approval. Per-intent flag: `/aidlc --summary-confirmation on|off`; global kill switch: `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`. Scope values are distinct from the stage's `required` | `if-present` declaration.
+   - `collaborators` (optional): `on` | `off`, absent means on. Controls whether a stage runs with its support agents. Per-intent flag: `/aidlc --collaborators on|off`; global kill switch: `AIDLC_DISABLE_COLLABORATORS=1`.
 
-   Ceremony keys reject values other than on/off. Resolution is global kill switch (`1`) → valid intent state line → scope default → on. Every shipped scope declares all three explicitly: classic enables sensors and learnings and disables summary confirmation, bugfix enables sensors and disables learnings and summary confirmation, express disables all three, and the other eight enable all three. The kill switches are recordable with `aidlc config flags --bypass <NAME>`.
+   Ceremony keys reject values other than on/off. Resolution is global kill switch (`1`) → valid intent state line → scope default → on. Every shipped scope declares sensors, learnings, and summary confirmation explicitly: classic enables sensors and learnings and disables summary confirmation, bugfix enables sensors and disables learnings and summary confirmation, express disables all three, and the other eight enable all three. The kill switches are recordable with `aidlc config flags --bypass <NAME>`.
 
    The body is prose intent — "why these stages, why skip those". `validScopes()` derives from `.claude/scopes/*.md` presence, so the scope is valid the moment the file lands. Run `/aidlc --doctor` after editing to catch structural issues.
 

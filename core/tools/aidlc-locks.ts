@@ -10,7 +10,7 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { lockFolderHeldGiveUpMs } from "./aidlc-lock-line.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from "node:path";
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
@@ -1963,19 +1963,45 @@ export function writeFileAtomic(path: string, data: string): void {
   }
 }
 
+// The nine permission bits of the regular file a write is about to replace,
+// for a caller that keeps them; undefined when nothing regular is there, so a
+// new file gets the mode any new file gets. Never read on Windows: the one
+// part of a mode it keeps is a file's read-only mark, and it will not replace
+// a file that carries it, so no save there has a mode to keep
+// (takeReadOnlyMarksOff in aidlc-lifecycle.ts owns taking that mark off).
+function modeToKeep(path: string): number | undefined {
+  if (process.platform === "win32") return undefined;
+  try {
+    const old = lstatSync(path);
+    return old.isFile() ? old.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // writeBufferAtomic — the byte-exact twin of writeFileAtomic for binary
 // payloads: a captured PDF, an image, any non-text source. Same exclusive-create
 // sibling-temp-then-rename discipline, deliberately sharing writeFileAtomic's
-// shape so the two cannot drift; the only difference is no utf-8 coercion, so
-// the bytes round-trip identical to the source and stay sha256-verifiable.
-export function writeBufferAtomic(path: string, data: Buffer | Uint8Array): void {
+// shape so the two cannot drift; the differences are no utf-8 coercion, so
+// the bytes round-trip identical to the source and stay sha256-verifiable, and
+// `keepMode`, for a file whose mode is the person's (team.md and project.md):
+// the new file takes the permission bits of the one it replaces.
+export function writeBufferAtomic(path: string, data: Buffer | Uint8Array, options: { keepMode?: boolean } = {}): void {
   refuseEngineObserverWrite("writeBufferAtomic");
+  const mode = options.keepMode ? modeToKeep(path) : undefined;
   const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
   let fd: number | undefined;
   let ownsTmp = false;
   try {
-    fd = openSync(tmp, "wx");
+    // Made with the old file's bits, so the new text never stands in a wider
+    // file, not even for the moment before fchmod.
+    fd = mode === undefined ? openSync(tmp, "wx") : openSync(tmp, "wx", mode);
     ownsTmp = true;
+    if (mode !== undefined) {
+      // The umask may have narrowed what the open asked for. A filesystem
+      // that keeps no modes refuses this, and the save lands all the same.
+      try { fchmodSync(fd, mode); } catch { /* the save matters more than the mode */ }
+    }
     writeFileSync(fd, data);
     closeSync(fd);
     fd = undefined;

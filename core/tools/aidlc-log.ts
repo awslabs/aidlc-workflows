@@ -3334,7 +3334,10 @@ function handleAnswer(args: string[]): void {
     // logged after the reply that answers it records on that reply, unless
     // another answer already names it: the question's own row says which, the
     // latest on this clone's shard, where the reply turns are read (a
-    // teammate's shard can sort after it and hold an older one).
+    // teammate's shard can sort after it and hold an older one). Under
+    // autonomous Construction too: no reply is needed there, but one that came
+    // ("done", the questions file is answered) is named, so a gate's window
+    // after it leaves it to this answer.
     const { mine } = ownShardRows(pd);
     const ownQuestion = decisionRowsInScope(mine, flags.stage, flags.unit).at(-1);
     if (onStanding) {
@@ -3344,7 +3347,20 @@ function handleAnswer(args: string[]): void {
       fields["Message Id"] = named.id;
       const namedWords = named.words === null ? null : personsWordsText(named.words);
       if (namedWords && !isNonAnswer(namedWords)) fields["Person Reply"] = namedWords;
-    } else if (!autonomousDecision) {
+    } else if (autonomousDecision) {
+      // Only the replies since its question and since the last answer here, in
+      // a chat the engine can name: an earlier remark answered nothing, and a
+      // Bolt's chat has no reply of theirs. The words stay on the person's
+      // messages; the ids are what a gate's window leaves to this answer.
+      const chat = invokingChat(pd);
+      const floor = Math.max(ownQuestion?.pos ?? -1, mine.findLast((row) => row.event === "QUESTION_ANSWERED")?.pos ?? -1);
+      const since = new Set(mine.filter((row) => row.pos > floor && row.event === "HUMAN_TURN")
+        .map((row) => auditBlockField(row.block, "Message Id")));
+      const stood = chat === null ? [] : personsGateReply(pd, chat, flags.stage, ownQuestion).replies
+        .filter((entry) => since.has(entry.id));
+      if (stood.length > 0) fields["Message Id"] = stood[stood.length - 1].id;
+      Object.assign(fields, windowMessageIds({ replies: stood }));
+    } else {
       const reply = personsGateReply(pd, invokingChat(pd), flags.stage, ownQuestion);
       if (reply.words) fields["Person Reply"] = reply.words;
       if (reply.messageId) fields["Message Id"] = reply.messageId;
@@ -4053,6 +4069,23 @@ function unitStartRouted(pd: string, stage: string, unit: string): boolean {
   return !routesWave(routed, stage) && routesUnitStep(routed, stage, unit);
 }
 
+export function engineRouteCheckFailure(
+  result: { error?: Error; signal?: NodeJS.Signals | null; stderr?: string | null },
+  timeoutMs: number,
+): string {
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
+    const limit = timeoutMs % 60_000 === 0
+      ? `${timeoutMs / 60_000} minute${timeoutMs === 60_000 ? "" : "s"}`
+      : `${timeoutMs / 1_000} seconds`;
+    return `: its route check (\`orchestrate next\`) was stopped after ${limit}, before it finished, ` +
+      "because routing takes longer than that in this workspace. Running the same command again stops the same way; " +
+      "leave large dependency or generated folders outside the source boundary with the `exclude` list in " +
+      ".aidlc-source-paths.json, then try again.";
+  }
+  if (result.signal) return ` (\`orchestrate next\` was stopped by ${result.signal}).`;
+  return ` (${(result.stderr ?? "").trim() || "no diagnostic"}).`;
+}
+
 export function readEngineUnitDirective(
   pd: string,
   stage: string,
@@ -4084,7 +4117,7 @@ export function readEngineUnitDirective(
     if (result.status !== 0) {
       refuse(
         `Refusing to ${action} unit "${unit}" for "${stage}": the orchestration engine could not resolve ` +
-          `the current routed unit (${(result.stderr ?? "").trim() || "no diagnostic"}).`,
+          `the current routed unit${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
       );
     }
     try {

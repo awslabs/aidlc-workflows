@@ -1330,9 +1330,9 @@ change. See
    `reviewFile` path as the one file the reviewer writes. The gate and
    completion remain blocked while the request is unmatched. The reviewer
    receives the stage definition path, Q&A file, produced artifact paths, and
-   validation tools from frontmatter - never the builder's `memory.md` or
-   plan, and never a verdict to write or to prefer, so it forms independent
-   judgment. A retry reuses the original
+   any applicable test and verification commands - never the builder's
+   `memory.md` or plan, and never a verdict to write or to prefer, so it forms
+   independent judgment. A retry reuses the original
    artifact/source binding and request id and never rebaselines current bytes.
    The reviewed-output freeze stays on throughout a stale-receipt recovery:
    the reviewer writes beside the artifact, never inside it, so no write
@@ -1345,9 +1345,9 @@ change. See
    ranked by severity for the human at the gate, with no repair loop behind
    them. Under Guard Policy `relaxed` or `off` the agent first fixes the points
    its own knowledge settles and has them re-checked once, as the one recovery
-   pass; that verdict is final. Either way the reviewer reads the definition, Q&A, and artifacts, runs
-   any listed validation tools, and writes exactly ONE file: its review, at the
-   `reviewFile` path. The review contains one matching Verdict and Reviewer
+   pass; that verdict is final. Either way the reviewer reads the definition,
+   Q&A, and artifacts, runs the commands named in the dispatch brief, and
+   writes exactly ONE file: its review, at the `reviewFile` path. The review contains one matching Verdict and Reviewer
    line and one Iteration line (the request's round is the one recorded), a
    Prior findings report for open rows it re-checked, a New findings report
    without IDs or statuses, and no second H2 section. The
@@ -1552,7 +1552,15 @@ before a verdict, or returns an incomplete attempt (no review file, or no
 single canonical verdict), rerun the same
 request command with `--retry-pending` before dispatching again - at most once
 per request; a second incomplete attempt records the terminal `NOT-READY`
-receipt instead. The logger accepts this recovery only for the same unmatched
+receipt instead. A first retry the record shows went to no reviewer is not
+spent, so the request can be retried once more: a helper was recorded as sent
+(`SUBAGENT_DISPATCHED`) since the request, and no dispatch or completion since
+the retry names the reviewer (or its Kiro review copy), names no agent, or
+names a crew, and the log-subagent hook left no trace since the retry of a row
+it could not write. A record that shows nothing sent since the request, a
+worktree whose reviewers' rows land in another record, or a legacy upgrade
+retry (`Upgrade: legacy-request`) keeps the retry spent, and a second retry is
+always spent. The logger accepts this recovery only for the same unmatched
 request, records `Retry: pending-request`, and does not consume another
 iteration. A completed request cannot be retried; stale-receipt recovery is a
 distinct request at the next ordinal. When the person has written since the

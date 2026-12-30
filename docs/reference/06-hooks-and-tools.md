@@ -69,7 +69,12 @@ died mid-stage. Both now carry ONE PreToolUse registration for those checks:
 the matcher-free `adapter codex guard-tool-call` group on Codex. The members are
 the same hooks in the same order, each running for the tools its own matcher
 selected, so a read reaches exactly the checks it reached before and only a
-write, a shell command or a dispatch reaches the plan-approval guard. Every
+write, a shell command or a dispatch reaches the plan-approval guard. On
+Windows Claude Code also runs shell commands through its `PowerShell` tool: the
+Claude row and every member that reads `Bash` match it too, and the group hands
+each member such a call as `Bash` marked `aidlc_shell: "powershell"`, as the
+Kiro and Copilot adapters mark theirs, so each guard reads the command as
+PowerShell runs it (#4698). Every
 member runs even after one refuses, as the host ran every hook; the call is
 refused when any member refuses, carrying each refusal once; and a member that
 fails on its own refuses nothing, exactly as its own failed process did. The
@@ -79,6 +84,29 @@ apart. The `fold-usage` row (Claude only) and the subagent rule delivery keep
 their own registrations. Changing a registration changes what the host must
 trust: Codex asks the person to trust the project's hooks once more after the
 upgrade, and Claude Code picks the new row up at its next start.
+
+**The same refusal over and over stops the turn (Claude Code).** An agent that
+retries a refused call instead of reading the refusal spends tokens on every
+try (#1344). When the `guard-tool-call` group refuses the same call (same
+tool, same input apart from its `description`, same agent) for the same reason
+five times in a row in one chat, its deny decision also carries
+`continue: false` and a
+`stopReason`, so Claude Code ends the turn and shows the person: "AI-DLC
+stopped the agent: it tried the same Bash call 5 times in a row, and AI-DLC
+refused it each time for the same reason. Ask the agent why, or tell it what to
+do next." A call the group lets through, a different refusal,
+the stop itself, and each message the person writes start the count over (the
+`fold-usage` row beside it does not), so the agent's first try after the
+person answers is never the one that stops. The Stop hook that runs after the
+stop lets the turn end, under Continue automatically and in a run nobody
+attends too, so it never carries the turn straight on with "AI-DLC is carrying
+on". In a helper agent, Claude Code stops only the helper: the conductor gets
+the helper's result and carries on, and the person may not see the line. Only
+the conductor's own run of identical refusals ends the person's turn, and its
+Stop hook works as before. The count is one small file per chat in
+`aidlc/.aidlc-engine/sessions/refusal-streak/`, written only once the engine
+folder exists (`core/tools/aidlc-refusal-streak.ts`). The other harnesses
+refuse each call as before.
 
 **AI-DLC's own command in another spelling (Claude Code).** The copy
 channel's settings allow AI-DLC's tool commands in their relative spelling,
@@ -561,10 +589,12 @@ picker labels match the logged choices, the reply row carries the question's
 recorded `Recommended` choices. The fallback reads a trailing "(Recommended)"
 mark from picker labels and keeps the choice with the mark removed. The row decides
 nothing and spends no turn. Each `HUMAN_TURN` also carries the ids of the
-questions open where the person replied (`Open Questions`) and a digest of
+questions still listed where the person replied (`Open Questions`) and a digest of
 each entry of the stage's questions file with its answers blanked (`Questions
 Digest`), read from one small index the audit writer keeps; nothing decides on
-them yet. A Codex box the person submits with a question left
+them yet. A stage's own questions stay listed until the stage's gate is
+approved, answered or not, so an id there does not mean the question is
+unanswered. A Codex box the person submits with a question left
 unanswered (Codex returns that question as an empty list) is still their reply
 when another question carries a pick: those picks are recorded, and the blank
 question gets no row. An answer the agent records with `log answer` carries the
@@ -668,6 +698,13 @@ names one and that directory is not an AI-DLC project itself (no
 inside one, as a code repo cloned into the workspace does, the engine acts on
 that enclosing project, so its records never land in the code repo. A
 dispatcher whose own path names its project (the copy channel) keeps it.
+Doctor keeps the working directory. When that directory is not set up and sits
+in a git repo of its own below an AI-DLC project that has an intent and does
+not name the repo (in `repos.json` or an intent's repos), doctor's report opens
+with a line saying the project above does not list this repo, and offers both
+ways: work from that project, or run `config` in the repo
+(`separateParentProject` in `aidlc-separate-project.ts`). It does not call the
+project separate: the repo may be one of its repos not named yet.
 Kiro IDE sets no project variable. Its adapter uses the directory Kiro IDE ran
 the hook in (it does not read the payload's `cwd` field, see
 [kiro-ide-hook-payload.md](kiro-ide-hook-payload.md)) and hands that to the
@@ -2726,7 +2763,7 @@ help.
 | `set-status` | Low-level state-field sync (called by `sync-workflow-state.ts` hook on TaskUpdate) | — |
 | `detect-scope` | Record a scope-detection event: `--scope <s> --input <text> [--source freeform\|keyword\|env\|cli]`. The former `--from-text` inference mode is gone: the agent proposes the plan from the person's words and the plan question names it (`next --propose <plan> --request <id>`). | `SCOPE_DETECTED` |
 | `detect` | Read-only composer scan (the dispatched composer's first call): prints the stock scope registry, the compiled stage graph summary, and the scope paths the composer reads, as JSON (`--json`). Mutates nothing. | — |
-| `document-input` | Direct-document boundary for Intent Capture and Requirements Analysis: reads the selected path or file name from the active record's fixed `.aidlc-engine/document-input-path` transport and resolves it from the project root. When nothing exists there, it looks the name up among the project's document files (never under `.git` or a hidden folder, and never git-ignored or symlinked files, and never a path with a secret-looking file or folder name such as `.env*`, `*.pem`, `*.key`, `id_*`, or `credentials/`; when the files cannot all be listed it chooses none): it reads a sole match and returns a `selection_note`, or returns `matches` for a numbered pick. Refuses symlinks, out-of-project or non-regular targets, other binary input, and oversized text, then emits trust-marked JSON. A PDF or Word file is refused with the next step, `document-input --onboard`: that form copies it into the active space's `knowledge/documents/` (never replacing a file there, except its own earlier copy of the same file while nobody has edited that copy, which keeps its document id), onboards it in-process, and returns `document_id`, `onboard_note`, and the extracted text under the same notices. A git-ignored source, or one git cannot check, returns one `ask` and copies nothing until `--include-ignored` is added. The stage says the `selection_note` and `onboard_note` as soon as it gets them. Without `--onboard` it changes no project file. | With `--onboard`: `DOCUMENT_INDEXED`, `DOCUMENT_UPDATED` (space-level shard) |
+| `document-input` | Direct-document boundary for Intent Capture and Requirements Analysis: reads the selected path or file name from the active record's fixed `.aidlc-engine/document-input-path` transport and resolves it from the project root. When nothing exists there, it looks the name up among the project's document files (never under `.git` or a hidden folder, and never git-ignored or symlinked files, and never a path with a secret-looking file or folder name such as `.env*`, `*.pem`, `*.key`, `id_*`, or `credentials/`; when the files cannot all be listed it chooses none): it reads a sole match and returns a `selection_note`, or returns `matches` for a numbered pick. Refuses symlinks, out-of-project or non-regular targets, other binary input, and oversized text, then emits trust-marked JSON. A PDF, Word or Excel file is refused with the next step, `document-input --onboard`: that form copies it into the active space's `knowledge/documents/` (never replacing a file there, except its own earlier copy of the same file while nobody has edited that copy, which keeps its document id), onboards it in-process, and returns `document_id`, `onboard_note`, and the extracted text under the same notices. A git-ignored source, or one git cannot check, returns one `ask` and copies nothing until `--include-ignored` is added. The stage says the `selection_note` and `onboard_note` as soon as it gets them. Without `--onboard` it changes no project file. | With `--onboard`: `DOCUMENT_INDEXED`, `DOCUMENT_UPDATED` (space-level shard) |
 | `recompose` | In-flight plan re-shape: repeated `--skip <slug,...>` / `--add <slug,...>` flags accumulate CSV stage lists and flip PENDING ahead-of-cursor stages' plan suffixes on the live state file, under the audit lock. The one behind-cursor flip it takes is Reverse Engineering's before Construction starts: a skip while `next` would still run it (`reverseEngineeringOwedBehindCursor`), and on a Brownfield workspace the add that puts it back for `next` to run. Omit empty lists; missing values and unknown flags reject before any flips. Validates strictly (a starved required input, unless `--reason` is the engine's own reason for a skip the person named, `the person asked to skip it`, or the stage starved is one this work skipped (its creation or a recompose row says so) that the flip puts back, judged as the plan had it before the skip; a frozen/behind-cursor stage, a walking-skeleton anchor move, a non-Running workflow, or, under autonomous Construction, a change with no request of the person's on record all reject) and rebuilds the derived state fields. `--sensors`, `--learnings`, `--summary-confirmation`, and `--review` carry settings approved with the flips into the same state write; `--reason <text>` is recorded on the `RECOMPOSED` row; with no setting, `--message <id>` names the message the person asked for their skip in, and the row's Reason keeps their words after the engine's reason. Each refusal of a stage names what can be done instead (a jump, an isolated `--single` run, the producer or consumer to change too, or a scope that runs or skips it). | `RECOMPOSED`, plus changed-setting events |
 | `resolve-env-scope` | Validate `AWS_AIDLC_DEFAULT_SCOPE` env var and emit its value to stdout | — |
 | `scope-table` | Render or drift-check the compiled scope table in `tables.md`, beside the orchestrator skill. | — |
@@ -3121,7 +3158,7 @@ The tool-as-actor half of the stage-protocol §13 learning ritual. `surface` pri
 | Subcommand | Purpose | Emits |
 |------------|---------|-------|
 | `surface --slug <stage-slug>` | Read-only (a `--correction-file` is read and removed). Print one candidate and one question for each correction the conductor passes (`--correction` or `--correction-file`), `You asked me to <it>. Keep that for next time?` with its exact options (`questions`), and none with no correction; the stage's `memory.md` diary is never offered, only counted (`memory_entries_total`) with its open questions listed (`parked_open_questions`). It also prints the surface-time `space` and `intent` and the `selections_file` path persist reads. The slug is the stage that just ran: the Current Stage, or a stage of the Construction checkpoint now at its approval (ready, not yet approved), which covers every stage its Unit walked while Current Stage waits on the first one, or a stage the one late approval names (`approve_together`: unit-major with Unit checkpoints off), or the stage the latest approval names, which takes a note the person gave with that approval until another approval is recorded | - |
-| `persist --slug <stage-slug> --selections-json <selections_file>` | Write each confirmed learning as a dated practice (default scope project) to the `project.md` / `team.md` memory file in the space bound when `surface` ran, with audit and locking pinned to that same surface-time space/intent; for a Sensor-binding learning, scaffold a project-tier manifest and append its id to the originating stage's `sensors:` frontmatter — both writes inside one `withAuditLock`. Refuses a selections file anywhere but the `selections_file` surface named for the picks' own space, intent, and stage, or one reached through a link | `RULE_LEARNED`, `SENSOR_PROPOSED` |
+| `persist --slug <stage-slug> --selections-json <selections_file>` | Write each confirmed learning as a dated practice (default scope project) to the `project.md` / `team.md` memory file in the space bound when `surface` ran, with audit and locking pinned to that same surface-time space/intent; for a Sensor-binding learning, scaffold a project-tier manifest and append its id to the originating stage's `sensors:` frontmatter — both writes inside one `withAuditLock`. Refuses a selections file anywhere but the `selections_file` surface named for the picks' own space, intent, and stage, or one reached through a link. A `project.md` / `team.md` reached through a link (its `memory` folder, a folder above it, or the file itself, dangling or not), or a hardlinked one, refuses the persist before any audit row or write | `RULE_LEARNED`, `SENSOR_PROPOSED` |
 
 A per-Unit stage keeps each Unit's notes in that Unit's own diary (`<record>/construction/<unit>/<stage>/memory.md`). For such a stage, `surface` takes the claimed checkout's Unit, else the one `--unit` names, else the only Unit whose Construction checkpoint is open, else under team ownership the Active Unit. It counts that Unit's diary and, in a stage diary kept from before the notes moved, the entries tagged with that Unit (`[unit <name>]` right after the timestamp) and those that name no Unit, leaving out the marked copies of a wave Unit's notes, so a later Unit's checkpoint does not count an earlier Unit's notes again. With no Unit it counts every diary of the stage. A stage that runs once counts, at one Unit's open checkpoint, that Unit's tagged entries and the untagged ones of its diary, and otherwise the whole diary. None of it becomes a question.
 

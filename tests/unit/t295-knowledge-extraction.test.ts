@@ -428,7 +428,7 @@ describe("t295 each outcome is a DISTINCT state with its own remedy", () => {
     const abs = doc(p, "a.pdf", "%PDF-1.4\n");
     const out = extractWithoutPdfTool(p, abs);
     expect(out.record.state).toBe("extraction_failed");
-    expect(out.record.extractor).toEqual({ name: "builtin-pdf", version: "1" });
+    expect(out.record.extractor).toEqual({ name: "builtin-pdf", version: "2" });
     expect(out.record.reason).toStartWith("AI-DLC could not read it as a PDF:");
   });
 

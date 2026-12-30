@@ -1,4 +1,4 @@
-// covers: subcommand:aidlc-orchestrate:next, stage:inception/domain-design
+// covers: subcommand:aidlc-orchestrate:next, stage:inception/domain-design, stage:inception/units-generation, stage:inception/delivery-planning
 //
 // CLI-contract port of tests/unit/t116-directive-path-resolution.sh (TAP plan
 // 13), mechanism = cli. The .sh exercises the engine's run-stage directive
@@ -94,6 +94,8 @@ import {
   DEFAULT_SPACE,
   resetAidlcEnv,
   seededStateFile,
+  seededAuditShard,
+  seededRecordDir,
   seedStateFile,
   sedReplaceInFile,
 } from "../harness/fixtures.ts";
@@ -140,6 +142,7 @@ afterAll(() => {
 interface RunStageDirective {
   kind: string;
   stage: string;
+  stage_file: string;
   lead_agent: string;
   support_agents: string[];
   mode: string;
@@ -221,7 +224,7 @@ function emitForWithProject(
   }
   // Sanity: the vehicle must land a run-stage for the target (else the path
   // arrays below assert against the wrong directive kind — fail loudly).
-  expect(dir.kind).toBe("run-stage");
+  expect(dir.kind, JSON.stringify(dir)).toBe("run-stage");
   expect(dir.stage).toBe(slug);
   return { directive: dir, projectDir: proj };
 }
@@ -647,6 +650,73 @@ describe("t116 consumes presence split (consumes_absent)", () => {
     ]);
     expect(dir.consumes).toEqual(expect.arrayContaining(codekb));
   });
+
+  test.each(["units-generation", "delivery-planning"])(
+    "%s gets the existing code design when Domain Design is conditionally skipped",
+    (slug) => {
+      const { directive, projectDir } = emitForWithProject(
+        "state-brownfield-feature.md",
+        slug,
+        (proj) => {
+          sedReplaceInFile(
+            seededStateFile(proj),
+            "- [ ] domain-design — EXECUTE",
+            "- [S] domain-design — EXECUTE",
+          );
+          cpSync(join(REPO_ROOT, "dist", "claude", ".claude"), join(proj, ".claude"), { recursive: true });
+          const health = join(seededRecordDir(proj), ".aidlc-engine", "hooks-health");
+          mkdirSync(health, { recursive: true });
+          writeFileSync(join(health, "rebuild-stage-graph.last"), new Date().toISOString(), "utf-8");
+          const audit = seededAuditShard(proj);
+          mkdirSync(dirname(audit), { recursive: true });
+          writeFileSync(audit, [
+            "# AI-DLC Audit Log", "", "## Domain Design skipped",
+            "**Timestamp**: 2025-08-20T10:00:00Z",
+            "**Event**: STAGE_SKIPPED", "**Stage**: domain-design",
+            "**Skip Kind**: conditional-runtime", "",
+          ].join("\n"), "utf-8");
+          for (const artifact of ["architecture", "component-inventory"]) {
+            const path = join(proj, "aidlc", "spaces", DEFAULT_SPACE, "codekb", basename(proj), `${artifact}.md`);
+            mkdirSync(dirname(path), { recursive: true });
+            writeFileSync(path, "# Existing design\n", "utf-8");
+          }
+        },
+      );
+      expect(directive.consumes_absent).toContainEqual({
+        path: `${RP}/inception/domain-design/components.md`,
+        expected: true,
+      });
+      for (const artifact of ["architecture", "component-inventory"]) {
+        expect(directive.consumes).toContain(
+          `aidlc/spaces/${DEFAULT_SPACE}/codekb/${basename(projectDir)}/${artifact}.md`,
+        );
+      }
+      // The stage file is the instruction delivered to the worker. Its fallback
+      // must explain how to proceed with the code knowledge, not a missing file.
+      const instruction = readFileSync(join(projectDir, directive.stage_file), "utf-8");
+      expect(instruction).toContain("its catalogue is absent by design");
+      expect(instruction).toContain("Read the architecture and component inventory if present");
+      expect(instruction).toContain("Never invent the content of a missing artifact.");
+    },
+  );
+
+  test.each(["units-generation", "delivery-planning"])(
+    "%s retains a produced catalogue on a greenfield project without code knowledge",
+    (slug) => {
+      const catalogue = `${RP}/inception/domain-design/components.md`;
+      const directive = emitFor("state-construction.md", slug, (proj) => {
+        const path = join(proj, ...catalogue.split("/"));
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "# New design\n", "utf-8");
+        const codekb = join(proj, "aidlc", "spaces", DEFAULT_SPACE, "codekb", basename(proj));
+        mkdirSync(codekb, { recursive: true });
+        writeFileSync(join(codekb, "architecture.md"), "# Old design\n", "utf-8");
+        writeFileSync(join(codekb, "component-inventory.md"), "# Old components\n", "utf-8");
+      });
+      expect(directive.consumes).toContain(catalogue);
+      expect(allConsumePaths(directive).some((path) => path.includes("/codekb/"))).toBe(false);
+    },
+  );
 
   test("18: [S] without conditional-skip provenance does not make an on-path producer's absence expected", () => {
     const dir = emitFor("state-operation.md", "deployment-execution", (proj) => {

@@ -581,8 +581,8 @@ and no incomplete merge transaction remains, main resumes the normal
 Construction walk.
 
 When a fresh clone has several intents and no active-intent cursor, the picker
-annotates a mixed team workspace with statuses such as `team construction, 2
-units claimable` and `parked at code-generation`. Finished intents are left out
+annotates a mixed team workspace with statuses such as `built by teams, 2 Units
+open to take` and `paused at Code Generation`. Finished intents are left out
 of the picker in every workspace, because they have nothing left to carry on;
 `/aidlc intent list` still shows them. Every other piece of work is listed with
 where it stands (`at Requirements Analysis`). A bare `/aidlc` or `/aidlc --resume` there always asks; it
@@ -976,8 +976,10 @@ Get it merged in each repo your usual way (a pull request, where your host has
 them): a merge commit, a squash or a rebase. The push also sends the result
 back on the Unit's claim: in each repo the branch, every head pushed and each
 changed file's blob, and the Unit outputs the lead's project's later stages read (Code
-Generation's summary and test instructions). A review fix pushed later goes
-back the same way.
+Generation's summary and test instructions). A review fix pushed later through
+AI-DLC goes back the same way. One you push by hand does not go back with the
+push: AI-DLC reads it from the Unit's branch the next time it looks there, or
+from the merge where the merge still shows it.
 
 At the lead's project, while teams build, AI-DLC fetches the work's claims from the
 lead's project's remote once per chat, after your messages while a team is building

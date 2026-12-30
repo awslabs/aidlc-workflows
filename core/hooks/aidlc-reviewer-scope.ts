@@ -76,6 +76,7 @@ import {
 } from "../tools/aidlc-lib.ts";
 import { scopeStampLanded } from "../tools/aidlc-unit-landing.ts";
 import {
+  powerShellCommandWords,
   RG_SHORT_VALUE_OPTIONS,
   RG_VALUE_OPTIONS,
   shellPatchTargets,
@@ -131,6 +132,8 @@ export interface ScopeContext {
    *  add-checkout`). The reviewer read scope passes them; the claimed-checkout
    *  write bound does not. */
   checkouts?: readonly string[];
+  /** The shell command runs in PowerShell (the call's aidlc_shell mark), so it is read as PowerShell reads it. */
+  powerShell?: boolean;
 }
 
 // Glob metacharacters. A sibling segment carrying any of these spans units
@@ -531,6 +534,39 @@ function shellSegments(command: string): ShellSegment[] {
   return segments;
 }
 
+// The PowerShell commands, by name and alias, that the judges below read as
+// the POSIX command they do the same work as.
+const POWERSHELL_JUDGED_AS: Readonly<Record<string, string>> = {
+  "set-location": "cd", sl: "cd", chdir: "cd", "push-location": "cd", pushd: "cd",
+  "get-childitem": "ls", gci: "ls", dir: "ls",
+  "get-content": "cat", gc: "cat", type: "cat",
+};
+
+// The commands of a line PowerShell runs (powerShellCommandWords), groups and
+// script blocks included, as the segments the judges read: a \ in a word
+// separates a path there. An expression, which no command name starts, has
+// each of its words judged as a path.
+// A drive-relative (C:x) or provider-qualified (FileSystem::x) path names the
+// same folder as x from the tool's folder.
+const POWERSHELL_PATH_PREFIX = /^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::|[A-Za-z]:(?![\\/]))/i;
+
+function powerShellSegments(command: string, depth = 0): ShellSegment[] {
+  if (depth > 8) return [];
+  return powerShellCommandWords(command).flatMap(({ name, words, piped }) => [
+    {
+      words: [
+        name === null ? "" : (POWERSHELL_JUDGED_AS[name] ?? name),
+        ...words.map((word) => word.replace(POWERSHELL_PATH_PREFIX, "").replaceAll("\\", "/")),
+      ].map((text) => ({ text, quoted: false })),
+      pipedFrom: piped,
+    },
+    // The text Invoke-Expression or a nested PowerShell runs.
+    ...(name !== null && /^(?:iex|invoke-expression|pwsh|powershell)$/.test(name)
+      ? words.filter((word) => !word.startsWith("-")).flatMap((word) => powerShellSegments(word, depth + 1))
+      : []),
+  ]);
+}
+
 function commandBasename(command: string): string {
   const comps = normalizedComps(command);
   return fold(comps[comps.length - 1] ?? command);
@@ -742,9 +778,9 @@ function judgeGenericCommand(
   return null;
 }
 
-function judgeCommandText(text: string, scope: PreparedScope): ScopeVerdict | null {
+function judgeCommandText(text: string, scope: PreparedScope, powerShell = false): ScopeVerdict | null {
   let bases = scope.bases;
-  for (const { words: segment, pipedFrom } of shellSegments(text)) {
+  for (const { words: segment, pipedFrom } of powerShell ? powerShellSegments(text) : shellSegments(text)) {
     if (segment.length === 0) continue;
     const cmd = commandBasename(segment[0].text);
     if (cmd === "cd") {
@@ -805,7 +841,7 @@ export function evaluateReviewerScope(
       if (v !== null) return v;
       globConstrainedToCurrent ||= patternLimitsToCurrentUnit(text, scope);
     } else {
-      const v = judgeCommandText(text, scope);
+      const v = judgeCommandText(text, scope, context?.powerShell === true);
       if (v !== null) return v;
     }
   }
@@ -1075,6 +1111,8 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
 
   const toolName = parsed.tool_name ?? "";
   const toolInput = parsed.tool_input;
+  // A shell command the call marks as run in PowerShell is read as PowerShell.
+  const powerShell = toolName === "Bash" && parsed.aidlc_shell === "powershell";
   if (!["Read", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit", "LS", "Glob", "Grep", "Bash"].includes(toolName)) {
     return 0;
   }
@@ -1102,14 +1140,18 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
       const context = {
         recordRoot: dirname(dirname(reviewerDispatchPath(projectDir))),
         cwd: typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir,
+        powerShell,
       };
       // A shell call that writes nothing (a read, a listing, a search) is the
       // checkout owner's own: only a command that writes is held to this Unit.
       // A line whose every write is a patch's file is judged by those files,
       // never by the patch's text, which may name another Unit's folder.
-      const written = toolName === "Bash" ? writeTargets("Bash", toolInput, context.cwd) : [];
+      // PowerShell has no heredoc to carry a patch.
+      const written = toolName === "Bash"
+        ? writeTargets("Bash", toolInput, context.cwd, powerShell ? "powershell" : "posix")
+        : [];
       const command = typeof toolInput?.command === "string" ? toolInput.command : "";
-      const patched = toolName === "Bash" ? shellPatchTargets(command, context.cwd) : [];
+      const patched = toolName === "Bash" && !powerShell ? shellPatchTargets(command, context.cwd) : [];
       const scope = { unit: unitScope.unit, exempt: [] };
       if (patched.length > 0 && written.every((target) => patched.includes(target))) {
         for (const file of patched) {
@@ -1263,6 +1305,7 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
     recordRoot: dirname(dirname(recordPath)),
     cwd: typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir,
     checkouts,
+    powerShell,
   };
   try {
     verdict = evaluateReviewerScope(toolName, toolInput, dispatch, scopeContext);

@@ -1409,6 +1409,16 @@
           "required": true
         },
         {
+          "artifact": "architecture",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
+          "artifact": "component-inventory",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
           "artifact": "decisions",
           "required": false
         },
@@ -1449,7 +1459,7 @@
       "reviewer_max_iterations": 2,
       "review_class": "advisory",
       "summary_confirmation": "required",
-      "inputs": "<record>/inception/domain-design/components.md, <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)",
+      "inputs": "<record>/inception/domain-design/components.md (if produced), brownfield code knowledge (architecture and component inventory), <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)",
       "outputs": "unit-of-work.md, unit-of-work-dependency.md, unit-of-work-story-map.md, traceability.json (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
@@ -1624,6 +1634,16 @@
           "required": true
         },
         {
+          "artifact": "architecture",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
+          "artifact": "component-inventory",
+          "required": false,
+          "conditional_on": "brownfield"
+        },
+        {
           "artifact": "unit-of-work",
           "required": true
         },
@@ -1659,7 +1679,7 @@
         "workshop"
       ],
       "summary_confirmation": "required",
-      "inputs": "All Inception artifacts (requirements, stories, mockups, architecture, units)",
+      "inputs": "All Inception artifacts (requirements, stories, mockups, architecture, units), brownfield code knowledge (architecture and component inventory)",
       "outputs": "bolt-plan.md, team-allocation.md, risk-and-sequencing-rationale.md, external-dependency-map.md, delivery-planning-questions.md (under this stage's record dir, engine-resolved)",
       "rules_in_context": [
         {
