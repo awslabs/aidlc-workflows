@@ -443,6 +443,9 @@ export interface RunStageDirective {
   // Beside a code knowledge base path written once with REPO_PLACEHOLDER (a
   // work recording several repos): which repos the token stands for.
   repos_note?: string;
+  // Beside an input path a stage that runs once is handed with {unit-name} in
+  // it: which Units the token stands for.
+  units_note?: string;
   // The size of what this work covers and about how long each repository takes,
   // said once before a large analysis starts (estimate_note says how).
   repo_facts?: RepoFacts;
@@ -573,8 +576,9 @@ export interface RunStageDirective {
   // Optional (`required: false`) consumes never appear here — missing means
   // dropped, not flagged. Omitted entirely when nothing qualifies, and on
   // the ctx-less emit path (no projectDir to check against). Paths with an
-  // unresolved {unit-name} placeholder are never listed here (existence is
-  // unknowable).
+  // unresolved {unit-name} placeholder are never listed here: existence is
+  // unknowable, or, for a stage that runs once, one that no Unit has is left
+  // out of `consumes` and not told as absent.
   consumes_absent?: Array<{ path: string; expected: boolean }>;
 }
 
@@ -1259,6 +1263,7 @@ const RUN_STAGE_FIELDS = [
   "consumes",
   "produces",
   "repos_note",
+  "units_note",
   "repo_facts",
   "estimate_note",
   "rules_in_context",
@@ -2757,6 +2762,11 @@ function checkRunStageShared(
   checkStringArray(o, "consumes", kind, errors);
   checkStringArray(o, "produces", kind, errors);
   checkAgentNote(o, "repos_note", carriesRepoPlaceholder(o), kind, errors);
+  checkAgentNote(
+    o, "units_note",
+    Array.isArray(o.consumes) && o.consumes.some((path) => typeof path === "string" && path.includes("{unit-name}")),
+    kind, errors,
+  );
   checkStringArray(o, "rules_in_context", kind, errors);
   if (o.rules_content !== undefined) {
     checkPathTextArray(o, "rules_content", kind, errors);

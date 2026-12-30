@@ -2653,6 +2653,18 @@
         {
           "artifact": "build-test-results",
           "required": true
+        },
+        {
+          "artifact": "infrastructure-specification",
+          "required": false
+        },
+        {
+          "artifact": "monitoring-design",
+          "required": false
+        },
+        {
+          "artifact": "cicd-pipeline",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -2759,6 +2771,34 @@
         {
           "artifact": "cicd-pipeline",
           "required": true
+        },
+        {
+          "artifact": "monitoring-design",
+          "required": false
+        },
+        {
+          "artifact": "performance-design",
+          "required": false
+        },
+        {
+          "artifact": "security-design",
+          "required": false
+        },
+        {
+          "artifact": "scalability-design",
+          "required": false
+        },
+        {
+          "artifact": "reliability-design",
+          "required": false
+        },
+        {
+          "artifact": "observability-design",
+          "required": false
+        },
+        {
+          "artifact": "logical-components",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -2845,6 +2885,18 @@
         {
           "artifact": "cd-config",
           "required": true
+        },
+        {
+          "artifact": "monitoring-design",
+          "required": false
+        },
+        {
+          "artifact": "cicd-pipeline",
+          "required": false
+        },
+        {
+          "artifact": "security-requirements",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -3034,6 +3086,22 @@
         {
           "artifact": "infrastructure-specification",
           "required": true
+        },
+        {
+          "artifact": "scalability-design",
+          "required": false
+        },
+        {
+          "artifact": "observability-design",
+          "required": false
+        },
+        {
+          "artifact": "logical-components",
+          "required": false
+        },
+        {
+          "artifact": "cicd-pipeline",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -3128,6 +3196,30 @@
         {
           "artifact": "infrastructure-specification",
           "required": true
+        },
+        {
+          "artifact": "performance-design",
+          "required": false
+        },
+        {
+          "artifact": "scalability-design",
+          "required": false
+        },
+        {
+          "artifact": "observability-design",
+          "required": false
+        },
+        {
+          "artifact": "logical-components",
+          "required": false
+        },
+        {
+          "artifact": "monitoring-design",
+          "required": false
+        },
+        {
+          "artifact": "cicd-pipeline",
+          "required": false
         }
       ],
       "requires_stage": [
@@ -3218,6 +3310,38 @@
         {
           "artifact": "dashboards",
           "required": true
+        },
+        {
+          "artifact": "security-requirements",
+          "required": false
+        },
+        {
+          "artifact": "reliability-requirements",
+          "required": false
+        },
+        {
+          "artifact": "observability-requirements",
+          "required": false
+        },
+        {
+          "artifact": "tech-stack-decisions",
+          "required": false
+        },
+        {
+          "artifact": "security-design",
+          "required": false
+        },
+        {
+          "artifact": "reliability-design",
+          "required": false
+        },
+        {
+          "artifact": "observability-design",
+          "required": false
+        },
+        {
+          "artifact": "logical-components",
+          "required": false
         }
       ],
       "requires_stage": [

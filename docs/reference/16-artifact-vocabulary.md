@@ -244,7 +244,10 @@ repo, a step names each of these artifacts once, as
 `aidlc/spaces/<space>/codekb/{repo}/<name>.md`, and its `repos_note` says which
 repos `{repo}` stands for (`resolveArtifactPaths`), so a workspace of any size
 fits in one step; the completion check and the sensors still read every repo's
-files.
+files. In the same way a stage that runs once names each document a per-Unit
+stage wrote once, as `<record>/construction/{unit-name}/<stage>/<name>.md`, while
+any Unit has it, and its `units_note` says which Units `{unit-name}` stands for
+and, when some of them lack a document, which files each Unit has (`unitsNote`).
 
 **Canonical name ≠ filename for collisions.** Where a collision is split
 (see above), the on-disk filename may keep the pre-split form
