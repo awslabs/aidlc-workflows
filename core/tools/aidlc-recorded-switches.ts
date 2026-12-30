@@ -187,11 +187,9 @@ function where(target: SettingsTarget): string {
 
 // The way back: at the person's own terminal a clear with no layer turns the
 // switch off in every settings file that records it, so the check is really
-// back on; `place` names the one file to clear. Printed from another
-// folder it names the project, quoted for the platform's shell. Native Windows
-// `aidlc` is aidlc.cmd, and cmd.exe acts on & | < > ^ in an argument with no
-// space and on %NAME% even inside quotes, so for a folder holding one the line
-// says to run the command from the project's folder and never prints the path.
+// back on; `place` names the one file to clear. Printed from another folder it
+// names the project (projectDirArgument), or says to run from the project's
+// folder where that path cannot be printed.
 export function clearSwitchCommand(
   name: RecordableProjectBypass,
   projectDir?: string,
@@ -210,9 +208,10 @@ export function clearSwitchCommand(
 }
 
 // The one rule for the `--project-dir` tail a printed command carries (#1593):
-// the project folder quoted for the platform's shell, or null where cmd.exe
-// could split it (& | < > ^ %), so the caller says to run from the project's
-// folder instead of printing a path that does not run as printed.
+// the project folder quoted for the platform's shell. Native Windows `aidlc` is
+// aidlc.cmd, and cmd.exe acts on & | < > ^ in an argument with no space and on
+// %NAME% even inside quotes, so for a folder holding one this is null and the
+// caller says to run from the project's folder instead of printing the path.
 export function projectDirArgument(projectDir: string, platform: NodeJS.Platform = process.platform): string | null {
   if (platform !== "win32") return ` --project-dir ${quoteCommandArgument(projectDir, "posix")}`;
   return /[&|<>^%]/.test(projectDir) ? null : ` --project-dir ${quoteCommandArgument(projectDir, "powershell")}`;

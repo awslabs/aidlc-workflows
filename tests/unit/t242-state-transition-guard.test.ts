@@ -2471,7 +2471,8 @@ describe("t242 state-transition ownership guard", () => {
   });
 
   // #1593: a refusal names a step that works when run. The person's own
-  // reply is the one slot the agent fills in; every other part of the step is
+  // reply, and the id of the message they asked in, are the only slots the
+  // agent fills in; every other part of the step is
   // written out, so the agent runs it as printed instead of guessing.
   const refusalText = (r: { stdout: string; stderr: string }): string => {
     const said = `${r.stdout}${r.stderr}`.trim();
@@ -2501,7 +2502,10 @@ describe("t242 state-transition ownership guard", () => {
         env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
       });
       expect(r.status, `${verb}: ${r.stdout}${r.stderr}`).toBe(1);
-      const slots = unfilledSlots(refusalText(r));
+      const text = refusalText(r);
+      // A step is named, not just left blank: the engine's own next or report.
+      expect(text, verb).toMatch(OWNING_STEP);
+      const slots = unfilledSlots(text);
       if (slots.length > 0) unfilled[verb] = slots;
     }
     expect(unfilled).toEqual({});
@@ -2520,7 +2524,7 @@ describe("t242 state-transition ownership guard", () => {
     );
     for (const [verb, result] of [
       ["approve", "--result approved --user-input Approve"],
-      ["reject", '--result rejected --user-input "Request Changes"'],
+      ["reject", "--result rejected --user-input 'Request Changes'"],
       ["revise", "--result revised"],
       ["gate-start", "--result awaiting-approval"],
     ] as const) {
@@ -2532,11 +2536,11 @@ describe("t242 state-transition ownership guard", () => {
       expect(unfilledSlots(text), verb).toEqual([]);
     }
     // The Unit of the refused call travels with it.
-    expect(said("approve", "--unit", "u1")).toContain("--result approved --user-input Approve --unit u1 --project-dir");
-    // A Request Changes is the engine's own (requestChangesReportArgs): outside a
-    // team Unit's gate it reports the stage alone, as the engine refuses --unit there.
+    expect(said("approve", "--unit", "u1")).toContain("--stage feasibility --unit u1 --result approved --user-input Approve --project-dir");
+    // A Request Changes is the engine's own (requestChangesReportCommand): outside a
+    // team Unit's gate or a solo walk one Unit at a time it reports the stage alone.
     expect(said("reject", "--unit", "u1")).toContain(
-      `report --stage feasibility --result rejected --user-input "Request Changes" --project-dir ${project}\``,
+      `report --stage feasibility --result rejected --user-input 'Request Changes' --project-dir ${project}\``,
     );
     // No such stage: next alone.
     expect(refusalText(

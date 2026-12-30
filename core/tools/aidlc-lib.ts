@@ -8679,7 +8679,7 @@ function resolveActiveDirectiveTarget(
   };
 }
 
-export function activeDirectiveMarkerPath(
+function activeDirectiveMarkerPath(
   projectDir: string,
   intent?: string,
   space?: string,
@@ -8986,7 +8986,7 @@ function parseActiveDirectiveOutOfDate(value: unknown): ActiveDirectiveOutOfDate
   };
 }
 
-export function readActiveDirectiveMarkerRaw(path: string): ActiveDirectiveMarker | null {
+function readActiveDirectiveMarkerRaw(path: string): ActiveDirectiveMarker | null {
   return readActiveDirectiveMarkerSnapshot(path).marker;
 }
 
@@ -31984,13 +31984,17 @@ export interface GuardRecoveryAskData {
   detail?: string;
 }
 
+// `channel` keeps a guard's own count apart from the stage's record (the
+// plan-approval hook): one record holds one streak and one pending question,
+// so a second guard writing to it would reset the streak and drop the question.
 export function guardRefusalPath(
   projectDir: string,
   stage: string,
   unit?: string,
+  channel?: string,
 ): string {
   const key = createHash("sha256")
-    .update(`${stage}\0${unit ?? ""}`, "utf-8")
+    .update(`${stage}\0${unit ?? ""}${channel ? `\0${channel}` : ""}`, "utf-8")
     .digest("hex");
   return join(engineDir(projectDir), "guard-refusals", `${key}.json`);
 }
@@ -32104,8 +32108,9 @@ export function guardRefusalStreakView(
   attempt: GuardAttemptState,
   resourceFingerprints: ReadonlyArray<string> = [],
   asRecorded = false,
+  channel?: string,
 ): GuardRefusalStreak & { record: GuardRefusalRecord } {
-  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit);
+  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit, channel);
   const prior = readGuardRefusalRecord(path);
   const resetToken = guardRefusalResetToken(
     projectDir,
@@ -32202,14 +32207,17 @@ export function recordGuardRefusal(
   attempt: GuardAttemptState,
   resourceFingerprints: ReadonlyArray<string> = [],
   leaveAsk = false,
+  channel?: string,
 ): GuardRefusalStreak {
   const { record, ...streak } = guardRefusalStreakView(
     projectDir,
     refusal,
     attempt,
     resourceFingerprints,
+    false,
+    channel,
   );
-  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit);
+  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit, channel);
   try {
     const left: GuardRefusalRecord = leaveAsk
       ? {

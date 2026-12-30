@@ -1309,8 +1309,9 @@ them (a custom Claude announcement, or a Codex key) was kept
 while this release ships a different one; JSON output exposes the same
 messages in `data.notes`. To restore them, use `aidlc config --harness claude`
 or `aidlc config --harness codex`, not the bare interactive setup walk.
-Copy-channel projects also pass `--from <the runtime/<harness> root you copied
-from>`.
+Copy-channel projects run `bun <harness-dir>/tools/aidlc.ts config --harness <harness> --download`
+instead, or the same command with `--from` and the `runtime/<harness>` folder you copied AI-DLC from
+in place of `--download`.
 
 `opencode.json` belongs to the team: config adds AI-DLC's entries to it and
 keeps every other key, value, comment, and line. Provider answers edit only

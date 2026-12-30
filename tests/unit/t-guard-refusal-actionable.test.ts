@@ -1,7 +1,9 @@
 // covers: hook:aidlc-plan-approval-guard, hook:aidlc-review-freeze, hook:aidlc-reviewer-scope, subcommand:aidlc-state(lifecycle-owner-guard), function:unattendedHumanPresenceHint
 //
-// t-guard-refusal-actionable (#1593): one contract every formal guard refusal
-// keeps, checked on a real refusal from each guard. A refusal
+// t-guard-refusal-actionable (#1593): one contract the refusals an agent meets
+// in a normal run keep (plan approval, review freeze, the state tool's
+// lifecycle owner, reviewer scope, human presence), checked on a real refusal
+// from each. A refusal
 //   1. leaves nothing for the agent to fill in but the person's own words, a
 //      review verdict, or a scope the prose names (the fill-in slots);
 //   2. names a way on: a command written out in full, a permitted operation,
@@ -223,7 +225,7 @@ function hookProject(prefix: string): string {
 }
 
 // The reviewer's two ways to reach another Unit: a shell search, and the
-// native read tool. #1593 row 1 — the contract holds for both, or for neither.
+// native read tool: the contract holds for both, or for neither.
 function reviewerScopeRefusal(through: "shell" | "read-tool" = "shell"): string {
   const project = hookProject("t-guard-refusal-scope-");
   const engine = join(project, "aidlc", "spaces", "default", "intents", ".aidlc-engine");
@@ -254,8 +256,8 @@ function reviewerScopeRefusal(through: "shell" | "read-tool" = "shell"): string 
 }
 
 // Two refusals from the same guard: the plan waiting for approval, and the
-// authority for it being unreadable. #1593 row 1 — the second keeps the
-// contract while its cause is still hedged (the wording is pinned in t265).
+// authority for it being unreadable: the second checks the contract on the
+// authority path, whose exact wording t265 pins.
 function planApprovalRefusal(path: "plan-waits" | "authority" = "plan-waits"): string {
   const project = hookProject("t-guard-refusal-plan-");
   const intents = join(project, "aidlc", "spaces", "default", "intents");
@@ -315,7 +317,7 @@ describe("t-guard-refusal-actionable (#1593) every formal guard refusal keeps on
     ["state transition: a lifecycle verb run directly through the state tool", stateToolRefusal],
     ["reviewer scope: a reviewer reading another Unit", reviewerScopeRefusal],
     ["human presence: an approval with no reply from the person", humanPresenceRefusal],
-    // #1593 row 1: a second refusal from a guard the row above already covers,
+    // A second refusal from a guard the row above already covers,
     // so the contract is checked on more than one way into the same guard.
     ["plan approval: a write when the Plan Approval authority is unreadable", () => planApprovalRefusal("authority")],
     ["reviewer scope: a reviewer opening another Unit through the read tool", () => reviewerScopeRefusal("read-tool")],

@@ -1,4 +1,4 @@
-import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
+import { constructionPolicyRecovery, renderEngineInvocation } from "./aidlc-guard-operation.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
@@ -248,7 +248,8 @@ import {
   setCheckbox,
   setField,
   setFieldStrict,
-  requestChangesReportArgs,
+  requestChangesReportCommand,
+  harnessDir,
   setOrInsertField,
   setPhaseProgress,
   singleStageAttemptIsOpen,
@@ -329,7 +330,7 @@ import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStar
 import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
 import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
 import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
-import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, quoteCommandArgument, syncFolderClause } from "./aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
 import { type EngineUnitDirective, engineRouteCheckFailure, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
@@ -1093,9 +1094,8 @@ export function main(argv: string[]): void {
       exitWithError(
         `Stage status cannot be changed with aidlc-state.ts ${subcommand} because that bypasses ` +
           "the workflow's completion and approval checks. " +
-          // #1593: one step written out in full, the engine's own, which names
-          // and checks the stage's next move (its report, a pause, or a jump),
-          // so nothing is left for the agent to fill in or guess.
+          // #1593: one step written out in full, the engine's own (its report,
+          // a pause, a stage skip, or next), so nothing is left to fill in.
           ownedTransitionStep(pd, subcommand, args.slice(1)) +
           // The way out is named here, so the human is not told to go and find it.
           fenceSwitchSentence(pd, "state-transition"),
@@ -1393,62 +1393,74 @@ function refusalOf(e: unknown): { plain: string } | { logged: EmitErrorMessage }
   return { logged: errorMessage(e) };
 }
 
-// The engine-owned step for a lifecycle verb refused through the state tool
-// (#1593): written out in full, for the project the refused call named. A gate
-// answer the person's reply already gave is recorded first, the way the engine
-// records one (only the choice: the engine keeps their words), with the stage
-// and Unit of the refused call (a Request Changes as the engine renders it:
-// requestChangesReportArgs); otherwise `next` comes first. A pause and a
-// whole-stage skip keep their own routes, so a stop or a skip is never turned
-// into carrying on. The project selector follows the one rule every printed
-// command keeps (projectDirArgument): where cmd.exe could split the path the
-// step relies on the project's own folder.
-const DECISION_REPORTS: Readonly<Record<string, string>> = {
-  approve: "--result approved --user-input Approve",
-  revise: "--result revised",
-  "gate-start": "--result awaiting-approval",
+// The report each decision verb maps to, and when it is the agent's step;
+// reject's is requestChangesReportCommand's. A report carries only the choice:
+// the person's words are already on record.
+const DECISION_REPORTS: Readonly<Record<string, { when: string; args: string[] }>> = {
+  approve: { when: "If the person's reply already approved this stage", args: ["--result", "approved", "--user-input", "Approve"] },
+  revise: { when: "If the revision is made", args: ["--result", "revised"] },
+  "gate-start": { when: "If this stage's work is done", args: ["--result", "awaiting-approval"] },
 };
 
+// The engine-owned step for a lifecycle verb refused through the state tool
+// (#1593): written out in full, rendered as every recovery step is
+// (renderEngineInvocation), for the project the refused call named. A report
+// comes first where the verb records one: for approve and reject, the answer
+// the person's reply already gave (a Request Changes as the engine renders it,
+// the one Unit's own step included); for gate-start and revise, the agent's
+// own work (the stage's work done, the revision made). A team Unit's report
+// names its gate stage, as the engine records it. Then `next`, which is the
+// whole step where no report applies. A pause and a whole-stage skip keep
+// their own routes, so a stop or a skip is never turned into carrying on. The
+// project selector follows the one rule every printed command keeps
+// (projectDirArgument): where cmd.exe could split the path, the step says to
+// run from the project's folder instead of printing it.
 function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
   // The selector the refused call was given, as this tool parsed it (after a
   // host such as Kiro's Command Prompt rejoined its words).
-  const project = projectDir ? projectDirArgument(projectDir) ?? "" : "";
-  const orchestrate = aidlcToolInvocation("orchestrate");
-  const step = (args: string): string => `\`${orchestrate} ${args}${project}\``;
-  const next = `${step("next")}: it prints this stage's next step. `;
+  const selector = projectDir ? projectDirArgument(projectDir) : "";
+  const from = selector === null ? "From the project's folder: " : "";
+  const render = (args: string[]): string => renderEngineInvocation({ route: "orchestrate", args }, { harnessDir: harnessDir() });
+  const step = (command: string): string => `\`${command}${selector ?? ""}\``;
+  const next = `${step(render(["next"]))}: it prints this stage's next step. `;
   if (subcommand === "park") {
-    return `If the person asked to stop, run ${step("park --person-asked")}; if not, run ${next}`;
+    return `${from}If the person asked to stop, run ${step(render(["park", "--person-asked"]))}; if not, run ${next}`;
   }
   const stage = rest[0];
-  const isStage = stage !== undefined && SLUG_RE.test(stage) && Boolean(findStageBySlug(stage));
+  // A stage graph that cannot be read leaves `next` as the whole step, inside
+  // the refusal, rather than a stack trace in its place.
+  let isStage = false;
+  try {
+    isStage = stage !== undefined && SLUG_RE.test(stage) && Boolean(findStageBySlug(stage));
+  } catch {
+    isStage = false;
+  }
   if (subcommand === "skip" && !rest.includes("--unit") && isStage) {
-    return `If the person asked to skip this stage, run ${step(`next --skip ${stage}`)}; if not, run ${next}`;
+    return `${from}If the person asked to skip this stage, run ${step(render(["next", "--skip", stage]))}; if not, run ${next}`;
   }
   const at = rest.indexOf("--unit");
   const rawUnit = at >= 0 ? rest[at + 1] : undefined;
-  let report: string | null = null;
-  if (subcommand === "reject" && isStage) {
-    // A team Unit's gate reports at its gate stage; a solo walk reports the
-    // stage alone, since the engine refuses --unit there.
+  let first: { when: string; command: string } | null = null;
+  if (subcommand === "reject" && isStage && stage !== undefined) {
+    first = { when: "If the person's reply already asked for changes to this stage", command: requestChangesReportCommand(pd, stage, rawUnit) };
+  } else if (DECISION_REPORTS[subcommand] !== undefined && isStage && stage !== undefined && (at < 0 || rawUnit)) {
     let teamGate: ReturnType<typeof teamUnitGateStatus>;
     try {
       teamGate = rawUnit ? teamUnitGateStatus(pd, readStateFile(pd), stage, rawUnit) : undefined;
     } catch {
       teamGate = undefined;
     }
-    report = requestChangesReportArgs(stage, rawUnit, teamGate)
-      .map((arg) => (arg === rawUnit ? quoteCommandArgument(arg) : /\s/.test(arg) ? `"${arg}"` : arg))
-      .join(" ");
-  } else if (DECISION_REPORTS[subcommand] !== undefined && isStage && (at < 0 || rawUnit)) {
-    report = `report --stage ${stage} ${DECISION_REPORTS[subcommand]}${rawUnit ? ` --unit ${quoteCommandArgument(rawUnit)}` : ""}`;
+    const gateStage = teamGate?.resolved === true && rawUnit ? teamGate.gateStage : stage;
+    const { when, args } = DECISION_REPORTS[subcommand];
+    first = { when, command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args]) };
   }
-  if (report !== null) {
+  if (first !== null) {
     // The report first: a person who already answered is not shown the gate
-    // again (the report's own checks still prove they replied).
-    return `If the person's reply already answered this stage's question, record it with ` +
-      `${step(report)} and run \`next\` again; if not, run ${next}`;
+    // again (the report's own checks still prove they replied), and work that
+    // is done is recorded before the engine says what follows it.
+    return `${from}${first.when}, run ${step(first.command)} first. Then run ${next}`;
   }
-  return `Run ${next}`;
+  return `${from}Run ${next}`;
 }
 
 if (import.meta.main) {

@@ -5636,11 +5636,13 @@ describe("t265b the composer's grid proposal during Code Generation", () => {
   });
 });
 
-// #1593: a refusal says what would let the call through. A read whose shell
-// form hides what it runs is refused because the guard cannot see it, not
-// because it writes, and the same read written out is allowed; a refusal the
-// agent meets again and again is counted the way the review freeze counts its
-// own, so the next `next` can ask the person instead of the agent going round.
+// #1593: a refusal says what would let the call through, and a refusal the
+// agent meets again and again is counted, in a record of its own in the
+// guard-refusals folder, so past the cap the refusal itself tells the agent
+// once to stop and run `next`, which already puts the plan to the person; no
+// recovery question is left. That line is only for a refusal whose own way on
+// is `next`: while the plan waits for the person's approval the sentence is
+// theirs, and the count is kept without it.
 describe("t265b #1593 a refusal while a Unit plan waits names what would let the call through", () => {
   test("a Write to source is refused and the plain read is allowed", () => {
     const proj = scratchProject();
@@ -5674,25 +5676,65 @@ describe("t265b #1593 a refusal while a Unit plan waits names what would let the
     });
   }
 
+  // The step the engine issued goes out of date (the state moved past it): the
+  // refusal says so and names `next`, its own way on, so the count's line can
+  // be checked on it, and the Unit the step named is the count's.
+  function staleStep(proj: string): void {
+    const marker = join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json");
+    const raw = JSON.parse(readFileSync(marker, "utf-8")) as Record<string, unknown>;
+    raw.state_sha256 = "0".repeat(64);
+    writeFileSync(marker, JSON.stringify(raw), "utf-8");
+  }
+  const refusalRecords = (proj: string): string[] => {
+    const dir = join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals");
+    return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
+  };
+  const highestCount = (proj: string): number =>
+    Math.max(0, ...refusalRecords(proj).map((name) =>
+      (JSON.parse(readFileSync(join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals", name), "utf-8")) as { count: number }).count));
+  const STOP = "stop retrying";
+
   test("#1593: an authority refusal is counted for the Unit its stale directive names", () => {
     const proj = scratchProject();
     try {
       seedState(proj);
       seedUnit(proj, "todo-core", { plan: true, answer: null });
-      // The Unit's directive goes out of date: the state moved past it.
-      const marker = join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json");
-      const raw = JSON.parse(readFileSync(marker, "utf-8")) as Record<string, unknown>;
-      raw.state_sha256 = "0".repeat(64);
-      writeFileSync(marker, JSON.stringify(raw), "utf-8");
+      staleStep(proj);
       const said = [0, 1, 2].map(() => runHook(proj, WRITE(join(proj, "src", "app.ts"))).stderr);
-      expect(said[1]).not.toContain("stop retrying");
+      expect(said[1]).not.toContain(STOP);
       expect(said[2]).toContain("has been refused 3 times");
+      const record = JSON.parse(readFileSync(join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals", refusalRecords(proj)[0]), "utf-8")) as { refusal: { unit?: string } };
+      expect(record.refusal.unit).toBe("todo-core");
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
   });
 
-  test("#1593: under Guard Policy off the refusal it does not release never grows a repeat line", () => {
+  test("#1593: while the engine asks the person to approve the plan, the refusal is counted and its sentence stays the person's", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, null, { plan: true, answer: null });
+      const state = readFileSync(join(proj, RECORD_REL, "aidlc-state.md"), "utf-8");
+      writeActiveDirectiveMarker(proj, {
+        kind: "ask",
+        ask_type: "plan-approval",
+        stage: "code-generation",
+        state_sha256: stateDigest(state),
+      });
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const refused = runHook(proj, WRITE(join(proj, "src", "inline.ts")));
+        expect(refused.code).toBe(2);
+        expect(refused.stderr).toContain("Nothing is built or changed while the plan waits for your approval.");
+        expect(refused.stderr).not.toContain(STOP);
+      }
+      expect(highestCount(proj)).toBeGreaterThanOrEqual(3);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: under Guard Policy off the lowered fence refuses before the count, so nothing is recorded and no repeat line is said", () => {
     const proj = scratchProject();
     try {
       seedState(proj);
@@ -5705,17 +5747,18 @@ describe("t265b #1593 a refusal while a Unit plan waits names what would let the
       );
       // Off does not release a missing directive: still refused, every time alike.
       rmSync(join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json"), { force: true });
-      const said = [0, 1, 2, 3].map(() => runHook(proj, WRITE(join(proj, "src", "app.ts"))));
-      for (const refused of said) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
         expect(refused.code).toBe(2);
-        expect(refused.stderr).not.toContain("stop retrying");
+        expect(refused.stderr).not.toContain(STOP);
       }
+      expect(refusalRecords(proj)).toEqual([]);
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
   });
 
-  test("#1593: an authority refusal whose Unit cannot be told is never counted as a repeat", () => {
+  test("#1593: an authority refusal whose Unit cannot be told is never counted", () => {
     const proj = scratchProject();
     try {
       seedState(proj);
@@ -5725,23 +5768,66 @@ describe("t265b #1593 a refusal while a Unit plan waits names what would let the
       for (let attempt = 0; attempt < 3; attempt++) {
         const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
         expect(refused.code).toBe(2);
-        expect(refused.stderr).not.toContain("stop retrying");
+        expect(refused.stderr).not.toContain(STOP);
       }
+      expect(refusalRecords(proj)).toEqual([]);
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
   });
 
-  test("#1593: a different refused call starts its own count, so it is never told it repeated", () => {
+  test("#1593: a different refused call starts its own count", () => {
     const proj = scratchProject();
     try {
       seedState(proj);
       seedUnit(proj, "todo-core", { plan: true, answer: null });
-      expect(runHook(proj, WRITE(join(proj, "src", "app.ts"))).code).toBe(2);
-      expect(runHook(proj, WRITE(join(proj, "src", "app.ts"))).code).toBe(2);
-      const other = runHook(proj, WRITE(join(proj, "src", "other.ts")));
+      staleStep(proj);
+      const app = WRITE(join(proj, "src", "app.ts"));
+      const other = WRITE(join(proj, "src", "other.ts"));
+      expect(runHook(proj, app).stderr).not.toContain(STOP);
+      expect(runHook(proj, app).stderr).not.toContain(STOP);
+      // The record holds one streak for the stage and Unit: the other call is
+      // never told it repeated, and it reaches the cap on its own repeats.
+      expect(runHook(proj, other).stderr).not.toContain(STOP);
+      expect(runHook(proj, other).stderr).not.toContain(STOP);
+      expect(runHook(proj, other).stderr).toContain("has been refused 3 times");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: a plan the person revised starts a new count", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const app = WRITE(join(proj, "src", "app.ts"));
+      runHook(proj, app);
+      runHook(proj, app);
+      const plan = join(codeGenerationRecordDir(proj, "todo-core"), "code-generation-plan.md");
+      writeFileSync(plan, `${readFileSync(plan, "utf-8")}\n- [ ] One more step\n`, "utf-8");
+      expect(runHook(proj, app).stderr).not.toContain(STOP);
+      runHook(proj, app);
+      expect(runHook(proj, app).stderr).toContain("has been refused 3 times");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: a handoff refused again with the same brief is counted; a different brief is its own call", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const said = [0, 1, 2].map(() => runHook(proj, DISPATCH(proj, "Implement todo-core")));
+      for (const refused of said) expect(refused.code, refused.stderr).toBe(2);
+      expect(said[1].stderr).not.toContain(STOP);
+      expect(said[2].stderr).toContain("has been refused 3 times");
+      const other = runHook(proj, DISPATCH(proj, "Implement todo-core, the second step"));
       expect(other.code).toBe(2);
-      expect(other.stderr).not.toContain("stop retrying");
+      expect(other.stderr).not.toContain(STOP);
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
@@ -5752,6 +5838,7 @@ describe("t265b #1593 a refusal while a Unit plan waits names what would let the
     try {
       seedState(proj);
       seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
       const said: string[] = [];
       for (let attempt = 0; attempt < 4; attempt++) {
         const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
@@ -5760,36 +5847,33 @@ describe("t265b #1593 a refusal while a Unit plan waits names what would let the
       }
       // Said once: the fourth identical refusal reads like the first.
       expect(said[3]).toBe(said[0]);
-      // The first refusals are the refusal alone; the third names the stop.
-      expect(said[0]).not.toContain("stop retrying");
-      expect(said[1]).not.toContain("stop retrying");
+      expect(said[0]).not.toContain(STOP);
+      expect(said[1]).not.toContain(STOP);
       expect(said[2]).toContain("has been refused 3 times as things stand: stop retrying it and run");
       expect(said[2]).toMatch(/`[^`]*orchestrate[^`]* next`/);
       // `next` already puts the waiting plan to the person, so the record keeps
       // no recovery question that would stand in front of it.
-      const dir = join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals");
-      for (const name of readdirSync(dir).filter((entry) => entry.endsWith(".json"))) {
-        expect(JSON.parse(readFileSync(join(dir, name), "utf-8")).pendingAsk).toBeUndefined();
+      for (const name of refusalRecords(proj)) {
+        expect(JSON.parse(readFileSync(join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals", name), "utf-8")).pendingAsk).toBeUndefined();
       }
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
   });
 
-  test("#1593: the same plan-approval refusal met again is counted in the work's guard-refusals record", () => {
+  test("#1593: the same plan-approval refusal met again is counted in a guard-refusals record of its own", () => {
     const proj = scratchProject();
     try {
       seedState(proj);
       seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
       for (let attempt = 0; attempt < 3; attempt++) {
         expect(runHook(proj, WRITE(join(proj, "src", "app.ts"))).code).toBe(2);
       }
-      const dir = join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals");
-      const records = existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
+      const records = refusalRecords(proj);
       expect(records.length).toBe(1);
       // How the shared record counts is the shared model's; here only that the repeat is counted.
-      const record = JSON.parse(readFileSync(join(dir, records[0]), "utf-8")) as { count: number };
-      expect(record.count).toBeGreaterThan(1);
+      expect(highestCount(proj)).toBeGreaterThan(1);
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
