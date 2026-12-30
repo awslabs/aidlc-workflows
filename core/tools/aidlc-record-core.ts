@@ -3629,8 +3629,8 @@ export function shownSkipReason(reason: string): string {
 //
 // A line its writer marks `tool`, and every line kept for the reply, is one a
 // hook may show the person itself where the host draws a hook's line
-// (gateNoticesInBox): the hook takes it off this record before it prints it, and
-// no step hands out a line a hook is still to show. There a box often ends the
+// (gateNoticesInBox): the hook takes it off the waiting lines before it prints
+// it, and no step hands out a line a hook is still to show. There a box often ends the
 // turn with no message before it, so a line handed to the agent for its last
 // message was never read. Everywhere else, and to an engine that does not know
 // the mark, it is an ordinary line and rides a step.
@@ -3919,7 +3919,9 @@ export function pendingPersonLines(
     // nothing, and the lines wait for the next call. The record is rewritten in
     // place with what is on it then, a line written since the read included,
     // less the lines taken, so a failure part way takes nothing. `shown` keeps
-    // them as shown to the person; without it nobody read what was taken.
+    // them as shown to the person; without it the take writes no mark: the log
+    // command's line was read by nobody, and a box's lines were marked as it was
+    // filled.
     take: (as) => {
       if (read === "" || handed.length === 0) return [];
       try {

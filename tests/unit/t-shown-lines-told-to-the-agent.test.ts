@@ -3,7 +3,8 @@
 // In Claude Code's terminal a hook shows the person some of AI-DLC's lines itself and the agent is handed nothing, so
 // the agent that read "yes, fix them" did not know which line it answered (seen on Claude Code 2.1.358: 0 of 3 points
 // fixed in 3 of 3 chats). A line shown is kept beside the chat's heard lines until the person's next message, and the
-// message hook hands it to the agent then: once for each time it was shown, as it was shown, with one order.
+// message hook hands it to the agent then, as it was shown, and tells it to act on the line only where that message asks
+// for it. A line shown again after that is handed again with the message that follows.
 //
 // Mechanism: cli. Lines are kept as their writers keep them, shown by the shipped shell and Stop hooks, and the
 // person's message comes through the shipped human-turn hook. A gate's box is t-gate-notice-in-box's.
