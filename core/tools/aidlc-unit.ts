@@ -14739,8 +14739,9 @@ export function refreshHomeClaims(
   } = {},
 ): {
   fetched: boolean; unreached: RecordRepoUnread[]; planGone?: true; refused?: string; lookedThisCommand?: true;
-  // The plan moved: read where it went now (`followed`), or not followed, so none of its Units is offered.
-  followed?: string; planMoved?: true;
+  // The plan moved: read where it went now (`followed`), or not followed (`planMoved`, the build's line for it), so
+  // none of its Units is offered.
+  followed?: string; planMoved?: string;
 } {
   const pd = resolveProjectDir(projectDir);
   const id8 = options.home?.id8 ?? activeIdentity(pd).intentId8;
@@ -14814,13 +14815,13 @@ export function refreshHomeClaims(
   const planBefore = planOfWork(pd, id8, planAddress);
   let recordPlaces = places;
   let planFirst = false;
-  let planMoved = false;
+  let planMoved: string | null = null;
   // A plan the lead moved: this look reads it where it went instead.
   const moved = (from: string): ReturnType<typeof refreshHomeClaims> | null => {
     const met = followMoved(pd, id8, from, false);
     if (met === null || met.follow.kind === "newer") return null;
     if (met.follow.kind !== "followed" || options.home === undefined) {
-      planMoved = met.follow.kind !== "followed";
+      planMoved = met.follow.kind === "followed" ? null : planMovedLine(met.follow, "build");
       return null;
     }
     return { ...refreshHomeClaims(pd, { ...options, home: { ...options.home, location: met.follow.address, plan: undefined }, now: true }), followed: met.follow.address };
@@ -14882,7 +14883,7 @@ export function refreshHomeClaims(
   }
   if (refused !== null && !stopped) throw new GitWriteRefused(refused, refusedFrom);
   if (refused !== null) return { fetched: false, unreached: [], refused };
-  return { fetched: ok, unreached, ...(planGone ? { planGone: true as const } : {}), ...(planMoved ? { planMoved: true as const } : {}) };
+  return { fetched: ok, unreached, ...(planGone ? { planGone: true as const } : {}), ...(planMoved === null ? {} : { planMoved }) };
 }
 
 // The plan as this build's copy has it now, when it was shared again over the
@@ -18248,50 +18249,67 @@ function proposalAnswerLine(proposal: Proposal): string | null {
   return `The lead turned down your change to the ${name}${quoted === null ? "" : `: ${quoted}`}${/[.!?]"$/.test(quoted ?? "") ? "" : "."}`;
 }
 
+type ProposalAnswer = { input: string; answer: "waiting" | "approved" | "turned down"; notice: string };
 type BuildProposalStatus =
-  | { unit: string; proposals: Array<{ input: string; answer: "waiting" | "approved" | "turned down"; notice: string }> }
+  | { unit: string; proposals: ProposalAnswer[] }
   | { unit: string; unread: string };
 
-// Read the current take without consuming the notices in buildClaimNotes.
-// A stale or unavailable record is not a pending decision.
+// The line for repositories a build's look could not read, for its step and for status. The plan's own repository
+// among them: with the way on for a plan that moved, the new address the builder can give.
+function homeUnreadLine(projectDir: string, stateContent: string, build: UnitBuild, unreached: readonly RecordRepoUnread[]): string {
+  const names = [...new Set(unreached.map((unread) => unread.repo))];
+  const plan = unreached.find((unread) => sameGitAddress(unread.address, build.homeLocation));
+  return `${joinNames(names)} could not be read just now (${unreached[0].said}), so news from ` +
+    `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(projectDir, homeLabelOf(stateContent, build), plan));
+}
+
+// The lead's answers for status: read from the current take, without consuming
+// the notices in buildClaimNotes. A look that fails, whatever failed, is
+// `unread` with its reason: never a pending decision, and never the end of the
+// command, whose claims still print.
 function buildProposalAnswers(projectDir: string): BuildProposalStatus | null {
   const build = unitBuildOf(readStateFile(projectDir));
   if (build === null) return null;
-  const unread = (why: string) => ({ unit: build.unit, unread: `I could not check the lead's answers for ${build.unit}: ${why}.` });
-  let home: HomeWork;
   try {
-    home = buildsHome(projectDir, build);
-  } catch {
-    return unread("the shared plan's record is not here");
-  }
-  const sessionId = resolveWorkflowSelection(projectDir).sessionId ?? undefined;
-  const unwritable = "this session cannot update the local .git directory";
-  let looked: ReturnType<typeof refreshHomeClaims>;
-  try {
-    looked = refreshHomeClaims(projectDir, { home, now: true, sessionId });
+    const read = readProposalAnswers(projectDir, build);
+    if (typeof read !== "string") return { unit: build.unit, proposals: read };
+    return { unit: build.unit, unread: `I could not check the lead's answers for ${build.unit}. ${read}` };
   } catch (error) {
-    if (error instanceof GitWriteRefused) return unread(unwritable);
-    throw error;
+    const said = maskUserinfo(errorMessage(error));
+    return { unit: build.unit, unread: `I could not check the lead's answers for ${build.unit}. ${error instanceof GitWriteRefused ? said : `The check stopped: ${said}`}` };
   }
-  if (looked.refused) return unread(unwritable);
-  if (looked.planGone || looked.planMoved || looked.followed) return unread("the shared plan could not be refreshed");
-  if (looked.unreached.length > 0) {
-    return unread(`${joinNames([...new Set(looked.unreached.map((entry) => entry.repo))])} did not answer (${looked.unreached[0].said})`);
+}
+
+// The answers on this build's take as its record has it now, or why they could not be read.
+function readProposalAnswers(projectDir: string, taken: UnitBuild): ProposalAnswer[] | string {
+  const sessionId = resolveWorkflowSelection(projectDir).sessionId ?? undefined;
+  let home = buildsHome(projectDir, taken);
+  const looked = refreshHomeClaims(projectDir, { home, now: true, sessionId });
+  // A plan that moved was read where it went, and this build's state names that place now: the rest is read from there.
+  const state = readStateFile(projectDir);
+  const build = unitBuildOf(state) ?? taken;
+  if (looked.followed !== undefined) home = buildsHome(projectDir, build);
+  if (looked.refused) return newsNotTakenIn(joinNames([...new Set(recordPlacesOfWork(projectDir, home.id8, home).map((place) => place.repo))]));
+  if (looked.planMoved !== undefined) return looked.planMoved;
+  if (looked.unreached.length > 0) return homeUnreadLine(projectDir, state, build, looked.unreached);
+  if (looked.planGone) {
+    const kept = planOfWork(projectDir, home.id8, home.location);
+    return kept === null ? `The plan of ${home.label} is no longer in ${repoNameOf(home.location)}.` : planGoneLine(kept);
   }
-  if (!looked.fetched) return unread("no current record was fetched");
+  if (!looked.fetched) return "This build names no shared repository to read them from.";
   const place = recordPlaceOf(projectDir, home, build.unit, false);
   const mine = recordCopied(projectDir, place, recordWork(home), build.unit);
   if (!mine || mine.generation !== build.attempt || !claimIsMine(projectDir, mine)) {
-    return unread("this build no longer holds the current claim");
+    const standing = takeStanding(projectDir, build);
+    if (standing.state === "aside") return standing.line;
+    if (standing.state === "pending") return `Your take of ${build.unit} is not written on its record in ${place.repo} yet.`;
+    return `Your take of ${build.unit} no longer stands: it was given back, or the lead opened it again.`;
   }
-  return {
-    unit: build.unit,
-    proposals: (mine.payload.proposals ?? []).map((proposal) => ({
-      input: proposal.input,
-      answer: proposal.answer ?? "waiting",
-      notice: proposalAnswerLine(proposal) ?? `Your change to the ${inputName(proposal.input)} is waiting for the lead's answer.`,
-    })),
-  };
+  return (mine.payload.proposals ?? []).map((proposal) => ({
+    input: proposal.input,
+    answer: proposal.answer ?? "waiting",
+    notice: proposalAnswerLine(proposal) ?? `Your change to the ${inputName(proposal.input)} is waiting for the lead's answer.`,
+  }));
 }
 
 function proposalCopy(record: string, input: string): { path: string; bytes: Buffer; taken: string } | null {
@@ -18458,11 +18476,7 @@ export function buildClaimNotes(projectDir: string, stateContent: string, sessio
       if (!sameGitAddress(unitBuildOf(moved)?.homeLocation ?? "", build.homeLocation)) return buildClaimNotes(projectDir, moved, sessionId);
     }
     if (refreshed !== null && refreshed.unreached.length > 0) {
-      const names = [...new Set(refreshed.unreached.map((unread) => unread.repo))];
-      // The plan's own repository among them: the way on for a plan that moved, the new address the builder can give.
-      const plan = refreshed.unreached.find((unread) => sameGitAddress(unread.address, build.homeLocation));
-      lines.push({ line: `${joinNames(names)} could not be read just now (${refreshed.unreached[0].said}), so news from ` +
-        `${names.length === 1 ? "it" : "them"} may be behind.` + (plan === undefined ? "" : planMovedWayOn(projectDir, homeLabelOf(stateContent, build), plan)), look: true });
+      lines.push({ line: homeUnreadLine(projectDir, stateContent, build, refreshed.unreached), look: true });
     }
     const over = planSharedOverLine(projectDir, stateContent);
     if (over !== null) lines.push(over);

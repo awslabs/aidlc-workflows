@@ -1190,8 +1190,8 @@ describe("a change to a shared input", () => {
 
   describe("the builder asks whether the lead has decided", () => {
     type Said = { unit: string; proposals?: Array<{ input: string; answer: string; notice: string }>; unread?: string };
-    const saidTo = (alice: string): Said => {
-      const status = run(UNIT, ["status"], alice);
+    const saidTo = (alice: string, env: NodeJS.ProcessEnv = ENV): Said => {
+      const status = run(UNIT, ["status"], alice, env);
       expect(status.status, status.out).toBe(0);
       return (JSON.parse(status.stdout) as { build: Said }).build;
     };
@@ -1241,12 +1241,97 @@ describe("a change to a shared input", () => {
       ]);
     });
 
+    const COULD_NOT = "I could not check the lead's answers for refunds. ";
+    const approve = (lead: string): void => {
+      next(lead);
+      expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "yes"], lead).status).toBe(0);
+    };
+    const APPROVED = [{ input: REQUIREMENTS, answer: "approved", notice: "The lead approved your change to the requirements." }];
+
     test("the previous builder does not see a waiting decision after release", () => {
       const { home, alice } = proposed();
       expect(run(UNIT, ["release", "refunds"], home.dir).status).toBe(0);
-      const result = saidTo(alice);
-      expect(result.proposals).toBeUndefined();
-      expect(result.unread).toContain("could not check");
+      expect(saidTo(alice)).toEqual({
+        unit: "refunds", unread: `${COULD_NOT}Your take of refunds no longer stands: it was given back, or the lead opened it again.`,
+      });
+    });
+
+    test("a check that fails in a way nobody foresaw is said with its reason, and the claims still print", () => {
+      const { alice } = proposed();
+      expect(saidTo(alice).proposals).toHaveLength(1);
+      const kept = Array.from(new Bun.Glob("**/claims-fetched.json").scanSync({ cwd: join(alice, "aidlc"), absolute: true, dot: true }));
+      expect(kept).toHaveLength(1);
+      writeFileSync(kept[0], "null\n");
+      const status = run(UNIT, ["status"], alice);
+      expect(status.status, status.out).toBe(0);
+      const { build, ...overview } = JSON.parse(status.stdout) as { build: Said };
+      expect(overview).toEqual({ claimable: [], claimed: [], waiting: [], claims: {} });
+      expect(build.proposals).toBeUndefined();
+      expect(build.unread).toStartWith(`${COULD_NOT}The check stopped: `);
+    });
+
+    test("a plan the lead moved is read where it went at the first ask, and the build still hears of the move", () => {
+      const { home, alice, hosts } = proposed();
+      approve(home.dir);
+      const moved = run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir);
+      expect(moved.status, moved.out).toBe(0);
+      const chat = personsChat("alice-asks");
+      expect(saidTo(alice, chat)).toEqual({ unit: "refunds", proposals: APPROVED });
+      expect(saidTo(alice, chat)).toEqual({ unit: "refunds", proposals: APPROVED });
+      const heard = notices(personsNext(alice, chat, "alice-asks"));
+      expect(heard.filter((line) => line.endsWith(`moved to billing (${hosts.billing}); this build reads it there now.`))).toHaveLength(1);
+      expect(heard).toContain(APPROVED[0].notice);
+    });
+
+    test("a builder in a workspace of their own reads a moved plan's answers at the first ask too", () => {
+      const { home, alice, record, hosts } = refundsTaken();
+      writeFileSync(join(record, ...REQUIREMENTS.split("/")), "# Requirements\n\nFR1 refunds, partial amounts too.\n");
+      expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], alice).status).toBe(0);
+      approve(home.dir);
+      expect(run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir).status).toBe(0);
+      expect(saidTo(alice)).toEqual({ unit: "refunds", proposals: APPROVED });
+      expect(readFileSync(join(record, "aidlc-state.md"), "utf-8")).toContain(`- **Home Location**: ${hosts.billing}`);
+    });
+
+    test("asking after a turn-down leaves the approved copy to the build's next step, and a new proposal waits again", () => {
+      const { home, alice, record } = proposed();
+      next(home.dir);
+      expect(run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "reject", "--person-words", "not now"], home.dir).status).toBe(0);
+      const copy = join(record, ...REQUIREMENTS.split("/"));
+      const theirs = readFileSync(copy, "utf-8");
+      const down = 'The lead turned down your change to the requirements: "not now".';
+      expect(saidTo(alice).proposals).toEqual([{ input: REQUIREMENTS, answer: "turned down", notice: down }]);
+      expect(readFileSync(copy, "utf-8")).toBe(theirs);
+      expect(notices(next(alice)).some((line) => line.startsWith(down))).toBe(true);
+      expect(readFileSync(copy, "utf-8")).not.toBe(theirs);
+      const firstAt = ((recordAt(home, "refunds")?.json?.proposals ?? []) as Array<{ at: string }>)[0].at;
+      Bun.sleepSync(Math.max(0, Date.parse(firstAt) + 1000 - Date.now()));
+      writeFileSync(copy, "# Requirements\n\nFR1 refunds, in one currency only.\n");
+      const again = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "one currency"], alice);
+      expect(again.status, again.out).toBe(0);
+      expect(saidTo(alice).proposals?.map((entry) => entry.answer)).toEqual(["waiting"]);
+    });
+
+    test("a Unit someone else took after the lead opened it again is said so, with who has it", () => {
+      const { home, alice, hosts } = proposed();
+      expect(run(UNIT, ["release", "refunds"], home.dir).status).toBe(0);
+      const bob = teamWorkspace(hosts, "bob");
+      const took = takeIn("payments", ["refunds", ...planFrom(home)], bob);
+      expect(took.status, took.out).toBe(0);
+      const { proposals, unread } = saidTo(alice);
+      expect(proposals).toBeUndefined();
+      expect(unread).toStartWith(`${COULD_NOT}refunds was taken by bob`);
+    });
+
+    test("a plan moved to a place that cannot be read is said as the build says it", () => {
+      const { home, alice, hosts } = proposed();
+      const moved = run(UNIT, ["share", "--plan", "--repo", "billing"], home.dir);
+      expect(moved.status, moved.out).toBe(0);
+      renameSync(hosts.billing, `${hosts.billing}.away`);
+      const { proposals, unread } = saidTo(alice);
+      expect(proposals).toBeUndefined();
+      expect(unread).toStartWith(`${COULD_NOT}The plan of `);
+      expect(unread).toContain(`moved to billing (${hosts.billing}), which could not be read (`);
     });
 
     test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("read-only Git metadata leaves the answer unavailable, not waiting", () => {
@@ -1258,7 +1343,10 @@ describe("a change to a shared input", () => {
         expect(spawnSync("chmod", ["-R", "a-w", dotGit]).status).toBe(0);
         const result = saidTo(alice);
         expect(result.proposals).toBeUndefined();
-        expect(result.unread).toContain(".git");
+        expect(result.unread).toStartWith(`${COULD_NOT}What was read from `);
+        expect(result.unread).toContain("reached this workspace, but its .git cannot be written in this session");
+        // Asked again in the same chat, it is said the short way, as a step says it.
+        expect(saidTo(alice).unread).toBe(`${COULD_NOT}News from checkout-api and billing could not be taken in here: this workspace's .git cannot be written in this session, so what you see may be behind.`);
       } finally {
         spawnSync("chmod", ["-R", "u+w", dotGit]);
       }
@@ -1270,7 +1358,7 @@ describe("a change to a shared input", () => {
       git(Object.values(home.hosts)[0], ["update-ref", "-d", planRefOf(home.id8)]);
       const result = saidTo(alice);
       expect(result.proposals).toBeUndefined();
-      expect(result.unread).toContain("could not check");
+      expect(result.unread).toMatch(/^I could not check the lead's answers for refunds\. The plan of \S+ is no longer in checkout-api\.$/);
     });
 
     test("a home that does not answer is said so, not read as no decision", () => {
@@ -1280,7 +1368,8 @@ describe("a change to a shared input", () => {
       try {
         const said = saidTo(alice);
         expect(said.proposals).toBeUndefined();
-        expect(said.unread).toStartWith("I could not check the lead's answers for refunds:");
+        expect(said.unread).toStartWith(`${COULD_NOT}checkout-api and billing could not be read just now (`);
+        expect(said.unread).toContain("), so news from them may be behind. If the plan of ");
       } finally {
         for (const [path, to] of away) renameSync(to, path);
       }

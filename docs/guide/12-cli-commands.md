@@ -1622,7 +1622,8 @@ proposed changes to shared inputs. Each entry gives the `input` path, the
 `answer` (`waiting`, `approved` or `turned down`) and a `notice` that includes
 the lead's feedback on a rejection. An empty list means there are no proposals.
 If the current claim or decisions cannot be verified, `build.unread` explains
-why **instead of** returning a proposal list.
+why **instead of** returning a proposal list; the claim sets still print. A plan
+the lead moved to another repository is read there.
 
 Checking the answer refreshes local Git refs and the fetch cache. It does not
 advance the build, replace working inputs or consume the next step's notice.
