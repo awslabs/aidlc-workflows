@@ -312,6 +312,11 @@ export function buildSourceOffer(unread: UnreadSource | null): string | null {
     "is not your code, tell me and I'll leave it out, so they can be checked from then on.";
 }
 
+/** That start without the offer, where it goes out with a later step of the engine: the reason alone. */
+export function buildStartLine(unread: UnreadSource | null): string {
+  return `Building without a check of the project's files: ${SIZES[lastWorkspaceSourceFailure()?.code ?? ""]?.said ?? unread?.why}.`;
+}
+
 /** The offer in doctor's row, which has the reason and the path before it. */
 export function doctorSourceOffer(unread: UnreadSource | null): string | null {
   return unread === null ? null

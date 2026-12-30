@@ -3222,9 +3222,15 @@ also records the folder for that approval
 ([State Machine](12-state-machine.md) says how it counts). What
 AI-DLC offers to leave out, and why, is worked out in `aidlc-source-offer.ts`
 (the reason the walk stopped for, and where that was a size, the folder most of it
-is in), and the lines are said by `aidlc-source-words.ts`. Every line that offers it
-goes out with the assistant's step on a yes beside it, in `offer_note`: on an engine step, a
-refusal's error line, `testing-posture begin` and `swarm prepare` alike (`offerStep`).
+is in), and the lines are said by `aidlc-source-words.ts`. A line of a step, of a refused
+command, of `testing-posture begin` or of `swarm prepare` that offers it goes out with the
+assistant's step on a yes beside it, in `offer_note` (`offerStep`). Where the build starts by
+the assistant's first write, the plan-approval guard hook prints the reason alone, since
+what it prints on a call that goes on reaches no assistant, and the offer comes with the
+engine's next step in that chat. It is not made where the hook is handed no chat id (a
+helper's own call on GitHub Copilot CLI), and it is dropped where that step is more than 15
+minutes away; doctor's row still has it. Doctor's row has no step beside it: it is the person's own
+report, and what they then say in the chat is covered by the skill.
 
 ### `aidlc-learnings.ts` — Learning-gate tool
 

@@ -199,7 +199,7 @@ import {
 } from "./aidlc-lib.ts";
 import { leftOutInTheirWords, swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
 import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
-import { buildSourceOffer, planSourceOffer, sizeAlone, type UnreadSource, unreadSource } from "./aidlc-source-offer.ts";
+import { buildSourceOffer, buildStartLine, planSourceOffer, sizeAlone, type UnreadSource, unreadSource } from "./aidlc-source-offer.ts";
 import { offerStep, offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
 export { PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY } from "./aidlc-source-words.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
@@ -629,20 +629,32 @@ export function codeGenerationBuildsWithoutSource(
   }
 }
 
+interface CodeGenerationStartOptions {
+  recordContinuation?: boolean;
+  /**
+   * Takes the line that offers to leave a path out, where what this start prints
+   * reaches no agent that could act on a yes (the guard hook); the reason alone
+   * is printed then.
+   */
+  offerLater?: (line: string) => void;
+}
+
 // It offers to leave a folder out once in a piece of work, so a no is not asked
 // again: not where an earlier build of this work started without the check,
 // which that build's own receipt says.
-function buildWithoutSourceNotice(projectDir: string, receipt: PlanApprovalRuntimeReceipt): string {
+function buildWithoutSourceNotice(
+  projectDir: string,
+  receipt: PlanApprovalRuntimeReceipt,
+  offerLater?: CodeGenerationStartOptions["offerLater"],
+): string {
   const saidBefore = readPlanApprovalReceipts(projectDir).some(({ receipt: earlier }) =>
     earlier.intentId === receipt.intentId && earlier.status === "generation" && earlier.certifiedSourceSha256 === UNBINDABLE_FINGERPRINT);
   const unread = saidBefore ? null : unreadSource(projectDir);
-  return unreadSourceLine({
-    unread,
-    alone: sizeAlone(unread),
-    offer: buildSourceOffer(unread),
-    today: `Building without a check of the project's files: they could not all be read${workspaceSourceFailureSuffix()}.`,
-    stops: null,
-  });
+  const today = `Building without a check of the project's files: they could not all be read${workspaceSourceFailureSuffix()}.`;
+  const line = unreadSourceLine({ unread, alone: sizeAlone(unread), offer: buildSourceOffer(unread), today, stops: null });
+  if (offerLater === undefined || line === today) return line;
+  offerLater(line);
+  return buildStartLine(unread);
 }
 
 // Re-baseline the `[Planned Source]` tag in a questions file to `fingerprint`.
@@ -6662,7 +6674,7 @@ function prepareCodeGenerationStart(projectDir: string, target: CodeGenerationTa
 function publishCodeGenerationStart(
   projectDir: string,
   prepared: ReturnType<typeof prepareCodeGenerationStart>,
-  options: { recordContinuation?: boolean },
+  options: CodeGenerationStartOptions,
   originals: PlanApprovalRuntimeReceipt[],
 ): string[] {
   const { authority, receipt, continuation } = prepared;
@@ -6717,7 +6729,7 @@ function publishCodeGenerationStart(
     }
     // Nothing to compare at the start or after it: the build begins from the
     // files as they are, said in one line, which reads the receipts before this one.
-    const notice = buildWithoutSourceNotice(projectDir, receipt);
+    const notice = buildWithoutSourceNotice(projectDir, receipt, options.offerLater);
     writePlanApprovalReceipt(projectDir, {
       ...receipt,
       ...startedOn,
@@ -6809,7 +6821,7 @@ function publishCodeGenerationStart(
 export function beginCodeGenerationBatch(
   projectDir: string,
   targets: CodeGenerationTarget[],
-  options: { recordContinuation?: boolean } = {},
+  options: CodeGenerationStartOptions = {},
   issued?: CodeGenerationIssuance,
 ): string[] {
   if (targets.length === 0) throw new Error("Code Generation requires an execution target");
@@ -6883,7 +6895,7 @@ export function beginCodeGenerationBatch(
 export function beginCodeGeneration(
   projectDir: string,
   target: CodeGenerationTarget,
-  options: { recordContinuation?: boolean } = {},
+  options: CodeGenerationStartOptions = {},
   issued?: CodeGenerationIssuance,
 ): string[] {
   return beginCodeGenerationBatch(projectDir, [target], options, issued);

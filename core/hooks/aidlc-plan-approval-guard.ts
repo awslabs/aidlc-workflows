@@ -169,6 +169,7 @@ import {
   ActiveDirectiveLockFolderHeldError,
   activeDirectiveLockHeldAfterStepLine,
   activeDirectiveLockHeldNote,
+  addPendingPersonLines,
   markPersonLineHeardThisTurn,
   personLineHeardThisTurn,
   takeActiveDirectiveReleaseHeld,
@@ -3642,6 +3643,12 @@ async function evaluate(
     });
     return 2;
   }
+  // What this hook prints on a call that goes on reaches no agent (writeGuardAgentContext), so the
+  // offer to leave a folder out waits for the chat's next step, which brings the agent's step on a yes too.
+  const offerLater = (line: string): void => {
+    const chat = validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined);
+    if (chat) addPendingPersonLines(projectDir, chat, [line]);
+  };
   if (!verdict.block) {
     // Under Change Control `relaxed`, generation start may accept source that
     // moved after approval: the ledger row is written there and the one human
@@ -3652,14 +3659,14 @@ async function evaluate(
         const targets = verdict.mentioned.map((mentioned) => ({
           unit: mentioned === `stage:${GUARDED_STAGE}` ? null : mentioned,
         }));
-        changeNotices.push(...beginCodeGenerationBatch(projectDir, targets, {}, setAside ?? undefined));
+        changeNotices.push(...beginCodeGenerationBatch(projectDir, targets, { offerLater }, setAside ?? undefined));
       } else if (blockedMutation === null) {
         const state = readFileSync(stateFilePath(projectDir), "utf-8");
         const marker = readActiveDirectiveMarker(projectDir, state);
         const onRecord = marker?.version === 2 && marker.kind === "run-stage";
         const unit = (onRecord ? marker : setAside)?.unit?.trim() || null;
         if ((onRecord || setAside !== null) && !(unseenShell && reviewWaits(projectDir, state, unit))) {
-          changeNotices.push(...beginCodeGeneration(projectDir, { unit }, {}, onRecord ? undefined : setAside ?? undefined));
+          changeNotices.push(...beginCodeGeneration(projectDir, { unit }, { offerLater }, onRecord ? undefined : setAside ?? undefined));
         }
       }
     } catch (e) {
@@ -3748,7 +3755,7 @@ async function evaluate(
       let printed = 0;
       try {
         for (const notice of startsNothing ? [] : beginCodeGenerationBatch(
-          projectDir, selected.map(({ target }) => target), { recordContinuation: false }, issued,
+          projectDir, selected.map(({ target }) => target), { recordContinuation: false, offerLater }, issued,
         )) {
           process.stdout.write(`${notice}\n`);
           printed++;
