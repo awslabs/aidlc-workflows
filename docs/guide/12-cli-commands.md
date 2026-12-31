@@ -773,6 +773,7 @@ When Construction went on by itself over points a Unit's last review left open
 (**Continue automatically**), **Points open:** lists them, a row for each stage of
 a Unit, with what each point says and where its review is. A row goes when a
 review has seen the fix, or when you approve the work of that Unit yourself.
+Until then the row also says if a document was changed since that review.
 
 Under `Unit Ownership: team`, it appends a clearly labeled **Team Construction
 Snapshot** with the same board unscoped main renders: Unit Progress, locally
