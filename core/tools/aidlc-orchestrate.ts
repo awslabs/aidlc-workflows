@@ -141,8 +141,8 @@ import {
 } from "./aidlc-question-store.ts";
 import {
   composerPlanSeen, latestMessage, listMessages, MESSAGE_TEXT_MAX_CHARS, messageBeforeJoining, messageFolder, messageIsReply, personRepliedSince,
-  personTurnStands, readMessage, REQUEST_MAX_BYTES, requestMessages, requestMessageStep, skipReasonWithTheirWords, standingPersonTurn,
-  type StoredMessage, wholeMessageText,
+  personTurnStands, readMessage, REQUEST_MAX_BYTES, requestMessages, requestMessageStep, saidIsCut, skipReasonWithTheirWords,
+  standingPersonTurn, type StoredMessage, wholeMessageText,
 } from "./aidlc-message-store.ts";
 import {
   aidlcEntryWords,
@@ -841,6 +841,7 @@ import {
   sameStageChanges,
   scopeSettingsOf,
   subgraphForScope,
+  unmetProducerInPlan,
 } from "./aidlc-graph.ts";
 // The plan for a request the person described in their own words is proposed
 // by the agent (planProposalDirective), never inferred here from keywords; the
@@ -1109,7 +1110,7 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -2626,6 +2627,11 @@ function prepareEmission(directive: Directive): PreparedEmission {
     }
   }
   transported = withPickUpLine(transported);
+  // A person who comes back in a new chat reads once more what the reviews left open where Construction went on by itself.
+  if (
+    engineProjectDir && engineSessionId && !isReadOnlyEngineProbe() && !isRouteCheckProbe() &&
+    (transported.kind === "run-stage" || transported.kind === "ask" || transported.kind === "invoke-swarm")
+  ) keepLeftOpenLineAtPickUp(engineProjectDir, engineSessionId);
   transported = withPhaseRulesAddedLine(transported);
   transported = withRecordConflictLine(transported);
   // Again for what was added after transport (a rebind notice).
@@ -3466,8 +3472,27 @@ const KEPT_REPLIES_LEFT_OUT_NOTE =
 
 // Everything the stage kept of theirs, with the message each reply came in, by
 // the list on the step: that list loses its oldest when the step is cut, and
-// the step's check takes no other field.
-const wholeKeptReplies = new WeakMap<object, { replies: string[]; messageIds: string[] }>();
+// the step's check takes no other field. `cut` is where each message the record
+// cut lies whole: its .txt file, the record's `words` (a question box), or
+// nowhere on this computer ("part"), so that it rides as far as it was kept.
+interface WholeKeptReplies { replies: string[]; messageIds: string[]; cut: Map<string, "text" | "words" | "part"> }
+const wholeKeptReplies = new WeakMap<object, WholeKeptReplies>();
+const keptInPart = (kept: { replies: string[] }): string[] =>
+  [...wholeKeptReplies.get(kept)?.cut ?? []].filter(([, lies]) => lies === "part").map(([id]) => id);
+
+// What the agent reads of the replies that ride in part, so that it never takes
+// one for the whole. It stands before the sentence on what was left out, whose
+// end tellMessagesLeftOut goes by.
+function keptInPartNote(kept: { replies: string[] }, ids = keptInPart(kept)): string {
+  const whole = wholeKeptReplies.get(kept);
+  const starts = ids.map((id) => `"${messageStart(whole?.replies[whole.messageIds.indexOf(id)] ?? "")}"`);
+  if (starts.length === 0) return "";
+  const first = `first ${MESSAGE_TEXT_MAX_CHARS.toLocaleString("en-US")} characters`;
+  return starts.length === 1
+    ? ` The reply that starts ${starts[0]} is kept only to its ${first}, so its end is missing.`
+    : ` The replies that start ${starts.slice(0, -1).join(", ")} and ${starts[starts.length - 1]} are kept only to their ` +
+      `${first}, so their ends are missing.`;
+}
 
 // The messages of theirs a step goes without, oldest first, with how much was
 // left out of each. A question box is one message, half left out or whole.
@@ -3484,12 +3509,22 @@ function messagesLeftOut(kept: { replies: string[] }): Array<{ id: string; chars
 // Past this many the longest are named and the rest counted: a long run of one-word
 // replies would else name more than it frees.
 const LEFT_OUT_FILES_NAMED = 10;
-function keptMessagesLeftOutNote(projectDir: string, left: Array<{ id: string; chars: number }>): string {
+function keptMessagesLeftOutNote(projectDir: string, kept: { replies: string[] }): string {
+  const left = messagesLeftOut(kept);
   if (left.length === 0) return KEPT_REPLIES_LEFT_OUT_NOTE;
   const longest = [...left].sort((a, b) => b.chars - a.chars).slice(0, LEFT_OUT_FILES_NAMED);
-  const files = `\`${messageFolder(projectDir)}/\`: ` +
-    `${left.filter((message) => longest.includes(message)).map(({ id }) => `\`${id}.json\``).join(", ")} ` +
-    "(what they typed is in `words`, what they answered in a question box is in `picker`).";
+  // Each file stands beside the fields that have all it holds of the message: a .txt has no fields, and where a box
+  // lies whole in `words`, its `picker` has less.
+  const lies = (id: string): string => wholeKeptReplies.get(kept)?.cut.get(id) ?? "record";
+  const named = (type: string, fields: string, ...where: string[]): string[] => {
+    const ids = left.filter((message) => longest.includes(message) && where.includes(lies(message.id))).map(({ id }) => id);
+    return ids.length === 0 ? [] : [ids.map((id) => `\`${id}.${type}\``).join(", ") + fields];
+  };
+  const files = `\`${messageFolder(projectDir)}/\`: ` + [
+    ...named("json", " (what they typed is in `words`, what they answered in a question box is in `picker`)", "record", "part"),
+    ...named("json", " (what they typed is in `words`)", "words"),
+    ...named("txt", "", "text"),
+  ].join(", ") + ".";
   const others = left.length - LEFT_OUT_FILES_NAMED;
   const which = others > 0
     ? `their ${left.length} oldest messages. Read the ${LEFT_OUT_FILES_NAMED} longest first, in ${files} ` +
@@ -3501,18 +3536,22 @@ function keptMessagesLeftOutNote(projectDir: string, left: Array<{ id: string; c
     "The answers already written are in the questions file, so read it too before asking anything.";
 }
 
-// How the longest message they typed among those left out starts, so that they
-// know which is meant: its words on one line, without the tag Claude Code puts
-// around pasted text, ended at a word unless that leaves only a few.
+// How a message starts, so that who reads it knows which is meant: its words on
+// one line, without the tag Claude Code puts around pasted text, ended at a word
+// unless that leaves only a few. The person's lines quote only what they typed.
 const LEFT_OUT_QUOTE_CHARS = 60;
 const FEW_WORDS_CHARS = 30;
+const onOneLine = (text: string): string =>
+  text.replace(/<\/?pasted_content\b[^>]*>/g, " ").replace(/[\s\p{Cc}]+/gu, " ").trim();
 function longestLeftOutStart(projectDir: string, kept: { replies: string[] }): string | null {
   const whole = wholeKeptReplies.get(kept);
   const words = messagesLeftOut(kept).filter(({ id }) => readMessage(projectDir, id)?.picker === null)
-    .map(({ id }) => (whole?.replies[whole.messageIds.indexOf(id)] ?? "")
-      .replace(/<\/?pasted_content\b[^>]*>/g, " ").replace(/[\s\p{Cc}]+/gu, " ").trim())
+    .map(({ id }) => onOneLine(whole?.replies[whole.messageIds.indexOf(id)] ?? ""))
     .reduce((longest, typed) => (typed.length > longest.length ? typed : longest), "");
-  if (words.length <= FEW_WORDS_CHARS) return null;
+  return words.length <= FEW_WORDS_CHARS ? null : messageStart(words);
+}
+function messageStart(text: string): string {
+  const words = onOneLine(text);
   if (words.length <= LEFT_OUT_QUOTE_CHARS) return words;
   const end = words.lastIndexOf(" ", LEFT_OUT_QUOTE_CHARS);
   // Never half of a character written as two.
@@ -3521,10 +3560,10 @@ function longestLeftOutStart(projectDir: string, kept: { replies: string[] }): s
 
 // A cut step goes without messages of theirs: the person is told so once in a
 // chat for one set of messages. The set is known by its oldest message, the
-// first to go, so a set that grows is not told again. The line is kept for the
-// reply they read; in Codex's terminal the shell hook shows it under this call instead,
-// where a line kept for the reply would ride every step until they write. A run
-// nobody attends has nobody to tell, and leaves it for their chat.
+// first to go, so a set that grows is not told again. A message that is whole
+// nowhere has a line of its own, once in a chat (keptInPartLine); not where
+// `next` took it up (cutLineGoesOn), nor where the agent got neither its kept
+// part nor its file, which the line on what was left out says.
 function tellMessagesLeftOut(step: Directive): Directive {
   const projectDir = engineProjectDir;
   if (
@@ -3533,25 +3572,39 @@ function tellMessagesLeftOut(step: Directive): Directive {
     // prepareEmission refuses it for its size: they hear that instead.
     Buffer.byteLength(JSON.stringify(step), "utf-8") > directiveMaxBytes()
   ) return step;
-  const left = messagesLeftOut(step.kept_replies);
-  if (left.length === 0) return step;
-  const heard = `replies-left-out ${left[0].id}`;
-  if (engineSessionId && personLineHeard(projectDir, engineSessionId, heard)) return step;
-  const one = left.length === 1;
-  const start = longestLeftOutStart(projectDir, step.kept_replies);
+  const kept = step.kept_replies;
+  const left = messagesLeftOut(kept);
   // Where the note had no room for the names (fitKeptReplies), the agent was told of no file.
-  const named = !step.kept_replies.note.endsWith(KEPT_REPLIES_LEFT_OUT_NOTE);
+  const named = !kept.note.endsWith(KEPT_REPLIES_LEFT_OUT_NOTE);
+  let told: Directive = step;
+  for (const id of keptInPart(kept)) {
+    if (!named && left.some((message) => message.id === id)) continue;
+    if (engineSessionId && lineHandedOut(projectDir, engineSessionId, id)) continue;
+    const line = keptInPartLine(readMessage(projectDir, id));
+    told = tellOnceInChat(told, projectDir, line, line);
+  }
+  if (left.length === 0) return told;
+  const one = left.length === 1;
+  const start = longestLeftOutStart(projectDir, kept);
   const line = `${MESSAGES_LEFT_OUT_LEAD}${one ? "oldest message was" : `${left.length} oldest messages were`} left out` +
     `${named ? `, and the agent was told where to read ${one ? "it" : "them"}` : ""}.` +
     `${start === null ? "" : ` ${one ? "It" : "The longest"} starts "${start}".`}` +
     (named
       ? ` If its work misses something from ${one ? "it" : "them"}, paste that part again.`
       : ` If ${one ? "it" : "anything in them"} still matters, paste it again.`);
+  return tellOnceInChat(told, projectDir, `replies-left-out ${left[0].id}`, line);
+}
+
+// The line is kept for the reply they read; in Codex's terminal the shell hook
+// shows one that opens with MESSAGES_LEFT_OUT_LEAD under this call instead, and
+// the step carries another, where a line kept for the reply would ride every
+// step until they write. A run nobody attends has nobody to tell, and leaves it
+// for their chat.
+function tellOnceInChat(step: Directive, projectDir: string, heard: string, line: string): Directive {
+  if (engineSessionId && personLineHeard(projectDir, engineSessionId, heard)) return step;
   const underThisCall = linesAHookShows(projectDir)?.lead !== undefined && inCodexTerminal(engineSessionId);
-  if (
-    engineSessionId &&
-    addPendingPersonLines(projectDir, engineSessionId, [line], underThisCall ? { tool: true } : { forReply: true })
-  ) {
+  const shown = underThisCall ? { tool: line.startsWith(MESSAGES_LEFT_OUT_LEAD) } : { forReply: true };
+  if (engineSessionId && addPendingPersonLines(projectDir, engineSessionId, [line], shown)) {
     markPersonLinesHeard(projectDir, engineSessionId, [heard]);
     return step;
   }
@@ -3570,6 +3623,27 @@ function hasBlankAnswer(dir: string): boolean {
   return blankAnswerFile(dir) !== undefined;
 }
 
+// The replies with each one the record cut made whole: a typed message's from
+// its .txt file, a box's from the record's `words`, which hold more of a long
+// answer than its `picker` and make the box one entry. One that is whole
+// nowhere on this computer stays as far as it was kept.
+function withCutRepliesWhole(projectDir: string, kept: { replies: string[]; messageIds: string[] }): WholeKeptReplies {
+  const whole: WholeKeptReplies = { replies: [], messageIds: [], cut: new Map() };
+  for (const [index, id] of kept.messageIds.entries()) {
+    const message = readMessage(projectDir, id);
+    let words = kept.replies[index];
+    if (message !== null && saidIsCut(message)) {
+      if (whole.cut.has(id)) continue;
+      const all = namedMessageWords(projectDir, id);
+      whole.cut.set(id, all === null ? "part" : message.picker === null ? "text" : "words");
+      words = all ?? (message.words === null ? words : personsWordsText(message.words));
+    }
+    whole.replies.push(words);
+    whole.messageIds.push(id);
+  }
+  return whole;
+}
+
 function withKeptReplies(directive: Directive): Directive {
   if (isRouteCheckProbe() || directive.kind !== "run-stage" || directive.gate_only || directive.build_settled) {
     return directive;
@@ -3586,10 +3660,10 @@ function withKeptReplies(directive: Directive): Directive {
       ...(directive.phase === "construction" && directive.unit ? { unit: directive.unit } : {}),
     });
     if (kept === null) return directive;
-    directive.kept_replies = {
-      questions: kept.questions, answers: kept.answers, replies: kept.replies, note: KEPT_REPLIES_NOTE,
-    };
-    wholeKeptReplies.set(directive.kept_replies, kept);
+    const whole = withCutRepliesWhole(projectDir, kept);
+    directive.kept_replies = { questions: kept.questions, answers: kept.answers, replies: whole.replies, note: KEPT_REPLIES_NOTE };
+    wholeKeptReplies.set(directive.kept_replies, whole);
+    directive.kept_replies.note += keptInPartNote(directive.kept_replies);
   } catch (e) {
     recordHookDrop(projectDir, "kept-replies", errorMessage(e));
   }
@@ -9924,6 +9998,7 @@ function createPrintDirective(
     directive.narration += ` The folder "${name}" is not part of this work: its name ${repoNameProblem(name)}.`;
   }
   if (team !== null) directive.narration += ` ${team}`;
+  for (const line of unmetPlanInputLines(scope, flags.planChanges)) directive.narration += ` ${line}`;
   if (routedGuardPolicyNote) directive.narration += ` ${routedGuardPolicyNote}`;
   // Beside other work the chat still holds that work's conversation: the
   // person can start this one in a clean chat instead, said once, never as a
@@ -10122,6 +10197,15 @@ function runsReverseEngineering(scope: string, planChanges?: PlanChanges): boole
   const plannedStages = planned && planned.errors.length === 0 ? planned.stages : undefined;
   return plannedStages?.["reverse-engineering"] === "EXECUTE" ||
     loadScopeMapping()[scope]?.stages["reverse-engineering"] === "EXECUTE";
+}
+
+function unmetPlanInputLines(scope: string, planChanges?: PlanChanges): string[] {
+  const planned = planChanges ? planWithChanges(scope, planChanges) : null;
+  const stages = planned && planned.errors.length === 0 ? planned.stages : loadScopeMapping()[scope]?.stages;
+  if (!stages) return [];
+  return unmetProducerInPlan(loadGraph(), stages).map(({ stage, artifact }) =>
+    `${stageLabel(nodeForSlug(stage), stage) ?? stage} will run without ${artifact}, because nothing in this plan builds it.`
+  );
 }
 
 // How a step names the work already in progress: by the start of the request
@@ -13383,7 +13467,7 @@ function skippedBefore(projectDir: string, slug: string): boolean {
 // (`required: false`) input that does not exist simply is not an input — it
 // is dropped from the directive entirely, never flagged as a gap. Each
 // required absent entry is annotated: `expected: true` when no producer of
-// the artifact is on the active scope's path, or every on-path producer has
+// the artifact is on this work's plan, or every on-path producer has
 // audit provenance for a conditional runtime skip. In both cases the producer
 // did not run, so the stage's documented fallback owns the absence.
 // `expected: false` means an on-path producer was not conditionally skipped
@@ -13444,7 +13528,14 @@ function splitConsumesByPresence(
   stateContent?: string | null,
 ): { present: string[]; absent: Array<{ path: string; expected: boolean }> } {
   if (!codekbCtx) return { present: consumes.map((c) => c.path), absent: [] };
-  const onPath = new Set(subgraphForScope(scope).map((s) => s.slug));
+  // On the path means on this work's plan: the scope's grid with the stage
+  // changes its state records (creation's --skip/--add, recompose), so a
+  // producer the person left out reads as expected, and one they added does not.
+  const onPath = new Set(
+    loadGraph()
+      .filter((s) => effectivePlanAction(s.slug, scope, stateContent ?? null) === "EXECUTE")
+      .map((s) => s.slug),
+  );
   const conditionallySkipped = conditionalRuntimeSkipStages(
     codekbCtx.projectDir,
   );
@@ -14453,9 +14544,11 @@ function repliesSinceLastAnswer(projectDir: string, stage: string, unit: string 
 // A long stage's kept replies, questions and answers can outgrow what one step
 // holds, and grow with every message: the stage could then never be resumed. A
 // step that fits goes out as it is. One that does not leaves out whole entries,
-// oldest first, until it fits: replies an answer on record came after, then the
-// questions and answers on record (the questions file has them), then the later
-// replies, never the newest. The note then names the files that hold their
+// oldest first, until it fits: a message longer than the record keeps that
+// could not fit even alone, with those before it, the newest too; replies an
+// answer on record came after; the questions and answers on record (the
+// questions file has them); then the later replies, never a shorter newest one,
+// which lastReplyTooLong asks for again. The note then names the files that hold their
 // messages left out, each name counted in, and sends the agent to the questions
 // file. Measured without the conductor persona, as fitWave is.
 function fitKeptReplies(directive: RunStageDirective): void {
@@ -14463,20 +14556,27 @@ function fitKeptReplies(directive: RunStageDirective): void {
   const projectDir = emissionProjectDir(directive);
   if (kept === undefined || !projectDir) return;
   const { conductor_persona: _sentAhead, ...alone } = directive;
-  let bytes = Buffer.byteLength(JSON.stringify(alone), "utf-8");
+  const size = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf-8");
+  let bytes = size(alone);
   if (bytes <= directiveMaxBytes()) return;
-  bytes -= Buffer.byteLength(kept.note, "utf-8");
+  bytes -= size(kept.note);
   const limit = directiveMaxBytes() - INLINE_RULES_MARGIN_BYTES;
   const cut = { questions: [...kept.questions], answers: [...kept.answers], replies: [...kept.replies], note: kept.note };
   const whole = wholeKeptReplies.get(kept);
   if (whole !== undefined) wholeKeptReplies.set(cut, whole);
-  const note = (): string => KEPT_REPLIES_NOTE + keptMessagesLeftOutNote(projectDir, messagesLeftOut(cut));
-  const leaveOut = (list: string[], keep: number): void => {
-    while (list.length > keep && bytes + Buffer.byteLength(note(), "utf-8") > limit) {
-      // The entry and its comma, which the last one of a list has not.
-      bytes -= Buffer.byteLength(JSON.stringify(list.shift()), "utf-8") + (list.length > 0 ? 1 : 0);
-    }
+  const note = (): string => KEPT_REPLIES_NOTE + keptInPartNote(cut) + keptMessagesLeftOutNote(projectDir, cut);
+  const leaveOutOldest = (list: string[]): void => {
+    // The entry and its comma, which the last one of a list has not.
+    bytes -= size(list.shift()) + (list.length > 0 ? 1 : 0);
   };
+  const leaveOut = (list: string[], keep: number): void => {
+    while (list.length > keep && bytes + size(note()) > limit) leaveOutOldest(list);
+  };
+  const others = bytes - size(cut.questions) - size(cut.answers) - size(cut.replies) + size(note());
+  // A second fit of the step starts from the list the first one left.
+  const tooLong = cut.replies.findLastIndex((words, index) => others + size(words) > limit && (words.length > MESSAGE_TEXT_MAX_CHARS ||
+    whole?.cut.get(whole.messageIds[index + whole.replies.length - kept.replies.length]) === "part"));
+  for (let index = 0; index <= tooLong; index++) leaveOutOldest(cut.replies);
   const unit = directive.phase === "construction" ? directive.unit : undefined;
   leaveOut(cut.replies, Math.max(1, repliesSinceLastAnswer(projectDir, directive.stage, unit)));
   leaveOut(cut.questions, 0);
@@ -14484,8 +14584,11 @@ function fitKeptReplies(directive: RunStageDirective): void {
   leaveOut(cut.replies, 1);
   cut.note = note();
   // The newest reply can leave no room for the names: the step still goes out.
-  if (bytes + Buffer.byteLength(cut.note, "utf-8") > directiveMaxBytes()) {
-    cut.note = KEPT_REPLIES_NOTE + KEPT_REPLIES_LEFT_OUT_NOTE;
+  // The agent then has no way to one left out in part, so nothing is said of it.
+  if (bytes + size(cut.note) > directiveMaxBytes()) {
+    const left = messagesLeftOut(cut).map(({ id }) => id);
+    const onStep = keptInPart(cut).filter((id) => !left.includes(id));
+    cut.note = KEPT_REPLIES_NOTE + keptInPartNote(cut, onStep) + KEPT_REPLIES_LEFT_OUT_NOTE;
   }
   directive.kept_replies = cut;
 }
@@ -15326,6 +15429,13 @@ function takePersonsOwnLine(flags: ParsedFlags, pd: string): string[] | null {
 export const CUT_MESSAGE_PERSON_LINE =
   `AI-DLC kept only the first ${MESSAGE_TEXT_MAX_CHARS.toLocaleString("en-US")} characters of your message, so the ` +
   "work goes ahead from those. To use all of it, save it as a file in this project and tell me the file's name.";
+// The same at a stage's step, which can come long after that message: it says
+// which is meant where they typed it (tellMessagesLeftOut).
+function keptInPartLine(message: StoredMessage | null): string {
+  if (message === null || message.picker !== null || message.words === null) return CUT_MESSAGE_PERSON_LINE;
+  const start = messageStart(personsWordsText(message.words));
+  return CUT_MESSAGE_PERSON_LINE.replace(" To use all of it", () => ` It starts "${start}". To use all of it`);
+}
 // The file the step for a cut message has the agent write their words to.
 const CUT_MESSAGE_FILE = `${REQUEST_TEXT_DIR}/request.txt`;
 // The step for a cut message, which routeNext emits in place of the route.
@@ -15362,6 +15472,8 @@ function cutLineGoesOn(
     if (overCap !== null) return false;
     markLineHandedOut(pd, session, message.id);
     if (lineHandedOut(pd, session, message.id)) {
+      // That mark holds one message; a stage's step says nothing of this one after a later line either.
+      markPersonLinesHeard(pd, session, [keptInPartLine(message)]);
       pendingCutMessageStep = cutMessageStep(shape, message, reply);
       return false;
     }

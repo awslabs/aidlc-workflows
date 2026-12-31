@@ -1,5 +1,5 @@
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { earlierOutputLimit, holdsNonFolder } from "./aidlc-source-output-tree.ts";
+import { earlierOutputLimit, handOverSourceBoundary, holdsNonFolder, listingUnderBoundary, rememberRegisteredPaths } from "./aidlc-source-output-tree.ts";
 import { lockFolderHeldGiveUpMs, lockFolderHeldLine } from "./aidlc-lock-line.ts";
 import {
   committedTextBytes, currentFingerprintForm, RAW_FINGERPRINTS, rawFingerprintForm, rememberRawFingerprint, reviewManifestForms,
@@ -44,7 +44,6 @@ import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { TextDecoder } from "node:util";
-import { inflateSync } from "node:zlib";
 import {
   bunLaunchFlags,
   bunLaunchOptionWords,
@@ -95,8 +94,8 @@ export {
 } from "./aidlc-runtime-paths.ts";
 import { humanTurnMintAllowed, personGitNameField } from "./aidlc-git-name.ts";
 export { humanTurnMintAllowed } from "./aidlc-git-name.ts";
-import { committedTreeModes, gitCommonDirOf, gitIgnoredPaths, hasRealGitEntry, indexTree, isWindowsDeviceName, stageTrackedIgnored, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
-export { hasRealGitEntry } from "./aidlc-git.ts";
+import { committedTreeModes, GIT_OBJECT_ID_RE, gitCommonDirOf, gitHeadOid, gitIgnoredPaths, hasRealGitEntry, indexTree, isWindowsDeviceName, normalizeGitObjectId, stageTrackedIgnored, submoduleLeavesProjectRepo } from "./aidlc-git.ts";
+export { hasRealGitEntry, validGitRefName } from "./aidlc-git.ts";
 import {
   INTENT_VERBS,
   type IntentLifecycleVerb,
@@ -150,6 +149,7 @@ import {
   artifactFilename,
   headingKey,
   KNOWN_CODEKB_STAGES,
+  scopeGridStages,
 } from "./aidlc-artifact-vocabulary.ts";
 export {
   artifactFilename,
@@ -548,7 +548,6 @@ import {
   activeDirectiveLockBudgetMs,
   activeSpace,
   assertNoSymlinkInChainOrThrow,
-  boundedGitMetadataText,
   DEFAULT_SPACE,
   ENGINE_DIR,
   engineDirFor,
@@ -568,7 +567,6 @@ import {
   refuseEngineObserverWrite,
   releaseAuditLock,
   releaseCanonicalOwnerStampedLock,
-  singleGitMetadataLine,
   spaceRecordRoot,
   withAuditLock,
   workspaceRoot,
@@ -737,6 +735,7 @@ export interface StageEntry {
   consumes?: Array<{ artifact: string; required: boolean; conditional_on?: string }>;
   requires_stage?: string[];
   scopes?: string[];
+  when?: { "producer-in-plan"?: string };
   // Composer screening prior authored on the stage (the frontmatter twin of one
   // tools/data/ars-priors.json entry, for stages that file does not name -
   // plugin stages). Compiled verbatim; `aidlc-graph ars` reads it when the
@@ -752,6 +751,9 @@ export interface StageEntry {
   // approve/advance: a code-generation stage that wrote only its markdown
   // produces[] docs but no actual code must not pass (issue #366).
   workspace_requires?: boolean;
+  // False when the stage opts out of its generated `--single` stage-runner
+  // skill (aidlc-runner-gen isRunnableStage). Absent means it has one.
+  runner?: boolean;
   // Compile-resolved sensor bindings. Runtime dispatchers consume the detailed
   // graph shape; user-facing directives intentionally project only sensor ids.
   sensors_applicable?: Array<{
@@ -15531,6 +15533,9 @@ export interface FreshReviewReceipts {
    *  attempt recorded for paths it claims: another Unit's own reviewed build,
    *  not an edit after the review. Their review's source binding still holds. */
   unitSourceAttributed: Set<string>;
+  /** Units whose reviewed source only lost files a rule of the walk leaves out
+   *  since: what they claim now is what was reviewed, and the binding holds. */
+  unitRuleMoved: Set<string>;
   /** Units whose reviewed source moved to bytes no review in this attempt
    *  recorded (an edit outside any review), under every Guard Policy and
    *  whether or not a newer claim shields the path, with their next review. */
@@ -19139,7 +19144,9 @@ export function pendingRequestCurrency(
             );
       if (
         binding.unitSourceFingerprint !== null &&
-        currentUnitSource !== currentFingerprintForm(binding.unitSourceFingerprint)
+        currentUnitSource !== currentFingerprintForm(binding.unitSourceFingerprint) &&
+        !(require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts"))
+          .requestedUnitSourceStands(projectDir, stage.slug, unit, binding, sourceState, manifest)
       ) {
         requestCurrent = false;
       }
@@ -19603,6 +19610,7 @@ export function freshReviewReceipts(
     unitStale: new Set(),
     freshUnitClaims: new Map(),
     unitSourceAttributed: new Set(),
+    unitRuleMoved: new Set(),
     unitSourceMoved: new Map(),
     unitSourceKept: new Set(),
     unitRecheckReopened: new Set(),
@@ -20373,6 +20381,7 @@ export function freshReviewReceipts(
 
   const freshUnitClaims = new Map<string, SourceClaimModel>();
   const unitSourceAttributed = new Set<string>();
+  const unitRuleMoved = new Set<string>();
   const unitSourceMoved = new Map<string, StaleReviewProgress>();
   const unitSourceKept = new Set<string>();
   if (sourceFreshnessApplies && currentSourceListing !== null) {
@@ -20438,6 +20447,8 @@ export function freshReviewReceipts(
           receipt.fingerprint,
         );
         const manifest = readUnitSourceManifest(projectDir, stage.slug, unit, { claimLook });
+        const then = () => (require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts"))
+          .reviewedWholeListing(projectDir, stage.slug, verdictBlocks.get(unit) ?? "");
         if (snapshot === null || !manifest.ok || currentFingerprintForm(snapshot.manifestSha256) !== manifest.rawBytesSha256) {
           if (!isRelaxed()) {
             stale = true;
@@ -20455,7 +20466,7 @@ export function freshReviewReceipts(
             // The paths that differ between the listing the reviewer saw and
             // what the Unit claims now.
             const paths = sourceListingChangedPaths(
-              recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing),
+              recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing, then),
               restrictSourceListing(currentSourceListing, claimModel),
             );
             acceptedChanges.push({
@@ -20470,7 +20481,7 @@ export function freshReviewReceipts(
           }
         } else {
           claimModel = { claims: manifest.claims, prefixes: manifest.prefixes };
-          reviewedListing = recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing);
+          reviewedListing = recordedSourceListingUnderCurrentBoundary(snapshot.listing, currentSourceListing, then);
           // Every claimed path whose bytes moved since the review, and every
           // claimed path that appeared after it. Both exact and directory
           // claims bind future additions: an exact claim that was absent at
@@ -20507,6 +20518,7 @@ export function freshReviewReceipts(
             movedPathKeys.push(pathKey);
           }
           if (movedAtAll && allReviewedByNewer) unitSourceAttributed.add(unit);
+          if (!movedAtAll && reviewedListing.size < snapshot.listing.size) unitRuleMoved.add(unit);
           if (movedAtAll && !allReviewedByNewer) {
             unitSourceMoved.set(unit, { nextIteration: receipt.iteration + 1, recoverySpent: receipt.recovery });
           }
@@ -20703,6 +20715,7 @@ export function freshReviewReceipts(
     unitStale,
     freshUnitClaims,
     unitSourceAttributed,
+    unitRuleMoved,
     unitSourceMoved,
     unitSourceKept,
     unitRecheckReopened,
@@ -21093,8 +21106,13 @@ export function workspaceSourceExclusionPathspecs(
 // indexer's database and the lock its daemon holds) and `DerivedData` (Xcode's
 // build output when a project keeps it in-tree) are the same kind of tree: the
 // first moved the fingerprint on every save, the other two made the boundary
-// unbindable (an unreadable lock, a tree past the walk's budget).
+// unbindable (an unreadable lock, a tree past the walk's budget). The front-end
+// tools' own caches sit beside `.next` and `.nuxt`: SvelteKit's generated
+// `.svelte-kit`, the Angular CLI's `.angular` build cache, Turborepo's `.turbo`
+// task cache and logs, and Parcel's `.parcel-cache`. Every dev server or build
+// rewrites them.
 const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
+  ".angular",
   ".cache",
   ".codegraph",
   ".git",
@@ -21103,10 +21121,17 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = [
   ".mypy_cache",
   ".next",
   ".nuxt",
+  ".parcel-cache",
   ".pytest_cache",
   ".ruff_cache",
+  ".svelte-kit",
   ".tox",
+  ".turbo",
   ".venv",
+  // What `terraform init` downloads beside a root module (provider plugins and
+  // copies of remote modules); `init -upgrade` rewrites it, and the committed
+  // `.terraform.lock.hcl` beside it stays source.
+  ".terraform",
   ".vs",
   "DerivedData",
   "__pycache__",
@@ -21222,14 +21247,18 @@ const legacyWorkspaceSourceAliases = new Map<string, string>();
 // Evidence from before .NET output folders left the boundary bound their
 // files. A failing comparison redoes that walk, once per value, if an output
 // folder holds a file, symlink or special file, with and without the name
-// exclusions above.
+// exclusions above. Each walk is remembered by its value, with its listing, so
+// the listing kept with a recorded value is read first (standsByKeptListing).
 const earlierBoundarySources = new Map<
   string,
-  { projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[]; values?: string[] }
+  {
+    projectDir: string; repos: readonly string[]; checkouts: readonly RecordedSourceCheckout[];
+    listing: WorkspaceSourceListing; dotnetOutputSeen: boolean; values?: string[]; stands: Map<string, boolean>;
+  }
 >();
 function earlierBoundaryWorkspaceSources(current: string): readonly string[] {
   const entry = earlierBoundarySources.get(current);
-  if (entry === undefined) return [];
+  if (!entry?.dotnetOutputSeen) return [];
   if (entry.values === undefined) {
     const failure = lastSourceFailure;
     try {
@@ -21251,7 +21280,9 @@ export function sameWorkspaceSource(
   if (recorded == null || current == null) return false;
   return legacyWorkspaceSourceAliases.get(current) === recorded ||
     currentFingerprintForm(recorded) === current ||
-    earlierBoundaryWorkspaceSources(current).includes(recorded);
+    ((require("./aidlc-swarm-source.ts") as typeof import("./aidlc-swarm-source.ts"))
+      .standsByKeptListing(earlierBoundarySources.get(current), recorded) ??
+      earlierBoundaryWorkspaceSources(current).includes(recorded));
 }
 
 /** The earlier walk's value kept beside `current`, if any. Tests only. */
@@ -21259,50 +21290,13 @@ export function _legacyWorkspaceSourceFingerprintForTests(current: string): stri
   return legacyWorkspaceSourceAliases.get(current) ?? null;
 }
 
-/**
- * A recorded listing as today's walk would draw it: drop regular files that are
- * now excluded by name, or under `__pycache__`, and anything under a .NET output
- * directory beside a project file, when the current listing has no entry for
- * them (a registered path is still walked, so it still compares).
- */
+/** A recorded listing as today's walk would draw it (listingUnderBoundary). A Unit's own holds only its files, so `then` gives the whole one of its moment. */
 export function recordedSourceListingUnderCurrentBoundary(
   recorded: ReadonlyMap<string, string>,
   current: ReadonlyMap<string, string>,
+  then: () => ReadonlyMap<string, string> | null = () => recorded,
 ): WorkspaceSourceListing {
-  // Each key is `<repo>\0<path>`; a directory is named by the key prefix up to
-  // and including its trailing slash.
-  const projectDirs = new Set<string>();
-  for (const key of current.keys()) {
-    const name = Math.max(key.lastIndexOf("/"), key.indexOf("\0")) + 1;
-    if (DOTNET_PROJECT_FILE_RE.test(key.slice(name))) projectDirs.add(key.slice(0, name));
-  }
-  const underDotnetOutput = (key: string): boolean => {
-    let at = key.indexOf("\0") + 1;
-    for (let end = key.indexOf("/", at); end !== -1; at = end + 1, end = key.indexOf("/", at)) {
-      if (SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES.has(key.slice(at, end)) && projectDirs.has(key.slice(0, at))) return true;
-    }
-    return false;
-  };
-  const kept: WorkspaceSourceListing = new Map();
-  for (const [key, entry] of recorded) {
-    if (!current.has(key) && (sourcePathExcludedSinceRecorded(key, entry) || underDotnetOutput(key))) continue;
-    kept.set(key, entry);
-  }
-  return kept;
-}
-
-function sourcePathExcludedSinceRecorded(key: string, entry: string): boolean {
-  if (!/^100(?:644|755) /.test(entry)) return false;
-  const separator = key.indexOf("\0");
-  const path = separator === -1 ? key : key.slice(separator + 1);
-  const parts = path.split("/");
-  return (
-    sourceFingerprintHardExcludedFile(parts[parts.length - 1]) ||
-    parts.slice(0, -1).includes(SOURCE_FINGERPRINT_PYCACHE_DIR) ||
-    // The current walk lists it wherever the shell rule does not apply, so a
-    // recorded root settings file missing from it was left out by that rule.
-    (separator <= 0 && aidlcRootSettingsExcluded(path, true))
-  );
+  return listingUnderBoundary(recorded, current, then);
 }
 const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
   SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES.map(
@@ -21348,7 +21342,9 @@ function holdsDotnetProject(names: readonly string[]): boolean {
 // manifest; a registered path under it is bound again. One row per manifest:
 // its file name, then the directories it owns in the same directory. Bundler's
 // vendor/bundle is not a row: it sits two levels below its Gemfile, and Rails
-// keeps real source in vendor/assets.
+// keeps real source in vendor/assets. Swift Package Manager builds into .build/
+// beside Package.swift: resolved package checkouts plus compiled products,
+// rewritten by every `swift build` or `swift test`.
 const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["composer.json", new Set(["vendor"])],
   ["go.mod", new Set(["vendor"])],
@@ -21360,6 +21356,7 @@ const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlyS
   ["bower.json", new Set(["bower_components"])],
   ["Gemfile", new Set([".bundle"])],
   ["stack.yaml", new Set([".stack-work"])],
+  ["Package.swift", new Set([".build"])],
 ]);
 /** The dependency directories the manifests among `names` own in that directory. */
 function manifestDependencyDirs(names: readonly string[]): ReadonlySet<string> {
@@ -21370,6 +21367,21 @@ function manifestDependencyDirs(names: readonly string[]): ReadonlySet<string> {
   return owned;
 }
 const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
+handOverSourceBoundary({
+  names: SOURCE_FINGERPRINT_HARD_EXCLUDED_DIRS,
+  rows: SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS,
+  dotnetOutputs: SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES,
+  dotnetProject: DOTNET_PROJECT_FILE_RE,
+  registry: SOURCE_FINGERPRINT_REGISTRY,
+  leavesOutFile: (key) => {
+    const separator = key.indexOf("\0");
+    const path = key.slice(separator + 1);
+    // The current walk lists a settings file wherever the shell rule does not
+    // apply, so one missing from it at the root was left out by that rule.
+    return sourceFingerprintHardExcludedFile(basename(path)) || (separator <= 0 && aidlcRootSettingsExcluded(path, true));
+  },
+  sameEntry: sourceListingEntriesEqual,
+});
 
 // The size of the code a repository folder holds, by git's own count: the lines
 // of its tracked and not-ignored text files (binary files skipped), leaving out
@@ -21577,16 +21589,6 @@ export function filteredRawIndexEntries(
     if (path && includedRegularPaths.has(path)) paths.push(path);
   }
   return cleanFilteredRawLines(repoDir, env, paths)?.entries ?? null;
-}
-
-const GIT_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const GIT_OBJECT_ID_CASE_INSENSITIVE_RE =
-  /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
-
-function normalizeGitObjectId(value: string): string | null {
-  return GIT_OBJECT_ID_CASE_INSENSITIVE_RE.test(value)
-    ? value.toLowerCase()
-    : null;
 }
 
 function sourceListingEntry(mode: string, oid: string): string | null {
@@ -22827,545 +22829,6 @@ interface FilesystemSourceIdentity {
 
 type SourceSymlinkTargetMode = "follow" | "tree-only";
 
-type GitObjectType = "commit" | "other";
-
-function gitObjectDirectories(
-  _gitDir: string,
-  commonDir: string,
-): string[] | null {
-  const queue = [join(commonDir, "objects")];
-  const directories: string[] = [];
-  const seen = new Set<string>();
-  while (queue.length > 0) {
-    if (directories.length >= 64) return null;
-    const candidate = queue.shift()!;
-    let objectDir: string;
-    try {
-      if (!lstatSync(candidate).isDirectory()) return null;
-      objectDir = realpathSync(candidate);
-    } catch {
-      return null;
-    }
-    if (seen.has(objectDir)) continue;
-    seen.add(objectDir);
-    directories.push(objectDir);
-
-    const alternatesPath = join(objectDir, "info", "alternates");
-    try {
-      const alternatesStat = lstatSync(alternatesPath);
-      if (!alternatesStat.isFile()) return null;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-      return null;
-    }
-    const alternates = boundedGitMetadataText(
-      alternatesPath,
-      1024 * 1024,
-    );
-    if (alternates === null) return null;
-    const lines = alternates.split(/\r?\n/).filter(Boolean);
-    if (lines.length > 64) return null;
-    for (const line of lines) {
-      if (
-        line.length > 4096 ||
-        line.includes("\0") ||
-        line.startsWith("#")
-      ) {
-        return null;
-      }
-      queue.push(
-        isAbsolute(line) ? resolvePath(line) : resolvePath(objectDir, line),
-      );
-    }
-  }
-  return directories;
-}
-
-function looseGitObjectType(
-  objectDir: string,
-  oid: string,
-): GitObjectType | null {
-  const path = join(objectDir, oid.slice(0, 2), oid.slice(2));
-  let compressed: Buffer;
-  try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.size > 16 * 1024 * 1024) return null;
-    compressed = readFileSync(path);
-  } catch {
-    return null;
-  }
-  let inflated: Buffer;
-  try {
-    inflated = inflateSync(compressed, {
-      maxOutputLength: 64 * 1024 * 1024,
-    });
-  } catch {
-    return null;
-  }
-  const separator = inflated.indexOf(0);
-  if (separator <= 0 || separator > 128) return null;
-  const header = inflated.subarray(0, separator).toString("ascii");
-  const match = /^(commit|tree|blob|tag) ([0-9]+)$/.exec(header);
-  if (match === null) return null;
-  const declaredSize = Number(match[2]);
-  if (
-    !Number.isSafeInteger(declaredSize) ||
-    declaredSize !== inflated.length - separator - 1
-  ) {
-    return null;
-  }
-  return match[1] === "commit" ? "commit" : "other";
-}
-
-interface PackedGitObjectLocation {
-  offset: number;
-  packPath: string;
-}
-
-function packedGitObjectLocation(
-  objectDir: string,
-  oid: string,
-): PackedGitObjectLocation | null {
-  const packDir = join(objectDir, "pack");
-  let indexes: string[];
-  try {
-    // Pack writers choose the basename (jj uses loose-*); validate the index
-    // and its matching pack rather than requiring Git's usual pack-* prefix.
-    indexes = readdirSync(packDir)
-      .filter((name) => name.endsWith(".idx"))
-      .sort();
-  } catch {
-    return null;
-  }
-  if (indexes.length > 256) return null;
-  const oidBytes = Buffer.from(oid, "hex");
-  let totalIndexBytes = 0;
-  for (const indexName of indexes) {
-    const indexPath = join(packDir, indexName);
-    let index: Buffer;
-    try {
-      const stat = lstatSync(indexPath);
-      if (!stat.isFile() || stat.size > 128 * 1024 * 1024) return null;
-      totalIndexBytes += stat.size;
-      if (totalIndexBytes > 256 * 1024 * 1024) return null;
-      index = readFileSync(indexPath);
-    } catch {
-      return null;
-    }
-    if (index.length < 1024) {
-      return null;
-    }
-    const versionTwo = index.readUInt32BE(0) === 0xff744f63;
-    if (!versionTwo) {
-      const count = index.readUInt32BE(255 * 4);
-      const table = 256 * 4;
-      const entrySize = 4 + oidBytes.length;
-      if (
-        table + count * entrySize + oidBytes.length * 2 > index.length
-      ) {
-        return null;
-      }
-      let low = 0;
-      let high = count;
-      while (low < high) {
-        const mid = Math.floor((low + high) / 2);
-        const start = table + mid * entrySize + 4;
-        const comparison = Buffer.compare(
-          index.subarray(start, start + oidBytes.length),
-          oidBytes,
-        );
-        if (comparison < 0) low = mid + 1;
-        else high = mid;
-      }
-      if (low >= count) continue;
-      const entry = table + low * entrySize;
-      if (
-        !index
-          .subarray(entry + 4, entry + 4 + oidBytes.length)
-          .equals(oidBytes)
-      ) {
-        continue;
-      }
-      const packPath = join(
-        packDir,
-        `${indexName.slice(0, -".idx".length)}.pack`,
-      );
-      try {
-        if (!lstatSync(packPath).isFile()) return null;
-      } catch {
-        return null;
-      }
-      return { offset: index.readUInt32BE(entry), packPath };
-    }
-    if (index.length < 1032 || index.readUInt32BE(4) !== 2) return null;
-    const count = index.readUInt32BE(8 + 255 * 4);
-    const oidTable = 8 + 256 * 4;
-    const crcTable = oidTable + count * oidBytes.length;
-    const offsetTable = crcTable + count * 4;
-    if (
-      !Number.isSafeInteger(offsetTable) ||
-      offsetTable + count * 4 > index.length
-    ) {
-      return null;
-    }
-    let low = 0;
-    let high = count;
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      const start = oidTable + mid * oidBytes.length;
-      const comparison = Buffer.compare(
-        index.subarray(start, start + oidBytes.length),
-        oidBytes,
-      );
-      if (comparison < 0) low = mid + 1;
-      else high = mid;
-    }
-    if (low >= count) continue;
-    const foundStart = oidTable + low * oidBytes.length;
-    if (
-      !index
-        .subarray(foundStart, foundStart + oidBytes.length)
-        .equals(oidBytes)
-    ) {
-      continue;
-    }
-    const rawOffset = index.readUInt32BE(offsetTable + low * 4);
-    let offset: number;
-    if ((rawOffset & 0x80000000) === 0) {
-      offset = rawOffset;
-    } else {
-      const largeOffset =
-        offsetTable + count * 4 + (rawOffset & 0x7fffffff) * 8;
-      if (largeOffset + 8 > index.length) return null;
-      const value = index.readBigUInt64BE(largeOffset);
-      if (value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-      offset = Number(value);
-    }
-    const packPath = join(
-      packDir,
-      `${indexName.slice(0, -".idx".length)}.pack`,
-    );
-    try {
-      if (!lstatSync(packPath).isFile()) return null;
-    } catch {
-      return null;
-    }
-    return { offset, packPath };
-  }
-  return null;
-}
-
-function packedGitObjectType(
-  location: PackedGitObjectLocation,
-  objectDirs: readonly string[],
-  oidLength: number,
-  seen: Set<string>,
-  depth: number,
-): GitObjectType | null {
-  if (depth > 64) return null;
-  const visitKey = `${location.packPath}\0${location.offset}`;
-  if (seen.has(visitKey)) return null;
-  seen.add(visitKey);
-
-  let fd: number | undefined;
-  try {
-    fd = openSync(location.packPath, "r");
-    const stat = fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      location.offset < 12 ||
-      location.offset >= stat.size
-    ) {
-      return null;
-    }
-    const packHeader = Buffer.alloc(12);
-    if (readSync(fd, packHeader, 0, 12, 0) !== 12) return null;
-    if (
-      packHeader.subarray(0, 4).toString("ascii") !== "PACK" ||
-      ![2, 3].includes(packHeader.readUInt32BE(4))
-    ) {
-      return null;
-    }
-    const available = Math.min(96, stat.size - location.offset);
-    const header = Buffer.alloc(available);
-    if (
-      readSync(
-        fd,
-        header,
-        0,
-        available,
-        location.offset,
-      ) !== available
-    ) {
-      return null;
-    }
-    let cursor = 0;
-    let byte = header[cursor++];
-    const packedType = (byte >> 4) & 0x07;
-    while ((byte & 0x80) !== 0) {
-      if (cursor >= header.length) return null;
-      byte = header[cursor++];
-    }
-    if (packedType === 1) return "commit";
-    if ([2, 3, 4].includes(packedType)) return "other";
-    if (packedType === 6) {
-      if (cursor >= header.length) return null;
-      let offsetByte = header[cursor++];
-      let distance = offsetByte & 0x7f;
-      while ((offsetByte & 0x80) !== 0) {
-        if (cursor >= header.length) return null;
-        offsetByte = header[cursor++];
-        distance = ((distance + 1) * 128) + (offsetByte & 0x7f);
-        if (!Number.isSafeInteger(distance)) return null;
-      }
-      const baseOffset = location.offset - distance;
-      if (baseOffset < 12) return null;
-      return packedGitObjectType(
-        { offset: baseOffset, packPath: location.packPath },
-        objectDirs,
-        oidLength,
-        seen,
-        depth + 1,
-      );
-    }
-    if (packedType === 7) {
-      if (cursor + oidLength > header.length) return null;
-      const baseOid = header
-        .subarray(cursor, cursor + oidLength)
-        .toString("hex");
-      return gitObjectTypeByOid(
-        objectDirs,
-        baseOid,
-        seen,
-        depth + 1,
-      );
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        closeSync(fd);
-      } catch {
-        // The object proof already fails closed on any earlier read error.
-      }
-    }
-  }
-}
-
-function gitObjectTypeByOid(
-  objectDirs: readonly string[],
-  oid: string,
-  seen: Set<string>,
-  depth = 0,
-): GitObjectType | null {
-  if (depth > 64 || !GIT_OBJECT_ID_RE.test(oid)) return null;
-  const oidKey = `oid\0${oid}`;
-  if (seen.has(oidKey)) return null;
-  seen.add(oidKey);
-  for (const objectDir of objectDirs) {
-    const loosePath = join(objectDir, oid.slice(0, 2), oid.slice(2));
-    if (existsSync(loosePath)) {
-      return looseGitObjectType(objectDir, oid);
-    }
-  }
-  for (const objectDir of objectDirs) {
-    const packed = packedGitObjectLocation(objectDir, oid);
-    if (packed === null) continue;
-    return packedGitObjectType(
-      packed,
-      objectDirs,
-      oid.length / 2,
-      seen,
-      depth + 1,
-    );
-  }
-  return null;
-}
-
-export function validGitRefName(ref: string): boolean {
-  const forbiddenCharacter = [...ref].some((character) => {
-    const code = character.charCodeAt(0);
-    return (
-      code <= 0x20 ||
-      code === 0x7f ||
-      "~^:?*[\\]".includes(character)
-    );
-  });
-  if (
-    !ref.startsWith("refs/") ||
-    ref.endsWith("/") ||
-    ref.includes("//") ||
-    ref.includes("..") ||
-    ref.includes("@{") ||
-    forbiddenCharacter
-  ) {
-    return false;
-  }
-  return ref
-    .split("/")
-    .every((part) =>
-      part.length > 0 &&
-      part !== "." &&
-      part !== ".." &&
-      !part.startsWith(".") &&
-      !part.endsWith(".") &&
-      !part.endsWith(".lock")
-    );
-}
-
-function gitRepositoryObjectIdLength(commonDir: string): 40 | 64 | null {
-  const raw = boundedGitMetadataText(join(commonDir, "config"), 1024 * 1024);
-  if (raw === null) return null;
-  let section = "";
-  let hasSubsection = false;
-  let repositoryFormatVersion = 0;
-  let repositoryFormatVersionSet = false;
-  let objectFormat: 40 | 64 = 40;
-  let explicitlySet = false;
-  let sawExtension = false;
-  const supportedExtensions = new Set([
-    "compatobjectformat",
-    "noop",
-    "objectformat",
-    "partialclone",
-    "preciousobjects",
-    "relativeworktrees",
-    "refstorage",
-    "worktreeconfig",
-  ]);
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line.length === 0 || line.startsWith("#") || line.startsWith(";")) {
-      continue;
-    }
-    const sectionMatch =
-      /^\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:[^"\\]|\\.)*")?\s*\]$/.exec(line);
-    if (sectionMatch !== null) {
-      section = sectionMatch[1].toLowerCase();
-      hasSubsection = /\s+"/.test(line);
-      continue;
-    }
-    if (hasSubsection || (section !== "core" && section !== "extensions")) {
-      continue;
-    }
-    const keyValue = /^([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (keyValue === null) return null;
-    const key = keyValue[1].toLowerCase();
-    const value = keyValue[2].replace(/^"(.*)"$/, "$1").toLowerCase();
-    if (section === "core") {
-      if (key !== "repositoryformatversion") continue;
-      if (!/^[0-9]+$/.test(value)) return null;
-      const parsed = Number(value);
-      if (
-        !Number.isSafeInteger(parsed) ||
-        ![0, 1].includes(parsed) ||
-        (repositoryFormatVersionSet && parsed !== repositoryFormatVersion)
-      ) {
-        return null;
-      }
-      repositoryFormatVersion = parsed;
-      repositoryFormatVersionSet = true;
-      continue;
-    }
-    sawExtension = true;
-    if (!supportedExtensions.has(key)) return null;
-    if (key === "refstorage" && value !== "files") return null;
-    if (key !== "objectformat") continue;
-    const parsed = value === "sha1" ? 40 : value === "sha256" ? 64 : null;
-    if (parsed === null || (explicitlySet && parsed !== objectFormat)) {
-      return null;
-    }
-    objectFormat = parsed;
-    explicitlySet = true;
-  }
-  if (sawExtension && repositoryFormatVersion !== 1) return null;
-  if (objectFormat === 64 && repositoryFormatVersion !== 1) return null;
-  return objectFormat;
-}
-
-function gitOidFromRef(
-  gitDir: string,
-  commonDir: string,
-  ref: string,
-  seen: Set<string>,
-  depth: number,
-): string | null {
-  if (depth > 8 || !validGitRefName(ref) || seen.has(ref)) return null;
-  seen.add(ref);
-  const looseCandidates = [...new Set([
-    ...(
-      ref.startsWith("refs/bisect/") ||
-        ref.startsWith("refs/worktree/") ||
-        ref.startsWith("refs/rewritten/")
-        ? [join(gitDir, ...ref.split("/"))]
-        : [join(commonDir, ...ref.split("/"))]
-    ),
-  ])];
-  for (const candidate of looseCandidates) {
-    if (!existsSync(candidate)) continue;
-    const raw = boundedGitMetadataText(candidate, 8192);
-    const line = raw === null ? null : singleGitMetadataLine(raw);
-    if (line === null) return null;
-    const oid = normalizeGitObjectId(line);
-    if (oid !== null) return oid;
-    if (!line.startsWith("ref: ")) return null;
-    return gitOidFromRef(
-      gitDir,
-      commonDir,
-      line.slice("ref: ".length),
-      seen,
-      depth + 1,
-    );
-  }
-
-  const packedPath = join(commonDir, "packed-refs");
-  if (!existsSync(packedPath)) return null;
-  const packed = boundedGitMetadataText(packedPath, 16 * 1024 * 1024);
-  if (packed === null) return null;
-  for (const line of packed.split(/\r?\n/)) {
-    if (line.length === 0 || line.startsWith("#") || line.startsWith("^")) {
-      continue;
-    }
-    const separator = line.indexOf(" ");
-    if (separator === -1 || line.slice(separator + 1) !== ref) continue;
-    const oid = line.slice(0, separator);
-    return normalizeGitObjectId(oid);
-  }
-  return null;
-}
-
-function gitHeadOid(worktreeDir: string): string | null {
-  const gitDir = gitMetadataDirectory(worktreeDir);
-  if (gitDir === null) return null;
-  const commonDir = gitCommonDirectory(gitDir);
-  if (commonDir === null) return null;
-  const objectIdLength = gitRepositoryObjectIdLength(commonDir);
-  if (objectIdLength === null) return null;
-  const raw = boundedGitMetadataText(join(gitDir, "HEAD"), 8192);
-  const line = raw === null ? null : singleGitMetadataLine(raw);
-  if (line === null) return null;
-  const detached = normalizeGitObjectId(line);
-  const oid = detached ?? (
-    line.startsWith("ref: ")
-      ? gitOidFromRef(
-          gitDir,
-          commonDir,
-          line.slice("ref: ".length),
-          new Set(),
-          0,
-        )
-      : null
-  );
-  if (oid === null || oid.length !== objectIdLength) return null;
-  const objectDirs = gitObjectDirectories(gitDir, commonDir);
-  if (objectDirs === null) return null;
-  return gitObjectTypeByOid(objectDirs, oid, new Set()) === "commit"
-    ? oid
-    : null;
-}
-
 // The file names the source walk counts as code by name alone: a symlinked
 // external tree keeps only these, and the snapshot always takes them.
 const SOURCE_FILE_EXTENSION =
@@ -24293,6 +23756,7 @@ function filesystemSourceIdentity(
     return null;
   }
   record.keep();
+  rememberRegisteredPaths(listing.get(SOURCE_FINGERPRINT_REGISTRY), registry.paths);
   const filesystemFingerprint = createHash("sha256")
     .update(["aidlc-filesystem-source-v2", ...lines].join("\n"))
     .digest("hex");
@@ -24477,8 +23941,9 @@ function workspaceSourceStateUncached(
   const { fingerprint } = walked.state;
   if (walked.legacy === null) legacyWorkspaceSourceAliases.delete(fingerprint);
   else legacyWorkspaceSourceAliases.set(fingerprint, walked.legacy);
-  if (walked.dotnetOutputSeen) earlierBoundarySources.set(fingerprint, { projectDir, repos: [...repos], checkouts: [...checkouts] });
-  else earlierBoundarySources.delete(fingerprint);
+  earlierBoundarySources.set(fingerprint, {
+    projectDir, repos: [...repos], checkouts: [...checkouts], listing: walked.state.listing, dotnetOutputSeen: walked.dotnetOutputSeen, stands: new Map(),
+  });
   return walked.state;
 }
 
@@ -26402,7 +25867,7 @@ function validSourceSnapshotFingerprint(fingerprint: string): string | null {
   return matched?.[1] ?? null;
 }
 
-function sourceSnapshotDir(
+export function sourceSnapshotDir(
   projectDir: string,
   stageSlug: string,
   intent?: string,
@@ -26655,8 +26120,9 @@ export function baselineSourceSnapshotMissing(
 // Source]` tag, then the receipt's certified source). The fingerprint alone can
 // say that source moved, never which files. These snapshots keep the per-path
 // listing that produced a fingerprint so a later drift can be told to the human
-// as paths, under either Change Control value. Plan Approval decides by
-// fingerprints, never these bytes; a review verdict reads the request's one.
+// as paths, under either Change Control value. Fingerprints decide; where they
+// differ, the listing kept with a recorded one says whether only what a rule
+// leaves out moved (standsByKeptListing), and a review verdict reads the request's.
 
 const WORKSPACE_SNAPSHOT_HEADER = "workspace";
 
@@ -26700,6 +26166,7 @@ export function readWorkspaceSourceSnapshot(
   projectDir: string,
   stageSlug: string,
   fingerprint: string,
+  read: (text: string) => WorkspaceSourceListing | null = parseSourceListing,
 ): WorkspaceSourceListing | null {
   const name = workspaceSourceSnapshotName(fingerprint);
   const path = name === null ? null : sourceSnapshotReadPath(projectDir, stageSlug, name);
@@ -26715,7 +26182,7 @@ export function readWorkspaceSourceSnapshot(
   if (serialized.slice(0, newline) !== `${WORKSPACE_SNAPSHOT_HEADER}\t${fingerprint}\t-`) {
     return null;
   }
-  return parseSourceListing(serialized.slice(newline + 1));
+  return read(serialized.slice(newline + 1));
 }
 
 /** `repo/path` (or `path` for the lone repo) for each canonical listing key, sorted. */
@@ -29030,8 +28497,9 @@ export function answeredBeforeShownStep(
 // the stage's questions and answers on record, each in order and never paired:
 // which reply answers which question is the agent's to read. Nothing here
 // reads meaning into them. A stage already at its gate, or a reply whose
-// message is no longer on record whole, gives none; a turn that names no
-// message (an older release's record) is left out.
+// message is no longer on record, gives none; one the record cut gives its kept
+// part, for the caller to make whole; a turn that names no message (an older
+// release's record) is left out.
 // `messageIds` holds the id of each reply's message, in the order of `replies`.
 export function keptRepliesSinceStageStart(
   projectDir: string,
@@ -29075,7 +28543,7 @@ export function keptRepliesSinceStageStart(
     const id = auditBlockField(row.block, "Message Id");
     if (id === null) continue;
     const message = readMessage(projectDir, id);
-    if (message === null || message.cut === true) return null;
+    if (message === null) return null;
     const said = message.picker !== null
       ? message.picker.flatMap(({ reply }) => (reply === null ? [] : [personsWordsText(reply)]))
       : message.words === null ? [] : [personsWordsText(message.words)];
@@ -35986,11 +35454,7 @@ function transposeScopeGridForMapping(stages: StageEntry[]): ScopeGridForMapping
   }
   const grid: ScopeGridForMapping = {};
   for (const scope of [...scopeNames].sort()) {
-    const stagesMap: Record<string, "EXECUTE" | "SKIP"> = {};
-    for (const stage of stages) {
-      stagesMap[stage.slug] = (stage.scopes ?? []).includes(scope) ? "EXECUTE" : "SKIP";
-    }
-    grid[scope] = { stages: stagesMap };
+    grid[scope] = { stages: scopeGridStages(stages, scope) };
   }
   return grid;
 }
@@ -36655,7 +36119,7 @@ export function parseStageFrontmatter(
   // Discover every top-level key in the frontmatter block. Passing
   // unknown keys through (rather than silently dropping them) is what
   // lets stage-schema.ts's validator reject reserved names like
-  // `when:` / `on_failure:` with target-release messages. Scalar keys
+  // `on_failure:` by name. Scalar keys
   // parse via scalarField, list keys via listField, and `consumes:`
   // goes through objectListField.
   const topLevelKeys = new Set<string>();
@@ -36751,15 +36215,16 @@ export function parseStageFrontmatter(
     }
   }
 
-  // workspace_requires is the one boolean scalar field. The generic scalar loop
-  // above captured it as a string ("true"/"false"); coerce to a real boolean so
-  // StageEntry/GraphStage and the schema validator see the typed value (mirrors
-  // consumes.required's "true"/"false" coercion in objectListField). A non-boolean
-  // token is left as the string so validateStageFrontmatter rejects it loudly.
-  if (typeof obj.workspace_requires === "string") {
-    const raw = obj.workspace_requires;
+  // workspace_requires and runner are the boolean scalar fields. The generic
+  // scalar loop above captured them as strings ("true"/"false"); coerce to real
+  // booleans so StageEntry/GraphStage and the schema validator see the typed
+  // value (mirrors consumes.required's "true"/"false" coercion in
+  // objectListField). A non-boolean token is left as the string so
+  // validateStageFrontmatter rejects it loudly.
+  for (const key of ["workspace_requires", "runner"] as const) {
+    const raw = obj[key];
     if (raw === "true" || raw === "false") {
-      obj.workspace_requires = raw === "true";
+      obj[key] = raw === "true";
     }
   }
 
@@ -37041,6 +36506,7 @@ export function emitStageFrontmatter(obj: Record<string, unknown>): string {
     "sensors",
     "scopes",
     "ars",
+    "runner",
     "inputs",
     "outputs",
   ] as const;
@@ -37123,9 +36589,9 @@ export function emitStageFrontmatter(obj: Record<string, unknown>): string {
       // dropped on emit, breaking the parse -> emit -> parse contract (t65).
       lines.push(`${key}: ${v}`);
     } else if (typeof v === "boolean") {
-      // workspace_requires round-trips as an unquoted boolean (the parser
-      // coerces the "true"/"false" token to a real boolean), so emit it
-      // unquoted to preserve the parse -> emit -> parse contract.
+      // workspace_requires and runner round-trip as unquoted booleans (the
+      // parser coerces the "true"/"false" token to a real boolean), so emit
+      // them unquoted to preserve the parse -> emit -> parse contract.
       lines.push(`${key}: ${v}`);
     }
   }

@@ -545,7 +545,9 @@ documentation, we're back at ...") and the line saying where the work picked up
 not come back. The next stage or question step clears them. A line from a checkpoint the agent approves itself under Continue
 automatically (a landing's files settled by hand, with the landing commit and
 its `git show` and `git revert`; the batch approval's and Code Generation
-gate's change lines) is kept for the reply instead: it rides every step the
+gate's change lines; a stage finished over points its last review left open,
+`keepLeftOpenLine` in `aidlc-review-brief.ts`, where one line stands for every such
+stage the person has not heard of yet) is kept for the reply instead: it rides every step the
 agent speaks from, and the question it logs before asking one in its own words
 (`log decision`), so the step it stops on carries it however long the turn ran;
 no time limit drops it, and it goes once the person writes after a step carried
@@ -555,7 +557,14 @@ the reply that ends the turn. The line that says how many of the person's
 messages a step left out (`fitKeptReplies`) is kept the same way, once in a chat
 for one set of messages. In Codex's terminal the shell hook shows it under the
 call that fetched the step; a step carries it everywhere else on Codex, and where
-the hook did not show it. On Claude Code's interactive CLI, where the agent
+the hook did not show it.
+The line on points a review left open is kept once more when the person picks the work up in a new chat
+(`keepLeftOpenLineAtPickUp`): a chat whose first `SESSION_STARTED`,
+`SESSION_RESUMED` or `HUMAN_TURN` row comes after the stage's own row in the
+audit. Its record then marks the line as heard (`said`), and `chatsThatHeard`
+reads that mark in every chat's record on this computer, so no later chat says it
+again, unless the line still waits there and was never shown. A run with
+`AIDLC_UNATTENDED=1` leaves it for the person's chat. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in

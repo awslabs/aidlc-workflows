@@ -178,6 +178,29 @@ describe("a stage resumed with blank answers hands back what the person already 
     expect((directive.kept_replies as { replies: string[] }).replies).toEqual(["1", "1"]);
   });
 
+  test("a long multilingual history leaves the pending replies intact across rules parts", () => {
+    says(proj, "雪".repeat(7800));
+    log(proj, ["answer", "--stage", STAGE, "--details", "Q1: A"]);
+    const pending = ['Café "A" \n'.repeat(720).trim(), "B, every year counts on its own"];
+    for (const reply of pending) says(proj, reply);
+    inflateRules(proj);
+    const snapshot = readAuditShardEvents(proj);
+    const result = runOrchestrateNext(ORCHESTRATE, proj, [], { cwd: proj, env: env(LATER) });
+    expect(result.steering.length).toBeGreaterThan(0);
+    for (const part of result.steering) {
+      expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThanOrEqual(28 * 1024);
+    }
+    expect(Buffer.byteLength(result.stdout)).toBeLessThanOrEqual(28 * 1024);
+    expect(result.directive?.kind, result.out).toBe("run-stage");
+    expect(result.directive?.stage).toBe(STAGE);
+    expect(result.directive?.kept_replies).toMatchObject({
+      questions: ["How would you like to answer the questions?"],
+      answers: ["Guide me", "Q1: A"],
+      replies: pending,
+    });
+    expect(readAuditShardEvents(proj)).toEqual(snapshot);
+  });
+
   test("several replies come back in the order the person gave them", () => {
     says(proj, "1");
     says(proj, "B, every year counts on its own though");

@@ -11,7 +11,6 @@ Some stages use multiple agents (e.g., Feasibility uses aidlc-architect-agent + 
 **What the user hears while an ensemble runs.** These handoffs happen inside a stage, past the reach of a directive's `narration`, so the sentences are written here. Only the double-quoted text is spoken; fill the `[bracketed]` slots and drop the brackets.
 
 - Handing a specific question to one specialist - **SAY:** "Let me bring in the [trade] on [the specific question, in plain terms]."
-- Starting a chain where each specialist builds on the last - **SAY:** "The [first trade] takes a look first, then the [next trade] builds on what comes back."
 - Convening several specialists at once - **SAY:** "Getting the [trade] and [trade] to weigh in on this together."
 - A specialist's work has come back and you are folding it in - **SAY:** nothing. Integration is the work, not an event.
 

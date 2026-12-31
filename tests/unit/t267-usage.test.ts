@@ -293,7 +293,6 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(price("global.anthropic.claude-opus-5-5[1m]")).toEqual([4, 20, 5, 8, 0.2]);
     // Cache reads on Opus 5.5 and Sonnet 5.5 are 0.05x input, not the usual 0.1x (#3458).
     expect(price("us.anthropic.claude-sonnet-5-5")).toEqual([2, 10, 2.5, 4, 0.1]);
-    expect(price("claude-haiku-5-5")).toEqual([0.1, 0.5, 0.125, 0.2, 0.01]);
     expect(price("global.anthropic.claude-fable-5-1")).toEqual([10, 50, 12.5, 20, 0.25]);
     // Fable 5.2, Opus 4.5 and Sonnet 4.5 have their own rows (#3964).
     expect(price("claude-fable-5-2")).toEqual([8, 40, 10, 16, 0.2]);
@@ -305,6 +304,29 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(price("claude-opus-5")).toEqual([5, 25, 6.25, 10, 0.5]);
     expect(price("claude-fable-5")).toEqual([10, 50, 12.5, 20, 1]);
     expect(price("claude-opus-5-7")).toEqual([null, null, null, null, null]);
+  });
+
+  test("computeCost prices a Haiku 5.5 request by its prompt length", () => {
+    const usd = (counts: Partial<TokenCounts>) =>
+      computeCost(
+        { input: 0, output: 0, cacheCreate5m: 0, cacheCreate1h: 0, cacheRead: 0, ...counts },
+        "claude-haiku-5-5",
+      ).usd;
+    // Up to 100,000 prompt tokens: the lower prices. Output is not prompt.
+    expect(usd({ input: 100_000 })).toBeCloseTo(0.01, 9);
+    expect(usd({ cacheCreate5m: 100_000 })).toBeCloseTo(0.0125, 9);
+    expect(usd({ cacheCreate1h: 100_000 })).toBeCloseTo(0.02, 9);
+    expect(usd({ cacheRead: 100_000 })).toBeCloseTo(0.001, 9);
+    expect(usd({ output: 1_000_000 })).toBeCloseTo(0.5, 9);
+    // Over it: the higher prices, on every token of the request.
+    expect(usd({ input: 200_000 })).toBeCloseTo(0.1, 9);
+    expect(usd({ cacheCreate5m: 200_000 })).toBeCloseTo(0.125, 9);
+    expect(usd({ cacheCreate1h: 200_000 })).toBeCloseTo(0.2, 9);
+    expect(usd({ cacheRead: 200_000 })).toBeCloseTo(0.01, 9);
+    // Cache reads and writes count toward the length: 1 + 40,000 + 60,000.
+    expect(
+      usd({ input: 1, cacheCreate5m: 40_000, cacheRead: 60_000, output: 10_000 }),
+    ).toBeCloseTo((0.5 + 40_000 * 0.625 + 60_000 * 0.05 + 10_000 * 2.5) / 1e6, 9);
   });
 
   test("the shipped model-rates.json carries exactly DEFAULT_RATES", () => {
@@ -447,6 +469,24 @@ describe("Task 1 - normalizeModel + computeCost", () => {
     expect(next.usd).toBeCloseTo(7.0, 6);
     // Override keys name Claude generations, not arbitrary provider/model IDs.
     expect(normalizeModel("converse/opus-6")).toBeNull();
+  });
+
+  test("AIDLC_MODEL_RATES: an override row replaces the whole row, longPrompt included", () => {
+    const dir = mkProject();
+    const ratesFile = join(dir, "override-rates.json");
+    const flat = { input: 1.0, output: 2.0, cacheWrite5m: 1.25, cacheWrite1h: 2.0, cacheRead: 0.1 };
+    writeFileSync(
+      ratesFile,
+      JSON.stringify({
+        rates: { "haiku-5-5": flat, "opus-5": { ...flat, longPrompt: { overTokens: 1000 } } },
+      }),
+    );
+    process.env.AIDLC_MODEL_RATES = ratesFile;
+    _resetRatesCacheForTest();
+    const rates = loadRates();
+    expect(rates["haiku-5-5"]).toEqual(flat);
+    // An incomplete longPrompt drops the row; the default stands.
+    expect(rates["opus-5"]).toEqual(DEFAULT_RATES["opus-5"]);
   });
 
   test("AIDLC_MODEL_RATES: a malformed override file leaves the defaults intact", () => {

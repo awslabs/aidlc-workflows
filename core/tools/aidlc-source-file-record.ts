@@ -5,7 +5,8 @@
 // walked root and walk shape in the project's own
 // aidlc/.aidlc-engine/source-files/ (git leaves it out: aidlc/.aidlc-engine/
 // has its own .gitignore); a walk in any other process reads the notes and
-// writes none. A file whose identity is exactly what was noted, on
+// writes none. A walk that runs long saves them on the way too, since it can
+// be cut off at any moment. A file whose identity is exactly what was noted, on
 // the drive the notes folder is on, is not opened; any other file is read as
 // before, so every walk returns what a full read returns. Deleting the folder
 // only costs the next walk its reads.
@@ -121,6 +122,10 @@ const HEADER = `aidlc-source-files 1 ${AIDLC_VERSION}`;
 // it the same times. Drives that step in whole seconds (FAT, HFS+) keep no notes
 // (changeTimeMoves); this also covers the clock difference that check allows.
 const SETTLED_NS = 2_500_000_000n;
+// How long a walk reads before it saves its notes on the way. The tool that
+// runs the command can stop it, or the person can shut the laptop: what was
+// saved by then is what the next walk need not read again.
+const SAVE_EVERY_MS = 30_000;
 // Linux drives whose times are this computer's own: a network or user-space
 // drive can show a change made elsewhere late, so it is read every time.
 const LOCAL_LINUX_TYPES = new Set([
@@ -151,6 +156,8 @@ interface Note extends Identity {
 interface SourceFileRecordTestHooks {
   // What the check of a drive answers (null: it cannot tell).
   changeTimeMoves?: boolean | null;
+  // In place of SAVE_EVERY_MS: 0 saves before every file a walk reads.
+  saveEveryMs?: number;
 }
 let testHooks: SourceFileRecordTestHooks | null = null;
 export function _setSourceFileRecordTestHooksForTests(hooks: SourceFileRecordTestHooks | null): void {
@@ -160,9 +167,10 @@ export function _setSourceFileRecordTestHooksForTests(hooks: SourceFileRecordTes
 let keepsNotes = false;
 /**
  * For the rest of this process, walks keep the notes they take. Called by a
- * step's own commands (next, report and the state changes the engine runs),
- * which write the work's record anyway; every other process reads the notes
- * and keeps none, so a look that must change nothing never writes them.
+ * step's own commands (next, report, the creation of the work and the state
+ * changes the engine runs), which write the work's record anyway; every other
+ * process reads the notes and keeps none, so a look that must change nothing
+ * never writes them.
  */
 export function keepSourceNotes(): void {
   keepsNotes = true;
@@ -175,7 +183,7 @@ export interface SourceFileRecord {
   sha256(path: string): string | null;
   /** Whether the file starts with `#!`. */
   startsWithShebang(path: string, size: number): boolean;
-  /** Writes the notes when this walk changed them, in a process that keeps them. */
+  /** At the end of a walk: writes the notes when it changed them, in a process that keeps them. */
   keep(): void;
 }
 
@@ -245,6 +253,11 @@ function changeTimeMoves(folder: string): boolean | null {
 function within(prefix: string, path: string): boolean {
   const fold = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value);
   return fold(path).startsWith(fold(prefix));
+}
+
+function noteLine(key: string, note: Note): string {
+  const shebang = note.shebang === undefined ? "-" : note.shebang ? "1" : "0";
+  return [note.size, note.mtimeNs, note.ctimeNs, note.ino, note.dev, note.shas.sha, note.shas.raw ?? "-", shebang, key].join("\t");
 }
 
 interface NotesFile {
@@ -369,12 +382,51 @@ export function openSourceFileRecord(
   const notes = read.notes;
   const loaded = notes.size;
   let changed = false;
+  let moves: boolean | null = checked;
+  let unsaved = false;
+  let savedAt = Date.now();
+  // A walk that has finished (`whole`) knows every file there is, so the lines
+  // of any other go. One that is still going keeps the lines of the files it has
+  // not reached, as the file on disk has them now and not as they were when it
+  // began: another walk may have saved more since.
+  const write = (whole: boolean): void => {
+    ensureWorkspaceEngineFolder(projectDir);
+    if (!realFolderChain(engineReal, folder)) return;
+    moves ??= changeTimeMoves(folder);
+    // No answer yet: no walk could use the notes, so none are written and
+    // the next save asks again.
+    if (moves === null) return;
+    const lines = [HEADER, `root\t${rootReal}`, `checked\t${engineDev}\t${moves ? "yes" : "no"}`];
+    if (moves) {
+      if (!whole) {
+        for (const [key, note] of readNotes(file, rootReal).notes) {
+          if (!notes.get(key)?.seen) lines.push(noteLine(key, note));
+        }
+      }
+      for (const [key, note] of notes) if (note.seen) lines.push(noteLine(key, note));
+    }
+    if (whole) sweep(folder, name);
+    const body = `${lines.join("\n")}\n`;
+    writeFileAtomic(file, `${body}sum\t${createHash("sha256").update(body).digest("hex")}\n`);
+  };
+  const saveOnTheWay = (): void => {
+    if (!unsaved || moves === false || !keepsNotes || isReadOnlyEngineProbe()) return;
+    if (Date.now() - savedAt < (testHooks?.saveEveryMs ?? SAVE_EVERY_MS)) return;
+    unsaved = false;
+    try {
+      write(false);
+    } catch {
+      // The walk goes on: the next save, or the end, writes them.
+    }
+    savedAt = Date.now();
+  };
   const keyOf = (path: string): string | null => {
     const key = path.startsWith(prefix) ? path.slice(prefix.length) : path;
     return key === "" || /[\t\n\r]/.test(key) ? null : key;
   };
   const shas = (path: string, afterStat?: () => void): SourceFileShas => {
     if (afterStat !== undefined) return stableFileShas(path, afterStat);
+    saveOnTheWay();
     const key = keyOf(path);
     const readBegan = nowNs();
     const before = key === null ? null : identityOf(path);
@@ -389,6 +441,7 @@ export function openSourceFileRecord(
     if (taken !== null && taken !== "vanished" && after !== null && sameIdentity(before, after) && settled(after, readBegan)) {
       notes.set(key, { ...after, shas: taken, seen: true });
       changed = true;
+      unsaved = true;
     } else if (note !== undefined) {
       notes.delete(key);
       changed = true;
@@ -418,23 +471,7 @@ export function openSourceFileRecord(
       for (const note of notes.values()) if (note.seen) met += 1;
       try {
         if (!changed && met === loaded && checked !== null) return;
-        ensureWorkspaceEngineFolder(projectDir);
-        if (!realFolderChain(engineReal, folder)) return;
-        const moves = checked ?? changeTimeMoves(folder);
-        // No answer yet: no walk could use the notes, so none are written and
-        // the next walk asks again.
-        if (moves === null) return;
-        const lines = [HEADER, `root\t${rootReal}`, `checked\t${engineDev}\t${moves ? "yes" : "no"}`];
-        if (moves !== false) {
-          for (const [key, note] of notes) {
-            if (!note.seen) continue;
-            const shebang = note.shebang === undefined ? "-" : note.shebang ? "1" : "0";
-            lines.push([note.size, note.mtimeNs, note.ctimeNs, note.ino, note.dev, note.shas.sha, note.shas.raw ?? "-", shebang, key].join("\t"));
-          }
-        }
-        sweep(folder, name);
-        const body = `${lines.join("\n")}\n`;
-        writeFileAtomic(file, `${body}sum\t${createHash("sha256").update(body).digest("hex")}\n`);
+        write(true);
       } catch {
         // Notes that cannot be written only cost the next walk its reads.
       }

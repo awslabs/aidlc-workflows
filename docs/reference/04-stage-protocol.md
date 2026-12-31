@@ -509,7 +509,8 @@ short follow-up.
   questions and answers on record, unpaired. The agent reads which reply
   answers which question and records what is not on record yet first; never
   ask them again. When a long history does not fit the step, the oldest of it
-  is left out, never the newest reply. The note then names the files that hold
+  is left out, the newest reply only when it is over 8,000 characters and
+  cannot fit by itself. The note then names the files that hold
   the person's left-out messages, the ten longest when there are more, and sends
   the agent to the questions file for the answers already written; one line for
   the person says how many of their messages were left out and that they can
@@ -615,7 +616,7 @@ ask targeted follow-up. Do NOT proceed until resolved.
 - When the user leaves a choice to the agent ("up to you", "whatever you think
   is best", or "choose the recommended answers" for this stage), the agent
   decides: it picks the option that best fits what they have said and records
-  it with `log answer --on-instruction --message <id>`, naming the message
+  it with `log answer --basis '<what each choice rests on>' --on-instruction --message <id>`, naming the message
   that left the choice to it, so the record shows the agent chose it, reading
   that message. The engine proves that message (it exists, came through this chat,
   and no decision after it has used it up, other than the one it gave itself)
@@ -628,10 +629,11 @@ ask targeted follow-up. Do NOT proceed until resolved.
   presence off switch; with none, the engine refuses it, names the
   messages of theirs it could stand on (ids and times), and otherwise says to
   ask them. The agent then
-  says one line: "You left <the question> to me, so I chose <the choice>. Say if you
-  want something else."
+  says one line with each choice's basis in brackets: "You left <the question>
+  to me, so I chose <the choice> (<its basis>). Say if you want something else."
   (for several questions, "You left <Stage>'s <N> questions to me, so I chose
-  the recommended answers: ... Say if you want any of them changed."), and
+  the recommended answers: <question: choice (basis); ...>. Say if you want any
+  of them changed."), and
   once per piece of work: "Approvals are still yours: I'll stop at each stage
   for you to approve." A checkpoint or an approval is never left to the agent.
   Outside an isolated `--single` run, a message that leaves the questions to the
@@ -650,6 +652,11 @@ ask targeted follow-up. Do NOT proceed until resolved.
   way); each later stage then records its answers with `log answer
   --on-instruction` and no message, standing on that record however many decisions
   came since, and a one-stage wording records nothing more.
+- A proposal shows its basis. Each choice the agent makes this way carries the
+  document and line, the code, or the earlier answer it rests on, or the word
+  "assumption" when nothing supports it. A source the agent cannot point to is
+  an assumption.
+  `--basis` is context on the record only: nothing is refused for lacking it.
 
 ### Plan and Question File Location
 
@@ -1484,7 +1491,8 @@ back to the decision made before it was fixed. A Redo row resets the list of
 each Unit whose artifacts it names, or every Unit when it names none. `GATE_APPROVED` atomically records `Left open` for each
 current open finding the person approved without naming it, `Approved autonomously` for one
 Construction approved on its own, or `Changed after review` for one whose
-reviewed work changed after that review with no finished review since. One
+Location names a path that changed after that review with no finished review
+since (also one on a document in AI-DLC's own record, whose changes the list names only when the engine recorded the write, or whose Location names no file AI-DLC can find; every open finding when the change names no paths or more paths than it lists). One
 the approval names records what the person said instead: `Fix requested`
 (`--fix-finding <review-artifact>#R-NN`), `Accepted risk` (`--accept-finding`),
 `Rejected: <reason>` (`--reject-finding`) or, for one the reviewer marked
