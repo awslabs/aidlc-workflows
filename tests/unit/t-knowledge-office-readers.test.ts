@@ -661,6 +661,18 @@ describe("t-knowledge-office-readers: a Word file's footnotes and endnotes are r
       expect(officeText(file(body, note("footnote", 1, "Two."), "", [target, "endnotes.xml"]), "word"), target).toBe("A[^1]\n\n[^1]: Two.");
     }
   });
+
+  // Notes, and symbols with check boxes, powers and equations, are read by one function: this holds the two together.
+  test("a symbol, a check box, a power and an equation are read in a note as they are in the text", () => {
+    const marks = `${run("Paid ")}<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>${run(", signed ")}` +
+      '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>' +
+      `${run(", at most 10")}<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>6</w:t></w:r>${run(" records, fee ")}` +
+      "<m:oMath><m:f><m:num><m:r><m:t>amount</m:t></m:r></m:num><m:den><m:r><m:t>100</m:t></m:r></m:den></m:f></m:oMath>";
+    const seen = "Paid \u2714, signed \u2612, at most 10\u2076 records, fee (amount/100)";
+    const own = (kind: "footnote" | "endnote") => `<w:${kind} w:id="1"><w:p>${marks}</w:p></w:${kind}>`;
+    expect(officeText(file(`<w:p>${marks}${ref("footnote", 1)}${ref("endnote", 1)}</w:p>`, own("footnote"), own("endnote")), "word"))
+      .toBe(`${seen}[^1][^2]\n\n[^1]: ${seen}\n[^2]: ${seen}`);
+  });
 });
 
 // A merged cell is one w:tc in the markup: gridSpan says how many grid columns it covers, gridBefore how many a
