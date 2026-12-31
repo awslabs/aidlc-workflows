@@ -673,12 +673,15 @@ describe("t-knowledge-office-readers: a Word file's footnotes and endnotes are r
     expect(officeText(file(`<w:p>${marks}${ref("footnote", 1)}${ref("endnote", 1)}</w:p>`, own("footnote"), own("endnote")), "word"))
       .toBe(`${seen}[^1][^2]\n\n[^1]: ${seen}\n[^2]: ${seen}`);
   });
+
+  test("a symbol deleted with Track Changes in a note, or together with a note's reference, is not read", () => {
+    const sym = (char: string) => `<w:r><w:sym w:font="Wingdings" w:char="${char}"/></w:r>`;
+    const own = `<w:footnote w:id="1"><w:p>${run("Export to PDF: ")}<w:del w:id="7">${sym("F0FC")}</w:del><w:ins w:id="8">${sym("F0FB")}</w:ins></w:p></w:footnote>`;
+    const body = `<w:p>${run("Limit")}<w:del w:id="9">${sym("F0FC")}${ref("footnote", 2)}</w:del>${ref("footnote", 1)}</w:p>`;
+    expect(officeText(file(body, own + note("footnote", 2, "Gone.")), "word")).toBe("Limit[^1]\n\n[^1]: Export to PDF: \u2717");
+  });
 });
 
-// A merged cell is one w:tc in the markup: gridSpan says how many grid columns it covers, gridBefore how many a
-// row skips before its first cell. Read as one column each, they moved every later value left, under the wrong
-// heading, and the document was still `extracted` with no warning (#4639). Each now takes its columns, with the
-// value in the first and the rest blank, as the Excel reader stores a merged range.
 // Word shows these to a person and stores none of them as text: an inserted symbol is an element naming a font
 // and a code, a form's check box is a field with a state, a power is formatting, and an equation keeps its
 // fraction and its power as structure. Real files read "Export to CSV | (nothing)", "checked: (nothing)",
@@ -735,6 +738,19 @@ describe("t-knowledge-office-readers: a Word file's symbols, check boxes, powers
     ))).toBe("Name: ☒");
   });
 
+  test("a symbol or a form's check box deleted with Track Changes is not read, and the one put in its place is", () => {
+    const del = (inner: string) => `<w:del w:id="1" w:author="A">${inner}</w:del>`;
+    const ins = (inner: string) => `<w:ins w:id="2" w:author="A">${inner}</w:ins>`;
+    const box = '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar></w:r>';
+    const endDeleted = '<w:pPr><w:rPr><w:del w:id="3" w:author="A"/></w:rPr></w:pPr>';
+    expect([
+      read(para(run("Export to PDF: ") + del(sym("Wingdings", "F0FC")) + ins(sym("Wingdings", "F0FB")))),
+      read(para(run("Load test") + del(box))),
+      // The mark of a deleted paragraph end wraps nothing, so the symbol after it is still read.
+      read(para(endDeleted + sym("Wingdings", "F0FC"))),
+    ]).toEqual(["Export to PDF: \u2717", "Load test", "\u2714"]);
+  });
+
   test("raised and lowered digits are read in that form; other raised text is read as before", () => {
     const up = '<w:vertAlign w:val="superscript"/>';
     const down = '<w:vertAlign w:val="subscript"/>';
@@ -776,8 +792,23 @@ describe("t-knowledge-office-readers: a Word file's symbols, check boxes, powers
     // An equation cut off inside a part keeps the text it had.
     expect(read(para("<m:oMath><m:f><m:num>" + mr("a") + "</m:oMath>" + run(" end")))).toBe("a end");
   });
+
+  test("a stack without a bar, as in a binomial, is read with a space and not as a division", () => {
+    const stack = (type: string, over: string, under: string) =>
+      `<m:f><m:fPr><m:type m:val="${type}"/><m:ctrlPr><w:rPr/></m:ctrlPr></m:fPr><m:num>${mr(over)}</m:num><m:den>${mr(under)}</m:den></m:f>`;
+    expect([
+      read(math(`<m:d><m:dPr><m:ctrlPr><w:rPr/></m:ctrlPr></m:dPr><m:e>${stack("noBar", "n", "k")}</m:e></m:d>`)),
+      read(math(stack("noBar", "10", "2"))),
+      // Any other type is a division: this one is a fraction Word sets on one line.
+      read(math(stack("lin", "1", "2"))),
+    ]).toEqual(["(n k)", "(10 2)", "(1/2)"]);
+  });
 });
 
+// A merged cell is one w:tc in the markup: gridSpan says how many grid columns it covers, gridBefore how many a
+// row skips before its first cell. Read as one column each, they moved every later value left, under the wrong
+// heading, and the document was still `extracted` with no warning (#4639). Each now takes its columns, with the
+// value in the first and the rest blank, as the Excel reader stores a merged range.
 describe("t-knowledge-office-readers: a merged Word cell keeps every value under its own heading", () => {
   const cellOf = (value: string, props = "") =>
     `<w:tc>${props === "" ? "" : `<w:tcPr>${props}</w:tcPr>`}${value === "" ? "<w:p/>" : `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`}</w:tc>`;

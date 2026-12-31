@@ -329,7 +329,7 @@ function mathText(part: MathPart, within: string | undefined, around: MathPart |
     case "f": return `(${inside})`;
     case "num": return whole;
     // Under the line, 2a is one thing: a number or a word stands bare, anything else in a bracket.
-    case "den": return `/${bracketed || /^(?:\p{L}+|[\p{N}.,]+)$/u.test(inside) ? inside : `(${inside})`}`;
+    case "den": return `${around?.between ?? "/"}${bracketed || /^(?:\p{L}+|[\p{N}.,]+)$/u.test(inside) ? inside : `(${inside})`}`;
     case "sup": return scripted(inside, RAISED) ?? `^(${inside})`;
     case "sub": return scripted(inside, LOWERED) ?? `_(${inside})`;
     case "deg": return inside === "" ? "" : `[${inside}]`;
@@ -403,6 +403,8 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml",
         else if (name === "endChr") part.close = val;
         else if (name === "sepChr") part.between = val;
       } else if (of === "naryPr" && part?.name === "nary" && name === "chr") part.sign = val;
+      // Two parts stacked without a bar, as in a binomial, are no division: a space stands between them.
+      else if (of === "fPr" && part?.name === "f" && name === "type" && val === "noBar") part.between = " ";
     } else if (opens) {
       mathPath.push(name);
       if (MATH_PARTS.has(name)) math.push({ name, text: "", said: 0 });
@@ -435,11 +437,13 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml",
     } else if (name === "vertAlign" && inRun && formerFormat === 0 && closing !== "/") {
       const val = attr(attrs, "val");
       script = val === "superscript" ? RAISED : val === "subscript" ? LOWERED : null;
-    } else if (name === "sym" && closing !== "/") add(symbolText(attr(attrs, "font"), attr(attrs, "char")));
+    } else if (name === "sym" && closing !== "/" && deleted === 0) add(symbolText(attr(attrs, "font"), attr(attrs, "char")));
+    // A deleted w:t is written as w:delText, which is never read; a symbol and a form's check box have no such form, so
+    // only the w:del around them says they are gone.
     else if (name === "checkBox") {
       if (closing !== "/" && selfClosing !== "/") box = {};
       else {
-        add(box?.checked ?? box?.preset ?? false ? "☒" : "☐");
+        if (deleted === 0) add(box?.checked ?? box?.preset ?? false ? "☒" : "☐");
         box = null;
       }
     } else if (name === "checked" && box !== null && closing !== "/") box.checked = on(attrs);
