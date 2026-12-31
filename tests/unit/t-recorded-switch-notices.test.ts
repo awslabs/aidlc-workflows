@@ -41,6 +41,7 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   clearSwitchCommand,
+  projectDirArgument,
   markSwitchOffNoticesSaid,
   type SwitchOff,
   switchesOff,
@@ -255,7 +256,7 @@ describe("a check switched off for the project is always said, never refused", (
     expect(shown.data.switches[0]).not.toContain("--project-dir");
     // Printed from somewhere else, the way back names the project.
     expect(switchesOffLines(proj, NONE, "command")[0])
-      .toContain(`--clear-bypass ${NAME} --yes --project-dir ${proj}`);
+      .toContain(`--clear-bypass ${NAME} --yes${projectDirArgument(proj) ?? ""}`);
     const row = flagsDoctorCheck(proj, ".claude", switchesOffLines(proj, NONE, "command"));
     expect(row).toMatchObject({ pass: false, severity: "warn", label: "Flags: 1 check switched off" });
     expect(row.fix).toContain(FROM_CHAT);
