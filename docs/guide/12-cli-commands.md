@@ -241,8 +241,9 @@ through no link, up to 128 KiB, uses its words exactly as written, and removes
 the file once the command goes ahead.
 
 **A decision no shell can carry.** `aidlc engine orchestrate report` takes the
-same way out for a gate decision: `--decision-file
-aidlc/.aidlc-engine/request-text/<name>.json`, a file the agent writes holding
+same way out for a gate decision: `--decision-args-file
+aidlc/.aidlc-engine/request-text/<name>.json` (`log decision --decision-file`
+is another thing: that stage question's plain text), a file the agent writes holding
 `{"args": [...]}`, the decision flags and their values as they would go on the
 line (`--user-input`, `--reason`, `--message`, `--accept-finding`,
 `--reject-finding`, `--reopen-finding`, `--fix-finding`,

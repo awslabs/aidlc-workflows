@@ -3750,8 +3750,11 @@ function withParkedReply(directive: Directive): Directive {
   return directive;
 }
 
-// The kind of the directive emitted last: a report spends the decision file it
-// read only once its decision is recorded (handleReport).
+// Whether the report running now recorded its decision: set where the handler
+// has committed it (the state tool returned), read by handleReport to spend
+// the decision file. A `done` from the handler counts too (a committed skip,
+// an idempotent re-report); a refusal, `error` or `print`, leaves the file.
+let reportCommitted = false;
 let lastEmittedKind: Directive["kind"] | null = null;
 
 function emit(requested: Directive): void {
@@ -26024,7 +26027,7 @@ const REPORT_FLAGS = [
   "--override-blocking-sensors",
   "--park",
   "--message",
-  "--decision-file",
+  "--decision-args-file",
   "--choice",
   "--target",
   "--every-unit",
@@ -28104,20 +28107,19 @@ function linesOfTheLeftStepWait(projectDir: string): void {
 // inside the spawned subcommand(s); the engine itself writes only the lines kept
 // for the person (linesOfTheLeftStepWait).
 function handleReport(args: string[], projectDir: string | undefined): void {
-  const pd = resolveProjectDir(projectDir);
-  const carried = reportArgsWithDecisionFile(args, pd);
+  const carried = args.includes("--decision-args-file")
+    ? reportArgsWithDecisionFile(args, resolveProjectDir(projectDir))
+    : { args: [...args], spend: () => {} };
   if (typeof carried === "string") {
     emit(errorDirective(carried));
     return;
   }
-  const before = loadStateFileIfPresent(pd);
+  reportCommitted = false;
   lastEmittedKind = null;
   reportWithArgs(carried.args, projectDir);
-  // The file is spent once its decision is recorded: the state moved (a
-  // recorded gate decision is a `print` saying so, as a refusal that records
-  // nothing is), or the report finished. A refused report leaves it for the
-  // corrected re-run.
-  if (lastEmittedKind === "done" || loadStateFileIfPresent(pd) !== before) carried.spend();
+  // The file is spent once its decision is recorded; a refused report leaves
+  // it for the corrected re-run.
+  if (reportCommitted || lastEmittedKind === "done") carried.spend();
 }
 
 // The decision file's arguments take the flag's place, as if typed
@@ -28127,12 +28129,12 @@ function reportArgsWithDecisionFile(
   args: readonly string[],
   projectDir: string,
 ): { args: string[]; spend(): void } | string {
-  const at = args.indexOf("--decision-file");
+  const at = args.indexOf("--decision-args-file");
   if (at < 0) return { args: [...args], spend: () => {} };
   const file = args[at + 1];
   const rest = [...args.slice(0, at), ...args.slice(at + 2)];
   if (file === undefined || file.startsWith("--")) return DECISION_FILE_USAGE;
-  if (rest.includes("--decision-file")) return "Pass --decision-file once.";
+  if (rest.includes("--decision-args-file")) return "Pass --decision-args-file once.";
   const read = readRequestFileResult(projectDir, file);
   if ("refusal" in read) {
     return read.refusal === REQUEST_FILE_USAGE
@@ -28754,6 +28756,7 @@ function reportWithArgs(args: string[], projectDir: string | undefined): void {
         personsFeedback ||= personsFeedbackFromToolOutput(res.stdout);
         if (subArgs[0] === "gate-start") gateQuestionId = questionIdFromToolOutput(res.stdout) ?? gateQuestionId;
       }
+      reportCommitted = true;
       // A Unit approval where the person also asked to stop for now parks.
       const parked = flags.result === "approved" && flags.park === true &&
           workflowContinues(pd).workflow_continues
@@ -29053,6 +29056,7 @@ function reportWithArgs(args: string[], projectDir: string | undefined): void {
       emit(stateRefusalDirective(`Could not update the approval status for "${slug}"`, `"${slug}"`, detail));
       return;
     }
+    reportCommitted = true;
     // The person's Override opened a late gate of a solo unit-major walk, one
     // the engine settles itself (settleBookkeepingGate): no one is asked to
     // approve it, so the reply is the walk's next step, not the gate's question.

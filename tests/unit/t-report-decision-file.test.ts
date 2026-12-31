@@ -83,7 +83,6 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     expect(parseDecisionFile('{"args": ["--reason"]}')).toContain("--reason has no value after it");
     expect(parseDecisionFile('{"args": ["--reason", "a\\u0007b"]}')).toContain("holds a control character");
     expect(parseDecisionFile('{"args": [7]}')).toContain("item 1 is not text (number)");
-    expect(parseDecisionFile(JSON.stringify({ args: Array(70).fill("--override-blocking-sensors") }))).toContain("at most 64");
     expect(DECISION_FILE_USAGE).toContain(`${REQUEST_TEXT_DIR}/decision.json`);
   });
 
@@ -91,7 +90,7 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     const project = projectAtTheGate();
     writeDecision(project, JSON.stringify({ args: ["--reason", REASON] }));
     const rejected = run(project, ORCHESTRATE, [
-      "report", "--stage", "feasibility", "--result", "rejected", "--user-input", "Request Changes", "--decision-file", DECISION,
+      "report", "--stage", "feasibility", "--result", "rejected", "--user-input", "Request Changes", "--decision-args-file", DECISION,
     ]);
     expect(rejected.status, rejected.out).toBe(0);
     expect(rejected.message).toBe('Recorded rejected for "feasibility".');
@@ -114,16 +113,16 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
   test("a refusal names the problem, records nothing, and leaves the file for the corrected re-run", () => {
     const project = projectAtTheGate();
     const report = (...args: string[]) => run(project, ORCHESTRATE, ["report", "--stage", "feasibility", "--result", "rejected", ...args]);
-    expect(report("--decision-file").message).toBe(DECISION_FILE_USAGE);
-    expect(report("--decision-file", "decision.json").message).toBe(DECISION_FILE_USAGE);
-    expect(report("--decision-file", `${REQUEST_TEXT_DIR}/missing.json`).message)
+    expect(report("--decision-args-file").message).toBe(DECISION_FILE_USAGE);
+    expect(report("--decision-args-file", "decision.json").message).toBe(DECISION_FILE_USAGE);
+    expect(report("--decision-args-file", `${REQUEST_TEXT_DIR}/missing.json`).message)
       .toContain(`AI-DLC could not read the decision file ${REQUEST_TEXT_DIR}/missing.json. Write it again`);
     writeDecision(project, JSON.stringify({ args: ["--stage", "feasibility"] }));
-    expect(report("--decision-file", DECISION).message).toContain('item 1 is "--stage", where one of the decision flags goes');
+    expect(report("--decision-args-file", DECISION).message).toContain('item 1 is "--stage", where one of the decision flags goes');
     writeDecision(project, JSON.stringify({ args: ["--reason", "once"] }));
-    expect(report("--reason", "twice", "--decision-file", DECISION).message)
+    expect(report("--reason", "twice", "--decision-args-file", DECISION).message)
       .toBe("Pass --reason either on the line or in the decision file, not both.");
-    expect(report("--decision-file", DECISION, "--decision-file", DECISION).message).toBe("Pass --decision-file once.");
+    expect(report("--decision-args-file", DECISION, "--decision-args-file", DECISION).message).toBe("Pass --decision-args-file once.");
     // Refused before any transition: the gate is still open and the file still there.
     expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [?] feasibility");
     expect(existsSync(join(project, ...DECISION.split("/")))).toBe(true);
@@ -133,9 +132,9 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     const project = projectAtTheGate();
     const refused = run(project, STATE, ["reject", "feasibility", "--feedback", "costs %PATH%"]);
     expect(refused.status).toBe(1);
-    const step = /run `([^`]*--decision-file[^`]*)` first/.exec(refused.out)?.[1];
+    const step = /run `([^`]*--decision-args-file[^`]*)` first/.exec(refused.out)?.[1];
     expect(step, refused.out).toBeDefined();
-    const file = /--decision-file (\S+\.json)/.exec(step as string)?.[1] as string;
+    const file = /--decision-args-file (\S+\.json)/.exec(step as string)?.[1] as string;
     expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
     // cmd.exe reads the step as printed: the pair stays a pair, because it never
     // reaches the command line.

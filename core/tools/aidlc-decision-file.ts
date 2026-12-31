@@ -1,5 +1,5 @@
 // aidlc-decision-file.ts — a report's decision carried in a file
-// (`report --decision-file <file>`), for values no shell on the way can keep
+// (`report --decision-args-file <file>`), for values no shell on the way can keep
 // whole: on Windows, cmd.exe replaces a %NAME% or !NAME! pair even inside
 // quotes and ends a command at a line break, and the aidlc launcher is read by
 // cmd.exe again (#4807). The file sits in the request-text folder and is read
@@ -19,11 +19,9 @@ export const DECISION_FILE_VALUE_FLAGS: readonly string[] = [
 export const DECISION_FILE_FLAGS: readonly string[] = [...DECISION_FILE_VALUE_FLAGS, "--override-blocking-sensors"];
 export const DECISION_FILE_EXAMPLE = `${REQUEST_TEXT_DIR}/decision.json`;
 export const DECISION_FILE_USAGE =
-  `--decision-file needs a file directly inside ${REQUEST_TEXT_DIR}/ in this project holding {"args": [...]}, ` +
+  `--decision-args-file needs a file directly inside ${REQUEST_TEXT_DIR}/ in this project holding {"args": [...]}, ` +
   `the report's decision flags and their values as they would go on the line (${DECISION_FILE_FLAGS.join(", ")}), ` +
   `for example ${DECISION_FILE_EXAMPLE} holding {"args": ["--reject-finding", "<review-artifact>#R-NN=<their reason>"]}.`;
-// Decisions are short; a list past this is not one.
-const DECISION_FILE_MAX_ARGS = 64;
 
 /** The arguments a decision file carries, or the refusal. */
 export function parseDecisionFile(text: string): string[] | string {
@@ -35,9 +33,6 @@ export function parseDecisionFile(text: string): string[] | string {
   }
   const args = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as { args?: unknown }).args : undefined;
   if (!Array.isArray(args) || args.length === 0) return `The decision file has no "args" list. ${DECISION_FILE_USAGE}`;
-  if (args.length > DECISION_FILE_MAX_ARGS) {
-    return `The decision file lists ${args.length} arguments; a decision has at most ${DECISION_FILE_MAX_ARGS}.`;
-  }
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const flag: unknown = args[i];
@@ -62,11 +57,13 @@ export function parseDecisionFile(text: string): string[] | string {
 
 /** The decision file a printed step names for the values a refused call
  *  carried (aidlc-state.ts ownedTransitionStep), written by the engine itself,
- *  or null when it cannot be written. A read-only probe names it unwritten, as
- *  a request file is (aidlc-orchestrate.ts requestFileFor). */
-export function decisionFileFor(projectDir: string, name: string, args: readonly string[]): string | null {
-  const word = name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
-  const file = `${REQUEST_TEXT_DIR}/${word || "decision"}.json`;
+ *  or null when it cannot be written. `parts` name it (the stage, the Unit,
+ *  the chat), each cut on its own so a long one never crowds out the chat id,
+ *  as a request file is named (aidlc-orchestrate.ts requestFileFor), and a
+ *  read-only probe names it unwritten, as there. */
+export function decisionFileFor(projectDir: string, parts: readonly string[], args: readonly string[]): string | null {
+  const word = (part: string): string => part.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  const file = `${REQUEST_TEXT_DIR}/${parts.map(word).filter(Boolean).join("-") || "decision"}.json`;
   try {
     if (!isReadOnlyEngineProbe()) writeRecordFileNoFollow(projectDir, file, `${JSON.stringify({ args }, null, 2)}\n`);
     return file;
