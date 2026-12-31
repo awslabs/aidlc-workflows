@@ -31,6 +31,7 @@ import {
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { flagsDoctorCheck } from "../../dist/claude/.claude/tools/aidlc-config-diagnostics.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { ranFromProject } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import {
   auditBlockField,
   personsWordsText,
@@ -482,6 +483,29 @@ describe("a check switched off for the project is always said, never refused", (
     const long = switchOffLine(off({ words: `${"word ".repeat(80)}\nend` }), now);
     expect(long).toMatch(/because you said: "(?:word ){39}word\.\.\."/);
     expect(clearSwitchCommand(NAME)).toEndWith(`config flags --clear-bypass ${NAME} --yes`);
+  });
+
+  test("the shell is in the project when the two folders are one file, whatever their spelling; two folders are two", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-switch-case-"));
+    const upper = join(root, "App");
+    mkdirSync(upper);
+    expect(ranFromProject(upper, upper)).toBe(true);
+    // The project reached through a link is the folder the shell is in.
+    const linked = join(root, "here");
+    symlinkSync(upper, linked, process.platform === "win32" ? "junction" : "dir");
+    expect(ranFromProject(upper, linked)).toBe(true);
+    // On case-sensitive storage, a sibling that differs only in letter case is
+    // another folder, where the spelled-out compare would lowercase the two
+    // into one on Windows. Case-insensitive storage has no such sibling.
+    const lower = join(root, "app");
+    if (!existsSync(lower)) {
+      mkdirSync(lower);
+      expect(ranFromProject(upper, lower)).toBe(false);
+    }
+    // A side that cannot be read decides by its spelled-out path.
+    expect(ranFromProject(join(root, "gone"), join(root, "gone"))).toBe(true);
+    expect(ranFromProject(join(root, "gone"), upper)).toBe(false);
+    rmSync(root, { recursive: true, force: true });
   });
 
   test("the way back, printed from another folder, names the project so the shell reads it as one path", () => {

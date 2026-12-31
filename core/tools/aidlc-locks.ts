@@ -2179,13 +2179,18 @@ export function sameDirectory(left: string, right: string): boolean {
 // Whether a command ran from the project: the shell's folder and the project
 // are one directory, however either is spelled (a home that is a link, macOS's
 // /var under /private, a Windows 8.3 short name or junction, letter case). File
-// identity settles it where both can be read; spelled-out real paths otherwise.
-// One owner: the follow-up commands config, doctor and the switch notices print
-// name the project only when this says the shell is elsewhere.
+// identity settles it, either way, where both sides can be read: two folders
+// that differ only in letter case on case-sensitive Windows storage are two,
+// where the spelled-out comparison (which lowercases a Windows path) would make
+// them one. Spelled-out real paths decide only where an identity is missing (an
+// unreadable side, or a volume that reports none). One owner: the follow-up
+// commands config, doctor and the switch notices print name the project only
+// when this says the shell is elsewhere.
 export function ranFromProject(projectDir: string, cwd: string = process.cwd()): boolean {
   try {
     const here = fileIdentity(cwd);
-    if (here.ino !== 0n && sameFileIdentity(here, fileIdentity(projectDir))) return true;
+    const project = fileIdentity(projectDir);
+    if (here.ino !== 0n && project.ino !== 0n) return sameFileIdentity(here, project);
   } catch {
     // An unreadable side falls to the spelled-out comparison.
   }
