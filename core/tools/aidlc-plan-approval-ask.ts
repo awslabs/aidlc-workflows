@@ -66,7 +66,7 @@ import {
   readPlanApprovalRuntimeRecord,
   readProtectedQuestion,
   readWorkspaceSourceSnapshot,
-  recordedSourceListingUnderCurrentBoundary,
+  recordedSourceListingForCompare,
   rejectionAtRunFloor,
   rejectionIsFreshAttempt,
   removePlanApprovalRuntimeRecord,
@@ -138,6 +138,8 @@ import {
   noReplySince, PLAN_APPROVAL_OFF_AFTER_SHOWN_LINE, planApprovalOffLineOwed, QUESTION_ASKED_EVENTS, readMessage,
 } from "./aidlc-message-store.ts";
 import { openPlanQuestion, planQuestionWindow } from "./aidlc-question-store.ts";
+import { buildOfferOver } from "./aidlc-source-offer.ts";
+import { restartAheadLine } from "./aidlc-swarm-source.ts";
 import {
   askedQuestionFields,
   boxQuestionId,
@@ -651,7 +653,8 @@ function targetView(projectDir: string, unit: string | null, under: readonly str
  * that start counts from what it held when it joined, as the stage's own
  * baseline counts it (withRepoBaselineAdditions). The files the plans approved since
  * that start name are their own build, not something that ran ahead, and
- * AI-DLC's own files (an update the person took) are nobody's, nor is a file
+ * AI-DLC's own files (an update the person took) are nobody's, nor is what the
+ * list leaves out now (recordedSourceListingForCompare), nor a file
  * exactly as the remote branch of its own repository holds it (a teammate's
  * commit pulled, a checkout as cloned: remoteBranchCopies). Nothing
  * is said when the start is not on record or cannot be read, or nothing changed.
@@ -687,9 +690,9 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
       start = recorded;
     }
     if (start === null) return null;
-    start = recordedSourceListingUnderCurrentBoundary(start, current.listing);
     const joined = withRepoBaselineAdditions(projectDir, STAGE, { state: "ready", listing: start }, events, last);
     if (joined.state !== "ready") return null;
+    const base = recordedSourceListingForCompare(projectDir, joined.listing, current);
     // The plans approved since this stage started: what they name is their build.
     const approved: Array<string | null> = [];
     for (let index = rows.length - 1; index >= 0 && rows[index].event !== "STAGE_STARTED"; index--) {
@@ -701,19 +704,19 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
         path === entry || path.startsWith(`${entry}/`) || (!entry.includes("/") && path.split("/").at(-1) === entry));
     // A file an early start's branch brought is where the build started: as it was then.
     const now = new Map(current.listing);
-    for (const key of earlyStartBrought(projectDir, sourceListingChangedKeys(joined.listing, current.listing))) {
-      const was = joined.listing.get(key);
+    for (const key of earlyStartBrought(projectDir, sourceListingChangedKeys(base, current.listing))) {
+      const was = base.get(key);
       if (was === undefined) now.delete(key);
       else now.set(key, was);
     }
     // A file the remote branch of its own repository holds as it is now reads as the start had it.
-    for (const [key, copy] of remoteBranchCopies(projectDir, joined.listing, current.listing, sourceListingChangedKeys(joined.listing, current.listing))) {
+    for (const [key, copy] of remoteBranchCopies(projectDir, base, current.listing, sourceListingChangedKeys(base, current.listing))) {
       if (!copy.held) continue;
-      const was = joined.listing.get(key);
+      const was = base.get(key);
       if (was === undefined) now.delete(key);
       else now.set(key, was);
     }
-    const changed = sourceChangedOutsideAidlc(projectDir, joined.listing, now).filter((path) => !theirBuild(path));
+    const changed = sourceChangedOutsideAidlc(projectDir, base, now).filter((path) => !theirBuild(path));
     if (changed.length === 0) return null;
     return changed.length === 1
       ? `Already changed before you approved: ${renderChangedPaths(changed)}.`
@@ -1345,7 +1348,11 @@ function gateNoticeLines(
     const own = line !== null && !box.question.includes(line) ? [line] : [];
     const none = { lines: [], said: () => {}, take: () => [] };
     const inBox = gateNoticesInBox(projectDir);
-    const kept = inBox ? pendingPersonLines(projectDir, session, { ordinaryOnly: true }) : none;
+    // What the box as answered showed was said, whatever stands in the list since.
+    const over = buildOfferOver(projectDir);
+    const kept = inBox
+      ? pendingPersonLines(projectDir, session, { ordinaryOnly: true, over: (line) => !box.question.includes(line) && over(line) })
+      : none;
     const reply = inBox
       ? pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: stillToSay(projectDir, session) })
       : none;
@@ -1560,7 +1567,7 @@ function onlyTheirAnswerDiffers(onDisk: string, template: string): boolean {
 type TargetState =
   | { unit: string | null; kind: "approved" }
   | { unit: string | null; kind: "skip" }
-  | { unit: string | null; kind: "ask"; repaired: boolean }
+  | { unit: string | null; kind: "ask"; repaired: boolean; approvedBefore: boolean }
   | { unit: string | null; kind: "plan" | "revise" | "repair"; note?: string; feedback?: string };
 
 function intentIdFor(projectDir: string): string {
@@ -1728,7 +1735,11 @@ function targetState(
   // Plan approval is off: build the plan as written, unless the person asked to
   // review it first. That request is for this plan only; later Units still build.
   if (planApprovalOff && !reviewRequested) return { unit, kind: "skip" };
-  return { unit, kind: "ask", repaired: result?.choice === "repair" && result.edited === true };
+  return {
+    unit, kind: "ask", repaired: result?.choice === "repair" && result.edited === true,
+    // An approval stands, and only the files it is held against cannot be read now.
+    approvedBefore: approval.executionFailure !== undefined,
+  };
 }
 
 /**
@@ -1865,8 +1876,11 @@ function routedPlanApproval(projectDir: string, directive: Directive): Directive
     workspaceSourceState(projectDir) === null &&
     !units.every((unit) => codeGenerationBuildsWithoutSource(projectDir, { unit }, asking.length === 0))
   ) {
-    const refusal: Directive = { kind: "error", message: new PlanApprovalUnbindableError("presented").message };
-    planApprovalOverrideOffers.add(refusal);
+    const when = asking.length > 0 && asking.every((state) => state.approvedBefore) ? "approved" : "ask";
+    const ahead = (): string | null => restartAheadLine(projectDir, directive.kind === "invoke-swarm");
+    const stopped = new PlanApprovalUnbindableError(projectDir, { when, units, ahead });
+    const refusal: Directive = { kind: "error", message: stopped.message, ...(stopped.onYes === undefined ? {} : { offer_note: stopped.onYes }) };
+    if (stopped.offersBuildAnyway) planApprovalOverrideOffers.add(refusal);
     return refusal;
   }
   if (asking.length === 0 && setting !== null) {

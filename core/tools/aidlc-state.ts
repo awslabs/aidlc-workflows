@@ -320,9 +320,10 @@ import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
 import {
-  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageStartHeldLine, stageStartUncheckedLine, swarmSourceChangedSince,
-  teamGuardPolicyLock,
+  landingListUncheckedLine, STAGE_START_UNAVAILABLE, stageEndReviews, stageStartCheck, stageStartHeldLine, stageStartUncheckedLine,
+  swarmSourceChangedSince, teamGuardPolicyLock, unitsOwingReview,
 } from "./aidlc-swarm-source.ts";
+import { notSourceLine } from "./aidlc-source-words.ts";
 import { memoryDirFor, PATH_SET_SENSOR_IDS, STAGE_WIDE_SENSOR_IDS, templateEligibleArtifacts, withStageProgressRow } from "./aidlc-graph.ts";
 import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire } from "./aidlc-sensor-record.ts";
 import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStartBrought, HOME_LOCATION_FIELD, homeLocation, workspaceHomeLocation } from "./aidlc-unit-teams.js";
@@ -3430,7 +3431,7 @@ function requireEngineRoutedWaveUnit(
     if (result.status !== 0) {
       error(
         `Refusing wave completion for unit "${unit}" of "${stage}": the orchestration ` +
-          `engine could not resolve the current wave${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS)}`,
+          `engine could not resolve the current wave${engineRouteCheckFailure(result, DEFAULT_SUBPROCESS_TIMEOUT_MS, pd)}`,
       );
     }
     try {
@@ -5727,27 +5728,11 @@ function verifyReviewerPrecondition(
   personCall?: PersonApproval,
   keptReview?: KeptReview,
 ): void {
-  if (!stage.reviewer) return; // stage declares no reviewer — nothing to enforce
+  const asked = stageEndReviews(pd, content, stage);
+  if (asked === null) return;
+  const { autonomousSwarm, reviewClass, perUnit } = asked;
 
-  // Interactive directives omit the reviewer when the effective class resolves
-  // to `none`; their completion path must use that same resolution or it asks
-  // for a receipt the conductor was explicitly told not to create. Autonomous
-  // swarm stages are the exception: their declared reviewer is the only
-  // pre-merge verification inside each Bolt, so caps/overrides do not silence
-  // the receipt requirement there.
-  const autonomousSwarm = isAutonomousSwarmStage(pd, content, stage);
-  const reviewClass = autonomousSwarm
-    ? stage.review_class ?? "adversarial"
-    : resolveReviewClass(
-        stage.review_class ?? "adversarial",
-        getField(content, "Scope") ?? "",
-        content,
-      );
-  if (reviewClass === "none") {
-    return;
-  }
-
-  const reviewer = stage.reviewer;
+  const reviewer = stage.reviewer as string;
 
   // The fresh-receipt scan lives in aidlc-lib.ts (freshReviewReceipts) so the
   // review-freeze PreToolUse hook and this precondition read the SAME window:
@@ -5770,9 +5755,6 @@ function verifyReviewerPrecondition(
     autonomousSwarm && stage.slug === "code-generation" && constructionCheckpointGaps(pd, content, stage)?.length === 0;
   const receipts = unchanged?.receipts ?? freshReviewReceipts(pd, content, stage, { reviewClass, batchesApproved });
   observeChangeControl(pd, content, receipts);
-  const perUnit =
-    stage.for_each === "unit-of-work" &&
-    !usesStageLevelPerUnitArtifacts(getField(content, "Scope"), content);
   // A Unit the person approved at its checkpoint as it was owes this stage no
   // recovery review either.
   const pendingRecoveryUnits = Array.from(receipts.unitPending)
@@ -6021,21 +6003,7 @@ function verifyReviewerPrecondition(
     }
     return;
   } else {
-    // A kind-pruned unit with no applicable produces[] never receives a stage
-    // directive, so it cannot owe a review. If every unit is vacuous, no
-    // stage-level fallback review is required. A unit skipped for this stage
-    // (UNIT_SKIPPED) wrote nothing to review, the same way.
-    const produces = stage.produces ?? [];
-    const skipped = unitSkippedUnits(pd, stage.slug, undefined, content);
-    reviewUnits = resolution.units.filter(
-      (unit) =>
-        !skipped.has(unit) &&
-        filterProducesByKind(
-          stage.produces_kinds,
-          produces,
-          resolution.unitKinds?.get(unit) ?? null,
-        ).length > 0,
-    );
+    reviewUnits = unitsOwingReview(pd, content, stage, resolution);
   }
   if (reviewUnits.length === 0) return;
 
@@ -6144,20 +6112,15 @@ function verifyReviewerPrecondition(
     );
   }
 
-  const attributionApplies =
-    stage.workspace_requires === true && !sourceFreshnessOff && !settledSwarm;
-  if (!attributionApplies) return;
+  const start = stageStartCheck(stage, receipts, settledSwarm);
+  if (start === null) return;
 
   // Under relaxed or off, what changed outside the units is kept and said once;
   // only strict holds completion on it. A start record that cannot be read here
   // carries on as stageStartUncheckedLine says.
   const acceptsChanges = guardPolicyAcceptsChanges(pd, content);
-  if (
-    receipts.sourceBaseline.state === "unbindable" ||
-    receipts.sourceBaseline.state === "invalid" ||
-    receipts.sourceBaseline.state === "missing"
-  ) {
-    const notice = stageStartUncheckedLine(receipts.sourceBaseline.state, stage.name, acceptsChanges);
+  if (start !== "as recorded") {
+    const notice = stageStartUncheckedLine(start, stage.name, acceptsChanges);
     if (notice !== null) {
       acceptOutsideUnitChanges(pd, content, {
         checkpoint: "review-receipt",
@@ -6170,7 +6133,7 @@ function verifyReviewerPrecondition(
       });
       return;
     }
-    error(stageStartHeldLine(receipts.sourceBaseline.state, stage, { lock: teamGuardPolicyLock(pd, content) }));
+    error(stageStartHeldLine(start, stage, { lock: teamGuardPolicyLock(pd, content) }));
   }
   if (
     receipts.sourceBaseline.state === "ready" &&
@@ -6220,21 +6183,21 @@ function unclaimedSourcePreconditionError(
   error(
     `Refusing to complete "${stage.slug}": ${unclaimed.length} change${unclaimed.length === 1 ? "" : "s"} made during ${stage.name} ` +
       `that no Unit's review covers (${rendered.join(", ")}${more}). A Unit that made one of them lists the path ` +
-      `in its source manifest and is reviewed once more; a change nobody meant is undone; ${notSourceWayThrough(pd, unclaimed)}.`,
+      `in its source manifest and is reviewed once more; a change nobody meant is undone; ${notSourceWayThrough(pd, unclaimed, true)}.`,
   );
 }
 
-// The way through for a changed path that is not source, the same on every
-// refusal that names changed paths. The registry that reaches a path is the
-// one its walk reads (a recorded repo's or a recorded checkout's own folder),
-// so such a path names that file.
-function notSourceWayThrough(pd: string, keys: readonly string[]): string {
+// The way through for a changed path that is not source, in the two refusals
+// that name changed paths: after the other ways of a change no Unit covers
+// (`lastOfThree`), and by itself after a review. The registry that reaches a
+// path is the one its walk reads (a recorded repo's or a recorded checkout's own
+// folder), and is handed on with it.
+function notSourceWayThrough(pd: string, keys: readonly string[], lastOfThree: boolean): string {
   const registries = sourceKeyRegistryFiles(pd, keys);
-  const where = registries.length === 1 && registries[0] === ".aidlc-source-paths.json"
+  const list = registries.length === 1 && registries[0] === ".aidlc-source-paths.json"
     ? ".aidlc-source-paths.json"
     : `the .aidlc-source-paths.json of the path's own folder (${registries.join(", ")})`;
-  return "a path that is not source (a tool's cache, a build output, a folder that is not this project's code) " +
-    `is left out of the source checks by naming it under "exclude" in ${where}`;
+  return notSourceLine({ list, lastOfThree });
 }
 
 function staleSourcePreconditionError(
@@ -6265,12 +6228,14 @@ function staleSourcePreconditionError(
     const message =
       `Refusing to complete "${slug}": the reviewed source boundary could not be ` +
         "fingerprinted, so this is not evidence that application source changed. " +
-        `${sourceBoundaryRepairStep()}, then ` +
-        `record a fresh review by ${reviewer}. ${recoveryGuidance(pd, content, slug)}` +
-        (recoverySpent && requestChangesResetIsExecutable(content, slug)
-          ? " Only a human Request Changes decision resets the review attempt; do not " +
-            "record that rejection on the human's behalf."
-          : "");
+        sourceBoundaryRepairStep(
+          `, then record a fresh review by ${reviewer}. ${recoveryGuidance(pd, content, slug)}` +
+            (recoverySpent && requestChangesResetIsExecutable(content, slug)
+              ? " Only a human Request Changes decision resets the review attempt; do not " +
+                "record that rejection on the human's behalf."
+              : ""),
+          humanAuthorityState(null).unattended,
+        );
     refuseStateGuard(pd, content, stage, {
       code: "SOURCE_BOUNDARY_UNBINDABLE",
       blockedAction: action,
@@ -6297,7 +6262,7 @@ function staleSourcePreconditionError(
   // cache) is left out by the exclude, and the review then still holds.
   const changed = receipts.sourceChangedKeys;
   const whatChanged = changed !== null && changed.length > 0
-    ? ` What changed: ${renderChangedPaths(renderSourcePathKeys(changed))}; ${notSourceWayThrough(pd, changed)}.`
+    ? ` What changed: ${renderChangedPaths(renderSourcePathKeys(changed))}; ${notSourceWayThrough(pd, changed, false)}.`
     : "";
   if (recoverySpent) {
     const message =

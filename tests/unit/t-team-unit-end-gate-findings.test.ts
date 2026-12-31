@@ -46,7 +46,9 @@ import {
 } from "../harness/fixtures.ts";
 import { pointRows } from "../harness/review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { addPendingPersonLines, pendingPersonLines } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import { REVIEW_FINDING_DISPOSITIONS_FIELD } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
+import { buildSourceOffer } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import { renderTestingContract, resolveTestingPosture } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 
 // The stage's checks run before its review and at its gate; this file's
@@ -952,9 +954,12 @@ describe("t-team-unit-end-gate-findings: the skeleton's question under Continue 
   // The Unit walked to its question in one chat, its design finished over two
   // points, and the lines of ours each stage's step carried.
   function walked(
-    { units = ["alpha"], list = true, command = true, open = ["functional-design"] }: { units?: string[]; list?: boolean; command?: boolean; open?: string[] } = {},
+    { units = ["alpha"], list = true, command = true, open = ["functional-design"], leftOut }: {
+      units?: string[]; list?: boolean; command?: boolean; open?: string[]; leftOut?: string;
+    } = {},
   ): { proj: string; carried: string[][] } {
     const proj = seedSoloProject(command);
+    if (leftOut !== undefined) writeFileSync(join(proj, ".aidlc-source-paths.json"), `${JSON.stringify({ version: 1, paths: [], exclude: [leftOut] })}\n`);
     if (units.length > 1) seedBoltDag(proj, units);
     writeFileSync(seededStateFile(proj), readFileSync(seededStateFile(proj), "utf-8")
       .replace("- **Construction Autonomy Mode**: gated", "- **Construction Autonomy Mode**: autonomous")
@@ -1138,6 +1143,25 @@ describe("t-team-unit-end-gate-findings: the skeleton's question under Continue 
     const said = ours(asks(proj, chat));
     expect(said).toEqual([expect.stringContaining(waiting("alpha")), QUESTION.replaceAll("Functional Design R-", "NFR Design R-")]);
     expect(said[0]).toContain("Since that review, its documents were changed, and no review has seen the change. ");
+  });
+
+  // Two rules at the one read of the question's step (sayPendingPersonLines): an
+  // offer with nothing left to say goes off the record, and the line `ask` has the
+  // say on is passed by and stays on it.
+  test("an offer that is over and the line that waits, at the question's step: neither is handed out, the one is gone and the other is there for ask", () => {
+    chatOf(SOLO_SESSION);
+    const { proj } = walked({ leftOut: "data" });
+    const offer = buildSourceOffer({
+      why: "there are more of them than AI-DLC can check. Most of what it met is in data (60 files)", path: "data", kind: "folder", repair: "",
+    }) as string;
+    expect(addPendingPersonLines(proj, SOLO_SESSION, [offer])).toBe(true);
+    const waits = (): string[] => pendingPersonLines(proj, SOLO_SESSION).lines.filter((line) => line === offer || line.startsWith("I finished "));
+    expect(waits()).toEqual([expect.stringContaining(waiting("alpha")), offer]);
+    const step = atCheckpoint(proj);
+    expect(ours(step)).toEqual([]);
+    expect(step.change_notices ?? []).not.toContain(offer);
+    expect(waits()).toEqual([expect.stringContaining(waiting("alpha"))]);
+    expect(ours(asks(proj))).toEqual([QUESTION]);
   });
 
   // The question is not this turn's: the agent settles the command with the person first, maybe in plain words.

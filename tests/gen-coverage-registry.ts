@@ -281,6 +281,7 @@ export const TOOL_DESCRIPTORS: readonly ToolDescriptor[] = [
   { file: "aidlc-validate.ts", kind: "switch", anchor: "subcommand" },
   { file: "aidlc-learnings.ts", kind: "switch", anchor: "cmd" },
   { file: "aidlc-sensor.ts", kind: "switch", anchor: "cmd" },
+  { file: "aidlc-source-list.ts", kind: "switch", anchor: "subcommand" },
   { file: "aidlc-utility.ts", kind: "switch", anchor: "subcommand" },
   { file: "aidlc-graph.ts", kind: "object", anchor: "COMMANDS" },
   { file: "aidlc-runtime.ts", kind: "object", anchor: "SUBCOMMANDS" },

@@ -3211,6 +3211,29 @@ Routes a Sensor invocation: it validates inputs, resolves the manifest and stage
 
 The dispatcher exits non-zero only on its own invocation errors (unknown id, missing flag, `matches` mismatch). A Sensor outcome still exits 0 and always closes the `SENSOR_FIRED` row with a paired terminal row. When a gate fire gives no verdict (the dispatcher could not start, timed out, exited non-zero or printed none), the gate records it as `SENSOR_COULD_NOT_RUN` under the Fire id it named, with `Note: dispatch-error: <cause>`, keeping a result row the fire already wrote and closing a `SENSOR_FIRED` it left open (`recordUnfinishedFire` in `aidlc-sensor-record.ts`); an advisory check stops nothing and the gate names it in one line. Failures write a detail file to `<record>/.aidlc-engine/sensors/<stage>/<id>-<fire-id>.md` race-free (`wx`-flag write + rename). `aidlc-run-sensors.ts` drives write-fired bindings after matching Write/Edit calls; `aidlc-state.ts gate-start`, `revise`, and approve-time recovered revision re-entry drive gate-fired bindings once per existing deliverable (`upstream-coverage` and `claim-sources` once per output folder; at Reverse Engineering, `required-sections` and `upstream-coverage` once for the stage, the paths on stdin behind `--paths-stdin json`) when a person will answer the gate; a gate the engine approves itself under Construction autonomy drives only the blocking bindings. A blocking binding requires an identity-matched, unnoted `passed` verdict; dispatcher failures, malformed output, a tool-unavailable note, a `could-not-run` verdict (the script crashed, could not start or printed no verdict), and budget overrides refuse. The override requires a logged offered choice, an intervening `HUMAN_TURN`, the exact `QUESTION_ANSWERED`, and `--user-input "Override blocking sensors"`; autonomous mode is refused. Canonical path checks confine every fired artifact to the stage's resolved produce directories.
 
+### `aidlc-source-list.ts` - what counts as the person's code
+
+Writes the `exclude` list of `.aidlc-source-paths.json` on the person's word
+(`engine source leave-out|keep <path> --message <id>`): the one writer of a file
+the source walk alone reads. It changes that entry in the text as it stands, so
+the team's other entries, unknown keys, indent and line endings stay. Where a plan
+is approved, or a Unit is approved where no review checks its stage again, `leave-out`
+also records the folder for that approval
+([State Machine](12-state-machine.md) says how it counts). What
+AI-DLC offers to leave out, and why, is worked out in `aidlc-source-offer.ts`
+(the reason the walk stopped for, and where that was a size, the folder most of it
+is in), and the lines are said by `aidlc-source-words.ts`. A line of a step, of a refused
+command, of `testing-posture begin` or of `swarm prepare` that offers it goes out with the
+assistant's step on a yes beside it, in `offer_note` (`offerStep`). Where the build starts by
+the assistant's first write, the plan-approval guard hook prints the reason alone, since
+what it prints on a call that goes on reaches no assistant, and the offer comes with the
+next step of the engine in that chat that the assistant speaks from: once, however long the
+build ran, and not at all while that folder stands left out. It is not made where
+the hook is handed no chat id (a helper's own call on GitHub Copilot CLI) or a helper's own id
+(Kiro CLI, Cursor), whose chat takes no step of the engine; a later build of the same work does
+not offer again, and doctor's row still has it. Doctor's row has no step beside it: it is the
+person's own report, and what they then say in the chat is covered by the skill.
+
 ### `aidlc-learnings.ts` — Learning-gate tool
 
 The tool-as-actor half of the stage-protocol §13 learning ritual. `surface` prints the exact keep question for each correction the conductor passes it; `persist` writes the confirmed selections. Reading in the person's words whether they corrected the agent in a way that would hold next time, routing a kept practice to its heading, and the admission conflict-check are the orchestrator-LLM's; whether to keep a correction, and for the project or the team, is the person's at the structured question. No LLM call lives in the tool. See [Rule System](08-rule-system.md) for the learning loop and the strict-additive rule model.

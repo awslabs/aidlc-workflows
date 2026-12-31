@@ -534,7 +534,10 @@ only before the work it describes keeps its own order in the step
 A rules part (`load-steering`) never takes them; its `run-stage` does. They
 belong to the person's current turn: a newer prompt on the work, or fifteen
 minutes with no prompt hook, drops them, so a line never surfaces later or in
-another chat. A step that carried them marks them handed in the record, and they
+another chat. The one ordinary line with no time limit is the offer to leave a
+folder out that the plan-approval guard hook keeps as a build starts
+(`personLineAged`): it is said with the next step the agent speaks from, however
+long that build ran. A step that carried them marks them handed in the record, and they
 ride no later step; when the agent leaves that step for a skip before the person
 writes again (the stage is reported skipped, as when they said "skip it" with
 their yes), they wait again for the next step the agent speaks from, so a project
