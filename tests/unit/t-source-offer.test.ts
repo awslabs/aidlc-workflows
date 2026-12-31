@@ -237,7 +237,7 @@ describe("one file or link is the matter: that one", () => {
     expect(found).toMatchObject({ why: "a link in the project leads in a circle: a", path: "a", kind: "link" });
   });
 
-  test.skipIf(WINDOWS || ROOT)("a folder or a file that cannot be read, and a link to one", () => {
+  test.skipIf(WINDOWS || ROOT)("a folder or a file that cannot be read, and a link that leads to one", () => {
     const lock = (path: string): void => {
       chmodSync(path, 0);
       locked.push(path);
@@ -252,11 +252,15 @@ describe("one file or link is the matter: that one", () => {
       lock(join(root, "key.txt"));
     }), "unreadable");
     expect(file).toMatchObject({ path: "key.txt", kind: "path" });
-    const outside = folder();
-    put(outside, "t/a.ts");
-    lock(join(outside, "t"));
-    const linked = unread(project((root) => link(root, "shared", join(outside, "t"))), "unreadable");
-    expect(linked).toMatchObject({ why: "one of them can't be read: shared", path: "shared", kind: "link" });
+    // On macOS a link straight to a locked folder is one that leads nowhere: there Bun opens
+    // the path to read for the realpathSync that resolveSourceSymlinkTarget (aidlc-lib.ts) asks.
+    for (const shut of process.platform === "darwin" ? ["t/in"] : ["t/in", "t"]) {
+      const outside = folder();
+      put(outside, "t/in/a.ts");
+      lock(join(outside, shut));
+      const linked = unread(project((root) => link(root, "shared", join(outside, "t"))), "unreadable");
+      expect(linked).toMatchObject({ why: "one of them can't be read: shared", path: "shared", kind: "link" });
+    }
   });
 
   test("a name with a space or a quote in it is one word of the command", () => {
