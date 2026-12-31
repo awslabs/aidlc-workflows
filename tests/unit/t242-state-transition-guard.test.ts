@@ -2605,6 +2605,10 @@ describe("t242 state-transition ownership guard", () => {
     expect(shouted).toContain(`--result rejected --user-input "Request Changes" --reason "<their words>" --message 7`);
     expect(shouted).toContain("first, with what the person said in place of <their words>. Then run");
     expect(unfilledSlots(shouted)).toEqual([]);
+    // A finding disposition keeps the finding it names; only the reason is the slot.
+    const disposed = said("reject", "feasibility", "--reject-finding", "review.md#R-01=costs $5", "--reopen-finding", "review.md#R-02=not fixed", "--message", "7");
+    expect(disposed).toContain(`--reject-finding "review.md#R-01=<their words>" --reopen-finding "review.md#R-02=not fixed" --message 7`);
+    expect(unfilledSlots(disposed)).toEqual([]);
     const approved = said("approve", "feasibility", "--reason", "costs $5");
     expect(approved).toContain(`--result approved --user-input "<their choice>" --reason "<their words>"`);
     expect(approved).toContain("in place of <their choice>, and what the person said in place of <their words>; their words themselves are already on record");

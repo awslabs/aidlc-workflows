@@ -1477,22 +1477,29 @@ function skippedAfter(pd: string, stage: string): { slug: string; name: string }
 // reads alike. A carried value with no such form (a reason with "!" or "$")
 // rides as the <their words> slot, which the agent fills with what the person
 // said, quoted for the shell it runs: no one inline spelling runs in all three.
+// A finding disposition (`<artifact>#R-NN=<reason>`) keeps its selector and
+// slots only the reason, so the report still knows which finding it records.
 const STEP_SHELL: "posix" | "windows" = process.platform === "win32" ? "windows" : "posix";
 const THEIR_WORDS_SLOT = "<their words>";
+const FINDING_FLAGS = new Set(["--accept-finding", "--reject-finding", "--reopen-finding", "--fix-finding"]);
 function portableCarried(carried: readonly string[]): { args: string[]; slotted: boolean } {
   if (STEP_SHELL !== "windows") return { args: [...carried], slotted: false };
+  const unportable = (value: string): boolean => quoteCommandArgument(value, "windows", "pasted").startsWith("'");
   const args: string[] = [];
   let slotted = false;
   for (let i = 0; i < carried.length; i++) {
-    args.push(carried[i]);
-    if (CARRIED_FLAGS.has(carried[i]) || i + 1 >= carried.length) continue;
+    const flag = carried[i];
+    args.push(flag);
+    if (CARRIED_FLAGS.has(flag) || i + 1 >= carried.length) continue;
     const value = carried[++i];
-    if (quoteCommandArgument(value, "windows", "pasted").startsWith("'")) {
-      args.push(THEIR_WORDS_SLOT);
-      slotted = true;
-    } else {
+    if (!unportable(value)) {
       args.push(value);
+      continue;
     }
+    const selector = FINDING_FLAGS.has(flag) ? /^[^=]*=/.exec(value)?.[0] : undefined;
+    const kept = selector === undefined || unportable(`${selector}${THEIR_WORDS_SLOT}`) ? THEIR_WORDS_SLOT : `${selector}${THEIR_WORDS_SLOT}`;
+    args.push(kept);
+    slotted = true;
   }
   return { args, slotted };
 }
