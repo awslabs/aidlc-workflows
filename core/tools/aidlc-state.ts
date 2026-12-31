@@ -331,7 +331,7 @@ import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStar
 import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
 import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
 import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
-import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, syncFolderClause } from "./aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, quoteCommandArgument, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
 import { type EngineUnitDirective, engineRouteCheckFailure, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
@@ -1471,17 +1471,41 @@ function skippedAfter(pd: string, stage: string): { slug: string; name: string }
   }
 }
 
+// The step's shell dialect: on Windows the one the conductor's tool runs,
+// which the engine cannot know (stock opencode's cmd.exe, PowerShell or Git
+// Bash), so a value rides the step only in the double quotes every one of them
+// reads alike. A carried value with no such form (a reason with "!" or "$")
+// rides as the <their words> slot, which the agent fills with what the person
+// said, quoted for the shell it runs: no one inline spelling runs in all three.
+const STEP_SHELL: "posix" | "windows" = process.platform === "win32" ? "windows" : "posix";
+const THEIR_WORDS_SLOT = "<their words>";
+function portableCarried(carried: readonly string[]): { args: string[]; slotted: boolean } {
+  if (STEP_SHELL !== "windows") return { args: [...carried], slotted: false };
+  const args: string[] = [];
+  let slotted = false;
+  for (let i = 0; i < carried.length; i++) {
+    args.push(carried[i]);
+    if (CARRIED_FLAGS.has(carried[i]) || i + 1 >= carried.length) continue;
+    const value = carried[++i];
+    if (quoteCommandArgument(value, "windows", "pasted").startsWith("'")) {
+      args.push(THEIR_WORDS_SLOT);
+      slotted = true;
+    } else {
+      args.push(value);
+    }
+  }
+  return { args, slotted };
+}
+
 function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
   // The selector the refused call was given, as this tool parsed it (after a
   // host such as Kiro's Command Prompt rejoined its words).
   const selector = projectDir ? projectDirArgument(projectDir) : "";
   const from = selector === null ? "From the project's folder: " : "";
-  // Quoted for the shell the conductor's tool runs on Windows, which the engine
-  // cannot know (stock opencode's cmd.exe, PowerShell or Git Bash), as the
-  // project selector is.
+  // Quoted for the step's shell (STEP_SHELL), as the project selector is.
   const render = (args: string[]): string => renderEngineInvocation(
     { route: "orchestrate", args },
-    { harnessDir: harnessDir(), shell: process.platform === "win32" ? "windows" : "posix" },
+    { harnessDir: harnessDir(), shell: STEP_SHELL },
   );
   const step = (command: string): string => `\`${command}${selector ?? ""}\``;
   const next = `${step(render(["next"]))}: it prints this stage's next step. `;
@@ -1499,7 +1523,9 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
   }
   const at = rest.indexOf("--unit");
   const rawUnit = at >= 0 ? rest[at + 1] : undefined;
-  const carried = carriedDecisionArgs(rest);
+  const portable = portableCarried(carriedDecisionArgs(rest));
+  const carried = portable.args;
+  const slotNote = portable.slotted ? `what the person said in place of ${THEIR_WORDS_SLOT}` : "";
   if (subcommand === "skip" && isStage && stage !== undefined) {
     if (at < 0) {
       return `${from}If the person asked to skip this stage, run ${step(render(["next", "--skip", stage]))}; if not, run ${next}`;
@@ -1515,13 +1541,13 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
   }
   let first: { when: string; command: string; fill?: string; after?: string } | null = null;
   if (subcommand === "reject" && isStage && stage !== undefined) {
-    const command = requestChangesReportCommand(pd, stage, rawUnit, carried);
+    const command = requestChangesReportCommand(pd, stage, rawUnit, carried, STEP_SHELL);
     if (command.includes(" --change")) {
       // The one Unit's own step: it prints what follows it, so no `next` is added after it.
       return `${from}If the person's reply already asked for changes to this Unit's step, run ${step(command)} and follow ` +
         `the step it prints; if not, run ${next}`;
     }
-    first = { when: "If the person's reply already asked for changes to this stage", command };
+    first = { when: "If the person's reply already asked for changes to this stage", command, fill: slotNote && `, with ${slotNote}` };
   } else if (DECISION_REPORTS[subcommand] !== undefined && isStage && stage !== undefined && (at < 0 || rawUnit)) {
     let teamGate: ReturnType<typeof teamUnitGateStatus>;
     try {
@@ -1549,8 +1575,8 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
       when,
       command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
       fill: theirWords
-        ? ", with the option their reply picked (Approve or Accept as-is) in place of <their choice>; their words themselves are already on record"
-        : "",
+        ? `, with the option their reply picked (Approve or Accept as-is) in place of <their choice>${slotNote && `, and ${slotNote}`}; their words themselves are already on record`
+        : slotNote && `, with ${slotNote}`,
       after: addRoutes,
     };
   }

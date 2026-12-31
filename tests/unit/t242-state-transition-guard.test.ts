@@ -2483,7 +2483,7 @@ describe("t242 state-transition ownership guard", () => {
     }
   };
   const unfilledSlots = (text: string): string[] =>
-    text.replaceAll("<their choice>", "").replaceAll(MESSAGE_SLOT, "").match(/<[^<>\s][^<>]*>/g) ?? [];
+    text.replaceAll("<their choice>", "").replaceAll("<their words>", "").replaceAll(MESSAGE_SLOT, "").match(/<[^<>\s][^<>]*>/g) ?? [];
   const OWNING_STEP = /(?:aidlc-orchestrate\.ts|\baidlc(?:\.exe)? engine orchestrate) (?:next|report)\b/;
   // The copied tree's tool, launched as the copy launch spells it (its config
   // and --no-env-file before the path), which is how this tree prints it.
@@ -2583,6 +2583,31 @@ describe("t242 state-transition ownership guard", () => {
     expect(withAdd).not.toContain("  If their reply");
     // A stage with nothing skipped after it offers no such choice.
     expect(said("approve", "domain-design")).not.toContain("--add");
+  });
+
+  // On Windows the step's shell may be cmd.exe, PowerShell or Git Bash, and a
+  // carried value rides it only in the double quotes all three read alike.
+  test.skipIf(process.platform !== "win32")("#1593: on Windows a carried value no shell spelling runs in everywhere becomes the <their words> slot", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const said = (...args: string[]): string => refusalText(
+      spawnSync(process.execPath, [STATE, ...args, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    const plain = said("reject", "feasibility", "--feedback", "needs the API first", "--message", "7");
+    expect(plain).toContain(`--result rejected --user-input "Request Changes" --reason "needs the API first" --message 7`);
+    expect(plain).not.toContain("<their words>");
+    const shouted = said("reject", "feasibility", "--feedback", "Fix this now!", "--message", "7");
+    expect(shouted).toContain(`--result rejected --user-input "Request Changes" --reason "<their words>" --message 7`);
+    expect(shouted).toContain("first, with what the person said in place of <their words>. Then run");
+    expect(unfilledSlots(shouted)).toEqual([]);
+    const approved = said("approve", "feasibility", "--reason", "costs $5");
+    expect(approved).toContain(`--result approved --user-input "<their choice>" --reason "<their words>"`);
+    expect(approved).toContain("in place of <their choice>, and what the person said in place of <their words>; their words themselves are already on record");
   });
 
   test("#1593: every stage still skipped after the gate gets its add route, adjacent to it or not", () => {

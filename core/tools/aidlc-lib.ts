@@ -30777,10 +30777,10 @@ function requestChangesUnit(
 
 // The step that sends back one Unit's step as the person's change, with their
 // words: the reopen `next` prints for it pauses any other Unit's open step.
-function unitChangeCommand(stage: string, unit: string): string {
+function unitChangeCommand(stage: string, unit: string, shell?: "posix" | "powershell" | "windows"): string {
   return renderEngineInvocation(
     { route: "orchestrate", args: ["next", "--stage", stage, "--unit", unit, "--change"] },
-    { harnessDir: harnessDir() },
+    { harnessDir: harnessDir(), ...(shell ? { shell } : {}) },
   );
 }
 
@@ -30788,11 +30788,14 @@ function unitChangeCommand(stage: string, unit: string): string {
 // own state. `carried` are the report's own decision arguments a refused call
 // already named (finding dispositions, the message id); the one Unit's reopen
 // takes the person's words from their messages, so they ride only the report.
+// `shell` is the dialect the step is quoted for (renderEngineInvocation's),
+// where the caller knows it; the renderer's default otherwise.
 export function requestChangesReportCommand(
   projectDir: string,
   stage: string,
   unit: string | undefined,
   carried: readonly string[] = [],
+  shell?: "posix" | "powershell" | "windows",
 ): string {
   let teamGate: GuardRefusalInput["teamGate"];
   let stateContent: string | null = null;
@@ -30803,10 +30806,10 @@ export function requestChangesReportCommand(
     teamGate = undefined;
   }
   const own = stateContent === null ? null : requestChangesUnit({ stateContent, stage, unit, teamGate, projectDir });
-  if (own !== null) return unitChangeCommand(stage, own);
+  if (own !== null) return unitChangeCommand(stage, own, shell);
   return renderEngineInvocation(
     { route: "orchestrate", args: [...requestChangesReportArgs(stage, unit, teamGate), ...carried] },
-    { harnessDir: harnessDir() },
+    { harnessDir: harnessDir(), ...(shell ? { shell } : {}) },
   );
 }
 
