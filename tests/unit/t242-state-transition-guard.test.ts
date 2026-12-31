@@ -2488,6 +2488,9 @@ describe("t242 state-transition ownership guard", () => {
   // The copied tree's tool, launched as the copy launch spells it (its config
   // and --no-env-file before the path), which is how this tree prints it.
   const COPY_ORCHESTRATE = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+  // The quote the step puts round a value: single on POSIX, double on Windows,
+  // where the shell may be cmd.exe, PowerShell or Git Bash (quoteCommandArgument's "pasted" form).
+  const Q = process.platform === "win32" ? '"' : "'";
   const SWITCH_OFFER = "offer to turn the state-transition check off";
 
   test("#1593: the state tool's refusal leaves no part of its step for the agent to fill in, for every lifecycle verb", () => {
@@ -2523,8 +2526,8 @@ describe("t242 state-transition ownership guard", () => {
       }),
     );
     for (const [verb, result] of [
-      ["approve", "--result approved --user-input '<their choice>'"],
-      ["reject", "--result rejected --user-input 'Request Changes'"],
+      ["approve", `--result approved --user-input ${Q}<their choice>${Q}`],
+      ["reject", `--result rejected --user-input ${Q}Request Changes${Q}`],
       ["revise", "--result revised"],
       ["gate-start", "--result awaiting-approval"],
     ] as const) {
@@ -2536,11 +2539,11 @@ describe("t242 state-transition ownership guard", () => {
       expect(unfilledSlots(text), verb).toEqual([]);
     }
     // The Unit of the refused call travels with it.
-    expect(said("approve", "--unit", "u1")).toContain("--stage feasibility --unit u1 --result approved --user-input '<their choice>' --project-dir");
+    expect(said("approve", "--unit", "u1")).toContain(`--stage feasibility --unit u1 --result approved --user-input ${Q}<their choice>${Q} --project-dir`);
     // A Request Changes is the engine's own (requestChangesReportCommand): outside a
     // team Unit's gate or a solo walk one Unit at a time it reports the stage alone.
     expect(said("reject", "--unit", "u1")).toContain(
-      `report --stage feasibility --result rejected --user-input 'Request Changes' --project-dir ${project}\``,
+      `report --stage feasibility --result rejected --user-input ${Q}Request Changes${Q} --project-dir ${project}\``,
     );
     // No such stage: next alone.
     expect(refusalText(
@@ -2569,11 +2572,41 @@ describe("t242 state-transition ownership guard", () => {
     // next": that choice's route is the stage's own, which records the approval itself.
     const withAdd = said("approve", "requirements-analysis");
     expect(withAdd).toContain(`\`${COPY_ORCHESTRATE} next --add user-stories --project-dir ${project}\``);
-    expect(withAdd).toContain("if their reply also added User Stories, run ");
-    expect(withAdd).toContain("--result approved --user-input '<their choice>'");
+    expect(withAdd).toContain("If their reply also added User Stories, run ");
+    expect(withAdd).toContain(`--result approved --user-input ${Q}<their choice>${Q}`);
     expect(unfilledSlots(withAdd)).toEqual([]);
+    // The add route is a whole branch after the plain path: nothing follows it.
+    const addBranch = withAdd.slice(withAdd.indexOf("If their reply also added"));
+    expect(withAdd.indexOf("Then run ")).toBeLessThan(withAdd.indexOf("If their reply also added"));
+    expect(addBranch).toContain("instead of both and follow its step, which names the report that records their approval. ");
+    expect(addBranch).not.toContain("Then run");
+    expect(withAdd).not.toContain("  If their reply");
     // A stage with nothing skipped after it offers no such choice.
-    expect(said("approve", "feasibility")).not.toContain("--add");
+    expect(said("approve", "domain-design")).not.toContain("--add");
+  });
+
+  test("#1593: every stage still skipped after the gate gets its add route, adjacent to it or not", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const statePath = seededStateFile(project);
+    // User Stories stays in the plan; Refined Mockups and Domain Design are skipped.
+    writeFileSync(statePath, readFileSync(statePath, "utf-8")
+      .replace("- [ ] refined-mockups — EXECUTE", "- [S] refined-mockups — SKIP (poc scope)")
+      .replace("- [ ] domain-design — EXECUTE", "- [S] domain-design — SKIP (poc scope)"), "utf-8");
+    const said = refusalText(
+      spawnSync(process.execPath, [STATE, "approve", "requirements-analysis", "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    expect(said).toContain("If their reply also added Refined Mockups, run ");
+    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add refined-mockups --project-dir ${project}\``);
+    expect(said).toContain("If their reply also added Domain Design, run ");
+    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add domain-design --project-dir ${project}\``);
+    expect(said).not.toContain("--add user-stories");
+    expect(unfilledSlots(said)).toEqual([]);
   });
 
   test("#1593: a stage skip refused through the state tool keeps the engine's skip route", () => {
@@ -2597,7 +2630,7 @@ describe("t242 state-transition ownership guard", () => {
     const unit = said("feasibility", "--unit", "u1", "--message", "42");
     expect(unit).not.toContain("--skip");
     expect(unit).toContain(
-      `\`${COPY_ORCHESTRATE} report --stage feasibility --unit u1 --result skipped --reason 'the person asked to skip it' --message 42 --project-dir ${project}\``,
+      `\`${COPY_ORCHESTRATE} report --stage feasibility --unit u1 --result skipped --reason ${Q}the person asked to skip it${Q} --message 42 --project-dir ${project}\``,
     );
     expect(unfilledSlots(unit)).toEqual([]);
     expect(said("not-a-stage")).not.toContain("--skip");
@@ -2619,7 +2652,7 @@ describe("t242 state-transition ownership guard", () => {
     // approval; their reply is theirs to fill in, never a label put in their mouth.
     const approved = said("approve", "--accept-finding", "review.md#R-03=we carry it", "--message", "42", "--artifacts", "a.md");
     expect(approved).toContain(
-      `report --stage feasibility --result approved --user-input '<their choice>' --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
+      `report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --accept-finding ${Q}review.md#R-03=we carry it${Q} --message 42 --project-dir ${project}\``,
     );
     expect(approved).toContain("with the option their reply picked (Approve or Accept as-is) in place of <their choice>");
     expect(approved).not.toContain("--artifacts");
@@ -2627,7 +2660,7 @@ describe("t242 state-transition ownership guard", () => {
     // A gate the engine backfills for the person's approval is that approval's
     // report; the state tool's own flags never reach the report.
     const backfilled = said("gate-start", "--recovered", "--person-approves");
-    expect(backfilled).toContain("report --stage feasibility --result approved --user-input '<their choice>' --project-dir");
+    expect(backfilled).toContain(`report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --project-dir`);
     expect(said("gate-start", "--recovered", "--person-approves", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
     expect(backfilled).not.toMatch(/--recovered|--person-approves/);
     const reopened = said("gate-start", "--recovered");
@@ -2640,7 +2673,7 @@ describe("t242 state-transition ownership guard", () => {
     // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
     const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
     expect(rejected).toContain(
-      `--result rejected --user-input 'Request Changes' --reject-finding 'review.md#R-01=not a defect' --reason 'needs the API first' --message 7 --project-dir ${project}\``,
+      `--result rejected --user-input ${Q}Request Changes${Q} --reject-finding ${Q}review.md#R-01=not a defect${Q} --reason ${Q}needs the API first${Q} --message 7 --project-dir ${project}\``,
     );
     for (const text of [approved, rejected]) expect(unfilledSlots(text)).toEqual([]);
   });

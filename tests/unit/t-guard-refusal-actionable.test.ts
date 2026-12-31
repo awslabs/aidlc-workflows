@@ -96,10 +96,15 @@ function engineCommand(command: string): "runs" | "does-not-run" | "not-a-comman
   // One direct invocation: an operator, a redirection, a substitution or a
   // second command after it is not a step that runs as printed. The fill-in
   // slots are angle-bracketed and are not redirections, and an operator inside
-  // a quoted value (a reason with a semicolon) is text.
-  let plain = command.replace(/'[^']*'|"[^"]*"/g, "");
+  // a quoted value (a reason with a semicolon) is text; inside double quotes a
+  // `$` or a backtick still substitutes, and single quotes hold anything.
+  let substitutes = false;
+  let plain = command.replace(/'[^']*'|"([^"]*)"/g, (_, inDouble?: string) => {
+    if (inDouble !== undefined && /[$`]/.test(inDouble)) substitutes = true;
+    return "";
+  });
   for (const slot of FILL_IN_SLOTS) plain = plain.replaceAll(slot, "");
-  if (/[;&|<>`\n]|\$\(/.test(plain) && /\baidlc/.test(plain)) return "does-not-run";
+  if ((substitutes || /[;&|<>`\n]|\$\(/.test(plain)) && /\baidlc/.test(plain)) return "does-not-run";
   const words = command.split(/\s+/);
   // A copied tree launches its tools with Bun's own options first (its config
   // and --no-env-file): they are the launcher's, not the command's route.
@@ -369,6 +374,12 @@ describe("t-guard-refusal-actionable (#1593) every formal guard refusal keeps on
     expect(contractBreaks("Run `bun .claude/tools/aidlc-nope.ts next`.").map((b) => b.rule)).toContain("3 an engine command this install runs");
     // An operator inside a quoted value is text, and the command runs.
     expect(contractBreaks("Run `bun .claude/tools/aidlc-orchestrate.ts report --stage x --result rejected --user-input 'Request Changes' --reason 'fix; then retry'`.")).toEqual([]);
+    // Double quotes keep an operator as text too, but never a substitution.
+    expect(contractBreaks('Run `bun .claude/tools/aidlc-orchestrate.ts report --stage x --result approved --user-input "Accept as-is" --reason "fix; then retry"`.')).toEqual([]);
+    for (const value of ['"$(whoami)"', '"$HOME"', '"$5 off"']) {
+      expect(contractBreaks(`Run \`bun .claude/tools/aidlc-orchestrate.ts report --stage x --result approved --user-input ${value}\`.`).map((b) => b.rule), value)
+        .toContain("3 an engine command this install runs");
+    }
     // A substitution splits a span in two around it: a malformed span, not a step.
     expect(contractBreaks("Run `bun .claude/tools/aidlc-orchestrate.ts next `whoami` --x`.").map((b) => b.detail)).toContain("a malformed code span");
     expect(contractBreaks("Run `bun .claude/tools/aidlc-orchestrate.ts next").map((b) => b.detail)).toContain("a malformed code span");

@@ -67,7 +67,7 @@ export interface EngineInvocation {
 type InvocationRenderOptions = {
   mode?: "source" | "native";
   harnessDir?: string;
-  shell?: "posix" | "powershell";
+  shell?: "posix" | "powershell" | "windows";
 };
 
 function identifier(value: unknown): value is string {
@@ -142,7 +142,15 @@ export function guardOperationInvocation(operation: GuardRecoveryOperation): Gua
   }
 }
 
-const quoteArgument = quoteCommandArgument;
+// "windows" is a line for a shell the engine cannot know (stock opencode's
+// cmd.exe, PowerShell or Git Bash): a bare word stays bare, and anything else
+// is quoted the way every one of them reads alike (quoteCommandArgument's
+// "pasted" form), so a choice such as "Accept as-is" filled into the printed
+// step reaches the engine as one argument in each.
+function quoteArgument(value: string, shell: "posix" | "powershell" | "windows"): string {
+  const plain = quoteCommandArgument(value, shell);
+  return shell === "windows" && plain !== value ? quoteCommandArgument(value, "windows", "pasted") : plain;
+}
 
 function defaultInvocationMode(): "source" | "native" {
   return aidlcInvocation().startsWith("bun ") ? "source" : "native";

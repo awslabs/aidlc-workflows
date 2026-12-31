@@ -1449,11 +1449,11 @@ function carriedDecisionArgs(rest: readonly string[]): string[] {
 // carrying on. The project selector follows the one rule every printed
 // command keeps (projectDirArgument): where cmd.exe could split the path, the
 // step says to run from the project's folder instead of printing it.
-// The skipped stages right after a stage in the plan: the gate's own "Approve,
-// and add <stage> next" choice (stage-protocol.md's approval gate) adds the
-// first of them, and its route is `next --add <slug>`, which names the report
-// that records the approval itself. The plan's own order decides, so a stage
-// in the state file reached through no stage of the graph is left out.
+// Every stage still skipped after a stage in the plan, adjacent or not: the
+// gate's own "Approve, and add <stage> next" choice (stage-protocol.md's
+// approval gate) adds one of them, and its route is `next --add <slug>`, which
+// names the report that records the approval itself. A stage in the state file
+// reached through no stage of the graph is left out.
 function skippedAfter(pd: string, stage: string): { slug: string; name: string }[] {
   try {
     const lines = parseCheckboxes(readStateFile(pd));
@@ -1461,7 +1461,7 @@ function skippedAfter(pd: string, stage: string): { slug: string; name: string }
     if (at < 0) return [];
     const added: { slug: string; name: string }[] = [];
     for (const line of lines.slice(at + 1)) {
-      if (line.state !== "skipped" && !/^SKIP\b/.test(line.suffix)) break;
+      if (line.state !== "skipped" && !/^SKIP\b/.test(line.suffix)) continue;
       const entry = findStageBySlug(line.slug);
       if (entry) added.push({ slug: line.slug, name: entry.name });
     }
@@ -1476,7 +1476,13 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
   // host such as Kiro's Command Prompt rejoined its words).
   const selector = projectDir ? projectDirArgument(projectDir) : "";
   const from = selector === null ? "From the project's folder: " : "";
-  const render = (args: string[]): string => renderEngineInvocation({ route: "orchestrate", args }, { harnessDir: harnessDir() });
+  // Quoted for the shell the conductor's tool runs on Windows, which the engine
+  // cannot know (stock opencode's cmd.exe, PowerShell or Git Bash), as the
+  // project selector is.
+  const render = (args: string[]): string => renderEngineInvocation(
+    { route: "orchestrate", args },
+    { harnessDir: harnessDir(), shell: process.platform === "win32" ? "windows" : "posix" },
+  );
   const step = (command: string): string => `\`${command}${selector ?? ""}\``;
   const next = `${step(render(["next"]))}: it prints this stage's next step. `;
   if (subcommand === "park") {
@@ -1507,7 +1513,7 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
       return `${from}If the person asked to skip this Unit's step, run ${step(skipped)} first. Then run ${next}`;
     }
   }
-  let first: { when: string; command: string; fill?: string } | null = null;
+  let first: { when: string; command: string; fill?: string; after?: string } | null = null;
   if (subcommand === "reject" && isStage && stage !== undefined) {
     const command = requestChangesReportCommand(pd, stage, rawUnit, carried);
     if (command.includes(" --change")) {
@@ -1533,22 +1539,26 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
     // An approval that also adds a skipped stage is the gate's own choice with
     // its own route, never a plain approval report.
     const added = approves && !rawUnit ? skippedAfter(pd, stage) : [];
+    // Each added stage is a whole branch of its own after the plain path, so
+    // neither the report nor the trailing `next` is read as part of it. Like
+    // `next`, each ends with the space the line after the step relies on.
     const addRoutes = added.map((entry) =>
-      `; if their reply also added ${entry.name}, run ${step(render(["next", "--add", entry.slug]))} instead and follow its step, ` +
-      "which names the report that records their approval").join("");
+      `If their reply also added ${entry.name}, run ${step(render(["next", "--add", entry.slug]))} instead of both and follow its step, ` +
+      "which names the report that records their approval. ").join("");
     first = {
       when,
       command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
-      fill: (theirWords
+      fill: theirWords
         ? ", with the option their reply picked (Approve or Accept as-is) in place of <their choice>; their words themselves are already on record"
-        : "") + addRoutes,
+        : "",
+      after: addRoutes,
     };
   }
   if (first !== null) {
     // The report first: a person who already answered is not shown the gate
     // again (the report's own checks still prove they replied), and work that
     // is done is recorded before the engine says what follows it.
-    return `${from}${first.when}, run ${step(first.command)} first${first.fill ?? ""}. Then run ${next}`;
+    return `${from}${first.when}, run ${step(first.command)} first${first.fill ?? ""}. Then run ${next}${first.after ?? ""}`;
   }
   return `${from}Run ${next}`;
 }
