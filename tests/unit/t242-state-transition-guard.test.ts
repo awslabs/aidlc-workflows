@@ -2470,8 +2470,8 @@ describe("t242 state-transition ownership guard", () => {
     }
   });
 
-  // #1593: a refusal names a step that works when run. The person's own
-  // reply, and the id of the message they asked in, are the only slots the
+  // #1593: a refusal names a step that works when run. The option the person
+  // picked, and the id of the message they asked in, are the only slots the
   // agent fills in; every other part of the step is
   // written out, so the agent runs it as printed instead of guessing.
   const refusalText = (r: { stdout: string; stderr: string }): string => {
@@ -2483,7 +2483,7 @@ describe("t242 state-transition ownership guard", () => {
     }
   };
   const unfilledSlots = (text: string): string[] =>
-    text.replaceAll("<their words>", "").replaceAll(MESSAGE_SLOT, "").match(/<[^<>\s][^<>]*>/g) ?? [];
+    text.replaceAll("<their choice>", "").replaceAll(MESSAGE_SLOT, "").match(/<[^<>\s][^<>]*>/g) ?? [];
   const OWNING_STEP = /(?:aidlc-orchestrate\.ts|\baidlc(?:\.exe)? engine orchestrate) (?:next|report)\b/;
   // The copied tree's tool, launched as the copy launch spells it (its config
   // and --no-env-file before the path), which is how this tree prints it.
@@ -2523,7 +2523,7 @@ describe("t242 state-transition ownership guard", () => {
       }),
     );
     for (const [verb, result] of [
-      ["approve", "--result approved --user-input '<their words>'"],
+      ["approve", "--result approved --user-input '<their choice>'"],
       ["reject", "--result rejected --user-input 'Request Changes'"],
       ["revise", "--result revised"],
       ["gate-start", "--result awaiting-approval"],
@@ -2536,7 +2536,7 @@ describe("t242 state-transition ownership guard", () => {
       expect(unfilledSlots(text), verb).toEqual([]);
     }
     // The Unit of the refused call travels with it.
-    expect(said("approve", "--unit", "u1")).toContain("--stage feasibility --unit u1 --result approved --user-input '<their words>' --project-dir");
+    expect(said("approve", "--unit", "u1")).toContain("--stage feasibility --unit u1 --result approved --user-input '<their choice>' --project-dir");
     // A Request Changes is the engine's own (requestChangesReportCommand): outside a
     // team Unit's gate or a solo walk one Unit at a time it reports the stage alone.
     expect(said("reject", "--unit", "u1")).toContain(
@@ -2595,15 +2595,15 @@ describe("t242 state-transition ownership guard", () => {
     // approval; their reply is theirs to fill in, never a label put in their mouth.
     const approved = said("approve", "--accept-finding", "review.md#R-03=we carry it", "--message", "42", "--artifacts", "a.md");
     expect(approved).toContain(
-      `report --stage feasibility --result approved --user-input '<their words>' --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
+      `report --stage feasibility --result approved --user-input '<their choice>' --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
     );
-    expect(approved).toContain("with their exact reply (Approve, Accept as-is, or the option they picked) in place of <their words>");
+    expect(approved).toContain("with the option their reply picked (Approve, Accept as-is, or another approval option) in place of <their choice>");
     expect(approved).not.toContain("--artifacts");
     expect(approved).not.toContain("--user-input Approve");
     // A gate the engine backfills for the person's approval is that approval's
     // report; the state tool's own flags never reach the report.
     const backfilled = said("gate-start", "--recovered", "--person-approves");
-    expect(backfilled).toContain("report --stage feasibility --result approved --user-input '<their words>' --project-dir");
+    expect(backfilled).toContain("report --stage feasibility --result approved --user-input '<their choice>' --project-dir");
     expect(said("gate-start", "--recovered", "--person-approves", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
     expect(backfilled).not.toMatch(/--recovered|--person-approves/);
     const reopened = said("gate-start", "--recovered");
@@ -2612,7 +2612,7 @@ describe("t242 state-transition ownership guard", () => {
     // The reply the call carried stands in for the default one.
     // The reply the call carried is the one recorded, as given.
     expect(said("approve", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
-    expect(said("approve", "--user-input", "Accept as-is")).not.toContain("<their words>");
+    expect(said("approve", "--user-input", "Accept as-is")).not.toContain("<their choice>");
     // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
     const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
     expect(rejected).toContain(

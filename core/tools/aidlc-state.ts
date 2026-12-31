@@ -1396,9 +1396,10 @@ function refusalOf(e: unknown): { plain: string } | { logged: EmitErrorMessage }
 
 // The report each decision verb maps to, and when it is the agent's step;
 // reject's is requestChangesReportCommand's. An approval's --user-input is the
-// person's exact reply (Approve, Accept as-is, the option they picked), never a
-// label put in their mouth: the call's own when it carried one, else a slot the
-// agent fills from their reply.
+// option the person picked (Approve, Accept as-is), as the stage protocol
+// records a choice: the call's own when it carried one, else a slot the agent
+// fills with the choice it read from their reply, never a label of its own and
+// never the reply itself, which the human-turn record already keeps.
 const DECISION_REPORTS: Readonly<Record<string, { when: string; args: string[] }>> = {
   approve: { when: "If the person's reply already approved this stage", args: ["--result", "approved"] },
   revise: { when: "If the revision is made", args: ["--result", "revised"] },
@@ -1506,11 +1507,13 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
     const approves = subcommand === "approve" || (subcommand === "gate-start" && rest.includes("--person-approves"));
     const { when, args } = approves ? DECISION_REPORTS.approve : DECISION_REPORTS[subcommand];
     const theirWords = approves && !carried.includes("--user-input");
-    const userInput = theirWords ? ["--user-input", "<their words>"] : [];
+    const userInput = theirWords ? ["--user-input", "<their choice>"] : [];
     first = {
       when,
       command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
-      ...(theirWords ? { fill: ", with their exact reply (Approve, Accept as-is, or the option they picked) in place of <their words>" } : {}),
+      ...(theirWords
+        ? { fill: ", with the option their reply picked (Approve, Accept as-is, or another approval option) in place of <their choice>; their words themselves are already on record" }
+        : {}),
     };
   }
   if (first !== null) {

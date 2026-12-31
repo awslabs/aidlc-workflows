@@ -53,10 +53,11 @@ afterAll(() => {
   for (const dir of dirs) cleanupTestProject(dir);
 });
 
-// The slots a refusal may leave: the person's reply, the id of the message they
-// asked in (MESSAGE_SLOT, filled from the ids the refusal lists), a reviewer's
-// verdict, and a scope the same refusal names in prose.
-const FILL_IN_SLOTS = ["<their words>", MESSAGE_SLOT, "<READY|NOT-READY>", "<scope>"];
+// The slots a refusal may leave: the person's reply, the option they picked,
+// the id of the message they asked in (MESSAGE_SLOT, filled from the ids the
+// refusal lists), a reviewer's verdict, and a scope the same refusal names in
+// prose.
+const FILL_IN_SLOTS = ["<their words>", "<their choice>", MESSAGE_SLOT, "<READY|NOT-READY>", "<scope>"];
 const PERMITTED_OPERATION = /\b(?:use the files|keep (?:searches|reads)|make that change|write (?:it|them) )|\bend (?:the|your) turn\b|\bask (?:the person|them)\b|\bwait for\b/i;
 
 interface ContractBreak {
@@ -92,6 +93,12 @@ const dispatches = (argv: string[], tool?: string): boolean => {
 // routes and verbs; a source tool script by the same route and verb, or a
 // recovery operation's source spelling, and the script must be in the tree.
 function engineCommand(command: string): "runs" | "does-not-run" | "not-a-command" {
+  // One direct invocation: an operator, a redirection, a substitution or a
+  // second command after it is not a step that runs as printed. The fill-in
+  // slots are angle-bracketed and are not redirections.
+  let plain = command;
+  for (const slot of FILL_IN_SLOTS) plain = plain.replaceAll(slot, "");
+  if (/[;&|<>`\n]|\$\(/.test(plain) && /\baidlc/.test(plain)) return "does-not-run";
   const words = command.split(/\s+/);
   // A copied tree launches its tools with Bun's own options first (its config
   // and --no-env-file): they are the launcher's, not the command's route.
@@ -352,6 +359,17 @@ describe("t-guard-refusal-actionable (#1593) every formal guard refusal keeps on
       expect(contractBreaks(`Run \`${command}\`.`).map((b) => b.rule), command).toContain("3 an engine command this install runs");
     }
     expect(contractBreaks("Run `bun .claude/tools/aidlc-nope.ts next`.").map((b) => b.rule)).toContain("3 an engine command this install runs");
+    // A compound span is not one command that runs as printed.
+    for (const command of [
+      "bun .claude/tools/aidlc-orchestrate.ts next; rm -rf src",
+      "bun .claude/tools/aidlc-orchestrate.ts next && echo done",
+      "bun .claude/tools/aidlc-orchestrate.ts next | cat",
+      "bun .claude/tools/aidlc-orchestrate.ts next > out.txt",
+      "bun .claude/tools/aidlc-orchestrate.ts next $(cat x)",
+      "aidlc engine orchestrate next; aidlc engine orchestrate report --stage x",
+    ]) {
+      expect(contractBreaks(`Run \`${command}\`.`).map((b) => b.rule), command).toContain("3 an engine command this install runs");
+    }
     expect(contractBreaks("See .aidlc-engine/guard-refusals/x.json; use the files you were given.").map((b) => b.rule))
       .toContain("4 bookkeeping is not evidence");
   });
