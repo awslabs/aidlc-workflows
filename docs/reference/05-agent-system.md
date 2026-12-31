@@ -32,7 +32,7 @@ tier: judgment
 |-------|----------|-------------|
 | `name` | Yes | Agent identifier, must match filename |
 | `display_name` | Yes | The persona's human-facing name, shown in the statusline. The agent loader refuses an AI-DLC agent file without it, as it does one without `name` |
-| `examples` | No | Suggested knowledge file names for the agent's team folder. The two reviewers and the composer carry none |
+| `examples` | No | Suggested knowledge file names for the agent's team folder. The three reviewers and the composer carry none |
 | `description` | Yes | Brief role summary |
 | `tools` | No | Optional allowlist; omit to inherit the full session toolset. Listing it narrows the agent and drops inherited MCP tools unless `mcp__<server>__<tool>` ids are also listed |
 | `disallowedTools` | Yes in authored core | Must include `Task` -- only the conductor delegates. The packager removes or translates this Claude-dialect key when a harness uses a different native tool-policy surface |
@@ -58,7 +58,7 @@ Below the frontmatter, the markdown body defines:
 
 ## Shared Configuration
 
-All 14 authored agents share a common configuration baseline. On Claude Code, none declares a `tools:` allowlist, so every agent inherits the **full session toolset** plus provisioned MCP tools, with `disallowedTools: Task` as the shipped denial. Other harnesses project that intent into native surfaces: Kiro agent Markdown omits `disallowedTools`, Kiro CLI delegate JSON omits `subagent` from `tools`, and Kiro IDE delegate `tools:` grants likewise exclude delegation.
+All 15 authored agents share a common configuration baseline. On Claude Code, none declares a `tools:` allowlist, so every agent inherits the **full session toolset** plus provisioned MCP tools, with `disallowedTools: Task` as the shipped denial. Other harnesses project that intent into native surfaces: Kiro agent Markdown omits `disallowedTools`, Kiro CLI delegate JSON omits `subagent` from `tools`, and Kiro IDE delegate `tools:` grants likewise exclude delegation.
 
 ### The Claude Code session toolset
 
@@ -95,7 +95,7 @@ The authored dial on every agent is `tier:` -- it names the KIND of work the per
 | Tier | Agents | Meaning |
 |------|--------|---------|
 | `judgment` | architect, aws-platform, compliance, composer, design, developer, devsecops, product, quality | Multi-constraint reasoning under ambiguity; output cascades downstream. Never downgraded: inherits the session's model AND effort |
-| `balanced` | architecture-reviewer, product-lead | Reviewer-shaped work -- novel input against explicit criteria. Claude Code uses the measured Sonnet/medium baseline; Codex and opencode inherit the session model while applying medium reasoning effort |
+| `balanced` | architecture-reviewer, code-reviewer, product-lead | Reviewer-shaped work -- novel input against explicit criteria. Claude Code uses the measured Sonnet/medium baseline; Codex and opencode inherit the session model while applying medium reasoning effort |
 | `templated` | delivery, operations, pipeline-deploy | Dominantly pattern-following output; methodology already in knowledge (delivery plans, CI/CD YAML, runbooks). The tier remains the Writing up models-dial group, but its shipped baseline inherits the session model and effort |
 
 The shipped projection with no recorded model policy (`core/tools/aidlc-tiers.ts` is the single source of truth):
@@ -157,7 +157,7 @@ access grant.
 
 **Observations:**
 - aidlc-architect-agent has the broadest stage involvement (10 stages across 3 phases).
-- Across the full 14-agent roster, nine agents carry the `judgment` tier, three carry the inheriting `templated` tier, and only the two `balanced` reviewers step down on Claude Code, Codex, and opencode. On Kiro, Cursor, and Copilot all tiers inherit the session model and effort. The matrix above covers the 11 domain-expert agents.
+- Across the full 15-agent roster, nine agents carry the `judgment` tier, three carry the inheriting `templated` tier, and only the three `balanced` reviewers step down on Claude Code, Codex, and opencode. On Kiro, Cursor, and Copilot all tiers inherit the session model and effort. The matrix above covers the 11 domain-expert agents.
 - aidlc-compliance-agent operates purely in an advisory capacity (4 support stages, no lead stages), so it takes part only when collaborators are on.
 - Six of 11 agents are expected to use Bash for CLI interaction.
 - Three agents are expected to use WebSearch for research tasks.
@@ -179,6 +179,7 @@ access grant.
 | aidlc-quality-agent | -- | -- | S (practices-discovery, user-stories) | L (build-and-test), S (nfr-requirements) | L (performance-validation) |
 | aidlc-pipeline-deploy-agent | -- | -- | L (practices-discovery) | L (ci-pipeline) | L (deployment-pipeline, deployment-execution) |
 | aidlc-operations-agent | -- | -- | -- | -- | L (observability-setup, incident-response, feedback-optimization) |
+| aidlc-code-reviewer-agent | -- | -- | -- | L (code-review) | -- |
 
 L = Lead, S = Support
 

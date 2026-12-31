@@ -142,7 +142,9 @@ function copilotBudget(): number {
   return declared as number;
 }
 
-const FIXTURE_STATE = readFileSync(STATE_FIXTURE, "utf-8");
+// The fixture predates Code Review; work started now lists it after Code Generation.
+const FIXTURE_STATE = readFileSync(STATE_FIXTURE, "utf-8")
+  .replace(/^(- \[ \] code-generation — EXECUTE\r?\n)/m, "$1- [ ] code-review — EXECUTE\n");
 const FIXTURE_STAGES = [...FIXTURE_STATE.matchAll(STAGE_LINE)].map((match) => match[1] ?? "");
 
 function shippedStages(root: string, harnessDir: string): string[] {

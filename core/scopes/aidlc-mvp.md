@@ -27,8 +27,8 @@ Guard Policy defaults to off: changed inputs are recorded and announced, the run
 
 ## Why these stages, why skip those
 
-The full inception and construction passes stay EXECUTE: an MVP is still
-real software that needs design, code, and tests. What it skips is the
+The full inception pass and all of construction but Code Review stay
+EXECUTE: an MVP is still real software that needs design, code, and tests. What it skips is the
 discovery overhead that only pays off at scale (market-research,
 team-formation) and the operation stages (deployment-pipeline,
 environment-provisioning, deployment-execution, observability-setup,

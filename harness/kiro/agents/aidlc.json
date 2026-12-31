@@ -38,6 +38,7 @@
         "aidlc-developer-agent",
         "aidlc-architect-agent",
         "aidlc-architecture-reviewer-agent",
+        "aidlc-code-reviewer-agent",
         "aidlc-product-lead-agent",
         "aidlc-composer-agent",
         "aidlc-product-agent",

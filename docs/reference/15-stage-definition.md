@@ -104,9 +104,9 @@ relying on alphabetical accident.
 Names an artifact whose instances drive iteration. The stage runs once per
 instance.
 
-Today's use case: five Construction stages (`functional-design`,
-`nfr-requirements`, `nfr-design`, `infrastructure-design`, `code-generation`)
-run once per Unit — they each declare `for_each: unit-of-work` (the artifact
+Today's use case: six Construction stages (`functional-design`,
+`nfr-requirements`, `nfr-design`, `infrastructure-design`, `code-generation`,
+`code-review`) run once per Unit — they each declare `for_each: unit-of-work` (the artifact
 `units-generation` produces).
 
 Tomorrow's use cases: a stage that runs per environment, per tenant, per
@@ -116,7 +116,7 @@ generic; Construction happens to exercise it first.
 **Aggregation is inferred, not declared.** A stage that consumes an artifact
 produced by a `for_each` stage, without declaring its own `for_each`, is an
 aggregation step by definition. `build-and-test` is the canonical example —
-it runs once after all five Construction `for_each` stages have iterated
+it runs once after all six Construction `for_each` stages have iterated
 across Units, consuming their aggregated outputs. No explicit `fan_in` or
 aggregation field — graph traversal figures it out.
 
@@ -561,8 +561,9 @@ one declared position by its unique agent.
 
 Optional. `reviewer` names a quality-gate agent invoked after the stage body
 produces its artifacts and before the approval gate (see [Stage
-Protocol](04-stage-protocol.md)). Two reviewers ship today —
-`aidlc-product-lead-agent` and `aidlc-architecture-reviewer-agent` — and the
+Protocol](04-stage-protocol.md)). Three reviewers ship today —
+`aidlc-product-lead-agent`, `aidlc-architecture-reviewer-agent` and
+`aidlc-code-reviewer-agent` — and the
 compile validates the value against the discovered agent roster the same way
 `lead_agent` is validated.
 
@@ -588,8 +589,8 @@ loop above — the default when a `reviewer` is declared without a class) or
 from the engine-owned findings list, no repair loop; the effective iteration budget is 1). A later
 write that invalidates its terminal receipt permits one bounded recovery request
 at the next ordinal, and a review the person asks for is never refused. The shipped split:
-the 8 human-gated ideation/inception prose stages declare `advisory`; the 5
-Construction design/build stages default `adversarial`. `none` is deliberately
+the 8 human-gated ideation/inception prose stages and Code Review declare
+`advisory`; the 5 Construction design/build stages default `adversarial`. `none` is deliberately
 not a stage value — a stage that wants no review deletes its `reviewer:` line;
 `none` exists on the scope `review_cap` and the per-run `--review` override,
 which can silence a declared reviewer without editing stages. The effective
@@ -749,7 +750,7 @@ System](07-sensor-system.md) for the `## Sensors` binding semantics and
 the pull-import model. Shared sensor behavior is defined once in
 `stage-protocol-sensors.md`, while `stage-protocol-learnings.md` section 13 defines the diary and ritual only when `directive.protocol_modules` lists `learnings`; otherwise skip both.
 The `## Sensors` and `## Learn` headings are checked by
-`t87-stage-compartment-headers` across all 33 stages; `## Steps` is in every
+`t87-stage-compartment-headers` across all 34 stages; `## Steps` is in every
 stage but has no test of its own.
 
 ---
@@ -767,7 +768,7 @@ the source-tree gate.
 
 ## Known limits
 
-- **`for_each` is used by Construction only.** The five per-Unit Construction
+- **`for_each` is used by Construction only.** The six per-Unit Construction
   stages declare `for_each: unit-of-work`; the other 28 stages omit the field.
 - **Only the frontmatter is validated at compile.** The body prose is not
   parsed; its `## Sensors` and `## Learn` headings are checked by the test suite, and the

@@ -2210,6 +2210,7 @@ const SHIPPED_AGENT_NAMES: Readonly<Record<string, string>> = {
   "aidlc-architect-agent": "Architect Agent",
   "aidlc-architecture-reviewer-agent": "Architecture Reviewer",
   "aidlc-aws-platform-agent": "AWS Platform Agent",
+  "aidlc-code-reviewer-agent": "Code Reviewer",
   "aidlc-compliance-agent": "Compliance Agent",
   "aidlc-composer-agent": "Composer Agent",
   "aidlc-delivery-agent": "Delivery Agent",

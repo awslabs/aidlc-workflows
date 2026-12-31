@@ -616,7 +616,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -21185,10 +21185,10 @@ function settleBookkeepingGate(
 
 // The in-scope, not-yet-settled per-unit Construction stages, in GRAPH order.
 // This is the unit-major walk's inner list: functional-design,
-// nfr-requirements, nfr-design, infrastructure-design, code-generation (each
-// `for_each: unit-of-work`), minus any this scope SKIPs or the state has
+// nfr-requirements, nfr-design, infrastructure-design, code-generation, code-review
+// (each `for_each: unit-of-work`), minus any this scope SKIPs or the state has
 // already completed/skipped. code-generation joins the walk (no mode filter):
-// graph order puts it last per unit because it requires all four design
+// graph order puts it last but Code Review per unit because it requires all four design
 // stages, so each unit is designed and then BUILT before the next unit begins
 // - the walk owns the build and the autonomous swarm is suppressed under
 // unit-major (see eligibleAutonomousSwarmBatches). Graph order is preserved by
@@ -24412,7 +24412,7 @@ export function soloJumpBackRefusal(
 // is stage-outer / unit-inner (all units of the current stage before the next
 // stage), this is unit-outer / stage-inner: it walks the ordered unit list
 // (Bolt DAG topo order) OUTER and the per-unit construction block (graph
-// order: the four design stages then code-generation) INNER, emitting the
+// order: the four design stages then code-generation, code-review) INNER, emitting the
 // first uncovered (stage, unit) pair with the gate suppressed. So a unit's
 // four design documents are authored consecutively and the unit is BUILT
 // before the next unit begins - the first working code lands after ONE unit's
@@ -25248,9 +25248,16 @@ function planChangeDirective(
   const usedLine = (skipped: string[]): string => {
     const from = skipped.filter((slug) => starved.from.includes(slug));
     if (starved.stages.length === 0 || from.length === 0) return "";
-    const one = starved.stages.length === 1;
-    return ` ${listed(starved.stages.map(name))} normally ${one ? "uses" : "use"} the documents from ${listed(from.map(name))}, ` +
-      `so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+    // A review stage whose code stage is skipped is skipped with it
+    // (parseStateStageSuffixes), so the line says that instead of naming it.
+    const reviews = starved.stages.filter((slug) => from.includes(reviewedStageOf(slug) ?? ""));
+    const readers = starved.stages.filter((slug) => !reviews.includes(slug));
+    const one = readers.length === 1;
+    const reads = readers.length === 0 ? "" : ` ${listed(readers.map(name))} normally ${one ? "uses" : "use"} the documents from ` +
+      `${listed(from.map(name))}, so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+    const skippedWith = reviews.map((slug) =>
+      ` ${name(slug)} is skipped with ${name(reviewedStageOf(slug) ?? "")}: it has no new code to read.`).join("");
+    return reads + skippedWith;
   };
   // Walk steps a skip for one Unit waits on: that Unit's own turn at them.
   const oneUnitOnly = (slugs: string[]): string =>

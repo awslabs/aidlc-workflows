@@ -122,17 +122,17 @@ vision note.
 ## Keep side tasks small: name the scope
 
 A plain `/aidlc <description>` has the agent propose a plan from its words, or
-offer to compose one, and `classic`, the default, runs 15 of 30 stages after setup. A bug
+offer to compose one, and `classic`, the default, runs 15 of 31 stages after setup. A bug
 report in plain words is usually proposed `bugfix`; when the agent offers to
 compose instead, the list beside the offer names `bugfix` first, and picking
 the default runs a much larger workflow. Name the scope as the first word:
 
 | The side task is... | Type | Stages |
 |---|---|---|
-| A known bug with a known fix | `/aidlc bugfix <what is broken>` | 6 / 30 |
-| A small change or a quick end-to-end try | `/aidlc express <the change>` | 7 / 30 |
+| A known bug with a known fix | `/aidlc bugfix <what is broken>` | 6 / 31 |
+| A small change or a quick end-to-end try | `/aidlc express <the change>` | 7 / 31 |
 
-`feature` runs every stage (30 / 30). It suits a production feature, not a
+`feature` runs every stage (31 / 31). It suits a production feature, not a
 side task. See [Workflow Profiles](workflow-profiles.md) for every scope.
 
 Start a side task in its own project folder, so it does not mix with the

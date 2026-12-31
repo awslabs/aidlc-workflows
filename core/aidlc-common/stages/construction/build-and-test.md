@@ -24,6 +24,8 @@ consumes:
     required: true
   - artifact: code-summary
     required: true
+  - artifact: code-review
+    required: false
   - artifact: mockups
     required: false
   - artifact: interaction-spec
@@ -34,6 +36,7 @@ consumes:
     required: false
 requires_stage:
   - code-generation
+  - code-review
 sensors:
   - required-sections
   - upstream-coverage

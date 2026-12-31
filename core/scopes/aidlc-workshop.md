@@ -43,5 +43,5 @@ the production floor.
 ## Membership
 
 Keyword triggers: `workshop`, `lab`, `training`. Initialization, the
-inception set, all of construction, and all of operation execute; the
+inception set, all of construction but Code Review, and all of operation execute; the
 ideation discovery stages are SKIP.

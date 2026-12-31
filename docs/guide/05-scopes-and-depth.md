@@ -22,15 +22,15 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Building a regulated enterprise feature that requires full audit trail, compliance review, and production-grade operations.
 
-- **Stages:** All 30
+- **Stages:** All 31
 - **Default depth:** Comprehensive
 - **Includes:** Full compliance, security, and operations stages
 
 ### feature
 
-**Use when:** Building a new feature of any size with the full 33-stage lifecycle. Select it explicitly with `--scope feature` or `/aidlc-feature`.
+**Use when:** Building a new feature of any size with the full 34-stage lifecycle. Select it explicitly with `--scope feature` or `/aidlc-feature`.
 
-- **Stages:** All 30
+- **Stages:** All 31
 - **Default depth:** Standard
 - **Includes:** All stages, standard artifact detail
 
@@ -38,15 +38,15 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Building a greenfield minimum viable product. Skips late-stage operations but retains full design and construction.
 
-- **Stages:** 20 of 30
+- **Stages:** 20 of 31
 - **Default depth:** Standard
-- **Skips:** All 7 Operation stages (deployment pipeline, environment provisioning, deployment execution, observability, incident response, performance validation, feedback) plus Market Research, Team Formation, and Approval Handoff from Ideation (10 skipped, 20 executed)
+- **Skips:** All 7 Operation stages (deployment pipeline, environment provisioning, deployment execution, observability, incident response, performance validation, feedback) plus Market Research, Team Formation, and Approval Handoff from Ideation, and Code Review (3.6) (11 skipped, 20 executed)
 
 ### poc
 
 **Use when:** Proving feasibility quickly. Skips most Ideation and Inception stages, focuses on getting to code fast.
 
-- **Stages:** 5 of 30
+- **Stages:** 5 of 31
 - **Default depth:** Minimal
 - **Skips:** Market Research, Feasibility, Team Formation, Mockups, User Stories, all Operation stages
 - **Plan approval:** Off. Once a code plan is written you see one line naming it, code generation starts, and the line says you can ask to go over the plan at any time; you can also ask to see a plan before it is built, or to be asked about every plan
@@ -55,7 +55,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Fixing a specific bug. Streamlined path through code generation and testing.
 
-- **Stages:** 6 of 30
+- **Stages:** 6 of 31
 - **Default depth:** Minimal
 - **Includes:** Deployment Pipeline and Deployment Execution so the verified fix ships
 - **Skips:** Market Research, Feasibility, Team Formation, Mockups, design and architecture stages, environment provisioning, and broader operational readiness
@@ -65,7 +65,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Cleaning up or restructuring existing code without changing functionality.
 
-- **Stages:** 7 of 30
+- **Stages:** 7 of 31
 - **Default depth:** Minimal
 - **Includes:** Functional Design plus Deployment Pipeline and Deployment Execution
 - **Skips:** Similar to bugfix — focused on code analysis, design, implementation, and deployment through the existing path
@@ -74,7 +74,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Making infrastructure changes (new environments, CDK/CloudFormation updates, cost optimization).
 
-- **Stages:** 12 of 30
+- **Stages:** 12 of 31
 - **Default depth:** Standard
 - **Skips:** User-facing stages (stories, mockups, user flows) — focuses on architecture, infrastructure, and deployment
 - **Writes the IaC in:** Code Generation, under Plan Approval, from the Infrastructure Design; Build and Test then runs the IaC checks, and Environment Provisioning applies it
@@ -83,7 +83,7 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** Responding to a CVE or security vulnerability. Fast path through security-relevant stages.
 
-- **Stages:** 7 of 30
+- **Stages:** 7 of 31
 - **Default depth:** Minimal
 - **Skips:** Market Research, Team Formation, Mockups, non-security design stages
 
@@ -91,10 +91,10 @@ Each scope's stage count below is the stages it runs after Initialization's thre
 
 **Use when:** You want v1-style ceremony: Inception and Construction, with a human approval at each stage (in Construction, per Unit when the work has Units). Conditional stages adapt to the project at runtime; Operation remains a placeholder. Stage-declared execution modes are unchanged; collaborators are off, so each stage runs with its lead agent only (`/aidlc --collaborators on` brings the support agents in).
 
-- **Stages:** 15 of 30
+- **Stages:** 15 of 31
 - **Default depth:** Standard
 - **Default test strategy:** Standard
-- **Skips:** All Ideation stages (1.1-1.7), CI Pipeline (3.7), and all Operation stages (4.1-4.7)
+- **Skips:** All Ideation stages (1.1-1.7), Code Review (3.6), CI Pipeline (3.8), and all Operation stages (4.1-4.7)
 - **Keywords:** None; selected explicitly or used as the implicit default
 - **Ceremony:** Walking skeleton and summary confirmation off. Sensors run and the learnings ritual runs. Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once); reviews of Units a swarm builds keep the stage's own class.
 
@@ -149,17 +149,17 @@ Preserve a production Standard test strategy if needed by adding
 **Use when:** Running a facilitated workshop or training lab with the established
 full Inception-through-Operation lifecycle and a lighter teaching test floor.
 
-- **Stages:** 23 of 30
+- **Stages:** 23 of 31
 - **Default depth:** Standard
 - **Default test strategy:** Minimal
-- **Skips:** All Ideation stages (1.1-1.7)
+- **Skips:** All Ideation stages (1.1-1.7) and Code Review (3.6)
 - **Keywords:** `workshop`, `lab`, and `training`
 
 ### express
 
 **Use when:** You want the lightest path from requirements through code and test to a conditional deploy tail, with no design pass or reviewer dispatch.
 
-- **Stages:** 7 of 30
+- **Stages:** 7 of 31
 - **Default depth:** Minimal
 - **Review cap:** None
 - **Includes:** Initialization, conditional Reverse Engineering, Requirements Analysis, Code Generation, Build and Test, and the conditional Deployment Pipeline, Deployment Execution, and Observability Setup stages
@@ -174,20 +174,20 @@ Authoritative data lives in the `.claude/scopes/aidlc-<name>.md` files (scope id
 
 | Scope | EXECUTE / Total | Depth | Test Strategy | Use Case |
 |-------|-----------------|-------|---------------|----------|
-| `enterprise` | 33 / 33 | Comprehensive | Comprehensive | Regulated enterprise feature, full audit trail |
-| `feature` | 33 / 33 | Standard | Standard | Full lifecycle for new features |
-| `mvp` | 23 / 33 | Standard | Standard | Greenfield, skip late operations |
-| `poc` | 8 / 33 | Minimal | Minimal | Prove feasibility fast |
-| `bugfix` | 9 / 33 | Minimal | Minimal | Fix and deploy a specific bug |
-| `refactor` | 10 / 33 | Minimal | Minimal | Clean up and deploy existing code |
-| `infra` | 15 / 33 | Standard | Standard | Infrastructure change |
-| `security-patch` | 10 / 33 | Minimal | Minimal | CVE response |
-| `classic` | 18 / 33 | Standard | Standard | V1-style Inception + Construction — the implicit default |
-| `workshop` | 26 / 33 | Standard | Minimal | Facilitated lifecycle with teaching-oriented tests |
-| `express` | 10 / 33 | Minimal | Minimal | Requirements to conditional deploy, no design or reviewers |
+| `enterprise` | 34 / 34 | Comprehensive | Comprehensive | Regulated enterprise feature, full audit trail |
+| `feature` | 34 / 34 | Standard | Standard | Full lifecycle for new features |
+| `mvp` | 23 / 34 | Standard | Standard | Greenfield, skip late operations |
+| `poc` | 8 / 34 | Minimal | Minimal | Prove feasibility fast |
+| `bugfix` | 9 / 34 | Minimal | Minimal | Fix and deploy a specific bug |
+| `refactor` | 10 / 34 | Minimal | Minimal | Clean up and deploy existing code |
+| `infra` | 15 / 34 | Standard | Standard | Infrastructure change |
+| `security-patch` | 10 / 34 | Minimal | Minimal | CVE response |
+| `classic` | 18 / 34 | Standard | Standard | V1-style Inception + Construction — the implicit default |
+| `workshop` | 26 / 34 | Standard | Minimal | Facilitated lifecycle with teaching-oriented tests |
+| `express` | 10 / 34 | Minimal | Minimal | Requirements to conditional deploy, no design or reviewers |
 | (proposed) | Varies | Varies | Varies | The agent proposes one from your freeform intent; you confirm it |
 
-Scopes differ by an order of magnitude in ceremony: `poc` runs a narrow single-pass path, while `feature` runs 30 stages after Initialization with 30 approval gates (29 of each on a new project, where Reverse Engineering is skipped) and five stages that repeat for each Unit of Work in Construction (four design stages and Code Generation). The scope confirmation line names the effective numbers - stage count, approval-gate count, and any per-unit fan-out - computed from the compiled grid and workspace scan, never estimated. Greenfield work excludes reverse engineering, and scopes that skip `units-generation` omit the per-unit clause because no Unit DAG exists. You know what you are consenting to before the workflow starts.
+Scopes differ by an order of magnitude in ceremony: `poc` runs a narrow single-pass path, while `feature` runs 31 stages after Initialization with 31 approval gates (30 of each on a new project, where Reverse Engineering is skipped) and six stages that repeat for each Unit of Work in Construction (four design stages, Code Generation and Code Review). The scope confirmation line names the effective numbers - stage count, approval-gate count, and any per-unit fan-out - computed from the compiled grid and workspace scan, never estimated. Greenfield work excludes reverse engineering, and scopes that skip `units-generation` omit the per-unit clause because no Unit DAG exists. You know what you are consenting to before the workflow starts.
 
 > **Per-project default scope:** teams can pre-set the default scope for a project by setting `AWS_AIDLC_DEFAULT_SCOPE` in `.claude/settings.json`. See [Customization § Per-Project Default Scope](13-customization.md#per-project-default-scope).
 
@@ -222,8 +222,9 @@ The routing table above gives the counts; this matrix shows exactly **which** st
 | 3.3 | NFR Design | ✓ | ✓ | ✓ |  |  |  | ✓ |  | ✓ | ✓ |  |
 | 3.4 | Infrastructure Design | ✓ | ✓ | ✓ |  |  |  | ✓ |  | ✓ | ✓ |  |
 | 3.5 | Code Generation | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| 3.6 | Build and Test | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| 3.7 | CI Pipeline | ✓ | ✓ | ✓ |  |  |  | ✓ |  |  | ✓ |  |
+| 3.6 | Code Review | ✓ | ✓ |  |  |  |  |  |  |  |  |  |
+| 3.7 | Build and Test | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| 3.8 | CI Pipeline | ✓ | ✓ | ✓ |  |  |  | ✓ |  |  | ✓ |  |
 | 4.1 | Deployment Pipeline | ✓ | ✓ |  |  | ✓ | ✓ | ✓ | ✓ |  | ✓ | ✓ |
 | 4.2 | Environment Provisioning | ✓ | ✓ |  |  |  |  | ✓ |  |  | ✓ |  |
 | 4.3 | Deployment Execution | ✓ | ✓ |  |  | ✓ | ✓ | ✓ | ✓ |  | ✓ | ✓ |
@@ -231,7 +232,7 @@ The routing table above gives the counts; this matrix shows exactly **which** st
 | 4.5 | Incident Response | ✓ | ✓ |  |  |  |  |  |  |  | ✓ |  |
 | 4.6 | Performance Validation | ✓ | ✓ |  |  |  |  |  |  |  | ✓ |  |
 | 4.7 | Feedback & Optimization | ✓ | ✓ |  |  |  |  |  |  |  | ✓ |  |
-| | **Total stages** | **33** | **33** | **23** | **8** | **9** | **10** | **15** | **10** | **18** | **26** | **10** |
+| | **Total stages** | **34** | **34** | **23** | **8** | **9** | **10** | **15** | **10** | **18** | **26** | **10** |
 <!-- END scope-stage-matrix -->
 
 A ✓ marks static scope membership — it means the stage is included in the scope's plan, not that it will unconditionally execute. CONDITIONAL stages may be skipped at runtime when their condition does not hold (for example, Reverse Engineering only runs for brownfield projects), and pending stages can be reshaped through an approved composer proposal (see [the composer](#the-adaptive-composer)). Composed (custom) scopes are not listed here — their grids live in `scope-grid.json` alongside the stock ones.
