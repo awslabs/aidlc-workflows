@@ -21162,8 +21162,12 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_FILES = new Set<string>([
   "desktop.ini",
 ]);
 // vim's first swap names (.swp, .swo, .swn, .swm) and editor `~` backups. The
-// range stops at m so a real `.swf` asset stays source.
-const SOURCE_FINGERPRINT_EDITOR_ARTIFACT_RE = /(?:\.sw[m-p]|~)$/;
+// range stops at m so a real `.swf` asset stays source. Emacs leaves two more
+// beside a file while its buffer has unsaved edits: the auto-save copy
+// `#name#` and the lock `.#name`. The lock is usually a symlink, and symlinks
+// stay bound like every other link; where Emacs can't make one it writes the
+// lock as a regular file, which this name rule leaves out.
+const SOURCE_FINGERPRINT_EDITOR_ARTIFACT_RE = /(?:\.sw[m-p]|~)$|^#.+#$|^\.#./;
 function sourceFingerprintHardExcludedFile(name: string): boolean {
   return (
     SOURCE_FINGERPRINT_HARD_EXCLUDED_FILES.has(name) ||
