@@ -9,7 +9,7 @@
 // tool's step for a refused direct call names such a file, which cmd.exe runs.
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { cleanupTestProject, createTestProject, FIXTURES_DIR, seededAuditShard, seededStateFile, seedStateFile } from "../harness/fixtures.ts";
@@ -136,19 +136,23 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     expect(step, refused.out).toBeDefined();
     const file = /--decision-args-file (\S+\.json)/.exec(step as string)?.[1] as string;
     expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
-    // cmd.exe reads the step as printed (verbatim, as the engine hands cmd.exe
-    // its own lines): the pair stays a pair, because it never reaches the
-    // command line.
+    // cmd.exe reads the step as printed, from the project, against the tree the
+    // project has installed (as t242's "runs as printed" case does), handed to
+    // cmd.exe verbatim as the engine hands it its own lines: the pair stays a
+    // pair, because it never reaches the command line.
+    cpSync(join(DIST, ".claude"), join(project, ".claude"), { recursive: true });
     const ran = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${step}"`], {
-      cwd: DIST,
+      cwd: project,
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
       encoding: "utf-8",
       env: env(project),
       windowsVerbatimArguments: true,
     });
-    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
-    expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [R] feasibility");
+    const said = `${step}\n${ran.stdout}${ran.stderr}`;
+    expect(ran.status, said).toBe(0);
+    expect(ran.stdout, said).toContain('Recorded rejected for "feasibility".');
+    expect(readFileSync(seededStateFile(project), "utf-8"), said).toContain("- [R] feasibility");
     expect(readFileSync(seededAuditShard(project), "utf-8")).toContain("costs %PATH%");
-    expect(existsSync(join(project, file))).toBe(false);
+    expect(existsSync(join(project, file)), said).toBe(false);
   });
 });
