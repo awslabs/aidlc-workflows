@@ -12,7 +12,8 @@
 // no code is let through and recorded as before, and starts nothing. What says
 // that it builds still starts the build then, and once the verdict is in such a
 // line does too. With reviews switched off the one review there is, the one the
-// person asks for, is held the same way.
+// person asks for, is held the same way. A line the guard reads whole that only
+// reads starts nothing at either time, with AI-DLC's own status on it too.
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -129,6 +130,22 @@ describe("the review of the new plan waits", () => {
       const before = plan(proj);
       await guardLetsThrough(proj, { tool: "Bash", command: line(file) });
       verdictGiven(proj, file);
+      expect(plan(proj)).toBe(before);
+    });
+  }
+
+  for (const policy of ["strict", "off"] as const) {
+    test(`Guard Policy ${policy}, a line that only reads has AI-DLC's status on it: nothing is recorded or started, then or once the verdict is in`, async () => {
+      const proj = sentBack(policy);
+      const file = reviewAsked(proj);
+      const before = plan(proj);
+      const reads = "cat src/slugify.ts; node --version; aidlc engine status";
+      await guardLetsThrough(proj, { tool: "Bash", command: reads });
+      expect(linesLetThrough(proj)).toEqual([]);
+      expect(plan(proj)).toBe(before);
+      verdictGiven(proj, file);
+      await guardLetsThrough(proj, { tool: "Bash", command: reads });
+      expect(linesLetThrough(proj)).toEqual([]);
       expect(plan(proj)).toBe(before);
     });
   }

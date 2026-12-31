@@ -1,4 +1,4 @@
-// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
+// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:certainMoves, function:exportsExecutableResolution, function:escapesOperator, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
 //
 // t264 - the deterministic PreToolUse enforcement of the §12a terminal-receipt
 // ordering (the receipt-invalidation loop's hook half; the prose half is
@@ -62,7 +62,12 @@ import {
   shellCommandVariables,
   writeTargets,
 } from "../../dist/claude/.claude/hooks/aidlc-review-freeze.ts";
-import { powerShellCommandWords } from "../../dist/claude/.claude/hooks/review-freeze-command.ts";
+import {
+  certainMoves,
+  escapesOperator,
+  exportsExecutableResolution,
+  powerShellCommandWords,
+} from "../../dist/claude/.claude/hooks/review-freeze-command.ts";
 import {
   auditBlockField,
   MESSAGE_FILL,
@@ -807,6 +812,57 @@ describe("t264 (a) judgeFreeze decision table", () => {
       `cd ${q(dir)}\u00a0 && aidlc doctor`,
     ]) {
       expect(move(command), command).toBeNull();
+    }
+  });
+
+  // The plan-approval guard follows a `cd` to the project beside a tool named by
+  // a relative path only where every move on the line is certain.
+  test("certainMoves names where every directory change on a line leads, and nothing where one is not certain", () => {
+    const root = createTestProject();
+    tempDirs.push(root);
+    const dir = join(root, "proj");
+    const src = join(dir, "src");
+    mkdirSync(src, { recursive: true });
+    mkdirSync(`${dir}\u00a0`);
+    mkdirSync(`${dir},`);
+    for (const [command, shell, moves] of [
+      ["cat a; cat b", "posix", []],
+      [`cat a; cd '${dir}' && cat b`, "posix", [dir]],
+      [`cd '${dir}'; cat a | head -3\ncd '${src}'\ncat b`, "posix", [dir, src]],
+      [`cat a; cd '${dir},'; cat b`, "posix", [`${dir},`]],
+      [`Get-Content a; Set-Location '${dir}'; pushd '${src}'; cat b`, "powershell", [dir, src]],
+      // Git Bash's own spelling of the same folder.
+      ...(process.platform === "win32"
+        ? [[`cat a; cd /${dir[0].toLowerCase()}${dir.slice(2).replaceAll("\\", "/")}; cat b`, "posix", [dir]] as const]
+        : []),
+    ] as const) {
+      expect(certainMoves(command, root, shell), command).toEqual([...moves]);
+    }
+    for (const move of [
+      "cd proj", "cd ..", "cd", "cd -", "popd", "Pop-Location", `Push-Location '${dir}'`, `pushd '${dir}'`, `env cd '${dir}'`,
+      `cd '${join(root, "missing")}'`, `cd '${dir}:'`, `2>/dev/null cd '${dir}'`, `cd '${dir}*'`, `(cd '${dir}')`, `cd '${dir}'\u00a0`,
+    ]) {
+      expect(certainMoves(`cat a; ${move}; cat b`, root), move).toBeNull();
+      expect(certainMoves(`cat a; ${move}; cd '${dir}'; cat b`, root), move).toBeNull();
+    }
+    expect(certainMoves(`Get-Content a; & { Set-Location '${dir}' }; cat b`, root, "powershell")).toBeNull();
+  });
+
+  test("exportsExecutableResolution sees a line that sets where its later commands are looked for", () => {
+    for (const command of ["export PATH=/x; a", "cat a && export FOO=1 PATH=/x", "declare -x PATH=/x; a", "typeset PATHEXT=.X; a"]) {
+      expect(exportsExecutableResolution(command), command).toBe(true);
+    }
+    for (const command of ["export FOO=PATH=/x; a", "export PATH; a", "PATH=/x a", "echo export PATH=/x", "npm test"]) {
+      expect(exportsExecutableResolution(command), command).toBe(false);
+    }
+  });
+
+  test("escapesOperator sees an escaped operator outside quotes alone", () => {
+    for (const command of [String.raw`printf x\>&1`, String.raw`printf x\<&0`, String.raw`a \| b`, String.raw`a \; b`, String.raw`echo 'a'\&'b'`]) {
+      expect(escapesOperator(command), command).toBe(true);
+    }
+    for (const command of [String.raw`grep 'a\|b' f`, String.raw`grep "a\|b" f`, String.raw`grep -v '^\.claude/\|^aidlc/' f`, String.raw`echo a\ b`, "a | b; c", String.raw`echo "\\" ; b`]) {
+      expect(escapesOperator(command), command).toBe(false);
     }
   });
 
