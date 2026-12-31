@@ -3228,7 +3228,7 @@ assistant's step on a yes beside it, in `offer_note` (`offerStep`). Where the bu
 the assistant's first write, the plan-approval guard hook prints the reason alone, since
 what it prints on a call that goes on reaches no assistant, and the offer comes with the
 next step of the engine in that chat that the assistant speaks from: once, however long the
-build ran, and not at all where they had the folder left out meanwhile. It is not made where
+build ran, and not at all while that folder stands left out. It is not made where
 the hook is handed no chat id (a helper's own call on GitHub Copilot CLI) or a helper's own id
 (Kiro CLI, Cursor), whose chat takes no step of the engine; a later build of the same work does
 not offer again, and doctor's row still has it. Doctor's row has no step beside it: it is the

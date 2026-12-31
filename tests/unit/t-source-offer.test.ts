@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { intentRepos, lastWorkspaceSourceFailure, workspaceSourceState } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { withAgentNotes } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
-import { buildOfferNames, buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
+import { buildOfferNames, buildOfferOver, buildSourceOffer, doctorSourceOffer, largestFoldersRead, planSourceOffer, unreadSource } from "../../dist/claude/.claude/tools/aidlc-source-offer.ts";
 import * as words from "../../dist/claude/.claude/tools/aidlc-source-words.ts";
 import { cleanupTestProject, createTestProject, resetAidlcEnv, seededStateFile } from "../harness/fixtures.ts";
 
@@ -368,6 +368,28 @@ describe("the lines, as each place puts them together", () => {
     }
     expect(buildOfferNames("data/cache is left out from now on: what changes in it is no longer checked or reviewed.", "data/cache")).toBe(false);
   });
+
+  // The path is read back from the line, so each line here is the one the look itself words: other words there turn these red.
+  // t-left-out-while-open has the folder most of it is in.
+  const SHAPES: [string, boolean, string, string, (root: string) => void][] = [
+    ["one large file", WINDOWS, "budget-bytes", "backup.zip", (root) => gigabytes(root, "backup.zip", 5)],
+    ["the largest folder, which is not most of it", false, "budget-entries", "b", (root) => { many(root, "a", 20); many(root, "b", 21); many(root, "c", 20); }],
+    ["a folder that cannot be read", WINDOWS || ROOT, "unreadable", "data/locked", (root) => {
+      put(root, "data/locked/a.bin");
+      chmodSync(join(root, "data/locked"), 0);
+      locked.push(join(root, "data/locked"));
+    }],
+  ];
+  for (const [shape, skipped, code, path, fill] of SHAPES) {
+    test.skipIf(skipped)(`a build's offer on ${shape} is over once the list leaves that out`, () => {
+      if (code === "budget-entries") process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = "40";
+      const root = project(fill);
+      const line = buildSourceOffer(unread(root, code)) as string;
+      expect(buildOfferOver(root)(line), line).toBe(false);
+      put(root, ".aidlc-source-paths.json", JSON.stringify({ version: 1, paths: [], exclude: [path] }));
+      expect(buildOfferOver(root)(line), line).toBe(true);
+    });
+  }
 
   test("doctor, whose row names the path before it", () => {
     expect(doctorSourceOffer(big)).toBe("If data/cache is not your code, ask the assistant in chat to leave it out.");
