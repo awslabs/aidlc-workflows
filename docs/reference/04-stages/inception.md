@@ -842,9 +842,9 @@ designs the refined mockups from the stories and requirements.
    `UX0.0.{n}` for an app-wide one every UI Unit owes, and its source: an
    answer (`[Q<n>]`), a document by its name on the documents card, a memory
    rule, or `[assumption]`. The `traceability` sensor checks at this stage's
-   gate that each ID names a story `stories.md` has. Design-system rows
-   separate where a component is observed in the code from the standard it
-   follows. When the work has screens to show, also write
+   gate that each ID names a story `stories.md` has, or is app-wide.
+   Design-system rows separate where a component is observed in the code from
+   the standard it follows. When the work has screens to show, also write
    `mockups-preview.html` (an optional output): one self-contained HTML file
    (inline CSS and SVG) showing each decided screen in each state, linked so
    the person can click through them with in-page anchors and CSS `:target`
@@ -871,7 +871,7 @@ All artifacts written to `<record>/inception/refined-mockups/`:
 | File                            | Contents                                                    |
 |---------------------------------|-------------------------------------------------------------|
 | `mockups.md`                    | Mid-to-high fidelity mockups per user story/screen          |
-| `interaction-spec.md`           | Interaction patterns, state management, transitions; one story-keyed `UX{x}.{y}.{n}` ID and source per experience decision, traced by Code Generation |
+| `interaction-spec.md`           | Interaction patterns, state management, transitions; one `UX` ID (story-keyed `UX{x}.{y}.{n}`, or app-wide `UX0.0.{n}`) and source per experience decision, traced by Code Generation |
 | `design-system-mapping.md`      | Component mapping to design system / component library       |
 | `accessibility-checklist.md`    | WCAG compliance checklist and requirements                   |
 | `mockups-preview.html`          | Optional: a self-contained, clickable preview of each decided screen in its states, when the work has screens; approved and fingerprinted with the other outputs when written |
