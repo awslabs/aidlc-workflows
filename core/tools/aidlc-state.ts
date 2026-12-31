@@ -1449,6 +1449,28 @@ function carriedDecisionArgs(rest: readonly string[]): string[] {
 // carrying on. The project selector follows the one rule every printed
 // command keeps (projectDirArgument): where cmd.exe could split the path, the
 // step says to run from the project's folder instead of printing it.
+// The skipped stages right after a stage in the plan: the gate's own "Approve,
+// and add <stage> next" choice (stage-protocol.md's approval gate) adds the
+// first of them, and its route is `next --add <slug>`, which names the report
+// that records the approval itself. The plan's own order decides, so a stage
+// in the state file reached through no stage of the graph is left out.
+function skippedAfter(pd: string, stage: string): { slug: string; name: string }[] {
+  try {
+    const lines = parseCheckboxes(readStateFile(pd));
+    const at = lines.findIndex((line) => line.slug === stage);
+    if (at < 0) return [];
+    const added: { slug: string; name: string }[] = [];
+    for (const line of lines.slice(at + 1)) {
+      if (line.state !== "skipped" && !/^SKIP\b/.test(line.suffix)) break;
+      const entry = findStageBySlug(line.slug);
+      if (entry) added.push({ slug: line.slug, name: entry.name });
+    }
+    return added;
+  } catch {
+    return [];
+  }
+}
+
 function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
   // The selector the refused call was given, as this tool parsed it (after a
   // host such as Kiro's Command Prompt rejoined its words).
@@ -1508,12 +1530,18 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
     const { when, args } = approves ? DECISION_REPORTS.approve : DECISION_REPORTS[subcommand];
     const theirWords = approves && !carried.includes("--user-input");
     const userInput = theirWords ? ["--user-input", "<their choice>"] : [];
+    // An approval that also adds a skipped stage is the gate's own choice with
+    // its own route, never a plain approval report.
+    const added = approves && !rawUnit ? skippedAfter(pd, stage) : [];
+    const addRoutes = added.map((entry) =>
+      `; if their reply also added ${entry.name}, run ${step(render(["next", "--add", entry.slug]))} instead and follow its step, ` +
+      "which names the report that records their approval").join("");
     first = {
       when,
       command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
-      ...(theirWords
-        ? { fill: ", with the option their reply picked (Approve, Accept as-is, or another approval option) in place of <their choice>; their words themselves are already on record" }
-        : {}),
+      fill: (theirWords
+        ? ", with the option their reply picked (Approve or Accept as-is) in place of <their choice>; their words themselves are already on record"
+        : "") + addRoutes,
     };
   }
   if (first !== null) {

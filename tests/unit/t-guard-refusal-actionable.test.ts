@@ -95,8 +95,9 @@ const dispatches = (argv: string[], tool?: string): boolean => {
 function engineCommand(command: string): "runs" | "does-not-run" | "not-a-command" {
   // One direct invocation: an operator, a redirection, a substitution or a
   // second command after it is not a step that runs as printed. The fill-in
-  // slots are angle-bracketed and are not redirections.
-  let plain = command;
+  // slots are angle-bracketed and are not redirections, and an operator inside
+  // a quoted value (a reason with a semicolon) is text.
+  let plain = command.replace(/'[^']*'|"[^"]*"/g, "");
   for (const slot of FILL_IN_SLOTS) plain = plain.replaceAll(slot, "");
   if (/[;&|<>`\n]|\$\(/.test(plain) && /\baidlc/.test(plain)) return "does-not-run";
   const words = command.split(/\s+/);
@@ -125,7 +126,14 @@ function contractBreaks(said: string): ContractBreak[] {
   let open = text;
   for (const slot of FILL_IN_SLOTS) open = open.replaceAll(slot, "");
   for (const slot of open.match(/<[^<>\s][^<>]*>/g) ?? []) breaks.push({ rule: "1 nothing left to fill in", detail: slot });
-  const spans = [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  // A code span runs into no word on either side: `cmd `whoami` --x` reads as
+  // two spans around a substitution, and a span the Markdown never closes is
+  // no command either. Neither is a step that runs.
+  const spanMatches = [...text.matchAll(/`([^`]+)`/g)];
+  const malformed = (text.match(/`/g) ?? []).length % 2 === 1 ||
+    spanMatches.some((m) => /\w/.test(text[m.index - 1] ?? "") || /\w/.test(text[m.index + m[0].length] ?? ""));
+  if (malformed) breaks.push({ rule: "3 an engine command this install runs", detail: "a malformed code span" });
+  const spans = spanMatches.map((m) => m[1]);
   const verdicts = spans.map((span) => [span, engineCommand(span)] as const);
   // A quoted path or term is not a way on; only an engine command or a named
   // operation or human action is.
@@ -359,6 +367,11 @@ describe("t-guard-refusal-actionable (#1593) every formal guard refusal keeps on
       expect(contractBreaks(`Run \`${command}\`.`).map((b) => b.rule), command).toContain("3 an engine command this install runs");
     }
     expect(contractBreaks("Run `bun .claude/tools/aidlc-nope.ts next`.").map((b) => b.rule)).toContain("3 an engine command this install runs");
+    // An operator inside a quoted value is text, and the command runs.
+    expect(contractBreaks("Run `bun .claude/tools/aidlc-orchestrate.ts report --stage x --result rejected --user-input 'Request Changes' --reason 'fix; then retry'`.")).toEqual([]);
+    // A substitution splits a span in two around it: a malformed span, not a step.
+    expect(contractBreaks("Run `bun .claude/tools/aidlc-orchestrate.ts next `whoami` --x`.").map((b) => b.detail)).toContain("a malformed code span");
+    expect(contractBreaks("Run `bun .claude/tools/aidlc-orchestrate.ts next").map((b) => b.detail)).toContain("a malformed code span");
     // A compound span is not one command that runs as printed.
     for (const command of [
       "bun .claude/tools/aidlc-orchestrate.ts next; rm -rf src",

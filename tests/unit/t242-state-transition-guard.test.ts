@@ -2552,6 +2552,30 @@ describe("t242 state-transition ownership guard", () => {
     )).not.toContain("orchestrate.ts report --stage");
   });
 
+  test("#1593: an approval that also adds the skipped stage after it keeps the gate's own route, never the plain report", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const statePath = seededStateFile(project);
+    writeFileSync(statePath, readFileSync(statePath, "utf-8").replace("- [ ] user-stories — EXECUTE", "- [S] user-stories — SKIP (poc scope)"), "utf-8");
+    const said = (verb: string, stage: string): string => refusalText(
+      spawnSync(process.execPath, [STATE, verb, stage, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    // The gate after Requirements Analysis offers "Approve, and add User Stories
+    // next": that choice's route is the stage's own, which records the approval itself.
+    const withAdd = said("approve", "requirements-analysis");
+    expect(withAdd).toContain(`\`${COPY_ORCHESTRATE} next --add user-stories --project-dir ${project}\``);
+    expect(withAdd).toContain("if their reply also added User Stories, run ");
+    expect(withAdd).toContain("--result approved --user-input '<their choice>'");
+    expect(unfilledSlots(withAdd)).toEqual([]);
+    // A stage with nothing skipped after it offers no such choice.
+    expect(said("approve", "feasibility")).not.toContain("--add");
+  });
+
   test("#1593: a stage skip refused through the state tool keeps the engine's skip route", () => {
     const project = createTestProject();
     projects.push(project);
@@ -2597,7 +2621,7 @@ describe("t242 state-transition ownership guard", () => {
     expect(approved).toContain(
       `report --stage feasibility --result approved --user-input '<their choice>' --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
     );
-    expect(approved).toContain("with the option their reply picked (Approve, Accept as-is, or another approval option) in place of <their choice>");
+    expect(approved).toContain("with the option their reply picked (Approve or Accept as-is) in place of <their choice>");
     expect(approved).not.toContain("--artifacts");
     expect(approved).not.toContain("--user-input Approve");
     // A gate the engine backfills for the person's approval is that approval's
