@@ -136,13 +136,15 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     expect(step, refused.out).toBeDefined();
     const file = /--decision-args-file (\S+\.json)/.exec(step as string)?.[1] as string;
     expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
-    // cmd.exe reads the step as printed: the pair stays a pair, because it never
-    // reaches the command line.
-    const ran = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${step}"`], {
+    // cmd.exe reads the step as printed (verbatim, as the engine hands cmd.exe
+    // its own lines): the pair stays a pair, because it never reaches the
+    // command line.
+    const ran = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${step}"`], {
       cwd: DIST,
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
       encoding: "utf-8",
       env: env(project),
+      windowsVerbatimArguments: true,
     });
     expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
     expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [R] feasibility");
