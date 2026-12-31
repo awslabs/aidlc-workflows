@@ -2191,7 +2191,7 @@ export function projectStateForDigest(stateContent: string): string {
   // the digest.
   for (const line of stateContent.split(/\r\n|[\n\r\u2028\u2029]/)) {
     // setOrInsertField adds Markdown separators through appendUnderHeading.
-    // Removing or projecting out its field leaves those empty lines behind.
+    // Projecting out its field leaves those empty lines behind.
     // They carry no state authority; retain every other line byte-exact, including
     // whitespace-only lines, rather than trimming potentially meaningful content.
     if (line === "") continue;

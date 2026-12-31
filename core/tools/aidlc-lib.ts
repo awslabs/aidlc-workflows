@@ -30208,12 +30208,11 @@ export function setOrInsertField(
 // otherwise. The inverse of setOrInsertField, for runtime-only fields that are
 // cleared rather than reset (e.g. the `Parked` / `Parked At Stage` markers an
 // `unpark` removes). Matches the bullet at line start and drops the whole line
-// including its trailing newline so no blank line is left behind.
+// including its trailing newline, and the blank line setOrInsertField put after
+// it, so no blank line is left behind.
 export function removeField(content: string, field: string): string {
-  const regex = new RegExp(
-    `^- \\*\\*${escapeRegex(field)}\\*\\*:[ \\t]*.*(?:\\r?\\n)?`,
-    "m"
-  );
+  const line = `^- \\*\\*${escapeRegex(field)}\\*\\*:.*`;
+  const regex = new RegExp(`(?<=\\n\\r?\\n)${line}\\r?\\n\\r?\\n|${line}(?:\\r?\\n)?`, "m");
   return content.replace(regex, "");
 }
 

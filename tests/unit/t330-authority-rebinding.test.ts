@@ -553,7 +553,7 @@ describe("t330 (2) the state digest the active directive binds to", () => {
         state = setOrInsertField(state, "## Runtime State", field, value);
         expect(stateDigest(state)).toBe(digest);
       };
-      // Repeated lifecycles accumulate separator lines in the serialized state.
+      let settled = "";
       for (let cycle = 0; cycle < 2; cycle++) {
         mirror("Active Unit", "alpha");
         mirror("Unit Stage", "code-generation");
@@ -566,13 +566,16 @@ describe("t330 (2) the state digest the active directive binds to", () => {
           state = removeField(state, field);
           expect(stateDigest(state)).toBe(digest);
         }
+        if (cycle === 0) settled = state;
       }
-      expect(state).not.toBe(idle);
+      // A second lifecycle adds no separator lines.
+      expect(state).toBe(settled);
     });
 
     test(`park invalidates authority and unpark restores it ${layout}`, () => {
       let state = initial;
       const digest = stateDigest(initial);
+      let settled = "";
       for (let cycle = 0; cycle < 2; cycle++) {
         for (const [field, value] of [
           ["Parked", "2026-09-01T11:00:00Z"],
@@ -585,8 +588,9 @@ describe("t330 (2) the state digest the active directive binds to", () => {
         expect(stateDigest(state)).not.toBe(digest);
         state = removeField(state, "Parked At Stage");
         expect(stateDigest(state)).toBe(digest);
+        if (cycle === 0) settled = state;
       }
-      expect(state).not.toBe(initial);
+      expect(state).toBe(settled);
     });
   }
 
