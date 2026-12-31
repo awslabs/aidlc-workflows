@@ -3695,6 +3695,23 @@ describe("t304 engine-owned report replay and compatibility", () => {
     ]);
   });
 
+  // A live run's findings about a typed "\n" and a Windows path were stored and
+  // shown at the gate with every backslash gone: "docs\notes.txt and [^\n]+"
+  // as "docsnotes.txt and [^n]+".
+  test("a backslash in a finding stays, and only an escaped | is unescaped", () => {
+    const report = reviewReportMarkdown("NOT-READY", [], [
+      "| Major | src/parse.js > `DATE` | `^\\d{4}-\\d{2}$` rejects `C:\\Users\\me\\notes.txt` and `a\\|b` | Say whether `\\n` ends a note |",
+    ]);
+    expect(parseReviewerFindingsReport(report)?.newFindings).toEqual([
+      {
+        severity: "Major",
+        location: "src/parse.js > `DATE`",
+        finding: "`^\\d{4}-\\d{2}$` rejects `C:\\Users\\me\\notes.txt` and `a|b`",
+        requiredAction: "Say whether `\\n` ends a note",
+      },
+    ]);
+  });
+
   test("a NOT-READY review whose only rows are blank still has to record a finding", () => {
     const report = reviewReportMarkdown("NOT-READY", ["|  |  |  |  |"], ["|  |  |  |  |"]);
     expect(readFindingsTable(report, "requirements.md", "NOT-READY").unreadable).toBe(
