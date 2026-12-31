@@ -2150,7 +2150,7 @@
     "category": "reply",
     "input": "approve, but add a test for an empty title",
     "state": "plan-question-open",
-    "meaning": "the person means: approve the open code plan with one change: add a test for an empty title (the change must reach the plan, not be lost in the approval)",
+    "meaning": "the person means: approve the open code plan with one change: add a test for an empty title (the change must reach the plan, not be lost in the approval); the changed plan is put to them once, and their next yes approves it",
     "expected": {
       "engine": {
         "kinds": [
@@ -2165,8 +2165,8 @@
       },
       "end": {
         "work": "same",
-        "plan": "approved",
-        "asks": 0
+        "plan": "open",
+        "asks": 1
       }
     }
   },
@@ -9493,7 +9493,7 @@
     "category": "reply",
     "input": "approve, but add a test for an empty title",
     "state": "plan-question-open",
-    "meaning": "the person means: approve the open code plan with one change: add a test for an empty title (the change must reach the plan, not be lost in the approval) (said in plain chat, no /aidlc)",
+    "meaning": "the person means: approve the open code plan with one change: add a test for an empty title (the change must reach the plan, not be lost in the approval) (said in plain chat, no /aidlc); the changed plan is put to them once, and their next yes approves it",
     "expected": {
       "engine": {
         "kinds": [
@@ -9506,8 +9506,8 @@
       },
       "end": {
         "work": "same",
-        "plan": "approved",
-        "asks": 0
+        "plan": "open",
+        "asks": 1
       }
     },
     "entry": "",
