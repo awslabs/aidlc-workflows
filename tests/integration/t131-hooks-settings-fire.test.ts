@@ -292,6 +292,7 @@ function makeProject(withState: boolean): string {
     "aidlc-git.ts",
     "aidlc-record-core.ts",
     "aidlc-learned-date.ts",
+    "aidlc-nuget-packages.ts",
     "aidlc-git-name.ts",
     "aidlc-unit-landing.ts",
     "aidlc-unit-holders.ts",

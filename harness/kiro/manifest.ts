@@ -28,6 +28,7 @@ const PERSONA_AGENTS = [
   "aidlc-developer-agent",
   "aidlc-product-lead-agent",
   "aidlc-architecture-reviewer-agent",
+  "aidlc-code-reviewer-agent",
   "aidlc-composer-agent",
   "aidlc-product-agent",
   "aidlc-design-agent",
@@ -244,6 +245,7 @@ const manifest: HarnessManifest = {
     { src: "agents/aidlc-developer-agent.json", dst: "agents/aidlc-developer-agent.json" },
     { src: "agents/aidlc-product-lead-agent.json", dst: "agents/aidlc-product-lead-agent.json" },
     { src: "agents/aidlc-architecture-reviewer-agent.json", dst: "agents/aidlc-architecture-reviewer-agent.json" },
+    { src: "agents/aidlc-code-reviewer-agent.json", dst: "agents/aidlc-code-reviewer-agent.json" },
     { src: "agents/aidlc-composer-agent.json", dst: "agents/aidlc-composer-agent.json" },
     // Ensemble collaborator configs (2.5.0 roster closure): lean read+shell
     // delegation targets so any stage can flip to an ensemble topology here.

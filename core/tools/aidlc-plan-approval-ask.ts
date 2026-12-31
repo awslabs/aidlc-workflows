@@ -203,6 +203,12 @@ export interface PlanApprovalAskReply {
   text: string;
   /** The person's message it came in, by its record's id. */
   messageId?: string;
+  /**
+   * How each plan of the question stood when the reply was kept, by target id:
+   * the plan an approval in it is of. Absent on a reply an earlier release kept,
+   * and for a plan that could not be read then.
+   */
+  plans?: Record<string, string>;
 }
 
 export interface PlanApprovalAskRecord {
@@ -1838,6 +1844,21 @@ export function planApprovalQuestionId(projectDir: string, _directive: PlanAppro
   }
 }
 
+// The fingerprint of a target's plan and test instructions as they stand, null
+// when the plan holds no readable Testing Contract.
+function planAsItStands(
+  projectDir: string,
+  unit: string | null,
+  authority: ReturnType<typeof resolveCodeGenerationAuthority>,
+): string | null {
+  const dir = codeGenerationRecordDir(projectDir, unit);
+  const plan = readText(join(dir, PLAN_FILE));
+  const read = readTestingContract(plan);
+  return "contract" in read
+    ? approvalFingerprint(plan, readText(join(dir, INSTRUCTIONS_FILE)), read.contract.contract_sha256, authority)
+    : null;
+}
+
 // The plan question goes on the record: QUESTION_ASKED the first time its id is
 // handed out, QUESTION_SHOWN in a chat that had not seen it or with its plans
 // changed. Record-only.
@@ -1903,18 +1924,11 @@ export function publishPlanApprovalAsk(
     const source = workspaceSourceState(projectDir);
     const targets = units.map((unit, index) => {
       const authority = authorities[index];
-      const dir = codeGenerationRecordDir(projectDir, unit);
-      const plan = readText(join(dir, PLAN_FILE));
-      const instructions = readText(join(dir, INSTRUCTIONS_FILE));
-      const read = readTestingContract(plan);
-      if (!("contract" in read)) {
+      const fingerprint = planAsItStands(projectDir, unit, authority);
+      if (fingerprint === null) {
         throw new Error(`Plan Approval for ${targetLabel(unit)} needs a valid Testing Contract before it is asked.`);
       }
-      return {
-        unit,
-        targetId: authority.targetId,
-        fingerprint: approvalFingerprint(plan, instructions, read.contract.contract_sha256, authority),
-      };
+      return { unit, targetId: authority.targetId, fingerprint };
     });
     const same = existing !== null && existing.results === undefined && existing.mode === "ask" &&
       existing.question === directive.question && existing.targets.length === targets.length &&
@@ -2239,7 +2253,18 @@ export function openPlanApprovalQuestion(
 
 type TargetApproval =
   | { ok: true; result: PlanApprovalAskResult; changed: boolean; notice?: string }
-  | { ok: false; result?: PlanApprovalAskResult; notice: string };
+  // `unseen`: not the plan their answer was about, so nothing is recorded and `next` asks about it (unseenPlanStep).
+  | { ok: false; result?: PlanApprovalAskResult; unseen?: true; notice: string };
+
+// The step behind an answer that left a changed plan out, said once and last: a
+// choice they made for another plan of the question is recorded before `next`,
+// which asks anew about every plan with no answer on record. It promises no
+// question: a setting in the same reply can make `next` build without one.
+function unseenPlanStep(waiting: Array<string | null> = []): string {
+  return waiting.length === 0
+    ? "Run next and follow the step it returns."
+    : `Record the person's choice for ${labels(waiting)} too, then run next and follow the step it returns.`;
+}
 
 // Approve one target with its files exactly as they are now. Caller holds the
 // audit lock; the receipt is written under the active-directive lock too, the
@@ -2339,6 +2364,22 @@ function approveTarget(
     ? fingerprint
     : approvalFingerprint(planAsFound, instructions, read.contract.contract_sha256, authority);
   const asked = record.targets.find((target) => target.unit === unit)?.fingerprint;
+  const changed = asked !== undefined && asked !== theirContent;
+  // Their answer is about the plan as it stood when they wrote. "Yes, fix them"
+  // is no approval of the plan the fix left; `next` shows that one and asks. A
+  // reply that does not say how it stood counts for the plan they were shown
+  // and for no other, their own edit included: nobody can tell who changed it
+  // last, so it is asked about once.
+  const replied = record.replies?.at(-1)?.plans?.[authority.targetId];
+  if (replied !== undefined ? replied !== theirContent : changed) {
+    return {
+      ok: false,
+      unseen: true,
+      notice: "AIDLC Plan Approval: the plan or its test instructions changed " +
+        `${replied !== undefined ? "after the person's last reply" : "since the question was shown"}. ` +
+        `Nothing was approved for ${targetLabel(unit)}.`,
+    };
+  }
   const questionsPath = join(dir, QUESTIONS_FILE);
   const theirLine = answerLineAsFound(
     readText(questionsPath), record.results?.find((result) => result.unit === unit)?.choice, record.mode === "editing",
@@ -2402,7 +2443,7 @@ function approveTarget(
   return {
     ok: true,
     result: { unit, choice: "approve", fingerprint },
-    changed: asked !== undefined && asked !== theirContent,
+    changed,
     ...(rendered !== null ? { notice: rendered } : {}),
   };
 }
@@ -2517,6 +2558,26 @@ export function planApprovalTakesReplies(projectDir: string): boolean {
   }
 }
 
+// How each plan of the question stands as the person's message comes in. The
+// step is the one the question stands for, under their park too. A plan that
+// cannot be read now is left out: it never holds up their turn.
+function plansAsTheyStand(
+  projectDir: string,
+  open: { marker: ActiveDirectiveMarker; record: PlanApprovalAskRecord },
+): Pick<PlanApprovalAskReply, "plans"> {
+  const issued = codeGenerationIssuance(open.marker) ?? undefined;
+  const plans: Record<string, string> = {};
+  for (const { unit, targetId } of open.record.targets) {
+    try {
+      const fingerprint = planAsItStands(projectDir, unit, resolveCodeGenerationAuthority(projectDir, { unit }, issued));
+      if (fingerprint !== null) plans[targetId] = fingerprint;
+    } catch {
+      // An approval in this reply is then read against the plan as shown (approveTarget).
+    }
+  }
+  return Object.keys(plans).length > 0 ? { plans } : {};
+}
+
 /**
  * The human-turn hook's part while the engine's Plan Approval question is
  * open, or while a park the person asked for stands over it: keep the person's
@@ -2547,6 +2608,7 @@ export function notePlanApprovalAskReply(
       {
         session: session || "unidentified-session", text: reply.slice(0, ASK_REPLY_MAX_CHARS),
         ...(messageId ? { messageId } : {}),
+        ...plansAsTheyStand(projectDir, open),
       },
     ].slice(-ASK_REPLIES_MAX);
     writePlanApprovalAsk(projectDir, { ...record, replies });
@@ -2576,7 +2638,9 @@ export function notePlanApprovalAskReply(
  * where it is, and once it keeps a reply sent since (or in the same second, as
  * records keep whole seconds) they are no longer the latest and are not kept
  * again. The same routing answer can run again after the person answered the
- * question in a later message.
+ * question in a later message. How the plans stood is read here, as `next`
+ * runs, not when they wrote: this `next` has just put the question for them on
+ * record as they stand.
  */
 export function keepRoutedPlanApprovalReply(
   projectDir: string,
@@ -2648,6 +2712,8 @@ export interface PlanApprovalAnswerResult {
   message: string;
   /** Every Unit the question asked about now has an answer. */
   complete: boolean;
+  /** Their approval was recorded for no plan: each one changed after their last reply, or needs a repair first. */
+  nothingApproved?: true;
 }
 
 /**
@@ -2700,18 +2766,32 @@ function correctReadRequestChanges(
   // The replies kept since the Request Changes are the correction's words.
   const words = record.replies?.map((reply) => reply.text).join("\n") || undefined;
   const results = record.results.filter((result) => !targets.includes(result.unit));
+  const corrected: Array<string | null> = [];
+  const unseen: string[] = [];
   for (const unit of targets) {
     const outcome = approveTarget(projectDir, record, unit, session, words, record.replies?.at(-1)?.messageId);
-    if (!outcome.ok) throw new Error(outcome.notice);
-    results.push({ ...outcome.result, read: true, turns });
+    if (outcome.ok) {
+      results.push({ ...outcome.result, read: true, turns });
+      corrected.push(unit);
+      continue;
+    }
+    if (!outcome.unseen) throw new Error(outcome.notice);
+    results.push(...earlier.filter((result) => result.unit === unit));
+    unseen.push(outcome.notice);
+  }
+  if (corrected.length === 0) {
+    return { complete: false, nothingApproved: true, message: [...unseen, unseenPlanStep()].join(" ") };
   }
   const next: PlanApprovalAskRecord = { ...record, results };
   delete next.replies;
   writePlanApprovalAsk(projectDir, next);
   return {
-    complete: true,
-    message: `Recorded "Approve Plan" for ${labels(targets)}, correcting the Request Changes recorded before, with ` +
-      "the plan as it stands now. Run next.",
+    complete: unseen.length === 0,
+    message: [
+      `Recorded "Approve Plan" for ${labels(corrected)}, correcting the Request Changes recorded before, with ` +
+        "the plan as it stands now.",
+      ...(unseen.length > 0 ? [...unseen, unseenPlanStep()] : ["Run next."]),
+    ].join(" "),
   };
 }
 
@@ -2720,7 +2800,7 @@ function correctReadRequestChanges(
  * is open: each plan still waiting for an answer, its plan and its test
  * instructions, and only once the person has replied since the question was
  * shown. An instruction given with an approval ("approve, but add a test")
- * goes into the plan, and the approval then covers the plan as it stands.
+ * goes into the plan, and `next` then asks about the changed plan.
  * Never the questions file, another plan's files, or code; empty before a
  * reply and while the person edits the files themselves.
  */
@@ -2787,6 +2867,16 @@ export function noteOpenEngineQuestion(projectDir: string, marker: { ask_type?: 
     version: 1, askType: marker.ask_type, stateSha256: marker.state_sha256, askedAt: isoTimestamp(),
   };
   writePlanApprovalRuntimeRecord(projectDir, openEngineQuestionPath(projectDir), `${JSON.stringify(record)}\n`);
+}
+
+/** When such a question of this type was last put to the person, else null. */
+export function engineQuestionPutAt(projectDir: string, askType: string): string | null {
+  try {
+    const noted = readPlanApprovalRuntimeRecord<OpenEngineQuestion>(openEngineQuestionPath(projectDir), "Open engine question");
+    return noted?.askType === askType ? noted.askedAt : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -3014,7 +3104,8 @@ export function recordPlanApprovalAnswer(
     const results: PlanApprovalAskResult[] = (record.results ?? []).filter((result) => !chosen.includes(result.unit));
     const approved: Array<string | null> = [];
     const edited: Array<string | null> = [];
-    const repairs: string[] = [];
+    const unseen: Array<string | null> = [];
+    const notices: string[] = [];
     const failures: string[] = [];
     for (const unit of chosen) {
       if (answer.choice === "request-changes") {
@@ -3029,16 +3120,27 @@ export function recordPlanApprovalAnswer(
         results.push(outcome.result);
         approved.push(unit);
         if (outcome.changed) edited.push(unit);
-        if (outcome.notice) repairs.push(outcome.notice);
+        if (outcome.notice) notices.push(outcome.notice);
       } else if (outcome.result) {
         results.push(outcome.result);
-        repairs.push(outcome.notice);
+        notices.push(outcome.notice);
+      } else if (outcome.unseen) {
+        unseen.push(unit);
+        notices.push(outcome.notice);
       } else {
         failures.push(outcome.notice);
       }
     }
-    if (failures.length > 0 && approved.length === 0 && repairs.length === 0) {
+    if (failures.length > 0 && approved.length === 0 && notices.length === 0) {
       throw new Error(failures[0]);
+    }
+    const waiting = units.filter((unit) => !unseen.includes(unit) && !results.some((result) => result.unit === unit));
+    // The question stays as it is, with their replies, until `next` shows the
+    // changed plan. Their edit turn ended with the reply: left standing, `next`
+    // would ask for that same answer again.
+    if (unseen.length > 0 && unseen.length === chosen.length) {
+      if (record.mode === "editing") writePlanApprovalAsk(projectDir, { ...record, mode: "ask" });
+      return { complete: false, nothingApproved: true, message: [...notices, unseenPlanStep(waiting)].join(" ") };
     }
     // Any answer can change once the person replies again: the turn count says
     // when it was recorded, and `read` marks the conductor's reading.
@@ -3058,9 +3160,14 @@ export function recordPlanApprovalAnswer(
           (edited.length > 0 ? `, with the plan as it stands now (${labels(edited)} changed since it was shown)` : "")
         : "Nothing was approved")
       : `Recorded "Request Changes" for ${labels(chosen)}`;
-    const rest = complete ? " Run next." : ` Record the person's choice for ${labels(units.filter((unit) =>
-      !results.some((result) => result.unit === unit)))} too, then run next.`;
-    return { complete, message: `${recorded}.${rest}${repairs.length > 0 ? ` ${repairs.join(" ")}` : ""}` };
+    const rest = waiting.length === 0 ? "Run next." : `Record the person's choice for ${labels(waiting)} too, then run next.`;
+    return {
+      complete,
+      ...(answer.choice === "approve" && approved.length === 0 ? { nothingApproved: true as const } : {}),
+      message: (unseen.length > 0
+        ? [...(approved.length > 0 ? [`${recorded}.`] : []), ...notices, unseenPlanStep(waiting)]
+        : [`${recorded}.`, rest, ...notices]).join(" "),
+    };
   });
 }
 

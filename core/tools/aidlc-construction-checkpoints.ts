@@ -1429,7 +1429,8 @@ function snapshot(
       const recorded = inCurrentForm(recordedEvidence?.get(slug));
       // Work recorded before a folder left the source stands where the files kept
       // with it show it. No whole listing of that moment is kept without a review,
-      // so a folder left out beside its manifest is compared as recorded.
+      // so a folder left out beside its manifest is compared as recorded, NuGet's
+      // packages/ apart.
       const standing = recorded && recorded.floor === floor && recorded.source !== source && source !== null
         ? approvedListingClaim(recorded, claimed) : null;
       if (recorded?.files && standing && listing && unitSourceStands(recorded.files, listing, standing, () => null)) {

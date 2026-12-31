@@ -288,9 +288,9 @@ describe("a plugin's per-Unit stage numbered after Build and Test runs with its 
     ) as Array<{ slug: string; number: string; phase: string }>;
     const number = (slug: string) => graph.find((stage) => stage.slug === slug)?.number;
     expect([number("build-and-test"), number("ci-pipeline"), number("probe-unit-check"), number("probe-intent-check")])
-      .toEqual(["3.6", "3.7", "3.8", "3.9"]);
-    expect(graph.filter((stage) => stage.phase === "construction").map((stage) => stage.slug).slice(-5))
-      .toEqual(["code-generation", "probe-unit-check", "build-and-test", "ci-pipeline", "probe-intent-check"]);
+      .toEqual(["3.7", "3.8", "3.9", "3.10"]);
+    expect(graph.filter((stage) => stage.phase === "construction").map((stage) => stage.slug).slice(-6))
+      .toEqual(["code-generation", "code-review", "probe-unit-check", "build-and-test", "ci-pipeline", "probe-intent-check"]);
 
     const lookup = (slug: string) => run(install, "aidlc-state", ["lookup", "next-stage", slug, "feature"]).out.trim();
     expect(lookup("code-generation")).toBe("probe-unit-check");

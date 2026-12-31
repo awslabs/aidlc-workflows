@@ -2279,7 +2279,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
       .readdirSync(agentDir)
       .filter((name: string) => /^aidlc-.+-agent\.json$/.test(name))
       .sort() as string[];
-    expect(workerFiles).toHaveLength(14);
+    expect(workerFiles).toHaveLength(15);
 
     for (const name of workerFiles) {
       const config = JSON.parse(
@@ -2323,7 +2323,7 @@ if (args[0] === "engine" && args[1] === "orchestrate") {
     const configs = require("node:fs").readdirSync(agentDir)
       .filter((name: string) => /^aidlc(?:-.+-agent)?\.json$/.test(name))
       .sort() as string[];
-    expect(configs).toHaveLength(15);
+    expect(configs).toHaveLength(16);
     for (const name of configs) {
       const config = JSON.parse(readFileSync(join(agentDir, name), "utf-8")) as {
         hooks: Record<string, Array<{ command: string; timeout_ms?: number }>>;

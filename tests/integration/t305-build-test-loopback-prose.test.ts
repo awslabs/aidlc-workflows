@@ -178,13 +178,13 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
     expect(mismatched).toEqual([]);
   });
 
-  test('the "### Build-and-Test failure loop-back (3.6 → 3.5)" heading exists (anchored H3)', () => {
-    expect(/^### Build-and-Test failure loop-back \(3\.6 → 3\.5\)$/m.test(LOOPBACK_PROTOCOL)).toBe(true);
+  test('the "### Build-and-Test failure loop-back (3.7 → 3.5)" heading exists (anchored H3)', () => {
+    expect(/^### Build-and-Test failure loop-back \(3\.7 → 3\.5\)$/m.test(LOOPBACK_PROTOCOL)).toBe(true);
   });
 
   test("the loop-back is its own module; the Construction halt-and-ask stays in the construction module", () => {
     expect(CONSTRUCTION_PROTOCOL).toContain("### Halt-and-ask on failure");
-    expect(CONSTRUCTION_PROTOCOL).not.toContain("### Build-and-Test failure loop-back (3.6 → 3.5)");
+    expect(CONSTRUCTION_PROTOCOL).not.toContain("### Build-and-Test failure loop-back (3.7 → 3.5)");
     expect(LOOPBACK_PROTOCOL.startsWith("# Loop-back Protocol Module\n")).toBe(true);
   });
 
@@ -263,7 +263,7 @@ describe("t305 construction protocol module — Build-and-Test failure loop-back
       "aidlc-common/protocols/stage-protocol-loopback.md";
     expect(MAIN_PROTOCOL).toContain(modulePath);
     expect(LOOPBACK_PROTOCOL).toContain(
-      "### Build-and-Test failure loop-back (3.6 → 3.5)",
+      "### Build-and-Test failure loop-back (3.7 → 3.5)",
     );
     expect(STAGE).toContain(modulePath);
     expect(CODE_GENERATION).toContain(modulePath);

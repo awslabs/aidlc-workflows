@@ -12,7 +12,7 @@
 //     and .cursor/cli.json for native meaning; the engine dirs (tools/,
 //     aidlc-common/, knowledge/, sensors/, scopes/, hooks/) are inert data to
 //     Cursor and safely share the directory.
-//   - the 14 core persona .md files in .cursor/agents/ ARE live native
+//   - the 15 core persona .md files in .cursor/agents/ ARE live native
 //     subagents: Cursor's agent frontmatter (name/description/model) is a
 //     subset of core's and unknown keys are tolerated (live-verified with the
 //     full core frontmatter incl. display_name/examples/disallowedTools).
