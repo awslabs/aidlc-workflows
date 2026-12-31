@@ -366,7 +366,7 @@ function leftOutByAidlc(at: Pick<Named, "root" | "path">, paths: readonly string
   let dir = at.root;
   for (const name of at.path.split("/")) {
     try {
-      const kind = lstatSync(join(dir, name)).isFile() ? null : leftOutAmong(readdirSync(dir))(name);
+      const kind = lstatSync(join(dir, name)).isFile() ? null : leftOutAmong(readdirSync(dir), dir)(name);
       if (kind !== null) return { name, kind };
     } catch {
       return null;

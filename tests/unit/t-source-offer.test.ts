@@ -102,9 +102,11 @@ describe("the size is the matter: the folder most of it is in", () => {
   test("what the look leaves out is not counted: tools' folders, build outputs, the list's own, AI-DLC's", () => {
     process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES = "12";
     const found = unread(project((root) => {
-      for (const dir of ["web/node_modules/x", "web/dist", "php/vendor", "svc/obj", "old", "aidlc", ".claude"]) many(root, dir, 30);
+      for (const dir of ["web/node_modules/x", "web/dist", "php/vendor", "net/packages/A.1.0", "svc/obj", "old", "aidlc", ".claude"]) many(root, dir, 30);
       put(root, ".claude/tools/data/harness.json", '{"name":"claude"}\n');
       put(root, "php/composer.json", "{}\n");
+      put(root, "net/App.sln", "\n");
+      put(root, "net/packages/A.1.0/A.1.0.nupkg", "x\n");
       put(root, "svc/Svc.csproj");
       put(root, ".aidlc-source-paths.json", '{"version":1,"exclude":["old"]}\n');
       many(root, "data", 13);

@@ -664,7 +664,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
   });
 
   test("reviewed, strict, NuGet's packages/ in it: it stays approved, and the work goes on to the next Unit", () => {
-    const project = twoUnits("strict", "advisory");
+    const project = twoUnits(BEFORE, "strict", "advisory");
     putAll(project, { "infra/main.txt": "the person's\n", ...nugetFolders("infra") });
     buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
     expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
@@ -676,7 +676,7 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
       const reviewed = how === "reviewed";
       const ours = "infra/legacy/packages/ours/readme.txt";
       const approvedBefore = (): string => {
-        const project = twoUnits(policy, reviewed ? "advisory" : "none");
+        const project = twoUnits(BEFORE, policy, reviewed ? "advisory" : "none");
         putAll(project, { "infra/main.txt": "the person's\n", ...nugetFolders("infra"), [ours]: "written by the team\n" });
         buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], reviewed);
         expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);

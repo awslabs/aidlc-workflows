@@ -380,9 +380,11 @@ describe("a folder the person wants checked again", () => {
     ["web/dist", `AI-DLC leaves a build's output out by itself. ${MADE}`],
     ["svc/obj", `AI-DLC leaves a build's output out by itself. ${MADE}`],
     ["php/vendor", `AI-DLC leaves a package manager's folder out by itself. ${MADE}`],
+    ["net/packages", `AI-DLC leaves a package manager's folder out by itself. ${MADE}`],
   ])("10b. %s, which AI-DLC leaves out by itself: it is not called checked, nor left out a second time", (folder, why) => {
     const root = project({
       "web/node_modules/x/index.js": "x\n", "web/dist/a.js": "x\n", "svc/Svc.csproj": "<x/>\n", "svc/obj/a.txt": "x\n", "php/composer.json": "{}\n", "php/vendor/a.php": "x\n",
+      "net/packages.config": "<x/>\n", "net/packages/A.1.0/a.dll": "x\n",
     });
     expect(counted(root).filter((path) => path.startsWith(`${folder}/`))).toEqual([]);
     expect(keep(root, folder).text.trim()).toBe(`${folder} is not checked: ${why}`);

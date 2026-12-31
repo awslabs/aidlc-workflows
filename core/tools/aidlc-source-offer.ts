@@ -112,7 +112,7 @@ function countIn(root: Root, largest: Largest | null, until: number): Map<string
     } catch {
       continue;
     }
-    const leftOut = leftOutAmong(here.map((entry) => entry.name));
+    const leftOut = leftOutAmong(here.map((entry) => entry.name), join(root.dir, path));
     const met = none();
     for (const entry of here) {
       if (++entries > COUNT_ENTRIES || Date.now() >= until) break;

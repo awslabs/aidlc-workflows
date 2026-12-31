@@ -13,7 +13,7 @@
 
 import { type Dirent, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { nugetPackagesFolders } from "./aidlc-nuget-packages.ts";
+import { nugetOwnsPackages, nugetPackagesFolders } from "./aidlc-nuget-packages.ts";
 
 /** An entry of .aidlc-source-paths.json as the walk reads it, whatever way it was written. */
 export function listedPath(entry: string): string {
@@ -102,14 +102,15 @@ export function handOverSourceBoundary(tables: SourceBoundary): void {
 }
 
 /**
- * Why today's walk leaves a folder out of the one that holds the entries
+ * Why today's walk leaves a folder out of `dir`, which holds the entries
  * `names`: a tool's own by its name alone, which nothing brings back; a build's
  * output, or what a package manager fills beside its manifest, which the
  * registry's `paths` can; null where it leaves it in.
  */
-export function leftOutAmong(names: readonly string[]): (name: string) => "a tool's own" | "a build's output" | "a package manager's" | null {
+export function leftOutAmong(names: readonly string[], dir: string): (name: string) => "a tool's own" | "a build's output" | "a package manager's" | null {
   const { names: always, outputs, rows, dotnetOutputs, dotnetProject } = boundary;
   const filled = new Set(names.flatMap((name) => [...rows.get(name) ?? []]));
+  if (names.includes("packages") && nugetOwnsPackages(names, dir)) filled.add("packages");
   const dotnet = names.some((name) => dotnetProject.test(name));
   return (name) => always.has(name) ? "a tool's own"
     : outputs.has(name) || (dotnet && dotnetOutputs.has(name)) ? "a build's output"
