@@ -3253,6 +3253,29 @@ describe("a Unit on the workspace's own repository", () => {
     expect(JSON.stringify(stage)).not.toContain(RUNS_AS_IT_IS);
   });
 
+  // A fix pushed to a Unit already done, and merged: git's copy of main here is from before it.
+  test("a fix merged after its Unit was done: the catch-up fetches and brings it in", () => {
+    const home = oneRepoTeams(TWO);
+    const alice = cloneOf(home.remote, "alice");
+    builtHere(alice, "refunds", "refunds.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(home.remote, "refunds", "merge");
+    builtHere(alice, "checkout-ui", "cart.ts");
+    expect(run(UNIT, ["push"], alice).status).toBe(0);
+    mergeOnHost(home.remote, "checkout-ui", "merge");
+    git(home.dir, ["fetch", "-q", "origin"]);
+    toBuildAndTest(home.dir);
+    expect(run(UNIT, ["catch-up"], home.dir).status).toBe(0);
+    writeFileSync(join(alice, "src", "cart.ts"), "export const built = \"cart, fixed\";\n");
+    const again = run(UNIT, ["push"], alice);
+    expect(again.status, again.out).toBe(0);
+    mergeOnHost(home.remote, "checkout-ui", "merge");
+    next(home.dir);
+    const caught = run(UNIT, ["catch-up"], home.dir);
+    expect(caught.status, caught.out).toBe(0);
+    expect(readFileSync(join(home.dir, "src", "cart.ts"), "utf-8")).toContain("cart, fixed");
+  });
+
   test("Run Build and Test on what is here: the stage starts with one line saying what it lacks, and the question is not put again", () => {
     const home = everyUnitMerged();
     const chat: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: "lead-build-and-test" };

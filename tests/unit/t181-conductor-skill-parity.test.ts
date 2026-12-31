@@ -1369,6 +1369,8 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       // The authored module carries every binding; a shipped tree only its own.
       const ensemble = join(tree.protocols, "stage-protocol-ensemble.md");
       expectDefers(ensemble, section(ensemble, "- **`mode: subagent`**", "\n- **`mode: "));
+      // Said with no second trade running, the chain line told the person one followed.
+      expect(read(ensemble), ensemble).not.toContain("takes a look first, then the [next trade] builds on what comes back");
       const present = ensembleBindings.filter((name) => read(ensemble).includes(`\n### ${name}\n`));
       expect(present.length, ensemble).toBe(tree.label === "core" ? ensembleBindings.length : 1);
       for (const name of present) {
@@ -1874,7 +1876,11 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     for (const rule of [
       'When a user leaves a choice to you ("up to you", "whatever you think is best", or "choose the recommended answers" for this stage), decide',
       "--on-instruction --message <id>`, with `<id>` the message of theirs that left it to you",
-      '**SAY:** "You left <the question> to me, so I chose <the choice>. Say if you want something else."',
+      "--details '<your choice>' --basis '<what each choice rests on>' --on-instruction --message <id>`",
+      '**SAY:** "You left <the question> to me, so I chose <the choice> (<its basis>). Say if you want something else."',
+      '**SAY:** "You left <Stage>\'s <N> questions to me, so I chose the recommended answers: <question: choice (basis); ...>. Say if you want any of them changed."',
+      "**A proposal shows its basis.** Each choice you make this way names what it rests on",
+      "When nothing the person or the project gave you supports it, the basis is the word **assumption**",
       '**SAY:** "Approvals are still yours: I\'ll stop at each stage for you to approve."',
       // "Do not ask me anything" beside the choice waives the summary confirmation
       // and the learnings step for the work; an isolated run reads only its own
@@ -1922,6 +1928,31 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       "Present questions as structured questions in batches, each with the trade its heading names in front of its text (Step 1; none when the heading has none;",
     ].filter((rule) => !protocol.includes(rule));
     expect(missing).toEqual([]);
+  });
+
+  test("Guide me logs recommendations per question, and seven annexes keep the recommended choice first with its mark", () => {
+    const protocol = readConductorSurface("core/aidlc-common/protocols/stage-protocol.md").replace(/\s+/g, " ");
+    expect(protocol).toContain("run one `log decision` for each question");
+    expect(protocol).toContain("add `--recommended-options` with positions within that question");
+    expect(protocol).toContain("once for the batch");
+    for (const rel of harnessQuestionAnnexes()) {
+      const annex = readConductorSurface(rel).replace(/\s+/g, " ");
+      expect(annex, rel).toContain('When a question has a recommended option, list it FIRST and append "(Recommended)" to its label');
+      // The Claude annex has no line on keeping the logged labels.
+      if (rel === "harness/claude/skills/aidlc/question-rendering.md") continue;
+      expect(annex, rel).toMatch(/keep the choice labels and order from `log decision`/);
+    }
+  });
+
+  test("on Claude Code no surface moves the recommendation off the label of the choice", () => {
+    // The hook reads the "(Recommended)" mark of the box label onto the reply row; a line that sends the
+    // recommendation to the description leaves that row with nothing to read when the box shows other words
+    // than were logged.
+    const claude = readConductorSurface("harness/claude/skills/aidlc/question-rendering.md").replace(/\s+/g, " ");
+    expect(claude).not.toMatch(/Explain any recommendation/);
+    const protocol = readConductorSurface("core/aidlc-common/protocols/stage-protocol.md").replace(/\s+/g, " ");
+    expect(protocol).not.toContain("in the option's description or beside its numbered line");
+    expect(protocol).not.toContain("Keep the choice label as logged");
   });
 
   test("a bare re-entry carries on: no surface offers the old resume menu", () => {

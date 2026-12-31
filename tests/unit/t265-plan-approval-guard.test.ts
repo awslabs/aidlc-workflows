@@ -512,6 +512,7 @@ function scratchProject(): string {
     "aidlc-subagent-inflight.ts",
     "aidlc-record-core.ts",
     "aidlc-learned-date.ts",
+    "aidlc-nuget-packages.ts",
     "aidlc-git-name.ts",
     "aidlc-unit-landing.ts",
     "aidlc-unit-holders.ts",

@@ -6,10 +6,11 @@
 
 import { expect } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { AIDLC_SRC } from "./fixtures.ts";
 import {
   codeGenerated,
   codeGeneratedAgain,
@@ -160,4 +161,94 @@ export function leadReads({ home }: Taken): string[] {
   const said = look();
   expect(look()).toEqual([]);
   return said;
+}
+
+// What the cases of the question whether to compare share (t-unit-lead-change-asked, t-unit-lead-change-reply): the
+// lead changes a shared input of which alice's copy has a change of her own.
+export const COMPARE = "unit-lead-change";
+export const OWN_RULES = THREE_RULES.replace("FR1 refunds.", "FR1 refunds, partial amounts too.");
+export const MONTHLY = THREE_RULES.replace("FR3 reports.", "FR3 monthly reports.");
+export const COMPARE_FIRST = "Compare them first (Recommended)";
+export const GO_ON = "Go on with my copy as it is";
+export const besideOf = (copy: string) => `${copy.replace(/\.md$/, "")}.from-lead.md`;
+
+export interface ChoiceShown { label: string; detail?: string; command?: string }
+
+// What the question says of her copy: that it has an edit of hers, or that it is the text her build took last.
+const OWN_CHANGE = "Your copy has a change of your own";
+const OLDER_KEPT = "Your copy is the lead's earlier text, which you kept";
+
+// The question as the maintainer worded it, for lines that are new in the lead's text.
+export function compareQuestion(lines: string[], by = "lead changed the requirements", unit = "refunds", copyIs = OWN_CHANGE): string {
+  const one = lines.length === 1;
+  return `${by}. ${copyIs}, so I left it alone. The new text is next to it, in requirements.from-lead.md, ` +
+    `and ${one ? "this line is" : "these lines are"} new there:\n\n${lines.map((line) => `"${line}"`).join("\n")}\n\n` +
+    `Do you want to compare the two before I go on with ${unit}? I would: as it stands, ${unit} is built without ${one ? "that line" : "them"}.`;
+}
+
+// The same where no line is shown: what is told in place of it, or nothing.
+export const compareCounted = (told: string, by = "lead changed the requirements", unit = "refunds"): string =>
+  `${by}. ${OWN_CHANGE}, so I left it alone. The new text is next to it, in requirements.from-lead.md.${told}\n\n` +
+  `Do you want to compare the two before I go on with ${unit}? I would: as it stands, ${unit} is built without that change.`;
+
+// The question about lines that are new while her copy is the text her build took last.
+export const compareOlder = (...lines: string[]): string => compareQuestion(lines, undefined, undefined, OLDER_KEPT);
+
+// alice's own change, on the three rules, and the question whether to send it asked before: what is asked after this is
+// about the lead's change alone.
+export function withOwnChange(taken: Taken, text = OWN_RULES): KeptText {
+  withThreeRules(taken);
+  const copy = join(taken.record, ...REQUIREMENTS.split("/"));
+  writeFileSync(copy, text);
+  expect(next(taken.alice).ask_type).toBe("unit-propose");
+  return { ...taken, copy };
+}
+
+// A chat on a host that names it to the agent's commands itself, as Claude Code, Codex, Kiro CLI and opencode do.
+export const namedChat = (session: string): NodeJS.ProcessEnv => ({ ...personsChat(session), AIDLC_SESSION_OVERRIDE_SOURCE: "payload" });
+
+// What she types in a chat, through its prompt hook, and the step the agent then takes. A reply is always said this
+// way: which chat it came from is what the hook writes.
+export function says(dir: string, session: string, words: string): void {
+  const said = hook(dir, namedChat(session), { hook_event_name: "UserPromptSubmit", session_id: session, prompt: words });
+  expect(said.status, said.out).toBe(0);
+}
+export function stepAfter(dir: string, session: string, words = "/aidlc"): Record<string, unknown> {
+  says(dir, session, words);
+  return next(dir, namedChat(session));
+}
+
+export const rowsOf = (dir: string, event: string, type: string) => readAuditShardEvents(dir)
+  .filter((row) => row.event === event && auditBlockField(row.block, "Question Type") === type);
+export const marksOf = (record: string) => readdirSync(join(record, ".aidlc-engine")).filter((name) => name.startsWith(`${COMPARE}-`)).sort();
+
+// Her pick in Claude Code's question box, as the host's hook gets it.
+export function picks(dir: string, session: string, question: string, choices: ChoiceShown[], label: string): void {
+  const envelope = {
+    cwd: dir, hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", session_id: session,
+    tool_input: { questions: [{ question, options: choices.map((choice) => ({ label: choice.label, description: choice.detail })) }] },
+    tool_response: { answers: { [question]: label } },
+  };
+  const sent = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+    cwd: dir, encoding: "utf-8", env: { ...namedChat(session), CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir }, input: JSON.stringify(envelope),
+  });
+  expect(sent.status, `${sent.stdout}${sent.stderr}`).toBe(0);
+}
+
+// The step is the question, with nothing of today's line beside it.
+export function expectAsked(step: Record<string, unknown>, question: string): void {
+  expect([step.kind, step.ask_type], JSON.stringify(step).slice(0, 600)).toEqual(["ask", COMPARE]);
+  expect(step.question).toBe(question);
+  expect(notices(step).join(" ")).not.toContain("put the new version beside it");
+}
+
+export const leftItsTime = (record: string, hook: string) => existsSync(join(record, ".aidlc-engine", "hooks-health", `${hook}.last`));
+
+// The host's hook before each command of the agent: with the hooks at work one has run between two steps.
+export function hooksRun({ alice, record }: KeptText, session = "alice-chat"): void {
+  const ran = hook(alice, namedChat(session), {
+    hook_event_name: "PreToolUse", session_id: session, tool_name: "Bash", tool_input: { command: "aidlc engine orchestrate next" },
+  });
+  expect(ran.status, ran.out).toBe(0);
+  expect(leftItsTime(record, "plan-approval-guard")).toBe(true);
 }

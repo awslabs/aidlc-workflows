@@ -142,7 +142,9 @@ function copilotBudget(): number {
   return declared as number;
 }
 
-const FIXTURE_STATE = readFileSync(STATE_FIXTURE, "utf-8");
+// The fixture predates Code Review; work started now lists it after Code Generation.
+const FIXTURE_STATE = readFileSync(STATE_FIXTURE, "utf-8")
+  .replace(/^(- \[ \] code-generation — EXECUTE\r?\n)/m, "$1- [ ] code-review — EXECUTE\n");
 const FIXTURE_STAGES = [...FIXTURE_STATE.matchAll(STAGE_LINE)].map((match) => match[1] ?? "");
 
 function shippedStages(root: string, harnessDir: string): string[] {
@@ -1194,5 +1196,30 @@ describe("t-copilot-directive-budget: building the Units in parallel hands them 
     expect(resumed.final.unit).toBe("unit-00");
     expect(resumed.final.questions_only).toBe(true);
     expect(resumed.final.wave).toBeUndefined();
+  });
+
+  test("a reply arriving between rules parts survives a long Unit history on Copilot", async () => {
+    const proj = unitProject(COPILOT_ROOT, ".aidlc", "after-inception", "off", "swarm");
+    seedAnsweredUnitQuestions(proj, "functional-design", ["alpha", "beta"]);
+    const dir = join(seededRecordDir(proj), "construction", "alpha", "functional-design");
+    writeFileSync(join(dir, "functional-design-questions.md"), "# Questions\n\n## Question 1\nWho runs it?\n\n[Answer]:\n");
+    inflateMemory(proj);
+    reply(proj, "日".repeat(7300));
+    const answer = "A, the shop owner.";
+    reply(proj, answer);
+    const engine = projectEngine(proj, ".aidlc");
+    const stdout = await orchestrate(proj, engine, ["next"]);
+    const first = JSON.parse(stdout) as Printed;
+    expect(Buffer.byteLength(stdout)).toBeLessThanOrEqual(copilotBudget());
+    expect(first.kind).toBe("load-steering");
+    expect(first.part).toBe(1);
+    const later = "B, for every month.";
+    reply(proj, later);
+    const restarted = await deliverIn(proj, ".aidlc", "functional-design", engine, ["continue", first.receipt ?? ""]);
+    expect(restarted.results[0].directive.part).toBe(1);
+    expectWholeDeliveries([restarted]);
+    expect(restarted.final.unit).toBe("alpha");
+    expect(restarted.final.questions_only).toBe(true);
+    expect(restarted.final.kept_replies).toMatchObject({ replies: [answer, later] });
   });
 });

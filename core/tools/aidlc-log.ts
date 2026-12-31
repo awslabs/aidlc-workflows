@@ -652,6 +652,7 @@ const DECISION_OPTIONS: ReadonlySet<string> = new Set([
   "--decision",
   "--decision-file",
   "--rationale",
+  "--recommended-options",
   "--exact-option-labels",
   "--question-kind",
 ]);
@@ -663,11 +664,14 @@ const DECISION_OPTIONS: ReadonlySet<string> = new Set([
 // --later-stages: their words leave the later stages' questions to the agent
 // too, so the "Use your recommendations" label records the lasting way.
 // --request-file: the answer's words in the file `next --request-file` reads.
+// --basis: what the agent's proposed choices rest on (the document, line, or
+// earlier answer behind each), kept on the record beside the answer.
 // The `config set` keys: a setting the same reply asked for, beside an Approve
 // Plan (settingsBesideDecision).
 const ANSWER_OPTIONS: ReadonlySet<string> = new Set([
   ...LOG_INTERACTION_OPTIONS, "--details", "--units", "--reason", "--park", "--on-instruction",
   "--details-file", "--on-instruction-file", "--request-file", "--ends-turn", "--later-stages",
+  "--basis", "--basis-file",
   ...CONFIG_KEYS.map((key) => `--${key}`),
 ]);
 
@@ -1239,6 +1243,7 @@ function demoteReviewHeadings(body: Buffer): { bytes: Buffer; changed: string[] 
 
 // --- Subcommand: decision ---
 // Usage: aidlc-log decision --stage <slug> (--decision <text> | --decision-file <file>) [--options <csv>]
+//   [--recommended-options <positions>]
 //   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation|artifact-reuse]
 //   [--checkpoint summary-confirmation --questions-file <path> [--unit <unit>] [--single]]
 //
@@ -1329,6 +1334,18 @@ function handleDecision(args: string[]): void {
   if (flags.checkpoint !== undefined && !DECISION_CHECKPOINTS.includes(flags.checkpoint)) {
     error(unknownCheckpointMessage(flags.checkpoint, DECISION_CHECKPOINTS));
   }
+  const positions = flags["recommended-options"];
+  let explicitRecommendations: string[] | undefined;
+  if (positions !== undefined) {
+    if (flags.checkpoint !== undefined) error("--recommended-options is for ordinary stage questions.");
+    const choices = optionsList(flags.options);
+    const indexes = positions.split(",").map(Number);
+    if (!/^[1-9]\d*(?:,[1-9]\d*)*$/.test(positions) ||
+        indexes.some((index) => !choices[index - 1])) {
+      error("--recommended-options needs comma-separated positions of offered choices, starting at 1.");
+    }
+    explicitRecommendations = choices.filter((_label, index) => indexes.includes(index + 1)).map(stripRecommendedDecorator).filter(Boolean);
+  }
   if (stageWaitsAtItsGate(flags, "decision")) return;
   refusePlainSummaryConfirmation(flags, "decision");
   const pd = resolveActiveProjectDir(projectDir, flags.stage);
@@ -1400,7 +1417,7 @@ function handleDecision(args: string[]): void {
           )
         ? "[protected exact choices]"
         : flags.options;
-    const recommended = recommendedChoices(optionsList(fields.Options));
+    const recommended = explicitRecommendations ?? recommendedChoices(optionsList(fields.Options));
     if (recommended.length > 0) fields.Recommended = optionsText(recommended);
   }
   if (flags.rationale) fields.Rationale = flags.rationale;
@@ -2104,11 +2121,13 @@ function enginePlanApprovalChoices(): readonly string[] {
 // What was recorded, when the stop the person asked for with it was not.
 const PARK_FAILED_LEAD = {
   approve: "The person's Plan Approval is recorded",
+  nothing: "Nothing was approved",
   "request-changes": "The person's change request for the plan is recorded",
   edit: "The person's choice to edit the plan files is recorded",
 } as const;
 const PARK_FAILED_SAID = {
   approve: "the plan is approved",
+  nothing: "the plan waits for their approval",
   "request-changes": "their change request is saved",
   edit: "their choice to edit the files is saved",
 } as const;
@@ -2243,7 +2262,7 @@ function answerEnginePlanApproval(
     if ("refusal" in set) error(`${set.refusal} Nothing was recorded: record their choice again without the setting.`);
     if (set.lines.length > 0) said = `Say to the person, as it is: "${set.lines.join(" ")}" `;
   }
-  let result: { message: string; complete: boolean };
+  let result: ReturnType<typeof recordPlanApprovalAnswer>;
   try {
     result = recordPlanApprovalAnswer(pd, resolveInvokingSessionId(pd) ?? "", {
       choice,
@@ -2255,6 +2274,7 @@ function answerEnginePlanApproval(
     error(`${said}${errorMessage(e)}`);
   }
   const message = `${said}${result.message}`;
+  const recorded = result.nothingApproved ? "nothing" as const : choice;
   if (flags.park === "true") {
     // The person replied to this question and asked to stop: their stop wins
     // over an autonomous grant. Loaded on demand: the state tool's module graph
@@ -2270,14 +2290,14 @@ function answerEnginePlanApproval(
       // say to go on. The whole message is replaced, since the recorded one
       // ends by naming next.
       .catch((e: unknown) => humanTurnMintAllowed()
-        ? `${PARK_FAILED_LEAD[choice]}, but the stop they asked for could not be recorded (${errorMessage(e)}). ` +
-          `Tell them in one line that ${PARK_FAILED_SAID[choice]} and that nothing more runs until they say to go on. ` +
+        ? `${PARK_FAILED_LEAD[recorded]}, but the stop they asked for could not be recorded (${errorMessage(e)}). ` +
+          `Tell them in one line that ${PARK_FAILED_SAID[recorded]} and that nothing more runs until they say to go on. ` +
           "Do not run next or start any work until they do."
         : `${message} It could not be parked (${errorMessage(e)}); run next.`)
-      .then((text) => console.log(JSON.stringify({ recorded: choice, message: text })));
+      .then((text) => console.log(JSON.stringify({ recorded, message: text })));
     return;
   }
-  console.log(JSON.stringify({ recorded: choice, message }));
+  console.log(JSON.stringify({ recorded, message }));
 }
 
 // The person's message behind the answer to the verification command or a
@@ -2434,7 +2454,10 @@ function handleAnswer(args: string[]): void {
   }
   // Text that holds shell characters arrives in a file the agent wrote, so no
   // shell (bash, PowerShell, or cmd.exe through aidlc.cmd) reads it on the way.
-  for (const [text, file] of [["details", "details-file"], ["on-instruction", "on-instruction-file"]] as const) {
+  for (const [text, file] of [
+    ["details", "details-file"], ["on-instruction", "on-instruction-file"],
+    ["basis", "basis-file"],
+  ] as const) {
     if (flags[file] === undefined) continue;
     if (flags[text] !== undefined) error(`Pass either --${text} or --${file}, not both.`);
     try {
@@ -2449,6 +2472,16 @@ function handleAnswer(args: string[]): void {
   // reply asks is the agent's reading (--ends-turn); the turn-end mark replaces
   // the engine mark, so the Stop hook lets the turn end.
   if (flags["ends-turn"] === "true") rowEndsTurn = true;
+  // What a proposed choice rests on. Context for the person reading the record;
+  // it never decides anything, so nothing is refused for lacking it.
+  const basis = flags.basis?.replace(/\s+/g, " ").trim();
+  if (flags.basis !== undefined && !basis) {
+    error("--basis needs what the choice rests on (the document, line, or earlier answer), or the word assumption.");
+  }
+  if (basis !== undefined && flags.checkpoint !== undefined) {
+    error(`--basis is for a stage question's proposed choices; --checkpoint ${flags.checkpoint} is the person's own ` +
+      "to answer. Record their reply without --basis.");
+  }
   // A stage question the person left to the agent. Checkpoints and approvals
   // stay the person's own each time, and an unattended run has nobody to hand
   // anything over. Words given with the flag (or in --on-instruction-file) are
@@ -3371,6 +3404,7 @@ function handleAnswer(args: string[]): void {
       }
       if (instruction !== "") fields[CONDUCTOR_SUMMARY_FIELD] = instruction;
     }
+    if (basis !== undefined) fields.Basis = basis;
     if (autonomousDecision) {
       // autonomous Construction: no human presence required
     } else if (humanPresenceGuardDisabled()) {
@@ -6357,6 +6391,7 @@ function logUsage(subcommand: string | undefined): string {
       "  Records a question before it is shown to the person. Required: --stage, --decision.",
       "  When a choice holds a comma, pass each choice as its own --option '<choice>' in place of --options; when one holds a $ or a backtick, write the choices one a line to <record>/.aidlc-engine/answer-text/options.txt and pass --options-file .aidlc-engine/answer-text/options.txt.",
       `  --checkpoint: ${DECISION_CHECKPOINTS.join(", ")}. An ordinary question, the learnings one included, takes none.`,
+      "  For an ordinary stage question, pass --recommended-options <positions> with comma-separated, one-based positions in the displayed choice order (for example, 1,3).",
       `  Options: ${flags(DECISION_OPTIONS)}`,
     ],
     answer: [

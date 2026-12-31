@@ -16,8 +16,8 @@
 //   - the hook keeps the person's reply, from any chat on this work; the agent
 //     reads it and records their choice (an exact pick like "1" the hook records
 //     itself, and the agent cannot overrule it);
-//   - an approval with an instruction edits the plan and approves it as it
-//     stands, with no second question; a question records nothing;
+//   - an approval with an instruction edits the plan, which is then shown and
+//     asked about once; a question records nothing;
 //   - Request Changes carries the person's words to the revision;
 //   - edit mode: after "done" the agent records the files as the person left
 //     them, or what they wrote in the questions file, and a Testing Contract the
@@ -791,9 +791,9 @@ describe("the engine asks for Plan Approval", () => {
   });
 
   // "Approve, but rename slugify to toSlug" is an approval plus an
-  // instruction: the agent makes the change in the plan, then records the
-  // approval, which covers the plan as it stands then. No second question.
-  test("an approval with an instruction: the plan is edited, then approved as it stands, with no second question", () => {
+  // instruction: the agent makes the change in the plan and runs next, which
+  // shows them the changed plan and asks once; their answer to it builds.
+  test("an approval with an instruction: the plan is edited, then shown and asked about once", () => {
     const proj = project();
     askFor(proj);
     const plan = join(stageDir(proj), "code-generation-plan.md");
@@ -807,21 +807,31 @@ describe("the engine asks for Plan Approval", () => {
     expect(guardWrite(proj, join(stageDir(proj), "code-generation-questions.md")).code).toBe(0);
     expect(guardWrite(proj, join(proj, "src", "slugify.ts")).code).toBe(2);
     writePlan(proj, "- [ ] Step 2: rename slugify to toSlug\n");
-    const recorded = answer(proj, "Approve Plan");
-    expect(recorded.code, recorded.message).toBe(0);
-    expect(recorded.message).toContain("changed since it was shown");
+    const asked = next(proj);
+    expect(asked.ask_type, JSON.stringify(asked)).toBe("plan-approval");
+    expect(evaluateCodeGenerationApproval(proj, { unit: null }).ok).toBe(false);
+    replyAndRecord(proj, "approve", "Approve Plan");
     expect(evaluateCodeGenerationApproval(proj, { unit: null }).ok).toBe(true);
-    expect(auditText(proj)).toContain("**Person Reply**: approve, but rename slugify to toSlug");
+    expect(auditText(proj)).toContain("**Person Reply**: approve\n");
+    expect(auditText(proj)).not.toContain("**Person Reply**: approve, but rename slugify to toSlug");
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  test("an approval with an instruction and a stop: edited, approved, and parked", () => {
+  // Their stop holds though the approval waits for the changed plan, which is
+  // asked about when they pick the work up.
+  test("an approval with an instruction and a stop: edited and parked, and the changed plan is asked about at the resume", () => {
     const proj = project();
     askFor(proj);
     reply(proj, "approve, but rename slugify to toSlug, and let's stop for today");
     writePlan(proj, "- [ ] Step 2: rename slugify to toSlug\n");
     expect(answer(proj, "Approve Plan", ["--park"]).message).toContain("The workflow is parked");
+    expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
     expect(next(proj).kind).toBe("parked");
+    const unpark = spawnSync(BUN, [STATE, "unpark", "--project-dir", proj], { encoding: "utf-8" });
+    expect(unpark.status, unpark.stderr).toBe(0);
+    expect(next(proj).ask_type).toBe("plan-approval");
+    replyAndRecord(proj, "approve", "Approve Plan");
+    expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
   // #4065: the plan question shown in Portuguese or Japanese is answered by

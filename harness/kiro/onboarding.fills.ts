@@ -21,7 +21,7 @@ This project uses AI-DLC (AI-Driven Development Life Cycle) for structured devel
 
     prereq_bullets_tail: "",
 
-    agents_note: `On Kiro the \`/aidlc\` session runs from \`agents/aidlc.json\`; all 14 expert roles have JSON configs, and the four delegated stages (2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent), reviewer passes, and composer requests run through the Kiro \`subagent\` tool, while inline-stage personas are adopted in-context.`,
+    agents_note: `On Kiro the \`/aidlc\` session runs from \`agents/aidlc.json\`; all 15 expert roles have JSON configs, and the four delegated stages (2.1 pipeline, 2.2 subagent, 2.4 mob, 3.5 subagent), reviewer passes, and composer requests run through the Kiro \`subagent\` tool, while inline-stage personas are adopted in-context.`,
 
     structure_extra: "",
 
@@ -33,7 +33,7 @@ This is the same AI-DLC core that ships to every harness: the same ordered steps
 - There is **no statusline** and **no welcome message**; use \`/aidlc --status\` and the progress lines at gates.
 - Construction swarm runs as **subagent fan-out only** (\`AIDLC_USE_SWARM=1\` is a loud no-op).
 - Session-end and pre-compaction audit events (\`SESSION_ENDED\`, \`SESSION_COMPACTED\`) are not emitted — Kiro has no hooks for those moments.
-- **MCP servers**: five ship in \`.kiro/settings/mcp.json\`, all disabled by default. Flip \`"disabled": false\` on each server you want to enable. Context7 is keyless on Kiro because Kiro sends configured HTTP header values verbatim instead of expanding environment placeholders. AI-DLC's own chat and its 14 delegated personas get every server in this file and in your \`~/.kiro/settings/mcp.json\` as of the last time config ran, and each call asks you first; a server you add later reaches them after you run config again. On Kiro CLI's v3 engine a persona gets every server in those files without a config run, from its second step.
+- **MCP servers**: five ship in \`.kiro/settings/mcp.json\`, all disabled by default. Flip \`"disabled": false\` on each server you want to enable. Context7 is keyless on Kiro because Kiro sends configured HTTP header values verbatim instead of expanding environment placeholders. AI-DLC's own chat and its 15 delegated personas get every server in this file and in your \`~/.kiro/settings/mcp.json\` as of the last time config ran, and each call asks you first; a server you add later reaches them after you run config again. On Kiro CLI's v3 engine a persona gets every server in those files without a config run, from its second step.
 - A workflow's \`aidlc/\` workspace tree is harness-neutral: a project can move between Claude Code and Kiro CLI installs (supported but untested — if you do this, refresh each harness tree with \`{{INVOKE}} config --harness <name>\` (\`claude\`, \`kiro-v2\`), which a copied install may need to run with \`--download\` or \`--from\`; when the trees are on different releases, \`{{INVOKE}} doctor\` names the commands that bring them level).
 
 The Kiro-specific guide (install, what differs, the live journey test) is the Kiro CLI (V2) section of the Kiro guide, \`docs/guide/harnesses/kiro.md#kiro-cli-v2\`.

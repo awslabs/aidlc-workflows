@@ -37,6 +37,7 @@ import { buildStartListing, keepParkListing, remoteBranchCopies, unitSourceManif
 import {
   approvalDispositionField,
   findingNeverShown,
+  keepLeftOpenLine,
   LaterStageFindingRejection,
   NamedFindingRefusal,
   type NamedFindings,
@@ -314,8 +315,9 @@ import {
   resolveAuditProjectPath,
   swarmWorkerWorktreeMeta,
   UNIT_NAME_PLACEHOLDER,
+  effectivePlanAction,
 } from "./aidlc-lib.js";
-import { chatTookStepHere, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
+import { chatTookStepHere, reviewStageOf, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import { projectDirArgument } from "./aidlc-recorded-switches.ts";
 import { decisionFileFor } from "./aidlc-decision-file.ts";
@@ -3010,7 +3012,7 @@ function handlePark(args: string[]): void {
 // on record. With the hooks running, every chat's message is, the grant's
 // included. A row naming no chat counts as this chat's, as personTurnStands
 // reads it, and a chat the engine cannot name proves nothing.
-function noMessageOfThisChat(pd: string): boolean {
+export function noMessageOfThisChat(pd: string): boolean {
   try {
     const chat = resolveInvokingSessionId(pd);
     if (chat === null) return false;
@@ -3594,12 +3596,15 @@ function handleUnit(args: string[]): void {
     }
     content = setField(content, "Last Updated", timestamp);
     writeStateFile(pd, content);
+    // Under Continue automatically nobody is asked about what its last review left open: the person reads it once.
+    const unsaid = action === "complete" ? keepLeftOpenLine(pd, content, stage, [unit], stateSessionOverride ?? null) : [];
     printLine(JSON.stringify({
       emitted: eventType,
       stage: slug,
       unit,
       timestamp,
       ...(waveMode ? { wave: true } : {}),
+      ...(unsaid.length > 0 ? { change_notices: unsaid } : {}),
     }));
   });
 }
@@ -3803,7 +3808,7 @@ function handleCount(args: string[]): void {
 //
 // The state machine's transitions were purely ceremonial: approve/advance
 // marked a stage [x] without verifying ANY work landed on disk, so an agent
-// could rubber-stamp all 33 stages (gate-start->approve, or pure advance) with
+// could rubber-stamp all 34 stages (gate-start->approve, or pure advance) with
 // zero artifacts. This guard makes a forward stage-completion CONTINGENT on
 // evidence of work - the same principle the swarm referee already applies at
 // the merge gate (aidlc-swarm.ts finalize is authoritative, so a red unit
@@ -9945,6 +9950,13 @@ function handleSkip(args: string[]): void {
     try {
       const name = isPersonAskedSkipReason(reason) ? personGitNameField(pd) : {};
       emitAudit(pd, "UNIT_SKIPPED", unitSkippedFields(pd, slug, unit, reason, checkpoints, claimAttemptFields(pd, unit), name));
+      // The Unit's review of that code has nothing to read: it is skipped with
+      // it. Its own row, because the Unit walk reads each step's rows, not the
+      // derived skip unitSkippedUnits gives.
+      const review = reviewStageOf(slug);
+      if (review !== null && effectivePlanAction(review, getField(content, "Scope")?.trim() ?? "", content) === "EXECUTE") {
+        emitAudit(pd, "UNIT_SKIPPED", unitSkippedFields(pd, review, unit, reason, checkpoints, claimAttemptFields(pd, unit), name));
+      }
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
     }

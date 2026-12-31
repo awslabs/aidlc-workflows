@@ -25,7 +25,7 @@ describe("Kiro CLI's persona agents carry their tools on the 3.0 engine", () => 
     .sort();
 
   test("every persona with an agent JSON declares the Kiro IDE row's tools in its .md", () => {
-    expect(personas.length).toBe(14);
+    expect(personas.length).toBe(15);
     for (const file of personas) {
       expect(toolsOf(join(KIRO_IDE, file)), `kiro-ide ${file}`).toBe(`["read", "write", "shell"]`);
       expect(toolsOf(join(KIRO, file)), `kiro ${file}`).toBe(toolsOf(join(KIRO_IDE, file)));

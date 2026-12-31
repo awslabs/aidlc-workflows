@@ -93,6 +93,7 @@ const ALL_SLUGS = [
   "nfr-design",
   "infrastructure-design",
   "code-generation",
+  "code-review",
   "build-and-test",
   "ci-pipeline",
   "deployment-pipeline",
@@ -278,7 +279,7 @@ describe("t202 gate next-stage name (issue: approval option always said Code Gen
   // walks over the following plan-SKIP row to the next EXECUTE stage.
   test("5: an active plan-SKIP cursor self-recovers without executing an ALWAYS stage", () => {
     const proj = seedProject("code-generation", {
-      planSkipped: ["code-generation", "build-and-test"],
+      planSkipped: ["code-generation", "code-review", "build-and-test"],
     });
 
     const recovery = runNext(proj);
@@ -295,6 +296,7 @@ describe("t202 gate next-stage name (issue: approval option always said Code Gen
 
     const state = readFileSync(seededStateFile(proj), "utf-8");
     expect(state).toContain(`- [S] code-generation ${SEP} SKIP`);
+    expect(state).toContain(`- [ ] code-review ${SEP} SKIP`);
     expect(state).toContain(`- [ ] build-and-test ${SEP} SKIP`);
     expect(state).toContain("- **Current Stage**: ci-pipeline");
 

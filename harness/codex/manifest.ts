@@ -2,7 +2,7 @@
 //
 // Projects core/ into dist/codex/.codex/ (rules prose -> aidlc-rules, D-10)
 // and defers native shell surfaces to emit.ts (config.toml, hooks.json,
-// trust-seed, 14 agent TOMLs, the .agents/skills/ tree). Onboarding uses the
+// trust-seed, 15 agent TOMLs, the .agents/skills/ tree). Onboarding uses the
 // shared renderer.
 //
 // Codex specifics vs Claude/Kiro:

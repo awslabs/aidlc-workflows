@@ -233,7 +233,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
 
   test("5: persona files are native-subagent-safe - no model pins, no tier leak", () => {
     const agents = readdirSync(join(ENGINE, "agents")).filter((f) => f.endsWith("-agent.md"));
-    expect(agents.length).toBe(14);
+    expect(agents.length).toBe(15);
     for (const f of agents) {
       const raw = readFileSync(join(ENGINE, "agents", f), "utf-8");
       const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";

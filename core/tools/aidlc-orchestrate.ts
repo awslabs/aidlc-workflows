@@ -616,7 +616,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -644,6 +644,9 @@ import {
   otherBuildsTurnedDown,
   amendAskName,
   buildClaimNotes,
+  leadChangeAskName,
+  leadChangesOverKept,
+  quotedLine,
   reopenTurnedDownBuild,
   quotedWhole,
   turnedDownFeedback,
@@ -731,6 +734,7 @@ import {
   proposalRevision,
   proposeAskName,
   waitingChangeOntoNewerNote,
+  takesBack,
   newsNotTakenIn,
   refreshHomeClaims,
   refreshListedHome,
@@ -1019,6 +1023,7 @@ import {
   noGitLineSaid,
   writeNoGitLineSaid,
   legacyPlanApprovalOffNotice,
+  engineQuestionPutAt,
   noteOpenEngineQuestion,
   openEngineQuestion,
   openPlanApprovalQuestion,
@@ -1079,6 +1084,7 @@ import {
   findingsInSentence,
   guardPreflight as stateGuardPreflight,
   leftOutNotice,
+  noMessageOfThisChat,
   parkWorkflow,
   runStateCommand,
   practicesRulesToAdd,
@@ -1111,7 +1117,7 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -2628,6 +2634,11 @@ function prepareEmission(directive: Directive): PreparedEmission {
     }
   }
   transported = withPickUpLine(transported);
+  // A person who comes back in a new chat reads once more what the reviews left open where Construction went on by itself.
+  if (
+    engineProjectDir && engineSessionId && !isReadOnlyEngineProbe() && !isRouteCheckProbe() &&
+    (transported.kind === "run-stage" || transported.kind === "ask" || transported.kind === "invoke-swarm")
+  ) keepLeftOpenLineAtPickUp(engineProjectDir, engineSessionId);
   transported = withPhaseRulesAddedLine(transported);
   transported = withRecordConflictLine(transported);
   // Again for what was added after transport (a rebind notice).
@@ -4787,6 +4798,9 @@ function scopeConfirmAskDirective(
   const confirmCommand = `${tool} next --scope ${scopeArg(proposedScope)} --request ${stored.id}${carried}${stages.plan}`;
   const composeCommand = `${tool} next compose --request ${stored.id}${carried}${stages.tailored}`;
   const scopes = scopeCommands(`${tool} next`, stored.id, carried, projectDir, declaredType, stages);
+  // The plan question for a ready-made plan carries the named document as the
+  // tailored plan's offer does (namedDocumentNote).
+  const document = namedDocumentNote(intentText, projectDir);
   return {
     kind: "ask",
     ask_type: "scope-confirm",
@@ -4794,6 +4808,7 @@ function scopeConfirmAskDirective(
     question,
     // The stored request's id is its question's id.
     question_id: stored.id,
+    ...(document === null ? {} : { document_note: document }),
     proposed_scope: proposedScope,
     confirm_command: confirmCommand,
     compose_command: composeCommand,
@@ -4831,8 +4846,11 @@ function scopeConfirmAskDirective(
 // person: the agent asks them before onboarding something they may have named
 // for another reason. A file name is letters and digits of any script
 // (docs/Вимоги.docx, docs/需求.pdf), including accents stored as combining
-// marks (\p{M}).
-const NAMED_DOCUMENT = /(?:^|[\s"'`(<])([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx|xlsx))(?=$|[\s"'`)>,;])/giu;
+// marks (\p{M}). The name may end the sentence ("... described in
+// docs/brief.pdf.", "?", "!", ":") and may be a host's file mention
+// ("@docs/brief.pdf"): neither mark is part of the name.
+const NAMED_DOCUMENT =
+  /(?:^|[\s"'`(<])@?([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx|xlsx))(?=$|[\s"'`)>,;]|[.?!:](?:$|[\s"'`)>]))/giu;
 
 function onboardableDocument(raw: string, projectDir: string): string | null {
   for (const match of raw.matchAll(NAMED_DOCUMENT)) {
@@ -9505,6 +9523,12 @@ function planProposalDirective(
       "a different plan, or a tailored one) with its answers; show it as given. When no ready-made plan fits, run " +
       `\`${next} --propose compose --request ${question.id}\` instead. Create nothing yourself. Plans: ${planChoicesLine(pd, flags.projectType)}`,
   );
+  // The agent reads the request here to propose a plan, so a document the
+  // request names is offered here first: with no note at this step a live run
+  // read docs/brief.docx with `unzip` and `textutil`, the person met a
+  // permission prompt, and the document never reached the knowledge base.
+  const document = namedDocumentNote(description, pd);
+  if (document !== null) step.document_note = document;
   return finished === undefined ? step : saysWaitingLines(step);
 }
 
@@ -11290,8 +11314,13 @@ function planEndsOwed(pd: string): AskDirective | null {
 // What the home said about this checkout's Unit build, each note said once with the step, and a look's miss each time
 // (on Claude Code's interactive CLI, under the call that looked).
 function sayBuildNotes(pd: string, state: string | null): void {
-  for (const note of state ? buildClaimNotes(pd, state, engineSessionId) : []) {
+  const notes = state ? buildClaimNotes(pd, state, engineSessionId) : [];
+  // Read after the notes, which take in what came: a change of the lead's that is in the copy already has no line.
+  const over = notes.some((note) => typeof note !== "string" && note.asks !== undefined)
+    ? leadChangesOverKept(pd, state!).map((change) => change.input) : [];
+  for (const note of notes) {
     if (typeof note === "string") sayWithStepOnce(pd, note);
+    else if (note.asks !== undefined && !over.includes(note.asks)) continue;
     // Kept for the reply the person reads, where the chat can keep it; else with this step.
     else if (note.reply === true && keptForReply(pd, [note.line]).length === 0) continue;
     else if (note.look === true && !lookShownByTheHook(pd, note.line)) sayWithItsLook(note.line);
@@ -11851,6 +11880,72 @@ function unitCloneAsk(projectDir: string, stateContent: string): AskDirective | 
   if (engineAskMark(projectDir, askName) !== null) return null;
   noteEngineAskMark(projectDir, askName);
   return { kind: "ask", ask_type: "unit-clone", response_route: "command", question: offer.question, choices: offer.choices };
+}
+
+// The lead changed a shared input and the team's copy was kept as it is: whether to compare the two before
+// the build goes on, once for each version of the lead's. It is the step until a reply, or until none can be noted.
+// Then the build goes on with the copy as it is, and one line says so while the change is not in it.
+// Not once the build is pushed and finished (one taken back to a stage is built again), nor in a run nobody attends.
+function unitLeadChangeAsk(projectDir: string, stateContent: string): AskDirective | null {
+  const changes = leadChangesOverKept(projectDir, stateContent);
+  if (changes.length === 0 || process.env.AIDLC_UNATTENDED === "1" || takeAside(projectDir, stateContent) ||
+    (getField(stateContent, UNIT_PUSH_FIELD)?.trim() === "pushed" && workflowFinished(stateContent, getField(stateContent, "Scope") ?? ""))) return null;
+  const unit = unitBuildOf(stateContent)?.unit ?? "";
+  const shown = (path: string): string => toPosix(relative(projectDir, path));
+  const looksOnly = isReadOnlyEngineProbe();
+  for (const { input, version, text, change, missing, older, by: whoChanged, copy, beside } of changes) {
+    const askName = leadChangeAskName(input, version);
+    const mark = engineAskMark(projectDir, askName);
+    // A look that only reads puts no question, and gets one that was put until the step that goes on: the Stop hook
+    // would else send the agent on while the two are still compared.
+    if (looksOnly && mark === null) continue;
+    if (!looksOnly && mark !== null &&
+      (engineAskAnswered(projectDir, mark, "unit-lead-change") || engineAskUnheard(projectDir, mark, "unit-lead-change"))) {
+      if (existsSync(beside)) {
+        sayWithStepOnce(projectDir, `I'm building ${unit} from your copy as it is. The new text is next to it, at ${shown(beside)}.`, askName);
+      }
+      noteEngineAskMark(projectDir, leadChangeAskName(input, version, "-said"));
+      continue;
+    }
+    const by = whoChanged();
+    if (!looksOnly) {
+      noteEngineAskMark(projectDir, askName);
+      // The question names this file, so it holds what the question says.
+      if (!existsSync(beside) || readFileSync(beside, "utf-8") !== text) writeFileSync(beside, text, "utf-8");
+    }
+    // Every step says the line of such a change (sayBuildNotes); this one puts the question instead of its own.
+    settledNotices = settledNotices.filter((line) => !line.includes(`, at ${shown(beside)}: `));
+    // One or two new lines are shown; a longer change, or one that takes lines out, is counted.
+    const quoted = change === null || change.takenOut > 0 || change.changed > 2 ? [] : missing.map(quotedLine);
+    const lines = quoted.includes(null) ? [] : quoted;
+    const count = change === null ? 0 : change.changed;
+    const counted = `${count} line${count === 1 ? "" : "s"}`;
+    const told = change === null ? ""
+      : change.takenOut === count ? (by === null ? ` ${counted} ${count === 1 ? "was" : "were"} taken out.` : ` ${by} took ${counted} out.`)
+      : ` ${by === null ? `${counted} changed` : `${by} changed ${counted}`}${change.takenOut > 0 ? `, ${change.takenOut} of them taken out` : ""}.`;
+    const without = `${unit} is built without ${lines.length === 0 ? "that change" : lines.length === 1 ? "that line" : "them"}`;
+    return {
+      kind: "ask",
+      ask_type: "unit-lead-change",
+      response_route: "command",
+      question: `${by === null ? `The ${inputName(input)} changed` : `${by} changed the ${inputName(input)}`}. ` +
+        `${older ? "Your copy is the lead's earlier text, which you kept" : "Your copy has a change of your own"}, so I left it alone. ` +
+        `The new text is next to it, in ${basename(beside)}` +
+        `${lines.length === 0 ? `.${told}` : `, and ${lines.length === 1 ? "this line is" : "these lines are"} new there:\n\n${lines.join("\n")}`}\n\n` +
+        `Do you want to compare the two before I go on with ${unit}? I would: as it stands, ${without}.`,
+      choices: [
+        {
+          label: "Compare them first (Recommended)",
+          detail: `I show you where the two differ and what that means for ${unit}, and you say what your copy should have.`,
+        },
+        { label: "Go on with my copy as it is", detail: `${without}, and the lead is told once you push.` },
+      ],
+      unit,
+      copy_file: shown(copy),
+      lead_file: shown(beside),
+    };
+  }
+  return null;
 }
 
 function unitProposeAsk(projectDir: string, stateContent: string): AskDirective | null {
@@ -17046,6 +17141,13 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     emit(leadAddress);
     return;
   }
+  // A change of the lead's their copy stands over. Only at a plain step of work that is not paused: it waits for a
+  // reply, and what the person asks for by a flag (a jump, a setting, a resume of paused work) does not wait for it.
+  const compare = stateContent !== null && plainNext && !parkedWhereItStands(stateContent) ? unitLeadChangeAsk(pd, stateContent) : null;
+  if (compare) {
+    emit(compare);
+    return;
+  }
   // A copy the team changed is theirs to send home, offered once per its text.
   const propose = stateContent !== null && !isReadOnlyEngineProbe() ? unitProposeAsk(pd, stateContent) : null;
   if (propose) {
@@ -21092,10 +21194,10 @@ function settleBookkeepingGate(
 
 // The in-scope, not-yet-settled per-unit Construction stages, in GRAPH order.
 // This is the unit-major walk's inner list: functional-design,
-// nfr-requirements, nfr-design, infrastructure-design, code-generation (each
-// `for_each: unit-of-work`), minus any this scope SKIPs or the state has
+// nfr-requirements, nfr-design, infrastructure-design, code-generation, code-review
+// (each `for_each: unit-of-work`), minus any this scope SKIPs or the state has
 // already completed/skipped. code-generation joins the walk (no mode filter):
-// graph order puts it last per unit because it requires all four design
+// graph order puts it last but Code Review per unit because it requires all four design
 // stages, so each unit is designed and then BUILT before the next unit begins
 // - the walk owns the build and the autonomous swarm is suppressed under
 // unit-major (see eligibleAutonomousSwarmBatches). Graph order is preserved by
@@ -21607,11 +21709,14 @@ function proposalsWaiting(claim: UnitClaimView | undefined): NonNullable<UnitCla
 
 // A team's proposed change asked of the plan's owner, the question's and the board's offer's one sentence: their words,
 // quoted whole on one line (quotedWhole: a record is written by anyone who can push to it), and where their version is
-// (`at`), where there is one.
-function amendQuestion(claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
+// (`at`), where there is one. An earlier text sent over a newer one is said to be that (takesBack): the lead else approves
+// what reads like any other change, and takes one of their own back for every Unit.
+function amendQuestion(projectDir: string, claim: UnitClaimView, entry: NonNullable<UnitClaimView["payload"]["proposals"]>[number], at: string | null): string {
   const words = quotedWhole(entry.words);
   return `${builderOf(claim)} proposes a change to the ${inputName(entry.input)} for ${claim.unit}` +
     `${words === null ? "" : ` (${words})`}.${at !== null ? ` Their version is at ${at}.` : ""} ` +
+    (takesBack(projectDir, claim, entry) ? `${at !== null ? "It" : "Their version"} is an earlier text of the ${inputName(entry.input)}, chosen over a newer one: ` +
+      "it takes back what the newer one changed. " : "") +
     "Approve it for every Unit that uses it, or turn it down?";
 }
 
@@ -21621,7 +21726,7 @@ function amendOffer(projectDir: string, claim: UnitClaimView, entry: NonNullable
   const amend = `${aidlcToolInvocation("unit")} amend ${shellArg(claim.unit)} --input ${shellArg(entry.input)} --answer`;
   const reply = `--proposal ${proposalRevision(projectDir, claim, entry)} ${unitWordsArg("amend", claim.unit)}`;
   return {
-    question: amendQuestion(claim, entry, proposedTextHere(projectDir, claim, entry.input)),
+    question: amendQuestion(projectDir, claim, entry, proposedTextHere(projectDir, claim, entry.input)),
     choices: [
       { label: "Approve it", command: `${amend} approve ${reply}` },
       { label: "Turn it down", command: `${amend} reject ${reply}` },
@@ -21726,7 +21831,7 @@ function waitingChangeAsk(projectDir: string, overview: UnitClaimOverview | null
       kind: "ask",
       ask_type: "unit-amend",
       response_route: "command",
-      question: amendQuestion(proposal.claim, proposal.entry, at),
+      question: amendQuestion(projectDir, proposal.claim, proposal.entry, at),
       choices: [
         { label: "Approve it", detail: "Your copy changes, and the plan gets it for every Unit that uses it." },
         { label: "Not now", detail: "It waits for your answer." },
@@ -21754,6 +21859,18 @@ function engineAskAnswered(projectDir: string, mark: AuditMark, askType: string)
   } catch {
     return false;
   }
+}
+
+// No reply to an engine question can have been noted since it was last put, by what the hooks leave: none of them ran;
+// or the agent's turn ended and no turn is on the record since; or none of this chat's messages is on it. Not so while
+// the hooks are at work: one runs before each command of the agent, and each message of the person leaves a row. Where
+// a question of another kind was put since, the time this one was first put stands in, which can only ask once more.
+function engineAskUnheard(projectDir: string, mark: AuditMark, askType: string): boolean {
+  const put = engineQuestionPutAt(projectDir, askType) ?? mark.at ?? "";
+  const ran = hookLiveness(projectDir, []).heartbeatEntries.filter((entry) => entry.slice(entry.lastIndexOf(" ") + 1) >= put);
+  return ran.length === 0 || noMessageOfThisChat(projectDir) ||
+    (ran.some((entry) => entry.startsWith("continue-workflow ")) && !readAuditShardEvents(projectDir).some((row) =>
+      (row.event === "HUMAN_TURN" || row.event === "HOST_TURN") && row.timestamp >= put));
 }
 
 // The teams' Units as a team home has them now: the claims (fetched once per
@@ -24304,7 +24421,7 @@ export function soloJumpBackRefusal(
 // is stage-outer / unit-inner (all units of the current stage before the next
 // stage), this is unit-outer / stage-inner: it walks the ordered unit list
 // (Bolt DAG topo order) OUTER and the per-unit construction block (graph
-// order: the four design stages then code-generation) INNER, emitting the
+// order: the four design stages then code-generation, code-review) INNER, emitting the
 // first uncovered (stage, unit) pair with the gate suppressed. So a unit's
 // four design documents are authored consecutively and the unit is BUILT
 // before the next unit begins - the first working code lands after ONE unit's
@@ -25140,9 +25257,16 @@ function planChangeDirective(
   const usedLine = (skipped: string[]): string => {
     const from = skipped.filter((slug) => starved.from.includes(slug));
     if (starved.stages.length === 0 || from.length === 0) return "";
-    const one = starved.stages.length === 1;
-    return ` ${listed(starved.stages.map(name))} normally ${one ? "uses" : "use"} the documents from ${listed(from.map(name))}, ` +
-      `so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+    // A review stage whose code stage is skipped is skipped with it
+    // (parseStateStageSuffixes), so the line says that instead of naming it.
+    const reviews = starved.stages.filter((slug) => from.includes(reviewedStageOf(slug) ?? ""));
+    const readers = starved.stages.filter((slug) => !reviews.includes(slug));
+    const one = readers.length === 1;
+    const reads = readers.length === 0 ? "" : ` ${listed(readers.map(name))} normally ${one ? "uses" : "use"} the documents from ` +
+      `${listed(from.map(name))}, so ${one ? "it'll" : "they'll"} work from what's there instead.`;
+    const skippedWith = reviews.map((slug) =>
+      ` ${name(slug)} is skipped with ${name(reviewedStageOf(slug) ?? "")}: it has no new code to read.`).join("");
+    return reads + skippedWith;
   };
   // Walk steps a skip for one Unit waits on: that Unit's own turn at them.
   const oneUnitOnly = (slugs: string[]): string =>

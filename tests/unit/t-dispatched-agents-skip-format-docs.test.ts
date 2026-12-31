@@ -74,7 +74,7 @@ describe("a dispatched Kiro CLI agent preloads only the shared methodology files
 
   test("each agent JSON lists exactly the shared folder minus the format docs", () => {
     const jsons = readdirSync(agentsDir).filter((file) => file.endsWith("-agent.json"));
-    expect(jsons.length).toBe(14);
+    expect(jsons.length).toBe(15);
     for (const file of jsons) {
       const resources = (JSON.parse(readFileSync(join(agentsDir, file), "utf-8")).resources ?? []) as string[];
       const shared = resources.filter((entry) => entry.includes("/knowledge/aidlc-shared/"));
