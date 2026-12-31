@@ -177,12 +177,12 @@ import {
   resolveProjectDir,
   resumedLine,
   runningWorkflows,
-  ranFromProject,
   sameFileIdentity,
   withAuditLock,
   workflowDisplayName,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
+import { ranFromProject } from "./aidlc-locks.ts";
 import {
   cutPluginFragment,
   editTomlInstructions,

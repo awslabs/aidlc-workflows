@@ -599,7 +599,6 @@ import {
   sameDirectory,
   splitKiroCommandArgs,
   asksForHelp,
-  ranFromProject,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
 import { unitRowMerged } from "./aidlc-unit-landing.ts";
@@ -691,7 +690,7 @@ import {
   workspaceEngineFile,
 } from "./aidlc-runtime-paths.ts";
 import { KIRO_REPLY_TEE_ENV } from "./aidlc-kiro-ide-terminal.ts";
-import { ENGINE_DIR, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
+import { ENGINE_DIR, ranFromProject, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";

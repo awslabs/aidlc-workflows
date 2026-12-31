@@ -567,13 +567,12 @@ import {
   refuseEngineObserverWrite,
   releaseAuditLock,
   releaseCanonicalOwnerStampedLock,
+  sameDirectory,
   spaceRecordRoot,
   withAuditLock,
   workspaceRoot,
   writeBufferAtomic,
   writeFileAtomic,
-  fileIdentity,
-  sameFileIdentity,
 } from "./aidlc-locks.ts";
 export {
   _posixGateLibraryCandidatesForTests,
@@ -621,6 +620,7 @@ export {
   replaceWithStaged,
   ROUTE_CHECK_ENV,
   runWithOwnerStampedLock,
+  sameDirectory,
   sameFileIdentity,
   STOP_HOOK_PROBE_ENV,
   unstampedPastGrace,
@@ -3366,36 +3366,6 @@ function unescapeUnquotedShellTextForEngagement(text: string): string {
     }
   }
   return result;
-}
-
-// Whether a command ran from the project: the shell's folder and the project
-// are one directory, however either is spelled (a home that is a link, macOS's
-// /var under /private, a Windows 8.3 short name or junction, letter case). File
-// identity settles it where both can be read; spelled-out real paths otherwise.
-// One owner: the follow-up commands config, doctor and the switch notices print
-// name the project only when this says the shell is elsewhere.
-export function ranFromProject(projectDir: string, cwd: string = process.cwd()): boolean {
-  try {
-    const here = fileIdentity(cwd);
-    if (here.ino !== 0n && sameFileIdentity(here, fileIdentity(projectDir))) return true;
-  } catch {
-    // An unreadable side falls to the spelled-out comparison.
-  }
-  return sameDirectory(projectDir, cwd);
-}
-
-export function sameDirectory(left: string, right: string): boolean {
-  const canonical = (directory: string): string => {
-    let path = resolvePath(directory);
-    try {
-      path = realpathSync.native(path);
-    } catch {
-      // Unavailable directories retain their resolved lexical identity.
-    }
-    path = path.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
-    return process.platform === "win32" ? path.toLowerCase() : path;
-  };
-  return canonical(left) === canonical(right);
 }
 
 // The shell tool under every name a hook payload or transcript gives it: Bash

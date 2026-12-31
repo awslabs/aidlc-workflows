@@ -33,8 +33,8 @@ import {
   sessionsDir,
   writeFileAtomic,
   personsWordsText,
-  ranFromProject,
 } from "./aidlc-lib.ts";
+import { ranFromProject } from "./aidlc-locks.ts";
 import { proveMessage, type StoredMessage } from "./aidlc-message-store.ts";
 import { aidlcInvocation, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import {
