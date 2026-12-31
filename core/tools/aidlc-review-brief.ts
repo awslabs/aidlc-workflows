@@ -23,6 +23,7 @@ import {
   errorMessage,
   extractMarkdownSection,
   approvesTogetherStages,
+  authorizedVerificationCommand,
   ACCEPT_AS_IS_REVISION_CYCLES,
   findStageBySlug,
   getField,
@@ -80,7 +81,7 @@ import {
   validateUnitName,
   writeRecordFileNoFollow,
 } from "./aidlc-lib.js";
-import { chatsThatHeard, joinReplyLine } from "./aidlc-record-core.ts";
+import { chatsThatHeard, joinReplyLine, OPEN_POINTS_LEAD } from "./aidlc-record-core.ts";
 import { sumMovedSince } from "./aidlc-review-manifest.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import { findingChangedAfterReview } from "./aidlc-review-finding-changed.ts";
@@ -1838,6 +1839,10 @@ function approvalDecisions(
   });
 }
 
+// The points a plain Approve of these stages by the person leaves open.
+const leftOpenByApproval = (projectDir: string, of: ReviewDispositionStages, unit?: string): ApprovalDecision[] =>
+  approvalDecisions(projectDir, of, unit, "person", {}).filter(({ disposition }) => disposition.status === "Left open");
+
 // What a finding says, short enough to sit beside its id in one line; its
 // full text is in the findings above the line.
 const FINDING_GIST_MAX = 80;
@@ -1944,16 +1949,17 @@ function severityCounts(decisions: readonly ApprovalDecision[]): string {
 // Unit's end-of-Unit gate (`unitGate`) it names what that Unit's one Approve
 // records over every stage it decides, the same call the approval makes,
 // labelled by stage when the gate shows open points on more than one
-// (`labelStages`).
+// (`labelStages`). A solo Unit's Construction checkpoint decides its stages the
+// same way, but this line may be all the person reads of their reviews, so each
+// point has its gist however many there are (`nameEach`), and its stage wherever
+// that approval decides more than one reviewed stage.
 function openPointsLine(
   projectDir: string,
   stage: ReviewFingerprintStage,
   asIs: boolean,
-  unitGate?: { stages: StageEntry[]; unit: string; labelStages: boolean },
+  unitGate?: { stages: StageEntry[]; unit: string; labelStages: boolean; nameEach: boolean },
 ): string | null {
-  const leftOpen = (of: ReviewDispositionStages, unit?: string): ApprovalDecision[] =>
-    approvalDecisions(projectDir, of, unit, "person", {})
-      .filter(({ disposition }) => disposition.status === "Left open");
+  const leftOpen = (of: ReviewDispositionStages, unit?: string): ApprovalDecision[] => leftOpenByApproval(projectDir, of, unit);
   let followers: StageEntry[] = [];
   // A team Unit's own gate stays at this: its code is built, and whether other
   // Units are still to be built is not in the plan's stages.
@@ -1986,8 +1992,8 @@ function openPointsLine(
     ].join(" ");
   const one = open.length === 1;
   const said = leaveOpenSentence(one, asIs, after);
-  if (open.length >= 4) {
-    return `The review left ${open.length} points open: ${listed(open.map(label))} (${severityCounts(open)}), ` +
+  if (open.length >= 4 && unitGate?.nameEach !== true) {
+    return `${OPEN_POINTS_LEAD}${open.length} points open: ${listed(open.map(label))} (${severityCounts(open)}), ` +
       `each described above. ${said}`;
   }
   const named = open.map((decision) =>
@@ -1995,8 +2001,8 @@ function openPointsLine(
     `${findingGist(decision.finding.finding)})`
   );
   return one
-    ? `The review left one point open: ${named[0]}. ${said}`
-    : `The review left ${open.length} points open: ${listed(named)}. ${said}`;
+    ? `${OPEN_POINTS_LEAD}one point open: ${named[0]}. ${said}`
+    : `${OPEN_POINTS_LEAD}${open.length} points open: ${listed(named)}. ${said}`;
 }
 
 // Whose reviews a gate shows. A Unit's own approval shows only that Unit's
@@ -2048,18 +2054,21 @@ function togetherFollowers(projectDir: string, stage: ReviewFingerprintStage): S
 }
 
 // The open points line for the gate the brief with the same `unit` opens: a
-// stage's final gate, or a team Unit's end-of-Unit gate, labelled by stage when
-// that gate shows open points on more than one, and covering Accept as-is when
-// that gate offers it (revisionCycleOffer, for the same `unit`). The step that
-// shows the gate carries it to the person as a line they must hear
-// (change_notices), so an agent retelling the brief never loses it; null where
-// the brief's Approve option says what it records.
+// stage's final gate, a team Unit's end-of-Unit gate, or the Construction
+// checkpoint of a Unit worked alone (asked with the last stage its approval
+// decides), labelled by stage when a gate shows open points on more than one,
+// and covering Accept as-is when that gate offers it (revisionCycleOffer, for the
+// same `unit`), which a checkpoint never does. The
+// step that shows the gate, or the checkpoint's `ask`, carries it to the person
+// as a line they must hear (change_notices), so an agent retelling the brief
+// never loses it; null where the brief's Approve option alone says what it records.
 export function gateOpenPointsLine(
   projectDir: string,
   stage: ReviewFingerprintStage,
   unit?: string,
 ): string | null {
   const { contextUnit, endOfUnit, earlier, atCheckpoint } = gateReviewScope(projectDir, stage, unit);
+  if (atCheckpoint && endOfUnit !== null && contextUnit !== undefined) return checkpointLine(projectDir, endOfUnit, contextUnit);
   let asIs = false;
   try {
     asIs = revisionCycleOffer(projectDir, stage.slug, unit).acceptAsIs === "offered";
@@ -2067,12 +2076,48 @@ export function gateOpenPointsLine(
     // A record that cannot be read offers nothing more.
   }
   if (contextUnit === undefined) return openPointsLine(projectDir, stage, asIs);
-  // A checkpoint's own step says no such line; its brief's Approve option says what it records.
-  if (endOfUnit === null || atCheckpoint) return null;
+  if (endOfUnit === null) return null;
   const ownOpen = readReviewArtifactContexts(projectDir, stage, contextUnit, true)
     .some((context) => context.incompleteReview === true || context.findings.some(findingIsOpen));
   const openStages = new Set([...earlier.map(({ stage: of }) => of.slug), ...(ownOpen ? [stage.slug] : [])]);
-  return openPointsLine(projectDir, stage, asIs, { stages: endOfUnit, unit: contextUnit, labelStages: openStages.size > 1 });
+  return openPointsLine(projectDir, stage, asIs, {
+    stages: endOfUnit, unit: contextUnit, labelStages: openStages.size > 1, nameEach: false,
+  });
+}
+
+function checkpointLine(projectDir: string, stages: StageEntry[], unit: string): string | null {
+  const last = stages.at(-1);
+  const labelStages = stages.filter((of) => of.reviewer !== undefined).length > 1;
+  return last === undefined ? null : openPointsLine(projectDir, last, false, { stages, unit, labelStages, nameEach: true });
+}
+
+// What the question of a Unit's Construction checkpoint says of the points a
+// plain Approve leaves open, and the stages that Approve decides: the one
+// reading of it, for `ask` and for the question's box.
+export function unitQuestionLine(projectDir: string, unit: string): { stages: StageEntry[]; line: string | null } {
+  const own = unitOwnApproval(projectDir, unit);
+  const stages = Array.isArray(own) ? own.flatMap((slug) => findStageBySlug(slug) ?? []) : [];
+  return { stages, line: checkpointLine(projectDir, stages, unit) };
+}
+
+// Whether that question's box shows `line`: in Claude Code's terminal, when it
+// fits beside a question that holds the whole check command. `ask` picks the
+// line's carrier by this, the box's hook fills the box by it
+// (unitQuestionBoxAnswer), and the brief keeps its own sentence where it says no.
+// It never reads whether the question was asked or answered, so the three agree
+// whichever comes first; a record that cannot be read says no, so the line and
+// the sentence are both said.
+export function unitLineGoesInBox(projectDir: string, line: string): boolean {
+  try {
+    // Loaded when a Unit has such a line, not at start: that module reads the plan approval settings as it loads.
+    const { gateLinesThatFit, gateNoticesInBox } =
+      require("./aidlc-plan-approval-ask.ts") as typeof import("./aidlc-plan-approval-ask.ts");
+    if (!gateNoticesInBox(projectDir)) return false;
+    const command = authorizedVerificationCommand(projectDir, readFileSync(stateFilePath(projectDir), "utf-8"))?.label ?? "";
+    return gateLinesThatFit([line], command.length).length === 1;
+  } catch {
+    return false;
+  }
 }
 
 // What a Unit's last review of a stage left open when nobody was asked about it
@@ -2299,7 +2344,7 @@ function leftOpenLine(stages: readonly StageLeftOpen[]): string {
   const wayBack = points.length === 1 ? FIX_ONE : FIX_ANY;
   return `I finished ${place} and went on, with ${count} its review left open: ${named}. The review is in ${review}. ${unseen}${wayBack}`;
 }
-const isLeftOpenLine = (line: string): boolean => /^I finished .+ and went on, (?:with|though) /.test(line);
+export const isLeftOpenLine = (line: string): boolean => /^I finished .+ and went on, (?:with|though) /.test(line);
 
 // Keep the line for a stage Construction just finished by itself, for the reply
 // the person reads: one line for every such stage still waiting to be said.
@@ -2353,6 +2398,21 @@ export function keepLeftOpenLineAtPickUp(projectDir: string, chat: string): void
   } catch {
     // Status has the points all the same.
   }
+}
+
+// The question that approves a Unit says its own line on the points it leaves
+// open (gateOpenPointsLine), so a line still waiting is said without each stage
+// of the Unit whose every point that question names. A point it does not name, on
+// work changed after its review, a review with no list and another Unit's stages
+// stay in it.
+export function leaveNamedPointsToQuestion(projectDir: string, stages: readonly StageEntry[], unit: string, chat: string): void {
+  joinReplyLine(projectDir, chat, Number.POSITIVE_INFINITY, isLeftOpenLine, (since) => {
+    const named = new Set(leftOpenByApproval(projectDir, [...stages], unit).map(({ stage, finding }) => `${stage.slug} ${finding.id}`));
+    const left = stagesLeftOpen(projectDir, readFileSync(stateFilePath(projectDir), "utf-8"), { chat }).filter((each) => each.at >= since && !(
+      each.unit === unit && each.points.length > 0 && each.points.every(({ id }) => named.has(`${each.stage.slug} ${id}`))
+    ));
+    return left.length === 0 ? null : leftOpenLine(left);
+  });
 }
 
 // The same points for status, a row a stage, each point with its title.
@@ -3163,7 +3223,7 @@ export function renderReviewBrief(
   unit?: string,
   fallbackFinding?: string,
 ): string {
-  const { contextUnit, earlier, together } = gateReviewScope(projectDir, stage, unit);
+  const { contextUnit, earlier, together, atCheckpoint } = gateReviewScope(projectDir, stage, unit);
   // An open finding on work kept after its review (relaxed or off) shows as
   // Approve records it. The change itself was said once, as change_notices,
   // when it was recorded, so the brief does not say it again. Marked before the
@@ -3299,13 +3359,15 @@ export function renderReviewBrief(
   // end-of-Unit gate the step that shows the gate says the line naming the
   // ones it leaves open (gateOpenPointsLine), so the brief does not say it
   // again: an agent retelling the brief in its own words lost it. A Unit's
-  // Construction checkpoint and a per-stage team Unit gate keep the list.
+  // Construction checkpoint keeps the list but where the question box shows that
+  // line (unitLineGoesInBox), and a per-stage team Unit gate keeps it.
   const openLine = gateOpenPointsLine(projectDir, stage, unit);
   const openChanged = shown.flatMap((context) =>
     context.findings.filter((finding) => findingIsOpen(finding) && !standIns.has(finding))
       .map((finding) => context.changedAfterReview?.includes(finding.id) === true)
   );
-  const leftOpen = openChanged.includes(false) && openLine === null;
+  const lineSays = openLine !== null && (!atCheckpoint || unitLineGoesInBox(projectDir, openLine));
+  const leftOpen = openChanged.includes(false) && !lineSays;
   const changed = openChanged.includes(true);
   lines.push("", renderFindingsContext(shown));
   if (leftOpen || changed) {

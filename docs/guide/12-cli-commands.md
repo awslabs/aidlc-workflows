@@ -3353,6 +3353,11 @@ had before this work started. To put it back, run `git checkout HEAD -- README.m
 So is `check_offer`, when a stage's review passes are spent and its reviewed work
 changed after the last review: "Do you want me to have the new approach checked
 before you decide?"
+When a review of the Unit left points open, one line names them and says what a
+plain Approve leaves open, as at a stage's approval. `ask` returns it in
+`change_notices`, said just before the question; in Claude Code's terminal the
+question box shows it under the question instead, or a hook shows it above the
+box when it does not fit there.
 
 Wait for the human's **Approve** / **Request Changes** reply to this checkpoint
 question, in that chat or a new one: with no question of its own, a new chat's
