@@ -59,12 +59,18 @@ import {
 // A per-million-token price row. `input`/`output` price ordinary prompt and
 // completion tokens; `cacheWrite5m`/`cacheWrite1h` price cache CREATION at the
 // two ephemeral TTLs; `cacheRead` prices a cache HIT.
-export type PriceRow = {
+type TokenRates = {
   input: number;
   output: number;
   cacheWrite5m: number;
   cacheWrite1h: number;
   cacheRead: number;
+};
+
+// `longPrompt` is for a model priced by prompt length: a request whose prompt
+// is over `overTokens` pays these rates for ALL its tokens, output included.
+export type PriceRow = TokenRates & {
+  longPrompt?: TokenRates & { overTokens: number };
 };
 
 // FRAMEWORK-DEFAULT rates, USD / 1e6 tokens. These are PUBLIC Anthropic list
@@ -99,27 +105,27 @@ export const DEFAULT_RATES: Record<string, PriceRow> = {
   "sonnet-5": { input: 2.0, output: 10.0, cacheWrite5m: 2.5, cacheWrite1h: 4.0, cacheRead: 0.2 },
   "sonnet-4-6": { input: 3.0, output: 15.0, cacheWrite5m: 3.75, cacheWrite1h: 6.0, cacheRead: 0.3 },
   "sonnet-4-5": { input: 3.0, output: 15.0, cacheWrite5m: 3.75, cacheWrite1h: 6.0, cacheRead: 0.3 },
-  "haiku-5-5": { input: 0.1, output: 0.5, cacheWrite5m: 0.125, cacheWrite1h: 0.2, cacheRead: 0.01 },
+  "haiku-5-5": {
+    input: 0.1, output: 0.5, cacheWrite5m: 0.125, cacheWrite1h: 0.2, cacheRead: 0.01,
+    longPrompt: { overTokens: 100_000, input: 0.5, output: 2.5, cacheWrite5m: 0.625, cacheWrite1h: 1.0, cacheRead: 0.05 },
+  },
   "haiku-4-5": { input: 1.0, output: 5.0, cacheWrite5m: 1.25, cacheWrite1h: 2.0, cacheRead: 0.1 },
   "fable-5-2": { input: 8.0, output: 40.0, cacheWrite5m: 10.0, cacheWrite1h: 16.0, cacheRead: 0.2 },
   "fable-5-1": { input: 10.0, output: 50.0, cacheWrite5m: 12.5, cacheWrite1h: 20.0, cacheRead: 0.25 },
   "fable-5": { input: 10.0, output: 50.0, cacheWrite5m: 12.5, cacheWrite1h: 20.0, cacheRead: 1.0 },
 };
 
-// Validate one parsed JSON object into a PriceRow, or null when it is not a
-// well-formed row (any missing/non-finite field). Keeps a malformed override
-// file from poisoning a real rate with NaN - the offending row is dropped and
-// the default (or nothing) stands.
-function coercePriceRow(raw: unknown): PriceRow | null {
+const finiteNumber = (v: unknown): number | null =>
+  typeof v === "number" && Number.isFinite(v) ? v : null;
+
+function coerceTokenRates(raw: unknown): TokenRates | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
-  const num = (v: unknown): number | null =>
-    typeof v === "number" && Number.isFinite(v) ? v : null;
-  const input = num(o.input);
-  const output = num(o.output);
-  const cacheWrite5m = num(o.cacheWrite5m);
-  const cacheWrite1h = num(o.cacheWrite1h);
-  const cacheRead = num(o.cacheRead);
+  const input = finiteNumber(o.input);
+  const output = finiteNumber(o.output);
+  const cacheWrite5m = finiteNumber(o.cacheWrite5m);
+  const cacheWrite1h = finiteNumber(o.cacheWrite1h);
+  const cacheRead = finiteNumber(o.cacheRead);
   if (
     input === null ||
     output === null ||
@@ -130,6 +136,22 @@ function coercePriceRow(raw: unknown): PriceRow | null {
     return null;
   }
   return { input, output, cacheWrite5m, cacheWrite1h, cacheRead };
+}
+
+// Validate one parsed JSON object into a PriceRow, or null when it is not a
+// well-formed row (any missing/non-finite field, in `longPrompt` too). Keeps a
+// malformed override file from poisoning a real rate with NaN - the offending
+// row is dropped and the default (or nothing) stands.
+function coercePriceRow(raw: unknown): PriceRow | null {
+  const base = coerceTokenRates(raw);
+  if (!base) return null;
+  const longRaw = (raw as Record<string, unknown>).longPrompt;
+  if (longRaw === undefined) return base;
+  const longRates = coerceTokenRates(longRaw);
+  if (!longRates) return null;
+  const overTokens = finiteNumber((longRaw as Record<string, unknown>).overTokens);
+  if (overTokens === null) return null;
+  return { ...base, longPrompt: { overTokens, ...longRates } };
 }
 
 // Read a rates file's `rates` map into overlay rows. Missing/corrupt/ill-shaped
@@ -284,17 +306,23 @@ export type TokenCounts = {
   cacheRead: number;
 };
 
-// Price a token bundle for a model. Unknown model => `{ usd: null, model: null }`
-// (tokens are preserved by the caller; only the cost is withheld). Cache reads
-// price at `cacheRead`; cache creation splits across the 5m / 1h rows.
+// Price ONE request's tokens for a model: a `longPrompt` row is chosen by that
+// request's prompt length, so summed requests must be priced one by one. The
+// prompt is every input token, cache reads and writes included. Cache reads
+// price at `cacheRead`; cache creation splits across the 5m / 1h rows. Unknown
+// model => `{ usd: null, model: null }` (tokens are preserved by the caller;
+// only the cost is withheld).
 export function computeCost(
   counts: TokenCounts,
   modelId: string,
 ): { usd: number | null; model: string | null } {
   const key = normalizeModel(modelId);
   if (!key) return { usd: null, model: null };
-  const r = loadRates()[key];
-  if (!r) return { usd: null, model: null };
+  const row = loadRates()[key];
+  if (!row) return { usd: null, model: null };
+  const promptTokens =
+    counts.input + counts.cacheCreate5m + counts.cacheCreate1h + counts.cacheRead;
+  const r = row.longPrompt && promptTokens > row.longPrompt.overTokens ? row.longPrompt : row;
   const usd =
     (counts.input / 1e6) * r.input +
     (counts.output / 1e6) * r.output +

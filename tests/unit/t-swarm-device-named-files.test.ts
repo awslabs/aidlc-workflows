@@ -33,8 +33,9 @@ const NO_SEPARATE_COPY = "I can't build these Units at the same time, because I 
 const gitOnWindows = (name: string, path: string) =>
   `I can't build these Units at the same time: Git on Windows doesn't allow a file named ${name}, so it can't put ${path} ` +
   "on this computer. I can build them one after another instead. Want me to do that?";
-const NOT_COMMITTED = "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit " +
-  "starts from your last commit. Commit them, then tell me to go on.";
+const notCommitted = (file: string) =>
+  "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit " +
+  `starts from your last commit. Not committed: ${file}. Commit them, then tell me to go on.`;
 
 function refusal(result: { code: number | null; out: string; err: string }): string {
   expect(result.code, `${result.out}\n${result.err}`).toBe(1);
@@ -192,26 +193,26 @@ test("a change that is not committed reads the not-committed line", () => {
   const pd = fixture();
   writeFileSync(join(pd, "src", "alpha.ts"), "export const alpha = 9;\n");
   approvePlan(pd, "alpha", "uncommitted");
-  expect(refusal(prepare(pd))).toBe(NOT_COMMITTED);
+  expect(refusal(prepare(pd))).toBe(notCommitted("src/alpha.ts (changed)"));
   expect(existsSync(wt(pd))).toBe(false);
 });
 
-test("a new file never added, a staged change, and a change made after approval under Guard Policy off read the same line", () => {
+test("a new file never added, a staged change, and a change made after approval under Guard Policy off each name their file", () => {
   const added = fixture();
   writeFileSync(join(added, "src", "new.ts"), "export const fresh = 1;\n");
   approvePlan(added, "alpha", "new-file");
-  expect(refusal(prepare(added))).toBe(NOT_COMMITTED);
+  expect(refusal(prepare(added))).toBe(notCommitted("src/new.ts (new)"));
 
   const staged = fixture();
   writeFileSync(join(staged, "src", "alpha.ts"), "export const alpha = 8;\n");
   git(staged, ["add", "src/alpha.ts"]);
   approvePlan(staged, "alpha", "staged");
-  expect(refusal(prepare(staged))).toBe(NOT_COMMITTED);
+  expect(refusal(prepare(staged))).toBe(notCommitted("src/alpha.ts (changed)"));
 
   // Guard Policy off keeps a change made after approval; the commit still has to hold it.
   const off = fixture(["alpha"], undefined, false, null, "off");
   approvePlan(off, "alpha", "before-change");
   writeFileSync(join(off, "src", "alpha.ts"), "export const alpha = 7;\n");
-  expect(refusal(prepare(off))).toBe(NOT_COMMITTED);
+  expect(refusal(prepare(off))).toBe(notCommitted("src/alpha.ts (changed)"));
   expect(existsSync(wt(off))).toBe(false);
 });
