@@ -253,7 +253,7 @@ describe("t-autonomous-review-points-line: how it reaches the person", () => {
     expect(notices(movesOn()).filter((said) => said === line)).toHaveLength(1);
   });
 
-  test("in Claude Code's terminal the agent is handed nothing of it: the hook after the question shows it once", () => {
+  test("in Claude Code's terminal no step hands the agent anything of it: the hook after the question shows it once", () => {
     const { line, done } = finished(chatEnv(TERMINAL));
     expect(notices(done)).toEqual([]);
     expect(kept(proj)).toEqual([line]);

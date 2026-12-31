@@ -579,7 +579,8 @@ for the reply (the landing's, a plan closed, the rest) rides no step and no `log
 and goes when a hook shows it: the shell hook under the call that ends the turn in
 a question (that `log decision`, but for the plan approval batch, the step of a
 question of the engine's own, or a Construction checkpoint's `bolt checkpoint --action ask`, whose own line on open points goes in its box when it fits), else the gate's box under its question, or the Stop
-hook when the turn ends. Once that call has handed it to the shell hook it waits as
+hook when the turn ends. The agent gets it with the person's next message, which may answer it
+([`record-human-turn.ts`](06-hooks-and-tools.md)). Once that call has handed it to the shell hook it waits as
 an ordinary marked line does: fifteen minutes, and with the next step the agent
 speaks from if that hook did not show it. In a run where the person approves each checkpoint those
 lines stay on their own step. When a file a landing settled by hand landed as
@@ -590,7 +591,8 @@ said their change was kept names only the files that were.
 On Claude Code's interactive CLI an ordinary kept line its writer marks `tool`
 (the move forward's line, or the line that a build's look at a team's repository
 did not answer) is shown by the shell hook after the command that wrote it, and
-that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay));
+that command's step leaves it out ([Engine error relay](06-hooks-and-tools.md#engine-error-relay)), so the agent
+gets it with the person's next message too;
 an engine that does not know the mark hands it out as an ordinary line.
 A line a tool gives inside a stage (`document-input`'s
 `selection_note` and `onboard_note`) is said by the stage as soon as it gets

@@ -23,7 +23,7 @@ import { dirname, join, relative } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { earlyStartBrought, UPDATE_COMMIT_ASK, updateCommitAskedMark } from "./aidlc-unit-teams.ts";
-import { isOpenPointsLine, MESSAGES_LEFT_OUT_LEAD, replyTurnsAfter } from "./aidlc-record-core.ts";
+import { changeShownPersonLines, isOpenPointsLine, MESSAGES_LEFT_OUT_LEAD, replyTurnsAfter } from "./aidlc-record-core.ts";
 import { remoteBranchCopies } from "./aidlc-brought-files.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -1279,6 +1279,8 @@ export function unitQuestionBoxAnswer(
             "with the same choices; say the rest in the chat.",
         };
       }
+      // On the person's screen from here on: marked now, as none of AI-DLC's hooks runs on Esc (gateNoticeBoxInput).
+      changeShownPersonLines(projectDir, session, (shown) => [...shown, line]);
       return { updatedInput: { ...(toolInput as Record<string, unknown>), questions: [{ ...box.entry, question: box.question + under }] } };
     });
   } catch {
@@ -1310,6 +1312,9 @@ export function unitLineForStop(projectDir: string, session: unknown): string | 
   if (typeof session !== "string" || session === "") return null;
   return forPayloadChat(projectDir, session, () => {
     const line = takeUnitLine(projectDir, session);
+    // Claude Code's hook reference says a stop's words stay in the conversation; no chat has shown it (2.1.358), so the
+    // agent gets the line once more with the person's next message.
+    if (line !== null && stillToSay(projectDir, session)(line)) changeShownPersonLines(projectDir, session, (shown) => [...shown, line]);
     return line !== null && stillToSay(projectDir, session)(line) ? line : null;
   });
 }
@@ -1384,7 +1389,9 @@ function boxQuestionWithLines(found: NonNullable<ReturnType<typeof gateNoticeLin
 }
 
 // The box with the lines under the agent's question when they fit; null
-// otherwise, so it goes out as written and the lines wait. Writes nothing.
+// otherwise, so it goes out as written and the lines wait. Those it holds are
+// marked as shown (changeShownPersonLines) and go on waiting for its answer: it is
+// marked now because none of AI-DLC's hooks runs on Esc, and the person's own words come after it.
 export function gateNoticeBoxInput(
   projectDir: string,
   toolInput: unknown,
@@ -1395,14 +1402,33 @@ export function gateNoticeBoxInput(
     const found = gateNoticeLines(projectDir, toolInput, session, produced);
     const question = found === null ? null : boxQuestionWithLines(found);
     if (found === null || question === null) return null;
+    const held = [...found.lines, ...found.reply].filter((line) => question.includes(line));
+    changeShownInChat(projectDir, session, (shown) => [...shown, ...held]);
     return { ...(toolInput as Record<string, unknown>), questions: [{ ...found.box.entry, question }] };
   } catch {
     return null;
   }
 }
 
+// A Unit's box that comes back answered while its line still waits did not hold it (another hook replaced the box), so
+// it is no line shown. One shown before the box opened, too long for it, waits no more and stays so.
+function unitLineUnseen(projectDir: string, box: BoxQuestion | null, session: unknown): void {
+  if (box === null || typeof session !== "string" || session === "") return;
+  forPayloadChat(projectDir, session, () =>
+    unitAsked(projectDir, session, box) !== null &&
+      pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: isOpenPointsLine }).lines.length > 0
+      ? changeShownPersonLines(projectDir, session, (shown) => shown.filter((line) => !isOpenPointsLine(line))) : null);
+}
+
+function changeShownInChat(projectDir: string, session: unknown, change: (shown: string[]) => string[]): void {
+  if (typeof session !== "string") return;
+  forPayloadChat(projectDir, session, () => changeShownPersonLines(projectDir, session, change));
+}
+
 // The answer to a box gateNoticeBoxInput filled (its question ends with the
-// kept lines): they are said, so they come off the chat's list.
+// kept lines): they are said, so they come off the chat's list. One that still
+// waits and that the box does not hold was seen by nobody (another hook replaced
+// the box), so it is no line shown.
 export function gateNoticeBoxShown(projectDir: string, payload: string): void {
   try {
     const parsed = JSON.parse(payload) as Record<string, unknown> | null;
@@ -1413,8 +1439,11 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
     // Off the interactive CLI no gate line was kept for a box: nothing to take.
     if (!gateNoticesInBox(projectDir)) return;
     unitLineShown(projectDir, parsed.tool_input, parsed.session_id);
+    unitLineUnseen(projectDir, shown, parsed.session_id);
     const found = gateNoticeLines(projectDir, parsed.tool_input, parsed.session_id);
     if (found === null) return;
+    const unseen = [...found.lines, ...found.reply].filter((line) => !found.box.question.includes(line));
+    if (unseen.length > 0) changeShownInChat(projectDir, parsed.session_id, (shown) => shown.filter((line) => !unseen.includes(line)));
     const ends = (lines: readonly string[]): boolean => {
       const tail = ["", ...lines].join("\n\n");
       return lines.length > 0 && found.box.question.endsWith(tail) && found.box.question.length > tail.length;
@@ -1490,7 +1519,8 @@ export function composedPlanBoxInput(
 
 // The hook's line for the chat's marked lines, where the host draws a hook's
 // line to the person: taken off the chat's waiting lines first, so they are
-// shown once and no step hands them out. The shell hook shows the ordinary ones
+// shown once and no step hands them out; the agent hears of them with the
+// person's next message (changeShownPersonLines). The shell hook shows the ordinary ones
 // (a move forward's; on Codex what a cut step goes without, linesAHookShows) under
 // the call that made them; one kept for the reply (a
 // landing settled by hand, a plan closed) waits for the call that ends the turn
@@ -1513,7 +1543,7 @@ export function markedLinesMessage(
       if (!conversationHasNotJoined(workflow)) {
         taken = pendingPersonLines(projectDir, session, {
           [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only", ...shown,
-        }).take();
+        }).take({ shown: reply ? stillToSay(projectDir, session) : () => true });
         // One that may no longer be said is off the list all the same.
         if (reply) taken = taken.filter(stillToSay(projectDir, session));
       }
