@@ -4789,6 +4789,9 @@ function scopeConfirmAskDirective(
   const confirmCommand = `${tool} next --scope ${scopeArg(proposedScope)} --request ${stored.id}${carried}${stages.plan}`;
   const composeCommand = `${tool} next compose --request ${stored.id}${carried}${stages.tailored}`;
   const scopes = scopeCommands(`${tool} next`, stored.id, carried, projectDir, declaredType, stages);
+  // The plan question for a ready-made plan carries the named document as the
+  // tailored plan's offer does (namedDocumentNote).
+  const document = namedDocumentNote(intentText, projectDir);
   return {
     kind: "ask",
     ask_type: "scope-confirm",
@@ -4796,6 +4799,7 @@ function scopeConfirmAskDirective(
     question,
     // The stored request's id is its question's id.
     question_id: stored.id,
+    ...(document === null ? {} : { document_note: document }),
     proposed_scope: proposedScope,
     confirm_command: confirmCommand,
     compose_command: composeCommand,
@@ -4833,8 +4837,11 @@ function scopeConfirmAskDirective(
 // person: the agent asks them before onboarding something they may have named
 // for another reason. A file name is letters and digits of any script
 // (docs/Вимоги.docx, docs/需求.pdf), including accents stored as combining
-// marks (\p{M}).
-const NAMED_DOCUMENT = /(?:^|[\s"'`(<])([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx|xlsx))(?=$|[\s"'`)>,;])/giu;
+// marks (\p{M}). The name may end the sentence ("... described in
+// docs/brief.pdf.", "?", "!", ":") and may be a host's file mention
+// ("@docs/brief.pdf"): neither mark is part of the name.
+const NAMED_DOCUMENT =
+  /(?:^|[\s"'`(<])@?([\p{L}\p{N}_.][\p{L}\p{M}\p{N}_./-]*\.(?:pdf|docx|xlsx))(?=$|[\s"'`)>,;]|[.?!:](?:$|[\s"'`)>]))/giu;
 
 function onboardableDocument(raw: string, projectDir: string): string | null {
   for (const match of raw.matchAll(NAMED_DOCUMENT)) {
@@ -9507,6 +9514,12 @@ function planProposalDirective(
       "a different plan, or a tailored one) with its answers; show it as given. When no ready-made plan fits, run " +
       `\`${next} --propose compose --request ${question.id}\` instead. Create nothing yourself. Plans: ${planChoicesLine(pd, flags.projectType)}`,
   );
+  // The agent reads the request here to propose a plan, so a document the
+  // request names is offered here first: with no note at this step a live run
+  // read docs/brief.docx with `unzip` and `textutil`, the person met a
+  // permission prompt, and the document never reached the knowledge base.
+  const document = namedDocumentNote(description, pd);
+  if (document !== null) step.document_note = document;
   return finished === undefined ? step : saysWaitingLines(step);
 }
 
