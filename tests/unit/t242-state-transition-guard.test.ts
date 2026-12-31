@@ -2523,7 +2523,7 @@ describe("t242 state-transition ownership guard", () => {
       }),
     );
     for (const [verb, result] of [
-      ["approve", "--result approved --user-input Approve"],
+      ["approve", "--result approved --user-input '<their words>'"],
       ["reject", "--result rejected --user-input 'Request Changes'"],
       ["revise", "--result revised"],
       ["gate-start", "--result awaiting-approval"],
@@ -2536,7 +2536,7 @@ describe("t242 state-transition ownership guard", () => {
       expect(unfilledSlots(text), verb).toEqual([]);
     }
     // The Unit of the refused call travels with it.
-    expect(said("approve", "--unit", "u1")).toContain("--stage feasibility --unit u1 --result approved --user-input Approve --project-dir");
+    expect(said("approve", "--unit", "u1")).toContain("--stage feasibility --unit u1 --result approved --user-input '<their words>' --project-dir");
     // A Request Changes is the engine's own (requestChangesReportCommand): outside a
     // team Unit's gate or a solo walk one Unit at a time it reports the stage alone.
     expect(said("reject", "--unit", "u1")).toContain(
@@ -2591,23 +2591,28 @@ describe("t242 state-transition ownership guard", () => {
         env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
       }),
     );
-    // A finding the person accepted, and the message they decided in, ride the approval.
+    // A finding the person accepted, and the message they decided in, ride the
+    // approval; their reply is theirs to fill in, never a label put in their mouth.
     const approved = said("approve", "--accept-finding", "review.md#R-03=we carry it", "--message", "42", "--artifacts", "a.md");
     expect(approved).toContain(
-      `report --stage feasibility --result approved --user-input Approve --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
+      `report --stage feasibility --result approved --user-input '<their words>' --accept-finding 'review.md#R-03=we carry it' --message 42 --project-dir ${project}\``,
     );
+    expect(approved).toContain("with their exact reply (Approve, Accept as-is, or the option they picked) in place of <their words>");
     expect(approved).not.toContain("--artifacts");
+    expect(approved).not.toContain("--user-input Approve");
     // A gate the engine backfills for the person's approval is that approval's
     // report; the state tool's own flags never reach the report.
     const backfilled = said("gate-start", "--recovered", "--person-approves");
-    expect(backfilled).toContain("report --stage feasibility --result approved --user-input Approve --project-dir");
+    expect(backfilled).toContain("report --stage feasibility --result approved --user-input '<their words>' --project-dir");
+    expect(said("gate-start", "--recovered", "--person-approves", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
     expect(backfilled).not.toMatch(/--recovered|--person-approves/);
     const reopened = said("gate-start", "--recovered");
     expect(reopened).toContain("report --stage feasibility --result awaiting-approval --project-dir");
     expect(reopened).not.toContain("--recovered");
     // The reply the call carried stands in for the default one.
-    expect(said("approve", "--user-input", "Approve")).toContain("--result approved --user-input Approve --project-dir");
-    expect(said("approve", "--user-input", "Approve")).not.toContain("--user-input Approve --user-input");
+    // The reply the call carried is the one recorded, as given.
+    expect(said("approve", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
+    expect(said("approve", "--user-input", "Accept as-is")).not.toContain("<their words>");
     // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
     const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
     expect(rejected).toContain(

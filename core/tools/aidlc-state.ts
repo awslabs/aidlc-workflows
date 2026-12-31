@@ -1395,8 +1395,10 @@ function refusalOf(e: unknown): { plain: string } | { logged: EmitErrorMessage }
 }
 
 // The report each decision verb maps to, and when it is the agent's step;
-// reject's is requestChangesReportCommand's. A report carries only the choice:
-// the person's words are already on record.
+// reject's is requestChangesReportCommand's. An approval's --user-input is the
+// person's exact reply (Approve, Accept as-is, the option they picked), never a
+// label put in their mouth: the call's own when it carried one, else a slot the
+// agent fills from their reply.
 const DECISION_REPORTS: Readonly<Record<string, { when: string; args: string[] }>> = {
   approve: { when: "If the person's reply already approved this stage", args: ["--result", "approved"] },
   revise: { when: "If the revision is made", args: ["--result", "revised"] },
@@ -1482,7 +1484,7 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
       return `${from}If the person asked to skip this Unit's step, run ${step(skipped)} first. Then run ${next}`;
     }
   }
-  let first: { when: string; command: string } | null = null;
+  let first: { when: string; command: string; fill?: string } | null = null;
   if (subcommand === "reject" && isStage && stage !== undefined) {
     const command = requestChangesReportCommand(pd, stage, rawUnit, carried);
     if (command.includes(" --change")) {
@@ -1503,18 +1505,19 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
     // --recovered --person-approves) is that approval's report.
     const approves = subcommand === "approve" || (subcommand === "gate-start" && rest.includes("--person-approves"));
     const { when, args } = approves ? DECISION_REPORTS.approve : DECISION_REPORTS[subcommand];
-    // An approval records the choice; the person's words are already on record.
-    const userInput = approves && !carried.includes("--user-input") ? ["--user-input", "Approve"] : [];
+    const theirWords = approves && !carried.includes("--user-input");
+    const userInput = theirWords ? ["--user-input", "<their words>"] : [];
     first = {
       when,
       command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
+      ...(theirWords ? { fill: ", with their exact reply (Approve, Accept as-is, or the option they picked) in place of <their words>" } : {}),
     };
   }
   if (first !== null) {
     // The report first: a person who already answered is not shown the gate
     // again (the report's own checks still prove they replied), and work that
     // is done is recorded before the engine says what follows it.
-    return `${from}${first.when}, run ${step(first.command)} first. Then run ${next}`;
+    return `${from}${first.when}, run ${step(first.command)} first${first.fill ?? ""}. Then run ${next}`;
   }
   return `${from}Run ${next}`;
 }
