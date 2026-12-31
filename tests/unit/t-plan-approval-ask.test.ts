@@ -339,6 +339,19 @@ describe("the engine asks for Plan Approval", () => {
     expect(asked.plan_approval.targets?.[0].summary.at(-1)).toBe("Already changed before you approved: payments/src/api.ts.");
   });
 
+  test("a folder of a repo that joined the work, left out since, is not named, and a file changed beside it is", () => {
+    const proj = project();
+    workWithRepos(proj);
+    const baseline = writeBaselineSourceSnapshot(proj, "code-generation", workspaceSourceListing(proj)!);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, proj);
+    addRepo(proj, "payments");
+    writeFileSync(join(proj, "payments", ".aidlc-source-paths.json"), '{ "version": 1, "exclude": ["src"] }\n', "utf-8");
+    askFor(proj);
+    expect(questions(proj)).not.toContain("Already changed before you approved");
+    writeFileSync(join(proj, "payments", "README.md"), "# changed\n", "utf-8");
+    expect(next(proj).plan_approval.targets?.[0].summary.at(-1)).toBe("Already changed before you approved: payments/README.md.");
+  });
+
   test("a repo cloned between two Units' questions is not named on the later one", () => {
     const proj = unitProject("unit-b", "unit-a");
     workWithRepos(proj);

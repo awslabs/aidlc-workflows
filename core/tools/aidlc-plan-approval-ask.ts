@@ -66,7 +66,7 @@ import {
   readPlanApprovalRuntimeRecord,
   readProtectedQuestion,
   readWorkspaceSourceSnapshot,
-  recordedSourceListingUnderCurrentBoundary,
+  recordedSourceListingForCompare,
   rejectionAtRunFloor,
   rejectionIsFreshAttempt,
   removePlanApprovalRuntimeRecord,
@@ -653,7 +653,8 @@ function targetView(projectDir: string, unit: string | null, under: readonly str
  * that start counts from what it held when it joined, as the stage's own
  * baseline counts it (withRepoBaselineAdditions). The files the plans approved since
  * that start name are their own build, not something that ran ahead, and
- * AI-DLC's own files (an update the person took) are nobody's, nor is a file
+ * AI-DLC's own files (an update the person took) are nobody's, nor is what the
+ * list leaves out now (recordedSourceListingForCompare), nor a file
  * exactly as the remote branch of its own repository holds it (a teammate's
  * commit pulled, a checkout as cloned: remoteBranchCopies). Nothing
  * is said when the start is not on record or cannot be read, or nothing changed.
@@ -689,9 +690,9 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
       start = recorded;
     }
     if (start === null) return null;
-    start = recordedSourceListingUnderCurrentBoundary(start, current.listing);
     const joined = withRepoBaselineAdditions(projectDir, STAGE, { state: "ready", listing: start }, events, last);
     if (joined.state !== "ready") return null;
+    const base = recordedSourceListingForCompare(projectDir, joined.listing, current);
     // The plans approved since this stage started: what they name is their build.
     const approved: Array<string | null> = [];
     for (let index = rows.length - 1; index >= 0 && rows[index].event !== "STAGE_STARTED"; index--) {
@@ -703,19 +704,19 @@ function changedBeforeApprovalLine(projectDir: string): string | null {
         path === entry || path.startsWith(`${entry}/`) || (!entry.includes("/") && path.split("/").at(-1) === entry));
     // A file an early start's branch brought is where the build started: as it was then.
     const now = new Map(current.listing);
-    for (const key of earlyStartBrought(projectDir, sourceListingChangedKeys(joined.listing, current.listing))) {
-      const was = joined.listing.get(key);
+    for (const key of earlyStartBrought(projectDir, sourceListingChangedKeys(base, current.listing))) {
+      const was = base.get(key);
       if (was === undefined) now.delete(key);
       else now.set(key, was);
     }
     // A file the remote branch of its own repository holds as it is now reads as the start had it.
-    for (const [key, copy] of remoteBranchCopies(projectDir, joined.listing, current.listing, sourceListingChangedKeys(joined.listing, current.listing))) {
+    for (const [key, copy] of remoteBranchCopies(projectDir, base, current.listing, sourceListingChangedKeys(base, current.listing))) {
       if (!copy.held) continue;
-      const was = joined.listing.get(key);
+      const was = base.get(key);
       if (was === undefined) now.delete(key);
       else now.set(key, was);
     }
-    const changed = sourceChangedOutsideAidlc(projectDir, joined.listing, now).filter((path) => !theirBuild(path));
+    const changed = sourceChangedOutsideAidlc(projectDir, base, now).filter((path) => !theirBuild(path));
     if (changed.length === 0) return null;
     return changed.length === 1
       ? `Already changed before you approved: ${renderChangedPaths(changed)}.`

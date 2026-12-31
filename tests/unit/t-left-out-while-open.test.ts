@@ -68,9 +68,21 @@ describe("a folder the person leaves out while the work is open", () => {
   test.each(["off", "strict"] as const)("Guard Policy %s, the plan question on the screen: it stays, and one Approve builds", (policy) => {
     const project = asked(policy, open);
     saysAboutFolder(project, "leave-out", "data/cache");
-    expect(next(NOW, project)).toContain("plan-approval");
+    const question = next(NOW, project);
+    expect(question).toContain("plan-approval");
+    undisturbed(question);
     approvesPlan(NOW, project);
     undisturbed(`${next(NOW, project)}${firstWrite(project)}`);
+  });
+
+  test("the plan question on the screen: what changed beside the folder is named alone, and the folder left out and taken back at this question is not", () => {
+    const project = asked("strict", open);
+    put(project, "data/notes.md", "changed by the person\n");
+    const named = (): string[] => [...new Set(withoutStartNote(next(NOW, project)).match(/Already changed before you approved[^"\\]*/g) ?? [])];
+    saysAboutFolder(project, "leave-out", "data/cache");
+    expect(named()).toEqual(["Already changed before you approved: data/notes.md."]);
+    saysAboutFolder(project, "keep", "data/cache");
+    expect(named()).toEqual(["Already changed before you approved: data/notes.md."]);
   });
 
   // A review that is still open stays as it was: what it compares is its own rule's, a step of its own.
