@@ -1,0 +1,5 @@
+{
+  "actor": "maintainer",
+  "action": "merge",
+  "rationale": "Only one P2 survives: a Windows recovery-path regression in the printed approve and Unit-skip steps, whose refusal names the conflicting flag. No P0 or P1 holds. The author may want to fix it before this draft leaves draft, and a Windows run of the skipped cases is still pending."
+}

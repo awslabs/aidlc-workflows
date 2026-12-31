@@ -32,6 +32,7 @@ import {
   UTILITY_COMMANDS,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { RECORDABLE_PROJECT_BYPASSES } from "../../dist/claude/.claude/tools/aidlc-settings.ts";
+import { projectDirArgument } from "../../dist/claude/.claude/tools/aidlc-recorded-switches.ts";
 import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   cleanupTestProject,
@@ -2491,6 +2492,9 @@ describe("t242 state-transition ownership guard", () => {
   // The quote the step puts round a value: single on POSIX, double on Windows,
   // where the shell may be cmd.exe, PowerShell or Git Bash (quoteCommandArgument's "pasted" form).
   const Q = process.platform === "win32" ? '"' : "'";
+  // The project selector as the step prints it: bare on POSIX, in the double
+  // quotes every Windows shell reads alike (projectDirArgument).
+  const AT = (p: string): string => projectDirArgument(p) ?? ` --project-dir ${p}`;
   const SWITCH_OFFER = "offer to turn the state-transition check off";
 
   test("#1593: the state tool's refusal leaves no part of its step for the agent to fill in, for every lifecycle verb", () => {
@@ -2532,7 +2536,7 @@ describe("t242 state-transition ownership guard", () => {
       ["gate-start", "--result awaiting-approval"],
     ] as const) {
       const text = said(verb);
-      const report = `\`${COPY_ORCHESTRATE} report --stage feasibility ${result} --project-dir ${project}\``;
+      const report = `\`${COPY_ORCHESTRATE} report --stage feasibility ${result}${AT(project)}\``;
       expect(text, verb).toContain(report);
       // The report comes first, so a person who already answered is not asked again.
       expect(text.indexOf(report), verb).toBeLessThan(text.indexOf(`orchestrate.ts next --project-dir`));
@@ -2543,7 +2547,7 @@ describe("t242 state-transition ownership guard", () => {
     // A Request Changes is the engine's own (requestChangesReportCommand): outside a
     // team Unit's gate or a solo walk one Unit at a time it reports the stage alone.
     expect(said("reject", "--unit", "u1")).toContain(
-      `report --stage feasibility --result rejected --user-input ${Q}Request Changes${Q} --project-dir ${project}\``,
+      `report --stage feasibility --result rejected --user-input ${Q}Request Changes${Q}${AT(project)}\``,
     );
     // No such stage: next alone.
     expect(refusalText(
@@ -2571,7 +2575,7 @@ describe("t242 state-transition ownership guard", () => {
     // The gate after Requirements Analysis offers "Approve, and add User Stories
     // next": that choice's route is the stage's own, which records the approval itself.
     const withAdd = said("approve", "requirements-analysis");
-    expect(withAdd).toContain(`\`${COPY_ORCHESTRATE} next --add user-stories --project-dir ${project}\``);
+    expect(withAdd).toContain(`\`${COPY_ORCHESTRATE} next --add user-stories${AT(project)}\``);
     expect(withAdd).toContain("If their reply also added User Stories, run ");
     expect(withAdd).toContain(`--result approved --user-input ${Q}<their choice>${Q}`);
     expect(unfilledSlots(withAdd)).toEqual([]);
@@ -2631,9 +2635,9 @@ describe("t242 state-transition ownership guard", () => {
       }),
     );
     expect(said).toContain("If their reply also added Refined Mockups, run ");
-    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add refined-mockups --project-dir ${project}\``);
+    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add refined-mockups${AT(project)}\``);
     expect(said).toContain("If their reply also added Domain Design, run ");
-    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add domain-design --project-dir ${project}\``);
+    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add domain-design${AT(project)}\``);
     expect(said).not.toContain("--add user-stories");
     expect(unfilledSlots(said)).toEqual([]);
   });
@@ -2650,7 +2654,7 @@ describe("t242 state-transition ownership guard", () => {
       }),
     );
     const stage = said("feasibility");
-    expect(stage).toContain(`\`${COPY_ORCHESTRATE} next --skip feasibility --project-dir ${project}\``);
+    expect(stage).toContain(`\`${COPY_ORCHESTRATE} next --skip feasibility${AT(project)}\``);
     expect(stage.indexOf("next --skip")).toBeLessThan(stage.indexOf(`orchestrate.ts next --project-dir`));
     expect(unfilledSlots(stage)).toEqual([]);
     // One Unit's skip is the engine's report that skips its step as the person
@@ -2659,7 +2663,7 @@ describe("t242 state-transition ownership guard", () => {
     const unit = said("feasibility", "--unit", "u1", "--message", "42");
     expect(unit).not.toContain("--skip");
     expect(unit).toContain(
-      `\`${COPY_ORCHESTRATE} report --stage feasibility --unit u1 --result skipped --reason ${Q}the person asked to skip it${Q} --message 42 --project-dir ${project}\``,
+      `\`${COPY_ORCHESTRATE} report --stage feasibility --unit u1 --result skipped --reason ${Q}the person asked to skip it${Q} --message 42${AT(project)}\``,
     );
     expect(unfilledSlots(unit)).toEqual([]);
     expect(said("not-a-stage")).not.toContain("--skip");
@@ -2681,7 +2685,7 @@ describe("t242 state-transition ownership guard", () => {
     // approval; their reply is theirs to fill in, never a label put in their mouth.
     const approved = said("approve", "--accept-finding", "review.md#R-03=we carry it", "--message", "42", "--artifacts", "a.md");
     expect(approved).toContain(
-      `report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --accept-finding ${Q}review.md#R-03=we carry it${Q} --message 42 --project-dir ${project}\``,
+      `report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --accept-finding ${Q}review.md#R-03=we carry it${Q} --message 42${AT(project)}\``,
     );
     expect(approved).toContain("with the option their reply picked (Approve or Accept as-is) in place of <their choice>");
     expect(approved).not.toContain("--artifacts");
@@ -2702,7 +2706,7 @@ describe("t242 state-transition ownership guard", () => {
     // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
     const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
     expect(rejected).toContain(
-      `--result rejected --user-input ${Q}Request Changes${Q} --reject-finding ${Q}review.md#R-01=not a defect${Q} --reason ${Q}needs the API first${Q} --message 7 --project-dir ${project}\``,
+      `--result rejected --user-input ${Q}Request Changes${Q} --reject-finding ${Q}review.md#R-01=not a defect${Q} --reason ${Q}needs the API first${Q} --message 7${AT(project)}\``,
     );
     for (const text of [approved, rejected]) expect(unfilledSlots(text)).toEqual([]);
   });
