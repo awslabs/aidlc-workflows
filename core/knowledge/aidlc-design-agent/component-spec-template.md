@@ -9,8 +9,9 @@ detailed UI component definitions, and its Design System Mapping table for
 
 ## Experience Decisions
 
-Give each decision a story-keyed ID: `UX{x}.{y}.{n}` belongs to story
-`US{x}.{y}`.
+Give each decision its own ID: the story-keyed `UX{x}.{y}.{n}` for a decision of
+story `US{x}.{y}`, or `UX0.0.{n}` for an app-wide decision that belongs to no
+single story.
 
 | ID | Decision | Component | States | Source |
 |---|---|---|---|---|

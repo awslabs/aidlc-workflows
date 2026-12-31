@@ -1619,7 +1619,7 @@ describe("t294 provider diagnostics", () => {
     const reset = answer("trust", "--reset");
     expect(reset).toContain(`Cleared the trust answer in ${file}. To undo: `);
     expect(reset).toContain("config trust --acknowledge --yes");
-    // --acknowledge records a review, so a record without one gets no undo.
+    // Only a recorded acknowledgement can be recorded again, so a record without one gets no undo.
     const dataFile = join(project, ".claude", "tools", "data", "harness.json");
     for (const trust of [{ schemaVersion: 1, reviewed: false }, { schemaVersion: 1 }]) {
       writeFileSync(dataFile, `${JSON.stringify({ ...JSON.parse(readFileSync(dataFile, "utf-8")), trust }, null, 2)}\n`);
@@ -8373,6 +8373,35 @@ process.exit(0);
     ], project, env).status).toBe(0);
     expect(readConfigDiagnosticRecords(join(project, ".claude")).trust)
       .toBeNull();
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The command shows a trust status and file names, never an allowlist, and a chat words the choice from this help.
+  test("acknowledging trust records that the status was seen, and no line of it claims a review", () => {
+    const project = install("claude");
+    const trust = (...args: string[]) => {
+      const result = run(["config", "trust", "--project-dir", project, ...args], project, runtimeEnv());
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const line = (output: string, start: string) => output.split("\n").find((each) => each.startsWith(start));
+    const help = trust("--help");
+    const before = trust("--show");
+    const reply = trust("--acknowledge", "--yes");
+    expect([
+      help.split("\n")[0],
+      line(help, "  --acknowledge"),
+      line(before, "  Trust acknowledged"),
+      line(reply, "  Trust  "),
+      line(trust("--show"), "  Trust acknowledged"),
+    ]).toEqual([
+      "Check host trust and record that you have seen its status",
+      "  --acknowledge   Record that you have seen the trust status; no trust setting or permission changes",
+      "  Trust acknowledged: not recorded",
+      "  Trust        recorded your acknowledgement",
+      "  Trust acknowledged: yes",
+    ]);
+    // The record keeps its shape: every release refuses a trust record with another key.
+    expect(readConfigDiagnosticRecords(join(project, ".claude")).trust).toEqual({ schemaVersion: 1, reviewed: true });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("trust human show compacts its unbounded file list while JSON stays complete", () => {
