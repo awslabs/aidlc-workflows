@@ -2944,6 +2944,14 @@ keeps it; it is not passed beside `--details` or `--details-file`.
 
 `log answer --basis '<what each choice rests on>'` keeps the document and line, code, or earlier answer behind a choice the agent proposed (or `assumption`) on the record. It is context for the person reading the record; nothing is refused for lacking it, and it cannot be given with `--checkpoint`. Text holding one of those characters goes in a file the same way, with `--basis-file`.
 
+`log decision --recommended-options <positions>` names the choices the agent
+recommends by their positions in the choices it passes, counting from 1 (`1`,
+or `1,3` for the first and third), and the record keeps those choices in any
+language. Positions in another shape, a position no choice holds, or the flag
+on a checkpoint question are refused before anything is recorded. Without the
+flag, a choice whose label ends in "(Recommended)" is kept. Either way that
+mark is cut from the kept label.
+
 A plain `log answer` needs a reply of the person's in this chat that no
 decision has used yet, sent before or after the question was logged: which
 question it answers is the agent's reading. For a question with choices,

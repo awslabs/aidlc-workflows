@@ -30,6 +30,7 @@ import {
 } from "./aidlc-lib.ts";
 import { visibleMarkdownLines } from "./aidlc-markdown.ts";
 import { mintQuestionId } from "./aidlc-question-store.ts";
+import { optionsList } from "./aidlc-reply-reader.ts";
 
 export const QUESTION_ID_FIELD = "Question Id";
 // Beside the older `Question Kind` (four values readers test), never instead of it.
@@ -701,5 +702,20 @@ export function boxQuestionId(projectDir: string, chat: string, question: string
     return openIn(projectDir, chat).findLast((entry) => entry.text === sha)?.id ?? null;
   } catch {
     return null;
+  }
+}
+
+/** Recommendations on the same logged question, when the picker offered the same choices. */
+export function boxQuestionRecommendations(projectDir: string, id: string, labels: readonly string[]): string[] {
+  try {
+    const decision = readAuditShardEvents(projectDir).findLast((row) =>
+      row.event === "DECISION_RECORDED" && auditBlockField(row.block, QUESTION_ID_FIELD) === id
+    );
+    if (!decision) return [];
+    const options = optionsList(auditBlockField(decision.block, "Options"));
+    if (options.length !== labels.length || !options.every((option, index) => option === labels[index])) return [];
+    return optionsList(auditBlockField(decision.block, "Recommended")).filter(Boolean);
+  } catch {
+    return [];
   }
 }
