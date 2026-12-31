@@ -63,7 +63,6 @@ import {
   leadingOrchestratorVerb,
   noteKiroCliSteerRecorded,
   pendingPersonLines,
-  recordFailedCoreHook,
   sanitizeHarnessPlainText,
   splitKiroCommandArgs,
   stateFilePath,
@@ -71,6 +70,7 @@ import {
   unrecordedKiroCliSteers,
   workspaceEngineFile,
 } from "../tools/aidlc-lib.ts";
+import { recordFailedCoreHook } from "../tools/aidlc-hook-failure.ts";
 import { terminalDispatcherArgv } from "../tools/aidlc.ts";
 import { SAY_ONCE_BEFORE_THEY_REPLY } from "../tools/aidlc-directive.ts";
 import { ACTIVE_MEMORY_DIR, EARLIER_ACTIVE_MEMORY_DIR, isKiroRosterWorker, refreshActiveMemory } from "../tools/aidlc-includes.ts";

@@ -139,7 +139,6 @@ import {
   type KiroCliSteer,
   kiroCliSteersRecorded,
   noteKiroCliSteerRecorded,
-  recordFailedCoreHook,
   recordHookDrop,
   recordPreWorkflowHeartbeat,
   resolveProjectFlag,
@@ -177,6 +176,7 @@ import {
   runHookHere,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { recordFailedCoreHook } from "../tools/aidlc-hook-failure.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
 import {
   approvalFingerprint,

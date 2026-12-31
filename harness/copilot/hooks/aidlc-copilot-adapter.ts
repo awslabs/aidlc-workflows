@@ -134,7 +134,6 @@ import {
   readOrchestratorLauncherOptions,
   normalizeDriveLetter,
   recordCopilotHumanSequence,
-  recordFailedCoreHook,
   recordPreWorkflowHeartbeat,
   resolveWorkflowSelection,
   noteHelperSession,
@@ -147,6 +146,7 @@ import {
   validSessionId,
   writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
+import { recordFailedCoreHook } from "../tools/aidlc-hook-failure.ts";
 import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { appendCoordinationStoodAside, appendSubagentPromptUnmatched } from "../tools/aidlc-audit.ts";
 import { patchTargets } from "./review-freeze-command.ts";
