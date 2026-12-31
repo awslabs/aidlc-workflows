@@ -1403,8 +1403,11 @@ change. See
    `awaiting-approval` or `revised` report's reply, or `next` showing it again)
    carries that line in its `change_notices`, said just before the approval
    question, so the brief does not print it; the brief kept for the gate holds
-   it after the brief. A Unit's Construction checkpoint and a
-   per-stage team Unit gate show no such line. At the one question whose
+   it after the brief. A per-stage team Unit gate shows no such line. At a
+   Unit's Construction checkpoint the line comes with its question (`bolt checkpoint
+   --action ask`): it may be all the person reads of the Unit's reviews, so it names each
+   finding with the start of its text however many there are, and with its stage
+   when that approval decides more than one reviewed stage. At the one question whose
    approval also covers later stages (Unit by Unit with Unit checkpoints off),
    the brief shows each later stage's review with an open finding or that did
    not finish, after the stage's own, and the line names what that one Approve
@@ -1423,7 +1426,9 @@ change. See
    So does the Construction checkpoint of a Unit worked alone Unit by Unit, or of
    the skeleton, whose one approval decides its whole walk
    (`checkpointGateStages` gives both the brief and the approval the same
-   stages); there the brief's Approve option says what it leaves open. Reviewer dispatch context is always Unit-filtered.
+   stages), with the line naming what that Approve leaves open; the brief's Approve
+   option says it too wherever that line is not left to the question box
+   (`unitLineGoesInBox`). Reviewer dispatch context is always Unit-filtered.
    On `adversarial`: READY → run the learnings ritual only when its module is listed, then proceed to the gate.
    NOT-READY with iterations remaining below `reviewer_max_iterations` (default
    2) → the lead agent re-runs to address the findings and the reviewer

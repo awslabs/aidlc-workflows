@@ -3058,6 +3058,7 @@ async function runHookModule(
     try {
       const { noteRefusal } = await import("./aidlc-refusal-streak.ts");
       stopReason = noteRefusal(runtimeProjectDir(), input, code, reason);
+      if (stopReason !== null) stopReason = await stopWithUnitLine(stopReason, input);
     } catch {
       // No streak to keep: the refusal stands as it is.
     }
@@ -3252,8 +3253,12 @@ async function runGroupMembers(
     if (allow) process.stdout.write(allow);
   }
   if (code === 0 && !printed && toolName === "AskUserQuestion") {
-    const box = await claudePlanQuestionBox(input);
+    const { box, refusal } = await claudePlanQuestionBox(input);
     if (box) process.stdout.write(box);
+    if (refusal) {
+      process.stderr.write(refusal);
+      code = 2;
+    }
   }
   return code;
 }
@@ -3261,21 +3266,24 @@ async function runGroupMembers(
 // Claude Code's box for the code plan question shows each plan's lines under
 // the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), the
 // plan question for new work the stages its plan skips (composedPlanBoxInput),
-// and a stage gate's box what the stage produced and the gate's own lines
-// (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
+// the box of a Unit's checkpoint what a plain Approve leaves open
+// (unitQuestionBoxAnswer), and a stage gate's box what the stage produced and the
+// gate's own lines (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
 // ask for new work while its own work waits at a gate, and that box then offers
 // Approve too. The composer's record loads only for a box that can be the plan
 // question (composedPlanBoxAsked), and the engine that names what the stage
 // produced (openGateProducedLine) only for a box that asks an open gate
 // (gateBoxAsked); a load that fails leaves the box without that line. Any other
-// box, and any failure, prints nothing, so the box opens as the agent wrote it
-// and is never refused.
-async function claudePlanQuestionBox(input: string): Promise<string> {
+// box, and any failure, prints nothing, so the box opens as the agent wrote it.
+// No box is refused but one: a Unit's checkpoint whose question is too long to
+// stand beside its line, which Claude Code would refuse without telling the
+// agent how long it may be.
+async function claudePlanQuestionBox(input: string): Promise<{ box?: string; refusal?: string }> {
   try {
     const payload = JSON.parse(input) as { hook_event_name?: unknown; session_id?: unknown; tool_input?: unknown };
-    if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return "";
+    if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return {};
     const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
-    const { composedPlanBoxAsked, composedPlanBoxInput, gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput } =
+    const { composedPlanBoxAsked, composedPlanBoxInput, gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput, unitQuestionBoxAnswer } =
       await import("./aidlc-plan-approval-ask.ts");
     const projectDir = resolveProjectDirFromHook(import.meta.url);
     const plan = planQuestionBoxInput(projectDir, payload.tool_input, payload.session_id);
@@ -3288,6 +3296,8 @@ async function claudePlanQuestionBox(input: string): Promise<string> {
         // The box without the plan's line.
       }
     }
+    const unit = plan === null && composed === null ? unitQuestionBoxAnswer(projectDir, payload.tool_input, payload.session_id) : null;
+    if (unit !== null && "refusal" in unit) return { refusal: unit.refusal };
     let produced: ((state: string) => string | null) | undefined;
     if (plan === null && composed === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
       try {
@@ -3297,11 +3307,29 @@ async function claudePlanQuestionBox(input: string): Promise<string> {
         // The box with the gate's own lines alone.
       }
     }
-    const updatedInput = plan ?? composed ?? gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
-    if (updatedInput === null) return "";
-    return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n`;
+    const updatedInput = plan ?? composed ?? unit?.updatedInput ??
+      gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
+    if (updatedInput === null) return {};
+    return { box: `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n` };
   } catch {
-    return "";
+    return {};
+  }
+}
+
+// The stop on a run of refusals of a Unit's box carries the line that box was to
+// show: on Claude Code 2.1.358 nothing of the Stop hook, which shows a kept line as
+// a turn ends, stood on the screen after such a stop. Any other stop is as it was,
+// a helper's too: the person may not see that one, and the line would be gone.
+async function stopWithUnitLine(stopReason: string, input: string): Promise<string> {
+  try {
+    const payload = JSON.parse(input) as { tool_name?: unknown; session_id?: unknown; agent_id?: unknown };
+    if (payload.tool_name !== "AskUserQuestion" || payload.agent_id != null) return stopReason;
+    const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
+    const { unitLineForStop } = await import("./aidlc-plan-approval-ask.ts");
+    const line = unitLineForStop(resolveProjectDirFromHook(import.meta.url), payload.session_id);
+    return line === null ? stopReason : `${stopReason}\n\n${line}`;
+  } catch {
+    return stopReason;
   }
 }
 

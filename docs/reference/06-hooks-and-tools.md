@@ -205,6 +205,30 @@ other harness the step carries these lines as before. The rule is
 `gateNoticesInBox`, `gateNoticeBoxInput` and `gateNoticeBoxShown` in
 `core/tools/aidlc-plan-approval-ask.ts`.
 
+**A Unit's checkpoint question shows what a plain Approve leaves open (Claude
+Code).** In the interactive CLI, not unattended, the box that asks this chat's
+open checkpoint question of one Unit, offering Approve and Request Changes with
+or without a further choice, shows the line naming the open review points under
+the agent's question, after a blank line, and nothing else. It is worked out as
+the box opens, so the same question shown again has it again. The line goes
+there when it fits in 2,000 characters beside 500 for the question and the
+whole check command (`unitLineGoesInBox` in
+`core/tools/aidlc-review-brief.ts`); past that `bolt checkpoint --action ask`
+leaves it to the shell hook, which shows it under that call. When the agent's
+question, a blank line and the line come to more than 2,000 characters, the hook
+refuses the call and tells the agent how many characters its question may have
+beside that line, worked out for each call: Claude Code (2.1.358) refuses a
+question past about 2,000 itself, opens no box and does not tell the agent how
+much room its question has beside the line. The box of a question that fits
+shows the line; the same call refused five times in a row stops the turn, as
+above, and this stop shows the kept line under its own words
+(`unitLineForStop`), since an approval typed next would pass without it. The
+copy `ask` keeps for a question asked in plain text, shown by the Stop hook, is
+taken by the box's answer, and no hook shows it once this chat no longer has
+that question open. A batch's question, a box of several questions and every
+other box go out as written. The rule is `unitQuestionBoxAnswer` in
+`core/tools/aidlc-plan-approval-ask.ts`.
+
 **The plan question's box names the stages a custom plan skips (Claude Code).**
 When a custom plan skips a stage, the plan check's line for it (`skipped_note`,
 for example "This plan skips Functional Design, which NFR Requirements, NFR

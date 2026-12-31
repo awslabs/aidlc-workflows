@@ -1132,6 +1132,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${ASK}#pickerReplyToThisQuestion`]: { use: "keeps", why: "Plan Approval: the box's reply to the plan question, picked by the box's structure (which question offers its choices), never by its words", from: [`${ASK}#notePlanApprovalAskReply`] },
   [`${READER}#exactOptionPick`]: { use: "decides", why: "a box's pick matched to the engine's list the box offered (DESIGN 2.2 item 6)", from: [`${LIB}#consumeSharedDirectiveAsk`, `${ASK}#notePlanApprovalAskReply`, `${READER}#protectedQuestionPick`, `${POSTURE}#recordPlanApprovalHumanResponse`] },
   [`${UNIT_CP}#askConstructionCheckpoint`]: { use: "keeps", why: "the audit writer: the replies typed while the review ran become the checkpoint's response" },
+  "core/tools/aidlc-bolt.ts#withOpenPointsLine": { use: "keeps", why: "the presence shape: whether the person's reply to a Unit's question is already in (earlier_reply), so the line on what a plain Approve leaves open is not said after their answer" },
   [`${UNIT_CP}#rejectConstructionCheckpoint`]: { use: "keeps", why: "the audit writer: the checkpoint reject's Feedback and Reason" },
   [`${SWARM_CP}#rejectSwarmCheckpoint`]: { use: "keeps", why: "the audit writer: the batch reject's Feedback and Reason" },
   [`${LIB}#changeRequestWords`]: { use: "keeps", why: "the reject's lines joined as the change to make", from: [`${UNIT_CP}#rejectConstructionCheckpoint`, `${SWARM_CP}#rejectSwarmCheckpoint`] },
