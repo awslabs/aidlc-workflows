@@ -620,6 +620,7 @@ import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgent
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
+import { DECISION_FILE_FLAGS, DECISION_FILE_USAGE, parseDecisionFile } from "./aidlc-decision-file.ts";
 import { LOCK_FOLDER_HELD_STEP_KEY, lockFolderHeldAgentStep } from "./aidlc-lock-line.ts";
 import {
   autonomyGrantedOnRecord,
@@ -3749,7 +3750,12 @@ function withParkedReply(directive: Directive): Directive {
   return directive;
 }
 
+// The kind of the directive emitted last: a report spends the decision file it
+// read only once its decision is recorded (handleReport).
+let lastEmittedKind: Directive["kind"] | null = null;
+
 function emit(requested: Directive): void {
+  lastEmittedKind = requested.kind;
   const directive = withBuiltPlanReviewRoute(withPlanApprovalRoute(requested));
   // A refusal that offers building the plan anyway keeps when it was first
   // shown, so a reply of the person's after it can be told from one before.
@@ -26018,6 +26024,7 @@ const REPORT_FLAGS = [
   "--override-blocking-sensors",
   "--park",
   "--message",
+  "--decision-file",
   "--choice",
   "--target",
   "--every-unit",
@@ -28097,6 +28104,49 @@ function linesOfTheLeftStepWait(projectDir: string): void {
 // inside the spawned subcommand(s); the engine itself writes only the lines kept
 // for the person (linesOfTheLeftStepWait).
 function handleReport(args: string[], projectDir: string | undefined): void {
+  const pd = resolveProjectDir(projectDir);
+  const carried = reportArgsWithDecisionFile(args, pd);
+  if (typeof carried === "string") {
+    emit(errorDirective(carried));
+    return;
+  }
+  const before = loadStateFileIfPresent(pd);
+  lastEmittedKind = null;
+  reportWithArgs(carried.args, projectDir);
+  // The file is spent once its decision is recorded: the state moved (a
+  // recorded gate decision is a `print` saying so, as a refusal that records
+  // nothing is), or the report finished. A refused report leaves it for the
+  // corrected re-run.
+  if (lastEmittedKind === "done" || loadStateFileIfPresent(pd) !== before) carried.spend();
+}
+
+// The decision file's arguments take the flag's place, as if typed
+// (aidlc-decision-file.ts); a decision flag both on the line and in the file
+// is refused rather than one of them dropped. A string is the refusal.
+function reportArgsWithDecisionFile(
+  args: readonly string[],
+  projectDir: string,
+): { args: string[]; spend(): void } | string {
+  const at = args.indexOf("--decision-file");
+  if (at < 0) return { args: [...args], spend: () => {} };
+  const file = args[at + 1];
+  const rest = [...args.slice(0, at), ...args.slice(at + 2)];
+  if (file === undefined || file.startsWith("--")) return DECISION_FILE_USAGE;
+  if (rest.includes("--decision-file")) return "Pass --decision-file once.";
+  const read = readRequestFileResult(projectDir, file);
+  if ("refusal" in read) {
+    return read.refusal === REQUEST_FILE_USAGE
+      ? DECISION_FILE_USAGE
+      : `AI-DLC could not read the decision file ${file.replaceAll("\\", "/")}. Write it again as {"args": [...]} and run the same report.`;
+  }
+  const fromFile = parseDecisionFile(read.text);
+  if (typeof fromFile === "string") return fromFile;
+  const both = fromFile.find((arg) => DECISION_FILE_FLAGS.includes(arg) && rest.includes(arg));
+  if (both !== undefined) return `Pass ${both} either on the line or in the decision file, not both.`;
+  return { args: [...rest, ...fromFile], spend: read.spend };
+}
+
+function reportWithArgs(args: string[], projectDir: string | undefined): void {
   // A report is a step: it keeps the notes on the files its walks read.
   keepSourceNotes();
   const flags = parseReportFlags(args);

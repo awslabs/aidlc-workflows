@@ -240,6 +240,21 @@ engine reads only a plain file directly inside `aidlc/.aidlc-engine/request-text
 through no link, up to 128 KiB, uses its words exactly as written, and removes
 the file once the command goes ahead.
 
+**A decision no shell can carry.** `aidlc engine orchestrate report` takes the
+same way out for a gate decision: `--decision-file
+aidlc/.aidlc-engine/request-text/<name>.json`, a file the agent writes holding
+`{"args": [...]}`, the decision flags and their values as they would go on the
+line (`--user-input`, `--reason`, `--message`, `--accept-finding`,
+`--reject-finding`, `--reopen-finding`, `--fix-finding`,
+`--override-blocking-sensors`; the report's own `--stage`, `--result` and
+`--unit` stay on the line). A flag both on the line and in the file is refused
+rather than one of them dropped. The engine reads only a plain file directly
+inside that folder, through no link, up to 128 KiB, and removes it once the
+decision is recorded; a refused report leaves it for the corrected re-run. The
+step the engine prints for a refused direct `aidlc-state.ts approve` or
+`reject` names such a file itself, written by the engine, when a value the
+call carried has no spelling cmd.exe, PowerShell and Git Bash all read alike.
+
 ---
 
 ### `/aidlc compose` - The adaptive composer

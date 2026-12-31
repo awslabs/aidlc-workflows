@@ -1,0 +1,153 @@
+// covers: subcommand:aidlc-orchestrate:report, function:parseDecisionFile, function:decisionFileFor
+//
+// t-report-decision-file (#4807): a report's decision rides a file the agent
+// writes in the request-text folder when no shell on the way could keep it
+// whole (cmd.exe replaces a %NAME% or !NAME! pair even inside quotes and ends a
+// command at a line break). The file's arguments count as typed; a flag both on
+// the line and in the file is refused; the file is read as every request file
+// is and spent only once the decision is recorded; and on Windows the state
+// tool's step for a refused direct call names such a file, which cmd.exe runs.
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
+import { cleanupTestProject, createTestProject, FIXTURES_DIR, seededAuditShard, seededStateFile, seedStateFile } from "../harness/fixtures.ts";
+import { DECISION_FILE_USAGE, parseDecisionFile } from "../../dist/claude/.claude/tools/aidlc-decision-file.ts";
+import { REQUEST_TEXT_DIR } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+
+setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+const REPO_ROOT = join(import.meta.dir, "..", "..");
+const DIST = join(REPO_ROOT, "dist", "claude");
+const ORCHESTRATE = join(DIST, ".claude", "tools", "aidlc-orchestrate.ts");
+const STATE = join(DIST, ".claude", "tools", "aidlc-state.ts");
+const DECISION = `${REQUEST_TEXT_DIR}/decision.json`;
+// The text no shell carries whole: a cmd.exe pair of each kind and a line break.
+const REASON = "costs %PATH% and !TEMP!\nsecond line";
+
+const projects: string[] = [];
+afterAll(() => {
+  for (const project of projects) cleanupTestProject(project);
+});
+
+function env(project: string): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: project, AIDLC_SKIP_ARTIFACT_GUARD: "1", AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1" };
+  delete out.AIDLC_STATE_TRANSITION_OWNER;
+  delete out.AIDLC_ALLOW_DIRECT_STATE_TRANSITIONS;
+  return out;
+}
+
+// `message` is the directive's, where the output is one.
+function run(project: string, tool: string, args: string[]): { status: number | null; out: string; message: string } {
+  const r = spawnSync(process.execPath, [tool, ...args, "--project-dir", project], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    encoding: "utf-8",
+    env: env(project),
+  });
+  let message = "";
+  try {
+    message = String((JSON.parse(r.stdout.trim()) as { message?: unknown }).message ?? "");
+  } catch {
+    message = `${r.stdout}${r.stderr}`;
+  }
+  return { status: r.status, out: `${r.stdout}${r.stderr}`, message };
+}
+
+// A project with Feasibility at its approval gate.
+function projectAtTheGate(): string {
+  const project = createTestProject();
+  projects.push(project);
+  seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+  const opened = run(project, ORCHESTRATE, ["report", "--stage", "feasibility", "--result", "awaiting-approval"]);
+  expect(opened.status, opened.out).toBe(0);
+  expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [?] feasibility");
+  return project;
+}
+
+function writeDecision(project: string, content: string, file = DECISION): void {
+  const path = join(project, ...file.split("/"));
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content, "utf-8");
+}
+
+describe("t-report-decision-file (#4807) a report's decision rides a file when no shell can carry it", () => {
+  test("the file's arguments are read as typed, and its shape is refused for what it is", () => {
+    expect(parseDecisionFile(JSON.stringify({ args: ["--reason", REASON, "--override-blocking-sensors", "--message", "7"] })))
+      .toEqual(["--reason", REASON, "--override-blocking-sensors", "--message", "7"]);
+    expect(parseDecisionFile("not json")).toContain("is not JSON");
+    expect(parseDecisionFile("[]")).toContain('has no "args" list');
+    expect(parseDecisionFile('{"args": []}')).toContain('has no "args" list');
+    expect(parseDecisionFile('{"args": ["--stage", "x"]}')).toContain('item 1 is "--stage", where one of the decision flags goes');
+    expect(parseDecisionFile('{"args": ["--reason", 7]}')).toContain("--reason has no value after it");
+    expect(parseDecisionFile('{"args": ["--reason"]}')).toContain("--reason has no value after it");
+    expect(parseDecisionFile('{"args": ["--reason", "a\\u0007b"]}')).toContain("holds a control character");
+    expect(parseDecisionFile('{"args": [7]}')).toContain("item 1 is not text (number)");
+    expect(parseDecisionFile(JSON.stringify({ args: Array(70).fill("--override-blocking-sensors") }))).toContain("at most 64");
+    expect(DECISION_FILE_USAGE).toContain(`${REQUEST_TEXT_DIR}/decision.json`);
+  });
+
+  test("a rejection's reason reaches the record whole through the file, which is spent once the decision is recorded", () => {
+    const project = projectAtTheGate();
+    writeDecision(project, JSON.stringify({ args: ["--reason", REASON] }));
+    const rejected = run(project, ORCHESTRATE, [
+      "report", "--stage", "feasibility", "--result", "rejected", "--user-input", "Request Changes", "--decision-file", DECISION,
+    ]);
+    expect(rejected.status, rejected.out).toBe(0);
+    expect(rejected.message).toBe('Recorded rejected for "feasibility".');
+    expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [R] feasibility");
+    const shard = readFileSync(seededAuditShard(project), "utf-8");
+    expect(shard).toContain("costs %PATH% and !TEMP!");
+    expect(shard).toContain("second line");
+    expect(existsSync(join(project, ...DECISION.split("/")))).toBe(false);
+    // The same decision typed on the line records the same.
+    const typed = projectAtTheGate();
+    const inline = run(typed, ORCHESTRATE, [
+      "report", "--stage", "feasibility", "--result", "rejected", "--user-input", "Request Changes", "--reason", REASON,
+    ]);
+    expect(inline.status, inline.out).toBe(0);
+    const rejectedRow = (text: string): string => text.split(/\n---\n/).find((block) => block.includes("GATE_REJECTED")) ?? "";
+    const withoutTime = (block: string): string => block.replace(/^.*(Timestamp|timestamp|Session|Message Id).*$/gm, "");
+    expect(withoutTime(rejectedRow(shard))).toBe(withoutTime(rejectedRow(readFileSync(seededAuditShard(typed), "utf-8"))));
+  });
+
+  test("a refusal names the problem, records nothing, and leaves the file for the corrected re-run", () => {
+    const project = projectAtTheGate();
+    const report = (...args: string[]) => run(project, ORCHESTRATE, ["report", "--stage", "feasibility", "--result", "rejected", ...args]);
+    expect(report("--decision-file").message).toBe(DECISION_FILE_USAGE);
+    expect(report("--decision-file", "decision.json").message).toBe(DECISION_FILE_USAGE);
+    expect(report("--decision-file", `${REQUEST_TEXT_DIR}/missing.json`).message)
+      .toContain(`AI-DLC could not read the decision file ${REQUEST_TEXT_DIR}/missing.json. Write it again`);
+    writeDecision(project, JSON.stringify({ args: ["--stage", "feasibility"] }));
+    expect(report("--decision-file", DECISION).message).toContain('item 1 is "--stage", where one of the decision flags goes');
+    writeDecision(project, JSON.stringify({ args: ["--reason", "once"] }));
+    expect(report("--reason", "twice", "--decision-file", DECISION).message)
+      .toBe("Pass --reason either on the line or in the decision file, not both.");
+    expect(report("--decision-file", DECISION, "--decision-file", DECISION).message).toBe("Pass --decision-file once.");
+    // Refused before any transition: the gate is still open and the file still there.
+    expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [?] feasibility");
+    expect(existsSync(join(project, ...DECISION.split("/")))).toBe(true);
+  });
+
+  test.skipIf(process.platform !== "win32")("on Windows the state tool's step for a refused reject names a decision file, and cmd.exe runs it as printed", () => {
+    const project = projectAtTheGate();
+    const refused = run(project, STATE, ["reject", "feasibility", "--feedback", "costs %PATH%"]);
+    expect(refused.status).toBe(1);
+    const step = /run `([^`]*--decision-file[^`]*)` first/.exec(refused.out)?.[1];
+    expect(step, refused.out).toBeDefined();
+    const file = /--decision-file (\S+\.json)/.exec(step as string)?.[1] as string;
+    expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
+    // cmd.exe reads the step as printed: the pair stays a pair, because it never
+    // reaches the command line.
+    const ran = spawnSync("cmd.exe", ["/d", "/s", "/c", `"${step}"`], {
+      cwd: DIST,
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: env(project),
+    });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    expect(readFileSync(seededStateFile(project), "utf-8")).toContain("- [R] feasibility");
+    expect(readFileSync(seededAuditShard(project), "utf-8")).toContain("costs %PATH%");
+    expect(existsSync(join(project, file))).toBe(false);
+  });
+});

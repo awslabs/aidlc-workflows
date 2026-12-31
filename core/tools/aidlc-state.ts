@@ -318,6 +318,7 @@ import {
 import { chatTookStepHere, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import { projectDirArgument } from "./aidlc-recorded-switches.ts";
+import { decisionFileFor } from "./aidlc-decision-file.ts";
 import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
@@ -1474,34 +1475,39 @@ function skippedAfter(pd: string, stage: string): { slug: string; name: string }
 // The step's shell dialect: on Windows the one the conductor's tool runs,
 // which the engine cannot know (stock opencode's cmd.exe, PowerShell or Git
 // Bash), so a value rides the step only in the double quotes every one of them
-// reads alike. A carried value with no such form (a reason with "!" or "$")
-// rides as the <their words> slot, which the agent fills with what the person
-// said, quoted for the shell it runs: no one inline spelling runs in all three.
-// A finding disposition (`<artifact>#R-NN=<reason>`) keeps its selector and
-// slots only the reason, so the report still knows which finding it records.
+// reads alike. When a carried value has no such form (a reason with "!" or
+// "%"), the carried values ride a decision file the step names instead
+// (aidlc-decision-file.ts, `report --decision-file`), whole. Where that file
+// cannot be written, such a value rides as the <their words> slot, which the
+// agent fills with what the person said, quoted for the shell it runs; a
+// finding disposition (`<artifact>#R-NN=<reason>`) keeps its selector and
+// slots only the reason.
 const STEP_SHELL: "posix" | "windows" = process.platform === "win32" ? "windows" : "posix";
 const THEIR_WORDS_SLOT = "<their words>";
 const FINDING_FLAGS = new Set(["--accept-finding", "--reject-finding", "--reopen-finding", "--fix-finding"]);
-function portableCarried(carried: readonly string[]): { args: string[]; slotted: boolean } {
+function portableCarried(pd: string, name: string, carried: readonly string[]): { args: string[]; slotted: boolean } {
   if (STEP_SHELL !== "windows") return { args: [...carried], slotted: false };
   const unportable = (value: string): boolean => quoteCommandArgument(value, "windows", "pasted").startsWith("'");
-  const args: string[] = [];
-  let slotted = false;
+  const pairs: Array<{ flag: string; value?: string }> = [];
   for (let i = 0; i < carried.length; i++) {
     const flag = carried[i];
+    pairs.push(CARRIED_FLAGS.has(flag) || i + 1 >= carried.length ? { flag } : { flag, value: carried[++i] });
+  }
+  if (!pairs.some((pair) => pair.value !== undefined && unportable(pair.value))) return { args: [...carried], slotted: false };
+  const file = decisionFileFor(pd, name, carried);
+  if (file !== null) return { args: ["--decision-file", file], slotted: false };
+  const args: string[] = [];
+  for (const { flag, value } of pairs) {
     args.push(flag);
-    if (CARRIED_FLAGS.has(flag) || i + 1 >= carried.length) continue;
-    const value = carried[++i];
+    if (value === undefined) continue;
     if (!unportable(value)) {
       args.push(value);
       continue;
     }
     const selector = FINDING_FLAGS.has(flag) ? /^[^=]*=/.exec(value)?.[0] : undefined;
-    const kept = selector === undefined || unportable(`${selector}${THEIR_WORDS_SLOT}`) ? THEIR_WORDS_SLOT : `${selector}${THEIR_WORDS_SLOT}`;
-    args.push(kept);
-    slotted = true;
+    args.push(selector === undefined || unportable(`${selector}${THEIR_WORDS_SLOT}`) ? THEIR_WORDS_SLOT : `${selector}${THEIR_WORDS_SLOT}`);
   }
-  return { args, slotted };
+  return { args, slotted: true };
 }
 
 function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
@@ -1530,7 +1536,13 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
   }
   const at = rest.indexOf("--unit");
   const rawUnit = at >= 0 ? rest[at + 1] : undefined;
-  const portable = portableCarried(carriedDecisionArgs(rest));
+  let chat = "";
+  try {
+    chat = resolveInvokingSessionId(pd) ?? "";
+  } catch {
+    // The file is then this project's, not this chat's.
+  }
+  const portable = portableCarried(pd, ["decision", stage, rawUnit, chat].filter(Boolean).join("-"), carriedDecisionArgs(rest));
   const carried = portable.args;
   const slotNote = portable.slotted ? `what the person said in place of ${THEIR_WORDS_SLOT}` : "";
   if (subcommand === "skip" && isStage && stage !== undefined) {
