@@ -1276,6 +1276,8 @@ export function unitQuestionBoxAnswer(
             "with the same choices; say the rest in the chat.",
         };
       }
+      // On the person's screen from here on: marked now, as none of AI-DLC's hooks runs on Esc (gateNoticeBoxInput).
+      changeShownPersonLines(projectDir, session, (shown) => [...shown, line]);
       return { updatedInput: { ...(toolInput as Record<string, unknown>), questions: [{ ...box.entry, question: box.question + under }] } };
     });
   } catch {
@@ -1307,6 +1309,9 @@ export function unitLineForStop(projectDir: string, session: unknown): string | 
   if (typeof session !== "string" || session === "") return null;
   return forPayloadChat(projectDir, session, () => {
     const line = takeUnitLine(projectDir, session);
+    // Claude Code's hook reference says a stop's words stay in the conversation; no chat has shown it (2.1.358), so the
+    // agent gets the line once more with the person's next message.
+    if (line !== null && stillToSay(projectDir, session)(line)) changeShownPersonLines(projectDir, session, (shown) => [...shown, line]);
     return line !== null && stillToSay(projectDir, session)(line) ? line : null;
   });
 }
@@ -1379,7 +1384,7 @@ function boxQuestionWithLines(found: NonNullable<ReturnType<typeof gateNoticeLin
 // The box with the lines under the agent's question when they fit; null
 // otherwise, so it goes out as written and the lines wait. Those it holds are
 // marked as shown (changeShownPersonLines) and go on waiting for its answer: it is
-// marked now because Esc calls no hook, and the person's own words come after it.
+// marked now because none of AI-DLC's hooks runs on Esc, and the person's own words come after it.
 export function gateNoticeBoxInput(
   projectDir: string,
   toolInput: unknown,
@@ -1396,6 +1401,16 @@ export function gateNoticeBoxInput(
   } catch {
     return null;
   }
+}
+
+// A Unit's box that comes back answered while its line still waits did not hold it (another hook replaced the box), so
+// it is no line shown. One shown before the box opened, too long for it, waits no more and stays so.
+function unitLineUnseen(projectDir: string, box: BoxQuestion | null, session: unknown): void {
+  if (box === null || typeof session !== "string" || session === "") return;
+  forPayloadChat(projectDir, session, () =>
+    unitAsked(projectDir, session, box) !== null &&
+      pendingPersonLines(projectDir, session, { replyOnly: true, tool: "only", which: isOpenPointsLine }).lines.length > 0
+      ? changeShownPersonLines(projectDir, session, (shown) => shown.filter((line) => !isOpenPointsLine(line))) : null);
 }
 
 function changeShownInChat(projectDir: string, session: unknown, change: (shown: string[]) => string[]): void {
@@ -1417,6 +1432,7 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
     // Off the interactive CLI no gate line was kept for a box: nothing to take.
     if (!gateNoticesInBox(projectDir)) return;
     unitLineShown(projectDir, parsed.tool_input, parsed.session_id);
+    unitLineUnseen(projectDir, shown, parsed.session_id);
     const found = gateNoticeLines(projectDir, parsed.tool_input, parsed.session_id);
     if (found === null) return;
     const unseen = [...found.lines, ...found.reply].filter((line) => !found.box.question.includes(line));
@@ -1520,7 +1536,7 @@ export function markedLinesMessage(
       if (!conversationHasNotJoined(workflow)) {
         taken = pendingPersonLines(projectDir, session, {
           [reply ? "replyOnly" : "ordinaryOnly"]: true, tool: "only", ...shown,
-        }).take({ shown: true });
+        }).take({ shown: reply ? stillToSay(projectDir, session) : () => true });
         // One that may no longer be said is off the list all the same.
         if (reply) taken = taken.filter(stillToSay(projectDir, session));
       }

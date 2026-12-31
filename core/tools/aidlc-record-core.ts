@@ -3823,7 +3823,7 @@ export function pendingPersonLines(
     carried?: { notices: readonly string[]; narration: string; by: number };
     which?: (line: string) => boolean;
   } = {},
-): { lines: string[]; reply: boolean; said(): void; take(as?: { shown: true }): string[] } {
+): { lines: string[]; reply: boolean; said(): void; take(as?: { shown: (line: string) => boolean }): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const none = { lines: [], reply: false, said: () => {}, take: () => [] };
   if (!path || !existsSync(path)) return none;
@@ -3918,8 +3918,9 @@ export function pendingPersonLines(
     // command still holds after a short wait (six tries, 20 ms apart) takes
     // nothing, and the lines wait for the next call. The record is rewritten in
     // place with what is on it then, a line written since the read included,
-    // less the lines taken, so a failure part way takes nothing. `shown` keeps
-    // them as shown to the person; without it the take writes no mark: the log
+    // less the lines taken, so a failure part way takes nothing. `shown` says which
+    // of them the hook goes on to print, and those are kept as shown to the person;
+    // without it the take writes no mark: the log
     // command's line was read by nobody, and a box's lines were marked as it was
     // filled.
     take: (as) => {
@@ -3950,7 +3951,7 @@ export function pendingPersonLines(
           const said = entries(current.said).filter((line): line is string => typeof line === "string");
           writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
             lines: kept,
-            said: as?.shown === true ? saidWithShown(said, [...shownIn(said), ...taken]) : said,
+            said: as === undefined ? said : saidWithShown(said, [...shownIn(said), ...taken.filter(as.shown)]),
           });
           return taken;
         }, undefined, undefined, 5, 20);
@@ -4116,12 +4117,15 @@ export function changeShownPersonLines(
   change: (shown: string[]) => string[],
 ): string[] {
   const path = pendingPersonLinesPath(projectDir, sessionId);
-  if (!path || !existsSync(path)) return [];
+  if (!path) return [];
   try {
+    // The record goes with its last line, so a line just taken off it may be marked with no file there.
+    const kept = (): string => existsSync(path) ? readFileSync(path, "utf-8") : "{}";
+    if (kept() === "{}" && change([]).length === 0) return [];
     const { work } = personTurnAndWork(projectDir);
     if (work === "none") return [];
     const read = (): { lines: PendingPersonLine[]; before: string[]; shown: string[]; after: string[] } => {
-      const saved = JSON.parse(readFileSync(path, "utf-8")) as { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      const saved = JSON.parse(kept()) as { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
       const before = saved.work === work ? (saved.said ?? []).filter((entry): entry is string => typeof entry === "string") : [];
       const shown = shownIn(before);
       return { lines: saved.lines ?? [], before, shown, after: saidWithShown(before, change(shown)) };

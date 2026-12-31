@@ -199,7 +199,7 @@ next step. A line kept for the reply (a landing settled by hand, a plan closed, 
 after the gate's own lines when both fit, or after the line of what the stage
 produced when the gate has none, and the answer takes what the box showed. The human-turn hook takes the lines off the list when the box's
 answer comes back, and `QUESTION_REPLIED` keeps the box as the person saw it.
-The lines a box holds are marked as shown when it is filled, so when Esc closes it (no hook runs then) or nobody
+The lines a box holds are marked as shown when it is filled, so when Esc closes it (none of AI-DLC's hooks runs then) or nobody
 answers, the agent gets them with the person's next message.
 The no-git line counts as said for the project only once a box's answer or a
 written step carried it. Under the SDK, `claude -p`, unattended and on every
@@ -227,7 +227,9 @@ above, and this stop shows the kept line under its own words
 (`unitLineForStop`), since an approval typed next would pass without it. The
 copy `ask` keeps for a question asked in plain text, shown by the Stop hook, is
 taken by the box's answer, and no hook shows it once this chat no longer has
-that question open. A batch's question, a box of several questions and every
+that question open. The line is marked as shown when the box is filled and when
+that stop shows it, so the agent gets it with the person's next message
+(`record-human-turn.ts`); a line taken off unshown is not. A batch's question, a box of several questions and every
 other box go out as written. The rule is `unitQuestionBoxAnswer` in
 `core/tools/aidlc-plan-approval-ask.ts`.
 

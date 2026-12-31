@@ -770,7 +770,7 @@ describe("t-gate-notice-in-box: a marked line kept for the reply goes in the gat
 
   // The box shows its lines itself, so the agent hears of them with the person's next message
   // (t-shown-lines-told-to-the-agent), whichever way the box ends. Claude Code hands an answered box back as it was
-  // shown, lines and all (2.1.358), so an answer hands nothing more; Esc calls no hook and hands nothing of the box.
+  // shown, lines and all (2.1.358), so an answer hands nothing more; none of AI-DLC's hooks runs on Esc, which hands nothing of the box.
   const TOLD = "AI-DLC itself showed the person";
   const told = (...lines: string[]): string => lines.length === 1
     ? `Before this message AI-DLC itself showed the person this line:\n${lines[0]}\n` +
