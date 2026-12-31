@@ -494,15 +494,24 @@ describe("a check switched off for the project is always said, never refused", (
     const linked = join(root, "here");
     symlinkSync(upper, linked, process.platform === "win32" ? "junction" : "dir");
     expect(ranFromProject(upper, linked)).toBe(true);
-    // On case-sensitive storage, a sibling that differs only in letter case is
-    // another folder, where the spelled-out compare would lowercase the two
-    // into one on Windows. Case-insensitive storage has no such sibling.
+    // Identity decides, either way, when both sides read: two folders that
+    // differ only in letter case on case-sensitive Windows storage are two,
+    // where the spelled-out compare would lowercase them into one. Default
+    // Windows storage cannot hold such a pair, so the reader is the seam: the
+    // same spelling with two identities is two folders, and two spellings
+    // with one identity are one, on every platform.
     const lower = join(root, "app");
+    let next = 1n;
+    const distinct = () => ({ dev: 1n, ino: next++ });
+    expect(ranFromProject(upper, upper, distinct)).toBe(false);
+    expect(ranFromProject(upper, lower, () => ({ dev: 1n, ino: 7n }))).toBe(true);
     if (!existsSync(lower)) {
       mkdirSync(lower);
       expect(ranFromProject(upper, lower)).toBe(false);
     }
-    // A side that cannot be read decides by its spelled-out path.
+    // A missing identity (a volume that reports none, or a side that cannot be
+    // read) leaves it to the spelled-out path.
+    expect(ranFromProject(upper, upper, () => ({ dev: 1n, ino: 0n }))).toBe(true);
     expect(ranFromProject(join(root, "gone"), join(root, "gone"))).toBe(true);
     expect(ranFromProject(join(root, "gone"), upper)).toBe(false);
     rmSync(root, { recursive: true, force: true });

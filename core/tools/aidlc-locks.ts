@@ -2185,11 +2185,17 @@ export function sameDirectory(left: string, right: string): boolean {
 // them one. Spelled-out real paths decide only where an identity is missing (an
 // unreadable side, or a volume that reports none). One owner: the follow-up
 // commands config, doctor and the switch notices print name the project only
-// when this says the shell is elsewhere.
-export function ranFromProject(projectDir: string, cwd: string = process.cwd()): boolean {
+// when this says the shell is elsewhere. `identity` is the reader, a test's
+// seam: default Windows storage has no two folders that differ only in case to
+// prove the identity read on.
+export function ranFromProject(
+  projectDir: string,
+  cwd: string = process.cwd(),
+  identity: (target: string) => FileIdentity = fileIdentity,
+): boolean {
   try {
-    const here = fileIdentity(cwd);
-    const project = fileIdentity(projectDir);
+    const here = identity(cwd);
+    const project = identity(projectDir);
     if (here.ino !== 0n && project.ino !== 0n) return sameFileIdentity(here, project);
   } catch {
     // An unreadable side falls to the spelled-out comparison.
