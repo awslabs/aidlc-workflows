@@ -63,6 +63,7 @@ import {
   leadingOrchestratorVerb,
   noteKiroCliSteerRecorded,
   pendingPersonLines,
+  recordFailedCoreHook,
   sanitizeHarnessPlainText,
   splitKiroCommandArgs,
   stateFilePath,
@@ -358,6 +359,19 @@ const projectEnv = process.env.AIDLC_PROJECT_DIR
     }
   : process.env;
 const childCwd = process.env.AIDLC_PROJECT_DIR ? projectDir : process.cwd();
+
+// Kiro shows the person nothing of a core hook that fails on its own, and the
+// call goes ahead, so its reason goes where doctor reads it.
+const noteFailure = (
+  hook: string,
+  r: { exitCode: number | null; signalCode?: string; stderr?: Uint8Array },
+): void => recordFailedCoreHook(
+  projectDir,
+  "Kiro CLI",
+  hook,
+  { code: r.exitCode, signal: r.signalCode, stderr: new TextDecoder().decode(r.stderr) },
+  kiro.session_id,
+);
 
 // --- verb-intercept: the deterministic terminal-command seam (userPromptSubmit) ---
 //
@@ -894,6 +908,7 @@ if (target === "state-transition-guard") {
     }
     process.exit(2);
   }
+  noteFailure(target, r);
   process.exit(0);
 }
 
@@ -959,6 +974,7 @@ if (target === "plan-approval-guard") {
     process.stderr.write(r.stderr?.toString() ?? "");
     return 2;
   }
+  noteFailure(target, r);
   return 0;
 }
 
@@ -1026,6 +1042,7 @@ if (target === "reviewer-scope") {
     process.stderr.write(stderrText);
     return 2; // Kiro reject contract: exit 2 + stderr BLOCKS the tool call.
   }
+  noteFailure(target, r);
   return 0;
 }
 
@@ -1073,6 +1090,7 @@ if (target === "review-freeze") {
     process.stderr.write(stderrText);
     return 2; // Kiro reject contract: exit 2 + stderr BLOCKS the tool call.
   }
+  noteFailure(target, r);
   return 0;
 }
 
@@ -1153,6 +1171,7 @@ if (target === "deliver-stage-rules") {
     process.stderr.write(r.stderr?.toString() ?? "");
     return 0;
   }
+  noteFailure(target, r);
   if ((r.stdout?.toString().trim() ?? "") !== "") {
     hookDebug(
       projectDir,
@@ -1346,12 +1365,13 @@ function runCore(hookFile: string, input: Record<string, unknown>): { stdout: st
   const r = Bun.spawnSync(command, {
     stdin: Buffer.from(JSON.stringify(input), "utf-8"),
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
     cwd: childCwd,
     env: authorityToken
       ? { ...projectEnv, AIDLC_INTERNAL_HUMAN_TURN_TOKEN: authorityToken }
       : projectEnv,
   });
+  noteFailure(hook, r);
   return {
     stdout: new TextDecoder("utf-8").decode(
       r.stdout ?? new Uint8Array(),

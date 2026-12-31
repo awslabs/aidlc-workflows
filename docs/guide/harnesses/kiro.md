@@ -578,6 +578,11 @@ Kiro shows a "Run Command Hook" card each time one of these registrations runs: 
 
 ### Debugging hooks
 
+A hook that fails on its own (it throws, or its file cannot load) refuses
+nothing: your call goes ahead. Its error line is kept in
+`<record>/.aidlc-engine/hooks-health/<hook>.drops`, which `/aidlc --doctor`
+reads and names. This holds on Kiro IDE, Kiro CLI v3 and Kiro CLI (V2).
+
 If a hook isn't behaving as expected, turn on debug logging and each hook
 appends its decision path (which gate it took, the resolved paths, why it
 exited) to `<record>/.aidlc-engine/hooks-health/hook-debug.log`. It is **off by

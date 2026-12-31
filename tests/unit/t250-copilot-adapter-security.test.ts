@@ -176,7 +176,7 @@ export function enterHookWorkflow(projectDir: string, sessionId?: unknown) {
   };
 }
 export function hookStandsOutside(): boolean { return false; }
-export function recordHookDrop(): void {}
+export function recordFailedCoreHook(): void {}
 export function recordPreWorkflowHeartbeat(): void {}
 export function writeSessionPidAncestry(): void {}\n`;
 
