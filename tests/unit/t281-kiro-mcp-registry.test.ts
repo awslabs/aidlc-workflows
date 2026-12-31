@@ -157,13 +157,13 @@ describe("t281 Kiro CLI MCP registry integrity", () => {
 });
 
 describe("t281 Kiro CLI dynamic agent grant model", () => {
-  test("all 14 personas opt in with exactly the five grants; the conductor opts in and config grants it", () => {
+  test("all 15 personas opt in with exactly the five grants; the conductor opts in and config grants it", () => {
     const agents = loadAgents();
     const conductor = agents.find(({ doc }) => doc.name === "aidlc");
     const personas = agents.filter(({ doc }) => doc.name !== "aidlc");
 
-    expect(agents).toHaveLength(15);
-    expect(personas).toHaveLength(14);
+    expect(agents).toHaveLength(16);
+    expect(personas).toHaveLength(15);
     expect(conductor).toBeDefined();
 
     for (const { file, doc } of personas) {

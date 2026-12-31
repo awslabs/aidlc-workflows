@@ -1,11 +1,11 @@
-# Construction Phase -- Stage Reference (3.1-3.7)
+# Construction Phase -- Stage Reference (3.1-3.8)
 
 ## Phase Overview
 
 The Construction phase transforms design artifacts from Inception into working,
-tested software. It covers seven stages (3.1 through 3.7) that span functional
+tested software. It covers eight stages (3.1 through 3.8) that span functional
 design, non-functional requirements and design, infrastructure design, code
-generation, build/test verification, and CI pipeline configuration.
+generation, code review, build/test verification, and CI pipeline configuration.
 
 Construction is the fourth of five phases in the AI-DLC methodology. The
 compiled scope grid determines which stages execute and which are skipped.
@@ -253,9 +253,7 @@ Builders receive the parent stage file, inline context roster, warnings, and
 exact accumulated steering content. A blocked builder withholds an applicable
 required path, not an optional or kind-exempt path. After build and review,
 `unit complete --wave` verifies the live entry and emits `UNIT_COMPLETED`; each
-Unit's notes stay in its own diary. The engine holds the
-current batch until every applicable Unit has all of that evidence, then permits
-a dependent batch or the single stage gate. Waves never apply under
+Unit's notes stay in its own diary. The single stage gate waits for every applicable Unit to have that evidence. Waves never apply under
 `Construction Iteration: unit-major`; harnesses without a parallel dispatch
 primitive process the entries serially. See
 `stage-protocol-wave.md` § "Per-unit batch waves" for the full contract.
@@ -350,8 +348,9 @@ legacy name and require the selected intent's exact `WORKTREE_DISCARDED`
 | 3.3   | NFR Design            | CONDITIONAL | NFR Requirements was executed and NFR patterns need design                                          | aidlc-architect-agent     | aidlc-aws-platform-agent| inline                      | Yes      |
 | 3.4   | Infrastructure Design | CONDITIONAL | Infrastructure services need mapping, deployment architecture required, or cloud resources needed   | aidlc-aws-platform-agent  | aidlc-devsecops-agent, aidlc-compliance-agent   | inline                      | Yes      |
 | 3.5   | Code Generation       | ALWAYS      | Always executes for every unit in the execution plan                                               | aidlc-developer-agent     | (none)            | subagent (aidlc-developer-agent)  | Yes      |
-| 3.6   | Build and Test        | ALWAYS      | Always executes once after all per-unit stages are finished                                         | aidlc-quality-agent       | aidlc-devsecops-agent   | inline                      | No       |
-| 3.7   | CI Pipeline           | CONDITIONAL | Execute when CI pipeline needs creation or significant modification                                | aidlc-pipeline-deploy-agent| (none)           | inline                      | No       |
+| 3.6   | Code Review           | ALWAYS      | Every unit after its Code Generation, in enterprise and feature                                   | aidlc-code-reviewer-agent | (none)            | inline (advisory review)          | Yes      |
+| 3.7   | Build and Test        | ALWAYS      | Always executes once after all per-unit stages are finished                                         | aidlc-quality-agent       | aidlc-devsecops-agent   | inline                      | No       |
+| 3.8   | CI Pipeline           | CONDITIONAL | Execute when CI pipeline needs creation or significant modification                                | aidlc-pipeline-deploy-agent| (none)           | inline                      | No       |
 
 ---
 
@@ -369,7 +368,7 @@ legacy name and require the selected intent's exact `WORKTREE_DISCARDED`
 | Lead Agent        | aidlc-architect-agent                                                                                   |
 | support_agents    | aidlc-developer-agent                                                                                   |
 | mode              | inline                                                                                            |
-| Inputs            | unit-of-work.md, unit-of-work-story-map.md, stories.md (if produced), requirements.md, domain design artifacts |
+| Inputs            | unit-of-work.md, unit-of-work-story-map.md, stories.md (if produced), requirements.md, domain design artifacts, Refined Mockups' approved experience (if produced) |
 | Outputs           | `<record>/construction/{unit-name}/functional-design/` -- functional-spec.md, rules.md, entities.md, traceability.json, CONDITIONAL: frontend-components.md (per Unit kind) |
 
 ### Purpose
@@ -385,11 +384,14 @@ feasibility input.
 - Acceptance criteria of those stories from `<record>/inception/user-stories/stories.md` (if produced)
 - Requirements from `<record>/inception/requirements-analysis/requirements.md`
 - Domain design artifacts from `<record>/inception/domain-design/`
+- For a Unit with a user interface, Refined Mockups' approved experience from
+  `<record>/inception/refined-mockups/` (if produced)
 
 ### Steps
 
 1. **Read Unit Context** -- Read the unit definition, assigned stories and
-   their acceptance criteria, requirements, and domain design artifacts.
+   their acceptance criteria, requirements, and domain design artifacts. A
+   Unit with a user interface also reads the approved experience.
 
 2. **Create Functional Design Plan** -- Analyze the unit's scope and create a
    questions file at
@@ -428,7 +430,9 @@ feasibility input.
      attributes, lifecycle states, and entity interaction patterns
    - **frontend-components.md** (CONDITIONAL -- only if unit includes
      frontend/UI): Component hierarchy, props/state design, interaction flows,
-     form validation rules, API integration points
+     form validation rules, API integration points. It follows the approved
+     screens and cites each `UX{x}.{y}.{n}` decision of the Unit's stories at
+     the component that realises it; a departure is a recorded deviation.
 
 5. **Prepare Completion** -- Verify the unit's Functional Design artifacts.
    Do not edit state; report the gate outcome through `aidlc-orchestrate.ts`.
@@ -443,7 +447,7 @@ feasibility input.
 | rules.md        | Decision rules, validation logic, constraints, policies, conditional behavior |
 | entities.md       | Entities, relationships, data structures, attributes, lifecycle states   |
 | frontend-components.md   | (CONDITIONAL) Component hierarchy, props/state, interaction flows, form validation, API integration |
-| traceability.json        | Every acceptance criterion of each story mapped to the Unit (without stories.md, the Unit's FR rows in the story map; without a story map, every FR; a requirement with sub-requirements through its `FR{n}.{m}` IDs), each `OK` to `BRx.y` rules in rules.md (a Unit whose kind writes no `rules.md`, such as `ui`, names its `functional-spec.md` or `frontend-components.md` instead), `N/A` or `Deferred` with its reason, or `GAP` |
+| traceability.json        | Every acceptance criterion of each story mapped to the Unit (without stories.md, the Unit's FR rows in the story map; without a story map, every FR; a requirement with sub-requirements through its `FR{n}.{m}` IDs), plus, for a Unit that writes frontend-components.md, the `UX` decisions of its stories; each `OK` to `BRx.y` rules in rules.md (a Unit whose kind writes no `rules.md`, such as `ui`, names its `functional-spec.md` or `frontend-components.md` instead; a `UX` decision always targets the Unit's frontend-components.md, which must cite the ID), `N/A` or `Deferred` with its reason, or `GAP` |
 
 Which files a Unit gets follows its kind: a `ui` Unit gets no entities.md or
 rules.md, only a `ui` Unit gets frontend-components.md, and a `packaging`
@@ -893,7 +897,8 @@ Code is written to the workspace root, never to
 ### Inputs
 
 - Functional design from
-  `<record>/construction/{unit-name}/functional-design/` (if exists)
+  `<record>/construction/{unit-name}/functional-design/` (if exists),
+  including `frontend-components.md` for a Unit with a user interface
 - NFR requirements from
   `<record>/construction/{unit-name}/nfr-requirements/` (if exists)
 - NFR design from `<record>/construction/{unit-name}/nfr-design/` (if exists)
@@ -904,6 +909,10 @@ Code is written to the workspace root, never to
   `<record>/inception/units-generation/unit-of-work.md`
 - Story map from
   `<record>/inception/units-generation/unit-of-work-story-map.md`
+- Approved mockups, interaction specification, design-system mapping, and
+  accessibility checklist from `<record>/inception/refined-mockups/` when they
+  exist. These are optional graph inputs, so scopes that skip Refined Mockups
+  gain no new requirement.
 
 ### Steps
 
@@ -913,12 +922,14 @@ This stage has a **two-part structure**: planning followed by generation.
 
 1. **Read All Unit Artifacts** -- Read all design artifacts for the current
    unit (functional design, NFR requirements, NFR design, infrastructure
-   design, domain design, unit definition, story map).
+   design, domain design, unit definition, story map, and the approved
+   experience when Refined Mockups ran).
 
 2. **Create Code Generation Plan** -- Create a detailed plan at
    `<record>/construction/{unit-name}/code-generation/code-generation-plan.md`
    with checkboxes for each implementation step. Include story-to-code-step
-   traceability -- map each plan step back to the user story it implements.
+   traceability -- map each plan step back to the user story and `UX` experience
+   decisions it implements.
 
    Run `aidlc-testing-posture.ts render` to read the Testing Contract the plan
    follows; `next` writes its `## Testing Contract` JSON block into the plan
@@ -1008,8 +1019,10 @@ This stage has a **two-part structure**: planning followed by generation.
 
 
    The plan opens with a short `## Summary` (Builds, Touches and Tests lines,
-   and an Adds line when the plan adds an element no requirement asks for)
-   that the engine shows the person when it asks for approval.
+   an Adds line when the plan adds an element no requirement asks for, and an
+   Experience line giving the count of `UX` decisions a Unit implements and, in
+   words, the few that shape the screens most) that
+   the engine shows the person when it asks for approval.
 
 3. **Plan Approval** -- the engine asks. When both files are written, the
    conductor runs `next`. A ready plan (non-empty plan and instructions, a
@@ -1287,7 +1300,7 @@ Strictly 2-option: Approve / Request Changes.
   the subagent. Inception-phase artifacts are summarized in 1-2 lines with
   file paths so the subagent can selectively Read what it needs.
 - **Mandatory test file inclusion**: Test files MUST be part of the code
-  generation plan. Stage 3.6 (Build and Test) verifies and extends tests but
+  generation plan. Stage 3.7 (Build and Test) verifies and extends tests but
   does not create them from scratch.
 - **Source-manifest enforcement** (Unit work only): `source-manifest.json` is engine-validated,
   not a Markdown `required-sections` target. Its strict schema and
@@ -1303,13 +1316,67 @@ Strictly 2-option: Approve / Request Changes.
 
 ---
 
-## Stage 3.6: Build and Test
+## Stage 3.6: Code Review
+
+### Metadata
+
+| Property          | Value |
+|-------------------|-------|
+| Stage             | 3.6 |
+| Phase             | Construction |
+| Execution         | ALWAYS (per unit, in the scopes that list it) |
+| Condition         | Every unit after its Code Generation, in `enterprise` and `feature`. Any other piece of work adds it with `/aidlc --add code-review`. |
+| Per-Unit          | Yes |
+| Lead Agent        | aidlc-code-reviewer-agent |
+| support_agents    | (none) |
+| mode              | inline |
+| Reviewer          | aidlc-code-reviewer-agent, `review_class: advisory` (one pass) |
+| Inputs            | The Unit's source as Code Generation's `source-manifest.json` claims it (zero-Unit work: the files `code-summary.md` lists), the approved code-generation plan and test instructions, and the agreed upstream artifacts |
+| Outputs           | `<record>/construction/<unit>/code-review/code-review.md` (the review dossier: Scope, Checks, Summary); the engine keeps the review as its review record, with a readable copy under `code-review/reviews/` |
+
+### Purpose
+
+Review each Unit's source before Build and Test, the way a pull request is
+reviewed before it merges: against what was agreed, the project's own
+conventions, its tests and its security.
+
+### Steps
+
+1. Read the Unit's claimed source and the approved Code Generation documents.
+2. Run the Unit's targeted tests and the project's own configured checks
+   (formatter in check-only mode, linter, type checker, coverage, secret
+   scanner), recording each one in the dossier's Checks table, or as skipped
+   with the reason.
+3. Write the review dossier.
+4. The code reviewer reads the dossier's Checks table (re-running a check only
+   when a finding needs it) and writes one advisory review: Critical and Major
+   findings make it NOT-READY, Minor findings are listed.
+
+### Approval Gate
+
+The stage's own approval (work without Units, or Units built stage by stage)
+names the review's open findings. Approve takes the Unit on as it is. Request
+Changes sends the person's words to the developer, who changes the Unit's source
+and tests, and a fresh review pass follows. On a Unit-major walk the Unit's
+checkpoint is the approval: its question gives the check's result and not the
+findings, which are in `code-review/reviews/`, and its Request Changes starts
+the Unit again at its first stage.
+
+### Notes
+
+- The code reviewer never edits source, tests or another stage's documents.
+- The review is advisory: nothing is fixed between the review and the approval.
+- Skipping Code Generation skips Code Review with it, and the skip's line says so.
+
+---
+
+## Stage 3.7: Build and Test
 
 ### Metadata
 
 | Property          | Value                                                                                             |
 |-------------------|---------------------------------------------------------------------------------------------------|
-| Stage             | 3.6                                                                                               |
+| Stage             | 3.7                                                                                               |
 | Phase             | Construction                                                                                      |
 | Execution         | ALWAYS (after ALL units complete)                                                                 |
 | Condition         | Always executes once after all per-unit stages are finished.                                      |
@@ -1333,6 +1400,9 @@ with the aidlc-devsecops-agent providing security testing expertise.
   `<record>/construction/*/code-generation/code-summary.md`
 - Per-unit test instructions from
   `<record>/construction/*/code-generation/unit-test-instructions.md`
+- Approved mockups, interaction specification, design-system mapping, and
+  accessibility checklist from `<record>/inception/refined-mockups/` when they
+  exist. These are optional graph inputs.
 - Every applicable artifact under each unit's `nfr-requirements/` and
   `nfr-design/` directory
 - Every current `## Testing Contract` in the stage-level or per-unit
@@ -1352,9 +1422,14 @@ with the aidlc-devsecops-agent providing security testing expertise.
 1. **Analyze Testing Requirements** -- Read code generation summaries and
    per-unit test instructions across all units. Build a source-complete
    inventory of every measurable target from NFR Requirements, NFR Design, and
-   every current Testing Contract. For each target, record a stable ID, source
-   path/section, expected value, the check that produces its actual value, and
-   any later validation stage that owns it. Catalog all required test types.
+   every current Testing Contract, and read the approved experience to test what
+   it decided where a test fits. Its `UX` decisions and accessibility checks
+   are not targets: Step 10 reports each decision built or not built and Step
+   12 names every decision and measurable accessibility check no test
+   exercised, so neither is silently dropped and neither is a failure. For each target, record a stable
+   ID, source path/section, expected value, the check that produces its actual
+   value, and any later validation stage that owns it. Catalog all required test
+   types.
 
 2. **Generate Build Instructions** -- Create
    `<record>/construction/build-and-test/build-instructions.md`:
@@ -1484,7 +1559,10 @@ with the aidlc-devsecops-agent providing security testing expertise.
        (`aidlc-common/protocols/stage-protocol-loopback.md`) -- the
        impact-estimated 3-option variant (Retry with fix [estimated impact] /
        Accept failure / Abort) when a candidate fix exists, or the no-fix
-       2-option variant (Accept failure / Abort) when rung 2 found none.
+       2-option variant (Accept failure / Abort) when rung 2 found none. A reply
+       that neither says which option nor leaves it to the agent ("please
+       continue", "ok", a question back) is asked about once, in plain words,
+       with what the agent recommends.
 
     **Loop-back replay routing:** If Construction checkpoints are off and Code
     Generation never used unit lifecycle receipts, preserved artifacts can take
@@ -1534,8 +1612,9 @@ with the aidlc-devsecops-agent providing security testing expertise.
     `aidlc engine sensor-traceability --stage build-and-test`. It reports every
     `FR` and `NFR` in `requirements.md` (a requirement with sub-requirements
     through its `FR{n}.{m}` IDs) and every `AC` in `stories.md` (when User
-    Stories ran), each built when a stage-level or per-unit Code Generation
-    `traceability.json` covers it `OK` with an existing target file. A
+    Stories ran), plus every owed `UX` decision in `interaction-spec.md`, each
+    built when a stage-level or per-unit Code Generation `traceability.json`
+    covers it `OK` with an existing target file. A
     requirement with sub-requirements is built when each Unit has built its own
     (the `NFR1.x` its NFR Requirements wrote; a row for `NFR1` alone does not
     cover them); otherwise by its own row or, when User Stories ran, through
@@ -1557,7 +1636,12 @@ with the aidlc-devsecops-agent providing security testing expertise.
 11. **Prepare Completion** -- Verify the build/test evidence. Do not edit
     stage or phase state; the reported gate outcome owns the transition.
 
-12. **Completion** -- Present completion message and approval gate.
+12. **Completion** -- Present completion message and approval gate. When
+    Refined Mockups ran, it names in one line the `UX` decisions and measurable
+    accessibility checks no test exercised, only when there are any, and, when
+    `mockups-preview.html` exists, the built screens to compare with it; whether the build matches the approved experience, brand
+    and feel included,
+    is the person's judgement at this gate.
 
 ### Outputs
 
@@ -1572,7 +1656,7 @@ with the aidlc-devsecops-agent providing security testing expertise.
 | accessibility-test-instructions.md| WCAG compliance, screen reader, keyboard nav                    | If user-facing UI  |
 | build-and-test-summary.md         | Overall status, test inventory, coverage, readiness assessment  | Always             |
 | test-results.md                   | Actual build/test execution results, pass/fail, coverage        | Always             |
-| cross-unit-traceability.md        | FR/NFR/AC coverage across all Units, verdict, uncovered IDs     | Always             |
+| cross-unit-traceability.md        | FR/NFR/AC/UX coverage across all Units, verdict, uncovered IDs  | Always             |
 
 ### Approval Gate
 
@@ -1602,22 +1686,22 @@ Strictly 2-option: Approve / Request Changes.
   tests, E2E tests, and accessibility tests are only generated when relevant
   conditions are met (NFR requirements exist, microservice architecture,
   UI-driven application, user-facing interfaces).
-- **Cross-unit scope**: Unlike stages 3.1-3.5 which are per-unit, Build and
+- **Cross-unit scope**: Unlike stages 3.1-3.6 which are per-unit, Build and
   Test runs once across all code produced by all units. It validates the
   integrated codebase, not individual units.
-- **Phase completion**: This stage (along with 3.7 if applicable) marks the
+- **Phase completion**: This stage (along with 3.8 if applicable) marks the
   end of the Construction phase. The final approved report makes the engine
   mark Construction complete and route to Operation atomically.
 
 ---
 
-## Stage 3.7: CI Pipeline
+## Stage 3.8: CI Pipeline
 
 ### Metadata
 
 | Property          | Value                                                                                             |
 |-------------------|---------------------------------------------------------------------------------------------------|
-| Stage             | 3.7                                                                                               |
+| Stage             | 3.8                                                                                               |
 | Phase             | Construction                                                                                      |
 | Execution         | CONDITIONAL (skip if CI already exists and is adequate)                                           |
 | Condition         | Execute when CI pipeline needs creation or significant modification                               |
@@ -1625,7 +1709,7 @@ Strictly 2-option: Approve / Request Changes.
 | Lead Agent        | aidlc-pipeline-deploy-agent                                                                             |
 | support_agents    | (none)                                                                                            |
 | mode              | inline                                                                                            |
-| Inputs            | Code generation output from Stage 3.5, build/test results from Stage 3.6                         |
+| Inputs            | Code generation output from Stage 3.5, build/test results from Stage 3.7                         |
 | Outputs           | `<record>/construction/ci-pipeline/` -- ci-config.md, quality-gates.md, ci-pipeline-questions.md |
 
 ### Purpose
@@ -1699,7 +1783,7 @@ Strictly 2-option: Approve / Request Changes.
   an adequate CI pipeline. The plan (the scope, plus any skip or add the person
   makes) decides whether it is reached, and the stage still applies its own
   condition; Delivery Planning plans the Bolts, not the stages.
-- **Post-unit execution**: Like Stage 3.6, this stage runs once after all
+- **Post-unit execution**: Like Stage 3.7, this stage runs once after all
   per-unit work is complete, not per-unit.
 
 ---
@@ -1709,7 +1793,7 @@ Strictly 2-option: Approve / Request Changes.
 The Construction phase transforms Inception designs into working software
 through a phased construction flow:
 
-**Per-unit stages (3.1-3.5):**
+**Per-unit stages (3.1-3.6):**
 - 3.1 Functional Design -- Business logic, domain models, rules (architect-led)
 - 3.2 NFR Requirements -- Performance, security, scalability, reliability,
   observability, tech stack (architect-led)
@@ -1718,15 +1802,17 @@ through a phased construction flow:
   (aws-platform-led)
 - 3.5 Code Generation -- Two-part planning + generation via subagent
   (developer-led)
+- 3.6 Code Review -- One advisory review of the Unit's source
+  (code-reviewer-led)
 
-**Post-unit stages (3.6-3.7):**
-- 3.6 Build and Test -- Instruction generation + actual Bash execution with
+**Post-unit stages (3.7-3.8):**
+- 3.7 Build and Test -- Instruction generation + actual Bash execution with
   failure diagnosis (quality-led)
-- 3.7 CI Pipeline -- CI configuration + phase boundary verification
+- 3.8 CI Pipeline -- CI configuration + phase boundary verification
   (pipeline-deploy-led)
 
 **Key characteristics:**
-- Stages 3.1-3.4 are CONDITIONAL; 3.5-3.6 run in every scope that includes them; 3.7 is CONDITIONAL
+- Stages 3.1-3.4 are CONDITIONAL; 3.5-3.7 run in every scope that includes them; 3.8 is CONDITIONAL
 - Which conditional stages are reached comes from the plan (the scope, plus any skip or add the person makes), not from Delivery Planning; each still applies its own condition
 - New source-producing solo Unit workflows default to unit-major, serial
   execution and verified Unit checkpoints. Preserve explicit iteration choices

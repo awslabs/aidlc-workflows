@@ -71,6 +71,11 @@ less.
    - Not ready: a `Hook failures, the latest within the last day` warning
      means a hook ran into a failure it could not report at the time; the row
      names the reasons.
+   - Not ready (GitHub Copilot): a `Steps not passed to the agent` warning means steps AI-DLC worked out did
+     not reach the agent; the row says how many times, when, what can cause it, and what to do.
+   - Slow, not broken: a `Git start time` warning means this machine takes long to start git, so AI-DLC's steps
+     take longer on it. Run doctor again when the machine is quiet; if it still warns, allow more time on this
+     machine and show the row to whoever looks after it.
    - Not ready: a `Your replies are not being recorded: ...` warning means
      your answers are not reaching AI-DLC, so approvals will be refused later.
      Its fix line names the step for this tool.
@@ -117,17 +122,17 @@ vision note.
 ## Keep side tasks small: name the scope
 
 A plain `/aidlc <description>` has the agent propose a plan from its words, or
-offer to compose one, and `classic`, the default, runs 15 of 30 stages after setup. A bug
+offer to compose one, and `classic`, the default, runs 15 of 31 stages after setup. A bug
 report in plain words is usually proposed `bugfix`; when the agent offers to
 compose instead, the list beside the offer names `bugfix` first, and picking
 the default runs a much larger workflow. Name the scope as the first word:
 
 | The side task is... | Type | Stages |
 |---|---|---|
-| A known bug with a known fix | `/aidlc bugfix <what is broken>` | 6 / 30 |
-| A small change or a quick end-to-end try | `/aidlc express <the change>` | 7 / 30 |
+| A known bug with a known fix | `/aidlc bugfix <what is broken>` | 6 / 31 |
+| A small change or a quick end-to-end try | `/aidlc express <the change>` | 7 / 31 |
 
-`feature` runs every stage (30 / 30). It suits a production feature, not a
+`feature` runs every stage (31 / 31). It suits a production feature, not a
 side task. See [Workflow Profiles](workflow-profiles.md) for every scope.
 
 Start a side task in its own project folder, so it does not mix with the

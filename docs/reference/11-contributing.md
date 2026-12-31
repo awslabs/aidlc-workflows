@@ -260,6 +260,7 @@ The intent-configuration handlers share a single mutation path:
 | `aidlc engine config get <key>` | `config-get` | Read one of `depth`, `test-strategy`, `review`, `guard-policy`, `sensors`, `learnings`, `summary-confirmation`, `collaborators`, or one of the four `guard.<fence>` keys; the retired key `change-control` resolves to `guard-policy` |
 | `aidlc engine config list [--json]` | `config-list` | Read all thirteen settings in that order; Guard Policy, fence, and ceremony values include effective sources |
 | `aidlc engine config set <key> <value> [--key value ...]` | `config-change --<key> <value> ...` | Apply all supplied setting flags in one transaction; every key uses this route |
+| `aidlc engine config kept --intent <record> --space <space>` | `config-kept` | A Unit's take and carry-on only: put what the chat kept for its next work on the build, through the same transaction, and print one JSON line (`kept`, `became`, `refused` when the setter would not apply it) |
 | `aidlc engine scope change --scope <name> [--key value ...] [--message <id>] [--skip <slug,...>]` | `scope-change --scope <name> ...` | Re-plan scope and apply any of the same twelve settings in the same transaction, including when the requested scope is already current; on finished work `--skip` takes off the plan the stages the switch would reopen it at |
 
 `config-change` accepts only the twelve setting flags plus `--message` (and the
@@ -337,7 +338,7 @@ matches for a numbered pick. When git fails inside a repository or the walk
 hits its cap, it chooses nothing and asks for the path. `project-description` splits a pasted
 document from the person's directions, so no stage splits it by itself. Successful reads emit the same inline untrusted-path and
 untrusted-content notices as DocumentKB. `document-input --onboard` is the one
-form that writes: for a PDF or Word file it copies the bytes it read into the
+form that writes: for a PDF, Word or Excel file it copies the bytes it read into the
 active space's `knowledge/documents/` (a staged file published with `link()`, so
 no existing file is replaced) and calls the knowledge tool's `onboard` and
 `showDocument` in-process. A git-ignored source, or one git cannot check, returns
@@ -373,8 +374,9 @@ A scope is authored as a file (its identity) plus a per-stage membership tag. Th
    - `sensors` (optional): `on` | `off`, absent means on. Controls sensor execution and sensor gate checks. Per-intent flag: `/aidlc --sensors on|off`; global kill switch: `AIDLC_DISABLE_SENSORS=1`.
    - `learnings` (optional): `on` | `off`, absent means on. Controls the stage learnings ritual. Per-intent flag: `/aidlc --learnings on|off`; global kill switch: `AIDLC_DISABLE_LEARNINGS=1`.
    - `summary_confirmation` (optional): `on` | `off`, absent means on. Controls the separate pre-output summary confirmation, not stage approval. Per-intent flag: `/aidlc --summary-confirmation on|off`; global kill switch: `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`. Scope values are distinct from the stage's `required` | `if-present` declaration.
+   - `collaborators` (optional): `on` | `off`, absent means on. Controls whether a stage runs with its support agents. Per-intent flag: `/aidlc --collaborators on|off`; global kill switch: `AIDLC_DISABLE_COLLABORATORS=1`.
 
-   Ceremony keys reject values other than on/off. Resolution is global kill switch (`1`) → valid intent state line → scope default → on. Every shipped scope declares all three explicitly: classic enables sensors and learnings and disables summary confirmation, bugfix enables sensors and disables learnings and summary confirmation, express disables all three, and the other eight enable all three. The kill switches are recordable with `aidlc config flags --bypass <NAME>`.
+   Ceremony keys reject values other than on/off. Resolution is global kill switch (`1`) → valid intent state line → scope default → on. Every shipped scope declares sensors, learnings, and summary confirmation explicitly: classic enables sensors and learnings and disables summary confirmation, bugfix enables sensors and disables learnings and summary confirmation, express disables all three, and the other eight enable all three. The kill switches are recordable with `aidlc config flags --bypass <NAME>`.
 
    The body is prose intent — "why these stages, why skip those". `validScopes()` derives from `.claude/scopes/*.md` presence, so the scope is valid the moment the file lands. Run `/aidlc --doctor` after editing to catch structural issues.
 
@@ -470,13 +472,13 @@ Agent metadata (display name, example knowledge files) is read from each agent's
      - example-knowledge-file-one.md
      - example-knowledge-file-two.md
    description: >
-     One-paragraph description of the agent's responsibilities and which stages it leads or supports.
+     One-paragraph description of the agent's role and responsibilities.
    disallowedTools: Task
    tier: judgment
    ---
    ```
 
-   The `name` field must match the filename stem exactly. `display_name` is the human-facing label used by the statusline. `examples` lists suggested knowledge filenames documented in the agent→examples table — they're suggestions for the user, not loaded at runtime and not written to disk. `tier` (`judgment` | `balanced` | `templated`) is the authored dial the packager projects into each harness's model/effort keys — never author raw `model:`/`effort:` in core frontmatter (see [Agent System](05-agent-system.md)).
+   The `description` names the role only; which stages the agent works in is set by each stage file's `lead_agent` / `support_agents`. The `name` field must match the filename stem exactly. `display_name` is the human-facing label used by the statusline. `examples` lists suggested knowledge filenames documented in the agent→examples table — they're suggestions for the user, not loaded at runtime and not written to disk. `tier` (`judgment` | `balanced` | `templated`) is the authored dial the packager projects into each harness's model/effort keys — never author raw `model:`/`effort:` in core frontmatter (see [Agent System](05-agent-system.md)).
 
 2. **Verify the agent is discovered** — `bun -e "import { loadAgents } from 'core/tools/aidlc-lib.ts'; console.log(loadAgents().find(a => a.slug === '<slug>-agent'));"` should print the new agent's metadata.
 
@@ -499,7 +501,7 @@ Agent metadata (display name, example knowledge files) is read from each agent's
 
 - **Stage-graph participation**. Stage frontmatter references agents by slug in its `lead_agent` / `support_agents` fields, and `aidlc-graph.ts compile` carries those into `stage-graph.json`. Adding a new agent without naming it in any stage's frontmatter means the agent exists but never runs. Stage-graph schema validation (`core/tools/aidlc-stage-schema.ts`) is wired in: `aidlc-graph.ts compile` validates every stage's frontmatter (and `compile --check` is the CI drift guard), and `/aidlc --doctor` re-runs the same `validateStageFrontmatter` plus a "Graph references" check that every `lead_agent` / `support_agents` slug resolves.
 - **Knowledge file existence**. `examples` is a list of suggested filenames documented in the agent→examples table — they're not created or validated. Users place the actual content in `aidlc/knowledge/<agent>/` (the space-level knowledge dir).
-- **Doc tables listing agents**. The Phase Participation matrix at `docs/reference/05-agent-system.md:119-131` and the agent→examples table at `core/knowledge/aidlc-shared/knowledge-readme-template.md:16-29` are maintained by hand. Update them in the same PR that adds the agent (see Documentation Policy below).
+- **Doc tables listing agents**. The matrix under [Phase Participation](05-agent-system.md#phase-participation) in `docs/reference/05-agent-system.md` and the agent→examples table under [Directory Structure](../../core/knowledge/aidlc-shared/knowledge-readme-template.md#directory-structure) in `core/knowledge/aidlc-shared/knowledge-readme-template.md` are maintained by hand. Update them in the same PR that adds the agent (see Documentation Policy below).
 - **`.claude/agents/<new-agent>.md` body content**. Only the frontmatter is parsed. The body prose (Core Responsibilities, Collaboration, optional Memory Focus, Key Principles) is read by the agent itself when activated — write it to match the existing agent files' structure.
 
 ## Documentation Policy

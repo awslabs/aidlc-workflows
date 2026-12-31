@@ -1,2 +1,7 @@
-# AI-DLC: marks its record of each piece of work as generated, which GitHub and GitLab fold in request diffs; a line of yours below this part wins
+# AI-DLC: with these lines, GitHub and GitLab fold each piece of work's documents in pull and merge requests and leave open its audit trail, the list of work and where each piece stands, so a reviewer reads what was approved and decided; a line of yours below this part wins
 aidlc/spaces/*/intents/** linguist-generated gitlab-generated
+aidlc/spaces/*/intents/audit/** -linguist-generated -gitlab-generated
+aidlc/spaces/*/intents/*/audit/** -linguist-generated -gitlab-generated
+aidlc/spaces/*/intents/intents.json -linguist-generated -gitlab-generated
+aidlc/spaces/*/intents/*/aidlc-intent.json -linguist-generated -gitlab-generated
+aidlc/spaces/*/intents/*/aidlc-state.md -linguist-generated -gitlab-generated

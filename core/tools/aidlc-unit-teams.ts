@@ -20,6 +20,7 @@ import {
   engineDir,
   filterProducesByKind,
   getField,
+  GUARD_POLICY_VALUES,
   hasAnyUnitClaimRefs,
   intentDisplayLabel,
   intentRepos,
@@ -49,6 +50,7 @@ import {
   removeRecordFileNoFollow,
   repoDir,
   REQUEST_TEXT_DIR,
+  REVIEW_CLASSES,
   shellArg,
   sourceCheckoutListingRel,
   sourceWalkReach,
@@ -403,7 +405,7 @@ export function leadRules(
   };
 }
 
-function readTextOrNull(path: string): string | null {
+export function readTextOrNull(path: string): string | null {
   try {
     return readFileSync(path, "utf-8");
   } catch {
@@ -457,6 +459,24 @@ export const PLAN_SETTINGS = [
   "Project Type", UNIT_GATE_RHYTHM_FIELD, "Lead Sign-off",
 ] as const;
 
+// The plan settings a team's build can run with otherwise than the plan (a setting of the person's, kept for the work
+// they take or changed on the build), each with the values it takes, lowercased: all the plan settings a pushed
+// result's own_settings may name, beside the checks under Guards Off and Guards On (named by the check lists). Anyone
+// who can push to the record's repository writes that field, so the lead's side says nothing else.
+const SWITCH_VALUES = ["on", "off"] as const;
+const LEVEL_VALUES = ["minimal", "standard", "comprehensive"] as const;
+export const OWN_SETTING_VALUES: Readonly<Record<string, readonly string[]>> = {
+  Depth: LEVEL_VALUES, "Test Strategy": LEVEL_VALUES, "Review Override": REVIEW_CLASSES, "Guard Policy": GUARD_POLICY_VALUES,
+  Sensors: SWITCH_VALUES, Learnings: SWITCH_VALUES, "Summary Confirmation": SWITCH_VALUES, "Plan Approval": SWITCH_VALUES,
+  Collaborators: SWITCH_VALUES,
+};
+
+// A plan setting as a person reads its name: Guard Policy by its own name, the review override as the reviews, the
+// rest lowercased (sensors, depth, plan approval).
+export function planSettingName(field: string): string {
+  return field === "Guard Policy" ? field : field === "Review Override" ? "the reviews" : field.toLowerCase();
+}
+
 // The one reading of plan.json: the format its text carries (0 when it has
 // none or does not read), and the plan, null above PLAN_FORMAT or when any
 // part of it is not what a plan holds. Anyone who can push to the plan's
@@ -472,7 +492,11 @@ export interface PlanPointer {
 }
 
 // `moved`: the text is a moved plan's pointer (plan is null then).
-export function planJsonOf(text: string): { format: number; plan: PlanJson | null; moved?: PlanPointer } {
+// `refusedLeftOut`: a plan an older AI-DLC wrote with an address its readers
+// now refuse is read with each listed one left out and its own repository's as
+// it is, so the lead's own write carries the lead's decisions, and the line
+// for such a plan can say which address it was (planRefusedAddress).
+export function planJsonOf(text: string, options: { refusedLeftOut?: true } = {}): { format: number; plan: PlanJson | null; moved?: PlanPointer } {
   let read: unknown;
   try {
     read = JSON.parse(text);
@@ -480,11 +504,16 @@ export function planJsonOf(text: string): { format: number; plan: PlanJson | nul
     return { format: 0, plan: null };
   }
   const value = read as Record<string, unknown> | null;
+  const tolerant = options.refusedLeftOut === true;
+  if (tolerant && value !== null && Array.isArray(value.repos)) {
+    value.repos = value.repos.map((repo) =>
+      isObject(repo) && isString(repo.address) && !isAddress(repo.address) ? { ...repo, address: null } : repo);
+  }
   const format = typeof value?.format === "number" && Number.isInteger(value.format) ? value.format : 0;
-  if (format >= 1 && format <= PLAN_FORMAT && value !== null && pointerShaped(value)) {
+  if (format >= 1 && format <= PLAN_FORMAT && value !== null && pointerShaped(value, tolerant)) {
     return { format, plan: null, moved: value as unknown as PlanPointer };
   }
-  if (!(format >= 1 && format <= PLAN_FORMAT && value !== null && planShaped(value))) return { format, plan: null };
+  if (!(format >= 1 && format <= PLAN_FORMAT && value !== null && planShaped(value, tolerant))) return { format, plan: null };
   const plan = value as PlanJson;
   // An amendment's text is written at its input in a build: kept only for one
   // of this plan's own inputs, by its full object id.
@@ -496,6 +525,28 @@ export function planJsonOf(text: string): { format: number; plan: PlanJson | nul
     }
   }
   return { format, plan };
+}
+
+// Why a plan's text reads as no plan, where the one reason is an address with
+// a quote mark in it, which an older AI-DLC wrote: whose it is (the plan's own
+// repository, a listed one, or where a moved plan's note points), the address
+// and the mark. Null for a plan that reads, or one that does not for any other reason.
+export function planRefusedAddress(text: string | null):
+  { whose: "own" | "listed" | "moved"; repo: string; address: string; mark: string } | null {
+  if (text === null) return null;
+  const strict = planJsonOf(text);
+  if (strict.plan !== null || strict.moved !== undefined) return null;
+  const read = planJsonOf(text, { refusedLeftOut: true });
+  const marked = (whose: "own" | "listed" | "moved", repo: string, address: string) => {
+    const mark = quoteMarkIn(address);
+    return mark === null ? null : { whose, repo, address, mark };
+  };
+  if (read.moved !== undefined) return marked("moved", read.moved.moved_to.name, read.moved.moved_to.address);
+  if (read.plan === null) return null;
+  if (!isAddress(read.plan.plan_repo.address)) return marked("own", read.plan.plan_repo.name, read.plan.plan_repo.address);
+  const listed = (JSON.parse(text) as { repos: Array<{ name: string; address: unknown }> }).repos
+    .find((repo) => isLine(repo.address) && quoteMarkIn(repo.address) !== null);
+  return listed === undefined ? null : marked("listed", listed.name, listed.address as string);
 }
 
 const isString = (value: unknown): value is string => typeof value === "string";
@@ -512,11 +563,26 @@ const isRecordPath = (value: unknown): boolean =>
   value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part.trim() === part && !part.endsWith("."));
 
 // One line of text: a value that goes into a state field or a message.
-const isLine = (value: unknown): value is string => isString(value) && !/[\r\n]/.test(value);
+export const isLine = (value: unknown): value is string => isString(value) && !/[\r\n]/.test(value);
+// A person's name in a Unit's record (who took it, pushed it, proposed a
+// change): one line of at most 100 characters, room for a person's real name.
+// A record is written by anyone who can push to its repository, and its names
+// are said in the lines the agent speaks from.
+export const isRecordName = (value: unknown): value is string => isLine(value) && value.length <= 100;
 const isRepo = (value: unknown): value is string => isString(value) && isValidRepoName(value);
 const isUnit = (value: unknown): value is string => isString(value) && validateUnitName(value) === null;
 const isStage = (value: unknown): value is string => isString(value) && /^[a-z0-9][a-z0-9-]*$/.test(value);
-const isAddress = (value: unknown): value is string => isLine(value) && value !== "" && !value.startsWith("-");
+// A repository's address as a plan or a record gives it: one line git would not
+// read as an option, with no quote mark, which would end the quotes of a
+// command printed with it in one shell or another (PowerShell reads the
+// typographic ones as quotes). A local path's backslashes, colons and spaces stay.
+export const isAddress = (value: unknown): value is string =>
+  isLine(value) && value !== "" && !value.startsWith("-") && quoteMarkIn(value) === null;
+
+// The first quote mark an address holds, as isAddress reads one, or null.
+export function quoteMarkIn(address: string): string | null {
+  return /['"`\u{2018}-\u{201f}]/u.exec(address)?.[0] ?? null;
+}
 const isOid = (value: unknown): boolean => isString(value) && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
 
 // The lead's word on a Unit as UnitWord holds it: each field
@@ -536,7 +602,8 @@ function isWord(word: unknown): boolean {
       isObject(down.heads) &&
       Object.entries(down.heads).every(([repo, head]) => isWordRepo(repo) && isLine(head)) && isString(down.words) && isLine(down.at) &&
       may(down.from, (from) => from === "build-and-test") && may(down.person_reply, isString)) &&
-    may(word.signoff, (signoff) => isObject(signoff) && isString(signoff.words) && isLine(signoff.at)) &&
+    may(word.signoff, (signoff) => isObject(signoff) && isString(signoff.words) && isLine(signoff.at) &&
+      may(signoff.files, (files) => isObject(files) && Object.entries(files).every(([repo, digest]) => isWordRepo(repo) && isLine(digest)))) &&
     each(word.said_merged, (entry) => isWordRepo(entry.repo) && may(entry.head, isLine) && isString(entry.words) && isLine(entry.at)) &&
     // An answer's time is the proposal's, as its builder's record gave it.
     each(word.answers, (entry) => isLine(entry.input) && isString(entry.at) &&
@@ -551,19 +618,20 @@ const isWork = (work: unknown): boolean =>
   isObject(work) && isLine(work.id) && isLine(work.label) && isString(work.space) && SPACE_NAME_REGEX.test(work.space);
 
 // Exactly a pointer's three keys, so no plan reads as one and no pointer as a plan.
-function pointerShaped(value: Record<string, unknown>): boolean {
+// `refusedTaken`: an address its readers refuse is taken as it is.
+function pointerShaped(value: Record<string, unknown>, refusedTaken = false): boolean {
   const to = value.moved_to;
   return Object.keys(value).sort().join(",") === "format,moved_to,work" && isWork(value.work) &&
-    isObject(to) && Object.keys(to).sort().join(",") === "address,name" && isRepo(to.name) &&
-    isAddress(to.address) && withoutCredentials(to.address) === to.address;
+    isObject(to) && Object.keys(to).sort().join(",") === "address,name" && isRepo(to.name) && isString(to.address) &&
+    (refusedTaken ? isLine(to.address) && to.address !== "" : isAddress(to.address)) && withoutCredentials(to.address) === to.address;
 }
 
-function planShaped(plan: Record<string, unknown>): boolean {
+function planShaped(plan: Record<string, unknown>, refusedTaken = false): boolean {
   const work = plan.work;
   const home = plan.plan_repo;
   return Number.isInteger(plan.version) &&
     isWork(work) &&
-    isObject(home) && isRepo(home.name) && isAddress(home.address) &&
+    isObject(home) && isRepo(home.name) && (refusedTaken ? isLine(home.address) && home.address !== "" : isAddress(home.address)) &&
     Array.isArray(plan.repos) && plan.repos.every((repo) => isObject(repo) && isRepo(repo.name) &&
       (repo.address === null || isAddress(repo.address)) && (repo.branch === null || isPlainBranch(repo.branch))) &&
     Array.isArray(plan.units) && plan.units.every((unit) => isObject(unit) && isUnit(unit.name) &&
@@ -1416,9 +1484,19 @@ export interface UnitResult {
   // Record-relative paths of the Unit outputs the home's later stages read,
   // carried as files under result/ in the Unit's record.
   outputs: string[];
-  // Shared inputs the team's own edit was kept for, made on the version before
-  // the home's change (record-relative).
+  // Shared inputs the team's copy was kept for, an edit made on the version before
+  // the home's change or that version itself (record-relative).
   kept_edits?: string[];
+  // Of those, each input whose change the lead had turned down and whose copy
+  // lacks a later change of the lead's that had arrived at the build: the
+  // fingerprint of the lead's text it was kept over.
+  kept_over?: Record<string, string>;
+  // The plan settings the build ran with otherwise than the plan it was taken
+  // from, by name (OWN_SETTING_VALUES), as the build reads them (ownSettingsOf),
+  // and under Guards Off and Guards On the checks its own lists switch from
+  // what the plan's Guard Policy gives them; said to the lead where they judge
+  // the Unit.
+  own_settings?: Record<string, string>;
 }
 
 function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out: string; err: string } {
@@ -1429,7 +1507,7 @@ function gitIn(dir: string, args: string[], input?: string): { ok: boolean; out:
 // A Unit's paths in runs of at most 16,000 characters, under the 32,767
 // Windows allows a whole command line, so a git call over them starts for a
 // Unit of any size; nearly every Unit is one run, so the merge walk stays one
-// call a commit.
+// call for each commit it reads.
 export function pathRuns(paths: readonly string[]): string[][] {
   const runs: string[][] = [];
   for (let at = 0; at < paths.length;) {
@@ -1445,19 +1523,24 @@ export function pathRuns(paths: readonly string[]): string[][] {
 
 // Each path's blob at a commit; a path the commit does not have is left out.
 // Where git could not list them, its first line (`said`), never an empty list
-// read as every path gone.
+// read as every path gone. Every list of a result's paths is read with -z: in
+// a plain one git puts a name with a letter outside English in quotes.
 export function blobsAt(dir: string, commit: string, paths: readonly string[]): Map<string, string> | { said: string } {
   const blobs = new Map<string, string>();
   for (const run of pathRuns(paths)) {
-    const listed = gitIn(dir, ["ls-tree", "-r", "--full-tree", commit, "--", ...run]);
+    const listed = gitIn(dir, ["ls-tree", "-r", "--full-tree", "-z", commit, "--", ...run]);
     if (!listed.ok) return { said: listed.err.trim().split(/\r?\n/)[0] ?? "" };
-    for (const line of listed.out.split("\n").filter(Boolean)) {
+    for (const line of listed.out.split("\0").filter(Boolean)) {
       const tab = line.indexOf("\t");
       blobs.set(line.slice(tab + 1), line.slice(0, tab).split(" ")[2]);
     }
   }
   return blobs;
 }
+
+// Whether a commit, as blobsAt lists it, has each of these paths as a result has it. One git could not list has none.
+const hasAs = (at: ReturnType<typeof blobsAt>, paths: readonly string[], result: RepoResult): boolean =>
+  at instanceof Map && paths.every((path) => (at.get(path) ?? null) === result.paths[path]);
 
 // The stable patch-id of the change from one commit to another over the paths.
 export function patchIdOf(dir: string, from: string, to: string, paths: readonly string[]): string | null {
@@ -1470,6 +1553,13 @@ export type MergeVerdict =
   | { merged: true; commit: string; how: "ancestry" | "same content" | "same change" }
   | { merged: false };
 
+// The recorded paths a merge can be read from. An older AI-DLC recorded a name
+// git quotes as a deleted file under the quoted name: what became of that file
+// is not known, so it proves no merge.
+export function knownPaths(result: RepoResult): string[] {
+  return Object.keys(result.paths).filter((path) => result.paths[path] !== null || !/^".*"$/.test(path));
+}
+
 // Whether a repo's part of a Unit is in its integration branch: the last head
 // is an ancestor of it (a merge commit, a fast-forward); or a first-parent
 // commit after the base has every changed path at the head's blob and every
@@ -1477,39 +1567,48 @@ export type MergeVerdict =
 // after it); or one first-parent commit, or a run of consecutive ones (a
 // rebase merge that replays the Unit's commits one by one), is the same change
 // by patch-id. Anything else is not merged yet.
-// The walk reads the latest 500 first-parent commits after the base, and a run is
+// The walk goes over the latest 500 first-parent commits after the base and reads
+// the oldest of them and those that change one of the Unit's files, and a run is
 // at most MERGE_RUN_MAX commits long, so the check is one bounded walk on a busy
-// integration branch: a squash or rebase merge further back than that is not found
-// and reads as not merged yet.
+// integration branch: a squash or rebase merge further back than that is found only
+// where the oldest of them still has the result, and else reads as not merged yet.
+// `since`: what went in before that commit does not count, but for a head that is in the branch; a run of commits
+// counts where it ends there or after. Where the walk does not reach that commit, everything counts.
 const MERGE_RUN_MAX = 50;
-export function unitMergeVerdict(dir: string, integration: string, result: RepoResult): MergeVerdict {
+export function unitMergeVerdict(dir: string, integration: string, result: RepoResult, since?: string): MergeVerdict {
   const head = result.heads.at(-1);
   if (head && gitIn(dir, ["merge-base", "--is-ancestor", head, integration]).ok) {
     return { merged: true, commit: head, how: "ancestry" };
   }
-  const paths = Object.keys(result.paths);
+  const paths = knownPaths(result);
   if (paths.length === 0) return { merged: false };
   const range = mergeWalkRange(dir, integration, result);
   const commits = gitIn(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", range])
     .out.split("\n").filter(Boolean);
-  for (const commit of commits) {
-    // A commit git could not list is no merge.
-    const at = blobsAt(dir, commit, paths);
-    if (at instanceof Map && paths.every((path) => (result.paths[path] === null ? !at.has(path) : at.get(path) === result.paths[path]))) {
+  const first = since === undefined ? 0 : Math.max(0, firstWith(dir, integration, commits, since));
+  // A commit that changes none of the Unit's files has them as the one before it has, so only the oldest one here and those
+  // that change one can be the first with the result. git names those in one call for each run of paths; a call for each
+  // commit of a busy integration branch is slow on Windows. Where such a call fails, every commit is read, but the runs of
+  // commits below still go by what git named: between every two commits they would be thousands of calls.
+  const named = pathRuns(paths).map((run) => gitIn(dir, ["rev-list", "--first-parent", "--max-count=500", range, "--", ...run]));
+  const touching = new Set(named.flatMap((run) => run.out.split("\n").filter(Boolean)));
+  const allNamed = named.every((run) => run.ok);
+  const read = commits.slice(first).filter((commit, at) => !allNamed || at === 0 || touching.has(commit));
+  for (const commit of read) {
+    if (hasAs(blobsAt(dir, commit, paths), paths, result)) {
       return { merged: true, commit, how: "same content" };
     }
   }
   if (result.patch_id) {
-    for (const commit of commits) {
+    for (const commit of read) {
       if (patchIdOf(dir, `${commit}^`, commit, paths) === result.patch_id) return { merged: true, commit, how: "same change" };
     }
     // A run starts and ends at a commit that changes the Unit's files.
-    const touching = new Set(gitIn(dir, ["rev-list", "--first-parent", "--max-count=500", range, "--", ...paths]).out.split("\n").filter(Boolean));
     const ends = commits.flatMap((commit, at) => (touching.has(commit) ? [at] : []));
     for (const [n, from] of ends.entries()) {
       for (const to of ends.slice(n + 1)) {
         if (to - from >= MERGE_RUN_MAX) break;
-        if (patchIdOf(dir, `${commits[from]}^`, commits[to], paths) === result.patch_id) {
+        if (to >= first && patchIdOf(dir, `${commits[from]}^`, commits[to], paths) === result.patch_id) {
           return { merged: true, commit: commits[to], how: "same change" };
         }
       }
@@ -1535,7 +1634,7 @@ export function mergeCandidate(dir: string, integration: string, result: RepoRes
   const commits = gitIn(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", mergeWalkRange(dir, integration, result), "--", ...paths])
     .out.split("\n").filter(Boolean);
   for (const commit of commits) {
-    const changed = new Set(gitIn(dir, ["diff", "--name-only", "--no-renames", `${commit}^`, commit, "--", ...paths]).out.split("\n").filter(Boolean));
+    const changed = new Set(gitIn(dir, ["diff", "-z", "--name-only", "--no-renames", `${commit}^`, commit, "--", ...paths]).out.split("\0").filter(Boolean));
     if (paths.every((path) => changed.has(path))) {
       return { commit, subject: gitIn(dir, ["log", "-1", "--format=%s", commit]).out.trim() };
     }
@@ -1564,21 +1663,48 @@ export function pullRequestHeadRefs(message: string): string[] {
   return number === undefined ? [] : [`refs/pull/${number}/head`, `refs/merge-requests/${number}/head`];
 }
 
-// A result as at a later tip of its Unit branch that AI-DLC did not push (a
-// review fix by hand, a host's suggestion commit, Update branch): the tip as
-// its last head, and the files changed from where the tip leaves the
-// integration branch to the tip, each at the tip's blob. Null unless the tip
-// is here and descends from the last head.
-export function resultAtTip(dir: string, integration: string, result: RepoResult, tip: string): RepoResult | null {
+// How a later commit is read (resultAtTip). `again`: the last head itself is
+// read too (a record with quoted names, knownPaths). `rewritten`: also a commit
+// the last head is not beneath, for what goes in, never to prove a merge.
+// `from`: what the integration branch was before the commit, where the caller
+// knows it, and then only what changed since it. `own`: whether a path is
+// AI-DLC's own file and not the Unit's code.
+export interface LaterCommit {
+  again?: boolean;
+  rewritten?: boolean;
+  from?: string;
+  own?: (path: string) => boolean;
+}
+
+// A result as at a later commit of its Unit branch (a review fix by hand, a
+// host's suggestion commit, Update branch, a push again): that commit as its
+// last head, and the files on record plus the ones changed since the last head,
+// each at its blob there. A file on record counts where it is not as the Unit
+// found it (its base); any other only where the branch itself changed it, so
+// nothing the integration branch brought, and none of AI-DLC's own. The lead's
+// look, the builder's and a push again all read it here, so a sign-off's
+// checksum (resultFiles) stands for the same code whoever read it last. Null
+// where the commit is not here, or changed nothing of that.
+export function resultAtTip(dir: string, integration: string, result: RepoResult, tip: string, reading: LaterCommit = {}): RepoResult | null {
   const head = result.heads.at(-1);
-  if (!head || tip === head || !gitIn(dir, ["merge-base", "--is-ancestor", head, tip]).ok) return null;
-  // On the workspace's own repository, AI-DLC's record that went with the
-  // Unit's code (its second commit) is never the Unit's work.
-  const code = (paths: string[]): string[] => result.repo === "." ? paths.filter((path) => !path.startsWith("aidlc/")) : paths;
-  const names = (from: string): string[] => code(gitIn(dir, ["diff", "--name-only", "--no-renames", from, tip]).out.split("\n").filter(Boolean));
-  if (names(head).length === 0) return null;
-  const from = gitIn(dir, ["merge-base", tip, integration]).out.trim() || result.base;
-  const changed = names(from);
+  if (!head || (tip === head && !reading.again)) return null;
+  const onTop = isAncestor(dir, head, tip);
+  if (!onTop && !reading.rewritten) return null;
+  // Where the caller names none: on the workspace's own repository, AI-DLC's
+  // record that went with the Unit's code (its second commit).
+  const own = reading.own ?? ((path: string): boolean => result.repo === "." && path.startsWith("aidlc/"));
+  const recorded = new Set(Object.keys(result.paths));
+  const names = (from: string): string[] => gitIn(dir, ["diff", "-z", "--name-only", "--no-renames", from, tip]).out.split("\0")
+    .filter((path) => path !== "" && (recorded.has(path) || !own(path)));
+  const from = reading.from ?? leavesAt(dir, integration, result, tip);
+  // With the last head not here, everything the commit has counts as changed since.
+  const since = new Set(names(gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok ? head : from));
+  if (!reading.again && since.size === 0) return null;
+  const itsOwn = names(from).filter((path) => reading.again || recorded.has(path) || since.has(path));
+  // A branch made over with nothing of its own on it is no build of the Unit.
+  if (!onTop && itsOwn.length === 0) return null;
+  const onRecord = reading.from === undefined ? names(result.base).filter((path) => recorded.has(path)) : [];
+  const changed = [...new Set([...itsOwn, ...onRecord])];
   const blobs = blobsAt(dir, tip, changed);
   // A tip git could not list is read as no later tip.
   if (!(blobs instanceof Map)) return null;
@@ -1591,6 +1717,116 @@ export function resultAtTip(dir: string, integration: string, result: RepoResult
     paths: Object.fromEntries(changed.map((path) => [path, blobs.get(path) ?? null])),
     ...(id ? { patch_id: id } : {}),
   };
+}
+
+function isAncestor(dir: string, older: string, newer: string): boolean {
+  return gitIn(dir, ["merge-base", "--is-ancestor", older, newer]).ok;
+}
+
+// Whether git's copy of a Unit's branch has the last push on record: as that commit or, made over by hand, as its files or
+// its change, which the last commit on record beneath the copy had not; with none beneath it, those alone say so.
+function copyHasPush(dir: string, result: RepoResult, copy: string): boolean {
+  if (isAncestor(dir, result.heads.at(-1) ?? "", copy)) return true;
+  const has = (line: string): boolean => unitMergeVerdict(dir, line, result).merged;
+  const beneath = result.heads.slice(0, -1).findLast((pushed) => isAncestor(dir, pushed, copy));
+  return has(copy) && (beneath === undefined || !has(beneath));
+}
+
+// Whether the copy is from before that push: beneath it, or a commit on record itself. Where the lead counted a merge
+// that git does not prove (`counted`), nothing shows which came first, so a copy without the push is taken for older
+// where this clone never had the push.
+export function copyIsBefore(dir: string, result: RepoResult, copy: string, counted: boolean): boolean {
+  const head = result.heads.at(-1) ?? "";
+  if (isAncestor(dir, copy, head) || result.heads.slice(0, -1).includes(copy)) return true;
+  return counted && !gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok && !copyHasPush(dir, result, copy);
+}
+
+const linesOf = (dir: string, args: string[]): string[] => gitIn(dir, args).out.split("\n").filter(Boolean);
+
+// Where a line of the integration branch's commits first has a commit in it, itself included; -1 where it never has.
+// One call of git for the whole line, since a look can walk 500 commits and a call is slow on Windows.
+function firstWith(dir: string, integration: string, line: readonly string[], commit: string): number {
+  const holding = new Set(linesOf(dir, ["rev-list", "--ancestry-path", `${commit}..${integration}`]));
+  return line.findIndex((own) => own === commit || holding.has(own));
+}
+
+// The merge commit that took a Unit's commit into the integration branch: what
+// that branch was before it, and the side it took in, which is the Unit's
+// branch as it was merged. Null where no merge commit took it in: it is not
+// there, or a fast-forward made the Unit's commits part of the branch's own
+// line, where a merge of main into the Unit's branch is no merge of the Unit.
+function mergeThatTook(dir: string, integration: string, result: RepoResult, commit: string): { before: string; side: string } | null {
+  const line = linesOf(dir, ["rev-list", "--first-parent", "--reverse", "--max-count=500", mergeWalkRange(dir, integration, result)]);
+  const merge: string | undefined = line[firstWith(dir, integration, line, commit)];
+  const [, before = "", ...sides] = merge === undefined ? [] : gitIn(dir, ["rev-list", "--parents", "--max-count=1", merge]).out.trim().split(" ");
+  const side = sides.find((parent) => isAncestor(dir, commit, parent));
+  return side === undefined ? null : { before, side };
+}
+
+// Where a commit of the Unit's branch leaves the integration branch, read
+// against that branch as it was before it took the commit in, so the commit's
+// files are the same before its merge and after it. A fast-forward leaves no
+// mark of that: there it is the last main merged into the Unit's branch, and
+// any other branch merged in by hand reads as that too; else where the Unit
+// starts, which for a branch made over on a main that moved on (a host's
+// rebase) is just before its first commit with a file on record.
+function leavesAt(dir: string, integration: string, result: RepoResult, tip: string): string {
+  const meets = (other: string): string => gitIn(dir, ["merge-base", tip, other]).out.trim() || result.base;
+  if (!isAncestor(dir, tip, integration)) return meets(integration);
+  const taken = mergeThatTook(dir, integration, result, tip);
+  if (taken !== null) return meets(taken.before);
+  const head = result.heads.at(-1) ?? tip;
+  const first = isAncestor(dir, head, tip) ? undefined
+    : linesOf(dir, ["rev-list", "--first-parent", "--reverse", `${result.base}..${tip}`, "--", ...Object.keys(result.paths)])[0];
+  const start = first === undefined ? result.base : `${first}^`;
+  const mainMerged = linesOf(dir, ["rev-list", "--first-parent", "--merges", "--max-count=500", `${start}..${tip}`])
+    .find((merge) => !isAncestor(dir, head, `${merge}^2`));
+  return mainMerged === undefined ? start : `${mainMerged}^2`;
+}
+
+// What went in with a merge git proved, where that is more than the result on
+// record; null where it is not. `proved` is the result the merge was proved
+// with (the recorded one, or one at a later commit), `tip` git's own copy of
+// the Unit's branch, which can be older than the merge, so the integration
+// branch's own evidence stands before it: the side a merge commit took in, or
+// all that one squash brought. A rebase merge and a fast-forward leave no such
+// mark, and there the copy is all there is.
+export function codeWentIn(
+  dir: string, integration: string, result: RepoResult, proved: RepoResult, verdict: Extract<MergeVerdict, { merged: true }>,
+  tip: string | null, own: (path: string) => boolean,
+): RepoResult | null {
+  const at = (commit: string, from?: string): RepoResult | null =>
+    resultAtTip(dir, integration, result, commit, { own, rewritten: true, ...(from === undefined ? {} : { from }) });
+  let known = proved;
+  let by = verdict;
+  let files = proved.paths;
+  const head = result.heads.at(-1) ?? "";
+  // The copy says what went in where it is not from before the last push and has that push, and only where the integration
+  // branch had the copy: its head at any time, or from the proved merge on its change or every file of the two as it has
+  // them. Any other copy says nothing of what came in since, so the record stands.
+  const holds = tip !== null && !copyIsBefore(dir, result, tip, false) && copyHasPush(dir, result, tip);
+  const later = holds ? at(tip) : null;
+  const blobs = tip === null || later === null ? null : blobsAt(dir, tip, Object.keys(proved.paths));
+  if (later !== null && blobs instanceof Map) {
+    const paths = { ...Object.fromEntries(Object.keys(proved.paths).map((path) => [path, blobs.get(path) ?? null])), ...later.paths };
+    const laterIn = unitMergeVerdict(dir, integration, { ...later, paths }, verdict.commit);
+    // git finds the same change with white space left aside. Where the commit it found has every file of the two as the proved
+    // result has it, that result went in and not the copy; a file only the copy has is in no such result, so the copy counts.
+    const asProved = laterIn.merged && laterIn.how === "same change" && hasAs(blobsAt(dir, laterIn.commit, Object.keys(paths)), Object.keys(paths), proved);
+    if (laterIn.merged && !asProved) [known, by, files] = [later, laterIn, paths];
+  }
+  const more = known === result ? null : known;
+  if (by.how === "ancestry") {
+    const meets = tip === null ? "" : gitIn(dir, ["merge-base", tip, integration]).out.trim();
+    const end = mergeThatTook(dir, integration, result, by.commit)?.side ?? (meets !== "" && isAncestor(dir, by.commit, meets) ? meets : by.commit);
+    return end === by.commit ? more : at(end);
+  }
+  // Only a commit that brought the whole result says what came with it; with
+  // the last head not here, a file the branch had before reads as a new one.
+  const taken = gitIn(dir, ["cat-file", "-e", `${head}^{commit}`]).ok ? at(by.commit, `${by.commit}^`) : null;
+  if (taken === null || !Object.keys(known.paths).every((path) => path in taken.paths)) return more;
+  const beside = Object.entries(taken.paths).filter(([path]) => !(path in files));
+  return beside.length === 0 ? more : { ...known, paths: { ...known.paths, ...Object.fromEntries(beside) } };
 }
 
 // The Unit outputs the home's stages after the per-Unit ones read (Build and
@@ -1865,6 +2101,11 @@ export interface Proposal {
   by: string;
   words: string;
   at: string;
+  // The fingerprint of the text the change was made on: the one its build last
+  // took, or the lead's newer one where it sends that very text, kept over it.
+  // Only the build knows it, and the lead's answer puts the change onto what was
+  // approved since from there. None from an older AI-DLC.
+  taken?: string;
   answer?: "approved" | "turned down";
   answer_words?: string;
 }
@@ -2018,7 +2259,7 @@ export function inputName(rel: string): string {
 
 // The record paths a file given for one of them names: the path itself, else
 // each ending with it, as a file name or an artifact's file, on a folder
-// boundary. `unit propose` takes the first, `unit amend` only a single one.
+// boundary. `unit propose` and `unit amend` both require a single match.
 export function inputsNamed(paths: readonly string[], given: string): string[] {
   if (paths.includes(given)) return [given];
   return paths.filter((path) => path.endsWith(`/${given}`) || path.endsWith(`/${artifactFilename(given)}`));

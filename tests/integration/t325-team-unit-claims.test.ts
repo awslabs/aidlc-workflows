@@ -20,9 +20,11 @@ import {
   activeIntentUuid,
   artifactFilename,
   eventMatchesClaimAttempt,
+  auditBlockField,
   getField,
   hooksHealthDir,
   readAllAuditShards,
+  readAuditShardEvents,
   unitReleasePendingPath,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -1948,6 +1950,76 @@ describe("t325 a claim typed with no work selected", () => {
       "alpha is a Unit of more than one piece of work here (fixture-8000000000000001, payments); say which one.",
     );
     expect(statusOf(mate)).toContain(NOTHING_SELECTED);
+  });
+});
+
+// One approval at the Unit's end, where the work approves after every stage, is
+// fewer approvals: the claim takes it only on the person's own word, as the
+// approval setting for the Units does. Each command a case runs itself, the
+// seed's setup aside, runs with a home folder the case made.
+describe("t325 a claim for one approval at the Unit's end", () => {
+  const DISPATCHER = join(AIDLC_SRC, "tools", "aidlc.ts");
+  const SESSION = "01995000-7a11-7000-8000-00000000c1a1";
+  const chat = (): Record<string, string> => {
+    const home = mkdtempSync(join(tmpdir(), "t325-claim-home-"));
+    tempDirs.push(home);
+    return { HOME: home, USERPROFILE: home, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "0", AIDLC_UNATTENDED: "0", AIDLC_SESSION_OVERRIDE: SESSION };
+  };
+  // The person's line in their chat, as the prompt hook records it; its message id.
+  const says = (dir: string, env: Record<string, string>, prompt: string): string => {
+    const said = spawnSync(process.execPath, [DISPATCHER, "engine", "hook", "record-human-turn"], {
+      cwd: dir, encoding: "utf-8", env: { ...process.env, ...env, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir },
+      input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: SESSION, prompt }),
+    });
+    expect(said.status, said.stderr).toBe(0);
+    const turn = readAuditShardEvents(dir).findLast((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Session") === SESSION);
+    return auditBlockField(turn!.block, "Message Id") ?? "";
+  };
+  const claims = (remote: string): string => git(remote, ["for-each-ref", "--format=%(refname)", "refs/heads/claim/"]);
+
+  test("with no message of the person's named, it is refused and nothing is claimed", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "once-unasked");
+    const env = chat();
+    const id = says(mate, env, "which Units are open?");
+    const claimed = run(UNIT, ["claim", "alpha", "--rhythm", "unit-end"], mate, env);
+    expect(claimed.status, claimed.out).not.toBe(0);
+    const refusal = String(JSON.parse(claimed.stdout || claimed.out).error);
+    expect(refusal).toStartWith(`If their message ${id} (sent `);
+    expect(refusal).toEndWith(" asked for it, run the same command with --message <id>. Otherwise: No message of the person's " +
+      "that asks to change the approval setting for the Units is named. Change it only when they ask for it, never to clear " +
+      "a refusal or on your own.");
+    expect(claims(remote)).toBe("");
+  });
+
+  test("on the person's own message, named, it is claimed once at its end", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "once-asked");
+    const env = chat();
+    const id = says(mate, env, "I'll take alpha, and approve it just once when it's done");
+    const claimed = run(UNIT, ["claim", "alpha", "--rhythm", "unit-end", "--message", id], mate, env);
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ claimed: true, unit: "alpha", gate_rhythm: "unit-end" });
+  });
+
+  test("typed as their own /aidlc --claim line, the claim AI-DLC runs takes it once at its end with no message named", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "once-typed");
+    const env = chat();
+    says(mate, env, "/aidlc --claim alpha --rhythm unit-end");
+    const claimed = spawnSync(process.execPath, [DISPATCHER, "--claim", "alpha", "--rhythm", "unit-end"], {
+      cwd: mate, encoding: "utf-8", env: { ...process.env, ...env, AIDLC_PROJECT_DIR: mate },
+    });
+    expect(claimed.status, `${claimed.stdout}${claimed.stderr}`).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ claimed: true, unit: "alpha", gate_rhythm: "unit-end" });
+  });
+
+  test("approvals after every stage need nobody's word", () => {
+    const { remote } = makeSeed({ rhythm: "per-stage" });
+    const mate = clone(remote, "every-stage");
+    const claimed = run(UNIT, ["claim", "alpha", "--rhythm", "per-stage"], mate, chat());
+    expect(claimed.status, claimed.out).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ claimed: true, unit: "alpha", gate_rhythm: "per-stage" });
   });
 });
 

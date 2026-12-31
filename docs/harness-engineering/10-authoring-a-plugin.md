@@ -27,7 +27,7 @@ the richer `test-pro` reference plugin end to end.
 - **A stage/agent/rule** ([chapters 2–6](00-overview.md)) is a permanent part of
   the framework everyone gets.
 - **A plugin** is _optional and owned_ — it ships in its own repo, activates
-  only under an opt-in scope (and/or a `when:` predicate), and a consumer chooses
+  only under an opt-in scope, and a consumer chooses
   to compose it into their install. Use it for a domain pack (a full operation
   phase, a compliance plugin, a testing plugin) that not every project wants.
 
@@ -140,14 +140,14 @@ your plugin's new stages are ordered by their own `requires_stage` edges,
 using your authored `number:` values only to break ties among independent
 stages, and given the next free indices in their phase. So author numbers
 that read sensibly and agree with your edges (`test-pro-integration` is
-`3.85`, after `build-and-test` at `3.6`) — the RELATIVE order is what
+`3.85`, after `build-and-test` at `3.7`) — the RELATIVE order is what
 carries — but the absolute values never land in the graph, inserting a stage
 never renumbers core, and you claim no range (which is why two uncoordinated
 plugins can never collide on numbers).
 
 A stage that runs once per Unit (`for_each: unit-of-work`) runs with its Unit
 whatever number it gets. A Construction stage that `requires_stage:
-[code-generation]` is numbered after `ci-pipeline` (`3.8`), yet each Unit runs
+[code-generation]` is numbered after `ci-pipeline` (`3.8`), as `3.9`, yet each Unit runs
 it right after its own Code Generation, its approvals come before Build and
 Test, and the team's last Unit moves the work on to Build and Test, as for the
 core per-Unit stages
@@ -160,20 +160,21 @@ stages. The engine writes each row, after the rows of its phase that come
 before it, when the work first reaches the stage.
 
 Gate a stage onto a scope with `scopes:` (it is SKIP everywhere else), and
-optionally declare a `when:` predicate. `test-pro-full-suite` is *intended* to run
-only when its upstream producer is on the plan:
+optionally declare a `when:` predicate naming an input it needs from another
+stage. `test-pro-full-suite` takes its regression suite from `build-and-test`:
 
 ```yaml
 scopes:
   - enterprise
+  - test-pro-validation
 when:
   producer-in-plan: test-pro-regression-suite
 ```
 
-> **`when:` is parsed but not yet evaluated.** The schema validates the predicate
-> and the parser reads it, but no engine consumer acts on it today — a stage
-> carrying `when:` is EXECUTE under its declared `scopes:` unconditionally. Author
-> it for forward-compatibility, but gate real behavior on `scopes:` for now.
+> **`when:` never drops a stage.** The stage stays on every plan its `scopes:`
+> put it on. When the plan has no stage that produces the named artifact
+> (`produces` or `optional_produces`), the person is told at workflow start that
+> the stage will run without it, because nothing in the plan builds it.
 
 See [Scopes](04-scopes.md) for scope membership and the `when:` predicate.
 
@@ -287,6 +288,10 @@ marks what the compose hook merges today vs. designed-but-deferred (mirrors doc 
 | `after-preflight`  | personas only: right after the delegated-knowledge preflight block   | ✅ |
 | `end-of-body`      | at the end of the authored body (before absorbed reviewer knowledge) | ✅ |
 | `after-questions`  | after the questions-generating step                                | ⏳ not implemented — `locateAnchor` has no case; drops "unknown anchor". Use `after-step:<n>`. |
+
+A heading inside a fenced code block is example text: it never ends the
+section or step an anchor names, and starts one only when no real heading has
+that name.
 
 Fragments are ordered deterministically by `(order, plugin)`. A same
 `(plugin, anchor, order)` collision — within one file or across two contribution
@@ -534,7 +539,11 @@ your stage prose names it the same way, `{{INVOKE}} test-pro-report`, which
 becomes the right form for each install.
 AI-DLC starts the script with its own runtime, the way doctor starts a doctor
 check: Bun on a copy install, the `aidlc` binary on a native one, with no shell
-in between, so it works in PowerShell, cmd, and POSIX shells alike. The script
+in between, so it works in PowerShell, cmd, and POSIX shells alike. On both
+installs AI-DLC does not load the project's `.env` files or read its
+`bunfig.toml` when it starts your script; if your script needs a value from a
+`.env` file, have it read that file itself (the project's folder is in
+`AIDLC_PROJECT_DIR`). The script
 gets every argument after the name, stdin, stdout, stderr, and its exit code
 passes through. `AIDLC_PROJECT_DIR`, `AIDLC_HARNESS_DIR`, and
 `AIDLC_PLUGIN_NAME` are set. On a native install an `aidlc` command the script

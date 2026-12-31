@@ -6,7 +6,7 @@ import { EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { spawn, spawnSync } from "node:child_process";
 import type { Writable } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readSync, rmdirSync, unlinkSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,12 +14,17 @@ import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import { proveMessage, readMessage } from "./aidlc-message-store.ts";
 import { askedQuestionFields, QUESTION_ID_FIELD, questionShows } from "./aidlc-questions.ts";
-import { aidlcEngineCommand, aidlcToolInvocation } from "./aidlc-runtime-paths.ts";
+import { aidlcEngineCommand, aidlcToolInvocation, workspaceEngineFile } from "./aidlc-runtime-paths.ts";
 import { APPROVAL_GATE_CHOICES } from "./aidlc-reply-reader.ts";
 import {
   activeIntentUuid,
+  approvedConstructionUnits,
   attemptEventDefinitelyBefore,
   constructionSkeletonOn,
+  currentUnitLifecycleMode,
+  isTeamUnitOwnership,
+  usesStageLevelPerUnitArtifacts,
+  waveEligible,
   auditBlockField,
   authorizedVerificationCommand,
   markPersonLinesHeard,
@@ -68,6 +73,7 @@ import {
   maximalAttemptEvents,
   personMayApproveOverUnfinishedReview,
   parseCheckboxes,
+  readAtomicReplacedFileNoFollowOrThrow,
   readAuditShardEvents,
   readRegularFileNoFollowOrThrow,
   readStateFile,
@@ -97,6 +103,7 @@ import {
   unitLifecycleSnapshot,
   unitMajorConstructionStageSlugs,
   unitSkippedUnits,
+  recordedSourceListingUnderCurrentBoundary,
   unitSourceFingerprint,
   validateUnitName,
   withAuditLock,
@@ -106,6 +113,7 @@ import {
   type AuditShardEvent,
   type BoltDagResolution,
   type FreshReviewReceipts,
+  type ReadUnitSourceManifestOptions,
   type SourceClaimModel,
   type UnitLifecycleSnapshot,
   type WorkspaceSourceListing,
@@ -115,6 +123,7 @@ import {
   committedTextSha256,
 } from "./aidlc-lib.ts";
 import { unheardBroughtFilesLine } from "./aidlc-brought-files.ts";
+import { unitSourceStands } from "./aidlc-swarm-source.ts";
 import { unitsBuiltHereGateOpen } from "./aidlc-unit-teams.ts";
 import type { ApprovalDecider } from "./aidlc-review-brief.ts";
 
@@ -403,6 +412,50 @@ export function unitReceiptsRequired(stateContent: string | null, inUse: boolean
   return inUse || (stateContent !== null && checkpointPolicyEnabled(stateContent));
 }
 
+// The walking skeleton's first Unit while the walk takes it through its stages
+// alone (checkpoints on, solo work, the skeleton on, Units with their own
+// documents, the first DAG Unit not yet approved): its stages are walked one
+// after another whatever the iteration, so no wave owns it. Null otherwise.
+// The route (emitForSlug) and the steps that name a Unit's missing records
+// (waveSettlesUnit) read it here. Given another Unit, it answers before it
+// reads any checkpoint evidence.
+export function skeletonUnitWalkedAlone(
+  projectDir: string,
+  stateContent: string,
+  scope: string,
+  options: { unit?: string; evidence?: ConstructionEvidence } = {},
+): string | null {
+  if (!checkpointPolicyEnabled(stateContent) || isTeamUnitOwnership(stateContent)) return null;
+  if (!constructionSkeletonOn(stateContent) || usesStageLevelPerUnitArtifacts(scope, stateContent)) return null;
+  const dag = options.evidence?.dag ?? resolveBoltDag(projectDir);
+  if (dag.state !== "ok" || dag.units.length === 0) return null;
+  const first = dag.batches.flat()[0];
+  if (first === undefined || (options.unit !== undefined && options.unit !== first)) return null;
+  return approvedConstructionUnits(projectDir, stateContent, options.evidence).has(first) ? null : first;
+}
+
+// Whether a wave settles this Unit of this stage, so no serial step is named
+// for it: the stage can run as a wave on a stage-by-stage walk, and either the
+// stage holds wave receipts (a wave or mixed ledger, left to the wave's own way)
+// or none of its Units has a record yet and this is not the skeleton's Unit the
+// walk takes alone. A Unit walked one by one (a serial ledger: an open Unit is
+// one) is not a wave's. The verdict's step (reviewVerdictStep) and the step
+// that names a Unit's missing receipts (unitReceiptOnlyStep) both read it here.
+export function waveSettlesUnit(
+  projectDir: string,
+  stateContent: string,
+  node: Parameters<typeof waveEligible>[0],
+  unit: string,
+  scope: string,
+  known: { mode?: ReturnType<typeof currentUnitLifecycleMode>; evidence?: ConstructionEvidence } = {},
+): boolean {
+  if (!waveEligible(node) || getField(stateContent, "Construction Iteration")?.trim() === "unit-major") return false;
+  const mode = known.mode ?? currentUnitLifecycleMode(projectDir, node.slug);
+  if (mode === "wave" || mode === "mixed") return true;
+  if (mode !== "none") return false;
+  return skeletonUnitWalkedAlone(projectDir, stateContent, scope, { unit, evidence: known.evidence }) === null;
+}
+
 function digest(value: unknown): string {
   return `sha256:${createHash("sha256").update(JSON.stringify(value)).digest("hex")}`;
 }
@@ -488,6 +541,8 @@ export interface ConstructionEvidence {
   rows: AuditShardEvent[];
   allRows: AuditShardEvent[];
   verificationCommand: VerificationCommand | null;
+  // The command approved on the record but not in this copy: the step names it to ask about here.
+  approvedElsewhere: VerificationCommand | null;
   source: WorkspaceSourceState | null;
   listing: WorkspaceSourceListing | null;
   scope: string;
@@ -513,10 +568,13 @@ export function loadConstructionEvidence(projectDir: string, stateContent?: stri
   const source = workspaceSourceState(projectDir);
   // A skeleton has unit-major evidence windows even under a stage-major cursor.
   const evidenceState = setField(state, "Construction Iteration", "unit-major");
+  const verificationCommand = authorizedVerificationCommand(projectDir, state, rows);
   return {
     state, root, intent, allRows, rows, scope, source, listing: source?.listing ?? null,
     dag: resolveBoltDag(projectDir),
-    verificationCommand: authorizedVerificationCommand(projectDir, state, rows),
+    verificationCommand,
+    approvedElsewhere: verificationCommand === null
+      ? authorizedVerificationCommand(projectDir, state, rows, "elsewhere") : null,
     stages: checkpointStageSlugs(projectDir, scope, state, evidenceState, rows),
     workflow: onlyLatest(rows.filter((row) => row.event === "WORKFLOW_STARTED")),
     grant: onlyLatest(rows.filter((row) => row.event === "AUTONOMY_MODE_SET" || row.event === "WORKFLOW_STARTED")),
@@ -596,6 +654,74 @@ function proofFileAbsent(root: string, path: string): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+}
+
+// This copy's own list of the check commands the person approved in it: one
+// SHA-256 per line, in the engine folder, whose own ignore file keeps it out of
+// every commit. keepCommandApprovedHere is its one writer, at the person's
+// Approve; commandApprovedHere its one reader, for authorizedVerificationCommand.
+const APPROVED_CHECK_COMMANDS_FILE = "approved-check-commands";
+
+function approvedListRel(projectDir: string): string {
+  return relative(projectDir, workspaceEngineFile(projectDir, APPROVED_CHECK_COMMANDS_FILE));
+}
+
+// The hashes on the list; null while this copy has none. A list that does not
+// read approves nothing.
+function approvedHashes(projectDir: string): Set<string> | null {
+  let text: string;
+  try {
+    const path = recordFileTargetOrThrow(projectDir, approvedListRel(projectDir));
+    // The reader waits out the moment the one writer swaps the list in, and so also waits on a list never
+    // written: a copy with none is told at once.
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return null;
+    text = readAtomicReplacedFileNoFollowOrThrow(path, "approved check commands").toString("utf-8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : new Set();
+  }
+  return new Set(text.split("\n").map((line) => line.trim()).filter((line) => /^[a-f0-9]{64}$/.test(line)));
+}
+
+// The commands the active piece of work's Unit checks ran in this copy: verify
+// writes a proof only once the command's approval holds, and the proof folder
+// is ignored too. A copy from a release before the list has only these.
+function provenHashes(projectDir: string): Set<string> {
+  const hashes = new Set<string>();
+  const root = recordDir(projectDir);
+  let units: string[];
+  try {
+    units = root ? readdirSync(join(root, PROOF_DIR)) : [];
+  } catch {
+    return hashes;
+  }
+  for (const unit of units) {
+    for (const kind of ["unit", "skeleton"] as const) {
+      try {
+        const sha256 = readProof(root!, proofRelativePath(unit, kind))?.command_sha256;
+        if (sha256) hashes.add(sha256);
+      } catch {
+        // A proof that does not read stands for nothing.
+      }
+    }
+  }
+  return hashes;
+}
+
+/** Whether the person approved the check command `sha256` in this copy of the project. */
+export function commandApprovedHere(projectDir: string, sha256: string): boolean {
+  return (approvedHashes(projectDir) ?? provenHashes(projectDir)).has(sha256);
+}
+
+/**
+ * Keep the person's Approve of the check command `sha256` in this copy, before
+ * its receipt is written: a list that cannot be written then leaves no receipt,
+ * and the question and their reply stand for the same answer. A list started
+ * here takes the commands the active piece of work's Unit checks already ran.
+ */
+export function keepCommandApprovedHere(projectDir: string, sha256: string): void {
+  const hashes = approvedHashes(projectDir) ?? provenHashes(projectDir);
+  hashes.add(sha256);
+  writeRecordFileNoFollow(projectDir, approvedListRel(projectDir), `${[...hashes].sort().join("\n")}\n`);
 }
 
 type CommittedCheckpointProof = Pick<ConstructionCheckpointProof, "id" | "kind" | "unit" | "fingerprint" |
@@ -815,7 +941,8 @@ function approvedWorkChange(
   const sourceMoved = recorded.source !== source;
   const claim = approvedListingClaim(recorded, claimed);
   const paths = !artifactMoved && sourceMoved && claim !== null && listing !== null
-    ? sourceListingChangedPaths(recorded.files!, restrictSourceListing(listing, claim))
+    ? sourceListingChangedPaths(
+      recordedSourceListingUnderCurrentBoundary(recorded.files!, listing, () => null), restrictSourceListing(listing, claim))
     : [];
   const pair = (artifactValue: string, sourceValue: string | null): string =>
     [artifactMoved ? artifactValue : null, sourceMoved ? sourceValue : null]
@@ -1016,6 +1143,10 @@ function snapshot(
   // The unfinished review `rereview` names is one the person may go on without.
   let unfinishedMayGoOn = false;
 
+  // The manifest reads of this check share git's answers, as
+  // validateUnitSourceManifestBytes says.
+  const claimLook: ReadUnitSourceManifestOptions["claimLook"] = new Map();
+
   for (const slug of stages) {
     const stage = findStageBySlug(slug);
     if (!stage) throw new Error(`Unknown per-unit Construction stage "${slug}".`);
@@ -1068,7 +1199,7 @@ function snapshot(
       try {
         const path = recordFileTargetOrThrow(root, `construction/${unit}/${slug}/source-manifest.json`);
         const bytes = readRegularFileNoFollowOrThrow(path, "Unit source manifest");
-        const manifest = readUnitSourceManifest(projectDir, slug, unit);
+        const manifest = readUnitSourceManifest(projectDir, slug, unit, { claimLook });
         if (
           !manifest.ok ||
           manifest.rawBytesSha256 !== committedTextSha256(bytes)
@@ -1083,6 +1214,7 @@ function snapshot(
       }
     }
     const ownSource = source;
+    let onlyRuleMoved = false;
     let keptFiles: WorkspaceSourceListing | null = null;
     let keptClaim: SourceClaimModel | null = null;
     const reviewClass = stage.reviewer
@@ -1101,6 +1233,7 @@ function snapshot(
           boltDag: dag, reviewClass,
           attemptWindow: reviewAttemptWindow(projectDir, evidenceState, stage, shared.allRows),
           sourceState: shared.source,
+          claimLook,
         });
         shared.receipts.set(slug, receipts);
       }
@@ -1134,20 +1267,22 @@ function snapshot(
       // change to this Unit's approved work: its review's binding still holds.
       // So is source the Guard Policy keeps without a compare: the reviewed
       // listing not on this machine, the Unit's list of files changed after
-      // its review, or source that cannot be read here.
+      // its review, or source that cannot be read here. And so is source where
+      // only a folder left the count since, as the receipts found.
       // Values the review recorded over raw line endings read in their current form.
       const reviewedSource = review ? currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint")) : null;
       const sourceKept = receipts.unitSourceKept.has(unit) && acceptsChanges();
       if (
         stage.workspace_requires && reviewedSource !== null && reviewedSource !== source && (
           sourceKept || (source !== null && (
-            receipts.unitSourceAttributed.has(unit) ||
+            receipts.unitSourceAttributed.has(unit) || receipts.unitRuleMoved.has(unit) ||
             (receipts.unitSourceMoved.has(unit) && acceptsChanges())
           ))
         )
       ) {
         if (source === null && listing === null) sourceKeptUnread++;
         source = reviewedSource;
+        onlyRuleMoved = receipts.unitRuleMoved.has(unit);
       }
       const reviewedArtifact = review ? currentFingerprintForm(auditBlockField(review.block, "Artifact Fingerprint")) : null;
       if (
@@ -1292,6 +1427,17 @@ function snapshot(
       // its Guard Policy accepts, keeps the approved values in the
       // fingerprint and is said once.
       const recorded = inCurrentForm(recordedEvidence?.get(slug));
+      // Work recorded before a folder left the source stands where the files kept
+      // with it show it. No whole listing of that moment is kept without a review,
+      // so a folder left out beside its manifest is compared as recorded, NuGet's
+      // packages/ apart.
+      const standing = recorded && recorded.floor === floor && recorded.source !== source && source !== null
+        ? approvedListingClaim(recorded, claimed) : null;
+      if (recorded?.files && standing && listing && unitSourceStands(recorded.files, listing, standing, () => null)) {
+        source = recorded.source;
+        keptFiles = recorded.files;
+        keptClaim = standing;
+      }
       if (
         recorded && recorded.floor === floor && artifact !== null &&
         (source !== null) === Boolean(stage.workspace_requires) &&
@@ -1306,11 +1452,12 @@ function snapshot(
         keptClaim = approvedListingClaim(recorded, claimed);
       }
     }
-    const files = source === null ? null
-      : source === ownSource && claimed && listing ? restrictSourceListing(listing, claimed.model) : keptFiles;
-    const claim = source === ownSource && claimed && listing ? claimed.model : keptClaim;
+    const asClaimed = (source === ownSource || onlyRuleMoved) && claimed && listing;
+    const files = source === null ? null : asClaimed ? restrictSourceListing(asClaimed, claimed!.model) : keptFiles;
+    const claim = asClaimed ? claimed!.model : keptClaim;
     if (files !== null && source !== null) approvedFiles.set(slug, { files, ...(claim ? { claim } : {}) });
-    approvedEvidence[slug] = files !== null && source !== null && files.size <= APPROVED_FILES_CAP
+    // The files recorded beside a value are the ones it is the sum of.
+    approvedEvidence[slug] = files !== null && source !== null && !onlyRuleMoved && files.size <= APPROVED_FILES_CAP
       ? [artifact, source, Object.fromEntries(files)]
       : [artifact, source];
     evidence.push({
@@ -1456,7 +1603,7 @@ function snapshot(
     result: {
       kind, unit, stages, fingerprint, verified, approved,
       human_required: humanRequired, enabled, ready, errors,
-      verification_command: shared.verificationCommand?.label ?? null,
+      verification_command: (shared.verificationCommand ?? shared.approvedElsewhere)?.label ?? null,
       command_authorized: shared.verificationCommand !== null,
       ...(unfinishedStages.length > 0 ? {
         review_not_finished: notFinished.length > 0
@@ -1745,7 +1892,8 @@ async function verifyOnce(
     const notices = recordAcceptedChanges(projectDir, changes);
     const authorization = current.verificationCommand;
     if (!authorization) {
-      throw new Error("Construction verification requires the state's command and a matching current VERIFICATION_COMMAND_RECORDED receipt. " + verificationCommandRecovery());
+      throw new Error("Construction verification requires the state's command and a matching current VERIFICATION_COMMAND_RECORDED receipt. " +
+        verificationCommandRecovery(undefined, undefined, undefined, current.result.verification_command ?? undefined));
     }
     const proof: ConstructionCheckpointProof = {
       version: 4, id: randomUUID(), kind, unit, fingerprint: current.result.fingerprint,

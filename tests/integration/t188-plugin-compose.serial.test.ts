@@ -1349,7 +1349,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     const slugs = graph(project).map((s) => s.slug);
     expect(slugs).toContain("test-pro-integration");
     expect(slugs).toContain("test-pro-full-suite");
-    expect(graph(project).length).toBe(35); // 33 core + 2 test-pro
+    expect(graph(project).length).toBe(36); // 34 core + 2 test-pro
   });
 
   test("plugin stages carry their authored ars: prior into the graph and the ars subcommand screens them", () => {
@@ -1539,6 +1539,35 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(readFileSync(scopeRunner, "utf-8")).toContain("name: test-pro-validation");
     expect(readFileSync(join(project, ".claude", "skills", "aidlc-code-generation", "SKILL.md"), "utf-8"))
       .toBe(coreRunnerBefore);
+  });
+
+  // Compose starts the runner generator again when a plugin stage has no runner
+  // skill. A stage that says runner: false is meant to have none.
+  test("compose does not start the runner generator again for a stage that says runner: false", () => {
+    const slug = "syn-no-runner-intent";
+    const { proj } = composeSynthetic("syn-no-runner", {
+      [`stages/construction/${slug}.md`]: [
+        "---", `slug: ${slug}`, "plugin: syn-no-runner", "phase: construction", "execution: ALWAYS",
+        "condition: always", "lead_agent: aidlc-quality-agent", "support_agents: []", "mode: inline",
+        "produces: []", "consumes: []", "requires_stage: []", "runner: false", "inputs: x", "outputs: y", "---", "",
+        "# Intent", "", "Step 1.", "",
+      ].join("\n"),
+    });
+    const skills = join(proj, ".claude", "skills");
+    expect(stage(proj, slug)).toMatchObject({ runner: false });
+    expect(existsSync(join(skills, slug))).toBe(false);
+
+    // The generator writes every runner each time it runs, so a core runner tells whether it did.
+    const coreRunner = join(skills, "aidlc-code-generation", "SKILL.md");
+    const before = statSync(coreRunner).mtimeMs;
+    Bun.sleepSync(50);
+    const root = join(proj, "_plugin-syn-no-runner");
+    const again = spawnSync(BUN, [join(root, "hooks", "compose.ts")], {
+      cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".claude" },
+    });
+    expect(again.status, again.stderr).toBe(0);
+    expect(statSync(coreRunner).mtimeMs).toBe(before);
   });
 
   // Codex discovers skills at <project>/.agents/skills/ and ships no .codex/skills/.
@@ -1862,7 +1891,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   });
 
   test("adds.requires_stage set-unions an earlier stage and strips on disable", () => {
-    // nfr-requirements (3.2) is pinned before build-and-test (3.6), so the edge
+    // nfr-requirements (3.2) is pinned before build-and-test (3.7), so the edge
     // holds. code-generation is already a core edge: the union must not
     // duplicate it, and the sidecar records only what was actually added.
     const contrib = [
@@ -2163,7 +2192,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   test("adds.requires_stage compares full pinned numbers when a stage moved phase", () => {
     // The compiler keeps a pinned row's number when its stage moves phase
     // directory: feedback-optimization moved to inception still compiles as
-    // 4.7, after build-and-test (3.6). The guard must follow the number, not
+    // 4.7, after build-and-test (3.7). The guard must follow the number, not
     // the directory, so only that edge is refused and the plugin's valid edge
     // still lands instead of the whole compose rolling back.
     const scope = [
@@ -2192,7 +2221,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     });
     expect(drops).not.toContain("compile failed");
     expect(drops).toContain(
-      'adds.requires_stage "feedback-optimization" (4.7) is not lower-numbered than build-and-test (3.6)',
+      'adds.requires_stage "feedback-optimization" (4.7) is not lower-numbered than build-and-test (3.7)',
     );
     const node = stage(proj, "build-and-test");
     expect(node?.requires_stage).toContain("nfr-requirements");
@@ -5782,6 +5811,81 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "build-and-test.md"), "utf-8");
     expect(body).toContain("syn-range prose");
     expect(drops).not.toContain("after-step:6");
+  });
+
+  test("section and step anchors skip a heading inside a fenced example (#4724)", () => {
+    // code-generation's Step 2 carries a fenced plan template whose `## Summary`
+    // line is code, not the end of `## Steps` or of Step 2.
+    const name = "syn-fenced";
+    const anchors = ["end-of-steps", "in:Steps", "after-step:2"];
+    const { drops, proj } = composeSynthetic(name, {
+      "contributions/construction/code-generation.md": [
+        "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+        ...anchors.flatMap((anchor) => [`  - anchor: ${anchor}`, "    order: 100"]),
+        "---", "",
+        ...anchors.flatMap((anchor) => [`## fragment: ${anchor}`, "", `syn-fenced prose at ${anchor}`, ""]),
+      ].join("\n"),
+    });
+    expect(drops).not.toContain(name);
+    const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+    const at = (text: string): number => {
+      const index = body.indexOf(text);
+      expect(index).toBeGreaterThan(-1);
+      return index;
+    };
+    const fencedSummary = at("\n## Summary\n");
+    for (const anchor of ["end-of-steps", "in:Steps"]) {
+      expect(at(`syn-fenced prose at ${anchor}`)).toBeGreaterThan(at("\n### Step 7: Completion"));
+      expect(at(`syn-fenced prose at ${anchor}`)).toBeLessThan(at("\n## Sensors\n"));
+    }
+    expect(at("syn-fenced prose at after-step:2")).toBeGreaterThan(fencedSummary);
+    expect(at("syn-fenced prose at after-step:2")).toBeLessThan(at("\n### Step 3: Plan Approval"));
+  });
+
+  test("a fragment that ends in a closing tag or an open fence does not hide the next step's heading (#4724)", () => {
+    for (const [label, prose] of [
+      ["tag", ["<example>", "One plan step.", "</example>"]],
+      ["fence", ["```text", "One plan step."]],
+    ] as const) {
+      const name = `syn-ends-in-${label}`;
+      // Placed first by its order; last in the file, so the open fence hides no `## fragment:` line.
+      const { drops, proj } = composeSynthetic(name, {
+        "contributions/construction/code-generation.md": [
+          "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+          "  - anchor: after-step:3", "    order: 100",
+          "  - anchor: after-step:2", "    order: 90",
+          "---", "",
+          "## fragment: after-step:3", "", `${name} prose at after-step:3`, "",
+          "## fragment: after-step:2", "", `${name} prose at after-step:2`, "", ...prose, "",
+        ].join("\n"),
+      });
+      expect(drops, label).not.toContain("after-step:3");
+      const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+      const at = ["\n### Step 2", `${name} prose at after-step:2`, "\n### Step 3", `${name} prose at after-step:3`, "\n### Step 4"]
+        .map((text) => body.indexOf(text));
+      expect(at, label).not.toContain(-1);
+      expect(at, label).toEqual([...at].sort((left, right) => left - right));
+    }
+  });
+
+  test("an anchor on a heading that stands only in an example keeps its place (#4724)", () => {
+    const name = "syn-example-heading";
+    const { drops, proj } = composeSynthetic(name, {
+      "contributions/construction/code-generation.md": [
+        "---", "target: code-generation", `plugin: ${name}`, "fragments:",
+        "  - anchor: in:Summary", "    order: 100",
+        "  - anchor: in:Sensors", "    order: 100",
+        "---", "",
+        "## fragment: in:Summary", "", `${name} prose at in:Summary`, "",
+        "## fragment: in:Sensors", "", `${name} prose at in:Sensors`, "",
+      ].join("\n"),
+    });
+    expect(drops).not.toContain("in:Summary");
+    const body = readFileSync(join(proj, ".claude", "aidlc-common", "stages", "construction", "code-generation.md"), "utf-8");
+    const at = ["\n### Step 7", `${name} prose at in:Summary`, "\n## Sensors\n", `${name} prose at in:Sensors`, "\n## Learn\n"]
+      .map((text) => body.indexOf(text));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((left, right) => left - right));
   });
 
   test("stage-slug collision is dropped-with-log, not a silent no-op (R4-4)", () => {

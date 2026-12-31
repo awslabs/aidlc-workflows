@@ -265,8 +265,11 @@ describe("t-checkpoint-answer-any-chat: a Unit checkpoint answered in a new chat
     expect(JSON.stringify(after)).not.toMatch(/[Aa]pprove (this completed )?alpha/);
     // A live run: the person then picked "Approve once at the end of each
     // Unit" for the teams, and it was refused as "already being approved
-    // after every stage", though alpha's one approval was at its end.
-    const rhythm = tool(p, "state", ["set-unit-gate-rhythm", "unit-end"]);
+    // after every stage", though alpha's one approval was at its end. Fewer
+    // approvals, so the command names the message they picked it in.
+    person(p, "Approve once at the end of each Unit", OLD);
+    const picked = auditBlockField(readAuditShardEvents(p).findLast((row) => row.event === "HUMAN_TURN")!.block, "Message Id") ?? "";
+    const rhythm = tool(p, "state", ["set-unit-gate-rhythm", "unit-end", "--message", picked]);
     expect(rhythm.status, rhythm.out).toBe(0);
     expect(getField(readFileSync(seededStateFile(p), "utf-8"), "Unit Gate Rhythm")).toBe("unit-end");
   });
@@ -315,12 +318,12 @@ describe("t-checkpoint-answer-any-chat: what a new chat is told to do", () => {
     const p = fixture();
     const before = next(p);
     expect(before.construction_checkpoint?.unit, JSON.stringify(before)).toBe("alpha");
-    expect(before.protocol_modules).toEqual(["construction", "checkpoint", "learnings", "sensors"]);
+    expect(before.protocol_modules).toEqual(["construction", "units", "checkpoint", "learnings", "sensors"]);
     expect(checkpoint(p, ["--action", "ask", "--session", OLD]).status).toBe(0);
     const after = next(p);
     expect(after.construction_checkpoint?.unit, JSON.stringify(after)).toBe("alpha");
     expect(after.construction_checkpoint?.approved).toBe(false);
-    expect(after.protocol_modules).toEqual(["construction", "checkpoint", "sensors"]);
+    expect(after.protocol_modules).toEqual(["construction", "units", "checkpoint", "sensors"]);
   });
 
   test("words while the approval is open name the Unit's own approve and reject steps", () => {

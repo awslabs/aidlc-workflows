@@ -35,7 +35,7 @@ setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 const TREES: ReadonlyArray<{ harness: string; tools: string; invoke: string }> = [
   { harness: "claude", tools: join("dist", "claude", ".claude", "tools"), invoke: withCopyLaunchOptions("bun .claude/tools/aidlc.ts") },
   { harness: "codex", tools: join("dist", "codex", ".codex", "tools"), invoke: withCopyLaunchOptions("bun .codex/tools/aidlc.ts") },
-  { harness: "copilot", tools: join("dist", "copilot", ".aidlc", "tools"), invoke: withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts") },
+  { harness: "copilot", tools: join("dist", "copilot", ".aidlc", "tools"), invoke: withCopyLaunchOptions("bun .aidlc/tools/aidlc.ts", "copilot") },
   { harness: "cursor", tools: join("dist", "cursor", ".cursor", "tools"), invoke: withCopyLaunchOptions("bun .cursor/tools/aidlc.ts") },
   { harness: "kiro", tools: join("dist", "kiro", ".kiro", "tools"), invoke: withCopyLaunchOptions("bun .kiro/tools/aidlc.ts") },
   { harness: "kiro-ide", tools: join("dist", "kiro-ide", ".kiro", "tools"), invoke: withCopyLaunchOptions("bun .kiro/tools/aidlc.ts") },

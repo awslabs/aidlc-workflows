@@ -293,7 +293,15 @@ describe("the engine renders every question it asks", () => {
       ["auth-fix", `${INVOCATION} next --pick 'auth-fix'`],
       ["notes-app", `${INVOCATION} next --pick 'notes-app'`],
     ]);
-    expect(by("unit-paused")).toEqual([["Resume", "bun .claude/tools/aidlc-state.ts unit resume --stage code-generation --unit auth"]]);
+    // A paused Unit: resume it, or stop here for now with it still paused; each pick runs its own command.
+    expect(by("unit-paused")).toEqual([
+      ["Resume", "bun .claude/tools/aidlc-state.ts unit resume --stage code-generation --unit auth"],
+      ["Stop here for now", `${INVOCATION} park --person-asked`],
+    ]);
+    expect(str(notes(ask("unit-paused")).numbered_prose_question)).toContain(
+      "1. **Resume** - Pick up from where it paused\n2. **Stop here for now** - We stop here with everything saved; " +
+        "it stays paused until you pick it up\n3. **Other** - describe what you want instead",
+    );
     expect(by("project-type")).toEqual([
       ["Yes, it is existing code to work on", `${INVOCATION} next --project-type brownfield`],
       ["No, it is a new project", `${INVOCATION} next --project-type greenfield`],
@@ -369,8 +377,8 @@ describe("the engine renders every question it asks", () => {
     expect(note).toContain(`run \`${INVOCATION} next\` when it returns none`);
     expect(note).toContain("read what they meant");
     expect(namesAField(note)).toEqual([]);
-    // A paused Unit has one choice, Resume: its note says to say the numbered question instead.
-    expect(str(notes(ask("unit-paused")).question_note)).toBe(questionNote(INVOCATION, true));
+    // A paused Unit has two choices, Resume and Stop here for now: its note shows them, as every such question's does.
+    expect(str(notes(ask("unit-paused")).question_note)).toBe(questionNote(INVOCATION));
     // The plan offer's "Use a different plan" needs the plan named: the note says to show the plans the step lists,
     // each with its length, and run the one named; the menu itself stays three choices plus Other.
     const offer = str(notes(ask("scope-confirm")).question_note);

@@ -216,9 +216,9 @@ describe("t66 producersOf / consumersOf (in-process)", () => {
 
 describe("t66 topoSort (in-process)", () => {
   // .sh:79-84
-  test("topoSort(loadGraph()) returns 33 stages starting with workspace-scaffold", () => {
+  test("topoSort(loadGraph()) returns 34 stages starting with workspace-scaffold", () => {
     const order = topoSort(loadGraph());
-    expect(`${order.length}:${order[0]}`).toBe("33:workspace-scaffold");
+    expect(`${order.length}:${order[0]}`).toBe("34:workspace-scaffold");
   });
   test("topoSort throws on cycle input", () => {
     const stages = [
@@ -360,6 +360,25 @@ describe("t66 graph traversal — full graph (in-process)", () => {
     }
     const expected = ["units-generation", "functional-design", "nfr-design", "infrastructure-design"];
     expect(expected.filter((e) => !ancestors.has(e))).toEqual([]);
+  });
+
+  test("Construction declares every Refined Mockups output as an optional input", () => {
+    const graph = loadGraph();
+    for (const stageSlug of ["functional-design", "code-generation", "build-and-test"]) {
+      const stage = graph.find((candidate) => candidate.slug === stageSlug);
+      const consumes = new Map((stage?.consumes ?? []).map((input) => [input.artifact, input.required]));
+      for (const artifact of ["mockups", "interaction-spec", "design-system-mapping", "accessibility-checklist"]) {
+        expect(consumes.get(artifact), `${stageSlug}: ${artifact}`).toBe(false);
+      }
+      // Only Functional Design, which designs the screens, reads the HTML preview.
+      expect(consumes.get("mockups-preview"), `${stageSlug}: mockups-preview`).toBe(stageSlug === "functional-design" ? false : undefined);
+    }
+  });
+
+  test("Refined Mockups reads the brownfield UI inventory and may write its preview", () => {
+    const stage = loadGraph().find((candidate) => candidate.slug === "refined-mockups");
+    expect(stage?.consumes).toContainEqual({ artifact: "component-inventory", required: false, conditional_on: "brownfield" });
+    expect(stage?.optional_produces).toContain("mockups-preview");
   });
 
   // reverse-engineering is independent of ideation (brownfield fan-out root)
@@ -933,13 +952,13 @@ describe("t66 compile auto-seeds new stages (source grep)", () => {
 // =============================================================================
 
 describe("t66 for_each preservation (in-process)", () => {
-  test("compile preserves for_each:unit-of-work on 5 Construction stages", () => {
+  test("compile preserves for_each:unit-of-work on 6 Construction stages", () => {
     const perUnit = loadGraph()
       .filter((s) => s.for_each === "unit-of-work")
       .map((s) => s.slug)
       .sort();
     expect(perUnit.join(",")).toBe(
-      "code-generation,functional-design,infrastructure-design,nfr-design,nfr-requirements",
+      "code-generation,code-review,functional-design,infrastructure-design,nfr-design,nfr-requirements",
     );
   });
 });
@@ -1068,7 +1087,7 @@ describe("t66 designer export (spawnSync CLI-boundary)", () => {
   });
 
   // .sh:892-900 — Group B: element counts match live sources (4 assertions)
-  test("export element counts: stages=33, scopes=11, artifacts=122, agents=14", () => {
+  test("export element counts: stages=34, scopes=11, artifacts=124, agents=15", () => {
     const res = spawnSync(BUN, [GRAPH_TS, "export"], { encoding: "utf8" });
     const out = JSON.parse(res.stdout) as {
       stages: unknown[];
@@ -1076,10 +1095,10 @@ describe("t66 designer export (spawnSync CLI-boundary)", () => {
       artifacts: unknown[];
       agents: unknown[];
     };
-    expect(out.stages.length).toBe(33);
+    expect(out.stages.length).toBe(34);
     expect(Object.keys(out.scopes).length).toBe(11);
-    expect(out.artifacts.length).toBe(122);
-    expect(out.agents.length).toBe(14);
+    expect(out.artifacts.length).toBe(124);
+    expect(out.agents.length).toBe(15);
   });
 
   // Group C: determinism across two invocations

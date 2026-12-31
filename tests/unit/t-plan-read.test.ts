@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { repoCopyKey } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import { AIDLC_SRC, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
+import { extMarkerAddress } from "../harness/git-ext-marker.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { asLeadsOwnCheckout } from "../harness/team-unit-merge.ts";
 import {
@@ -45,6 +46,7 @@ import {
   recordAt,
   run,
   sharePlan,
+  shellHook,
   STATE,
   teamWorkspace,
   tempDir,
@@ -868,6 +870,38 @@ describe("followPlan reads where a moved plan is now, and only the plan itself",
     }
   });
 
+  // git's ext transport runs the command its address names. The look runs in
+  // this process, so the person's git setup is this process's env for the call.
+  test("a note pointing at an address git would run a command for is never followed into it, whatever the person's git allows", async () => {
+    const allows: Array<Record<string, string | undefined>> = [
+      { GIT_ALLOW_PROTOCOL: "file:ext" },
+      { GIT_ALLOW_PROTOCOL: undefined, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "protocol.ext.allow", GIT_CONFIG_VALUE_0: "always" },
+    ];
+    for (const allowed of allows) {
+      const home = makePlanHome();
+      const ext = extMarkerAddress(tempDir("ext-marker"));
+      pointerTo(home, home.hosts["checkout-api"], "billing", ext.address);
+      const { follow } = await lookedAtOld(home);
+      const before = Object.fromEntries(Object.keys(allowed).map((name) => [name, process.env[name]]));
+      const set = (vars: Record<string, string | undefined>): void => {
+        for (const [name, value] of Object.entries(vars)) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      };
+      set(allowed);
+      let unread: Record<string, unknown>;
+      try {
+        unread = await follow(true);
+      } finally {
+        set(before);
+      }
+      expect(existsSync(ext.marker), JSON.stringify(allowed)).toBe(false);
+      expect(unread).toMatchObject({ kind: "unread", repo: "billing" });
+      expect(String(unread.said)).toContain("transport 'ext' not allowed");
+    }
+  });
+
   test("where it points does not hold it: a pointer back and a plan naming another repository hold something else; no plan there holds nothing", async () => {
     const back = makePlanHome();
     movePlan(back, "billing");
@@ -932,6 +966,45 @@ describe("followPlan reads where a moved plan is now, and only the plan itself",
       expect(t.lookAt(pay, home.hosts["checkout-api"], [planRefOf(home.id8)]).ok).toBe(true);
       expect(t.planAtCopy(pay, copyName(home.hosts["checkout-api"], home.id8)).kind).toBe("unreadable");
     }
+  });
+});
+
+// The person's git setup for a call that runs in this process: `vars` in this
+// process's env for that call, the env put back after it.
+async function underProcessEnv<T>(vars: Record<string, string | undefined>, work: () => T | Promise<T>): Promise<T> {
+  const before = Object.fromEntries(Object.keys(vars).map((name) => [name, process.env[name]]));
+  const set = (values: Record<string, string | undefined>): void => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  set(vars);
+  try {
+    return await work();
+  } finally {
+    set(before);
+  }
+}
+
+describe("an address from a plan or a record that git would run a command for is never run", () => {
+  test("the claims fetch and the plan's look at a Home Location that is such an address", async () => {
+    const home = makePlanHome();
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    const ext = extMarkerAddress(tempDir("ext-marker"));
+    const t = await tools();
+    await underProcessEnv({ GIT_ALLOW_PROTOCOL: "file:ext" }, () => t.refreshHomeClaims(pay, { home: { id8: home.id8, location: ext.address }, now: true }));
+    expect(existsSync(ext.marker)).toBe(false);
+  });
+
+  test("the plan's main asked of the plan's address, where no remote of the clone is at it", async () => {
+    const home = makePlanHome();
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    const ext = extMarkerAddress(tempDir("ext-marker"));
+    const t = await tools();
+    const main = await underProcessEnv({ GIT_ALLOW_PROTOCOL: "file:ext" }, () => t.remoteMainOf(join(pay, "billing"), ext.address));
+    expect(existsSync(ext.marker)).toBe(false);
+    expect(main).toBe("main");
   });
 });
 
@@ -1712,7 +1785,8 @@ describe("a teammate's clone made before the planner's record reached the branch
       const message = String(step.message);
       expect(message).toMatch(/Start u1-refunds: `[^`]* take u1-refunds --plan \S+ --from \S+ --lead-rules`/);
       const here = /If they only ask what is here, run `([^`]+)` with nothing after it/.exec(message)?.[1];
-      expect(here, message).toContain(" next --lead-address ");
+      // The address always quoted (a test folder holds no apostrophe, so one form on every platform).
+      expect(here, message).toEndWith(` next --lead-address '${home.remote}'`);
       const offer = next(pay, personsChat("pay-chat"), ["--lead-address", home.remote]);
       expect(offer.ask_type, JSON.stringify(offer).slice(0, 400)).toBe("unit-take");
     });
@@ -1886,6 +1960,76 @@ describe("a build reads the plan at an address its builder says, after the repos
       "tell me its new address and this build will read it there.");
   });
 
+  // On Claude Code's interactive CLI a hook shows the person the line itself, under the call that looked, so an agent
+  // that asks in its box with no message before it cannot leave it out. Each call is followed by the shell hook, as the
+  // host runs it, unless the case says the hook did not run.
+  function lookMissesOnTheCli(session: string) {
+    const home = makePlanHome();
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    expect(run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", home.hosts["checkout-api"]], pay).status).toBe(0);
+    const cli = { ...chat(session), CLAUDE_CODE_ENTRYPOINT: "cli" };
+    // One `next` and every rules part after it: the steps, and what the shell hook after each call showed.
+    const calls = (hookRuns = true): { steps: Array<Record<string, unknown>>; shown: string[] } => {
+      const steps: Array<Record<string, unknown>> = [];
+      const shown: string[] = [];
+      let result = run(ORCH, ["next"], pay, cli);
+      for (let part = 0; part < 50; part++) {
+        expect(result.status, result.out).toBe(0);
+        const step = JSON.parse(result.stdout) as Record<string, unknown>;
+        steps.push(step);
+        const said = hookRuns ? shellHook(pay, cli, session) : "";
+        if (said !== "") shown.push(String((JSON.parse(said) as { systemMessage?: unknown }).systemMessage));
+        if (step.kind !== "load-steering" || typeof step.receipt !== "string") break;
+        result = run(ORCH, ["continue", step.receipt], pay, cli);
+      }
+      return { steps, shown };
+    };
+    // The person's next message, in a later second than the look that missed, as a person's comes.
+    const personWrites = (): void => {
+      const second = Math.floor(Date.now() / 1000);
+      while (Math.floor(Date.now() / 1000) === second) Bun.sleepSync(20);
+      expect(hook(pay, cli, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
+    };
+    const carried = (steps: Array<Record<string, unknown>>): string[] =>
+      steps.flatMap((step) => (step.change_notices ?? []) as string[]).filter(unread);
+    const unread = (line: string): boolean => line.startsWith("checkout-api could not be read just now (");
+    renameSync(home.hosts["checkout-api"], `${home.hosts["checkout-api"]}.away`);
+    const restore = (): void => renameSync(`${home.hosts["checkout-api"]}.away`, home.hosts["checkout-api"]);
+    return { pay, cli, calls, personWrites, carried, unread, restore };
+  }
+
+  test("on Claude Code's interactive CLI the line that the plan's repository could not be read rides no step: the shell hook after the call that looked shows it once, and again at the next look that misses", () => {
+    const { pay, cli, calls, personWrites, carried, unread, restore } = lookMissesOnTheCli("pay-cli");
+    try {
+      for (const look of ["the first look", "the look at the person's next message"]) {
+        const { steps, shown } = calls();
+        const kinds = steps.map((step) => step.kind).join(", ");
+        expect(carried(steps), `${look}: ${JSON.stringify(steps).slice(0, 900)}`).toEqual([]);
+        expect(shown.filter(unread), `${look} (${kinds}): ${JSON.stringify(shown)}`).toHaveLength(1);
+        expect(shown.find(unread)).toEndWith("so news from it may be behind. If the plan of fixture has moved from checkout-api, " +
+          "tell me its new address and this build will read it there.");
+        expect(shellHook(pay, cli, "pay-cli")).toBe("");
+        personWrites();
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  test("on Claude Code's interactive CLI a line of a missed look that its call's hook did not show rides the next step once when the next look misses too, and no hook shows it as well", () => {
+    const { pay, cli, calls, personWrites, carried, unread, restore } = lookMissesOnTheCli("pay-cli-unshown");
+    try {
+      expect(carried(calls(false).steps)).toEqual([]);
+      personWrites();
+      const { steps, shown } = calls();
+      expect(carried(steps), JSON.stringify(steps).slice(0, 900)).toHaveLength(1);
+      expect(shown.filter(unread), JSON.stringify(shown)).toEqual([]);
+      expect(shellHook(pay, cli, "pay-cli-unshown")).toBe("");
+    } finally {
+      restore();
+    }
+  });
+
   // An ordinary move to a mirror the old place is still copied into: the plan at the mirror, one commit on the old tip
   // naming it, and the note at the old place; then the mirror's next copy writes the old place's tip, the note, over it.
   function movedToCopiedMirror(followFirst: boolean): { pay: string; old: string; mirror: string } {
@@ -1990,8 +2134,9 @@ describe("a take of a plan with a file the lead changed after approving it", () 
     const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
     const took = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", plan], pay);
     expect(took.status, took.out).toBe(0);
-    expect(String(took.json?.notice)).toStartWith("refunds is yours. You build it under your team's rules, from what the lead " +
-      "approved, with the requirements as the lead changed them since. If it is not yours to build, tell me and I will hand it back.");
+    expect(String(took.json?.notice)).toMatch(new RegExp("^refunds is yours\\. You build it under your team's rules, from what the lead " +
+      "approved, with the requirements as the lead changed them since\\. lead last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. " +
+      "If it is not yours to build, tell me and I will hand it back\\."));
     const record = readFileSync(join(buildDir(pay, "refunds"), "approved-inputs.md"), "utf-8");
     expect(record).toContain("These files are the lead's: approved there, with the requirements as the lead changed them since, " +
       "read here. This lists them as they were when the Unit was taken. Change one and AI-DLC asks whether to put your " +
@@ -2027,8 +2172,8 @@ describe("a take of a plan with a file the lead changed after approving it", () 
     const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
     const took = run(UNIT, ["take", "refunds", "--plan", home.id8, "--from", home.hosts["checkout-api"]], pay);
     expect(took.status, took.out).toBe(0);
-    expect(String(took.json?.notice)).toStartWith("refunds is yours. You build it under your team's rules, from what the lead " +
-      "approved. If it is not yours to build, tell me and I will hand it back.");
+    expect(String(took.json?.notice)).toMatch(new RegExp("^refunds is yours\\. You build it under your team's rules, from what the lead " +
+      "approved\\. lead last changed the plan on \\d{1,2} [A-Z][a-z]{2}\\. If it is not yours to build, tell me and I will hand it back\\."));
     const record = readFileSync(join(buildDir(pay, "refunds"), "approved-inputs.md"), "utf-8");
     expect(record).toContain("These files are the lead's: approved there, read here.");
     expect(record).toContain(`- requirements-analysis approved by the lead ${gates["requirements-analysis"]}`);

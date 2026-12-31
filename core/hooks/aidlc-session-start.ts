@@ -79,6 +79,7 @@ import {
   recordSessionPresenceBypass,
   resolveWorkflowSelection,
   resolveProjectDirFromHook,
+  selectedRecordIsFinished,
   stateFilePathForSelection,
   UNIT_NAME_REGEX,
   validSessionId,
@@ -98,7 +99,13 @@ import {
   clearSessionRebindOffer,
   completeSubagentInflight,
 } from "../tools/aidlc-lib.ts";
-import { withWorkPinned } from "../tools/aidlc-locks.ts";
+import {
+  acquireAuditLock,
+  auditLockWaitMs,
+  PLUGIN_SYNC_LOCK,
+  releaseAuditLock,
+  withWorkPinned,
+} from "../tools/aidlc-locks.ts";
 import { leadsPlanNotHere } from "../tools/aidlc-unit-holders.ts";
 import { writeCurrentTranscriptPath } from "../tools/aidlc-usage.ts";
 import { recordRulesLoad } from "../tools/aidlc-rules-held.ts";
@@ -166,6 +173,21 @@ function completeHelpersOfEarlierProcess(projectDir: string, sessionId: string):
   }
 }
 
+type CaughtUp = {
+  told: string;
+  asked: string | null;
+  messageFile: string | null;
+  update: string | null;
+  leave: string[];
+  later: { told: string; command: string } | null;
+};
+
+// How long the refresh waits for a plugin's sync at work in the project: about
+// three times the slowest one measured (26 s, four chats starting at once on
+// Windows).
+const REFRESH_LOCK_WAIT_MS = 80_000;
+const REFRESH_LOCK_RETRY_MS = 100;
+
 // After `aidlc update`, a project's harness files are an earlier release's
 // while the hooks already run the new one (a native install's hooks call the
 // machine's aidlc; a pinned project runs its own release, and the copy channel
@@ -175,7 +197,10 @@ function completeHelpersOfEarlierProcess(projectDir: string, sessionId: string):
 // without --yes it never takes an in-place switch, and the deferral leaves the
 // Kiro questions to the person. A refresh that fails says nothing (doctor's
 // version row shows the project behind) and is tried again at the next chat's
-// start. A newer stamp is never touched. Two passes, as config refreshes a
+// start. A newer stamp is never touched. The host starts a plugin's sync beside
+// this hook, and both rewrite the same files, so the refresh holds the sync's
+// lock; when that sync is not through in time, the refresh is left to the next
+// start too, never run beside it. Two passes, as config refreshes a
 // folder only after a sibling it shares files with. The person's line when it
 // changed files git tracks, and the question that offers the update's own
 // commit when it can run (`update`: AI-DLC's own files, with the move of a
@@ -186,14 +211,7 @@ function completeHelpersOfEarlierProcess(projectDir: string, sessionId: string):
 function catchUpProjectFiles(
   projectDir: string,
   unitBuild: boolean,
-): {
-  told: string;
-  asked: string | null;
-  messageFile: string | null;
-  update: string | null;
-  leave: string[];
-  later: { told: string; command: string } | null;
-} | null {
+): CaughtUp | null {
   if (!isCompiledExecutable() || existsSync(join(projectDir, ".aidlc-version"))) return null;
   const major = AIDLC_VERSION.split(".")[0];
   const behind = () => {
@@ -211,12 +229,35 @@ function catchUpProjectFiles(
       return [];
     }
   };
-  let pending = behind();
-  if (pending.length === 0) return null;
   // A rebase, merge, cherry-pick or revert of theirs stopped where they are: a
   // refresh now would change files git tracks in the middle of it (a rebase
   // then refuses to go on), so it waits for a later chat's start, said nowhere.
-  if (gitOperationUnderWay(projectDir) !== null) return null;
+  const due = () => {
+    const folders = behind();
+    return folders.length > 0 && gitOperationUnderWay(projectDir) !== null ? [] : folders;
+  };
+  if (due().length === 0) return null;
+  const retries = Math.floor(auditLockWaitMs(REFRESH_LOCK_WAIT_MS) / REFRESH_LOCK_RETRY_MS);
+  if (!acquireAuditLock(projectDir, retries, REFRESH_LOCK_RETRY_MS, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK, false)) return null;
+  try {
+    // Asked again: while it waited, the person can have begun a rebase, or
+    // another chat's start have refreshed the project.
+    return refreshBehind(projectDir, unitBuild, due(), behind);
+  } finally {
+    releaseAuditLock(projectDir, PLUGIN_SYNC_LOCK, PLUGIN_SYNC_LOCK);
+  }
+}
+
+// catchUpProjectFiles' refresh of the folders behind (`due`), with the lock
+// held: what git shows before it is read here, after any wait.
+function refreshBehind(
+  projectDir: string,
+  unitBuild: boolean,
+  due: ReturnType<typeof discoverProjectHarnesses>,
+  behind: () => ReturnType<typeof discoverProjectHarnesses>,
+): CaughtUp | null {
+  if (due.length === 0) return null;
+  let pending = due;
   const trackedList = trackedReposManifestAtRoot(projectDir);
   const before = projectChanges(projectDir);
   // The child resolves its own harness, as a typed config does: this hook's
@@ -246,7 +287,9 @@ function catchUpProjectFiles(
   }
   // The list's move, still to make: the update's own commit makes it on the yes its question names it in.
   const moving = trackedList && reposMoveToCommit(projectDir).length > 0;
-  const after = before === null ? null : projectChanges(projectDir);
+  // Nothing of AI-DLC's was updated when every folder is still behind,
+  // whatever else wrote in the project meanwhile.
+  const after = before === null || pending.length === due.length ? null : projectChanges(projectDir);
   const newRoot = new Set(after === null ? [] : ownNewRootFiles(projectDir));
   const changed = after === null ? [] : refreshChanged(projectDir, before ?? new Map(), after, newRoot);
   const told = catchUpChangedLine(AIDLC_VERSION, changed, false);
@@ -369,6 +412,9 @@ const projectDir = resolveProjectDirFromHook(import.meta.url);
 // session to the new record without inventing session ownership in the tool.
 let source = "startup";
 let rebindCheckOnly = false;
+// The Kiro IDE adapter's message card asks for the guidance after the lines
+// said once apart (contextRest), to put a typed command's answer between them.
+let wantsContextRest = false;
 // The conversation id Claude Code stamps on every hook input. Used to key the
 // per-session→intent record (resume rebind below); "" when absent (a TTY/empty
 // invocation) — the rebind logic no-ops without it.
@@ -398,6 +444,7 @@ if (!process.stdin.isTTY) {
             rolloutPath = rawObj.rollout_path;
           }
           rebindCheckOnly = rawObj.rebind_check === true;
+          wantsContextRest = rawObj.wants_context_rest === true;
         } else {
           source = "unknown";
         }
@@ -749,11 +796,12 @@ if (!rebindCheckOnly) {
   else if (source === "malformed") eventType = "SESSION_STARTED"; // visible via Source field
 }
 // compact / unknown: no emission — compact is owned by PreCompact hook
+const auditEvent = eventType === null || selectedRecordIsFinished(projectDir, selection) ? null : eventType;
 
-if (eventType) {
+if (auditEvent) {
   try {
     appendAuditEntry(
-      eventType,
+      auditEvent,
       { Source: source, ...(sessionId ? { Session: sessionId } : {}) },
       projectDir,
       selection.intent ?? undefined,
@@ -965,7 +1013,7 @@ const firstCommandLine = ["claude", "codex", "kiro-ide", "kiro"].includes(runtim
 // Where the tool hides the Stop note from the person, the agent says its line.
 // The lines said once come right after where the work stands, ahead of what every chat hears: a host may keep
 // only the start of a hook's context, and a line said once is never said again.
-const context = `AIDLC WORKFLOW ACTIVE
+const contextHead = `AIDLC WORKFLOW ACTIVE
 ${rebindOffer}Scope: ${scope}
 Runtime Session: ${sessionId || "(unavailable)"}
 Lifecycle Phase: ${phase}
@@ -974,14 +1022,17 @@ Status: ${status}
 Active Agent: ${agent}
 Last Completed: ${last}
 Next Action: ${next}
-${unitLine}${driftNote}${switchOffContext(projectDir).trimStart()}${trackedSteeringAsk ? `${trackedSteeringAsk}\n\n` : ""}A BARE /aidlc re-entry carries on with this work, with no resume menu. Then follow the recovery protocol's Session resume, including its one SAY line. When the person asks to redo, jump, or start fresh (at an approval gate too, where it is that request and not the gate's answer), report it with \`report --result resumed --choice <redo|jump|fresh>\` (add \`--target <stage slug>\` for the stage they named, and \`--unit <unit>\` or \`--every-unit\` when they named a Unit or said every Unit) and follow the print it returns. Check the active intent's aidlc-state.md for full context.
+${unitLine}${driftNote}${switchOffContext(projectDir).trimStart()}${trackedSteeringAsk ? `${trackedSteeringAsk}\n\n` : ""}`;
+// What every chat hears after them. An adapter that puts a typed command's
+// answer between the two asks for it apart (wants_context_rest).
+const contextRest = `A BARE /aidlc re-entry carries on with this work, with no resume menu. Then follow the recovery protocol's Session resume, including its one SAY line. When the person asks to redo, jump, or start fresh (at an approval gate too, where it is that request and not the gate's answer), report it with \`report --result resumed --choice <redo|jump|fresh>\` (add \`--target <stage slug>\` for the stage they named, and \`--unit <unit>\` or \`--every-unit\` when they named a Unit or said every Unit) and follow the print it returns. Check the active intent's aidlc-state.md for full context.
 
 - The engine route (\`aidlc engine orchestrate\`) is the ONLY authority on the next move. You run it, you do EXACTLY what its one directive says, and you report stage-work outcomes. Repeat only when the directive calls for continuation; a terminal directive or required human wait ends the turn. You never re-derive routing yourself.
 ${firstCommandLine}- When the reply names a command to run (e.g. \`aidlc engine jump execute ...\`, a scope/config change, or \`init\`): that named command is your IMMEDIATE next tool call. Run THAT EXACT command FIRST. Do NOT run \`next\` again, do NOT read more files, do NOT plan a stage until the named command has run.
 - After the named command, obey the message's ending. If it says "then stop", print the command's output and END THE TURN: no \`next\`, \`report\`, or stage work. In particular, \`/aidlc space default\` and other terminal workspace navigation stop even when the destination has an unfinished intent. Selecting it does not request resuming it. Continue only when the directive explicitly says to continue.
-- Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, AI-DLC answers with one line, "AI-DLC is carrying on with <stage>." It is from AI-DLC, not the person: never record it as their answer, and say nothing about it. If you just asked the person a question you have not recorded, record it with \`log decision\` and end the turn without asking it again or saying anything else; if the person asked to stop or pause, run \`${aidlcToolInvocation("orchestrate")} park --person-asked\` and end the turn; if you were doing the work of a \`run-stage\` you still hold, finish its steps and run the \`report\` built from it (its stage, plus \`--unit\` in team-owned Unit work); otherwise \`continue\` with the rules receipt you hold, or run \`next\`, and follow the step it returns.`;
+- Under autonomous Construction, or in a run nobody attends, if you end a turn while this work still needs you, AI-DLC answers with one line, "AI-DLC is carrying on with <stage>." It is from AI-DLC, not the person: never record it as their answer, and say nothing about it. If you just asked the person a question you have not recorded, record it with \`log decision\` and end the turn without asking it again or saying anything else; if the person asked to stop or pause, run \`${aidlcToolInvocation("orchestrate")} park --person-asked\` and end the turn; if you were doing the work of a \`run-stage\` you still hold, finish its steps and run the \`report\` built from it (its stage, plus \`--unit\` in team-owned Unit work); otherwise \`continue\` with the rules receipt you hold, or run \`next\`, and follow the step it returns.${memoryHandoff}`;
 
-process.stdout.write(hookContextLine("SessionStart", `${context}${memoryHandoff}`));
+process.stdout.write(hookContextLine("SessionStart", `${contextHead}${contextRest}`, wantsContextRest ? { contextRest } : {}));
 return 0;
 }
 

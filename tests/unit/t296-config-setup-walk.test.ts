@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { AIDLC_VERSION } from "../../core/tools/aidlc-version.ts";
 import { readConfigDiagnosticRecords } from "../../core/tools/aidlc-config-diagnostics.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { typedHarnessName } from "../../core/tools/aidlc-runtime-paths.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -187,10 +188,10 @@ describe("t296 first-run config setup walk", () => {
       "runtime      bun .claude/tools/aidlc.ts config runtime",
     );
     expect(result.stdout).toContain(
-      "models       bun .claude/tools/aidlc.ts config models",
+      "models       " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models"),
     );
     expect(result.stdout).toContain(
-      "providers    bun .claude/tools/aidlc.ts config providers",
+      "providers    " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config providers"),
     );
     expect(result.stdout.match(/aidlc is absent from the non-interactive hook PATH/g))
       .toHaveLength(1);
@@ -225,12 +226,27 @@ describe("t296 first-run config setup walk", () => {
     ];
     for (const { root, result } of runs) {
       expect(result.status, result.stdout + result.stderr).toBe(0);
-      expect(result.stdout).toMatch(/Setup check - \d of 8 sections need you\./);
+      expect(result.stdout).toMatch(/Setup check - \d of 8 sections needs? you\./);
       expect(result.stdout).not.toContain("Fix the");
       expect(result.stdout).toMatch(/Setup complete\. \d actions? still needs? you/);
-      expect(result.stdout).toMatch(/providers\s+bun \.\w+\/tools\/aidlc\.ts config providers/);
+      expect(result.stdout).toMatch(/providers\s+bun --config=(\.\w+)\/tools\/aidlc-bunfig\.toml --no-env-file \1\/tools\/aidlc\.ts config providers/);
       expect(readConfigDiagnosticRecords(root).providers).toBeNull();
     }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // GitHub Copilot's tree writes its launch's config argument in double quotes,
+  // and config's own follow-up lines for that tree are spelled the same way.
+  test("on a GitHub Copilot project, config's follow-up lines name Copilot's own launch", () => {
+    const path = project("aidlc-t296-copilot-launch-");
+    const result = run(
+      ["config", "--project-dir", path, "--from", COPILOT_RELEASE, "--harness", "copilot", "--mcp", "none", "--yes"],
+      path,
+      hookPathEnv(null, true),
+      "y\n",
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/\bbun "--config=\.aidlc\/tools\/aidlc-bunfig\.toml" --no-env-file \.aidlc\/tools\/aidlc\.ts config /);
+    expect(result.stdout).not.toContain("bun --config=.aidlc/");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("a Bedrock-oriented harness defaults to keeping the current provider", () => {
@@ -295,6 +311,10 @@ describe("t296 first-run config setup walk", () => {
     );
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain("recorded: other; default");
+    expect(result.stdout).toContain(
+      "  Configure the selected non-Bedrock provider in the harness.\n  Is this done? [y/N]:",
+    );
+    expect(result.stdout).not.toContain("non-bedrock-provider-configuration");
     expect(readConfigDiagnosticRecords(join(path, ".claude")).providers).toEqual({
       schemaVersion: 1,
       provider: "other",
@@ -523,6 +543,17 @@ describe("t296 first-run config setup walk", () => {
     expect(asked, section.stdout).toBeGreaterThan(said);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  test("an acknowledged trust status reads as acknowledged in the Trust row", () => {
+    const path = project("aidlc-t296-trust-acknowledged-");
+    const env = hookPathEnv("aidlc", true);
+    expect(run(scaffoldArgs(path), path, env, "n\n").status).toBe(0);
+    const recorded = run(["config", "trust", "--project-dir", path, "--acknowledge", "--yes"], path, env);
+    expect(recorded.status, recorded.stdout + recorded.stderr).toBe(0);
+    const rerun = run(["config", "--project-dir", path], path, env, "n\n");
+    expect(rerun.status, rerun.stdout + rerun.stderr).toBe(0);
+    expect(setupRows(rerun.stdout).find((line) => line.includes("Trust"))).toBe("    [ok]     Trust       acknowledged");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("an incomplete workspace shell is reported once, never walked, with the command that rebuilds it", () => {
     const path = project("aidlc-t296-shell-missing-");
     const env = hookPathEnv("aidlc", true);
@@ -700,11 +731,11 @@ describe("t296 first-run config setup walk", () => {
       "\n",
     );
     expect(runtimeWalk.status, runtimeWalk.stdout + runtimeWalk.stderr).toBe(0);
-    expect(runtimeWalk.stdout).toContain("Setup check - 1 of 8 sections need you.");
+    expect(runtimeWalk.stdout).toContain("Setup check - 1 of 8 sections needs you.");
     expect(runtimeWalk.stdout).not.toContain("Outstanding actions:");
     expect(runtimeWalk.stdout).toContain("Setup complete. 1 action still needs you");
     expect(runtimeWalk.stdout).toContain(
-      "Full diagnostics: bun .claude/tools/aidlc.ts config runtime --show",
+      "Full diagnostics: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show"),
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -761,6 +792,91 @@ describe("t296 first-run config setup walk", () => {
       .toEqual(beforeRecord);
     expect(readFileSync(settingsPath)).toEqual(beforeSettings);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  describe("a pending provider step is named by what it asks, not by its id", () => {
+    const label =
+      "Verify Amazon Bedrock model access in the recorded region and confirm the AWS principal has bedrock:InvokeModel permission.";
+
+    test.each([
+      { answer: "n", status: "pending" },
+      { answer: "y", status: "done" },
+    ])("Bedrock on Claude Code, answered $answer: the step is $status", ({ answer, status }) => {
+      const path = project("aidlc-t296-step-words-");
+      const env = hookPathEnv("aidlc", true);
+      expect(run(scaffoldArgs(path), path, env).status).toBe(0);
+      // Provider, region, profile, the step, then the apply question.
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--harness", "claude"],
+        path,
+        env,
+        `2\nus-west-2\ndev\n${answer}\ny\n`,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(`  ${label}\n  Is this done? [y/N]:`);
+      expect(result.stdout).not.toContain("bedrock-model-access");
+      if (status === "pending") expect(result.stdout).toContain(`  Note: ${label}\n`);
+      else expect(result.stdout).not.toContain(`Note: ${label}`);
+      expect(readConfigDiagnosticRecords(join(path, ".claude")).providers?.pendingActions)
+        .toEqual([{ id: "bedrock-model-access", status }]);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("Codex, manual setup not complete: the id is only in the command that completes it", () => {
+      const path = project("aidlc-t296-step-words-codex-");
+      const home = temp("aidlc-t296-step-words-codex-home-");
+      const env = hookPathEnv("aidlc", true, { HOME: home, CODEX_HOME: home });
+      expect(run(
+        ["config", "--project-dir", path, "--from", CODEX_RELEASE, "--harness", "codex", "--yes"],
+        path,
+        env,
+      ).status).toBe(0);
+      // No to the manual setup, no to the Bedrock step, then apply.
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--harness", "codex"],
+        path,
+        env,
+        "2\nus-west-2\ndev\nn\nn\ny\n",
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(
+        "  The manual provider setup stays open. Complete it with --acknowledge or --mark-done codex-provider-configuration.\n",
+      );
+      expect(result.stdout.match(/codex-provider-configuration/g)).toHaveLength(1);
+      // The manual step was just answered, so only the Bedrock step is asked.
+      expect(result.stdout.match(/Is this done\?/g)).toHaveLength(1);
+      expect(readConfigDiagnosticRecords(join(path, ".codex")).providers?.pendingActions)
+        .toEqual(expect.arrayContaining([
+          { id: "codex-provider-configuration", status: "pending" },
+          { id: "bedrock-model-access", status: "pending" },
+        ]));
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("a --yes run prints the note without the id", () => {
+      const path = project("aidlc-t296-step-words-yes-");
+      const env = hookPathEnv("aidlc", false);
+      expect(run(scaffoldArgs(path), path, env).status).toBe(0);
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--provider", "amazon-bedrock", "--region", "us-west-2", "--yes"],
+        path,
+        env,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stdout).toContain(`  Note: ${label}\n`);
+      expect(result.stdout).not.toContain("bedrock-model-access");
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+    test("--json keeps the id in its notes for a script", () => {
+      const path = project("aidlc-t296-step-words-json-");
+      const env = hookPathEnv("aidlc", false);
+      expect(run(scaffoldArgs(path), path, env).status).toBe(0);
+      const result = run(
+        ["config", "providers", "--project-dir", path, "--provider", "amazon-bedrock", "--region", "us-west-2", "--yes", "--json"],
+        path,
+        env,
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).data.diagnostics.notes).toContain(`bedrock-model-access: ${label}`);
+    }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  });
 
   test("non-TTY human output is byte-identical to the pre-walk completion", () => {
     // A short name: on Windows a project folder 75 characters deep gets
@@ -937,7 +1053,7 @@ describe("t296 first-run config setup walk", () => {
     expect(kiroRun.status, kiroRun.stdout + kiroRun.stderr).toBe(0);
     expect(setupRows(kiroRun.stdout).find((line) => line.includes("Models")))
       .toContain("[needs]  Models      no recorded policy; agents inherit your session model and effort");
-    expect(kiroRun.stdout).toContain("models       bun .kiro/tools/aidlc.ts config models");
+    expect(kiroRun.stdout).toContain("models       " + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config models"));
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   test("Enter at Models is an answer: the next walk asks nothing about models", () => {
@@ -953,9 +1069,10 @@ describe("t296 first-run config setup walk", () => {
     // The walk's gate, the settings layer, then Enter: keep everything.
     const first = run(["config", "--project-dir", path], path, env, "\n\n\n");
     expect(first.status, first.stdout + first.stderr).toBe(0);
-    expect(first.stdout).toContain("Setup check - 1 of 8 sections need you.");
+    expect(first.stdout).toContain("Setup check - 1 of 8 sections needs you.");
+    expect(first.stdout).toContain("Fix the 1 section that needs you now?");
     expect(first.stdout).toContain(
-      "Recorded the models answer in .claude/tools/data/harness.json. To undo: bun .claude/tools/aidlc.ts config models --reset --project --yes",
+      "Recorded the models answer in .claude/tools/data/harness.json. To undo: " + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config models --reset --project --yes"),
     );
     expect(first.stdout).not.toContain("Apply model policy changes?");
     expect(first.stdout).toContain("Setup complete. 0 actions still need you");
@@ -984,7 +1101,7 @@ describe("t296 first-run config setup walk", () => {
     expect(walk.status, walk.stdout + walk.stderr).toBe(0);
     expect(walk.stdout).toContain("model policy unchanged");
     expect(walk.stdout).not.toContain("Recorded the models answer");
-    expect(walk.stdout).toMatch(/^\s+models\s+bun \.claude\/tools\/aidlc\.ts config models/m);
+    expect(walk.stdout).toMatch(/^\s+models\s+bun --config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file \.claude\/tools\/aidlc\.ts config models/m);
     expect(readConfigDiagnosticRecords(join(path, ".claude")).modelsAnswer).toBeNull();
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -1010,6 +1127,6 @@ describe("t296 first-run config setup walk", () => {
     expect(reset.stdout).toContain("Cleared the models answer in .claude/tools/data/harness.json.");
     expect(readConfigDiagnosticRecords(join(path, ".claude")).modelsAnswer).toBeNull();
     const asked = run(["config", "--project-dir", path, "--from", CLAUDE_RELEASE, "--yes"], path, env);
-    expect(asked.stdout).toMatch(/^\s+models\s+bun \.claude\/tools\/aidlc\.ts config models/m);
+    expect(asked.stdout).toMatch(/^\s+models\s+bun --config=\.claude\/tools\/aidlc-bunfig\.toml --no-env-file \.claude\/tools\/aidlc\.ts config models/m);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

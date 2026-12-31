@@ -6,6 +6,7 @@
 const ARTIFACT_FILENAMES: Readonly<Record<string, string>> = {
   "build-test-results": "test-results.md",
   "load-test-results": "test-results.md",
+  "mockups-preview": "mockups-preview.html",
   traceability: "traceability.json",
 };
 
@@ -28,6 +29,21 @@ export function isMarkerArtifact(name: string): boolean {
 export const KNOWN_CODEKB_STAGES: ReadonlySet<string> = new Set([
   "reverse-engineering",
 ]);
+
+/** One plan's row of the scope grid. Both grid builders call it; aidlc-lib.ts loads this module, so it cannot name StageEntry. */
+export function scopeGridStages(
+  stages: readonly { slug: string; phase: string; scopes?: string[] }[],
+  scope: string,
+): Record<string, "EXECUTE" | "SKIP"> {
+  const stagesMap: Record<string, "EXECUTE" | "SKIP"> = {};
+  for (const stage of stages) {
+    stagesMap[stage.slug] =
+      stage.phase === "initialization" || (stage.scopes ?? []).includes(scope)
+        ? "EXECUTE"
+        : "SKIP";
+  }
+  return stagesMap;
+}
 
 // One flat lowercase file per artifact under memory/templates/ (a space's, or
 // a plugin's to ship): the stem is the artifact the required-sections sensor

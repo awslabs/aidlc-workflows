@@ -14,6 +14,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { textFingerprint } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import {
   cleanupTeamBuild,
   codeGenerated,
@@ -21,7 +22,10 @@ import {
   hook,
   next,
   personsChat,
+  planRefOf,
   planWordAt,
+  recordAt,
+  recordHostOf,
   refundsTakenInClone,
   run,
   UNIT,
@@ -134,6 +138,80 @@ describe("the lead's word is kept in their own words, with the message it came i
     expect(auditBlockField(row, "Message Id")).toBe(id);
     const word = planWordAt(home, "refunds");
     expect((word?.turned_down as { words?: string })?.words).toBe(failure);
+  });
+});
+
+// The plan and a Unit's record are fetched by every team, so a key the lead or
+// a teammate types is masked there as the audit masks it; a file approved or
+// proposed by its text is kept as written.
+describe("a key in the lead's or a team's words is masked on the plan and in the record", () => {
+  // Made up, and put together at run time so no line here is shaped like a key.
+  const KEY = `ghp_${"aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC2eF4hJ6kL8nP0".slice(0, 36)}`;
+
+  test("a turn-down: the words the team hears and the lead's own words, in every commit of the plan", () => {
+    const { home } = pushed();
+    const session = "t-unit-lead-words-key-down";
+    leadSays(home.dir, session, `turn refunds down, the token ${KEY} is the wrong one`);
+    const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", `the token ${KEY} is the wrong one`],
+      home.dir, personsChat(session));
+    expect(down.status, down.out).toBe(0);
+    const word = planWordAt(home, "refunds")?.turned_down as { words?: string; person_reply?: string };
+    expect(word?.words).toBe("the token [masked] is the wrong one");
+    expect(word?.person_reply).toBe("turn refunds down, the token [masked] is the wrong one");
+    expect(git(Object.values(home.hosts)[0], ["log", "-p", planRefOf(home.id8)])).not.toContain(KEY);
+  });
+
+  test("a team's proposed change: its words masked in the record, its proposed text as written", () => {
+    const taken = refundsTakenInClone();
+    const text = `# Requirements\n\nFR1 refunds, partial amounts too, paid through ${KEY}.\n`;
+    writeFileSync(join(taken.record, ...REQUIREMENTS.split("/")), text);
+    const sent = run(UNIT, ["propose", "--input", "requirements.md", "--person-words", `refunds need partial amounts, see ${KEY}`], taken.alice);
+    expect(sent.status, sent.out).toBe(0);
+    const record = recordAt(taken.home, "refunds");
+    expect((record?.json.proposals as Array<{ words?: string }> | undefined)?.[0]?.words).toBe("refunds need partial amounts, see [masked]");
+    const ref = `refs/aidlc/claims/${taken.home.id8}/refunds`;
+    expect(git(recordHostOf(taken.home, "refunds"), ["show", `${ref}:proposals/${REQUIREMENTS}`])).toBe(text.trim());
+  });
+
+  test("a merge by the lead's word: its words and the verdict that carries them", () => {
+    const { home } = pushed();
+    const session = "t-unit-lead-words-key-merged";
+    leadSays(home.dir, session, `billing merged it by hand with ${KEY}, count it`);
+    const said = run(UNIT, ["merged", "refunds", "--repo", "billing", "--person-words", "merged by hand"], home.dir, personsChat(session));
+    expect(said.status, said.out).toBe(0);
+    const word = planWordAt(home, "refunds");
+    expect((word?.said_merged as Array<{ repo: string; words: string }>)?.find((entry) => entry.repo === "billing")?.words)
+      .toBe("billing merged it by hand with [masked], count it");
+    const how = (word?.verdicts as Array<{ repo: string; how?: string }>)?.find((entry) => entry.repo === "billing")?.how;
+    expect(how).toContain("[masked]");
+    expect(how).not.toContain(KEY);
+  });
+
+  test("a team's proposed text the lead approves goes on the plan as written, its fingerprint its own", () => {
+    const taken = refundsTakenInClone();
+    const text = `# Requirements\n\nFR1 refunds, partial amounts too, paid through ${KEY}.\n`;
+    writeFileSync(join(taken.record, ...REQUIREMENTS.split("/")), text);
+    expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "refunds need partial amounts"], taken.alice).status).toBe(0);
+    git(taken.home.dir, ["fetch", "-q", "origin"]);
+    const { home } = taken;
+    expect(next(home.dir).ask_type).toBe("unit-amend");
+    const amended = run(UNIT, ["amend", "refunds", "--input", REQUIREMENTS, "--answer", "approve", "--person-words", "Approve it"], home.dir);
+    expect(amended.status, amended.out).toBe(0);
+    const host = Object.values(home.hosts)[0];
+    expect(git(host, ["show", `${planRefOf(home.id8)}:inputs/${REQUIREMENTS}`])).toBe(text.trim());
+    const plan = JSON.parse(git(host, ["show", `${planRefOf(home.id8)}:plan.json`])) as { inputs: Array<{ path: string; fingerprint: string }> };
+    expect(plan.inputs.find((entry) => entry.path === REQUIREMENTS)?.fingerprint).toBe(textFingerprint(text));
+  });
+
+  test("the plan shared again with nothing new: no commit, the masked words already as the share writes them", () => {
+    const { home } = pushed();
+    const down = run(UNIT, ["turned-down", "refunds", "--repo", "billing", "--person-words", `the token ${KEY} is the wrong one`], home.dir);
+    expect(down.status, down.out).toBe(0);
+    const host = Object.values(home.hosts)[0];
+    const tip = git(host, ["rev-parse", planRefOf(home.id8)]);
+    const again = run(UNIT, ["share", "--plan"], home.dir);
+    expect(again.status, again.out).toBe(0);
+    expect(git(host, ["rev-parse", planRefOf(home.id8)])).toBe(tip);
   });
 });
 

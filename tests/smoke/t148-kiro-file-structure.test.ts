@@ -189,13 +189,18 @@ describe("t148 dist/kiro file structure", () => {
       "phases/operation.md",
     ]) {
       // Kiro IDE does not expand file references in steering, so the file
-      // carries each memory file's text.
-      expect(steering).toContain(
-        `<memory-file path="aidlc/spaces/default/memory/${file}">\n${
-          readFileSync(join(REPO_ROOT, "dist", "kiro-ide", "aidlc", "spaces", "default", "memory", file), "utf-8")
-        }`,
-      );
+      // carries each memory file's text. org.md's block leaves out the copy of
+      // AI-DLC's own rules the shipped file carries: it is the authored file,
+      // and the block ends there.
+      const text = file === "org.md"
+        ? `${readFileSync(join(REPO_ROOT, "core", "memory", "org.md"), "utf-8")}</memory-file>`
+        : readFileSync(join(REPO_ROOT, "dist", "kiro-ide", "aidlc", "spaces", "default", "memory", file), "utf-8");
+      expect(steering).toContain(`<memory-file path="aidlc/spaces/default/memory/${file}">\n${text}`);
     }
+    // AI-DLC's own rules come in a block of their own, before org.md's.
+    const rules = steering.indexOf('<memory-file path=".kiro/aidlc-common/protocols/stage-protocol.md#rules-every-agent-follows">');
+    expect(rules).toBeGreaterThan(-1);
+    expect(rules).toBeLessThan(steering.indexOf('<memory-file path="aidlc/spaces/default/memory/org.md">'));
   });
 
   test("conductor agent: allowedCommands-only shell grant (findings 0.9b)", () => {
@@ -282,9 +287,9 @@ describe("t148 dist/kiro file structure", () => {
   test("Kiro IDE agents directory is Markdown-only and pins Kiro CLI to the v3 engine", () => {
     const names = readdirSync(join(KI, "agents")).sort();
     expect(names.filter((name) => name.endsWith(".json"))).toEqual([]);
-    expect(names.filter((name) => name.endsWith(".md")).length).toBe(15);
+    expect(names.filter((name) => name.endsWith(".md")).length).toBe(16);
     expect(names).toContain("aidlc-aidlc.md");
-    expect(names.filter((name) => name.endsWith("-agent.md")).length).toBe(14);
+    expect(names.filter((name) => name.endsWith("-agent.md")).length).toBe(15);
     // Kiro CLI's default v2 engine runs no .kiro/hooks at all, and no hook can
     // detect that from inside, so the project settings file is the only guard.
     expect(readJson(join(KI, "settings", "cli.json"))).toEqual({
@@ -299,7 +304,7 @@ describe("t148 dist/kiro file structure", () => {
       const files = readdirSync(agentsDir)
         .filter((name) => name.endsWith("-agent.md"))
         .sort();
-      expect(files.length).toBe(14);
+      expect(files.length).toBe(15);
       for (const file of files) {
         const projected = readFileSync(join(agentsDir, file), "utf-8");
         const projectedFm =
@@ -339,7 +344,7 @@ describe("t148 dist/kiro file structure", () => {
     const delegates = readdirSync(join(REPO_ROOT, "core", "agents"))
       .filter((name) => name.endsWith("-agent.md"))
       .sort();
-    expect(delegates.length).toBe(14);
+    expect(delegates.length).toBe(15);
     for (const file of delegates) {
       const fm = frontmatter(join(IDE_AGENTS, file));
       expect(fmToolsOf(join(IDE_AGENTS, file))).toBe(
@@ -852,7 +857,7 @@ describe("t148 dist/kiro file structure", () => {
       ROUTES.filter((route) => route.mutationScope === "machine" || route.mutationScope === "project-and-machine")
         .flatMap((route) => route.tool === undefined ? [] : [route.tool]),
     ),
-  ].flatMap((tool) => [`bun .kiro/tools/${tool}`, `bun .kiro/tools/${tool} use 2.10.0`].map(withCopyLaunchOptions));
+  ].flatMap((tool) => [`bun .kiro/tools/${tool}`, `bun .kiro/tools/${tool} use 2.10.0`].map((command) => withCopyLaunchOptions(command)));
 
   test("the Kiro IDE conductor runs AI-DLC's own engine commands as printed, in both channels", () => {
     // Every engine command goes through the dispatcher's engine namespace; a
@@ -1041,7 +1046,7 @@ describe("t148 dist/kiro file structure", () => {
     for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
       const agentsDir = join(REPO_ROOT, tree, "kiro-ide", ".kiro", "agents");
       const personas = readdirSync(agentsDir).filter((name) => name.endsWith("-agent.md"));
-      expect(personas.length).toBe(14);
+      expect(personas.length).toBe(15);
       for (const persona of personas) {
         const fm = frontmatter(join(agentsDir, persona));
         const prefixes = [`${invoke} engine now`, `${invoke} engine log answers --stage x --details`];
@@ -1162,7 +1167,7 @@ describe("t148 dist/kiro file structure", () => {
         }
       }
     }
-    // The Kiro IDE conductor and its 14 personas, in both channels.
+    // The Kiro IDE conductor and its 15 personas, in both channels.
     expect(checked).toBeGreaterThanOrEqual(30);
     // The forms the rules exist for still reach the person on the conductor.
     for (const { tree, invoke } of KIRO_IDE_CHANNELS) {
@@ -1375,6 +1380,7 @@ describe("t148 dist/kiro file structure", () => {
 
     for (const name of [
       "aidlc-architecture-reviewer-agent.json",
+      "aidlc-code-reviewer-agent.json",
       "aidlc-product-lead-agent.json",
     ]) {
       const config = readJson(join(agentDir, name));

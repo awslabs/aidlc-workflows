@@ -108,9 +108,11 @@ const LIB_PATH = join(TOOLS_DIR, "aidlc-lib.ts");
 const GUARD_OPERATION_PATH = join(TOOLS_DIR, "aidlc-guard-operation.ts");
 const REPLY_READER_PATH = join(TOOLS_DIR, "aidlc-reply-reader.ts");
 const ANSWER_MODE_PATH = join(TOOLS_DIR, "aidlc-answer-mode.ts");
+const SOURCE_OUTPUT_TREE_PATH = join(TOOLS_DIR, "aidlc-source-output-tree.ts");
 const MARKDOWN_PATH = join(TOOLS_DIR, "aidlc-markdown.ts");
 const LOCKS_PATH = join(TOOLS_DIR, "aidlc-locks.ts");
 const GIT_PATH = join(TOOLS_DIR, "aidlc-git.ts");
+const NUGET_PACKAGES_PATH = join(TOOLS_DIR, "aidlc-nuget-packages.ts");
 const REVIEW_RECORDS_PATH = join(TOOLS_DIR, "aidlc-review-records.ts");
 const UNIT_DAG_PATH = join(TOOLS_DIR, "aidlc-unit-dag.ts");
 const SUBAGENT_INFLIGHT_PATH = join(TOOLS_DIR, "aidlc-subagent-inflight.ts");
@@ -603,9 +605,11 @@ export function enumerateExportedFunctions(): Unit[] {
     [GUARD_OPERATION_PATH, "dist/claude/.claude/tools/aidlc-guard-operation.ts"],
     [REPLY_READER_PATH, "dist/claude/.claude/tools/aidlc-reply-reader.ts"],
     [ANSWER_MODE_PATH, "dist/claude/.claude/tools/aidlc-answer-mode.ts"],
+    [SOURCE_OUTPUT_TREE_PATH, "dist/claude/.claude/tools/aidlc-source-output-tree.ts"],
     [MARKDOWN_PATH, "dist/claude/.claude/tools/aidlc-markdown.ts"],
     [LOCKS_PATH, "dist/claude/.claude/tools/aidlc-locks.ts"],
     [GIT_PATH, "dist/claude/.claude/tools/aidlc-git.ts"],
+    [NUGET_PACKAGES_PATH, "dist/claude/.claude/tools/aidlc-nuget-packages.ts"],
     [REVIEW_RECORDS_PATH, "dist/claude/.claude/tools/aidlc-review-records.ts"],
     [UNIT_DAG_PATH, "dist/claude/.claude/tools/aidlc-unit-dag.ts"],
     [SUBAGENT_INFLIGHT_PATH, "dist/claude/.claude/tools/aidlc-subagent-inflight.ts"],

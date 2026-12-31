@@ -214,18 +214,19 @@ compile. On a native install the six shipped sensors run their bundled worker
 by id, so editing their `command` changes nothing. Recompile after any sensor
 edit.
 
-### Per-stage sensor matrix (33 framework stages)
+### Per-stage sensor matrix (34 framework stages)
 
 | Stages | `sensors:` |
 |---|---|
 | 3 initialization (workspace-scaffold, workspace-detection, state-init) | `[]` (deterministic setup, no agent-authored markdown) |
 | `intent-capture` | `[claim-sources, required-sections, upstream-coverage]` (`claim-sources` checks visible inline provenance, authoritative source-register values, and exact human-confirmed assumptions across the stage's deliverables) |
-| 6 other ideation, 6 other inception, 7 operation markdown stages | `[required-sections, upstream-coverage]` |
-| `user-stories`, `domain-design`, `units-generation` | `[required-sections, upstream-coverage, traceability]` |
+| 6 other ideation, 5 other inception, 7 operation markdown stages | `[required-sections, upstream-coverage]` |
+| `user-stories`, `refined-mockups`, `domain-design`, `units-generation` | `[required-sections, upstream-coverage, traceability]` |
 | `build-and-test` | `[required-sections, upstream-coverage, type-check]` (linter intentionally omitted — build runs canonical lint) |
 | `ci-pipeline` | `[required-sections, upstream-coverage, linter, type-check]` |
 | 4 per-Unit construction-design stages (`functional-design`, `infrastructure-design`, `nfr-design`, `nfr-requirements`) | `[required-sections, upstream-coverage, linter, type-check, traceability]` |
 | `code-generation` | `[required-sections, traceability]` (`linter` and `type-check` not imported: they ran on every file write and nothing read their results) |
+| `code-review` | `[required-sections]` |
 
 `traceability` runs at the gate (`fire_on: gate`), on each stage's finished
 tables. Requirements Analysis imports no check for its own
@@ -259,7 +260,7 @@ at compile time.
 | `aidlc-claim-sources.md` | `**/{aidlc-docs,intents}/**` |
 | `aidlc-required-sections.md` | `**/{aidlc-docs,intents,codekb}/**` |
 | `aidlc-upstream-coverage.md` | `**/{aidlc-docs,intents,codekb}/**` |
-| `aidlc-traceability.md` | `**/traceability.json` |
+| `aidlc-traceability.md` | `**/{traceability.json,interaction-spec.md}` |
 | `aidlc-linter.md` | `**/*.{ts,js}` |
 | `aidlc-type-check.md` | `**/*.{ts,tsx}` |
 
@@ -559,7 +560,7 @@ candidates were surfaced; `persist` uses those, never re-resolving the live
 
 ## Defaults for scaffolded manifests
 
-When a sensor proposal is confirmed at the gate, the gate-ritual tool
+When a sensor proposal is kept, the gate-ritual tool
 scaffolds a new **project-tier** manifest at
 `<project>/.claude/sensors/aidlc-<id>.md` — never the shipped framework
 distribution (a per-project learning loop must not mutate the framework;
@@ -598,8 +599,10 @@ overrides that enclosing allowance. A shorter enclosing cap can interrupt the
 dispatcher before it publishes a terminal sensor row; the hook records a drop
 for doctor. Reaching the sensor's own per-fire cap produces
 `SENSOR_BUDGET_OVERRIDE`. An incomplete nested lint/compile execution follows
-the could-not-run path, and an unavailable probe follows the tool-unavailable
-path; neither establishes a verified pass for a blocking gate.
+the could-not-run path, as does ESLint failing to start for a file an ESLint
+config file governs (`script-error: exit-3`); any other unavailable probe follows
+the tool-unavailable path, and none of these establishes a verified pass for a
+blocking gate.
 Gate dispatch separately accepts `AIDLC_GATE_SENSOR_DISPATCH_TIMEOUT_MS`;
 when unset, it adds no enclosing timeout beyond the sensor's per-fire cap.
 
@@ -637,7 +640,7 @@ active, so the field shape is stable when they land:
 - **Rules** — the feedforward half of the control loop pairs with these
   sensors via the `pairing:` field. See [Rule System](08-rule-system.md).
 - **The user-facing learning loop** — how sensor proposals are surfaced
-  and confirmed at the gate, and how a confirmed proposal scaffolds a
+  and kept, and how a kept proposal scaffolds a
   new manifest. See [Rules and the Learning
   Loop](../guide/09-rules-and-the-learning-loop.md) in the User Guide.
 - **The compile boundary** — how `sensors_applicable` is resolved once

@@ -228,7 +228,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     // The way on stays: once its pull request is merged, the lead is asked back to main.
     mergeOnHost(home.remote, branch, "merge");
     git(home.dir, ["fetch", "-q", "origin"]);
-    expect(String(next(home.dir).question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
+    expect(String(next(home.dir, ENV, [], ORCH, { lookAgain: false }).question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
   });
 
   test("on its pull request's branch, with a second Unit the lead keeps here, nothing more is started there: her step is the board", () => {
@@ -279,7 +279,7 @@ describe("a Unit the lead builds here after the share, on the workspace's own re
     mergeOnHost(home.remote, branch, "merge");
     git(home.dir, ["fetch", "-q", "origin"]);
     // The lead is asked back to main first, and says yes; then the board.
-    const back = next(home.dir);
+    const back = next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(String(back.question)).toBe("refunds's code is in main now. Want me to switch you back to main?");
     const yes = (back.choices as Array<{ label: string; command?: string }>).find((choice) => choice.label === "Switch back to main");
     const switched = spawnSync("bash", ["-c", bashLine(yes!.command!)], { cwd: home.dir, encoding: "utf-8", env: { ...ENV } });

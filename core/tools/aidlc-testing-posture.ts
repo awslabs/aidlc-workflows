@@ -11,6 +11,7 @@ import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pend
 import { gitCommonDirOf, gitSubmoduleNames, isWindowsDeviceName } from "./aidlc-git.ts";
 import { markdownBlocks, withoutCommentBlocks } from "./aidlc-markdown.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { pinnedWork, withWorkPinned } from "./aidlc-locks.ts";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -124,6 +125,7 @@ import {
   stateDigest,
   swarmConvergedUnits,
   serializeSourceListing,
+  splitSourcePathKey,
   sourceListingSha256,
   parseSourceListing,
   parseCheckboxes,
@@ -191,6 +193,7 @@ import {
   resolveProjectFlag,
   readWorkspaceSourceSnapshot,
   recordedSourceListingUnderCurrentBoundary,
+  removeField,
 } from "./aidlc-lib.ts";
 import { swarmSourceChanged, swarmSourceUnchangedInStage, withoutGitIgnored } from "./aidlc-swarm-source.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
@@ -2117,7 +2120,8 @@ export function handedBriefTarget(projectDir: string, prompt: string | null = nu
 }
 
 /**
- * What a Claude Code developer is handed as it starts, after the rules lead.
+ * What a Claude Code developer is handed as it starts, after the read-the-file
+ * sentence when its start context is still over the size Claude Code shows whole.
  * `head` sits in the 2,000 characters Claude Code shows inline when it saves a
  * long start context to a file (a Sonnet developer read only what was shown),
  * all but the tail of the files rule: the two record files to read, a line for
@@ -2594,9 +2598,15 @@ export function codeGenerationResume(
     const questionsPath = join(authority.stageDir, "code-generation-questions.md");
     const fingerprint = existsSync(questionsPath)
       ? questionsFileApprovalFingerprint(readFileSync(questionsPath, "utf-8")) : null;
-    const receipt = fingerprint
+    const own = fingerprint
       ? readPlanApprovalReceipt(projectDir, { targetId: authority.targetId, runFloor: authority.runFloor, fingerprint })
       : null;
+    // An approval the person's own Request Changes carried into this attempt
+    // keeps its receipt at the attempt their rejection closed, and the build of
+    // the revision starts on it there (prepareCodeGenerationStart): it is this
+    // attempt's build, read from that receipt.
+    const continuation = own === null ? codeGenerationContinuation(projectDir, target, known.issued) : null;
+    const receipt = own ?? (continuation?.carried ? continuation.receipt : null);
     if (receipt?.status !== "generation" || receipt.delegation !== undefined) return null;
     const plan = known.plan ?? readFileSync(join(authority.stageDir, "code-generation-plan.md"), "utf-8");
     const content = known.content ?? buildContentFingerprint(
@@ -2608,6 +2618,9 @@ export function codeGenerationResume(
     let next: number | null = steps.findIndex((step) => !step.ticked) + 1 || null;
     let from: CodeGenerationResume["from"] = "ticks";
     if (ticked.length === 0) {
+      // A carried receipt's source is the attempt the person's rejection closed:
+      // the files written since are that build's, so only ticks count here.
+      if (own === null) return null;
       const run = stepsWithWrittenFiles(projectDir, receipt.certifiedSourceSha256, steps);
       // Nothing changed since the build started: it has not got anywhere, so
       // there is nothing to pick up and the build starts as it always did.
@@ -2856,13 +2869,20 @@ export function codeGenerationResumeNarration(
   const grouped = stepHeadings(resume.steps) !== null;
   const item = grouped ? "task" : "step";
   if (resume.from === "unmarked") {
-    return `Picking up ${whose}: the plan marks none of its ${total} ${item}s done, checking what is built.`;
+    // A grouped plan always has more tasks than headings (`stepHeadings`), so
+    // a total of one is always a step.
+    return total === 1
+      ? `Picking up ${whose}: the plan does not mark its only step done, checking what is built.`
+      : `Picking up ${whose}: the plan marks none of its ${total} ${item}s done, checking what is built.`;
   }
   if (resume.next === null) {
-    return `Picking up ${whose}: all ${total} ${item}s ${written ? "wrote their files, checking them" : "are done, checking their files"}.`;
+    return total === 1
+      ? `Picking up ${whose}: the only step ${written ? "wrote its files, checking them" : "is done, checking its files"}.`
+      : `Picking up ${whose}: all ${total} ${item}s ${written ? "wrote their files, checking them" : "are done, checking their files"}.`;
   }
   const where = grouped ? `, in ${resume.steps[resume.next - 1].heading}` : "";
-  const done = `${grouped ? "tasks " : ""}${stepRanges(resume.ticked)} ${written ? "wrote their files" : "done"}`;
+  const one = resume.ticked.length === 1;
+  const done = `${grouped ? (one ? "task " : "tasks ") : ""}${stepRanges(resume.ticked)} ${written ? `wrote ${one ? "its" : "their"} files` : "done"}`;
   return `Picking up ${whose} at ${item} ${resume.next} of ${total}${where} (${done}).`;
 }
 
@@ -2876,7 +2896,7 @@ export function codeGenerationStartNarration(projectDir: string, unit: string | 
     if (steps.length === 0) return null;
     const headings = stepHeadings(steps);
     const count = headings !== null
-      ? `the ${steps.length} tasks in ${headings.length} plan steps`
+      ? `the ${steps.length} tasks in ${headings.length} plan ${headings.length === 1 ? "step" : "steps"}`
       : `${steps.length} plan ${steps.length === 1 ? "step" : "steps"}`;
     return `Generating ${unit === null ? "code" : `${unit}'s code`} for ${count}. ` +
       "This may take several minutes depending on project complexity. I'll show a summary when complete.";
@@ -4035,6 +4055,14 @@ export function codeGenerationPlanApprovalFence(
   if (!existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) {
     return decideFence(projectDir, "plan-approval", options);
   }
+  return withUnitWork(projectDir, () => delegatedPlanApprovalFence(projectDir, target, options));
+}
+
+function delegatedPlanApprovalFence(
+  projectDir: string,
+  target: CodeGenerationTarget,
+  options: Parameters<typeof decideFence>[2],
+): ReturnType<typeof decideFence> {
   const authority = resolveCodeGenerationAuthority(projectDir, target);
   const path = join(authority.stageDir, "code-generation-questions.md");
   const fingerprint = existsSync(path)
@@ -4056,9 +4084,11 @@ export function codeGenerationExecutionAllowed(
   approval?: CodeGenerationApproval,
   issued?: CodeGenerationIssuance,
 ): boolean {
-  const current = approval ?? evaluateCodeGenerationApproval(projectDir, target, issued);
-  return !current.executionFailure &&
-    (current.ok || codeGenerationContinuation(projectDir, target, issued) !== null);
+  return withUnitWork(projectDir, () => {
+    const current = approval ?? evaluateCodeGenerationApproval(projectDir, target, issued);
+    return !current.executionFailure &&
+      (current.ok || codeGenerationContinuation(projectDir, target, issued) !== null);
+  });
 }
 
 // Whether the workflow is parked where it stands. A park the workflow has
@@ -4067,6 +4097,17 @@ export function parkedWhereItStands(stateContent: string): boolean {
   const parkedAt = (getField(stateContent, "Parked At Stage") ?? "").trim();
   return (getField(stateContent, "Parked") ?? "").trim().length > 0 && parkedAt.length > 0 &&
     parkedAt === (getField(stateContent, "Current Stage") ?? "").trim();
+}
+
+// Whether the park standing is one the person asked for: the state tool writes
+// Parked By only for theirs (parkWorkflow) and removes it from any other.
+export function parkedByThePerson(stateContent: string): boolean {
+  return parkedWhereItStands(stateContent) && (getField(stateContent, "Parked By") ?? "").trim() === "person";
+}
+
+// The park's fields taken away, as the unpark takes them away, and nothing else.
+export function parkLifted(stateContent: string): string {
+  return ["Parked", "Parked At Stage", "Parked By"].reduce((content, field) => removeField(content, field), stateContent);
 }
 
 /** Code Generation is the current stage and its gate is open, waiting for the person's answer. */
@@ -5846,6 +5887,63 @@ function unitPlanNamedPaths(parent: string, unit: string): string[] | null {
   }
 }
 
+// How many differing paths the "not committed" refusals name before "and N more".
+const SOURCE_DIFFERENCE_LIMIT = 3;
+
+/**
+ * Names the first paths by which the selected repository's HEAD fails to
+ * reproduce the approved source, and the nested repository one sits in, so the
+ * refusal says what to commit and where. Both arguments are serialized source
+ * listings; returns null when none can be told apart. `commit` is where to
+ * commit when a named file sits in a nested repository, else null. A path Git
+ * ignores (a .env) is named as ignored, never as new.
+ */
+function describeSourceDifferences(
+  repoCwd: string,
+  repoName: string | null,
+  committedBytes: string,
+  expectedBytes: string,
+): { files: string; commit: string | null } | null {
+  const committed = parseSourceListing(committedBytes);
+  const expected = parseSourceListing(expectedBytes);
+  if (!committed || !expected) return null;
+  const differing = new Map<string, "new" | "deleted" | "changed">();
+  for (const key of new Set([...committed.keys(), ...expected.keys()])) {
+    const path = splitSourcePathKey(key)?.path;
+    if (path === undefined) continue;
+    if (!committed.has(key)) differing.set(path, "new");
+    else if (!expected.has(key)) differing.set(path, "deleted");
+    else if (committed.get(key) !== expected.get(key)) differing.set(path, "changed");
+  }
+  const sorted = [...differing].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const nestedRepoOf = (path: string): string | null => {
+    const dirs = path.split("/").slice(0, -1);
+    for (let depth = dirs.length; depth > 0; depth--) {
+      if (existsSync(join(repoCwd, ...dirs.slice(0, depth), ".git"))) return dirs.slice(0, depth).join("/");
+    }
+    return null;
+  };
+  const prefix = repoName === null ? "" : `${repoName}/`;
+  let nestedShown = false;
+  const shown = sorted.slice(0, SOURCE_DIFFERENCE_LIMIT).map(([path, kind]) => {
+    const nested = nestedRepoOf(path);
+    const owner = nested === null ? repoCwd : join(repoCwd, ...nested.split("/"));
+    // Without --no-index: a file added by force is in the next commit, whatever .gitignore says.
+    const ignored = kind === "new" && spawnSync("git", ["check-ignore", "-q", "--", nested === null ? path : path.slice(nested.length + 1)], {
+      cwd: owner, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS,
+    }).status === 0;
+    if (ignored) return `${prefix}${path} (ignored by Git, so a commit leaves it out)`;
+    nestedShown ||= nested !== null;
+    return `${prefix}${path} (${kind}${nested === null ? "" : `, in the nested repository ${prefix}${nested}`})`;
+  });
+  if (shown.length === 0) return null;
+  const more = sorted.length - shown.length;
+  return {
+    files: `${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+    commit: nestedShown ? "Commit inside the nested repository first, then commit it in the parent repository" : null,
+  };
+}
+
 function approvedWorktreeSource(
   parent: string,
   unit: string,
@@ -5994,8 +6092,9 @@ export function validateCodeGenerationForkApproval(
     );
   }
   if (theirs(committed) !== expectedBytes) {
+    const named = describeSourceDifferences(repo.cwd, repo.repo, theirs(committed), expectedBytes);
     throw new UnitsNotBuiltAtOnceError(
-      "I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit. Commit them, then tell me to go on.",
+      `I can't build these Units at the same time yet: some changes in your project aren't committed, and each Unit starts from your last commit.${named ? ` Not committed: ${named.files}.` : ""} ${named?.commit ?? "Commit them"}, then tell me to go on.`,
     );
   }
   const base = worktreeApprovalGit(repo.cwd, ["rev-parse", "--verify", "--end-of-options", `${baseCommit}^{commit}`]);
@@ -6066,7 +6165,8 @@ function worktreeApprovalTransfer(parentDir: string, childDir: string, unit: str
     const parentHead = worktreeApprovalGit(provenance.repo.cwd, ["rev-parse", "HEAD"]);
     const committed = gitCommitSourceListing(provenance.repo.cwd, parentHead, provenance.repo.repo === null);
     if (!committed || theirs(committed) !== expectedBytes) {
-      throw new Error("Clean worktree needs approved parent source that is not committed. Commit the already-approved parent source, then retry; the worktree was preserved.");
+      const named = committed ? describeSourceDifferences(provenance.repo.cwd, provenance.repo.repo, theirs(committed), expectedBytes) : null;
+      throw new Error(`Clean worktree needs approved parent source that is not committed${named ? `: ${named.files}` : ""}. ${named?.commit ?? "Commit the already-approved parent source"}, then retry; the worktree was preserved.`);
     }
     try {
       worktreeApprovalGit(provenance.child, ["merge-base", "--is-ancestor", childHead, parentHead]);
@@ -6265,11 +6365,35 @@ export function readCodeGenerationWorktreeSourceBaseline(childDir: string, unit:
   return readBaselineSourceSnapshot(childDir, CODE_GENERATION_STAGE, receipt.delegation.baselineSha256);
 }
 
+// A swarm Unit's worktree checks its plan against its parent's record, and the
+// parent's cursor can be moved to other work, or removed, by another chat while
+// the Unit is built (#1274): those reads are of the work the worktree resolves.
+function withUnitWork<T>(projectDir: string, run: () => T): T {
+  if (pinnedWork() !== null || !existsSync(join(projectDir, ".aidlc", "worktree-meta.json"))) return run();
+  let own: { space: string; intent: string | null };
+  try {
+    own = resolveWorkflowSelection(projectDir, { bind: false });
+  } catch {
+    // The caller's own resolution meets the same failure and reports it.
+    return run();
+  }
+  return own.intent === null ? run() : withWorkPinned({ space: own.space, intent: own.intent }, run);
+}
+
 export function evaluateCodeGenerationApproval(
   projectDir: string,
   target: CodeGenerationTarget,
   issued?: CodeGenerationIssuance,
   use: CodeGenerationApprovalUse = "build",
+): CodeGenerationApproval {
+  return withUnitWork(projectDir, () => evaluateCodeGenerationApprovalOf(projectDir, target, issued, use));
+}
+
+function evaluateCodeGenerationApprovalOf(
+  projectDir: string,
+  target: CodeGenerationTarget,
+  issued: CodeGenerationIssuance | undefined,
+  use: CodeGenerationApprovalUse,
 ): CodeGenerationApproval {
   let normalizedUnit: string | null = null;
   const empty: CodeGenerationApproval = {
@@ -6579,6 +6703,10 @@ function publishCodeGenerationStart(
     // without returning its notice. Until the generation boundary is
     // committed, a successful retry still owes that source-change notice.
     changeNotices.push(...(recordedNotices.length > 0 ? recordedNotices : [judged.accepted.notice]));
+    keepWorkspaceSourceSnapshot(projectDir, stateBefore);
+  } else if (receipt.certifiedSourceSha256 !== sourceBefore) {
+    // The value approved stands by the listing kept with it. The one certified
+    // below differs from it, so it keeps its own.
     keepWorkspaceSourceSnapshot(projectDir, stateBefore);
   }
   // Publication is the generation boundary. It sits between two source

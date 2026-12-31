@@ -1,4 +1,4 @@
-// covers: function:validateGrid, function:gridCostSummary, function:planWithChanges, function:resolveReviewClass, function:readNextLine, function:loadScopeMapping
+// covers: function:isPerUnitStage, function:validateGrid, function:gridCostSummary, function:planWithChanges, function:resolveReviewClass, function:readNextLine, function:loadScopeMapping
 //
 // t4024 - the docs site's Interactive composer (docs/guide/05-1-interactive-composer.md)
 // says what the engine does.
@@ -18,6 +18,9 @@
 //   - the missing inputs equal validateGrid's off-path inputs, less the ones
 //     the stock scope already leaves unmade;
 //   - readNextLine reads every line the page builds as `exact`.
+//
+// One case runs the page's own script (composer.js) on a few lines that stand
+// in for the browser: a link pasted into the open page shows its plan.
 //
 // Nothing is hardcoded: both sides read the shipped graph, so a scope, stage or
 // flag change moves both together, and a rule change in either one fails here.
@@ -58,9 +61,14 @@ interface ComposerLogic {
   asCreated(grid: Grid, projectType?: string): Grid;
   planSummary(data: ComposerData, state: ComposerState): {
     total: number; execute: number; skip: number; gates: number;
+    shown: number; shownTotal: number; perUnitStages: number;
     reviews: { adversarial: number; advisory: number };
   };
   lostInputs(data: ComposerData, state: ComposerState): Gap[];
+  scopeShown(data: ComposerData, scope: string): number;
+  togglePhase(data: ComposerData, state: ComposerState, phase: string): ComposerState;
+  toHash(data: ComposerData, state: ComposerState): string;
+  fromHash(data: ComposerData, hash: string, fallbackScope: string): ComposerState;
   effectiveReview(data: ComposerData, state: ComposerState): string;
   buildCommand(data: ComposerData, state: ComposerState): string;
   commandArgv(data: ComposerData, state: ComposerState): string[];
@@ -161,8 +169,14 @@ describe("t4024 - Interactive composer counts what the engine runs", () => {
         const created = logic.asCreated(applied.stages, projectType);
         const engine = gridCostSummary(created);
         const page = logic.planSummary(data, state);
-        expect({ label, execute: page.execute, gates: page.gates, total: page.total })
-          .toEqual({ label, execute: engine.execute, gates: engine.gates, total: engine.total });
+        expect({ label, execute: page.execute, gates: page.gates, total: page.total, shown: page.shown, perUnit: page.perUnitStages })
+          .toEqual({ label, execute: engine.execute, gates: engine.gates, total: engine.total, shown: engine.shown, perUnit: engine.perUnitStages });
+
+        // A shared link opens the same plan, on the same scope.
+        const hash = logic.toHash(data, state);
+        const restored = logic.fromHash(data, hash, "feature");
+        expect({ label, hash, line: logic.buildCommand(data, restored) })
+          .toEqual({ label, hash, line: logic.buildCommand(data, state) });
 
         // Missing inputs: the engine's off-path inputs the stock scope does not
         // already leave unmade.
@@ -222,6 +236,71 @@ describe("t4024 - Interactive composer review counts and settings lines", () => 
     }
   });
 
+  test("every setting survives the page address", () => {
+    for (const scope of data.scopes) {
+      const base = logic.scopeDefaults(data, scope.name);
+      const variants: ComposerState[] = [
+        ...data.flags.guardPolicy.map((guardPolicy) => ({ ...base, guardPolicy })),
+        ...data.flags.depth.map((depth) => ({ ...base, depth })),
+        ...data.flags.testStrategy.map((testStrategy) => ({ ...base, testStrategy })),
+        ...data.flags.review.map((review) => ({ ...base, review })),
+        ...PROJECT_TYPES.map((projectType) => ({ ...base, projectType })),
+        ...data.flags.ceremony.flatMap(({ key }) =>
+          data.flags.ceremonyValues.map((value) => ({ ...base, ceremony: { ...base.ceremony, [key]: value } }))),
+      ];
+      for (const state of variants) {
+        const line = logic.buildCommand(data, state);
+        expect({ scope: scope.name, line: logic.buildCommand(data, logic.fromHash(data, logic.toHash(data, state), "feature")) })
+          .toEqual({ scope: scope.name, line });
+      }
+    }
+  });
+
+  test("an address with unknown values opens a valid plan on the fallback scope", () => {
+    const state = logic.fromHash(data, "#scope=nope&depth=huge&skip=workspace-scaffold,not-a-stage&add=", "feature");
+    expect(logic.buildCommand(data, state)).toBe(`/aidlc --scope feature "<what to build>"`);
+  });
+
+  test("the plan keeps the scope picked, even when its stages equal another scope's", () => {
+    for (const scope of data.scopes) {
+      for (const other of data.scopes) {
+        if (other.name === scope.name) continue;
+        const state = { ...logic.scopeDefaults(data, scope.name), grid: logic.scopeDefaults(data, other.name).grid };
+        expect(logic.buildCommand(data, state).startsWith(`/aidlc --scope ${scope.name} `)).toBe(true);
+      }
+    }
+  });
+
+  test("a scope button's count is the stages after Initialization, as the plan offer counts", () => {
+    for (const scope of data.scopes) {
+      const grid = Object.fromEntries(data.stages.map((s) => [s.slug, scope.stages[s.slug]])) as Grid;
+      expect({ scope: scope.name, shown: logic.scopeShown(data, scope.name) })
+        .toEqual({ scope: scope.name, shown: gridCostSummary(grid).shown });
+    }
+  });
+
+  test("a phase header ticks every stage of the phase, then clears them", () => {
+    const base = logic.scopeDefaults(data, "poc");
+    for (const phase of data.phases) {
+      const slugs = data.stages.filter((s) => s.phase === phase.slug).map((s) => s.slug);
+      const once = logic.togglePhase(data, base, phase.slug);
+      const twice = logic.togglePhase(data, once, phase.slug);
+      if (phase.slug === "initialization") {
+        expect(once.grid).toEqual(base.grid);
+        continue;
+      }
+      expect(slugs.every((slug) => once.grid[slug])).toBe(true);
+      expect(slugs.every((slug) => !twice.grid[slug])).toBe(true);
+    }
+  });
+
+  test("the stage board's marks come from the graph", () => {
+    const graph = new Map(data.stages.map((s) => [s.slug, s]));
+    expect([...graph.values()].some((s) => s.conditional)).toBe(true);
+    for (const slug of ["functional-design", "code-generation"]) expect(graph.get(slug)?.perUnit).toBe(true);
+    expect(graph.get("build-and-test")?.perUnit).toBe(false);
+  });
+
   test("a setting appears on the line only when it differs from the scope", () => {
     const state = logic.scopeDefaults(data, "bugfix");
     const scope = data.scopes.find((s) => s.name === "bugfix");
@@ -231,5 +310,90 @@ describe("t4024 - Interactive composer review counts and settings lines", () => 
     // With no explicit test strategy, the strategy follows the depth and stays off the line.
     expect(logic.buildCommand(data, { ...state, depth: other })).not.toContain("--test-strategy");
     expect(logic.buildCommand(data, { ...state, review: logic.effectiveReview(data, state) })).not.toContain("--review");
+  });
+});
+
+/** As much of a page element as composer.js uses. */
+class PageNode {
+  className = "";
+  value = "";
+  dataset: Record<string, string> = {};
+  attributes: Record<string, string> = {};
+  children: Array<PageNode | string> = [];
+  listeners: Record<string, () => void> = {};
+  constructor(readonly tag: string) {}
+  get textContent(): string {
+    return this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join("");
+  }
+  set textContent(text: string) {
+    this.children = [text];
+  }
+  append(...nodes: Array<PageNode | string>): void {
+    this.children.push(...nodes);
+  }
+  replaceChildren(...nodes: Array<PageNode | string>): void {
+    this.children = nodes;
+  }
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
+  }
+  addEventListener(type: string, listener: () => void): void {
+    this.listeners[type] = listener;
+  }
+  all(): PageNode[] {
+    return [this, ...this.children.flatMap((child) => (typeof child === "string" ? [] : child.all()))];
+  }
+}
+
+describe("t4024 - Interactive composer follows its address", () => {
+  test("a link pasted into the open page shows its plan and keeps the typed description; a heading's address changes nothing", async () => {
+    const root = new PageNode("div");
+    const address = { hash: "#scope=poc", pathname: "/", search: "" };
+    const onWindow: Record<string, () => void> = {};
+    const browser = {
+      document: { readyState: "complete", getElementById: () => root, createElement: (tag: string) => new PageNode(tag) },
+      window: { addEventListener: (type: string, listener: () => void) => { onWindow[type] = listener; } },
+      location: address,
+      history: { replaceState: (_state: unknown, _title: string, url: string) => { address.hash = url.slice(url.indexOf("#")); } },
+      fetch: async () => ({ ok: true, json: async () => data }),
+    };
+    const before = Object.keys(browser).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+    for (const [key, value] of Object.entries(browser)) {
+      Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+    }
+    try {
+      const page = join(LOGIC_PATH, "..", "composer.js");
+      await import(page);
+      await Bun.sleep(0);
+      const find = (match: (node: PageNode) => boolean): PageNode => {
+        const node = root.all().find(match);
+        if (!node) throw new Error(`not on the page: ${root.textContent.slice(0, 200)}`);
+        return node;
+      };
+      const line = () => find((node) => node.tag === "pre").textContent;
+      const lineOf = (state: ComposerState) => logic.buildCommand(data, { ...state, description: "Add CSV export" });
+
+      const field = find((node) => node.attributes.id === "aidlc-composer-description");
+      field.value = "Add CSV export";
+      field.listeners.input();
+      expect(line()).toBe(lineOf(logic.scopeDefaults(data, "poc")));
+
+      const bugfix = logic.scopeDefaults(data, "bugfix");
+      const shared = { ...bugfix, depth: data.flags.depth.find((depth) => depth !== bugfix.depth) ?? bugfix.depth };
+      address.hash = logic.toHash(data, shared);
+      onWindow.hashchange?.();
+      expect(line()).toBe(lineOf(shared));
+      // The link changes a setting, so the options it changes are in sight.
+      expect(find((node) => node.tag === "details").attributes.open).toBe("");
+
+      address.hash = "#next-steps";
+      onWindow.hashchange?.();
+      expect(line()).toBe(lineOf(shared));
+    } finally {
+      for (const [key, descriptor] of before) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    }
   });
 });

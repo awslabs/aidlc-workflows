@@ -378,6 +378,20 @@ workspace repo, solo then a second person, and what goes wrong), in the ordinary
 own integration job (`scope-hosts`): Linux on pull requests and in the merge
 queue, and Linux, macOS and Windows in the nightly Full Suite (its `scope_runs`
 job) and in a `full_verification` Full Suite.
+The team step helpers (`next` and `personsNext` in `tests/harness/team-build.ts`,
+and the stand-in's `next` in `tests/harness/scope-run.ts`) take a step whose look
+at the team's repositories did not come back (a line `tests/harness/look-again.ts`
+lists, giving no reason or the time limit as its reason) once more after the
+person's bare `/aidlc`, as a person on a slow machine would, and say so in one
+line of the test's output that starts `look-again:`. An unattended run is taken as
+it is, and so is a step that asks the person a question, which they answer, but for
+four kinds the engine asks again at the next step, which are taken once more: the
+take offer, the pick of a work to carry on that a fresh clone asks in its place,
+the sign-off and the amend question. Every other question, the push question and
+the plan change among them, is taken as it is. A case that keeps a repository
+unreachable, broken or slow on purpose, reads an offer or a question the engine
+puts once, or counts the looks opts out with `{ lookAgain: false }` as the options
+of `next` or `personsNext`, or `lookAgain: false` in the stand-in's options.
 
 ### Guard matrix
 
@@ -653,7 +667,7 @@ Menu detection always consumes physical rows. Bun derives these from snapshot ce
 
 `wait --pattern` and `startup --ready-pattern` default to `--view auto`: physical text is tried first, with logical text from the same frame as fallback. This preserves literal patterns spanning a genuine soft wrap while supporting row-anchored UI patterns. Use `--view physical` or `--view logical` to select one interpretation. Bun obtains both from one snapshot; tmux captures both in a single synchronous command list. Menu actions always inspect the physical view, regardless of pattern-view selection. Stability is measured on the matched view without restarting the overall deadline.
 
-Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
+Live waits end on what the screen shows, not only on the clock. Once a wait has seen the agent working (its status spinner and elapsed timer, a background-agent wait, a running subagent row, or a running command's background hint) and Claude's empty prompt then stays unchanged for 30 seconds, the turn has ended: `wait` fails with the last pane if its pattern never painted, `answer-gate` fails if no menu appeared and its terminator is unmet, unless the agent's last message asked a question as a numbered list: it then types the number of the choice it would take on a menu (for several questions, each with its own list, one line that names each, such as `Q1: 2; Q2: 1`), once for each message and for at most five, though not with `--stop-at-approval-gate` or before `--reject-first-gate` has sent its gate back; and revision recovery types free-text feedback only at that idle prompt. A screen the driver does not recognize counts as working, so the hang backstop still applies. Across recorded sessions the longest idle-looking pause inside a turn was under half a second. `wait --through-turn-end` keeps waiting past the end of a turn. `answer-gate` answers a menu only once its rows, from its highlighted option through its footer, read the same across half a second, so a menu caught mid-paint is not answered by its first half; rows still changing after five seconds send it back to waiting for a menu. After it answers a menu, it waits up to five seconds while that menu's rows, from its highlighted option through its footer, stay unchanged apart from the caret and checkbox marks its own keys move, so a slow or partial repaint is not answered twice; it stops waiting when those rows repaint or its terminator lands (with `--stop-at-approval-gate`, only a repaint ends it), and a menu still intact after five seconds is answered again.
 
 `resize`, `paste`, and `capture --json` require the Bun backend. ANSI capture
 is also available with tmux. `--json` and `--ansi` are mutually exclusive.
@@ -1069,13 +1083,13 @@ Contents:
 
 Pre-seeded reverse-engineering output for downstream stage tests. Copied into the test project's space-level repository store at `$PROJ/aidlc/spaces/default/codekb/<repo>/` during setup.
 
-Contents: 4 minimal .md files (architecture-overview, technology-stack, codebase-analysis, integration-points) describing the brownfield-todo app.
+Contents: 5 minimal .md files (architecture-overview, technology-stack, codebase-analysis, integration-points, reverse-engineering-timestamp) describing the brownfield-todo app.
 
 ### Inception Artifacts Fixture: `tests/fixtures/inception-artifacts/`
 
 Pre-seeded inception phase output for tests that jump into construction. Copied into `$PROJ/aidlc/spaces/default/intents/<record>/inception/{requirements-analysis,domain-design,units-generation}/` during setup.
 
-Contents: minimal .md files (requirements, the consolidated `components.md` catalogue, unit-of-work, unit-of-work-story-map) describing the Todo app. Unit name: `todo-core`.
+Contents: minimal .md files (requirements, the consolidated `components.md` catalogue, component-dependency, component-methods, services, unit-of-work, unit-of-work-story-map) describing the Todo app. Unit name: `todo-core`.
 
 ### Construction Artifacts Fixture: `tests/fixtures/construction-artifacts/`
 
@@ -1095,12 +1109,12 @@ What people reply to every question AI-DLC asks them: one item per reply at the 
 
 | Fixture | Project Type | Scope | State | Used By |
 |---------|-------------|-------|-------|---------|
-| `state-pre-workspace-detection.md` | -- | feature | Welcome+scaffold done, workspace-detection next | t70, t71 |
-| `state-initialization-done.md` | Greenfield | feature | Init done, intent-capture next | t73 |
+| `state-pre-workspace-detection.md` | -- | feature | Welcome+scaffold done, workspace-detection next | t115, t118 |
+| `state-initialization-done.md` | Greenfield | feature | Init done, intent-capture next | t-tui-t73 |
 | `state-brownfield-init-done.md` | Brownfield | bugfix | Init done, RE next | t72 |
-| `state-mid-inception.md` | Brownfield | bugfix | RE done, requirements-analysis next | t74 |
-| `state-mid-ideation.md` | Greenfield | feature | Intent+market done, feasibility next | t08, t10, t11, t12, t20, t22, t24, t25, t37 |
-| `state-construction.md` | -- | -- | Construction phase | t07, t10, t11, t26, t57 |
+| `state-mid-inception.md` | Brownfield | bugfix | RE done, requirements-analysis next | t-tui-t74 |
+| `state-mid-ideation.md` | Greenfield | feature | Intent+market done, feasibility next | t08, t10, t11, t12, t20, t22, t-tui-t24, t37 |
+| `state-construction.md` | -- | -- | Construction phase | t07, t10, t11, t25, t26, t57 |
 | `state-operation.md` | -- | -- | Operation phase | t07, t10, t11 |
 | `state-completed.md` | -- | -- | All stages done | t08, t11 |
 | `state-jumped.md` | Brownfield | bugfix | Mid-workflow with jump history | t11, t37, t42 |

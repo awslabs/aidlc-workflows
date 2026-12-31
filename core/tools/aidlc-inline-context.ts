@@ -14,6 +14,7 @@ import {
   readdirSync,
   readFileSync,
   readSync,
+  statSync,
 } from "node:fs";
 import { join, relative } from "node:path";
 import type { GraphStage } from "./aidlc-graph.ts";
@@ -23,13 +24,20 @@ import { errorMessage, isPluginEnabled, toPosix } from "./aidlc-lib.ts";
 // a cheap read preflight so an unreadable file produces an actionable warning
 // instead of a path the conductor cannot use.
 function assertReadableUtf8(path: string): void {
+  assertRegularFile(path);
   const bytes = readFileSync(path);
   new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
+// The roster's files are regular files; a symlink counts when its target is
+// one. A symlink to a FIFO or a device would block a read or exhaust memory.
+export function assertRegularFile(path: string): void {
+  if (!statSync(path).isFile()) throw new Error("not a regular file");
+}
+
 // `preflight` throws for a file the roster must skip. The engine's default reads
-// it as UTF-8; doctor passes a stat-only check so it never reads a checkout's
-// files (a symlink to a FIFO or /dev/zero would block or exhaust memory).
+// it as UTF-8; doctor passes `assertRegularFile`, a stat-only check, so it
+// never reads a checkout's files.
 export function markdownFilesUnder(
   absDir: string,
   relativeDir: string,

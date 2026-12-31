@@ -26,10 +26,10 @@ graph LR
         N1 -.->|"9 stages"| N7
     end
 
-    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.7)"]
+    subgraph CONSTRUCTION["CONSTRUCTION (3.1-3.8)"]
         C1["Functional Design"]
         C7["CI Pipeline"]
-        C1 -.->|"5 stages per unit, then 2 once"| C7
+        C1 -.->|"6 stages per unit, then 2 once"| C7
     end
 
     subgraph OPERATION["OPERATION (4.1-4.7)"]
@@ -55,13 +55,13 @@ graph LR
 
 **Rules** (the space memory layer, `aidlc/spaces/<active-space>/memory/`, reached through the `rules/aidlc.md` @-import stub) -- the org, team, project and phase rule files: the framework's working-practice, testing, deployment and code-style defaults, the Guard Policy section, and the guardrail sections (`## Forbidden`, `## Mandated`, `## Corrections`). Self-learning: confirmed human corrections are written there as practices.
 
-**Agents** (`agents/*.md`) -- Fourteen flat agent files: 11 domain-expert personas, 2 review-only agents, and the adaptive-workflows composer. Each defines its role, responsibilities, collaboration pattern, tools, and relevant memory focus. Authored core personas carry `disallowedTools: Task`; the packager keeps that native denial where supported and projects the same no-nested-delegation boundary to each harness's tool policy. Kiro agent Markdown omits the unsupported key, while Kiro CLI agent JSON and Kiro IDE `tools:` grants exclude the `subagent` tool from delegates.
+**Agents** (`agents/*.md`) -- Fifteen flat agent files: 11 domain-expert personas, 3 review-only agents, and the adaptive-workflows composer. Each defines its role, responsibilities, collaboration pattern, tools, and relevant memory focus. Authored core personas carry `disallowedTools: Task`; the packager keeps that native denial where supported and projects the same no-nested-delegation boundary to each harness's tool policy. Kiro agent Markdown omits the unsupported key, while Kiro CLI agent JSON and Kiro IDE `tools:` grants exclude the `subagent` tool from delegates.
 
 **Knowledge** (`knowledge/`) -- Two-tier methodology reference:
 - `aidlc-shared/` -- Principles, verification, brownfield safeguards, **audit event taxonomy** (canonical event registry), state template
 - `aidlc-<agent>-agent/` -- Per-agent methodology files (architecture patterns, testing strategies, etc.)
 
-**Skills** (`skills/aidlc/`) -- The orchestrator entry point (`SKILL.md`, with its `composer.md` annex read only when a workflow plan is composed), the static/recovery/governance protocol files plus five conditionally loaded reviewer/ensemble/Construction/swarm/learnings modules under `aidlc-common/protocols/`, and 33 stage files across 5 phase directories under `aidlc-common/stages/` (`initialization/`, `ideation/`, `inception/`, `construction/`, `operation/`).
+**Skills** (`skills/aidlc/`) -- The orchestrator entry point (`SKILL.md`, with its `composer.md` annex read only when a workflow plan is composed), the static/recovery/governance protocol files plus five conditionally loaded reviewer/ensemble/Construction/swarm/learnings modules under `aidlc-common/protocols/`, and 34 stage files across 5 phase directories under `aidlc-common/stages/` (`initialization/`, `ideation/`, `inception/`, `construction/`, `operation/`).
 
 **Hooks** (`hooks/`) -- Framework hooks for audit emission (PostToolUse on Write/Edit), session lifecycle (SessionStart, SessionEnd), state sync (PostToolUse on TaskUpdate), state validation (PreCompact), subagent tracking (SubagentStop), and statusline rendering. All framework files prefixed `aidlc-*.ts`.
 
@@ -88,12 +88,12 @@ Crossing the two axes gives four quadrants. Three are populated; one is intentio
 
 |  | Framework-authored | Team-authored |
 |---|---|---|
-| **Loaded continuously** (harness config) | `.claude/skills/`, `.claude/agents/`, `.claude/knowledge/`, `aidlc/spaces/<active-space>/memory/org.md`, `aidlc/spaces/<active-space>/memory/phases/*.md`, `.claude/scopes/`, `.claude/tools/data/scope-grid.json`, `.claude/tools/data/stage-graph.json` | `aidlc/spaces/<active-space>/memory/team.md`, `aidlc/spaces/<active-space>/memory/project.md` |
+| **Loaded continuously** (harness config) | `.claude/skills/`, `.claude/agents/`, `.claude/knowledge/`, `aidlc/spaces/<active-space>/memory/phases/*.md`, `.claude/scopes/`, `.claude/tools/data/scope-grid.json`, `.claude/tools/data/stage-graph.json` | `aidlc/spaces/<active-space>/memory/org.md` (starts from AI-DLC's suggestions), `aidlc/spaces/<active-space>/memory/team.md`, `aidlc/spaces/<active-space>/memory/project.md` |
 | **Per-workflow artefact** | *(empty by design)* | `<record>/aidlc-state.md`, `<record>/audit/*.md` (per-clone shards), `<record>/<phase>/<stage>/*.md`, `.aidlc/worktrees/bolt-<id8>_<slug>/` |
 
 The framework doesn't produce per-workflow artefacts because such outputs would have to ship with the distribution — which makes them framework-authored harness config, not per-workflow output. The empty cell is the routing rule's signature, not a gap.
 
-> **Framework-authored = ships from upstream; treat as immutable in your project.** Nothing in git or the file system enforces this — `.claude/` is editable territory and you can edit `org.md` or the `phases/*.md` files if you want. But the convention is: add your practices at `team.md` / `project.md` (the right-hand cell) instead of mutating the framework defaults. That keeps your additions visible at review time, lets the framework upgrade cleanly, and prevents drift between projects sharing the same framework version.
+> **AI-DLC's own files under `.claude/` are replaced by every update; leave them as they are.** `org.md` starts as AI-DLC's suggested defaults and is your organization's from then on: `aidlc update` keeps your changes. You can edit the `phases/*.md` files too, but the convention is to add your practices at `team.md` / `project.md` (the right-hand cell).
 
 ### Boundary tests for placing a new concern
 
@@ -117,7 +117,7 @@ The top row partitions further by **form of content**:
 
 - **Framework harness mechanics** → frontmatter / JSON. Workflow ordering, stage definitions, artifact production, gate semantics. Read by tools deterministically. Lives in `.claude/skills/`, `.claude/tools/data/`.
 - **Framework domain reference** → agent KB prose under `.claude/knowledge/aidlc-<agent>-agent/`. The menu of options for a domain (the 5 branching strategies, the deployment patterns, the testing methodologies). Read by the owning agent when it needs the menu.
-- **Framework methodology defaults** → prose at `aidlc/spaces/<active-space>/memory/org.md`. What the framework recommends until a team affirms otherwise. Written in the team's voice (because until the team adds its own practices, the org defaults *are* the team's voice).
+- **Organization defaults**: prose at `aidlc/spaces/<active-space>/memory/org.md`. AI-DLC's suggested defaults in the file it starts you with, then whatever your organization sets there. AI-DLC's own rules for its agents are a section of its stage protocol and come with every update.
 - **Team practices** → prose at `aidlc/spaces/<active-space>/memory/team.md`. The team's selection — "this is how we work", populated by practices-discovery's affirmation gate. Read by agents at decision points (delivery-planning reads branching strategy; the conductor reads walking-skeleton stance in `SKILL.md`).
 - **Project overrides** → prose at `aidlc/spaces/<active-space>/memory/project.md`. Project-specific corrections loaded alongside the team and org defaults — every applicable layer is additive; fields that declare their own resolution use their own resolvers (`tier_cap` gives project precedence over team and org); also populated by practices-discovery's affirmation gate.
 - **Guardrails** (`## Forbidden`, `## Mandated`, `## Corrections` sections) — present in `org.md`, `team.md`, and `project.md`. Corrective rules for agents — `ALWAYS X`, `NEVER Y`. Loaded into agent context continuously.
@@ -160,11 +160,11 @@ If any of the three is false, default to per-workflow-only.
 
 **Inline stages** -- The conductor reads the lead agent's flat file (e.g., `agents/aidlc-architect-agent.md`) and knowledge from `knowledge/[agent]/` for persona framing, then executes the stage directly in conversation. This allows real-time user interaction: asking questions, resolving ambiguity, and iterating on artifacts before approval.
 
-Twenty-nine stages use inline execution, including all three Initialization stages (Workspace Scaffold, Workspace Detection, State Init — all run deterministically inside `aidlc-utility intent-create`), all Ideation stages, six Inception stages (Requirements Analysis, Refined Mockups, Domain Design, Units Generation, Contract Design, Delivery Planning), six Construction stages (Functional Design, NFR Requirements, NFR Design, Infrastructure Design, Build and Test, CI Pipeline), and all Operation stages. Note: Build and Test (3.6) runs once after all units are complete, not per-unit.
+Thirty stages use inline execution, including all three Initialization stages (Workspace Scaffold, Workspace Detection, State Init — all run deterministically inside `aidlc-utility intent-create`), all Ideation stages, six Inception stages (Requirements Analysis, Refined Mockups, Domain Design, Units Generation, Contract Design, Delivery Planning), seven Construction stages (Functional Design, NFR Requirements, NFR Design, Infrastructure Design, Code Review, Build and Test, CI Pipeline), and all Operation stages. Note: Build and Test (3.7) runs once after all units are complete, not per-unit.
 
 **Subagent stages** -- The conductor prepares context (prior artifacts, project description, workspace findings) and delegates to a Claude Code Task tool subagent. The subagent executes autonomously and returns a structured summary. This is used for stages that benefit from focused, independent work without user interaction during execution. If a subagent call fails, the conductor retries once with a reduced-context prompt, then offers the user inline execution or skip-and-revisit as fallback options.
 
-Four stages use dispatched execution: Reverse Engineering (2.1, `mode: pipeline` — developer scan then architect synthesis-and-write), Practices Discovery (2.2, `mode: subagent` — pipeline-deploy lead draft, mutually blind quality/developer/devsecops spokes, human interview, lead integration), User Stories (2.4, `mode: mob` — product lead draft plus design/developer/quality contribution rounds), and Code Generation (3.5, focused developer subagent for the build; the plan step before the person's approval runs inline, in the conductor's own context, and the step says so). With collaborators off (every shipped scope except `enterprise`), the first three run their lead agent alone. The complete topology is 29 inline / 2 subagent / 1 pipeline / 1 mob. Workspace Detection (0.2) runs deterministically inside `aidlc-utility intent-create`, not as a subagent.
+Four stages use dispatched execution: Reverse Engineering (2.1, `mode: pipeline` — developer scan then architect synthesis-and-write), Practices Discovery (2.2, `mode: subagent` — pipeline-deploy lead draft, mutually blind quality/developer/devsecops spokes, human interview, lead integration), User Stories (2.4, `mode: mob` — product lead draft plus design/developer/quality contribution rounds), and Code Generation (3.5, focused developer subagent for the build; the plan step before the person's approval runs inline, in the conductor's own context, and the step says so). With collaborators off (every shipped scope except `enterprise`), the first three run their lead agent alone. The complete topology is 30 inline / 2 subagent / 1 pipeline / 1 mob. Workspace Detection (0.2) runs deterministically inside `aidlc-utility intent-create`, not as a subagent.
 
 ```mermaid
 flowchart LR
@@ -818,6 +818,7 @@ dist/claude/.claude/
     |   +-- stage-protocol-ensemble.md
     |   +-- stage-protocol-collaborators.md
     |   +-- stage-protocol-construction.md
+    |   +-- stage-protocol-units.md
     |   +-- stage-protocol-checkpoint.md
     |   +-- stage-protocol-loopback.md
     |   +-- stage-protocol-wave.md
@@ -889,7 +890,7 @@ aidlc/                                    # neutral, harness-independent, commit
             +-- <YYMMDD>-<label>/          # one record dir per intent (date-prefixed, short kebab label; UUIDv7 carries identity in intents.json)
                 +-- aidlc-state.md          # per-intent workflow state
                 +-- audit/<host>-<clone>.md # per-clone audit shards (glob-and-merge by timestamp)
-                +-- <phase>/<stage>/*.md    # artifacts + the per-stage memory.md diary
+                +-- <phase>/<stage>/*.md    # artifacts + the per-stage memory.md diary (a Unit's: construction/<unit>/<stage>/)
 ```
 
 **Resolution.** Workflow identity is resolved at one library chokepoint with
@@ -921,7 +922,12 @@ binding then precede the two shared per-user cursors:
   aidlc/spaces/<space>/intents/active-intent cursor (if it names a real record
   holding aidlc-state.md) > lone-intent > null`. A `null` intent
   means "no record yet" - the signal the orchestrator uses to auto-creation the
-  first intent.
+  first intent. A worktree with no cursor of its own reads the main checkout's,
+  except a swarm Unit's worktree: it reads the work its worktree metadata names,
+  so another chat moving or removing the main checkout's cursor does not move
+  the Unit (a worktree without the records falls back to its validated creation
+  record, `delegatedWorktreeIntent`), and its plan checks against the parent's
+  record read that same work.
 
 **Participation.** Resolution names a record; it does not decide whether this
 conversation may write into or be held by it. `workflowParticipation()` does, from
@@ -945,8 +951,8 @@ claimed-checkout write bound still apply. The engine treats such a conversation 
 having no active intent (`next` asks which intent to work on; `continue`, `report`
 and `park` refuse with a step for the agent: list the work, select the one the request is for, run the
 same command again). A chat that SessionStart (or its first command) put on the
-work the cursor named is `cursor-followed` on the hosts whose agent commands name
-their chat (Claude Code, Codex, Kiro CLI (V2), opencode: `CHAT_NAMING_HOSTS`, by harness id): it takes
+work the cursor named is `cursor-followed` on the harnesses in `CHAT_NAMING_HOSTS`
+(Claude Code, Codex, Kiro CLI (V2), opencode, by harness id): it takes
 part in that work as any chat there does, but the gates stand aside for it
 (`hookOutsideGate`, `chatAwaitsFirstStep`) until its first AI-DLC step there
 (`next`, `continue`, `report` or `park` other than a read-only probe, what it
@@ -954,9 +960,10 @@ records through `aidlc-log.ts` other than reading answers, a Unit checkpoint
 decision, or a setting it changes), which rewrites the source as
 `cursor` (`chatTookStep`); a worktree of this checkout or a Unit claimed here holds
 it from the start. Its developer dispatch meets the plan as any chat on the work
-does. On Cursor, Copilot and Kiro (Kiro IDE, and Kiro CLI on `kiro-cli --v3`, which runs that tree) a
-command finds its chat only through the process tree, so first contact there
-records `cursor` and the gates hold the chat from the start. When participation
+does. On Cursor, Copilot and Kiro (Kiro IDE, and Kiro CLI on `kiro-cli --v3`, which runs that tree)
+first contact records `cursor`, also when a Kiro command names its chat in
+`KIRO_SESSION_ID`: the set is read by harness id, not by what the command
+names. So the gates hold the chat from the start. When participation
 cannot be decided because a sibling-only
 worktree's delegated metadata is malformed or stale, no workflow is selected: hooks
 write nothing, the reviewer read scope fails open, gates do not stand aside so
@@ -971,7 +978,11 @@ the cursors remain the write-through fallback. The engine passes its resolved
 identity to child tools through `AIDLC_SESSION_OVERRIDE`, which is also the
 headless automation seam when set on the harness process.
 
-SessionStart retires each visited PID's previous session with a record whose
+The entries have one writer, `writeSessionPidAncestry`: SessionStart calls it,
+and on Cursor and Copilot so does the hook before each of the agent's shell
+commands, for the chat that command belongs to, unless the nearest entry
+already names that chat (`writeChatUnlessNamed` in `aidlc-record-core.ts`), so a window with one chat gets no
+write there. Each write retires each visited PID's previous session with a record whose
 `sessionId` is null until its identity is verified. POSIX writes that barrier
 before lookup. Windows first checks the parent edge: a verified newer or
 equal-time parent is rejected without changing its PID record, including during
@@ -980,7 +991,7 @@ and stops; it does not publish an unverified session. A failed or timed-out
 refresh therefore
 cannot restore the previous session when process inspection recovers; explicit
 payload identity, environment identity, and the shared-cursor fallback still
-apply. A later successful SessionStart replaces the null record.
+apply. A later successful write replaces the null record.
 
 Beside an entry, `aidlc/.aidlc-engine/sessions/pids/<pid>.release-check` records that a
 pinned project's release passed its whole-release check in that session
@@ -1006,14 +1017,16 @@ negative cache retain their existing behavior. Linux reads `/proc` for each hop;
 reads the whole process table (pid, parent, `lstart`) with one `ps` call per walk and
 every hop from it, and the recorded start times
 are the strings a per-pid lookup prints. One process reuses that table for up to a
-second (the negative cache's window); a SessionStart write clears it. The limit
+second (the negative cache's window); a write of the entries clears it. The limit
 is the same on every OS and only bounds a walk that cannot finish (a `ps` that
 never answers): a walk ends as soon as it has its answer, a few milliseconds on
 an idle machine, and on a busy one it finishes instead of losing the chat.
 
 Multiple Kiro IDE chats
 and opencode sessions can still share one process; process ancestry cannot
-distinguish those conversations. AI-DLC's opencode plugin gives each shell
+distinguish those conversations. The chats of one Cursor or VS Code window share
+one too, and are told apart by the write above while one chat's agent runs
+commands at a time. AI-DLC's opencode plugin gives each shell
 command its chat as `AIDLC_SESSION_OVERRIDE` (opencode's `shell.env` hook), and
 forwards a file write's audit and sensors and the to-do list sync with the chat's
 session id. Spawned tools with unavailable or ambiguous
@@ -1039,8 +1052,10 @@ ambient method delivery can still race.
 **Committed vs gitignored.** `aidlc/` is checked in so a team shares its work.
 The split (`harness/claude/dot-gitignore`): the two cursors
 (`active-space`, `active-intent`), per-clone runtime in `aidlc/.aidlc-engine/`
-(its `clone-id`, `sessions/` and `units/`, and the engine's copy of the active
-space's method in `active-memory/`, kept out of git by the folder's own
+(its `clone-id`, `sessions/` and `units/`, the engine's copy of the active
+space's method in `active-memory/`, and `setup-writes.json`, what config or a
+copy install's session start wrote to the files it shares with the team, kept
+out of git by the folder's own
 `.gitignore`), and derived state (`runtime-graph.json`, `.aidlc-*` under a
 record) are **gitignored**; the method (`memory/**`), knowledge (`knowledge/**`,
 `codekb/**`), the `intents.json` registry, each record's `aidlc-state.md`, the
@@ -1054,6 +1069,125 @@ first row are copies of one file (a sync tool's conflict copy, a hand copy);
 readers read the rows they share once (`copiedAuditBlocks` in
 `core/tools/aidlc-record-core.ts`).
 
+## Who can write the shared records
+
+A team shares its work through git. What AI-DLC keeps about the work (the
+approvals, the settings, the list of repositories, the plugins that are on) is
+committed in the workspace's repository, under `aidlc/`, in the harness folder
+and at the workspace's root, and the plan and each Unit's claim (who took it,
+and the work they sent) are pushed as refs of their own. AI-DLC believes what
+it reads there: it checks what it reads for the right shape (a name is a plain
+name, and a path the plan gives for an input stays inside the piece of work's
+folder; a path in the repo list is not held to the workspace, since a team may
+keep a repository beside it or anywhere else on the computer) and, where it
+can, against the files it names,
+but never for who wrote it. It adds no signature of its own (the person's own
+git signing, where they set it up, applies to the commits it makes), and none
+of the checks below looks for one. So whoever can push to a shared repository
+can write the records it holds, and AI-DLC reads them as the team's: who may
+push is what protects them.
+
+The records the checks below read:
+
+| Record | Where it is | Written in a normal run by | Read and believed by |
+| --- | --- | --- | --- |
+| The plan | `refs/aidlc/plans/<id8>` in the plan's repository, or the branch `aidlc/plans/<id8>-<label>` | the lead's computer | AI-DLC when a teammate takes a Unit: it copies the plan's inputs (what the Unit is built from), the lead's approvals of them, the stages already done and the settings (among them Guard Policy, Plan Approval and the other ceremony switches, Depth, Test Strategy, Review Override); and AI-DLC each time it checks where a Unit stands: it reads from the plan what the lead decided about it (merged, signed off, done, turned down, an answer to a proposed change, a changed input) |
+| A Unit's claim | `refs/aidlc/claims/<id8>/<unit>` in the Unit's repository, or the branch `aidlc/claims/<id8>/<unit>`; the branch `claim/<id8>/<unit>` for work begun on the workspace's own repository before teams took Units their own way | the computer of whoever takes the Unit, when they take it and as their work goes on | the board (who holds the Unit) and the check that the Unit's work is merged (the pushed work the claim names) |
+| Audit shards | `aidlc/spaces/<space>/intents/<record>/audit/` and `aidlc/spaces/<space>/intents/audit/` | each clone of the repository, in a shard of its own | every check that looks for a gate approval or a Plan Approval, which counts from any shard, whichever computer wrote it (one kind of Plan Approval does not: see below) |
+| State files | each piece of work's `aidlc-state.md`, the `intents.json` list of the work in a space, and a Unit build's `aidlc-intent.json` | AI-DLC on each computer | every step, which takes the settings it finds there (Guard Policy, the ceremony switches, Lead Sign-off) as they are |
+| The repo list | `aidlc/repos.json`, or `repos.json` at the root | `/aidlc intent add-repo`, `aidlc system workspace-sync --write-manifest`, or the team by hand | `aidlc system workspace-sync` and `/aidlc intent add-repo`, which clone each repository from the address it lists into the folder it names, but never into a folder whose name starts with a dot or at a place that is not on this computer (a person's own `aidlc/repos.local.json` can put their copy there) |
+| The project settings file | `aidlc.settings.json` at the root of the workspace | `aidlc config` at first setup (the model preset), `aidlc config models` and `aidlc config flags` with `--project`, or the team by hand | AI-DLC on every computer: the agents' models and efforts where the tool lets AI-DLC set them, the default scope, and each check the file switches off (among them plan approval, review freeze and human presence), which stays off for everyone who pulls it while any settings file lists its switch: a person's own file can add switches but never turns one back on, and only a tool started with that switch's own variable set otherwise keeps the check on |
+| The plugin selection | `plugins` in `<harness-dir>/tools/data/harness.json`, and the `plugin-compose-<key>.json` and `plugin-held-<key>.json` files beside it, in the harness folder the team commits | `aidlc engine plugin select`, `aidlc config project --plugins`, and AI-DLC as it composes a plugin into the project (`aidlc engine plugin sync`, or at a session start) | AI-DLC, which runs the stages and scopes of the plugins they name; and `aidlc engine plugin list`, `sync` and doctor |
+| A plugin's rules and templates | `aidlc/plugin-rules/<key>.json` and `aidlc/plugin-templates/<key>.json` | AI-DLC, when it adds a plugin's rules and templates to each space's `memory/` | AI-DLC each time it adds or takes out a plugin's rules and templates: the rules file says which rule file holds the plugin's section, and the templates file says which template files are still the plugin's own, by their hash, so AI-DLC updates them, and removes them when the plugin is turned off ([Plugin Mechanism](18-plugin-mechanism.md#7-methodrules-agents-knowledge-scopes-and-activation)) |
+
+### What each check believes
+
+- **Gate and plan approvals.** A gate approval or a Plan Approval recorded in
+  any shard counts on every computer, for the same plan, the same files and the
+  same run of the stage, so a fresh clone does not ask again what was approved
+  on another; a changed plan or a redo still asks
+  ([Authority invariants](12-state-machine.md#authority-invariants)), and so
+  does a plan the person asked to have built anyway (its row records
+  `Override`), which counts only in the copy of the project where they asked.
+  Any other approval that arrives in a commit counts the same as one given on
+  this computer.
+- **The lead's decisions on the plan.** A teammate's computer believes the
+  plan as it was pushed: its inputs, approvals and settings become the ones the
+  teammate builds with (except that a setting the teammate chose for their next
+  work goes over the plan's, a lead's autonomous Construction is taken as
+  gated, and a strict Guard Policy kept in the team's own memory wins), and
+  what it says the lead decided about each Unit counts as the lead's decision.
+  The lead's own computer sets aside a change to the plan that it did not make
+  until the lead answers **Keep it** or **Take it out**, and until then takes
+  the lead's decisions from the plan as it was before that change. A lead's
+  computer that has never written to the plan, such as a new clone, carries on
+  from the plan as it stands and says once who last changed it. Where AI-DLC
+  names who changed the plan, the name is the author on the git commit, which
+  whoever makes the commit chooses: it is the name on the change, not proof of
+  who made it.
+
+    When a teammate takes a Unit, AI-DLC also says who last changed the plan
+    and when, and which checks the plan turns off that the teammate's own
+    defaults would keep; when an input the Unit is built from changes later, it
+    says who changed it in the plan, where the plan's history in the workspace
+    shows who.
+- **The check command.** The command a Unit's checks run
+  (`Construction Verification Command` in `aidlc-state.md`, a shell command run
+  on the computer that runs the checks) runs only with the person's approval. A
+  command the person has not approved in this copy of the project (one approved
+  in a teammate's clone, on another of their computers or in another checkout,
+  or one that arrived in a commit) is shown and asked about once before it
+  first runs in this copy; after the person's yes it is not asked about again
+  here. An unattended run (`AIDLC_UNATTENDED=1`) has nobody to ask and uses the
+  approval that came with the project.
+- **When a Unit counts as done.** With Lead Sign-off off, the default, a Unit
+  counts as done as soon as AI-DLC takes it as merged: git finds the work its
+  claim names, or the pull request the lead named for it, in the branch the
+  team merges into (the integration branch), or the plan says the lead counted
+  it merged or done, and then git is not checked. With Lead Sign-off on, a
+  merge alone is not enough: the plan must also record the lead's sign-off, or
+  say the Unit is done.
+
+### What a team can do
+
+- **Limit push access.** Anyone who can push to a repository can write its
+  records: a Unit's claim, what the plan says the lead decided (a Unit merged
+  or signed off), an approval, a setting. A team that does not trust everyone
+  with push access should limit it.
+- **Review the records in pull requests.** The audit shards, the
+  `intents.json` list, each Unit build's `aidlc-intent.json` and each piece of
+  work's `aidlc-state.md` show open, not folded, in pull and merge requests
+  (AI-DLC's part of `.gitattributes` sets this), so a reviewer sees an approval
+  (`GATE_APPROVED`, `PLAN_APPROVAL_RECORDED`, `VERIFICATION_COMMAND_RECORDED`)
+  or a changed setting arrive. The documents the stages write (specs, plans)
+  stay folded. The shared plan and the claims are pushed as refs, not through a
+  pull request, so a review does not see them.
+- **Turn Lead Sign-off on.** With `/aidlc unit lead-sign-off on` at the lead's
+  project, a merge alone does not make a Unit done: it also needs the lead's
+  sign-off on the plan, so it is as safe as who can push the plan.
+- **Leave plan changes to the lead.** The lead's computer asks before a change
+  it did not make counts as the lead's decision there; there is nothing to set
+  up.
+- **Guard the plan where the host allows it.** Every look reads the plan both
+  as the ref `refs/aidlc/plans/<id8>` and as the branch
+  `aidlc/plans/<id8>-<label>`, so a rule holds only when it covers both: where
+  the git host lets you set one on `refs/aidlc/plans/*` and on the branches
+  `aidlc/plans/*`, let only the people who lead push either. Everyone who takes a Unit pushes their claim
+  (`refs/aidlc/claims/`, or the branch `aidlc/claims/`), so leave those open to
+  them: a take that cannot be pushed is not written, and someone else could
+  take the same Unit. Where the host cannot hold a rule on `refs/aidlc/*`
+  (GitHub's rulesets on branches and tags do not reach it), push access to the
+  repository is the control.
+
+Guards keep an honest agent on the plan the person approved. They do not stop
+an agent that works around them, and nothing that arrives by a pull or a fetch
+goes through them
+([Plan-Approval Guard Hook](06-hooks-and-tools.md#plan-approval-guard-hook): "a
+guardrail, not a sandbox"). The `aidlc attest` report has the same limit:
+[Commit Provenance](20-commit-provenance.md#2-threat-model) says so, and shows
+two ways to make the report prove more: read the review records from a branch
+the change's author cannot push to, or require signed commits for them.
+
 ## Key Design Decisions
 
 1. **Hybrid execution model (inline + dispatched topologies)** -- Stages requiring user interaction (questions, clarifications, approval iteration) run inline where the conductor has direct conversation access. Stages performing focused, autonomous work (code scanning, code generation) or genuine multi-agent collaboration (the mob) dispatch to subagents per the stage's `mode` topology. A pure-subagent model would prevent mid-stage user interaction; a pure-inline model would not benefit from focused agent specialization or independent perspectives.
@@ -1064,7 +1198,7 @@ readers read the rows they share once (`copiedAuditBlocks` in
 
 4. **State tracking via aidlc-state.md** -- A single markdown state file tracks stage completion, current status, workspace context, scope configuration, execution plan, and runtime state (revision counts and Construction settings, including the receipt-bound `Construction Verification Command`). Stages report outcomes to the orchestration engine; its internal state transition updates the file, emits lifecycle audit rows, and routes atomically. Stage prose never edits lifecycle checkboxes directly. The PreCompact hook validates the state file structure before context compaction. Stage-level task IDs are resolved at runtime via `TaskList` (matching by subject like "Inception - Requirements Analysis") rather than stored in the state file -- this is more robust after context compaction since it reflects actual task system state.
 
-5. **Stage protocol as shared contract** -- All 33 stages load `stage-protocol.md` for approval gates, question format (tri-mode: Guide Me / Edit File / Chat), completion messages, and state tracking. Recovery and phase governance remain conditional files; reviewer, ensemble, Construction, swarm, and §13 learnings machinery live in five additional conditional modules selected by `directive.protocol_modules`. The learnings module owns the diary and ritual; when absent, neither runs. This preserves consistent behavior without paying the rare-path context cost on every stage.
+5. **Stage protocol as shared contract** -- All 34 stages load `stage-protocol.md` for approval gates, question format (tri-mode: Guide Me / Edit File / Chat), completion messages, and state tracking. Recovery and phase governance remain conditional files; reviewer, ensemble, Construction, swarm, and §13 learnings machinery live in five additional conditional modules selected by `directive.protocol_modules`. The learnings module owns the diary and ritual; when absent, neither runs. This preserves consistent behavior without paying the rare-path context cost on every stage.
 
 6. **Two-tier knowledge architecture** -- Methodology knowledge ships with the framework in `knowledge/` (shared principles + per-agent methodology). User-managed team knowledge lives at the space level in `aidlc/spaces/<space>/knowledge/` (a sibling of the space's `intents/`), created empty by the engine and populated by the team. This separates framework upgrades from team customization.
 

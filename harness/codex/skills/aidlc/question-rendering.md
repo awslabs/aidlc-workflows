@@ -71,6 +71,9 @@ Map the spec fields 1:1:
 
 - When a question has a recommended option, list it FIRST and append
   "(Recommended)" to its label — the tool renders recommended-first natively.
+- For an ordinary stage question, keep the choice labels and order from
+  `log decision`. Explain any recommendation in the conversation language in
+  the recommended option's description.
 - The tool auto-appends a "None of the above" escape with a notes field — do
   NOT add an explicit Other option to the tool call. Name it as shown when you
   mention it to the person: "Pick "None of the above" on any question and add
@@ -94,6 +97,10 @@ Map the spec fields 1:1:
   and their order unchanged; present that and end the turn.
 
 ### Track 2 — numbered prose (the floor)
+
+For ordinary stage questions, keep the choice labels and order from
+`log decision`. Explain any recommendation in the conversation language
+beside the recommended option.
 
 If the tool is unavailable (it errors, is not in your tool list, or the
 session is headless), render the spec as numbered prose options and let the
@@ -213,7 +220,7 @@ Rules (both tracks):
   pending work receive this ask on every harness, including after scope
   confirmation; only no-pending selection uses `intent-pick`.
   A `"command"` route runs `resume_command` only when the human chooses to
-  resume, then re-runs `next`; otherwise it waits for their direction. `"claim"`
+  resume, then re-runs `next`. `"claim"`
   follows the Unit claim flow. `"execute-remedy"` offers only executable guard
   remedies and follows the human-selected command or action, never an invented
   report. Empty remedies remain terminal. A redo, jump, or start-fresh request

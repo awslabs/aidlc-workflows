@@ -1,6 +1,6 @@
 # Agents
 
-AI-DLC ships 14 agent personas: 11 domain experts that execute stage work, 2 review-only agents, and the adaptive-workflows composer. This chapter explains the full roster, beginning with the domain agents and then covering the reviewers and composer.
+AI-DLC ships 15 agent personas: 11 domain experts that execute stage work, 3 review-only agents, and the adaptive-workflows composer. This chapter explains the full roster, beginning with the domain agents and then covering the reviewers and composer.
 
 ---
 
@@ -16,7 +16,7 @@ In human software teams, a mob of 3-5 people covers an entire feature from requi
 
 - **Fewer agents means fewer handoffs.** Every agent boundary is a potential information loss point. When the same aidlc-architect-agent leads both Domain Design and Functional Design, it retains context naturally instead of requiring an explicit handoff artifact.
 
-- **Support roles enable collaboration without proliferation.** Rather than creating a "security-reviewer-agent" and a "compliance-reviewer-agent" and a "cost-reviewer-agent," the aidlc-devsecops-agent and aidlc-compliance-agent participate as support agents in stages led by others. HOW they participate is the stage's `mode` — its communication topology: on an `inline` stage the conductor adopts each support agent as a persona in its own context; on `subagent` (hub-and-spoke) and `mob` (mesh) stages each support agent is dispatched as a real, independent collaborator that writes its own contribution file for the lead to integrate (everyone writes, the lead owns the final artifacts; user-stories ships as the mob showcase), and on `pipeline` (chain) stages the links advance the artifacts directly in sequence and each return is recorded as ordered completion evidence (reverse-engineering is the shipped chain). On every topology the conductor performs every delegation — agents never invoke each other.
+- **Support roles enable collaboration without proliferation.** Rather than creating a "security-reviewer-agent" and a "compliance-reviewer-agent" and a "cost-reviewer-agent," the aidlc-devsecops-agent and aidlc-compliance-agent participate as support agents in stages led by others. A stage's support agents take part only when collaborators are on; every shipped scope but `enterprise` turns them off, so each stage runs with its lead agent alone. The `collaborators` row in [Scopes](../harness-engineering/04-scopes.md) says how a scope, `/aidlc --collaborators on|off` and the kill switch change that. HOW they participate is the stage's `mode` — its communication topology: on an `inline` stage the conductor adopts each support agent as a persona in its own context; on `subagent` (hub-and-spoke) and `mob` (mesh) stages each support agent is dispatched as a real, independent collaborator that writes its own contribution file for the lead to integrate (everyone writes, the lead owns the final artifacts; user-stories ships as the mob showcase), and on `pipeline` (chain) stages the links advance the artifacts directly in sequence and each return is recorded as ordered completion evidence (reverse-engineering is the shipped chain). On every topology the conductor performs every delegation — agents never invoke each other.
 
 - **Knowledge loading is per-agent.** Each agent loads methodology knowledge from `.claude/knowledge/<agent-name>/` and team knowledge from the space-level `aidlc/spaces/<space>/knowledge/<agent-name>/` (if the team created it). Fewer agents means fewer knowledge directories to manage and fewer opportunities for contradictory guidance.
 
@@ -85,7 +85,7 @@ flowchart TD
 
 ## The 11 Domain Agents
 
-> **Customizing what a shipped agent knows?** Do not edit the 14 shipped agent files at `.claude/agents/*.md`: they're framework files and get overwritten on upgrade. Add your company standards to the space-level `aidlc/spaces/<space>/knowledge/<agent-name>/` instead. See [Knowledge](08-knowledge.md) for the full workflow. Teams that want a *new* agent can drop a file at `.claude/agents/<slug>.md` with the required frontmatter; that file is user-owned. See [Contributing: Adding an Agent](../reference/11-contributing.md#adding-an-agent). Your harness's own subagents can live in the same directory: a file with none of AI-DLC's persona keys (`display_name`, `examples`, `tier`, `plugin`) and no `aidlc-` prefix is left to the harness, and `aidlc doctor --verbose` lists it as an advisory.
+> **Customizing what a shipped agent knows?** Do not edit the 15 shipped agent files at `.claude/agents/*.md`: they're framework files and get overwritten on upgrade. Add your company standards to the space-level `aidlc/spaces/<space>/knowledge/<agent-name>/` instead. See [Knowledge](08-knowledge.md) for the full workflow. Teams that want a *new* agent can drop a file at `.claude/agents/<slug>.md` with the required frontmatter; that file is user-owned. See [Contributing: Adding an Agent](../reference/11-contributing.md#adding-an-agent). Your harness's own subagents can live in the same directory: a file with none of AI-DLC's persona keys (`display_name`, `examples`, `tier`, `plugin`) and no `aidlc-` prefix is left to the harness, and `aidlc doctor --verbose` lists it as an advisory.
 
 Each agent below has a **deep-dive page** — its full responsibilities, the stages it leads and supports, and the knowledge it loads. The [agent deep-dive index](agents/README.md) lists all 11; the per-agent links are inline under each heading.
 
@@ -142,7 +142,7 @@ The aidlc-aws-platform-agent designs infrastructure, provisions environments, an
 
 **Domain:** Regulatory scanning, data classification, risk assessment
 
-The aidlc-compliance-agent operates purely in an advisory capacity — it has no lead stages. It feeds regulatory constraints into stages led by other agents, particularly the aidlc-architect-agent and aidlc-devsecops-agent.
+The aidlc-compliance-agent operates purely in an advisory capacity — it has no lead stages. It feeds regulatory constraints into stages led by other agents, particularly the aidlc-architect-agent and aidlc-aws-platform-agent.
 
 - **Leads:** None (support only)
 - **Supports:** feasibility, nfr-requirements, infrastructure-design, environment-provisioning
@@ -219,6 +219,7 @@ This table shows which agents are active in which phases, and whether they serve
 | aidlc-quality-agent | — | — | S (practices-discovery, user-stories) | L (build-and-test), S (nfr-requirements) | L (performance-validation) |
 | aidlc-pipeline-deploy-agent | — | — | L (practices-discovery) | L (ci-pipeline) | L (deployment-pipeline, deployment-execution) |
 | aidlc-operations-agent | — | — | — | — | L (observability-setup, incident-response, feedback-optimization) |
+| aidlc-code-reviewer-agent | -- | -- | -- | L (code-review) | -- |
 
 ### Observations
 
@@ -235,7 +236,7 @@ On Claude Code, every agent inherits the **full session toolset** plus provision
 
 | Tool | Expected to exercise it |
 |------|-------------|
-| Read, Edit, Write, Glob, Grep, AskUserQuestion | All 14 agents |
+| Read, Edit, Write, Glob, Grep, AskUserQuestion | All 15 agents |
 | Bash | aidlc-aws-platform-agent, aidlc-devsecops-agent, aidlc-developer-agent, aidlc-quality-agent, aidlc-pipeline-deploy-agent, aidlc-operations-agent |
 | WebSearch | aidlc-product-agent, aidlc-design-agent, aidlc-compliance-agent |
 | Task / native delegation tool | None (blocked by each harness's projected agent policy) |
@@ -244,7 +245,7 @@ To narrow a Claude persona, add an optional `tools:` allowlist to its frontmatte
 
 ### MCP servers are shared, not per-agent
 
-The table above shows the built-in tools each persona is expected to use; in practice every agent inherits all of them. MCP servers follow the same inherit-all model: this implementation declares them once in `.mcp.json` at the project root (beside `.claude/`), Claude Code provisions them to the session, and every agent inherits all of them — there is no per-agent grant. Each of the 14 agents can reach every declared server (`context7` and the four AWS servers) with no further configuration, and a server you lack credentials for is simply unavailable rather than a blocker. To stop a specific agent from reaching a server, narrow that agent's `tools:` allowlist to the fully-qualified `mcp__<server>__<tool>` ids it should keep (for example `mcp__context7__<tool>`); this implementation ships no such restrictions today.
+The table above shows the built-in tools each persona is expected to use; in practice every agent inherits all of them. MCP servers follow the same inherit-all model: this implementation declares them once in `.mcp.json` at the project root (beside `.claude/`), Claude Code provisions them to the session, and every agent inherits all of them — there is no per-agent grant. Each of the 15 agents can reach every declared server (`context7` and the four AWS servers) with no further configuration, and a server you lack credentials for is simply unavailable rather than a blocker. To stop a specific agent from reaching a server, narrow that agent's `tools:` allowlist to the fully-qualified `mcp__<server>__<tool>` ids it should keep (for example `mcp__context7__<tool>`); this implementation ships no such restrictions today.
 
 See [Getting Started](01-getting-started.md) for the server registry and credentials, and [Harness Primitives Mapping](../reference/14-claude-features.md#mcp-servers) for how MCP maps onto Claude Code's native tool model.
 
@@ -252,7 +253,7 @@ See [Getting Started](01-getting-started.md) for the server registry and credent
 
 ## Reviewer Agents
 
-Beyond the 11 domain-expert agents, AI-DLC ships **2 quality-gate reviewer
+Beyond the 11 domain-expert agents, AI-DLC ships **3 quality-gate reviewer
 agents**. They do not produce artifacts — they review what a builder produced and
 challenge it, representing the customer (or the review board) at the gate.
 
@@ -260,6 +261,7 @@ challenge it, representing the customer (or the review board) at the gate.
 |----------|---------|------|
 | `aidlc-product-lead-agent` | Requirements, user stories, and UX/mockup artifacts — completeness, business alignment, testability | balanced |
 | `aidlc-architecture-reviewer-agent` | Technical design artifacts — soundness, implementability, broken cross-references, unachievable NFR targets | balanced |
+| `aidlc-code-reviewer-agent` | Each Unit's source code - agreed scope, correctness, project conventions, tests, security | balanced |
 
 ## The Composer Agent
 
@@ -269,7 +271,8 @@ A reviewer fires only when a stage declares a `reviewer:` field. Today the produ
 lead reviews `intent-capture`, `rough-mockups`, `refined-mockups`,
 `requirements-analysis`, and `user-stories`; the architecture reviewer reviews
 `domain-design`, `units-generation`, `contract-design`, `functional-design`,
-`nfr-requirements`, `nfr-design`, `infrastructure-design`, and `code-generation`.
+`nfr-requirements`, `nfr-design`, `infrastructure-design`, and `code-generation`;
+the code reviewer reviews `code-review`.
 
 **The reviewer step.** After the stage body produces its artifacts and before the
 learnings ritual and approval gate, the conductor invokes the named reviewer as a
@@ -287,7 +290,9 @@ with the full findings list as of that review for people at
 artifact, and refuses a verdict whose artifacts changed. How the verdict is handled depends on the stage's review class:
 
 - **Advisory** (the human-gated ideation/inception prose stages): one normal-flow
-  review pass, whatever the verdict. The engine's findings list is shown at the
+  review pass, whatever the verdict; with Guard Policy off or relaxed the agent
+  first fixes its own slips the review found and has them checked once. The
+  engine's findings list is shown at the
   approval gate as decision support: you triage it, and a
   Request Changes at the gate is how a finding becomes a revision. If a later
   output write invalidates the terminal receipt, one bounded recovery request

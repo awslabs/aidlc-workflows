@@ -215,7 +215,7 @@ export function isCustomClaudeStatusLine(
 /** Keep event, matcher, and item metadata while excluding project hook entries. */
 export function aidlcHookRegistrations(
   hooks: unknown,
-  ownedTargets?: ReadonlySet<string>,
+  ownedTargets?: ReadonlySet<string> | ((target: string, event: string, matcher: unknown) => boolean),
   projectDir?: string,
 ): Record<string, unknown[]> {
   const registrations: Record<string, unknown[]> = {};
@@ -231,7 +231,10 @@ export function aidlcHookRegistrations(
         typeof item.command === "string" &&
         (() => {
           const target = aidlcHookTarget(item.command, projectDir);
-          return target !== null && (!ownedTargets || ownedTargets.has(target));
+          if (target === null || !ownedTargets) return target !== null;
+          return typeof ownedTargets === "function"
+            ? ownedTargets(target, event, entry.matcher)
+            : ownedTargets.has(target);
         })()
       );
       return items.length > 0 ? [{ ...entry, hooks: items }] : [];
@@ -680,6 +683,12 @@ export function rootBlockPath(
   return join(harnessRoot, "tools", "data", "root-blocks", name);
 }
 
+// Beside a shared (union) part, the same part as every harness of the release
+// ships it, keyed by harness name.
+export function releaseBlocksPath(harnessRoot: string, marker: string): string {
+  return join(harnessRoot, "tools", "data", "root-blocks", `${marker}.release.json`);
+}
+
 /**
  * The team's file a root integration lands in, relative to the project: the
  * integration's own path, except that AI-DLC's opencode.json part goes into
@@ -767,6 +776,42 @@ export function unionBlocks(contributors: Array<{ distribution: string; text: st
     if (extras.length > 0) base += `\n${extras.join("\n")}`;
   }
   return base;
+}
+
+// When the marked part's entries (`body`) are exactly those of one or more
+// harness parts of this release combined, as a harness that is not installed
+// (a fresh clone) left them, the parts that add entries `shipped` lacks, to be
+// combined instead of refused. Null for any other part, such as one with an
+// entry the person added or removed, or one an earlier release wrote.
+export function releaseBlocksCovering(
+  body: string,
+  shipped: string,
+  release: Record<string, string>,
+): Array<{ distribution: string; text: string }> | null {
+  const entries = (text: string): string[] => ignoreEntries(text).split("\n").filter(Boolean);
+  const wanted = new Set(entries(body));
+  const parts = Object.keys(release).sort()
+    .map((distribution) => ({ distribution, text: release[distribution], entries: entries(release[distribution]) }))
+    .filter((part) => part.entries.length > 0 && part.entries.every((entry) => wanted.has(entry)));
+  const combined = new Set(parts.flatMap((part) => part.entries));
+  if (wanted.size === 0 || combined.size !== wanted.size) return null;
+  const covered = new Set(entries(shipped));
+  const picked: Array<{ distribution: string; text: string }> = [];
+  for (const part of parts) {
+    if (part.entries.every((entry) => covered.has(entry))) continue;
+    for (const entry of part.entries) covered.add(entry);
+    picked.push({ distribution: part.distribution, text: part.text });
+  }
+  return picked;
+}
+
+// Whether two marked parts hold the same lines, whatever order they stand in.
+// Line endings aside, every line counts, also a comment, a blank line and a
+// line twice: this asks whether anyone changed the part. ignoreEntries asks
+// another question, which paths a part ignores, so it leaves those out.
+export function sameLinesInAnyOrder(left: string, right: string): boolean {
+  const lines = (text: string): string => text.split(/\r?\n/).sort().join("\n");
+  return lines(left) === lines(right);
 }
 
 function ignoreEntries(text: string): string {
@@ -1979,7 +2024,8 @@ export function refreshedTablesRel(harnessDir: string, present: (rel: string) =>
 // Keys the installed source owns: a refresh takes them from the new tree, not
 // the project's copy. `name` and `kiroLayout` belong here with `distribution`:
 // a project moved to another row that kept its old name or layout would still
-// read as the old row to every reader that keys on them.
+// read as the old row to every reader that keys on them. `personaTwins` names
+// the persona copies the new tree ships.
 export const HARNESS_IDENTITY_KEYS = new Set([
   "schemaVersion",
   "distribution",
@@ -1995,4 +2041,5 @@ export const HARNESS_IDENTITY_KEYS = new Set([
   "statusLine",
   "agentFinishRecorded",
   "hostShell",
+  "personaTwins",
 ]);

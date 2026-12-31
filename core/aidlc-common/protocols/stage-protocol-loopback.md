@@ -2,9 +2,9 @@
 
 Load this module when the engine lists `loopback` in `directive.protocol_modules`: on every Code Generation and Build and Test step, and every `invoke-swarm`.
 
-### Build-and-Test failure loop-back (3.6 → 3.5)
+### Build-and-Test failure loop-back (3.7 → 3.5)
 
-When Build and Test (3.6) diagnoses a failure whose ROOT CAUSE lies in the
+When Build and Test (3.7) diagnoses a failure whose ROOT CAUSE lies in the
 generated code or an approach chosen at code-generation (not in this stage's
 own test/build scaffolding), the workflow may return to code-generation and
 repair it rather than writing the approach off or dead-ending at the gate.
@@ -140,6 +140,13 @@ once that attempt's git code merge actually completed; if it did not (the
 attempt halted before finalizing), every `check` comes back red and the cheap
 path degrades gracefully to full re-dispatch rather than silently claiming
 unbuilt units.
+
+For either question below, the person chooses what happens next. When their
+reply neither says which one nor leaves it to you ("please continue", "ok", a
+question back), nothing is chosen yet: answer any question they asked, ask once
+in plain words which one they want, saying what each means for them and which
+you recommend, and wait. Their next reply answers that question: record what it
+means.
 
 **Halt-and-ask, impact-estimated variant (gated or unset mode, or bound exhausted, WITH
 a candidate fix identified):**

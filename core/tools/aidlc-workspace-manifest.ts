@@ -1,12 +1,12 @@
 // Shared repos.json schema: which repos a workspace declares and where each
 // one's checkout lives, and the lines a person reads about them, for workspace
-// sync, doctor and the engine's one resolver (repoDir in aidlc-lib.ts). This
-// module imports only modules that never import aidlc-lib.ts, so aidlc-lib.ts
-// can read it without an import cycle.
+// sync, doctor and the engine's one resolver (repoDir, here; aidlc-lib.ts
+// exports it too). This module imports only modules that never import
+// aidlc-lib.ts, so aidlc-lib.ts can read it without an import cycle.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, renameSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { compareVersions } from "./aidlc-channel.ts";
 import { appendJsoncArrayItem } from "./aidlc-distribution.ts";
 import { normalizeDriveLetter, repoNameProblem, repoNameRefusal } from "./aidlc-runtime-paths.ts";
@@ -43,6 +43,25 @@ export function workspaceManifestAt(
 
 function entryAt(path: string): ReturnType<typeof lstatSync> | undefined {
   return lstatSync(path, { throwIfNoEntry: false });
+}
+
+// Something is at the path and it is not a regular file: a FIFO, a device, a
+// folder, or a symlink to one. A symlink to a regular file is one.
+export function notRegularFile(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isFile() === false;
+  } catch {
+    return false;
+  }
+}
+
+// A repo list file's text (repos.json, repos.local.json), read only when it is
+// a regular file. A FIFO would block the read and a device could exhaust
+// memory, so anything else throws without being opened. A missing or
+// unreadable file throws as readFileSync does.
+export function readReposListFile(path: string): string {
+  if (notRegularFile(path)) throw new Error(`${path} is not a regular file.`);
+  return readFileSync(path, "utf-8");
 }
 
 // The workspace's repo list on disk, in REPOS_MANIFEST_PLACES order. With none
@@ -185,7 +204,7 @@ export function reposListGoingBackLine(root: string, release: string): string | 
 // file of that name is the project's own, never moved or counted as AI-DLC's.
 function rootFileIsTheList(root: string): boolean {
   try {
-    parseWorkspaceManifest(readFileSync(join(root, REPOS_FILE), "utf-8"));
+    parseWorkspaceManifest(readReposListFile(join(root, REPOS_FILE)));
     return true;
   } catch {
     return false;
@@ -510,9 +529,11 @@ export function readWorkspaceRepos(root: string): WorkspaceRepos {
   const repos: WorkspaceRepos = { manifest: null, entries: new Map(), pathSource: new Map(), ignored: [] };
   let raw: string | null = null;
   try {
-    raw = readFileSync(manifestPath, "utf-8");
-  } catch {
-    // No repos.json: every repo lives at <workspace>/<name>.
+    raw = readReposListFile(manifestPath);
+  } catch (err) {
+    // No repos.json: every repo lives at <workspace>/<name>. One that is there
+    // but is not a regular file is not read, and says so.
+    if (notRegularFile(manifestPath)) repos.error = (err as Error).message;
   }
   if (raw !== null) {
     try {
@@ -528,9 +549,10 @@ export function readWorkspaceRepos(root: string): WorkspaceRepos {
     }
     let localRaw: string | null = null;
     try {
-      localRaw = readFileSync(localPath, "utf-8");
-    } catch {
-      // No personal overrides.
+      localRaw = readReposListFile(localPath);
+    } catch (err) {
+      // No personal overrides; a file there that is not a regular file is not read.
+      if (notRegularFile(localPath)) repos.localError = (err as Error).message;
     }
     if (localRaw !== null) {
       try {
@@ -552,10 +574,21 @@ export function readWorkspaceRepos(root: string): WorkspaceRepos {
 }
 
 // Where a repos.json `path` puts a checkout, read against the workspace: the one
-// reading repoDir (aidlc-lib.ts) and add-repo --path use. A path written on
-// Windows ("..\\billing") reads the same on every platform.
+// reading repoDir and add-repo --path use. A path written on Windows
+// ("..\\billing") reads the same on every platform.
 export function mappedRepoDir(projectDir: string, path: string): string {
   return normalizeDriveLetter(resolve(projectDir, path.replace(/\\/g, "/")));
+}
+
+// Where a repo's checkout lives: the one resolver. The `path` repos.json (or
+// one person's repos.local.json) gives it, against the workspace ("." is the
+// workspace itself); else the immediate child `<workspace>/<name>`.
+// A path written on Windows ("..\\billing") reads the same on every platform.
+// It does NOT validate that the dir exists or is a git repo (the caller does,
+// where the git op runs).
+export function repoDir(projectDir: string, repoName: string): string {
+  const mapped = readWorkspaceRepos(projectDir).entries.get(repoName)?.path;
+  return mapped === undefined ? join(projectDir, repoName) : mappedRepoDir(projectDir, mapped);
 }
 
 // A path as the person wrote it, with forward slashes, for the lines they read.
@@ -580,11 +613,17 @@ export function repoNotThereLine(projectDir: string, repoName: string): string {
   if (source === REPOS_LOCAL_FILE) {
     return `${repoName} is not at ${where}, where repos.local.json puts it. Clone it there, or change its path in ${REPOS_LOCAL_PLACE}.`;
   }
+  // Nothing is cloned at another computer's place, so the person is asked where theirs is instead.
+  if (source === REPOS_FILE && placeOfAnotherComputer(projectDir, repoName)) {
+    return `repos.json puts ${repoName} at ${where}, which is not a place on this computer. Tell me where you keep it here, or where to clone it.`;
+  }
+  const dotFolder = sharedDotFolder(projectDir, repoName);
+  if (dotFolder !== null) {
+    return `${repoName} is not at ${displayRepoPath(repoDir(projectDir, repoName))}${source === REPOS_FILE ? ", where repos.json puts it," : ","} ` +
+      `and AI-DLC does not clone it there: ${dotFolder} starts with a dot, and folders like that are where tools keep their own settings. ` +
+      `To have your copy there, or anywhere else, give its path in ${REPOS_LOCAL_PLACE}.`;
+  }
   if (source === REPOS_FILE) {
-    // Nothing is cloned at another computer's place, so the person is asked where theirs is instead.
-    if (placeOfAnotherComputer(projectDir, repoName)) {
-      return `repos.json puts ${repoName} at ${where}, which is not a place on this computer. Tell me where you keep it here, or where to clone it.`;
-    }
     return `${repoName} is not at ${where}, where repos.json puts it. Clone it there, or give its path in ${REPOS_LOCAL_PLACE}.`;
   }
   return repos.entries.has(repoName)
@@ -593,9 +632,9 @@ export function repoNotThereLine(projectDir: string, repoName: string): string {
 }
 
 // Whether repos.json gives a repo an address to clone it from: its own url,
-// at a place this computer has (placeOfAnotherComputer).
+// at a place where AI-DLC makes a clone (noCloneAtSharedPlace).
 export function repoCloneable(projectDir: string, repoName: string): boolean {
-  return readWorkspaceRepos(projectDir).entries.get(repoName)?.url !== undefined && !placeOfAnotherComputer(projectDir, repoName);
+  return readWorkspaceRepos(projectDir).entries.get(repoName)?.url !== undefined && !noCloneAtSharedPlace(projectDir, repoName);
 }
 
 // The place the shared repos.json gives a repo is another computer's: an
@@ -609,6 +648,37 @@ export function placeOfAnotherComputer(projectDir: string, repoName: string): bo
   return !existsSync(dirname(mappedRepoDir(projectDir, path)));
 }
 
+// The folder whose name starts with a dot that the shared repos.json puts a
+// repo in, by its `path` or, with none, by its name; null when there is none.
+// Such a folder is where tools keep their own settings (a harness folder in
+// the workspace, a tool's folder in a home), so no clone from the shared list
+// goes there; one person's own repos.local.json path is theirs and is not
+// read here. A workspace can sit in such a folder itself (a worktree a tool
+// keeps in its own folder), so the folders counted are those below the
+// workspace for a place inside it, those below its parent folder for a place
+// beside it, and every folder of the path for any other place.
+function sharedDotFolder(projectDir: string, repoName: string): string | null {
+  const repos = readWorkspaceRepos(projectDir);
+  if (!repos.entries.has(repoName) || repos.pathSource.get(repoName) === REPOS_LOCAL_FILE) return null;
+  const place = repoDir(projectDir, repoName);
+  const below = (folder: string): string[] | null => {
+    const rel = relative(folder, place);
+    const parts = rel.split(/[\\/]/);
+    return isAbsolute(rel) || parts[0] === ".." ? null : parts;
+  };
+  const workspace = resolve(projectDir);
+  const parts = below(workspace) ?? below(dirname(workspace)) ?? place.split(/[\\/]/);
+  return parts.find((part) => part.startsWith(".") && part !== "..") ?? null;
+}
+
+// Whether the place the shared repos.json gives a repo is one where AI-DLC
+// offers and makes no clone: another computer's (placeOfAnotherComputer), or
+// a folder whose name starts with a dot (sharedDotFolder). The one check for
+// every clone and every offer of one.
+export function noCloneAtSharedPlace(projectDir: string, repoName: string): boolean {
+  return placeOfAnotherComputer(projectDir, repoName) || sharedDotFolder(projectDir, repoName) !== null;
+}
+
 // With this person's repos.local.json unreadable: what is wrong, and where the
 // repos its paths may move are looked for until it reads. Null when it reads.
 export function localUnreadableLine(projectDir: string, repoNames: string[]): string | null {
@@ -620,10 +690,10 @@ export function localUnreadableLine(projectDir: string, repoNames: string[]): st
     `${one ? "is" : "are"} looked for where repos.json puts ${one ? "it" : "them"} for now.`;
 }
 
-// Where repos.json puts a repo's clone, as its lines say it.
+// Where a repo's clone goes, as its lines say it: the folder it resolves to,
+// so a person sees where it lands and a command naming it runs from anywhere.
 export function repoClonePath(projectDir: string, name: string): string {
-  const repos = readWorkspaceRepos(projectDir);
-  return displayRepoPath(repos.pathSource.get(name) === undefined ? name : repos.entries.get(name)?.path ?? name);
+  return displayRepoPath(repoDir(projectDir, name));
 }
 
 // The offer, when repos.json can clone a repo that is not where it puts it.
@@ -634,7 +704,7 @@ export function repoCloneOfferLine(projectDir: string, repoNames: string[]): str
   const where = (name: string): string => {
     const source = repos.pathSource.get(name);
     const at = repoClonePath(projectDir, name);
-    return source === undefined ? `${name} is not at ${at} in this workspace yet` : `${name} is not at ${at} yet, where ${source} puts it`;
+    return source === undefined ? `${name} is not at ${at} yet` : `${name} is not at ${at} yet, where ${source} puts it`;
   };
   const one = repoNames.length === 1;
   const ask = repoNames.some((name) => repos.pathSource.get(name) !== REPOS_LOCAL_FILE)

@@ -14,6 +14,8 @@
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { planJsonOf } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import {
   cleanupTeamBuild,
   ENV,
@@ -24,6 +26,7 @@ import {
   refundsTaken,
   run,
   teamWorkspace,
+  tempDir,
   UNIT,
 } from "../harness/team-build.ts";
 
@@ -190,6 +193,64 @@ describe("a key this release does not know anywhere else in plan.json", () => {
     expect(shared.status, shared.out).toBe(0);
     expect(git(host, ["rev-parse", `${planRefOf(home.id8)}^`])).toBe(odd);
     expect(planAtHost(host, home.id8).skeleton).not.toBe(5);
+  });
+});
+
+describe("an address with a quote mark in it", () => {
+  const MARKS = ["'", '"', "`", "\u2018", "\u2019", "\u201a", "\u201b", "\u201c", "\u201d", "\u201e", "\u201f"];
+
+  // A command printed with such an address would end its quotes there in one
+  // shell or another, so no plan is read that names one; a local path's
+  // backslashes, colons and spaces are read as they are.
+  test("for the plan's repository, a listed repository or a moved plan's new place makes no plan or note", () => {
+    const home = makePlanHome();
+    const plan = planAtHost(home.hosts["checkout-api"], home.id8);
+    const naming = (address: string, where: "plan_repo" | "repos" | "moved_to"): string => JSON.stringify(
+      where === "plan_repo" ? { ...plan, plan_repo: { ...(plan.plan_repo as Record<string, unknown>), address } }
+        : where === "repos" ? { ...plan, repos: (plan.repos as Array<Record<string, unknown>>).map((repo, at) => (at === 0 ? { ...repo, address } : repo)) }
+        : { format: 1, work: plan.work, moved_to: { name: "billing", address } },
+    );
+    const reads = (text: string): boolean => {
+      const read = planJsonOf(text);
+      return read.plan !== null || read.moved !== undefined;
+    };
+    for (const where of ["plan_repo", "repos", "moved_to"] as const) {
+      for (const mark of MARKS) expect(reads(naming(`C:\\Users\\O${mark}Brien\\plans.git`, where)), `${where} ${JSON.stringify(mark)}`).toBe(false);
+      expect(reads(naming("C:\\Team Share\\plans.git", where)), where).toBe(true);
+      expect(reads(naming("/srv/team share/plans.git", where)), where).toBe(true);
+      expect(reads(naming("git@example.com:shop/plans.git", where)), where).toBe(true);
+    }
+  });
+
+  test("a teammate's look at a plan listing one says it cannot read the plan, why, and what to do, and offers nothing", () => {
+    const home = makePlanHome();
+    const host = home.hosts["checkout-api"];
+    const quoted = join(tempDir("quote-mark"), "O'Brien", "billing.git");
+    onTip(host, home.id8, (plan) => {
+      (plan.repos as Array<Record<string, unknown>>).find((repo) => repo.name === "billing")!.address = quoted;
+    });
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    const step = next(pay, ENV, ["--lead-address", host]);
+    expect(String(step.narration), JSON.stringify(step).slice(0, 600)).toEndWith(
+      ` could not be read: it lists billing at ${quoted}, and this AI-DLC no longer reads a plan that has an address with an apostrophe (') ` +
+        "in it. Ask whoever shared the plan to share it again, after updating AI-DLC if theirs is older; it will tell them what to change.",
+    );
+  });
+
+  test("a teammate's look at a plan kept at one says so, and that they will need its new address", () => {
+    const home = makePlanHome();
+    const host = home.hosts["checkout-api"];
+    const quoted = join(tempDir("quote-mark"), "O'Brien", "checkout-api.git");
+    onTip(host, home.id8, (plan) => {
+      (plan.plan_repo as Record<string, unknown>).address = quoted;
+    });
+    const pay = teamWorkspace(home.hosts, "pay", ["billing"]);
+    const step = next(pay, ENV, ["--lead-address", host]);
+    expect(String(step.narration), JSON.stringify(step).slice(0, 600)).toEndWith(
+      ` could not be read: the address it is kept at, ${quoted}, has an apostrophe (') in it, and this AI-DLC no longer reads a plan kept at ` +
+        "an address like that. Ask whoever shared the plan to share it again, after updating AI-DLC if theirs is older; it will tell them " +
+        "what to change, and you will need the plan's new address from them.",
+    );
   });
 });
 

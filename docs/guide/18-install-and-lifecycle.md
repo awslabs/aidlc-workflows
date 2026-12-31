@@ -536,7 +536,7 @@ The public groups are:
 | Group | Agents | Shipped tier |
 |-------|--------|--------------|
 | Deciding | 9 design, implementation, product, security, and quality agents | judgment |
-| Reviewing | product lead and architecture reviewer | balanced |
+| Reviewing | product lead, architecture reviewer and code reviewer | balanced |
 | Writing up | delivery, pipeline and deploy, and operations | templated |
 
 Policy resolves per agent in this order:
@@ -1012,14 +1012,17 @@ The recordable bypass set includes the documented recovery and ceremony switches
 - `AIDLC_DISABLE_SENSORS` — disables sensor execution and sensor gate checks
 - `AIDLC_DISABLE_LEARNINGS` — disables the stage learnings ritual
 - `AIDLC_DISABLE_SUMMARY_CONFIRMATION` — disables the separate summary-confirmation checkpoint, not stage approval
+- `AIDLC_DISABLE_COLLABORATORS` — runs every stage with its lead agent only
 
 The wizard never offers bypasses. They require an explicit `--bypass <name>`;
 `--show` surfaces every enabled bypass and its guard-weakening consequence.
-Recording or clearing one prints only what changed with its undo command and
-the line for the check it switched (plus any setup step still outstanding);
+Recording or clearing one prints only what changed with its undo command, the
+line for the check it switched and, for `AIDLC_DISABLE_COLLABORATORS` in the
+project or machine file, who an older AI-DLC stops (plus any setup step still
+outstanding);
 `--json` and `--quiet` output are unchanged.
-Every bypass except usage tracking, sensors, and learnings takes a check away
-from the person, so while one is on AI-DLC says so in one line: on the next
+Every bypass except usage tracking, sensors, learnings, and collaborators takes a
+check away from the person, so while one is on AI-DLC says so in one line: on the next
 step, at the start of every chat (not on opencode, which shows no session-start
 context), in `--show`, and in the doctor Flags row. The
 line names the check, since when, how it was set, and the `--clear-bypass`
@@ -1318,9 +1321,9 @@ the entries AI-DLC wrote.
 | Surface | Harnesses | Policy |
 |---------|-----------|--------|
 | `.gitignore` | All | Own one marked AI-DLC block containing the union of installed harnesses' shipped entries; preserve every byte outside it |
-| `.gitattributes` | Claude, Codex, Cursor, OpenCode, Copilot | One marked block that marks `aidlc/spaces/*/intents/` as generated for GitHub and GitLab request diffs, shared (`shared: "union"`); placed first in a file the project already has, so the team's own lines after it win, and every byte outside it preserved; a file config cannot merge into (not a regular file, not UTF-8, broken markers, an edited block) is left as it is without stopping config, and `--force` does what it does for any other file |
+| `.gitattributes` | Claude, Codex, Cursor, OpenCode, Copilot | One marked block that marks the documents under `aidlc/spaces/*/intents/` as generated for GitHub pull requests and GitLab merge requests, and not the audit trail (each `audit/` folder there), the list of work (`intents.json`, and a build's own `aidlc-intent.json`) or each piece of work's `aidlc-state.md`, so reviews show those in full; shared (`shared: "union"`); placed first in a file the project already has, so the team's own lines after it win, and every byte outside it preserved; a file config cannot merge into (not a regular file, not UTF-8, broken markers, an edited block) is left as it is without stopping config, and `--force` does what it does for any other file |
 | `.mcp.json` / `mcpServers` | Claude | Add or remove only consented, baseline-owned entries; preserve user keys and overrides |
-| `.kiro/settings/mcp.json` / `mcpServers` | Kiro CLI | Per server, as `.mcp.json`: follow the release only for AI-DLC's servers you have not changed; keep the servers you add and a shipped server you turn on; a file the project already had at setup is merged, not refused |
+| `.kiro/settings/mcp.json` / `mcpServers` | Kiro CLI | Per server, as `.mcp.json`: follow the release only for AI-DLC's servers you have not changed; keep the servers you add and a shipped server you turn on; a file the project already had at setup is merged, not refused; a switch to `kiro`, which ships no such file, takes out only AI-DLC's servers you have not changed, and removes the file when nothing else is in it |
 | `AGENTS.md` | Kiro CLI, Kiro IDE, Codex, Cursor, OpenCode, Copilot | One marked block; harness-neutral and shared (`shared: "identical"`) except Copilot, whose block carries its `@`-imports; preserve project instructions |
 | `opencode.json` | OpenCode | `json-entries`: add AI-DLC's entries (`$schema`, its `skills.paths` and `instructions` strings, its `permission` rules) only where absent, its rules for the team's own commands (the asks before `rm -r...` and `git push`) first in a map so the team's rules after them still decide; keep the team's model, provider, own instructions and rules, comments, and layout; record what AI-DLC wrote, follow or retire only entries still holding that value. A file AI-DLC wrote whole in an earlier release is adopted. The copy runtime leaves this file out; its setup (or the first session where setup never ran) adds AI-DLC's part |
 | `.vscode/settings.json` | Copilot | `jsonc-settings`: add `chat.agent.maxRequests` (200) and `chat.useHooks` (true), each only when the project does not set it; never change a value someone else set, other keys, or comments; record only what AI-DLC added, and on retirement remove it only while it holds the value AI-DLC wrote; once added, a key the team takes out of a file it keeps is not added back. The copy runtime leaves this file out |
@@ -1387,7 +1390,7 @@ with `aidlc config --harness <installed>` first; the same holds for a baseline
 recorded before AI-DLC listed only the files it ships there, which a refresh
 brings up to date. The switch never changes a damaged one: move it aside
 yourself (the printed step names its full path), then run that refresh. A
-switch that clears the trust review names the `config trust --harness <row>`
+switch that clears the trust acknowledgement names the `config trust --harness <row>`
 command that records it again. A release passed with `--from`
 and no `--harness` never switches the row. OpenCode and Copilot are not switched
 this way. For an older installed harness whose root block
@@ -1413,6 +1416,12 @@ Adding a harness combines an unchanged sibling-owned block when that sibling's
 shipped block copy is available (`merge (combined with <harness>)`); older
 installs without that copy keep ownership until refreshed. Each harness records
 the same combined block hash on its next config invocation.
+A block no install records but that holds exactly the entries one or more
+harnesses of the selected release ship, as on a fresh clone of a project that
+commits `.gitignore` but not the harness folders, is combined the same way
+(`merge (combined with <harness>)`), with or without `--force`. The harness
+records those harnesses, and its later refreshes keep their entries until they
+are installed in that clone.
 Once more than one harness is present, every `aidlc config` invocation needs
 `--harness <name>`, except recording or clearing a bypass on its own.
 
@@ -1542,8 +1551,19 @@ cannot finish, and add one line after the result:
 `Some of AI-DLC <version>'s files on this computer were missing or changed, so
 they were put back.` A changed file there is replaced and a file added inside
 its `runtime` folder goes; a file beside the program that the release does not
-have stays. The JSON result of `aidlc update`, `aidlc use` and the installers'
-apply step then carries `repaired: true`. A release whose files are whole is
+have stays. The JSON result of `aidlc update`, `aidlc use`, `aidlc config --pin`,
+`aidlc system versions install` and the installers' apply step then has
+`repaired: true` and `repairedFiles`, the list of files that were put back, each
+as its path inside that release's folder (for example `aidlc`, `aidlc.exe` on
+Windows, or `runtime/claude/.claude/settings.json`). A file that had been added
+inside the `runtime` folder and was removed is listed the same way. When a whole
+folder of the release, such as `runtime` or `plugins`, was missing, or was put
+back with none of its files different, the list has that folder's name in place
+of the files inside it. A release first installed another way can be put back
+with some of its own records and folders too, so the list can then also have
+`installed-files.json`, `runtime-integrity.json`, `version.json` or `plugins`
+(for example on Linux and macOS, where the installer keeps its files private to
+you and a later `aidlc update` does not). A release whose files are whole is
 left as it is, and nothing new is said.
 
 Update downloads and fully validates a candidate before changing the active
@@ -1722,8 +1742,9 @@ writes `.aidlc-version`, records the absolute binary target under the
 gitignored `aidlc/.aidlc-sessions/` runtime directory, and registers the real
 project path in machine-local `pins.json`.
 Registry reads canonicalize filesystem aliases (including macOS `/var` and
-`/private/var`) and JSON output reports the canonical project path. Equivalent
-keys with the same version collapse; conflicting equivalents fail closed until
+`/private/var`, and Windows `c:\` and `C:\`, whose drive letters differ only in
+case) and JSON output reports the canonical project path. Equivalent keys with
+the same version collapse; conflicting equivalents fail closed until
 `config --pin` or `config --unpin` reconciles every alias for that project.
 
 Commit only `.aidlc-version`. The stable `aidlc` launcher starts the
@@ -1813,7 +1834,9 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 
 For native commands, `--offline`, `AIDLC_OFFLINE=1`, or global `offline=true`
 prevents release sockets. A network operation without `--from` then fails
-before mutation. Config, doctor, version, and uninstall are local regardless.
+before mutation. Version and uninstall are local regardless. On Kiro, config
+and doctor can still ask Kiro CLI about your account's models and effort
+levels; these switches do not stop that.
 
 ## Mirrors, Proxies, CAs, and Update Settings
 
@@ -1955,6 +1978,17 @@ yes, and the file is kept beside it as `aidlc.bak-<time>`.
 | 4 | Integrity or ownership refusal |
 | 5 | Check completed and action is required, such as an available update |
 
+Missing or changed files of a release already on this computer are not, by
+themselves, a reason for exit code 4. When you install, update to, switch to or
+pin that release, the installers, `aidlc update`, `aidlc use`,
+`aidlc config --pin` and `aidlc system versions install` put those files back
+from the release they have just checked and carry on, and each of those `aidlc`
+commands lists what it put back in `repairedFiles` in its JSON result. A
+`--dry-run` puts nothing back. Nothing is put back either when that release
+cannot be checked (it does not verify, or `--offline` is given with no `--from`)
+or Windows will not let the files be replaced: the command then stops and says
+why, with its own exit code.
+
 ## Help and Completions
 
 `aidlc --help` prints exactly the six public commands. Each public command also
@@ -2073,7 +2107,8 @@ by default; to turn the shipped servers on, run
 files (`aidlc/spaces/default/memory/team.md`, where Practices Discovery records
 the practices you affirmed, and `project.md`, where your project rules and
 learnings go) and your chosen space (`aidlc/active-space`). Copying a second
-harness into a project therefore keeps them. In a fresh
+harness into a project therefore keeps them, but it can replace the rules in `org.md` and `phases/`
+beside them: save those files first, or take them back from git after. In a fresh
 copy, AI-DLC creates the two memory files from its bundled copy the first time
 you start work. Use **Bun 1.4.4 or newer**, which includes the Brotli decoder fix
 for CVE-2026-111497; the native `aidlc` executable is not required. Updating
@@ -2087,6 +2122,12 @@ updating a separate Bun installation does not replace the runtime embedded in
 the `aidlc` executable. Markdown analysis (summary confirmation,
 Plan Approval tags, and the claim-sources sensor) uses Bun's built-in
 `Bun.markdown` renderer and follows the installed Bun's rendering:
+
+The copy replaces the rules in org.md and phases/ under aidlc/spaces/default/memory/: save those files first, or take them back from git after.
+
+It also replaces a .claude/settings.json you already have: save it first and add your own lines back after, never the whole old file, since AI-DLC's hooks are in the new one.
+
+It replaces a .claude/CLAUDE.md you already have too: save it first and put your own notes in aidlc/spaces/default/memory/project.md after (make that file if it is not there yet; if you have chosen another space, its name goes in place of default).
 
 ```bash
 tag=vX.Y.Z

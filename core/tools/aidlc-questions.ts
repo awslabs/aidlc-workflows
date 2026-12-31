@@ -10,23 +10,30 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { ANSWER_MODE_FIELD, resolveStageAnswerMode } from "./aidlc-answer-mode.ts";
 import {
+  attemptEventDefinitelyBefore,
   auditBlockField,
   auditFilePath,
+  auditRowWritesFile,
+  isAutonomousConstructionDecision,
+  isPerUnitStage,
   ownShardRows,
   planApprovalRuntimeFile,
   readActiveDirectiveMarker,
   readAuditShardEvents,
   readPlanApprovalRuntimeRecord,
   resolveInvokingSessionId,
+  sortAttemptEvents,
   stateFilePath,
   writePlanApprovalRuntimeRecord,
 } from "./aidlc-lib.ts";
 import { visibleMarkdownLines } from "./aidlc-markdown.ts";
 import { mintQuestionId } from "./aidlc-question-store.ts";
+import { optionsList } from "./aidlc-reply-reader.ts";
 
 export const QUESTION_ID_FIELD = "Question Id";
-// Beside the older `Question Kind` (three values readers test), never instead of it.
+// Beside the older `Question Kind` (four values readers test), never instead of it.
 export const QUESTION_TYPE_FIELD = "Question Type";
 export const QUESTION_CHAT_FIELD = "Question Chat";
 export const QUESTION_SHOWS_FIELD = "Question Shows";
@@ -43,10 +50,18 @@ export const QUESTION_SHOWN = "QUESTION_SHOWN";
 // Question Types are the words the record already uses: `gate`; a `log
 // decision` checkpoint's own name (summary-confirmation, plan-approval,
 // verification-command, construction-policy) or its Question Kind (answer-mode,
-// learnings-note, assumption-confirmation), else `stage-question`;
+// learnings-note, assumption-confirmation, artifact-reuse), else `stage-question`;
 // `unit-checkpoint` and `swarm-batch`; an engine ask's ask type (plan-approval
 // for the code plan question); `system-install` for a go-ahead the install guard
-// has the agent ask for.
+// has the agent ask for; `autonomy-choice` for the Construction autonomy offer.
+
+/**
+ * The Construction autonomy offer: a note on a run-stage, not an engine ask,
+ * so it stays open while the run-stages go on offering it: `bolt set-autonomy`
+ * (AUTONOMY_MODE_SET) answers it, and Construction Checkpoints turned off
+ * withdraws it.
+ */
+export const AUTONOMY_CHOICE_TYPE = "autonomy-choice";
 
 // The engine's own asks other than the code plan question: one is the open
 // step at a time, so a newer one, or another step, takes its place. The last
@@ -57,14 +72,14 @@ export const ENGINE_ASK_TYPES: ReadonlySet<string> = new Set([
   "construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "guard-recovery", "unit-claim",
   "legacy-plan-approval-recovery", "team-handover",
   "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff",
-  "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change",
+  "unit-turned-down", "unit-lead-change", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change",
   "intent-delete",
 ]);
 
 // The questions a stage asks of its own (logged by the agent); they stay listed
 // until their stage's gate is approved, since one reply may answer part of a batch.
 const STAGE_OWN_TYPES: ReadonlySet<string> = new Set([
-  "stage-question", "answer-mode", "learnings-note", "assumption-confirmation", "summary-confirmation",
+  "stage-question", "answer-mode", "learnings-note", "assumption-confirmation", "artifact-reuse", "summary-confirmation",
 ]);
 
 // The rows that ask a question (the ledger lists it) and the one that shows it again.
@@ -116,6 +131,47 @@ export function commandChat(projectDir: string): string | null {
     return resolveInvokingSessionId(projectDir);
   } catch {
     return null;
+  }
+}
+
+// Rows that show a question was put to someone, or that someone wrote.
+const ASKED_OR_SAID: ReadonlySet<string> = new Set([
+  "HUMAN_TURN", "DECISION_RECORDED", "QUESTION_ANSWERED", "QUESTION_REPLIED",
+]);
+
+/**
+ * Whether the record shows that the agent answered a stage's questions with
+ * nobody asked. The person is told so, so every part has to be on record: the
+ * stage started once, on their message in this chat; since then nobody wrote
+ * and no question was logged, in any chat or clone; the agent's own write made
+ * the questions file; and they had not left the questions to the agent (their
+ * "Use your recommendations", Continue automatically). Their next message ends
+ * it, at the approval too: an answer in the file may be theirs from then on,
+ * and they were told once. False when any part is missing or cannot be read,
+ * and for a stage done per Unit, whose one start covers every Unit. An answer
+ * row is never matched to a question: its text is the agent's account.
+ */
+export function nobodyWasAsked(
+  projectDir: string, stage: { slug: string; phase: string; for_each?: string }, questionsPath: string,
+): boolean {
+  try {
+    const unreadable: string[] = [];
+    const rows = sortAttemptEvents(readAuditShardEvents(projectDir, undefined, undefined, unreadable));
+    if (unreadable.length > 0 || isPerUnitStage(stage)) return false;
+    const starts = rows.filter((row) => row.event === "STAGE_STARTED" && auditBlockField(row.block, "Stage") === stage.slug);
+    if (starts.length !== 1) return false;
+    const [start] = starts;
+    if (auditBlockField(start.block, ANSWER_MODE_FIELD)?.startsWith("recommended")) return false;
+    const since = rows.filter((row) => row !== start && !attemptEventDefinitelyBefore(row, start));
+    if (since.some((row) => ASKED_OR_SAID.has(row.event))) return false;
+    if (!since.some((row) => row.event === "ARTIFACT_CREATED" && auditRowWritesFile(projectDir, row, questionsPath))) return false;
+    const chat = commandChat(projectDir);
+    const lastSaid = rows.findLast((row) => row.event === "HUMAN_TURN" && attemptEventDefinitelyBefore(row, start));
+    if (chat === null || lastSaid === undefined || auditBlockField(lastSaid.block, "Session") !== chat) return false;
+    return resolveStageAnswerMode(projectDir).mode !== "recommended" &&
+      !isAutonomousConstructionDecision(readFileSync(stateFilePath(projectDir), "utf-8"), stage.phase);
+  } catch {
+    return false;
   }
 }
 
@@ -257,21 +313,23 @@ export function engineAskQuestionId(projectDir: string, about: { type: string; s
 }
 
 /**
- * The id of the question of this type and stage the committed record still has
- * open: its latest asking row, with no row since that answers it (the ledger's
- * own closing rules). Null when there is none, or it was answered.
+ * The id of the question of this type and stage (of any stage, with none named)
+ * the committed record still has open: its latest asking row, with no row since
+ * that answers it (the ledger's own closing rules). Null when there is none, or
+ * it was answered.
  */
-export function openSlotQuestionId(projectDir: string, slot: { type: string; stage: string }): string | null {
+export function openSlotQuestionId(projectDir: string, slot: { type: string; stage?: string }): string | null {
   try {
     const rows = readAuditShardEvents(projectDir);
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index];
       if (!ASKING_ROWS.has(row.event) || auditBlockField(row.block, QUESTION_TYPE_FIELD) !== slot.type) continue;
-      if (auditBlockField(row.block, "Stage") !== slot.stage) continue;
+      const stage = auditBlockField(row.block, "Stage");
+      if (slot.stage !== undefined && stage !== slot.stage) continue;
       const id = auditBlockField(row.block, QUESTION_ID_FIELD);
       if (id === null) return null;
       const entry: LedgerEntry = {
-        id, type: slot.type, stage: slot.stage, unit: auditBlockField(row.block, "Unit"), askedAt: row.timestamp, shownIn: {},
+        id, type: slot.type, stage, unit: auditBlockField(row.block, "Unit"), askedAt: row.timestamp, shownIn: {},
       };
       const closed = rows.slice(index + 1).some((later) =>
         answered(later.event, blockFields(later.block))?.(entry) === true);
@@ -300,7 +358,7 @@ export function engineAskAnsweredSince(projectDir: string, type: string, since: 
 
 function blockFields(block: string): Record<string, string> {
   const fields: Record<string, string> = {};
-  for (const name of ["Stage", "Unit", "Checkpoint", QUESTION_TYPE_FIELD]) {
+  for (const name of ["Stage", "Unit", "Checkpoint", QUESTION_TYPE_FIELD, "Construction Checkpoints"]) {
     const value = auditBlockField(block, name);
     if (value !== null) fields[name] = value;
   }
@@ -520,6 +578,13 @@ function answered(event: string, fields: Record<string, string>): ((entry: Ledge
     }
     case "SYSTEM_INSTALL_ALLOWED":
       return (entry) => entry.type === "system-install";
+    case "AUTONOMY_MODE_SET":
+      return (entry) => entry.type === AUTONOMY_CHOICE_TYPE;
+    case "CONSTRUCTION_POLICY_SET":
+      // Checkpoints turned off: no step offers the autonomy choice any more.
+      return fields["Construction Checkpoints"] !== undefined && fields["Construction Checkpoints"] !== "enabled"
+        ? (entry) => entry.type === AUTONOMY_CHOICE_TYPE
+        : null;
     case "REQUEST_ROUTED":
       return (entry) => ENGINE_ASK_TYPES.has(entry.type);
     default:
@@ -637,5 +702,20 @@ export function boxQuestionId(projectDir: string, chat: string, question: string
     return openIn(projectDir, chat).findLast((entry) => entry.text === sha)?.id ?? null;
   } catch {
     return null;
+  }
+}
+
+/** Recommendations on the same logged question, when the picker offered the same choices. */
+export function boxQuestionRecommendations(projectDir: string, id: string, labels: readonly string[]): string[] {
+  try {
+    const decision = readAuditShardEvents(projectDir).findLast((row) =>
+      row.event === "DECISION_RECORDED" && auditBlockField(row.block, QUESTION_ID_FIELD) === id
+    );
+    if (!decision) return [];
+    const options = optionsList(auditBlockField(decision.block, "Options"));
+    if (options.length !== labels.length || !options.every((option, index) => option === labels[index])) return [];
+    return optionsList(auditBlockField(decision.block, "Recommended")).filter(Boolean);
+  } catch {
+    return [];
   }
 }

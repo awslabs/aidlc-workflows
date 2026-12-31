@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
-import { readReviewArtifactContexts } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
+import { keepLeftOpenLineAtPickUp, readReviewArtifactContexts } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 import {
   approveSwarmCheckpoint,
   rejectSwarmCheckpoint,
@@ -77,6 +77,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
+import { oneLine, pointRows, rowSince, statusRow } from "../harness/review-points-words.ts";
 import * as native from "../harness/swarm-checkpoint.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -461,6 +462,23 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(resolveSwarmCheckpoint(pd, 1, BATCH).approved).toBe(true);
   });
 
+  // A copy that holds no approval of the command, as a teammate's clone: the
+  // case's own list of approved check commands holds another one only.
+  test("an approved batch stays approved in a copy that holds no approval of the command, and a new check asks first", () => {
+    const pd = fixture(true);
+    converge(pd);
+    const approved = approveSwarmCheckpoint(pd, 1, BATCH);
+    expect(approved.approved).toBe(true);
+    writeFileSync(join(pd, "aidlc", ".aidlc-engine", "approved-check-commands"), `${"0".repeat(64)}\n`);
+    expect(authorizedVerificationCommand(pd, readFileSync(seededStateFile(pd), "utf-8"))).toBeNull();
+    expect(resolveSwarmCheckpoint(pd, 1, BATCH)).toMatchObject({
+      ready: true, approved: true, fingerprint: approved.fingerprint, errors: [],
+    });
+    const checked = tool(pd, "swarm", ["check", "alpha"]);
+    expect(checked.code).not.toBe(0);
+    expect(checked.out).toContain("This copy of the project holds no approval for the check command");
+  });
+
   // A batch that landed under an earlier command and was not approved cannot be
   // approved, but the person can still send it back, so it is checked again
   // with the current command (#4097).
@@ -578,6 +596,28 @@ describe("t343 completed swarm batch checkpoints", () => {
     expect(approved.code, approved.out).toBe(0);
     expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status: "Fix requested" }]]);
     expect(alphaFindings(pd)).toEqual([{ id: "R-01", status: "New" }]);
+  });
+
+  // A plain Approve of the batch leaves the point open, decided by nobody; what
+  // the person says about it as they approve is recorded on the batch's one
+  // approval row as they said it.
+  test.each([
+    { said: "Approve", named: [] as string[], status: "Left open" },
+    { said: "Approve, I'm fine with R-01", named: ["--accept-finding", "R-01"], status: "Accepted risk" },
+    {
+      said: "Approve, R-01 does not apply, retry is out of scope", named: ["--reject-finding", "R-01=retry is out of scope"],
+      status: "Rejected: retry is out of scope",
+    },
+  ])("approving a batch with $said records $status on its one approval row", ({ said, named, status }) => {
+    const pd = fixture();
+    openFinding(pd);
+    converge(pd);
+    human(pd, said);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-checkpoint", "--user-input", "Approve", ...named]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(gates(pd)).toHaveLength(1);
+    expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status }]]);
   });
 
   test("a misspelled finding flag on a batch is refused with no row, and the retry approves with no new question", () => {
@@ -1316,6 +1356,35 @@ if (invalid.ok) throw new Error("invalid manifest unexpectedly accepted");
     }
   });
 
+  // #4072: a Unit of the batch whose review left a Major point open goes on with
+  // the rest, and the person reads which one and where, once, with that reply.
+  test("under Continue automatically, a point a Unit's review left open is one line kept for the reply", () => {
+    const pd = fixture(true);
+    openFinding(pd);
+    converge(pd);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-chat"]);
+    expect(approved.code, approved.out).toBe(0);
+    expect(gates(pd).map(dispositionsOf)).toEqual([[{ id: "R-01", status: "Approved autonomously" }]]);
+    expect(pendingPersonLines(pd, "t343-chat").lines).toEqual([
+      oneLine(pd, { stage: STAGE, unit: "alpha" }, "1 major point", ["R-01 (major: Retry is not covered)"], 1),
+    ]);
+  });
+
+  test("a point left open in a batch built side by side: its row says a document changed only once one did", () => {
+    const pd = fixture(true);
+    openFinding(pd);
+    converge(pd);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-chat"]);
+    expect(approved.code, approved.out).toBe(0);
+    const row = statusRow(pd, { stage: STAGE, unit: "alpha" }, "1 major", ["R-01 (major: Retry is not covered)"], 1);
+    expect(pointRows(tool(pd, "utility", ["status"]).out)).toEqual([row]);
+    const plan = join(seededRecordDir(pd), "construction", "alpha", STAGE, "code-generation-plan.md");
+    writeFileSync(plan, `${readFileSync(plan, "utf-8")}\nRetry once.\n`, "utf-8");
+    expect(pointRows(tool(pd, "utility", ["status"]).out)).toEqual([rowSince(row, "its documents were")]);
+  });
+
   test("later unrelated source and native batches do not reopen an approved batch", () => {
     const pd = fixture(true);
     converge(pd);
@@ -1382,6 +1451,53 @@ if (invalid.ok) throw new Error("invalid manifest unexpectedly accepted");
     rmSync(join(other, ".git"), { recursive: true, force: true });
     expect(resolveSwarmCheckpoint(other, 1, BATCH).ready).toBe(false);
     expect(() => approveSwarmCheckpoint(other, 1, BATCH)).toThrow("not ready");
+  });
+
+  // The batch's own approval says a Unit is finished only in the run it was
+  // given in: reopened since, as a fix can do, the Unit is being built again,
+  // and neither status nor a new chat may say it went on.
+  const OPEN_ROW = "Points open:    Code Generation for alpha, 1 major: R-01 (major: Retry is not covered)";
+  function finishedOverAPoint(): { pd: string; approve(): void; status(): string; newChat(session: string): string[] } {
+    const pd = fixture(true);
+    const approve = (): void => {
+      converge(pd);
+      const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+        "--session", "t343-chat"]);
+      expect(approved.code, approved.out).toBe(0);
+    };
+    openFinding(pd);
+    approve();
+    return {
+      pd, approve,
+      status: () => tool(pd, "utility", ["status"]).out,
+      newChat: (session) => {
+        appendAuditEntry("SESSION_STARTED", { Session: session, Source: "startup" }, pd);
+        keepLeftOpenLineAtPickUp(pd, session);
+        return pendingPersonLines(pd, session).lines;
+      },
+    };
+  }
+
+  test("a point left open in a batch, and that Unit reopened for the fix: its row and its line go while it is built again", () => {
+    const { pd, status, newChat } = finishedOverAPoint();
+    expect(status()).toContain(OPEN_ROW);
+    const reopened = tool(pd, "jump", ["reopen", "--target", STAGE, "--stages", STAGE, "--units", "alpha"]);
+    expect(reopened.code, reopened.out).toBe(0);
+    expect(status()).not.toContain("Points open:");
+    expect(newChat("01995000-7a11-7000-8000-000000004343")).toEqual([]);
+  });
+
+  test("a point left open in a batch the person sends back: its row and its line go, and come back where the point is still open once the batch is approved again", () => {
+    const { pd, approve, status, newChat } = finishedOverAPoint();
+    human(pd, "Request Changes");
+    rejectSwarmCheckpoint(pd, 1, BATCH, "Request Changes", "Cover the retry", "t343-checkpoint");
+    expect(status()).not.toContain("Points open:");
+    expect(newChat("01995000-7a11-7000-8000-000000004344")).toEqual([]);
+    approve();
+    expect(status()).toContain(OPEN_ROW);
+    expect(newChat("01995000-7a11-7000-8000-000000004345")).toEqual([
+      oneLine(pd, { stage: STAGE, unit: "alpha" }, "1 major point", ["R-01 (major: Retry is not covered)"], 1),
+    ]);
   });
 });
 

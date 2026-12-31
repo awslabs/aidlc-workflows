@@ -1619,7 +1619,7 @@ describe("t294 provider diagnostics", () => {
     const reset = answer("trust", "--reset");
     expect(reset).toContain(`Cleared the trust answer in ${file}. To undo: `);
     expect(reset).toContain("config trust --acknowledge --yes");
-    // --acknowledge records a review, so a record without one gets no undo.
+    // Only a recorded acknowledgement can be recorded again, so a record without one gets no undo.
     const dataFile = join(project, ".claude", "tools", "data", "harness.json");
     for (const trust of [{ schemaVersion: 1, reviewed: false }, { schemaVersion: 1 }]) {
       writeFileSync(dataFile, `${JSON.stringify({ ...JSON.parse(readFileSync(dataFile, "utf-8")), trust }, null, 2)}\n`);
@@ -2382,6 +2382,36 @@ describe("t294 trust diagnostics", () => {
       const project = temp(`aidlc-t294-trust-native-${harness}-`);
       cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
       expect(await trustRows(project, harness)).toEqual([{ pass: true, label: NATIVE_TRUST_READY }]);
+    });
+  }
+
+  // Claude Code reads past a byte order mark in its settings, so the row does too.
+  test("claude: native trust passes with a byte order mark in settings.json", async () => {
+    const project = temp("aidlc-t294-trust-bom-claude-");
+    cpSync(join(DIST_RELEASE, "claude"), project, { recursive: true });
+    const settings = join(project, ".claude", "settings.json");
+    writeFileSync(settings, `\uFEFF${readFileSync(settings, "utf-8")}`);
+    expect(await trustRows(project, "claude")).toEqual([{ pass: true, label: NATIVE_TRUST_READY }]);
+  });
+
+  // Kiro CLI refuses an agent JSON file that starts with the mark, and Codex such
+  // a hooks.json, so the row must not count what the file holds. Kiro's two
+  // `.kiro.hook` files stay plain here, so its hooks still count.
+  for (const [harness, folder, marked, hooks] of [
+    ["kiro", ".kiro/agents", /\.json$/, "present"],
+    ["codex", ".codex", /^hooks\.json$/, "missing"],
+  ] as const) {
+    test(`${harness}: native trust counts nothing from a ${folder} JSON file that starts with a byte order mark`, async () => {
+      const project = temp(`aidlc-t294-trust-bom-${harness}-`);
+      cpSync(join(DIST_RELEASE, harness), project, { recursive: true });
+      for (const name of readdirSync(join(project, folder)).filter((entry) => marked.test(entry))) {
+        const file = join(project, folder, name);
+        writeFileSync(file, `\uFEFF${readFileSync(file, "utf-8")}`);
+      }
+      expect(await trustRows(project, harness)).toEqual([{
+        pass: false,
+        label: `Native command trust is incomplete: 0 Bun-shaped entries, native hooks ${hooks}, native permission/trust missing`,
+      }]);
     });
   }
 
@@ -5538,6 +5568,56 @@ describe("t294 config diagnostics CLI", () => {
     );
   }, 60_000);
 
+  test("Claude refresh replaces native hook rows a record from before per-hook entries wrote, retired ones included", () => {
+    const project = install("claude");
+    const env = runtimeEnv();
+    const settingsPath = join(project, ".claude", "settings.json");
+    const settings = JSON.parse(readFileSync(settingsPath, "utf-8"));
+    const members = ["state-transition-guard", "reviewer-scope", "review-freeze", "plan-approval-guard"];
+    settings.hooks.PreToolUse = settings.hooks.PreToolUse.filter(
+      (group: { hooks: Array<{ command: string }> }) =>
+        !group.hooks.some((hook) => hook.command === "aidlc engine hook guard-tool-call"),
+    );
+    settings.hooks.PreToolUse.push(
+      {
+        matcher: "Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit|LS|Glob|Grep|Bash",
+        hooks: members.slice(0, 3).map((name) => ({ type: "command", command: `aidlc engine hook ${name}` })),
+      },
+      {
+        matcher: "Edit|MultiEdit|Write|NotebookEdit|Bash|Task|Agent",
+        hooks: [{ type: "command", command: "aidlc engine hook plan-approval-guard" }],
+      },
+    );
+    const manifestPath = join(project, ".claude", "tools", "data", "aidlc-manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
+    const entries = manifest.entries[".claude/settings.json"];
+    for (const key of Object.keys(entries)) {
+      if (key === "hooksAidlc" || key.startsWith("hooksAidlc:")) delete entries[key];
+    }
+    entries.hooks = sha256Bytes(canonical(settings.hooks));
+    const projectGroup = { matcher: "Bash", hooks: [{ type: "command", command: "echo team-hook" }] };
+    settings.hooks.PreToolUse.push(projectGroup);
+    writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`);
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+    for (let refresh = 0; refresh < 2; refresh++) {
+      const refreshed = run([
+        "config", "--project-dir", project,
+        "--from", join(DIST_RELEASE, "claude"), "--harness", "claude", "--yes",
+      ], project, env);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(refreshed.stdout).not.toContain(
+        "restored the AI-DLC hook registrations in .claude/settings.json",
+      );
+      const after = JSON.parse(readFileSync(settingsPath, "utf-8"));
+      const commands = (after.hooks.PreToolUse as Array<{ hooks: Array<{ command: string }> }>)
+        .flatMap((group) => group.hooks.map((hook) => hook.command));
+      expect(commands.filter((command) => command === "aidlc engine hook guard-tool-call")).toHaveLength(1);
+      for (const name of members) expect(commands).not.toContain(`aidlc engine hook ${name}`);
+      expect(after.hooks.PreToolUse).toContainEqual(projectGroup);
+    }
+  }, 60_000);
+
   test("Claude refresh retires attributable manifestless hooks and preserves project hooks", () => {
     const project = install("claude");
     const env = runtimeEnv();
@@ -7661,6 +7741,79 @@ process.exit(0);
     expect(merged.mcpServers["second"]).toEqual({ command: "second-server" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The kiro harness ships no mcp.json, and Kiro IDE and Kiro CLI v3 read the
+  // project's: a switch takes out AI-DLC's servers and leaves the person's (#4647).
+  test("a switch from Kiro CLI to Kiro keeps the person's MCP servers, and the switch back merges the defaults in again", () => {
+    type Mcp = { mcpServers: Record<string, Record<string, unknown>>; note?: string };
+    const shipped = (JSON.parse(
+      readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "settings", "mcp.json"), "utf-8"),
+    ) as Mcp).mcpServers;
+    const team = { command: "uvx", args: ["team-octane-mcp@latest"] };
+    const project = temp("aidlc-t294-kiro-switch-mcp-");
+    mkdirSync(join(project, ".git"));
+    mkdirSync(join(project, ".kiro", "settings"), { recursive: true });
+    const mcpPath = join(project, ".kiro", "settings", "mcp.json");
+    const servers = () => (JSON.parse(readFileSync(mcpPath, "utf-8")) as Mcp).mcpServers;
+    const write = (value: Mcp) => writeFileSync(mcpPath, `${JSON.stringify(value, null, 2)}\n`);
+    const to = (harness: "kiro" | "kiro-v2", ...more: string[]) => {
+      const source = join(DIST_RELEASE, harness === "kiro" ? "kiro-ide" : "kiro");
+      const result = run(["config", "--project-dir", project, "--from", source, "--harness", harness, "--yes", ...more], project);
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+
+    // A team file that was there first.
+    write({ mcpServers: { "team-octane": team } });
+    to("kiro-v2");
+    expect(servers()).toEqual({ "team-octane": team, ...shipped });
+    const before = readFileSync(mcpPath, "utf-8");
+    expect(to("kiro", "--dry-run")).not.toContain("settings/mcp.json");
+    expect(readFileSync(mcpPath, "utf-8")).toBe(before);
+    expect(to("kiro")).not.toContain("settings/mcp.json");
+    expect(servers()).toEqual({ "team-octane": team });
+    // From here on the file is the project's: a refresh leaves its bytes alone.
+    const kept = readFileSync(mcpPath, "utf-8");
+    to("kiro");
+    expect(readFileSync(mcpPath, "utf-8")).toBe(kept);
+    to("kiro-v2");
+    expect(servers()).toEqual({ "team-octane": team, ...shipped });
+
+    // A server added after setup, and a default the person turned on, stop
+    // nothing and stay; the other top-level keys stay with them.
+    const context7 = { ...shipped["context7"], disabled: false };
+    write({ note: "ours", mcpServers: { ...servers(), context7, later: { command: "later-server" } } });
+    to("kiro");
+    expect(JSON.parse(readFileSync(mcpPath, "utf-8"))).toEqual({
+      note: "ours",
+      mcpServers: { "team-octane": team, context7, later: { command: "later-server" } },
+    });
+
+    // --force takes AI-DLC's own changed servers too, never the person's.
+    to("kiro-v2");
+    const again = servers();
+    write({ mcpServers: { ...again, "aws-mcp": { ...again["aws-mcp"], disabled: false } } });
+    to("kiro", "--force");
+    expect(servers()).toEqual({ "team-octane": team, context7, later: { command: "later-server" } });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("a switch from Kiro CLI to Kiro still removes an mcp.json that holds only AI-DLC's servers", () => {
+    const project = install("kiro");
+    const mcpPath = join(project, ".kiro", "settings", "mcp.json");
+    const args = ["config", "--project-dir", project, "--from", join(DIST_RELEASE, "kiro-ide"), "--harness", "kiro", "--yes"];
+    const shipped = readFileSync(mcpPath, "utf-8");
+    // A file that is not JSON is the person's to repair: the switch stops on it.
+    writeFileSync(mcpPath, "{ broken");
+    const refused = run(args, project);
+    expect(refused.status).toBe(4);
+    expect(refused.stdout + refused.stderr).toContain(".kiro/settings/mcp.json (removed upstream but locally modified)");
+    expect(readFileSync(mcpPath, "utf-8")).toBe("{ broken");
+    writeFileSync(mcpPath, shipped);
+    const switched = run(args, project);
+    expect(switched.status, switched.stdout + switched.stderr).toBe(0);
+    expect(switched.stdout).toContain(".kiro/settings/mcp.json");
+    expect(existsSync(mcpPath)).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("Kiro CLI setup keeps an mcp.json the project already had", () => {
     const project = temp("aidlc-t294-kiro-own-mcp-");
     mkdirSync(join(project, ".git"));
@@ -7702,7 +7855,7 @@ process.exit(0);
     // Each specialist keeps its own tools and allowedTools, with the grants given.
     const specialists = readdirSync(join(DIST_RELEASE, "kiro", ".kiro", "agents"))
       .filter((file) => /^aidlc-.+-agent\.json$/.test(file));
-    expect(specialists).toHaveLength(14);
+    expect(specialists).toHaveLength(15);
     const specialistGrants = (root: string, grants: string[], file?: string) => {
       for (const name of file ? [file] : specialists) {
         const shipped = JSON.parse(readFileSync(join(DIST_RELEASE, "kiro", ".kiro", "agents", name), "utf-8")) as Agent;
@@ -8131,7 +8284,7 @@ process.exit(0);
     expect(runtimeHuman.stdout).not.toContain(runtimeFiles[5]);
     expect(runtimeHuman.stdout).toContain(
       `... and ${runtimeFiles.length - 5} more ` +
-        "(bun .claude/tools/aidlc.ts config runtime --show --json lists all)",
+        `(${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config runtime --show --json")} lists all)`,
     );
 
     const dataPath = join(project, ".claude", "tools", "data", "harness.json");
@@ -8222,6 +8375,35 @@ process.exit(0);
       .toBeNull();
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
+  // The command shows a trust status and file names, never an allowlist, and a chat words the choice from this help.
+  test("acknowledging trust records that the status was seen, and no line of it claims a review", () => {
+    const project = install("claude");
+    const trust = (...args: string[]) => {
+      const result = run(["config", "trust", "--project-dir", project, ...args], project, runtimeEnv());
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const line = (output: string, start: string) => output.split("\n").find((each) => each.startsWith(start));
+    const help = trust("--help");
+    const before = trust("--show");
+    const reply = trust("--acknowledge", "--yes");
+    expect([
+      help.split("\n")[0],
+      line(help, "  --acknowledge"),
+      line(before, "  Trust acknowledged"),
+      line(reply, "  Trust  "),
+      line(trust("--show"), "  Trust acknowledged"),
+    ]).toEqual([
+      "Check host trust and record that you have seen its status",
+      "  --acknowledge   Record that you have seen the trust status; no trust setting or permission changes",
+      "  Trust acknowledged: not recorded",
+      "  Trust        recorded your acknowledgement",
+      "  Trust acknowledged: yes",
+    ]);
+    // The record keeps its shape: every release refuses a trust record with another key.
+    expect(readConfigDiagnosticRecords(join(project, ".claude")).trust).toEqual({ schemaVersion: 1, reviewed: true });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("trust human show compacts its unbounded file list while JSON stays complete", () => {
     const project = install("kiro");
     const json = run([
@@ -8249,7 +8431,7 @@ process.exit(0);
     expect(human.stdout).not.toContain(files[5]);
     expect(human.stdout).toContain(
       `... and ${files.length - 5} more ` +
-        "(bun .kiro/tools/aidlc.ts config trust --show --json lists all)",
+        `(${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config trust --show --json")} lists all)`,
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 

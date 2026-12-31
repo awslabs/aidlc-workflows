@@ -2,6 +2,7 @@
 // covers: file:core/tools/aidlc-transaction.ts, file:scripts/package.ts, file:core/tools/aidlc-distribution.ts
 
 import {
+  NATIVE_COMPILE_TIMEOUT_MS,
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_PROCESS_CLEANUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -51,11 +52,15 @@ import {
   insertJsoncSetting,
   jsoncSettingValue,
   projectionFiles,
+  releaseBlocksCovering,
+  releaseBlocksPath,
   removeJsoncSetting,
+  rootBlockPath,
   sha256Bytes,
   unionBlocks,
   walkFiles,
 } from "../../core/tools/aidlc-distribution.ts";
+import { addRootBlocks } from "../../core/tools/aidlc-includes.ts";
 import {
   activeExecutablePath,
   commandPath,
@@ -149,7 +154,7 @@ const KIRO_RELEASES = [
 // What `--harness kiro --quiet` says first on a Kiro CLI (V2) project (t-kiro-typed-harness-names).
 const KIRO_NAME_NOTE_QUIET =
   "Warning: `--harness kiro` now means Kiro (Kiro IDE and Kiro CLI v3), so on a Kiro CLI (V2) project like this one it " +
-  "means switching .kiro to Kiro in place; to keep Kiro CLI (V2), run `bun .kiro/tools/aidlc.ts config --harness kiro-v2` instead.\n";
+  "means switching .kiro to Kiro in place; to keep Kiro CLI (V2), run `" + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness kiro-v2") + "` instead.\n";
 const NEXT_VERSION = (() => {
   const [major, minor, patch] = AIDLC_VERSION.split(".").map(Number);
   return `${major}.${minor}.${patch + 1}`;
@@ -1002,7 +1007,7 @@ describe("t243 project initialization", () => {
     expect(preview.status, preview.stdout + preview.stderr).toBe(0);
     expect(preview.stdout).toContain("(switches .kiro in place from kiro-v2 to kiro)");
     // The files go because the other row does not ship them, not because AI-DLC dropped them.
-    expect(preview.stdout).toContain("Will remove 18 files that kiro-v2 ships and kiro does not:");
+    expect(preview.stdout).toContain("Will remove 19 files that kiro-v2 ships and kiro does not:");
     expect(preview.stdout).not.toContain("no longer part of AI-DLC");
     expect(preview.stdout).toContain("conflict=0");
     const hookWarning =
@@ -2068,11 +2073,11 @@ describe("t243 project initialization", () => {
     ], project);
     expect(switched.status, switched.stdout + switched.stderr).toBe(0);
     expect(trust()).toBeUndefined();
-    const note = /The trust review recorded for kiro-v2 does not carry to kiro; once switched, review it again with `([^`]+)`\./.exec(
+    const note = /The trust acknowledgement recorded for kiro-v2 does not carry to kiro; once switched, record it again with `([^`]+)`\./.exec(
       switched.stdout,
     );
     expect(note?.[1]).toEndWith(" config trust --harness kiro");
-    // The command it names records the review as printed.
+    // The command it names records it as printed.
     const reviewed = runPrinted(`${note?.[1]} --acknowledge --yes`, project);
     expect(reviewed.status, reviewed.stdout + reviewed.stderr).toBe(0);
     expect(trust()).toEqual({ schemaVersion: 1, reviewed: true });
@@ -2571,6 +2576,79 @@ describe("t243 project initialization", () => {
     expect(initialized.stdout).toContain("managed block has no ownership baseline");
     expect(existsSync(join(project, ".claude"))).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A team commits .gitignore but not .kiro/, so a fresh clone holds Kiro's
+  // part with no Kiro install to own it (#4352). Adding Claude Code combines
+  // the two parts, with or without --force, and a later refresh keeps Kiro's
+  // lines while Kiro is still not installed there.
+  test("a fresh clone's .gitignore part from a harness that is not installed is combined, not refused", () => {
+    const shippedPart = (root: string): string =>
+      readFileSync(rootBlockPath(join(root, projectionFiles(root).descriptor.harnessDir), {
+        path: ".gitignore",
+        marker: "gitignore",
+        policy: "managed-block",
+      }), "utf-8");
+    const kiroPart = shippedPart(KIRO_IDE_RELEASE);
+    const combined = unionBlocks([
+      { distribution: "claude", text: shippedPart(CLAUDE_RELEASE) },
+      { distribution: "kiro-ide", text: kiroPart },
+    ]);
+    for (const extra of [[], ["--force"]]) {
+      const project = temp("aidlc-t243-fresh-clone-part-");
+      mkdirSync(join(project, ".git"));
+      writeFileSync(join(project, ".gitignore"), `mine.env\n\n# BEGIN AI-DLC:gitignore\n${kiroPart.trim()}\n# END AI-DLC:gitignore\n`);
+      const args = ["config", "--project-dir", project, "--from", CLAUDE_RELEASE, "--harness", "claude", "--mcp", "none"];
+      const added = run(INIT, [...args, ...extra], project);
+      expect(added.status, added.stdout + added.stderr).toBe(0);
+      const gitignore = readFileSync(join(project, ".gitignore"), "utf-8");
+      expect(gitignore).toBe(`mine.env\n\n# BEGIN AI-DLC:gitignore\n${combined}\n# END AI-DLC:gitignore\n`);
+      const record = JSON.parse(readFileSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"), "utf-8"));
+      expect(record.rootContributions[".gitignore"].combined).toEqual(["kiro-ide"]);
+
+      const refreshed = run(INIT, args, project);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(readFileSync(join(project, ".gitignore"), "utf-8")).toBe(gitignore);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("every release tree lists each harness's shipped .gitignore part", () => {
+    const harnesses = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"];
+    const parts = Object.fromEntries(harnesses.map((name) => {
+      const root = join(REPO_ROOT, "dist-release", name);
+      const harnessRoot = join(root, projectionFiles(root).descriptor.harnessDir);
+      return [name, readFileSync(join(harnessRoot, "tools", "data", "root-blocks", "gitignore"), "utf-8")];
+    }));
+    for (const channel of ["dist", "dist-release"]) {
+      for (const name of harnesses) {
+        const root = join(REPO_ROOT, channel, name);
+        const harnessRoot = join(root, projectionFiles(root).descriptor.harnessDir);
+        expect(JSON.parse(readFileSync(releaseBlocksPath(harnessRoot, "gitignore"), "utf-8"))).toEqual(parts);
+      }
+    }
+  });
+
+  test("only a part made of whole harness parts of the release is recognized", () => {
+    const release = {
+      alpha: "# AI-DLC: local working files\ncommon/\nalpha/\n",
+      beta: "# AI-DLC: local working files\ncommon/\nbeta/\n",
+      gamma: "# AI-DLC: local working files\ncommon/\n",
+    };
+    // Another harness's part, alone or combined, in any order and with notes.
+    expect(releaseBlocksCovering("# notes\nbeta/\ncommon/", release.alpha, release)).toEqual([
+      { distribution: "beta", text: release.beta },
+    ]);
+    expect(releaseBlocksCovering("common/\nalpha/\nbeta/", release.gamma, release)).toEqual([
+      { distribution: "alpha", text: release.alpha },
+      { distribution: "beta", text: release.beta },
+    ]);
+    // A part whose lines this harness ships already adds no harness.
+    expect(releaseBlocksCovering("common/", release.alpha, release)).toEqual([]);
+    // A line the person added, or one of a harness's lines removed, is not a
+    // release's part; neither is an empty one.
+    expect(releaseBlocksCovering("common/\nbeta/\nmine/", release.alpha, release)).toBeNull();
+    expect(releaseBlocksCovering("beta/", release.alpha, release)).toBeNull();
+    expect(releaseBlocksCovering("", release.alpha, release)).toBeNull();
+  });
 
   test("adding a harness is refused while an installed sibling has no readable projection descriptor, even with --force", () => {
     const project = temp("aidlc-t243-sibling-missing-descriptor-");
@@ -4079,7 +4157,7 @@ describe("t243 project initialization", () => {
     expect(moved.status, moved.stdout + moved.stderr).toBe(0);
     expect(moved.stdout).toContain(`Updated. Your open work (default/${dirName}) carries on.`);
     expect(moved.stdout).toMatch(new RegExp(`To go back: get \\S*aidlc-copy-runtime-${AIDLC_VERSION.replaceAll(".", "\\.")}\\.tar\\.gz and its \\.sha256 into one folder, then run `));
-    expect(moved.stdout).toContain("then run `bun .claude/tools/aidlc.ts config --from <that file> --yes`.");
+    expect(moved.stdout).toContain("then run `" + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --from <that file> --yes") + "`.");
     expect(moved.stdout).not.toContain("--pin");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -4205,7 +4283,7 @@ describe("t243 project initialization", () => {
       `Kiro CLI (.kiro) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: get `,
     );
     expect(payload.data.changes?.[1]).toEndWith(
-      "and its .sha256 into one folder, then run `bun .claude/tools/aidlc.ts config --harness kiro-v2 --from <that file>`.",
+      "and its .sha256 into one folder, then run `" + withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness kiro-v2 --from <that file>") + "`.",
     );
     expect(JSON.parse(
       readFileSync(join(project, ".claude", "tools", "data", "aidlc-stamp.json"), "utf-8"),
@@ -4316,7 +4394,7 @@ describe("t243 project initialization", () => {
     expect(moved.status, moved.stdout + moved.stderr).toBe(0);
     expect(moved.stdout).toContain(
       `Kiro CLI (.kiro) is still on ${AIDLC_VERSION}. To bring it to ${NEXT_VERSION}: ` +
-        `\`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}\`.`,
+        `\`${withCopyLaunchOptions(`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}`)}\`.`,
     );
     const caughtUp = run(join(".claude", "tools", "aidlc.ts"), ["config", "--harness", "kiro-v2", "--from", next], project, env);
     expect(caughtUp.status, caughtUp.stdout + caughtUp.stderr).toBe(0);
@@ -4329,7 +4407,7 @@ describe("t243 project initialization", () => {
     expect(back.status, back.stdout + back.stderr).toBe(0);
     expect(back.stdout).toContain(`Claude Code (.claude) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: get `);
     expect(back.stdout).toContain(
-      "and its .sha256 into one folder, then run `bun .kiro/tools/aidlc.ts config --harness claude --from <that file>`.",
+      "and its .sha256 into one folder, then run `" + withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude --from <that file>") + "`.",
     );
 
     // When the plain command takes that release, it is the one named. A copied
@@ -4338,7 +4416,7 @@ describe("t243 project initialization", () => {
     const plain = run(INIT, ["config", "--project-dir", project, "--from", KIRO_RELEASES[0], "--harness", "kiro-v2", "--yes"], project, runtimeEnv);
     expect(plain.status, plain.stdout + plain.stderr).toBe(0);
     expect(plain.stdout).toContain(
-      `Claude Code (.claude) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: \`bun .kiro/tools/aidlc.ts config --harness claude\`.`,
+      `Claude Code (.claude) is on ${NEXT_VERSION}. To bring it to ${AIDLC_VERSION}: \`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude")}\`.`,
     );
     // This tree's own tool is the native one, and natively a plain refresh
     // never takes down a tree a newer release set up: it says so instead.
@@ -4353,16 +4431,16 @@ describe("t243 project initialization", () => {
     const unrecorded = run(INIT, ["config", "--project-dir", project, "--from", next, "--harness", "claude", "--yes"], project, env);
     expect(unrecorded.status, unrecorded.stdout + unrecorded.stderr).toBe(0);
     expect(unrecorded.stdout).toContain(
-      `To bring it to ${NEXT_VERSION}: \`bun .claude/tools/aidlc.ts config --harness kiro-v2 --download\`, then ` +
-        `\`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}\`.`,
+      `To bring it to ${NEXT_VERSION}: \`${withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness kiro-v2 --download")}\`, then ` +
+        `\`${withCopyLaunchOptions(`bun .claude/tools/aidlc.ts config --harness kiro-v2 --from ${quoteCommandArgument(next)}`)}\`.`,
     );
     // The same goes for the plain command.
     rmSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"));
     const plainUnrecorded = run(INIT, ["config", "--project-dir", project, "--from", KIRO_RELEASES[0], "--harness", "kiro-v2", "--yes"], project, runtimeEnv);
     expect(plainUnrecorded.status, plainUnrecorded.stdout + plainUnrecorded.stderr).toBe(0);
     expect(plainUnrecorded.stdout).toContain(
-      `To bring it to ${AIDLC_VERSION}: \`bun .kiro/tools/aidlc.ts config --harness claude --download\`, then ` +
-        "`bun .kiro/tools/aidlc.ts config --harness claude`.",
+      `To bring it to ${AIDLC_VERSION}: \`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude --download")}\`, then ` +
+        `\`${withCopyLaunchOptions("bun .kiro/tools/aidlc.ts config --harness claude")}\`.`,
     );
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -4640,7 +4718,7 @@ describe("t243 project initialization", () => {
     const MIRROR = "https://user:tok@mirror.example/releases";
     // A copy of Bun under the name aidlc stands in for the compiled executable.
     const channels = [
-      { name: "copied", tool: BUN, from: ["--from", CLAUDE_RELEASE], named: ["bun", ".claude/tools/aidlc.ts", "config", "--from", CLAUDE_RELEASE, "--force"] },
+      { name: "copied", tool: BUN, from: ["--from", CLAUDE_RELEASE], named: [...withCopyLaunchOptions("bun .claude/tools/aidlc.ts").split(" "), "config", "--from", CLAUDE_RELEASE, "--force"] },
       { name: "native", tool: launcher, from: [], named: ["aidlc", "config", "--force"] },
       { name: "mirror", tool: launcher, from: ["--download", "--release-base-url", MIRROR], named: ["aidlc", "config", "--download", "--force"] },
     ];
@@ -7674,6 +7752,100 @@ describe("t243 release lifecycle", () => {
     }
   });
 
+  // Kiro IDE hands its hooks a cwd with a lower-case drive letter (`c:\...`)
+  // while `config --pin` registered `C:\...`; a drive letter is never
+  // case-sensitive on Windows, so either spelling finds the one registration.
+  test.skipIf(process.platform !== "win32")("a pin registered under one drive-letter case dispatches from the other", () => {
+    const machine = temp("aidlc-t243-pin-drive-machine-");
+    const project = temp("aidlc-t243-pin-drive-project-");
+    mkdirSync(join(project, ".git"));
+    const env = {
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+    };
+    expect(run(LIFECYCLE, [
+      "versions", "install", NEXT_VERSION, "--from", fixtureReleaseBytes(NEXT_VERSION),
+    ], project, env).status).toBe(0);
+    const upper = project[0].toUpperCase() + project.slice(1);
+    const lower = project[0].toLowerCase() + project.slice(1);
+    const pinned = run(INIT, ["config", "--pin", NEXT_VERSION, "--project-dir", lower], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    const pinsPath = join(machine, "pins.json");
+    const keys = () => Object.keys(JSON.parse(readFileSync(pinsPath, "utf-8")) as Record<string, string>);
+    expect(keys().every((key) => /^[A-Z]:/.test(key))).toBe(true);
+
+    const saved = {
+      root: process.env.AIDLC_INSTALL_ROOT,
+      bin: process.env.AIDLC_BIN_DIR,
+    };
+    process.env.AIDLC_INSTALL_ROOT = machine;
+    process.env.AIDLC_BIN_DIR = join(machine, "bin");
+    const runsNext = {
+      kind: "execute",
+      executable: join(machine, "versions", NEXT_VERSION, INSTALLED_EXECUTABLE),
+      version: NEXT_VERSION,
+    } as const;
+    try {
+      for (const key of [upper, lower]) {
+        writeFileSync(pinsPath, `${JSON.stringify({ [key]: NEXT_VERSION }, null, 2)}\n`);
+        for (const dir of [upper, lower]) {
+          expect(resolvePinnedDispatch(["engine", "status", "--project-dir", dir])).toEqual(runsNext);
+        }
+      }
+      // Both spellings already present are one registration, rewritten as one.
+      writeFileSync(pinsPath, `${JSON.stringify({ [upper]: NEXT_VERSION, [lower]: NEXT_VERSION }, null, 2)}\n`);
+      expect(resolvePinnedDispatch(["engine", "status", "--project-dir", lower])).toEqual(runsNext);
+      expect(run(INIT, ["config", "--pin", NEXT_VERSION, "--project-dir", lower], project, env).status).toBe(0);
+      expect(keys()).toHaveLength(1);
+    } finally {
+      if (saved.root === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+      else process.env.AIDLC_INSTALL_ROOT = saved.root;
+      if (saved.bin === undefined) delete process.env.AIDLC_BIN_DIR;
+      else process.env.AIDLC_BIN_DIR = saved.bin;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // An older pinned release still looks for its registration by the spelling of
+  // the folder it is started in, so on Windows the launcher starts it with the
+  // drive letter `config --pin` registers. Elsewhere it hands on its own folder.
+  test("a pinned release starts in the launcher's folder: the drive letter upper-cased on Windows, no byte changed elsewhere", () => {
+    const machine = temp("aidlc-t243-pin-cwd-machine-");
+    // Off Windows a name may begin like a drive; it is no drive there.
+    const project = join(temp("aidlc-t243-pin-cwd-project-"), process.platform === "win32" ? "shop" : "c:shop");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const seen = join(machine, "started-in.txt");
+    const source = join(machine, "started-in.ts");
+    writeFileSync(source, 'require("node:fs").writeFileSync(process.env.AIDLC_T243_STARTED_IN, process.cwd());\n');
+    const binary = join(machine, INSTALLED_EXECUTABLE);
+    const built = spawnSync(BUN, ["build", "--compile", source, "--outfile", binary], {
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_COMPILE_TIMEOUT_MS),
+    });
+    expect(built.status, built.stdout + built.stderr).toBe(0);
+    const release = temp("aidlc-t243-pin-cwd-release-");
+    writeReleaseFixture({ root: release, repoRoot: REPO_ROOT, version: NEXT_VERSION, binaryFrom: binary, distributions: ["claude"] });
+    const env = {
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_T243_STARTED_IN: seen,
+      // The folder the launcher is started in names the project, as in a Kiro IDE hook.
+      AIDLC_PROJECT_DIR: "",
+      CLAUDE_PROJECT_DIR: "",
+      KIRO_PROJECT_DIR: "",
+    };
+    const pinned = run(INIT, ["config", "--pin", NEXT_VERSION, "--from", release, "--project-dir", project], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    const spellings = process.platform === "win32"
+      ? [project[0].toUpperCase() + project.slice(1), project[0].toLowerCase() + project.slice(1)]
+      : [project];
+    for (const folder of spellings) {
+      rmSync(seen, { force: true });
+      const started = run(DISPATCHER, ["engine", "status"], folder, env);
+      expect(started.status, started.stdout + started.stderr).toBe(0);
+      expect(readFileSync(seen, "utf-8"), folder).toBe(spellings[0]);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("fresh-clone pins require target and registry reconciliation before dispatch", () => {
     const release = fixtureReleaseBytes(NEXT_VERSION);
     const machine = temp("aidlc-t243-pin-reconcile-machine-");
@@ -9372,7 +9544,7 @@ describe("t243 projection channel", () => {
         copyFiles.filter((path) => /\.(md|mdc|json|toml|hook|ts)$/.test(path)))).join("\n");
       const releaseText = (await projectionTexts(release,
         walkFiles(release).filter((path) => /\.(md|mdc|json|toml|hook|ts)$/.test(path)))).join("\n");
-      expect(copyText).toContain(withCopyLaunchOptions(`bun ${manifest.harnessDir}/tools/aidlc.ts`));
+      expect(copyText).toContain(withCopyLaunchOptions(`bun ${manifest.harnessDir}/tools/aidlc.ts`, harness));
       expect(releaseText).not.toMatch(
         new RegExp(`\\bbun\\s+[^\\n]*${manifest.harnessDir.replace(".", "\\.")}/(?:tools|hooks)/aidlc`),
       );
@@ -9399,8 +9571,14 @@ describe("t243 projection channel", () => {
   });
 
   test("legacy signature inventory covers every shipped unmarked root variant", () => {
+    // The same part on every harness that ships one: the one 2.12.0 shipped, then this release's own.
+    const gitattributes = [
+      "sha256:ca91269f1b3ad2b7c6ba5b615caa1b49b052aa2f049051362734b41e07a39d79",
+      "sha256:25f15759273db216a38110f80bdfb1ea33348a08af527f2128f8ae1d721a80c4",
+    ];
     const expected: Record<string, Record<string, string[]>> = {
       claude: {
+        ".gitattributes": gitattributes,
         ".gitignore": [
           "sha256:3da36b2d01551aeae2e366caa08be8cce0dbc9110e252445dcaa4e758e24a0b6",
           "sha256:4f1cd2e930bd37d2f5d715a06ea3fa1e2d39479fc662f0f0562116376132114b",
@@ -9418,6 +9596,7 @@ describe("t243 projection channel", () => {
         ],
       },
       codex: {
+        ".gitattributes": gitattributes,
         ".gitignore": [
           "sha256:f919e4bac1790bd1a371d371af473ccbc644f3bb80e4569d190c9364fad771b3",
           "sha256:d2569b56aef154c3c04766ed3263947a2d8026c99546a3006775526641951db9",
@@ -9454,6 +9633,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
       },
       kiro: {
@@ -9489,6 +9669,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
       },
       "kiro-ide": {
@@ -9525,9 +9706,11 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
       },
       cursor: {
+        ".gitattributes": gitattributes,
         ".gitignore": [
           "sha256:b4bf7694361e76aae9feabc5d985d09afb7863cf8458b0c9aaa73f20a589582f",
           "sha256:a87496436cb23f303dee533322bd0896e981e14be1a7abd18e76aa5e113be02c",
@@ -9548,12 +9731,14 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
         "install.ts": [
           "sha256:338e1d36257108ce908eb42992e87e5df7cf96003a45e04a72189e4d79110aba",
         ],
       },
       opencode: {
+        ".gitattributes": gitattributes,
         ".gitignore": [
           "sha256:d2569b56aef154c3c04766ed3263947a2d8026c99546a3006775526641951db9",
           "sha256:ced6459be00ce352fe298e1ff07759933fa2ebf07a9151ef2f1af995579f7afd",
@@ -9574,6 +9759,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
         "opencode.json": [
           "sha256:3be60b2be72b7a423fdaa90fd7d0d9d19613875c05ad5f1a2b6e20fcb54cd1e5",
@@ -9583,6 +9769,7 @@ describe("t243 projection channel", () => {
         ],
       },
       copilot: {
+        ".gitattributes": gitattributes,
         ".gitignore": [
           "sha256:f52e6097d36c2e5bc199a2529469a4c6e7c507f7960f94a0b2b46f9aeee60e56",
           "sha256:1a25bf94915b9f1c67136cfb36f5c82c03c6f6540deddd2af9e760e0f93069df",
@@ -9623,6 +9810,9 @@ describe("t243 projection channel", () => {
           "sha256:a885fe6b7137ba16e0c24ce168b30ef5c780fe9991fc2d6bdff10cc15ad83c05",
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
           "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
+          "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
+          "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
+          "sha256:3bf3e12954deda2f0bcfb279cad005d2b8403098a77c7a32f5c19bb6d7a1f9ef",
         ],
       },
     };
@@ -10210,17 +10400,24 @@ describe("t243 a pinned release is checked once per session", () => {
   });
 });
 
-// AI-DLC's .gitattributes part marks its record of each piece of work as
-// generated for GitHub's and GitLab's request diffs. It goes first in the
-// person's own file, so a line of theirs below it wins, and every byte of
-// theirs stays as it was; a file config cannot merge into is left as it is
-// without stopping config. Like .gitignore and AGENTS.md it is one of AI-DLC's
-// own files where AI-DLC counts the project's source. Kiro ships no part.
+// AI-DLC's .gitattributes part marks the documents of each piece of work as
+// generated for GitHub's and GitLab's request diffs, and leaves its audit
+// trail, the list of work, a build's row and its state file as the code is, so
+// a reviewer reads them in full. It goes first in the person's own file, so a
+// line of theirs below it wins, and every byte of theirs stays as it was; a
+// file config cannot merge into is left as it is without stopping config. Like
+// .gitignore and AGENTS.md it is one of AI-DLC's own files where AI-DLC counts
+// the project's source. Kiro ships no part.
 describe("t243 AI-DLC's .gitattributes part", () => {
   const PART = [
     "# BEGIN AI-DLC:gitattributes",
-    "# AI-DLC: marks its record of each piece of work as generated, which GitHub and GitLab fold in request diffs; a line of yours below this part wins",
+    "# AI-DLC: with these lines, GitHub and GitLab fold each piece of work's documents in pull and merge requests and leave open its audit trail, the list of work and where each piece stands, so a reviewer reads what was approved and decided; a line of yours below this part wins",
     "aidlc/spaces/*/intents/** linguist-generated gitlab-generated",
+    "aidlc/spaces/*/intents/audit/** -linguist-generated -gitlab-generated",
+    "aidlc/spaces/*/intents/*/audit/** -linguist-generated -gitlab-generated",
+    "aidlc/spaces/*/intents/intents.json -linguist-generated -gitlab-generated",
+    "aidlc/spaces/*/intents/*/aidlc-intent.json -linguist-generated -gitlab-generated",
+    "aidlc/spaces/*/intents/*/aidlc-state.md -linguist-generated -gitlab-generated",
     "# END AI-DLC:gitattributes",
   ];
   const part = (nl = "\n"): string => `${PART.join(nl)}${nl}`;
@@ -10229,7 +10426,16 @@ describe("t243 AI-DLC's .gitattributes part", () => {
     const result = spawnSync("git", args, { cwd, encoding: "utf-8" });
     expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
   }
-  const RECORD = "aidlc/spaces/default/intents/260101-work/audit/a.md";
+  // What folds: the documents of each piece of work, its specs and plans.
+  const DOCUMENT = "aidlc/spaces/default/intents/260101-work/inception/requirements/requirements.md";
+  const PLAN = "aidlc/spaces/default/intents/260101-work/construction/plans/code-generation-plan.md";
+  // What a reviewer reads in full: the audit trail (each piece of work's and the space's own), the list of work, a
+  // build's own row in it, and the file that says where a piece of work stands.
+  const TRAIL = "aidlc/spaces/default/intents/260101-work/audit/a.md";
+  const SPACE_TRAIL = "aidlc/spaces/default/intents/audit/host-clone.md";
+  const LIST = "aidlc/spaces/default/intents/intents.json";
+  const ROW = "aidlc/spaces/default/intents/260101-work/aidlc-intent.json";
+  const STATE = "aidlc/spaces/default/intents/260101-work/aidlc-state.md";
   const RULES = "aidlc/spaces/default/memory/team.md";
   const KIRO_RELEASE = join(REPO_ROOT, "dist-release", "kiro");
   function gitProject(prefix: string): string {
@@ -10264,13 +10470,13 @@ describe("t243 AI-DLC's .gitattributes part", () => {
     return earlier;
   }
 
-  test("a project without one gets the four lines: the record reads as generated, the rules and the code do not", () => {
+  test("a project without one gets AI-DLC's part: each piece of work's documents read as generated, its audit trail, the list of work, a build's row and its state file do not, nor do the rules and the code", () => {
     const project = gitProject("aidlc-t243-ga-new-");
     configure(project);
     expect(attributes(project)).toBe(part());
-    expect(attr(project, RECORD)).toBe(both(RECORD, "set"));
-    expect(attr(project, RULES)).toBe(both(RULES, "unspecified"));
-    expect(attr(project, "src/app.ts")).toBe(both("src/app.ts", "unspecified"));
+    for (const path of [DOCUMENT, PLAN]) expect(attr(project, path)).toBe(both(path, "set"));
+    for (const path of [TRAIL, SPACE_TRAIL, LIST, ROW, STATE]) expect(attr(project, path)).toBe(both(path, "unset"));
+    for (const path of [RULES, "src/app.ts", "src/intents.json"]) expect(attr(project, path)).toBe(both(path, "unspecified"));
     const again = run(INIT, ["config", "--project-dir", project, "--from", CLAUDE_RELEASE, "--harness", "claude", "--mcp", "none", "--dry-run", "--json"], project);
     const actions = (JSON.parse(again.stdout.trim().split("\n").at(-1) ?? "{}") as { data: { actions: Array<{ path: string; action: string }> } }).data.actions;
     expect(actions).toContainEqual({ path: ".gitattributes", action: "preserve" });
@@ -10285,10 +10491,45 @@ describe("t243 AI-DLC's .gitattributes part", () => {
       writeFileSync(join(project, ".gitattributes"), theirs);
       configure(project);
       expect(attributes(project), name).toBe(expected);
-      expect(attr(project, RECORD), name).toBe(both(RECORD, "unset"));
+      expect(attr(project, DOCUMENT), name).toBe(both(DOCUMENT, "unset"));
       configure(project);
       expect(attributes(project), name).toBe(expected);
     }
+  });
+
+  test("a line of the team's below AI-DLC's part that folds the audit trail again wins over it", () => {
+    const theirs = "aidlc/spaces/*/intents/*/audit/** linguist-generated gitlab-generated\n";
+    const project = gitProject("aidlc-t243-ga-folded-");
+    writeFileSync(join(project, ".gitattributes"), theirs);
+    configure(project);
+    expect(attributes(project)).toBe(`${part()}\n${theirs}`);
+    expect(attr(project, TRAIL)).toBe(both(TRAIL, "set"));
+    expect(attr(project, STATE)).toBe(both(STATE, "unset"));
+  });
+
+  // Written out, so a wrong hash for it in a manifest fails here.
+  const PART_2_12_0 = [
+    "# BEGIN AI-DLC:gitattributes",
+    "# AI-DLC: marks its record of each piece of work as generated, which GitHub and GitLab fold in request diffs; a line of yours below this part wins",
+    "aidlc/spaces/*/intents/** linguist-generated gitlab-generated",
+    "# END AI-DLC:gitattributes",
+    "",
+  ].join("\n");
+
+  test("the part 2.12.0 shipped is brought up to date where AI-DLC has no record of writing it: by config, and at the next session start in a copy config never ran in", () => {
+    for (const [name, theirs] of [["alone", ""], ["above a line of theirs", "\n*.png binary\n"]] as const) {
+      const project = gitProject("aidlc-t243-ga-earlier-");
+      writeFileSync(join(project, ".gitattributes"), `${PART_2_12_0}${theirs}`);
+      configure(project);
+      expect(attributes(project), name).toBe(`${part()}${theirs}`);
+      expect(attr(project, TRAIL), name).toBe(both(TRAIL, "unset"));
+    }
+    const copy = gitProject("aidlc-t243-ga-earlier-copy-");
+    cpSync(join(CLAUDE_RELEASE, ".claude"), join(copy, ".claude"), { recursive: true });
+    expect(existsSync(join(copy, ".claude", "tools", "data", "aidlc-manifest.json"))).toBe(false);
+    writeFileSync(join(copy, ".gitattributes"), PART_2_12_0);
+    expect(addRootBlocks(copy)).toContain(".gitattributes");
+    expect(attributes(copy)).toBe(part());
   });
 
   test("a .gitattributes config cannot merge into is left as it is and config goes on; --force rewrites an edited part", () => {
@@ -10357,11 +10598,13 @@ describe("t243 AI-DLC's .gitattributes part", () => {
     );
   });
 
-  test("the getting-started commit and push give the host a record that reads as generated in its own copy", () => {
+  test("the getting-started commit and push give the host the same reading in its own copy: the documents folded, the audit trail open", () => {
     const project = gitProject("aidlc-t243-ga-host-");
     configure(project);
-    mkdirSync(join(project, dirname(RECORD)), { recursive: true });
-    writeFileSync(join(project, RECORD), "# Audit\n");
+    for (const path of [DOCUMENT, TRAIL]) {
+      mkdirSync(join(project, dirname(path)), { recursive: true });
+      writeFileSync(join(project, path), "# Notes\n");
+    }
     git(project, ["config", "user.name", "lead"]);
     git(project, ["config", "user.email", "lead@example.test"]);
     const listed = [".claude", "aidlc", ".gitattributes", ".gitignore", ".mcp.json", "aidlc.settings.json"]
@@ -10375,7 +10618,8 @@ describe("t243 AI-DLC's .gitattributes part", () => {
     // The host's own copy is a clone of it: check-attr --source on a bare repository needs git 2.40 or later.
     const copy = temp("aidlc-t243-ga-copy-");
     git(copy, ["clone", "-q", host, "."]);
-    expect(attr(copy, RECORD)).toBe(both(RECORD, "set"));
+    expect(attr(copy, DOCUMENT)).toBe(both(DOCUMENT, "set"));
+    expect(attr(copy, TRAIL)).toBe(both(TRAIL, "unset"));
     expect(attr(copy, RULES)).toBe(both(RULES, "unspecified"));
   });
 

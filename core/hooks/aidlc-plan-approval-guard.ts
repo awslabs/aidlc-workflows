@@ -111,6 +111,9 @@ import {
   ENGINE_TEXT_DIRS,
   REQUEST_TEXT_DIRS,
   errorMessage,
+  fenceSwitchSentence,
+  findStageBySlug,
+  freshReviewReceipts,
   getField,
   GUARD_RECOVERY_ASK_TYPE,
   loadScopeMapping,
@@ -118,6 +121,7 @@ import {
   nextLineFlags,
   normalizeStageName,
   parseCheckboxes,
+  parseLiteralShellInvocation,
   parseStateStageSuffixes,
   PLAN_APPROVAL_ASK_TYPE,
   guardStandAsideSpeaks,
@@ -129,10 +133,12 @@ import {
   writeHookStatusFile,
   isClaudeCodeHookInput,
   isoTimestamp,
+  isTeamUnitOwnership,
   CEREMONY_ENV,
   mainCheckoutChangeAllowed,
   mainCheckoutChangeRefusal,
   mainCheckoutPathKey,
+  memoryStrictHoldsGuardPolicy,
   personAskedSinceGate,
   plansNamePath,
   readActiveDirectiveMarker,
@@ -155,6 +161,7 @@ import {
   selectedRecordIsFinished,
   stateDigest,
   stateFilePath,
+  stateFilePathForSelection,
   owedJumpBack,
   worktreesDir,
   writeGuardAgentContext,
@@ -167,6 +174,7 @@ import {
   takeActiveDirectiveReleaseHeld,
   recordGuardBlockedRow,
   unitCompletedReceipts,
+  validateLiveUnitScope,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
 import {
@@ -200,6 +208,7 @@ import {
   codeGenerationStepOnRecord,
   type CodeGenerationTarget,
   evaluateCodeGenerationApproval,
+  parkedByThePerson,
   parkedWhereItStands,
   planReviewAppendix,
   briefHandedAtStart,
@@ -1202,11 +1211,27 @@ function besideTheBuild(projectDir: string, mutation: MutationIntent, planPaths:
   return mutation.targets.every((candidate) => isPlanWaitSideWrite(projectDir, candidate, paths));
 }
 
+// Whether a review of the target waits for its verdict; false where that cannot
+// be read, so the build starts as ever. Asked last, since it walks the record.
+// `sourceState: null`: the answer needs no walk of the project's source.
+// `reviewClass`: any but `none` reads the same requests, and with reviews off for
+// the work the person may still ask for one, so the work's own is not asked.
+function reviewWaits(projectDir: string, state: string, unit: string | null): boolean {
+  try {
+    const stage = findStageBySlug(GUARDED_STAGE);
+    return !!stage?.reviewer &&
+      freshReviewReceipts(projectDir, state, stage, { reviewClass: "adversarial", sourceState: null }).awaitingVerdict?.has(unit ?? "") === true;
+  } catch {
+    return false;
+  }
+}
+
 // While the engine's Plan Approval question is open and the person has replied,
 // a file-tool write of exactly one of the asked plans' own plan or test
 // instructions (planApprovalReplyEditableFiles), reached through no symlink and
 // not hard-linked to another file, carries out what they asked with their
-// answer. The approval they give then covers the plan as it stands.
+// answer. Their answer approves no plan changed after they sent it: `next` asks
+// about the changed one.
 function isRepliedPlanFileTarget(projectDir: string, target: string, editable: string[]): boolean {
   try {
     const projectLexical = resolve(projectDir);
@@ -1852,6 +1877,18 @@ function installedEngineArgs(
   return route ? ["engine", route, ...toolArgs] : null;
 }
 
+// The team's own checkout works `unit` itself: team work, and no Unit claim of
+// its own keeps it to another Unit (validateLiveUnitScope owns where a Unit's
+// work runs).
+function teamCheckoutWorksUnit(projectDir: string, state: string, unit: string): boolean {
+  if (!isTeamUnitOwnership(state)) return false;
+  try {
+    return validateLiveUnitScope(projectDir, unit) === null;
+  } catch {
+    return false;
+  }
+}
+
 function isSelectedGuardRestartContinuation(
   projectDir: string,
   cwd: string,
@@ -1861,8 +1898,11 @@ function isSelectedGuardRestartContinuation(
 ): boolean {
   const continuation = parseGuardRestartContinuationCommand(command, { harnessDir: harnessDir() });
   // The source spelling names a script: it must be the installed tool itself,
-  // and a copy launch's config file the install's own.
-  const words = command.split(" ");
+  // and a copy launch's config file the install's own. The words as a shell
+  // reads them, so Copilot's tree's config argument in double quotes is the
+  // same word; a line that reader gives up on (an unquoted backslash, as an
+  // agent on Windows may type) is read as it always was.
+  const words = parseLiteralShellInvocation(command)?.argv ?? command.split(" ");
   const options = bunLaunchOptionWords(words, 1);
   const script = words[1 + options] ?? "";
   if (
@@ -1900,8 +1940,16 @@ function isSelectedGuardRestartContinuation(
   const current = getField(state, "Current Stage");
   const targetIndex = graph.findIndex((stage) => stage.slug === target);
   const currentIndex = graph.findIndex((stage) => stage.slug === current);
+  const block = continuation.direction === "reopen" ? unitMajorConstructionStageSlugs(continuation.scope, state, true) : [];
+  const claimed = continuation.direction === "reopen" ? readApplicableTeamUnitScopeStamp(projectDir, state)?.unit : undefined;
+  // The team's own checkout keeps Current Stage on the first of a Unit's stages
+  // while its walk takes the Unit through them, so a reopen of a later one is
+  // that Unit's own step there, not a move ahead.
+  const worksUnit = continuation.direction === "reopen" && claimed === undefined &&
+    typeof marker.unit === "string" && teamCheckoutWorksUnit(projectDir, state, marker.unit);
   if (
-    targetIndex < 0 || currentIndex < 0 || targetIndex > currentIndex ||
+    targetIndex < 0 || currentIndex < 0 ||
+    (targetIndex > currentIndex && !(worksUnit && block.includes(current ?? ""))) ||
     graph[targetIndex].phase === "initialization"
   ) return false;
   const checkboxes = parseCheckboxes(state);
@@ -1911,16 +1959,16 @@ function isSelectedGuardRestartContinuation(
     (parseStateStageSuffixes(state).get(target) ?? scope.stages[target]) !== "EXECUTE"
   ) return false;
 
-  // A checkout scoped to a team Unit restarts the Unit's step with the Unit's
-  // own reopen, the one jump it makes: for the Unit the question was about,
-  // which is this checkout's, over the stage and every later per-Unit stage.
+  // A checkout scoped to a team Unit, and the team's own checkout that works
+  // that Unit itself, restart the Unit's step with the Unit's own reopen, the
+  // one jump either makes for it: for the Unit the question was about, over the
+  // stage and every later per-Unit stage.
   if (continuation.direction === "reopen") {
-    const block = unitMajorConstructionStageSlugs(continuation.scope, state, true);
-    const claimed = readApplicableTeamUnitScopeStamp(projectDir, state)?.unit;
+    const unit = claimed ?? (worksUnit ? marker.unit : undefined);
     return marker.unit !== undefined &&
       continuation.unit === marker.unit &&
-      claimed !== undefined &&
-      claimedCheckoutReopens(claimed, block, target, marker.unit) &&
+      unit !== undefined &&
+      claimedCheckoutReopens(unit, block, target, marker.unit) &&
       continuation.stages?.join(",") === block.slice(block.indexOf(target)).join(",");
   }
 
@@ -1960,13 +2008,15 @@ const NO_ENGINE_CONTEXT: EngineCommandContext = { jumpAdmitted: () => false };
 // `jump reopen` it prints for a unit-major walk: one Unit's (with `--unit`,
 // that Unit's only), every reached Unit's after `--every-unit`, and the
 // person's change (`--via change`) only after `--change`. A picked restart's own `next` is not (its claim carries the
-// pick, and the settle keeps the question only for its exact print); a
+// pick, and the settle keeps the question only for its exact `jump execute`
+// print), but for the one Unit's own reopen of that stage its print named; a
 // `next --stage` carrying anything else, a stage that is no identifier, and a
 // step with no settled claim (a compaction, a status sync) fall to the wait.
 // At its Code Generation recovery question, a restart the question offers runs
 // only as the person's pick of it (isSelectedGuardRestartContinuation), bound
-// to the state it was picked at (its `jump execute`, or in a checkout that
-// claimed a Unit that Unit's own `jump reopen`); the solo walk's Unit reopen
+// to the state it was picked at (its `jump execute`, or on team work, in a
+// checkout that claimed a Unit or the team's own checkout that works it, that
+// Unit's own `jump reopen`); the solo walk's Unit reopen
 // it offers (reopen-unit-step) has no pick path, so it stays refused while this
 // question is the published step, picked or not; and right after they
 // picked one of its choices exactly (the hook's record on the current step)
@@ -1990,12 +2040,16 @@ function lastStepAdmitsPersonsMoves(projectDir: string, jump: JumpCommand, finis
       const attempt = current?.active_attempt;
       // The same exception's other case: the jump a settled print named as its
       // own step (noteNamedJump), run as named on the state it was named on, is
-      // the agent carrying that print out.
+      // the agent carrying that print out. After a claim that carried the
+      // person's picked restart (GitHub Copilot's), only one Unit's own reopen
+      // of the stage its `next --stage` named: that print is their pick.
       if (
         attempt?.status === "settled" && current?.kind === "print" &&
         attempt.named_jump_sha256 === jumpClaimSha256(jump.args) &&
         attempt.named_jump_state_sha256 === stateDigest(state) &&
-        attempt.guard_recovery_selection_sha256 === undefined
+        (attempt.guard_recovery_selection_sha256 === undefined ||
+          (jump.verb === "reopen" && jump.via !== "change" && jump.target !== undefined &&
+            jump.units?.split(",").length === 1 && attempt.command_sha256 === nextStageClaimSha256(jump.target)))
       ) return true;
       const target = jump.target;
       // The `next --stage` forms that print this reopen: for one Unit, plain
@@ -2535,9 +2589,10 @@ async function mutationIntent(
 // with what each file was just before, so the pick can say what changed and
 // how to undo it; otherwise, while the work this chat takes part in is before
 // Code Generation at a stage that writes only AI-DLC's records, kept with that
-// work for its next approval to say (aidlc-before-pick.ts). It reads the
-// targets this guard reads and refuses nothing; a failure keeps nothing, and
-// the write goes unnamed.
+// work for its next approval to say (aidlc-before-pick.ts), unless the person
+// paused that work themselves: what it writes for them then is theirs. It reads
+// the targets this guard reads and refuses nothing; a failure keeps nothing,
+// and the write goes unnamed.
 async function keepWriteBeforePick(
   parsed: ClaudeCodeHookInput,
   workflow: ReturnType<typeof enterHookWorkflow>,
@@ -2553,6 +2608,9 @@ async function keepWriteBeforePick(
       ? { intent: selection.intent, space: selection.space, stage: workBeforeCodeGeneration(projectDir, selection) }
       : null;
     if (question === null && !work?.stage) return;
+    if (question === null && parkedByThePerson(readFileSync(stateFilePathForSelection(projectDir, selection), "utf-8"))) {
+      return;
+    }
     const cwd = typeof parsed.cwd === "string" ? parsed.cwd : projectDir;
     const { targets } = await mutationIntent(
       projectDir, toolName, parsed.tool_input, cwd, parsed.aidlc_shell === "powershell",
@@ -2821,6 +2879,15 @@ async function evaluate(
   // work (its heartbeat is above) and the install check, which is no fence,
   // held it; of the fence only the developer dispatch meets it.
   if (standAside && !guardedDispatch) return 0;
+  // A shell line whose writes cannot be seen and that names no code: no file, or
+  // only files outside the project and a stage's own records (a review file).
+  // While a review of the target waits it goes through and is recorded as ever,
+  // and starts no build: a person may have a changed plan reviewed before it is
+  // built, and what the reviewer runs is no build. A start made for it opens the
+  // plan's ticks under the review. Not `unreadShell` below, which words a
+  // refusal: that one leaves out AI-DLC's own command and any line that names a
+  // file outside the build's own record folder.
+  let unseenShell = false;
   let blockedMutation: {
     target: string;
     unit: string | null;
@@ -2949,6 +3016,12 @@ async function evaluate(
   // The step a held jump's wait lets it through after (jumpIsPersonsMove), for
   // the refusal to name in place of `next`.
   let jumpWayOn: EngineInvocation | null = null;
+  // A write on the person's own park held by the team's locked strict: where
+  // its refusal would send the agent to `next` (no build step on record), it
+  // names the lock instead, never the `next` that would undo their park; a
+  // refusal naming the person's own step or an error keeps its words.
+  let lockedPark = false;
+  let noBuildStep = false;
   try {
     const statePath = stateFilePath(projectDir);
     if (!existsSync(statePath)) return 0; // no workflow - fail open
@@ -3011,6 +3084,8 @@ async function evaluate(
             opaqueShell: true,
             shellCommand: `unknown mutation-capable tool: ${toolName}`,
           };
+    unseenShell = toolName === "Bash" && mutation.opaqueShell &&
+      mutation.targets.every((target) => isOutsideProject(projectDir, target) || isStageRecordOutput(projectDir, target));
     judgedNext = mutation.ownNext ?? null;
     if (!guardedDispatch && mutation.targets.length === 0 && !mutation.opaqueShell) {
       return 0;
@@ -3109,14 +3184,22 @@ async function evaluate(
         judgedStep = { projectDir, marker: activeDirective };
       }
     }
-    // Work parked where it stands is not being built: as while its plan waits,
-    // only the build waits for the resume (the developer, the files its plans
-    // name, AI-DLC's own commands the admission holds), and what else the
-    // person asks for in the project runs, under every Guard Policy.
-    if (
-      !guardedDispatch && knownMutationTool && parkedWhereItStands(state) &&
-      besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))
-    ) return 0;
+    // Work parked where it stands is not being built: only the build waits for
+    // the resume (the developer and AI-DLC's own commands the admission holds),
+    // under every Guard Policy. A park the person asked for is theirs, so what
+    // else they ask for runs, the files its plans name included, as at a stage
+    // that is not Code Generation; a line naming AI-DLC that the guard cannot
+    // read keeps its verdict, as on finished work. A strict Guard Policy the
+    // team locked in memory outranks that request (Prior judgement): their park
+    // then lets through what any park does. Any other park holds the files its
+    // plans name too, as while its plan waits.
+    if (!guardedDispatch && knownMutationTool && parkedWhereItStands(state)) {
+      if (parkedByThePerson(state) && !mutation.engineRefused && !mutation.hidesEngine) {
+        if (!memoryStrictHoldsGuardPolicy(projectDir, state)) return 0;
+        lockedPark = true;
+      }
+      if (besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))) return 0;
+    }
     rulesArriving = codeGenerationRulesArrivingReason(activeDirective, projectDir);
     // A pass on the person's turn leaves its row: the call, and their message and words.
     const askedChange = (turn: AuditShardEvent, why: Record<string, string>): void => {
@@ -3179,6 +3262,7 @@ async function evaluate(
         authorityFailure = TEAMS_WAIT_ASKED;
       } else {
         authorityFailure = NO_CURRENT_DIRECTIVE;
+        noBuildStep = true;
       }
       verdict = { block: true, mentioned: [] };
     } else if (rulesArriving !== null) {
@@ -3324,6 +3408,7 @@ async function evaluate(
         };
       } else if (activeDirective.kind !== "run-stage" && setAside === null) {
         authorityFailure = staleOr(activeDirective, NO_CURRENT_DIRECTIVE);
+        noBuildStep = true;
         standing = planStanding(projectDir, activeDirective);
         verdict = { block: true, mentioned: [] };
       } else {
@@ -3380,6 +3465,7 @@ async function evaluate(
   } catch (e) {
     recordHookDrop(projectDir, HOOK_NAME, errorMessage(e));
     authorityFailure = `its plan's approval could not be checked: ${errorMessage(e).replace(/\.+$/, "")}`;
+    noBuildStep = false;
     verdict = { block: true, mentioned: [] };
   }
   // No refusal names a switch. `guard.plan-approval off` is plan approval off
@@ -3447,10 +3533,10 @@ async function evaluate(
       } else if (blockedMutation === null) {
         const state = readFileSync(stateFilePath(projectDir), "utf-8");
         const marker = readActiveDirectiveMarker(projectDir, state);
-        if (marker?.version === 2 && marker.kind === "run-stage") {
-          changeNotices.push(...beginCodeGeneration(projectDir, { unit: marker.unit?.trim() || null }));
-        } else if (setAside !== null) {
-          changeNotices.push(...beginCodeGeneration(projectDir, { unit: setAside.unit?.trim() || null }, {}, setAside));
+        const onRecord = marker?.version === 2 && marker.kind === "run-stage";
+        const unit = (onRecord ? marker : setAside)?.unit?.trim() || null;
+        if ((onRecord || setAside !== null) && !(unseenShell && reviewWaits(projectDir, state, unit))) {
+          changeNotices.push(...beginCodeGeneration(projectDir, { unit }, {}, onRecord ? undefined : setAside ?? undefined));
         }
       }
     } catch (e) {
@@ -3533,9 +3619,12 @@ async function evaluate(
       // approval still needs source provenance before execution. Reuse the
       // locked start transaction even when edited content made the verdict fail.
       // This hook emits its own stand-aside row below, so begin only reports drift.
+      // A batch of Units that is out starts as ever: its reviews are its worktrees' own.
+      const startsNothing = unseenShell && selected.length === 1 &&
+        reviewWaits(projectDir, state ?? "", selected[0].target.unit);
       let printed = 0;
       try {
-        for (const notice of beginCodeGenerationBatch(
+        for (const notice of startsNothing ? [] : beginCodeGenerationBatch(
           projectDir, selected.map(({ target }) => target), { recordContinuation: false }, issued,
         )) {
           process.stdout.write(`${notice}\n`);
@@ -3547,8 +3636,9 @@ async function evaluate(
         return refuseProvenanceFailure(errorMessage(e));
       }
       sayOwnReleaseHeld(printed > 0 || guardStandAsideSpeaks(gate));
-      // The row is written once the build has started (the start just held and
-      // released the same lock), so it never claims a pass that did not happen.
+      // The row is written once the build has started, where the call starts it
+      // (the start just held and released the same lock), so it never claims a
+      // pass that did not happen.
       // It is this fence's account of what it let through, not approval
       // evidence: a ledger that cannot take it never refuses the person's
       // lowered fence. The line says it was not recorded, and the doctor lists it.
@@ -3571,7 +3661,7 @@ async function evaluate(
     }
   }
 
-  process.stderr.write(`${refusalProse(null)}\n`);
+  process.stderr.write(`${lockedPark && noBuildStep ? fenceSwitchSentence(projectDir, "plan-approval", state) : refusalProse(null)}\n`);
   recordGuardBlockedRow(projectDir, {
     eventType: "PLAN_APPROVAL_BLOCKED",
     hook: HOOK_NAME,

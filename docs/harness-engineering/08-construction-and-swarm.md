@@ -85,7 +85,7 @@ Checkpoint policy requires solo ownership, an actual non-empty Unit DAG, and
 an included source-producing per-unit stage. Design-only and no-Unit work keep
 their existing stage flow. Under skeleton-on, plan the first DAG Unit as the
 smallest working integrated slice. It completes all applicable per-unit design stages and Code
-Generation, passes a real end-to-end check, and receives human skeleton approval
+Generation, runs a real end-to-end check, and receives human skeleton approval
 before later Units start, even with stage-major selected. A first design-stage
 review alone is not a working skeleton. The planned marker in `bolt-plan.md`
 does not reorder the actual DAG.
@@ -141,7 +141,15 @@ and complete the human decision/answer/setter flow before any `verify`, then
 re-run `next`.
 Otherwise run `bolt checkpoint --action verify --unit <unit> --kind <unit|skeleton>`;
 it executes the recorded, human-authorized command, not text selected at verify
-time. Approve only current verified evidence and show "Verified with
+time. Approve only current verified evidence, unless the check ran to its end and
+the person says to approve the Unit (or skeleton) as it is: then run `verify`
+again with `--over-failed-check --message <id>`, `<id>` the message they said it
+in. When its result carries `check_not_passed` and `next_step`, the check still
+did not pass and their words are the approval: follow `next_step`, which names
+the `approve` to run at once without asking anything. Only a strict the team
+locks keeps the check required (see
+[`aidlc engine bolt checkpoint`](../guide/12-cli-commands.md#aidlc-engine-bolt-checkpoint-verify-and-approve-a-completed-unit)).
+For a passing check, show "Verified with
 `<full command>` (exit 0)" in the approval question, using the complete canonical
 `verification_command` from the tool output without abbreviation. A skeleton
 always needs the human; ordinary Units follow `human_required`.
@@ -233,12 +241,12 @@ required fenced `yaml` edge block lists every Unit with its `depends_on` list.
 The compiler reads that block into the `bolt_dag` node of `runtime-graph.json`.
 The node is present **only when** the edge block is well-formed and acyclic; an
 absent, malformed, or cyclic block omits the node entirely
-([Runtime Graph](../reference/13-runtime-graph.md), schema note at line 44). The
+(see [The Bolt/unit dependency DAG](../reference/13-runtime-graph.md#the-boltunit-dependency-dag-bolt_dag)). The
 `bolt_dag` node also carries `batches` — topological levels where every Unit's
 dependencies are satisfied by prior levels, so a batch's Units have no edge
 between them and can fan out together.
 
-The five **per-Unit** Construction stages each
+The six **per-Unit** Construction stages each
 declaring `for_each: unit-of-work` in its frontmatter:
 
 For human team ownership, delivery planning can combine
@@ -255,6 +263,7 @@ uses the checkpoint-enabled or legacy path selected by its recorded state.
 | `nfr-design` | once per Unit |
 | `infrastructure-design` | once per Unit |
 | `code-generation` | once per Unit |
+| `code-review` | once per Unit |
 
 For the four design stages the per-Unit coverage is further **kind-filtered**:
 each Unit's `kind` (tagged in the 2.7 edge block) selects, via the stage's
@@ -334,8 +343,8 @@ Two surfaces carry the signal:
   that encodes the acceptance criteria exists and is the file pointed at.
 
 Your harness contribution is making both real and meaningful. A check that always
-passes, or a spec that is empty, hands the swarm a rubber stamp. The
-`## Testing Posture` rule in `org.md` already combines the selected Test
+passes, or a spec that is empty, hands the swarm a rubber stamp. The Testing
+Contract AI-DLC gives Code Generation already combines the selected Test
 Strategy with additive per-scope floors (for example, `mvp`/`feature` add 80%
 coverage); authoring a stricter structured methodology/order at `team.md` is
 how you change execution cadence without discarding those floors.

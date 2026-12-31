@@ -395,6 +395,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(proj, ".claude", "tools", "aidlc-learned-date.ts"),
     );
     copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-nuget-packages.ts"),
+      join(proj, ".claude", "tools", "aidlc-nuget-packages.ts"),
+    );
+    copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-git-name.ts"),
       join(proj, ".claude", "tools", "aidlc-git-name.ts"),
     );
@@ -458,6 +462,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(AIDLC_SRC, "tools", "aidlc-command.ts"),
       join(proj, ".claude", "tools", "aidlc-command.ts"),
     );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-source-file-record.ts"),
+      join(proj, ".claude", "tools", "aidlc-source-file-record.ts"),
+    );
     // aidlc-lib.ts reads a plugin command leading a line with this.
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-plugin-commands.ts"),
@@ -486,6 +494,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-answer-mode.ts"),
       join(proj, ".claude", "tools", "aidlc-answer-mode.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-source-output-tree.ts"),
+      join(proj, ".claude", "tools", "aidlc-source-output-tree.ts"),
     );
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-audit.ts"),

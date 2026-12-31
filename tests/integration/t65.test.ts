@@ -1,6 +1,6 @@
 // covers: function:parseStageFrontmatter, function:emitStageFrontmatter, function:loadAgents
 //
-// t65 - end-to-end stage-file integrity across all 33 shipped stage .md files.
+// t65 - end-to-end stage-file integrity across all 34 shipped stage .md files.
 // Mechanism: none (pure functions over read-only on-disk stage files + the
 // generated stage-graph.json; zero CLI spawns, zero LLM, zero tokens).
 // Technique: aggregation-then-assert (one beforeAll walk, 22 example-based
@@ -173,12 +173,19 @@ beforeAll(() => {
     }
   }
 
-  // Consumer coverage: every consumes[].artifact has a producer.
+  // Consumer coverage: every consumes[].artifact has a producer. As in the
+  // engine's producersOf, an optional_produces entry is a producer too.
+  const producers = new Set(produces);
+  for (const p of parsed) {
+    if (Array.isArray(p.obj.optional_produces)) {
+      for (const name of p.obj.optional_produces as unknown[]) producers.add(name as string);
+    }
+  }
   const missingProducers: Aggregate["missingProducers"] = [];
   for (const p of parsed) {
     if (Array.isArray(p.obj.consumes)) {
       for (const c of p.obj.consumes as Array<Record<string, unknown>>) {
-        if (c && typeof c.artifact === "string" && !produces.has(c.artifact)) {
+        if (c && typeof c.artifact === "string" && !producers.has(c.artifact)) {
           missingProducers.push({ slug: p.slug, artifact: c.artifact });
         }
       }
@@ -204,6 +211,13 @@ beforeAll(() => {
       for (const a of p.obj.produces as string[]) {
         artifactToProducer.set(a, { slug: p.slug, phase: p.phase });
       }
+    }
+  }
+  // An artifact only some stage may write is still that stage's.
+  for (const p of parsed) {
+    if (!Array.isArray(p.obj.optional_produces)) continue;
+    for (const a of p.obj.optional_produces as string[]) {
+      if (!artifactToProducer.has(a)) artifactToProducer.set(a, { slug: p.slug, phase: p.phase });
     }
   }
   const crossPhaseGaps: Aggregate["crossPhaseGaps"] = [];
@@ -310,7 +324,7 @@ beforeAll(() => {
   const topoMatches = JSON.stringify(jsonOrder) === JSON.stringify(topoOrder);
 
   // Reserved-keys check.
-  const RESERVED = ["when", "on_failure", "blocks_on", "timeout", "retry"];
+  const RESERVED = ["on_failure", "blocks_on", "timeout", "retry"];
   const reservedHits: Aggregate["reservedHits"] = [];
   for (const p of parsed) {
     for (const k of RESERVED) {
@@ -386,9 +400,9 @@ beforeAll(() => {
 // Parse + schema validation
 // ============================================================
 describe("t65 parse + schema validation (in-process)", () => {
-  test("all 33 stage files parse via parseStageFrontmatter (total=33, no errors)", () => {
+  test("all 34 stage files parse via parseStageFrontmatter (total=34, no errors)", () => {
     expect(agg.parseErrors).toEqual([]);
-    expect(agg.totalParsed).toBe(33);
+    expect(agg.totalParsed).toBe(34);
   });
 
   test("non-init stages validate against schema with ctx.agents (no validate errors)", () => {
@@ -414,7 +428,7 @@ describe("t65 per-phase stage counts (in-process)", () => {
     ["initialization", 3],
     ["ideation", 7],
     ["inception", 9],
-    ["construction", 7],
+    ["construction", 8],
     ["operation", 7],
   ];
   for (const [phase, count] of expected) {
@@ -428,8 +442,8 @@ describe("t65 per-phase stage counts (in-process)", () => {
 // for_each + mode
 // ============================================================
 describe("t65 for_each + mode (in-process)", () => {
-  test("exactly 5 stages have for_each: unit-of-work, all in construction", () => {
-    expect(agg.forEachCount).toBe(5);
+  test("exactly 6 stages have for_each: unit-of-work, all in construction", () => {
+    expect(agg.forEachCount).toBe(6);
     expect(agg.forEachNonConstruction).toEqual([]);
     expect(agg.forEachValue).toEqual(["unit-of-work"]);
   });
@@ -510,11 +524,11 @@ describe("t65 shape guards (in-process)", () => {
     expect(agg.initNonEmpty).toEqual([]);
   });
 
-  test("no stage contains reserved keys (when, on_failure, blocks_on, timeout, retry)", () => {
+  test("no stage contains reserved keys (on_failure, blocks_on, timeout, retry)", () => {
     expect(agg.reservedHits).toEqual([]);
   });
 
-  test("round-trip (parse -> emit -> parse) deep-equals original for all 33 stages", () => {
+  test("round-trip (parse -> emit -> parse) deep-equals original for all 34 stages", () => {
     expect(agg.roundTripMismatches).toEqual([]);
   });
 

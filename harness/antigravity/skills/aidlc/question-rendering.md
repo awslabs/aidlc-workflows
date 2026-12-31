@@ -153,6 +153,10 @@ reviewer, learnings, or approval steps.
   name the round from `revision_cycle`; with `"next-revision"`, keep two options
   and add the note that it comes after one more revision. Never count the
   rounds yourself.
+- **Recommended options**: When a question has a recommended option, list it
+  FIRST and append "(Recommended)" to its label. For an ordinary stage
+  question, keep the choice labels and order from `log decision`. Explain any
+  recommendation in the conversation language beside the recommended option.
 - **Batching limits**: max 4 questions per `ask_question` call, max 4
   options per question, and **at least 2 options per question**. A question
   from the questions file with more options is asked as a numbered list

@@ -390,6 +390,7 @@ describe("scenario 6: when things go wrong", () => {
     const agent = new AgentStandIn(host, person, {
       units: ["reporting"],
       until: (d: Directive) => d.kind === "run-stage" && d.stage !== "functional-design",
+      lookAgain: false,
     });
     host.sessionStart("startup");
     person.say("/aidlc");
@@ -405,13 +406,13 @@ describe("scenario 6: when things go wrong", () => {
     expect(run(UNIT, ["amend", "refunds", "--input", requirements, "--answer", "approve", "--person-words", "yes, add it"], home.dir).status).toBe(0);
     fetchRecords(dana);
     const heard = agent.next();
-    expect(notices(heard)).toContain(
-      "Something Functional Design used changed after it finished. I'm carrying on with it as it is. Do you want me to redo Functional Design with the change?",
-    );
+    const redo = "lead changed the requirements after Functional Design used them. I'm keeping Functional Design as it is and " +
+      "carrying on. Do you want me to redo it with the new requirements?";
+    expect(notices(heard)).toContain(redo);
+    // Asked once: staleStageLine does not follow it.
+    expect(JSON.stringify(heard)).not.toContain("used changed after it finished");
     expect(heard.stage).toBe("nfr-requirements");
-    expect(notices(agent.next())).not.toContain(
-      "Something Functional Design used changed after it finished. I'm carrying on with it as it is. Do you want me to redo Functional Design with the change?",
-    );
+    expect(notices(agent.next())).not.toContain(redo);
 
     // refunds merges and is done: the early team is offered once to move onto main, and keeps its work.
     mergeOnHost(hosts["checkout-api"], "refunds", "squash");
@@ -424,5 +425,119 @@ describe("scenario 6: when things go wrong", () => {
     expect(String(move.question)).toStartWith("refunds is merged into main. Do you want me to move reporting onto main now?");
     expect(git(join(dana, "billing"), ["branch", "--show-current"])).toBe("reporting");
     expect(existsSync(join(buildRecord(dana, "data", "reporting"), "construction", "reporting", "functional-design"))).toBe(true);
+  });
+
+  // Functional Design was made with the text the lead then turned down: putting the approved text back in the copy
+  // changes nothing in that design, so the builder hears which stage it is, on every Guard Policy and once.
+  describe("a change turned down after the build went on with it", () => {
+    const requirements = "inception/requirements-analysis/requirements.md";
+    const THEIRS = "# Requirements\n\nFR1 refunds, partial amounts too.\n";
+    const PUT_BACK = "I put the approved requirements back in your copy. Ask me if you want your text back.";
+    const GENERAL = "used changed after it finished";
+    const made = (stage: string, strict: boolean) => `${stage} was made with your change to the requirements, and I've left it as it is. ` +
+      (strict ? "Do you want me to redo it with the approved ones?" : "Ask me if you want it redone with the approved ones.");
+
+    // refunds on Claude Code, alice's chat driven until it reaches a stage past `through`.
+    function building(strict: boolean) {
+      const t = refundsOnKiro();
+      if (strict) {
+        const state = join(t.record, "aidlc-state.md");
+        const set = readFileSync(state, "utf-8").replace(/^- \*\*Guard Policy\*\*: .*\n/m, "")
+          .replace(/^(## Runtime State)$/m, "$1\n- **Guard Policy**: strict (set by you)");
+        writeFileSync(state, set);
+      }
+      cpSync(join(REPO_ROOT, "dist", "claude"), t.alice, { recursive: true, force: false, errorOnExist: false });
+      const copy = join(t.record, ...requirements.split("/"));
+      const approved = readFileSync(copy, "utf-8");
+      const host = hostFor("claude", t.alice, GIT_ENV);
+      const person = new PersonScript(host);
+      let through = ["functional-design"];
+      const agent = new AgentStandIn(host, person, {
+        units: ["refunds"], until: (d: Directive) => d.kind === "run-stage" && !through.includes(String(d.stage)), lookAgain: false,
+      });
+      host.sessionStart("startup");
+      person.say("/aidlc");
+      return {
+        ...t, copy, approved, agent,
+        build(...stages: string[]) {
+          through = stages;
+          return agent.drive(agent.next());
+        },
+        propose() {
+          writeFileSync(copy, THEIRS);
+          expect(run(UNIT, ["propose", "--input", "requirements.md", "--person-words", "partial amounts"], t.alice).status).toBe(0);
+        },
+        turnedDown() {
+          fetchRecords(t.home.dir);
+          expect(next(t.home.dir).ask_type).toBe("unit-amend");
+          expect(run(UNIT, ["amend", "refunds", "--input", requirements, "--answer", "reject", "--person-words", "full refunds only"], t.home.dir).status).toBe(0);
+          fetchRecords(t.alice);
+          const heard = agent.next();
+          expect(readFileSync(copy, "utf-8")).toBe(approved);
+          expect(notices(heard)).toContain(PUT_BACK);
+          return heard;
+        },
+      };
+    }
+
+    for (const strict of [false, true]) {
+      const policy = strict ? "strict" : "off";
+      test(`Guard Policy ${policy}: the stage made with it is named once, with the way to have it redone`, () => {
+        const t = building(strict);
+        t.propose();
+        expect(t.build("functional-design").stage).toBe("nfr-requirements");
+        const heard = t.turnedDown();
+        expect(notices(heard).at(-1)).toBe(made("Functional Design", strict));
+        expect(JSON.stringify(heard)).not.toContain(GENERAL);
+        expect(heard.stage).toBe("nfr-requirements");
+        const later = t.agent.next();
+        expect(JSON.stringify(later)).not.toContain("was made with your change");
+        expect(JSON.stringify(later)).not.toContain(GENERAL);
+      });
+
+      test(`Guard Policy ${policy}: a stage that finished before their edit is not named`, () => {
+        const t = building(strict);
+        expect(t.build("functional-design").stage).toBe("nfr-requirements");
+        t.propose();
+        const heard = t.turnedDown();
+        expect(JSON.stringify(heard)).not.toContain("was made with your change");
+        expect(JSON.stringify(heard)).not.toContain(GENERAL);
+      });
+    }
+
+    test("two stages made with it: the first is named, and the next Unit stage goes on", () => {
+      const t = building(false);
+      t.propose();
+      expect(t.build("functional-design", "nfr-requirements").stage).toBe("nfr-design");
+      const heard = t.turnedDown();
+      const said = notices(heard);
+      expect(heard.stage).toBe("nfr-design");
+      expect(said.filter((line) => line.includes("was made with your change"))).toEqual([made("Functional Design", false)]);
+    });
+
+    test("pushed before the answer: what was pushed stays as it is, said as a fact", () => {
+      const t = building(false);
+      t.propose();
+      expect(t.build("functional-design").stage).toBe("nfr-requirements");
+      t.code();
+      expect(run(UNIT, ["push"], t.alice).status).toBe(0);
+      const said = notices(t.turnedDown());
+      expect(said).toContain("What you pushed for refunds stays as it is, built with your change.");
+      expect(said.join(" ")).not.toContain("was made with your change");
+    });
+
+    // Strict said its general line about that stage in this chat before: this one is still heard, and never both.
+    test("Guard Policy strict, the general line about that stage heard before in the chat: the stage is named all the same", () => {
+      const t = building(true);
+      t.propose();
+      expect(t.build("functional-design").stage).toBe("nfr-requirements");
+      // An edit they take back: behind for one step, and the chat hears the general line then.
+      writeFileSync(t.copy, `${THEIRS}FR2 in one currency.\n`);
+      expect(JSON.stringify(t.agent.next())).toContain(GENERAL);
+      writeFileSync(t.copy, THEIRS);
+      const heard = t.turnedDown();
+      expect(notices(heard)).toContain(made("Functional Design", true));
+      expect(JSON.stringify(heard)).not.toContain(GENERAL);
+    });
   });
 });

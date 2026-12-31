@@ -5,6 +5,7 @@
 // covers: function:recordProtectedHumanResponse, function:requireProtectedResponse
 // covers: function:consumeSharedDirectiveAsk, function:recordGuardRecoveryChoice
 // covers: function:openDecisionBlock, function:PROTECTED_RESPONSE_WORDS_MAX_CHARS
+// covers: function:offeredChoice, function:offeredChoiceLabel
 // covers: audit:QUESTION_REPLIED, file:hooks/aidlc-record-human-turn.ts
 //
 // The person drives (tools for determinism, the model for knowledge, the human
@@ -48,6 +49,7 @@ import {
   guardRecoveryFeedbackStatus,
   isNonAnswer,
   mintProtectedQuestion,
+  offeredChoice,
   openDecisionBlock,
   PROTECTED_RESPONSE_WORDS_MAX_CHARS,
   protectedTargetDigest,
@@ -231,6 +233,74 @@ describe("an exact pick is syntax, and only syntax", () => {
   });
 });
 
+// #4065: in a workflow in another language the agent shows the options
+// translated, and the person answers with the number or the label as shown.
+// The number names the option the question offered there, the English label
+// still does, and a reply that names no option, or two, is asked about again.
+describe("a choice named in any language, by its number as shown", () => {
+  const SUMMARY = ["Looks correct", "Request changes"];
+  test.each([
+    // English, as before.
+    ["Looks correct", "Looks correct", ""], ["looks correct.", "Looks correct", ""],
+    ["Request changes: rename the handler", "Request changes", "rename the handler"],
+    ["1. Looks correct", "Looks correct", ""], ["2", "Request changes", ""],
+    // A number with the same option's English label is that option.
+    ["2. Request changes", "Request changes", ""], ["2) Request changes: rename it", "Request changes", "rename it"],
+    ["**1. Looks correct (Recommended)**", "Looks correct", ""], ["1 Looks correct", "Looks correct", ""],
+    // The number alone, or with a stop or a bracket, in any language.
+    ["1", "Looks correct", ""], ["1.", "Looks correct", ""], ["(2)", "Request changes", ""], ["2)", "Request changes", ""],
+    // Full-width, as a number is typed in Chinese or Japanese.
+    ["1。", "Looks correct", ""], ["（2）", "Request changes", ""], ["１", "Looks correct", ""],
+    // A number then a colon: what follows is what to change, or the same option's English label first.
+    ["2: renomear o handler", "Request changes", "renomear o handler"],
+    ["2：ハンドラー名を変更", "Request changes", "ハンドラー名を変更"],
+    ["2: Request changes", "Request changes", ""], ["2: Request changes: rename it", "Request changes", "rename it"],
+  ] as const)("%s names %s", (details, choice, rest) => {
+    expect(offeredChoice(details, SUMMARY)).toEqual({ choice, rest });
+  });
+
+  test.each([
+    // The label alone, translated: the agent reads it and passes the label or the number.
+    "Está correto", "問題ありません", "Resumo confirmado pelo usuário",
+    // A number the question did not offer, or one followed by the other option's label.
+    "0", "3", "12 tests fail", "2. Looks correct", "1) Request changes: rename", "1: Request changes",
+    // Any other words after the number are not read, whatever their language: the
+    // agent reads the reply and passes "1", or "2: <what to change>".
+    "1. Está correto", "1。問題ありません", "1) Sieht korrekt aus", "1. Solicitar alterações", "1. Changes requested",
+    "2. Solicitar alterações", "2. Solicitar alterações: renomear o handler", "2. 修正を依頼：ハンドラー名を変更",
+    "1 test fails", "1 or 2", "1 ?", "1 - no, request changes",
+    // Only the number is read: no word before it.
+    "option 1", "opção 1",
+    // Letters were never shown in chat.
+    "A. Está correto", "", "   ",
+  ])("%s names no choice: the agent reads it, or asks them which they meant", (details) => {
+    expect(offeredChoice(details, SUMMARY)).toBeNull();
+  });
+
+  test("the same reply is decided the same in every language", () => {
+    const gate = ["Approve", "Request Changes"];
+    expect(offeredChoice("1. Changes requested", gate)).toBeNull();
+    expect(offeredChoice("1. Solicitar alterações", gate)).toBeNull();
+    expect(offeredChoice("option 1", gate)).toBeNull();
+    expect(offeredChoice("opção 1", gate)).toBeNull();
+  });
+
+  test("the order is the question's own: the same number names what that question shows there", () => {
+    expect(offeredChoice("1", ["Approve", "Request Changes"])?.choice).toBe("Approve");
+    expect(offeredChoice("2: renomear", ["Approve", "Request Changes"])).toEqual({ choice: "Request Changes", rest: "renomear" });
+    expect(offeredChoice("3.", ["Approve Plan", "Request Changes", "I'll edit the files"])?.choice)
+      .toBe("I'll edit the files");
+    // A label the conductor may name alone still has to be the option its number shows.
+    const plan = ["Approve Plan", "Request Changes", "I'll edit the files"];
+    const grouped = ["Approve all", "Request Changes", "I'll edit the files"];
+    const every = [...plan, ...grouped, "Review the plan"];
+    expect(offeredChoice("Approve Plan", grouped, every)?.choice).toBe("Approve Plan");
+    expect(offeredChoice("2. Approve Plan", grouped, every)).toBeNull();
+    expect(offeredChoice("2. Approve all", plan, every)).toBeNull();
+    expect(offeredChoice("3. Review the plan", plan, every)).toBeNull();
+  });
+});
+
 describe("the stage gate records the choice the agent read, with the person's words", () => {
   let proj: string;
   let slug: string;
@@ -257,6 +327,19 @@ describe("the stage gate records the choice the agent read, with the person's wo
     expect(readFileSync(seededStateFile(proj), "utf-8")).toBe(before);
     return refused;
   }
+
+  // #4065: an approval typed in the person's language, by its translated label
+  // or its number, approves; the agent reports the choice it read.
+  test.each([
+    ["Aprovar", "Approve"], ["1", "Approve"], ["1. Aprovar", "1. Aprovar"], ["承認します", "Approve"], ["Approve", "Approve"],
+  ])("%s at the gate approves, with their words on the record", (words, userInput) => {
+    says(proj, words);
+    const done = report(proj, ["--stage", slug, "--result", "approved", "--user-input", userInput]);
+    expect(done.kind, JSON.stringify(done)).toBe("done");
+    const approved = events(proj, "GATE_APPROVED");
+    expect(approved).toHaveLength(1);
+    expect(auditBlockField(approved[0].block, "Person Reply")).toBe(words);
+  });
 
   test("an approval with an instruction is recorded once, with their words, and no second question", () => {
     says(proj, "looks fine but rename the handler");
@@ -779,6 +862,77 @@ describe("the summary confirmation records the choice the agent read", () => {
     const r = answer("yep, that's right");
     expect(r.rc).not.toBe(0);
     expect(r.out).toContain("does not name a choice");
+  });
+
+  // #4065: the summary shown in Portuguese or Japanese, confirmed by the
+  // number or the label as shown, records the English choice beside their
+  // words; the English label still does.
+  test.each([
+    ["1", "1"], ["1. Está correto", "1"], ["Está correto", "Looks correct"],
+    ["1. Looks correct", "1. Looks correct"],
+    ["1。問題ありません", "1。"], ["Looks correct", "Looks correct"],
+  ])("a reply of %s confirms the summary", (words, details) => {
+    says(proj, words);
+    summary("Looks correct");
+    const r = answer(details);
+    expect(r.rc, r.out).toBe(0);
+    const receipt = events(proj, "SUMMARY_CONFIRMATION_RECORDED");
+    expect(receipt).toHaveLength(1);
+    expect(auditBlockField(receipt[0].block, "Details")).toBe("Looks correct");
+    expect(auditBlockField(receipt[0].block, "Person Reply")).toContain(words);
+  });
+
+  test.each([
+    ["2. Solicitar alterações: renomear o handler", "2: renomear o handler", "renomear o handler"],
+    ["2. 修正を依頼：ハンドラー名を変更", "2：ハンドラー名を変更", "ハンドラー名を変更"],
+    ["2. Request changes: rename the handler", "2. Request changes: rename the handler", "rename the handler"],
+  ])("a change asked for by number, in %s, keeps what to change", (words, details, feedback) => {
+    says(proj, words);
+    summary("Request changes");
+    const r = answer(details);
+    expect(r.rc, r.out).toBe(0);
+    const receipt = events(proj, "SUMMARY_CONFIRMATION_RECORDED").at(-1);
+    expect(auditBlockField(receipt!.block, "Details")).toBe("Request changes");
+    expect(auditBlockField(receipt!.block, "Feedback")).toBe(feedback);
+    expect(r.out).not.toContain("What should change?");
+  });
+
+  test("a bare number for Request changes, in any language, still asks what should change", () => {
+    says(proj, "2. Solicitar alterações");
+    summary("Request changes");
+    const r = answer("2");
+    expect(r.rc, r.out).toBe(0);
+    expect(r.out).toContain("What should change?");
+  });
+
+  // Unclear is never an approval: nothing is recorded and the agent is told to
+  // read their reply or ask them, never to have them type the English label.
+  // Words after the number other than its English label are not read, so a
+  // translated label passed on as typed is refused, whichever option it names.
+  test.each([
+    "Está correto", "3", "2. Looks correct", "Resumo confirmado pelo usuário",
+    "1. Está correto", "1. Solicitar alterações", "1. Changes requested", "option 1",
+  ])(
+    "--details %s confirms nothing, and the step never asks them to type English",
+    (details) => {
+      summary("Looks correct");
+      const r = answer(details);
+      expect(r.rc).not.toBe(0);
+      expect(r.out).toContain("does not name a choice");
+      expect(r.out).toContain("never ask them to type the English label");
+      // The refusal names the shapes a number may take.
+      expect(r.out).toContain("with that option's English label after it, or with a colon and what they asked to change");
+      expect(r.out).toContain("No other words after the number are read");
+      expect(events(proj, "SUMMARY_CONFIRMATION_RECORDED")).toHaveLength(0);
+    },
+  );
+
+  test("the questions file holds the English label whatever language the summary was shown in", () => {
+    summary("Está correto");
+    const r = answer("1");
+    expect(r.rc).not.toBe(0);
+    expect(r.out).toContain("Write that English label there whatever language the summary was shown in");
+    expect(events(proj, "SUMMARY_CONFIRMATION_RECORDED")).toHaveLength(0);
   });
 });
 

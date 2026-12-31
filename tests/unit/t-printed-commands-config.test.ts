@@ -12,7 +12,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { copyChannelOmits, projectionFiles } from "../../core/tools/aidlc-distribution.ts";
-import { quoteCommandArgument } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { quoteCommandArgument, withoutBunLaunchOptions } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
@@ -134,7 +134,7 @@ describe.skipIf(process.platform === "win32")("config commands setup and --show 
     expect(first.status, first.out).toBe(0);
     const walk = source(["config", "--project-dir", project, "--from", release("codex"), "--harness", "codex", "--mcp", "none"], "n\n");
     expect(walk.status, walk.out).toBe(0);
-    const steps = [...walk.out.matchAll(/^\s+(?:models|providers)\s+(bun \S+ config \S+.*)$/gm)].map((match) => match[1].trim());
+    const steps = [...withoutBunLaunchOptions(walk.out).matchAll(/^\s+(?:models|providers)\s+(bun \S+ config \S+.*)$/gm)].map((match) => match[1].trim());
     expect(steps.length, walk.out).toBeGreaterThan(0);
     for (const step of steps) {
       expect(step).toContain("--harness codex");

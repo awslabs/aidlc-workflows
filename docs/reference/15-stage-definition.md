@@ -104,9 +104,9 @@ relying on alphabetical accident.
 Names an artifact whose instances drive iteration. The stage runs once per
 instance.
 
-Today's use case: five Construction stages (`functional-design`,
-`nfr-requirements`, `nfr-design`, `infrastructure-design`, `code-generation`)
-run once per Unit — they each declare `for_each: unit-of-work` (the artifact
+Today's use case: six Construction stages (`functional-design`,
+`nfr-requirements`, `nfr-design`, `infrastructure-design`, `code-generation`,
+`code-review`) run once per Unit — they each declare `for_each: unit-of-work` (the artifact
 `units-generation` produces).
 
 Tomorrow's use cases: a stage that runs per environment, per tenant, per
@@ -116,7 +116,7 @@ generic; Construction happens to exercise it first.
 **Aggregation is inferred, not declared.** A stage that consumes an artifact
 produced by a `for_each` stage, without declaring its own `for_each`, is an
 aggregation step by definition. `build-and-test` is the canonical example —
-it runs once after all five Construction `for_each` stages have iterated
+it runs once after all six Construction `for_each` stages have iterated
 across Units, consuming their aggregated outputs. No explicit `fan_in` or
 aggregation field — graph traversal figures it out.
 
@@ -391,12 +391,13 @@ artifact Y is moot because Y's producer is SKIP in this scope." That's
 advisory, not blocking — the user has already opted into the
 truncation by picking the scope.
 
-**`when:` (accepted, not yet evaluated).** A stage may declare a `when:`
-predicate; today the schema accepts only `producer-in-plan`, checks its shape,
-and nothing acts on it yet, so the stage runs under its `scopes:` as if it were
-absent. The `required: true` + `conditional_on: brownfield|greenfield` pair
-covers the two dimensions the engine evaluates today; `when:` is meant to
-generalise it.
+**What `when:` adds.** `when: {producer-in-plan: <artifact>}` names an
+input a stage takes from another stage. It never removes the stage from
+a plan: when nothing on the plan produces the artifact, the person hears
+at workflow start that the stage will run without it. Richer predicates
+(`mode == brownfield`, `scope != poc`) are still to come; today's
+`required: true` + `conditional_on: brownfield|greenfield` pair covers
+those two dimensions.
 
 ### `consumes[].conditional_on`
 
@@ -439,10 +440,10 @@ consumes:
 ### `optional_produces`
 
 A plain kebab-case string list, parallel to `produces:`. It names artifacts
-the stage **may** write per unit but is **not required** to. Absent means
-none; only the one stage that needs it (`functional-design`, for
-`frontend-components`) declares it, so the compiled `stage-graph.json` stays
-minimal.
+the stage **may** write (per unit, for a per-unit stage) but is **not
+required** to. Absent means none. `functional-design` declares
+`frontend-components`, written only for a Unit with a UI, and Requirements
+Analysis and Build and Test declare outputs a run may not need.
 
 Why it exists: a per-unit Construction stage (`for_each: unit-of-work`) is
 COVERED for a unit only when every `produces[]` artifact exists on disk under
@@ -519,8 +520,9 @@ artifacts; pipeline links advance the artifacts directly instead. On mob and
 subagent-with-supports stages the contribution files are the completion
 evidence — the engine refuses approval while one is missing. The review loop
 is NOT a mode: `reviewer` + `reviewer_max_iterations` deliver the two-party
-critique topology on top of any mode, and a NOT-READY re-invokes the lead
-alone.
+critique topology on top of any mode. On an `adversarial` review a finished
+NOT-READY that calls for repairs re-invokes the lead alone; an `advisory` review's
+verdict is terminal.
 
 **Consumer contract.** Orchestrator code reading the `mode` field must
 handle `agent-team` explicitly — at minimum throw "mode agent-team not yet
@@ -559,15 +561,16 @@ one declared position by its unique agent.
 
 Optional. `reviewer` names a quality-gate agent invoked after the stage body
 produces its artifacts and before the approval gate (see [Stage
-Protocol](04-stage-protocol.md)). Two reviewers ship today —
-`aidlc-product-lead-agent` and `aidlc-architecture-reviewer-agent` — and the
+Protocol](04-stage-protocol.md)). Three reviewers ship today —
+`aidlc-product-lead-agent`, `aidlc-architecture-reviewer-agent` and
+`aidlc-code-reviewer-agent` — and the
 compile validates the value against the discovered agent roster the same way
 `lead_agent` is validated.
 
 Every reviewer-bearing stage must also declare `review_artifact`, naming one
 required Markdown entry from `produces[]`: the artifact the review is about.
 The review record is keyed to it, the gate names it, and
-`--reject-finding` / `--reopen-finding` / `--fix-finding <artifact>#R-NN` address its findings; the reviewer never
+`--reject-finding` / `--reopen-finding` / `--fix-finding` / `--accept-finding <artifact>#R-NN` address its findings; the reviewer never
 writes to it. List ordering and plugin-added outputs cannot change it. On a per-Unit stage the target must remain applicable for every Unit
 kind on which any required output is applicable, otherwise graph compilation
 fails. Structured outputs such as `traceability.json` cannot be review targets.
@@ -586,8 +589,8 @@ loop above — the default when a `reviewer` is declared without a class) or
 from the engine-owned findings list, no repair loop; the effective iteration budget is 1). A later
 write that invalidates its terminal receipt permits one bounded recovery request
 at the next ordinal, and a review the person asks for is never refused. The shipped split:
-the 8 human-gated ideation/inception prose stages declare `advisory`; the 5
-Construction design/build stages default `adversarial`. `none` is deliberately
+the 8 human-gated ideation/inception prose stages and Code Review declare
+`advisory`; the 5 Construction design/build stages default `adversarial`. `none` is deliberately
 not a stage value — a stage that wants no review deletes its `reviewer:` line;
 `none` exists on the scope `review_cap` and the per-run `--review` override,
 which can silence a declared reviewer without editing stages. The effective
@@ -609,11 +612,12 @@ Scope frontmatter also accepts five ceremony switches, each `on` | `off`
 The last is distinct from a stage's `summary_confirmation: required | if-present`:
 the scope/intent policy decides whether that checkpoint applies at all.
 `/aidlc --sensors on|off`, `/aidlc --learnings on|off`,
-`/aidlc --summary-confirmation on|off`, and `/aidlc --plan-approval on|off`
-override an intent's scope default (only the person turns plan approval off).
-`AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, and `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`
-force the respective ceremony off. Classic enables sensors, learnings, and plan
+`/aidlc --summary-confirmation on|off`, `/aidlc --plan-approval on|off`, and
+`/aidlc --collaborators on|off` override an intent's scope default (only the
+person turns plan approval off). `AIDLC_DISABLE_SENSORS=1`,
+`AIDLC_DISABLE_LEARNINGS=1`, `AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`,
+`AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`, and `AIDLC_DISABLE_COLLABORATORS=1` force
+the respective ceremony off. Classic enables sensors, learnings, and plan
 approval and disables summary confirmation; bugfix disables learnings and
 summary confirmation; express and poc disable plan approval. Apart from plan
 approval off, which builds each code plan without asking, stage approvals,
@@ -664,6 +668,25 @@ Three rules keep the screen predictable:
 
 Each screen row's `priorSource` (`shipped`, `stage` or `null`) says where its
 prior came from.
+
+### `runner`
+
+Boolean, default `true`. `runner: false` keeps the stage out of the generated
+stage-runner set, the stage-side twin of a scope's `runner: true`.
+
+Why it exists: `aidlc engine gen runners` writes a typeable `/aidlc-<slug>`
+(or plugin-owned `/<slug>`) command for every runnable stage, and that command
+runs the stage alone with `--single`, outside any workflow. For a plugin stage
+that only makes sense inside its scope (one that records the person's answers
+or updates a tracker before the next stage starts) the runner is a command
+people pick by mistake. With `runner: false` the generator writes no runner
+for the stage and prunes one it generated before, `--check` treats the stage as
+having none rather than missing one, and `aidlc engine gen runner-list` leaves
+it out. The stage itself is unchanged: its scopes run it, and
+`/aidlc --stage <slug> --single` still works.
+
+An install from before this field refuses it as an unknown key, like any new
+stage key, so a plugin that sets it needs a release that knows it.
 
 ---
 
@@ -727,7 +750,7 @@ System](07-sensor-system.md) for the `## Sensors` binding semantics and
 the pull-import model. Shared sensor behavior is defined once in
 `stage-protocol-sensors.md`, while `stage-protocol-learnings.md` section 13 defines the diary and ritual only when `directive.protocol_modules` lists `learnings`; otherwise skip both.
 The `## Sensors` and `## Learn` headings are checked by
-`t87-stage-compartment-headers` across all 33 stages; `## Steps` is in every
+`t87-stage-compartment-headers` across all 34 stages; `## Steps` is in every
 stage but has no test of its own.
 
 ---
@@ -745,9 +768,8 @@ the source-tree gate.
 
 ## Known limits
 
-- **`for_each` is used by Construction only.** The five per-Unit Construction
+- **`for_each` is used by Construction only.** The six per-Unit Construction
   stages declare `for_each: unit-of-work`; the other 28 stages omit the field.
-- **`when:` is accepted but not evaluated.** See the field note above.
 - **Only the frontmatter is validated at compile.** The body prose is not
   parsed; its `## Sensors` and `## Learn` headings are checked by the test suite, and the
   engine's runtime guards (for example the completion checks on a stage's
@@ -769,7 +791,9 @@ prevents future contributions from colliding with ad-hoc additions.
 | `retry` | the loop driver | Retry policy on failure. Homed in loop config, not stage frontmatter |
 
 `when` is no longer reserved: the schema accepts it with the `producer-in-plan`
-predicate and checks its shape, and its evaluation is still to come (see
+predicate, and a plan checks it at workflow set-up. The stage stays on every
+plan its `scopes:` put it on; when no stage on the plan produces the named
+artifact, the person is told at set-up that the stage will run without it (see
 `consumes[].required` above).
 
 Design rationale: Claude Code's own task primitives (TaskCreate family plus

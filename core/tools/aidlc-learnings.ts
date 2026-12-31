@@ -96,16 +96,19 @@
 // or user-escalated selections and never judges. See docs/reference/
 // 07-sensor-system.md "Gate-ritual handoff" for the round-trip.
 //
-// Three-concerns split (explainer section 6): detection + surfacing +
-// routing + writing are deterministic (this tool); the conflict-check
-// comparison is knowledge (orchestrator-LLM); revise/skip/escalate is
-// judgement (user). No LLM call lives in this tool.
+// Three-concerns split (explainer section 6): surfacing the keep questions
+// and writing the kept selections are deterministic (this tool); reading a
+// lasting correction in the person's words, routing it to a heading and the
+// conflict-check comparison are knowledge (orchestrator-LLM); what to keep,
+// for the project or the team, and revise/skip/escalate on a conflict are
+// judgement (person). No LLM call lives in this tool.
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { memoryDirFor } from "./aidlc-graph.ts";
+import { keptRuleFile, memoryDirFor } from "./aidlc-graph.ts";
+import { memoryLinkRefusal } from "./aidlc-runtime-paths.ts";
 import { unitStageDiaryTexts, withoutWaveCopies } from "./aidlc-stage-diary.ts";
 import {
   activeIntent,
@@ -153,6 +156,7 @@ import {
   validSpaceFlag,
   withAuditLock,
   writeFileAtomic,
+  writeRecordFileNoFollow,
   harnessDir,
 } from "./aidlc-lib.ts";
 import { homeLocation, learningsCorrectionChoices, unitBuildOf } from "./aidlc-unit-teams.ts";
@@ -1017,6 +1021,30 @@ function handlePersist(args: string[], projectDir: string): void {
         (s): s is LearningSelection => s.type === "learning"
       );
 
+      // Every method file a pick lands in is read through no link before the
+      // first audit row: a linked memory folder, or a linked or hardlinked
+      // team.md / project.md, would take the rule outside the project or copy
+      // an outside file in. The write checks the path again.
+      const practiceFiles = new Map<string, { rel: string; content: string }>();
+      for (const scope of new Set(learnings.map((s) => s.scope))) {
+        const rel = keptRuleFile(pinnedSpace, scope);
+        try {
+          const target = recordFileTargetOrThrow(projectDir, rel);
+          const content = existsSync(target)
+            ? readRegularFileNoFollowOrThrow(target, `${scope}.md`).toString("utf-8")
+            : practiceFileTemplate(scope);
+          practiceFiles.set(practiceFilePath(projectDir, scope, pinnedSpace), { rel, content });
+        } catch (e) {
+          fail(
+            `cannot persist selections: ${
+              memoryLinkRefusal(projectDir, rel, "persist") ??
+                `nothing was saved: ${rel} could not be read (${errorMessage(e)}).`
+            }`,
+            1
+          );
+        }
+      }
+
       // Bucket destination files; load (or template) each once. ensureFile
       // returns { path, content } so callers never re-fetch from the Map.
       const fileContent = new Map<string, string>();
@@ -1026,9 +1054,7 @@ function handlePersist(args: string[], projectDir: string): void {
         if (existing !== undefined) {
           return { path, content: existing };
         }
-        const initial = existsSync(path)
-          ? readFileSync(path, "utf-8")
-          : practiceFileTemplate(scope);
+        const initial = practiceFiles.get(path)!.content;
         fileContent.set(path, initial);
         return { path, content: initial };
       };
@@ -1113,8 +1139,7 @@ function handlePersist(args: string[], projectDir: string): void {
       }
 
       for (const [path, content] of fileContent) {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileAtomic(path, content);
+        writeRecordFileNoFollow(projectDir, practiceFiles.get(path)!.rel, content, { keepMode: true });
       }
 
       // --- Sensors: two-write bind (manifest + stage frontmatter). ---

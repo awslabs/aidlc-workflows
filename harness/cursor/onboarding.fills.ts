@@ -38,7 +38,7 @@ This is the same AI-DLC core that ships to every harness: the same ordered steps
 - Construction swarm runs as **task-tool fan-out only** (\`AIDLC_USE_SWARM=1\` is a loud no-op).
 - **Tab autocomplete** is untouched by this install — it rides Cursor's own models regardless of configuration.
 - **MCP servers**: none ship (configure your own in \`.cursor/mcp.json\` if needed).
-- A workflow's \`aidlc/\` workspace tree is harness-neutral: a project can move between harness installs (supported but untested — keep the trees in sync via the framework's packaging if you do this).
+- A workflow's \`aidlc/\` workspace tree is harness-neutral: a project can move between harness installs (supported but untested — if you do this, refresh each harness tree with \`{{INVOKE}} config --harness <name>\` (\`cursor\` and the other harness's name), which a copied install may need to run with \`--download\` or \`--from\`; when the trees are on different releases, \`{{INVOKE}} doctor\` names the commands that bring them level; that refresh is for trees \`config\` set up, as a project set up with Cursor's copy installer (\`install.ts\`) is single-harness).
 
 The Cursor-specific guide (install, what differs, verification) is https://awslabs.github.io/aidlc-workflows/guide/harnesses/cursor/.
 `,

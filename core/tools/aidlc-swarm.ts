@@ -398,7 +398,9 @@ function swarmCheckCommand(projectDir: string, supplied: string | undefined, act
   const state = readStateFile(projectDir);
   const authorization = authorizedVerificationCommand(projectDir, state);
   if (!authorization) {
-    fail(`${action} requires an authorized Construction Verification Command. ${verificationCommandRecovery()}`);
+    const elsewhere = authorizedVerificationCommand(projectDir, state, undefined, "elsewhere")?.command;
+    fail(`${action} requires an authorized Construction Verification Command. ` +
+      verificationCommandRecovery(undefined, undefined, undefined, elsewhere));
   }
   if (supplied !== undefined) {
     let digest: string;
@@ -872,6 +874,7 @@ function reviewerReceiptError(
         return { error: `worktree Plan Approval is no longer current: ${error instanceof Error ? error.message : String(error)}` };
       }
       if (delegatedBaseline !== null) {
+        delegatedBaseline = recordedSourceListingUnderCurrentBoundary(delegatedBaseline, currentListing);
         verifiedBaseListing = delegatedBaseline;
         for (const path of outside) {
           if (sourceListingEntriesEqual(currentListing.get(`\0${path}`), delegatedBaseline.get(`\0${path}`))) {

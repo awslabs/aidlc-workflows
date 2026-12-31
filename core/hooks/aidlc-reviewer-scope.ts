@@ -44,13 +44,21 @@
 // decision.
 
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import {
+  claimContribution,
+  type ContributionClaim,
+  isContributionFile,
+  sentAgainOnTurn,
+} from "../tools/aidlc-contribution-claims.ts";
+import {
+  type AuditShardEvent,
   hookOutsideGate,
   enterHookWorkflow,
   type ClaudeCodeHookInput,
   decideFence,
   errorMessage,
+  fencesLoweredByPolicy,
   guardStandAsideSpeaks,
   guardStoodAsideLine,
   hooksHealthDir,
@@ -61,6 +69,7 @@ import {
   isoTimestamp,
   recordHookDrop,
   readActiveDirectiveMarker,
+  readAuditShardEvents,
   readRecordedSourceCheckouts,
   readStateFile,
   recordedCheckoutAt,
@@ -76,6 +85,7 @@ import {
 } from "../tools/aidlc-lib.ts";
 import { scopeStampLanded } from "../tools/aidlc-unit-landing.ts";
 import {
+  powerShellCommandWords,
   RG_SHORT_VALUE_OPTIONS,
   RG_VALUE_OPTIONS,
   shellPatchTargets,
@@ -131,6 +141,8 @@ export interface ScopeContext {
    *  add-checkout`). The reviewer read scope passes them; the claimed-checkout
    *  write bound does not. */
   checkouts?: readonly string[];
+  /** The shell command runs in PowerShell (the call's aidlc_shell mark), so it is read as PowerShell reads it. */
+  powerShell?: boolean;
 }
 
 // Glob metacharacters. A sibling segment carrying any of these spans units
@@ -531,6 +543,39 @@ function shellSegments(command: string): ShellSegment[] {
   return segments;
 }
 
+// The PowerShell commands, by name and alias, that the judges below read as
+// the POSIX command they do the same work as.
+const POWERSHELL_JUDGED_AS: Readonly<Record<string, string>> = {
+  "set-location": "cd", sl: "cd", chdir: "cd", "push-location": "cd", pushd: "cd",
+  "get-childitem": "ls", gci: "ls", dir: "ls",
+  "get-content": "cat", gc: "cat", type: "cat",
+};
+
+// The commands of a line PowerShell runs (powerShellCommandWords), groups and
+// script blocks included, as the segments the judges read: a \ in a word
+// separates a path there. An expression, which no command name starts, has
+// each of its words judged as a path.
+// A drive-relative (C:x) or provider-qualified (FileSystem::x) path names the
+// same folder as x from the tool's folder.
+const POWERSHELL_PATH_PREFIX = /^(?:(?:Microsoft\.PowerShell\.Core\\)?FileSystem::|[A-Za-z]:(?![\\/]))/i;
+
+function powerShellSegments(command: string, depth = 0): ShellSegment[] {
+  if (depth > 8) return [];
+  return powerShellCommandWords(command).flatMap(({ name, words, piped }) => [
+    {
+      words: [
+        name === null ? "" : (POWERSHELL_JUDGED_AS[name] ?? name),
+        ...words.map((word) => word.replace(POWERSHELL_PATH_PREFIX, "").replaceAll("\\", "/")),
+      ].map((text) => ({ text, quoted: false })),
+      pipedFrom: piped,
+    },
+    // The text Invoke-Expression or a nested PowerShell runs.
+    ...(name !== null && /^(?:iex|invoke-expression|pwsh|powershell)$/.test(name)
+      ? words.filter((word) => !word.startsWith("-")).flatMap((word) => powerShellSegments(word, depth + 1))
+      : []),
+  ]);
+}
+
 function commandBasename(command: string): string {
   const comps = normalizedComps(command);
   return fold(comps[comps.length - 1] ?? command);
@@ -742,9 +787,9 @@ function judgeGenericCommand(
   return null;
 }
 
-function judgeCommandText(text: string, scope: PreparedScope): ScopeVerdict | null {
+function judgeCommandText(text: string, scope: PreparedScope, powerShell = false): ScopeVerdict | null {
   let bases = scope.bases;
-  for (const { words: segment, pipedFrom } of shellSegments(text)) {
+  for (const { words: segment, pipedFrom } of powerShell ? powerShellSegments(text) : shellSegments(text)) {
     if (segment.length === 0) continue;
     const cmd = commandBasename(segment[0].text);
     if (cmd === "cd") {
@@ -805,7 +850,7 @@ export function evaluateReviewerScope(
       if (v !== null) return v;
       globConstrainedToCurrent ||= patternLimitsToCurrentUnit(text, scope);
     } else {
-      const v = judgeCommandText(text, scope);
+      const v = judgeCommandText(text, scope, context?.powerShell === true);
       if (v !== null) return v;
     }
   }
@@ -999,12 +1044,12 @@ function emitReviewerScopeBlocked(
   });
 }
 
-// The two shipped review-only agents. Used ONLY for the advisory
+// The shipped review-only agents. Used ONLY for the advisory
 // missing-record drop below (when one of these is active with no dispatch
 // record and touches construction/ paths, the conductor likely forgot the stage-protocol-reviewer.md §12a
 // step-1 write); the dispatch record's reviewer field is the authoritative
 // identity during enforcement.
-const REVIEW_AGENT_RE = /^aidlc-(architecture-reviewer|product-lead)-agent$/;
+const REVIEW_AGENT_RE = /^aidlc-(architecture-reviewer|code-reviewer|product-lead)-agent$/;
 
 // Was a §12a step-1 record owed here at all? The advisory asserts the conductor
 // skipped that write, and stage-protocol-reviewer.md says a single-stage review
@@ -1027,6 +1072,123 @@ function perUnitReviewOwed(projectDir: string, stateContent: string | null): boo
 }
 
 // --- Main ---------------------------------------------------------------------
+
+/**
+ * What lets a write go although `held` has the file, as the row it leaves once
+ * the file is claimed: Guard Policy lowering this fence, else the person's turn
+ * behind a writer with no completion on record. The fence counts only where the
+ * policy word lowers it: its own switches say how far a reviewer reads. Neither
+ * says a line: under the policy that lowers it a lowered fence is silent
+ * (guardStandAsideSpeaks), and the other leaves the person's message and words
+ * in its row, which says that their turn stood, never what they asked. Null
+ * keeps the refusal, and so does a fault in asking.
+ */
+function contributionPass(
+  projectDir: string,
+  parsed: ClaudeCodeHookInput,
+  held: { holder: ContributionClaim; finished: boolean },
+  agentType: string,
+  events: ReadonlyArray<AuditShardEvent>,
+  row: { tool: string; target: string; session: string | null },
+): (() => void) | null {
+  try {
+    const gate = decideFence(projectDir, "reviewer-scope", { hookInput: parsed });
+    if (gate.decision === "stand-aside" && fencesLoweredByPolicy(gate.policy).includes("reviewer-scope")) {
+      return () => {
+        recordGuardStoodAside(projectDir, {
+          fence: "reviewer-scope",
+          authority: gate.authority,
+          tool: row.tool,
+          details: `${row.target} (contribution-writer)`,
+        });
+      };
+    }
+    if (held.finished) return null;
+    // Loaded here: only a refused contribution write reads the person's turn.
+    const { recordStandingTurnRow, standingPersonTurn } =
+      require("../tools/aidlc-message-store.ts") as typeof import("../tools/aidlc-message-store.ts");
+    const turn = standingPersonTurn(projectDir, "plain", { requests: true });
+    if (turn === null || !sentAgainOnTurn(held.holder, agentType, turn, events)) return null;
+    return () =>
+      recordStandingTurnRow(projectDir, HOOK_NAME, "ASKED_CHANGE_ALLOWED", turn, {
+        Tool: row.tool, Target: row.target, ...(row.session ? { Session: row.session } : {}),
+      });
+  } catch (e) {
+    recordHookDrop(projectDir, HOOK_NAME, `contribution writer kept, what lets it go could not be read: ${errorMessage(e)}`);
+    return null;
+  }
+}
+
+/**
+ * Whether this write would replace a collaborator's contribution file that
+ * another dispatch of the agent wrote, from a dispatch sent before that one
+ * finished (#929, aidlc-contribution-claims.ts). Only a helper's call carries
+ * the per-dispatch agent id this needs; a call with none passes. Refused: the
+ * reason is on stderr and the row in the audit. Any doubt (no record, a target
+ * that does not read, a ledger that cannot be locked) lets the write go, as the
+ * read scope does. AIDLC_DISABLE_ENSEMBLE_EVIDENCE=1, the ensemble evidence's
+ * own escape hatch, turns it off; contributionPass says what else lets a write go.
+ */
+function contributionWriteRefused(
+  projectDir: string,
+  parsed: ClaudeCodeHookInput,
+  toolName: string,
+  toolInput: Record<string, unknown> | undefined,
+): boolean {
+  const agentId = typeof parsed.agent_id === "string" ? parsed.agent_id.trim() : "";
+  if (agentId === "" || !["Edit", "MultiEdit", "Write", "NotebookEdit", "Bash"].includes(toolName)) return false;
+  if (resolveProjectFlag("AIDLC_DISABLE_ENSEMBLE_EVIDENCE", process.env, projectDir) === "1") return false;
+  const agentType = typeof parsed.agent_type === "string" ? parsed.agent_type.trim() : "";
+  try {
+    const cwdField = (parsed as { cwd?: unknown }).cwd;
+    const cwd = typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir;
+    const recordRoot = dirname(dirname(reviewerDispatchPath(projectDir)));
+    const command = typeof toolInput?.command === "string" ? toolInput.command : "";
+    const targets = uniqueStrings([
+      ...writeTargets(toolName, toolInput, cwd),
+      ...(toolName === "Bash" ? shellPatchTargets(command, cwd) : []),
+    ].map((target) => resolve(cwd, target)));
+    const contributions = targets.filter((target) => isContributionFile(target, recordRoot));
+    if (contributions.length === 0) return false;
+    const events = readAuditShardEvents(projectDir);
+    const session = validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined);
+    for (const target of contributions) {
+      const claimLetting = (letGo: string | null) =>
+        claimContribution(projectDir, target, agentId, agentType, events, Date.now(), session, letGo);
+      let claim = claimLetting(null);
+      if (claim.ok) continue;
+      const shown = toPosix(relative(projectDir, target));
+      const pass = contributionPass(projectDir, parsed, claim, agentType, events, { tool: toolName, target: shown, session });
+      if (pass !== null) {
+        claim = claimLetting(claim.holder.agentId);
+        if (claim.ok) {
+          pass();
+          continue;
+        }
+      }
+      const who = claim.holder.agentType || agentType || "this collaborator";
+      process.stderr.write(
+        `"${shown}" holds the work of another dispatch of ${who}, ` +
+          `${claim.finished ? "which finished after this one was sent" : "which has not reported back"}, ` +
+          "so this dispatch cannot replace it. Each dispatch keeps its own work. Stop and return without " +
+          "writing it. The collaborator can be sent again once that one has reported back (a file's size or " +
+          "time does not show that), or, in the chat that sent that one, after the person's next message there.\n",
+      );
+      recordGuardBlockedRow(projectDir, {
+        eventType: "REVIEWER_SCOPE_BLOCKED",
+        hook: HOOK_NAME,
+        reason: "contribution-writer",
+        tool: toolName,
+        target: shown,
+        session,
+      });
+      return true;
+    }
+  } catch (e) {
+    recordHookDrop(projectDir, HOOK_NAME, `contribution writer not checked: ${errorMessage(e)}`);
+  }
+  return false;
+}
 
 /** The dispatchable body (`aidlc hook reviewer-scope` requires an exported
  *  run(input)). Returns the exit code (0 allow, 2 block with the reason on
@@ -1075,6 +1237,8 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
 
   const toolName = parsed.tool_name ?? "";
   const toolInput = parsed.tool_input;
+  // A shell command the call marks as run in PowerShell is read as PowerShell.
+  const powerShell = toolName === "Bash" && parsed.aidlc_shell === "powershell";
   if (!["Read", "NotebookRead", "Edit", "MultiEdit", "Write", "NotebookEdit", "LS", "Glob", "Grep", "Bash"].includes(toolName)) {
     return 0;
   }
@@ -1102,14 +1266,18 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
       const context = {
         recordRoot: dirname(dirname(reviewerDispatchPath(projectDir))),
         cwd: typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir,
+        powerShell,
       };
       // A shell call that writes nothing (a read, a listing, a search) is the
       // checkout owner's own: only a command that writes is held to this Unit.
       // A line whose every write is a patch's file is judged by those files,
       // never by the patch's text, which may name another Unit's folder.
-      const written = toolName === "Bash" ? writeTargets("Bash", toolInput, context.cwd) : [];
+      // PowerShell has no heredoc to carry a patch.
+      const written = toolName === "Bash"
+        ? writeTargets("Bash", toolInput, context.cwd, powerShell ? "powershell" : "posix")
+        : [];
       const command = typeof toolInput?.command === "string" ? toolInput.command : "";
-      const patched = toolName === "Bash" ? shellPatchTargets(command, context.cwd) : [];
+      const patched = toolName === "Bash" && !powerShell ? shellPatchTargets(command, context.cwd) : [];
       const scope = { unit: unitScope.unit, exempt: [] };
       if (patched.length > 0 && written.every((target) => patched.includes(target))) {
         for (const file of patched) {
@@ -1147,6 +1315,8 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
       return 2;
     }
   }
+
+  if (!outside && contributionWriteRefused(projectDir, parsed, toolName, toolInput)) return 2;
 
   // The deterministic off-switch applies only to reviewer read-scope
   // enforcement. Mandatory claimed-checkout ownership was handled above.
@@ -1263,6 +1433,7 @@ async function checkScope(input: string, projectDir: string, outside: boolean, b
     recordRoot: dirname(dirname(recordPath)),
     cwd: typeof cwdField === "string" && cwdField.length > 0 ? cwdField : projectDir,
     checkouts,
+    powerShell,
   };
   try {
     verdict = evaluateReviewerScope(toolName, toolInput, dispatch, scopeContext);

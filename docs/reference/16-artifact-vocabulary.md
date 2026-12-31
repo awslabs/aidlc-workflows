@@ -90,7 +90,7 @@ Things that are **not** artifacts in this registry:
    entry and `requires_stage[]` slug must resolve against the derived registry.
    Orphan consumers are reported as broken references.
 
-All 33 stage files declare `produces:`, so the derivation returns the full
+All 34 stage files declare `produces:`, so the derivation returns the full
 registry. The tool is well-defined on empty data too — a stage with no
 `produces:` simply contributes nothing — but in the shipped framework every
 stage is populated.
@@ -172,17 +172,18 @@ wire identifier, not the filename.
 Artifacts live on disk at paths that are derivable from `(canonical
 name) + (producing stage) + (per-unit flag)`. Markdown is the default extension;
 the canonical `traceability` artifact is the structured-data exception and
-resolves to `traceability.json`. Two placement shapes apply:
+resolves to `traceability.json`, and Refined Mockups' `mockups-preview` is the
+viewable exception and resolves to `mockups-preview.html`. Two placement shapes apply:
 
-- **Non-per-unit stages (25 of 30):**
+- **Non-per-unit stages (25 of 31):**
   `<record>/<phase>/<stage>/<artifact-filename>`
   Example: `feasibility-assessment` (produced by the Ideation
   `feasibility` stage) lives at
   `<record>/ideation/feasibility/feasibility-assessment.md`.
 
-- **Per-unit Construction stages (5 of 30):** `nfr-requirements`,
-  `nfr-design`, `functional-design`, `infrastructure-design`, and
-  `code-generation`. These emit one copy of each artifact per Unit of
+- **Per-unit Construction stages (6 of 31):** `nfr-requirements`,
+  `nfr-design`, `functional-design`, `infrastructure-design`,
+  `code-generation`, and `code-review`. These emit one copy of each artifact per Unit of
   Work during Construction:
   `<record>/construction/{unit-name}/<stage>/<artifact-filename>`
   Example: `functional-spec` (produced by `functional-design`) lives
@@ -190,14 +191,17 @@ resolves to `traceability.json`. Two placement shapes apply:
   `<record>/construction/{unit-name}/functional-design/functional-spec.md`.
 
 Per-unit status is declared by the stage's `for_each: unit-of-work`
-frontmatter field — the five Construction stages that run once per Unit carry
+frontmatter field — the six Construction stages that run once per Unit carry
 it; the rest omit it. A future helper could compute the path mechanically from
 stage graph + canonical name.
 
 `artifactFilename()` in `aidlc-lib.ts` is the shared extension resolver used by
 directives, per-Unit coverage, completion guards, and review fingerprints.
-Every artifact except `traceability` resolves to `<canonical-name>.md`;
-`traceability` resolves to `traceability.json`.
+Every artifact except `traceability` and `mockups-preview` resolves to
+`<canonical-name>.md`; `traceability` resolves to `traceability.json` and
+`mockups-preview` to `mockups-preview.html`, a single self-contained file, so
+when it is written (it is an optional output) review fingerprints and the
+approval's validation basis cover it like any other output.
 
 **Review records are not artifacts.** A reviewer-bearing stage's review result
 (verdict, findings, reviewer, request id, the fingerprints it binds, and the
@@ -210,7 +214,7 @@ review, with the engine-owned findings list as of that review in place of the
 reviewer's report, at `<stage dir>/reviews/review-NN.md` beside the reviewed artifact;
 the copy is for people, is not an artifact, and is never read back. The stage's `review_artifact` names which declared
 artifact the review is about (the gate's `**Review:**` path and the
-`--reject-finding` / `--reopen-finding` / `--fix-finding <artifact>#R-NN` selector key); the reviewer never writes to
+`--reject-finding` / `--reopen-finding` / `--fix-finding` / `--accept-finding <artifact>#R-NN` selector key); the reviewer never writes to
 it. A terminal `## Review` section inside an artifact is a review recorded
 before review records existed: readable for migration, never written anew.
 
@@ -260,7 +264,7 @@ aidlc engine graph artifacts
 Prints one canonical name per line, alphabetically sorted.
 
 It reads the compiled graph, so it lists what the last compile saw. On a
-native install of this release it prints 122 names (output trimmed):
+native install of this release it prints 123 names (output trimmed):
 
 ```text
 $ aidlc engine graph artifacts
@@ -271,7 +275,7 @@ api-documentation
 approval-handoff-questions
 ...
 $ aidlc engine graph artifacts | wc -l
-122
+123
 ```
 
 Pipe through `wc -l` for a count, `grep` for a filter, or `diff` against

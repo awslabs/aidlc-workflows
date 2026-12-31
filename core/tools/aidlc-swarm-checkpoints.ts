@@ -9,6 +9,7 @@ import {
 } from "./aidlc-construction-checkpoints.ts";
 import { askedQuestionFields, QUESTION_ID_FIELD, questionShows } from "./aidlc-questions.ts";
 import { APPROVAL_GATE_CHOICES } from "./aidlc-reply-reader.ts";
+import { keepLeftOpenLine } from "./aidlc-review-brief.ts";
 import {
   activeIntentUuid,
   approvedConstructionUnits,
@@ -47,6 +48,7 @@ import {
   readStateFile,
   recordAcceptedChanges,
   recordDir,
+  recordedSourceListingUnderCurrentBoundary,
   recordFileTargetOrThrow,
   repoDir,
   resolveBoltDag,
@@ -67,6 +69,7 @@ import {
   currentFingerprintForm,
   rawFingerprintForm,
 } from "./aidlc-lib.ts";
+import { unitSourceStands } from "./aidlc-swarm-source.ts";
 
 export interface SwarmCheckpoint {
   batch: number;
@@ -221,7 +224,10 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
     (row) => !auditBlockField(row.block, "Workflow")?.startsWith("single-stage:"),
   ));
   if (unreadable.length) throw new Error("Swarm checkpoint audit evidence is unreadable.");
-  const verificationCommand = shared ? shared.verificationCommand : authorizedVerificationCommand(pd, state, rows);
+  // Batches already checked and approved are read with the command the record approved, in this copy or another:
+  // only running it needs this copy's approval, and swarm check and finalize ask for that.
+  const verificationCommand = shared ? shared.verificationCommand ?? shared.approvedElsewhere
+    : authorizedVerificationCommand(pd, state, rows) ?? authorizedVerificationCommand(pd, state, rows, "elsewhere");
   const workflow = shared ? shared.workflow : latest(rows.filter((row) => row.event === "WORKFLOW_STARTED"));
   if (!workflow) errors.push("A current, unambiguous WORKFLOW_STARTED record is required.");
   const floor = latestMainWorkflowStageRunFloorForProject(pd, STAGE, false, undefined, rows);
@@ -352,17 +358,22 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       const landed = fromRecord !== null || keptAtFinalize.length === 0 ? atLanding : null;
       const manifest = landed?.ok ? landed : reviewed;
       if (!manifest.ok) throw new Error(manifest.reason);
-      const committed = fromRecord ?? manifest.listing;
       if (!review) throw new Error("source manifest or claimed source does not match the native reviewed binding");
       // A Unit finalize kept a change for lands as it was kept, not as reviewed.
       // A list of files changed after that is kept under relaxed or off.
-      const bound = unitSourceFingerprint(committed, manifest, manifest.rawBytesSha256);
+      const bound = unitSourceFingerprint(fromRecord ?? manifest.listing, manifest, manifest.rawBytesSha256);
       const reviewedBinding = currentFingerprintForm(auditBlockField(review.block, "Unit Source Fingerprint"));
       // Without the reviewed commit, where neither the landing nor the review's
       // listing gives what was reviewed, nothing says what changed: the batch
       // reads as it does without it.
       if (!reviewed.ok && bound !== reviewedBinding) throw new Error(reviewed.reason);
-      if (keptAtFinalize.length === 0 && bound !== reviewedBinding) {
+      // What the review saw, where a folder has left the source since: the
+      // commit's own listing shows that nothing else moved. The batch stays bound
+      // to the value it was checked with.
+      const seen = keptAtFinalize.length === 0 && bound !== reviewedBinding && nativeSource
+        ? reviewedListing(root, unit, review, nativeSource, manifest) : null;
+      const before = fromRecord ?? (seen !== null && unitSourceStands(seen, manifest.listing, manifest, () => manifest.listing) ? seen : null);
+      if (keptAtFinalize.length === 0 && bound !== reviewedBinding && before === null) {
         const error = "source manifest or claimed source does not match the native reviewed binding";
         if (!acceptsChanges) throw new Error(error);
         changedAfterCheck(unit, `${unit}: ${error}`, {
@@ -377,10 +388,13 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
       const project = (from: ReadonlyMap<string, string>) => repos.length
         ? new Map([...from].map(([key, value]) => [`${repo}${key}`, value]))
         : from;
-      const projected = project(committed);
       if (!listing) throw new Error("claimed source cannot be fingerprinted");
+      // The review's own listing stands in where its commit is gone: its files
+      // under today's walk, without a whole listing of that moment.
+      const projected = fromRecord === null ? project(manifest.listing)
+        : recordedSourceListingUnderCurrentBoundary(project(fromRecord), listing, () => null);
       source = unitSourceFingerprint(listing, parentClaims, manifest.rawBytesSha256);
-      const checked = unitSourceFingerprint(projected, parentClaims, manifest.rawBytesSha256);
+      const checked = unitSourceFingerprint(before === null ? projected : project(before), parentClaims, manifest.rawBytesSha256);
       // Where the review's listing stands in, the files here are compared with
       // it as git here compares their executable bit.
       const keepsBit = fromRecord === null || gitKeepsExecutableBit(sourceRepo);
@@ -399,7 +413,7 @@ function snapshot(pd: string, batch: number, requested: string[], stateContent?:
         const kept = merged && auditBlockField(merged.block, "Source Listing");
         const left = kept ? readBaselineSourceSnapshot(pd, STAGE, kept) : null;
         const at = left === null && landing ? readAt(landing) : null;
-        const files = left ?? (at?.ok ? project(at.listing) : null);
+        const files = left ? recordedSourceListingUnderCurrentBoundary(left, listing) : at?.ok ? project(at.listing) : null;
         return files && unitSourceFingerprint(asHere(files), parentClaims, manifest.rawBytesSha256);
       };
       // And only where that landing settled nothing by hand and names each
@@ -626,7 +640,12 @@ export function approveSwarmCheckpoint(
     // them from this step as before.
     const kept = !humanRequired && session !== "" && notices.length > 0 &&
       addPendingPersonLines(pd, session, notices, { forReply: true });
-    return notices.length > 0 && !kept ? { ...result, notices } : result;
+    const stage = findStageBySlug(STAGE);
+    const leftOpen = humanRequired || stage === undefined
+      ? []
+      : keepLeftOpenLine(pd, readStateFile(pd), stage, after.result.units, session === "" ? null : session);
+    const unsaid = [...(kept ? [] : notices), ...leftOpen];
+    return unsaid.length > 0 ? { ...result, notices: unsaid } : result;
   });
 }
 

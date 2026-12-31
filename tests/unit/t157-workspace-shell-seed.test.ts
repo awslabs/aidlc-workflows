@@ -174,7 +174,7 @@ describe("t157 seeded workspace shell + re-rooted .gitignore (SEED)", () => {
       } else if (harness.capabilities.memoryInclude === "antigravity-rule") {
         const rule = readFileSync(join(harness.engineRoot, "rules", "aidlc.md"), "utf-8");
         expect(rule).toContain("trigger: always_on");
-        expect(rule).toContain("aidlc/active-memory/org.md");
+        expect(rule).toContain("aidlc/.aidlc-engine/active-memory/org.md");
         expect(existsSync(harness.onboardingDist)).toBe(true);
       } else {
         // opencode: the instructions glob in the project-root opencode.json is
@@ -374,7 +374,9 @@ describe("t157 seeded workspace shell + re-rooted .gitignore (SEED)", () => {
     });
     expect(shippedAttributes.length, "AI-DLC's .gitattributes part ships somewhere").toBeGreaterThan(0);
     for (const file of shippedAttributes) {
-      expect(readFileSync(file, "utf-8"), file).not.toMatch(/\bmerge(=|\s|$)/m);
+      // Git skips a comment line, which sets nothing; the part's own comment may say "merge requests".
+      const attributeLines = readFileSync(file, "utf-8").split(/\r?\n/).filter((line) => !line.trim().startsWith("#"));
+      expect(attributeLines.join("\n"), file).not.toMatch(/\bmerge(=|\s|$)/m);
     }
   });
 

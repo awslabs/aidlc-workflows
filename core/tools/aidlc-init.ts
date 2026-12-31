@@ -30,6 +30,7 @@ import {
   failure,
   globalOptions,
   readTerminalLine,
+  replacedByHookGroup,
   success,
   usage,
   valueAfter,
@@ -65,6 +66,7 @@ import {
   kiroUpgradeIntact,
   legacyAidlcHookTarget,
   leftAsIsWhenUnmergeable,
+  markedPart,
   mergeBlock,
   mergeJsonEntries,
   newlineOf,
@@ -73,12 +75,15 @@ import {
   projectionFiles,
   readJsonFile,
   readRootIntegrations,
+  releaseBlocksCovering,
+  releaseBlocksPath,
   removeJsonEntries,
   removeJsoncSetting,
   replaceJsoncSetting,
   copyStartsWithout,
   rootBlockPath,
   rootIntegrationTarget,
+  sameLinesInAnyOrder,
   sha256Bytes,
   sha256File,
   sha256FileMatching,
@@ -160,6 +165,7 @@ import {
   fenceKeyBypassed,
   fileIdentity,
   guardSwitchRefusal,
+  markdownBlocks,
   type GuardSwitch,
   normalizeProjectFlagsRecord,
   personAskedForThisLowering,
@@ -192,6 +198,7 @@ import { addPluginProducesKinds } from "./aidlc-plugin-produces-kinds.ts";
 import { regenerateRunnerSurfaces } from "./aidlc-runner-gen.ts";
 import { KIRO_IDE_STEERING, kiroIdeSteering, refreshActiveMemory } from "./aidlc-includes.ts";
 import { moveReposManifestIntoAidlc, reposMovedAtTerminalLine } from "./aidlc-workspace-manifest.ts";
+import { keepSetupWrites, type SetupWrite } from "./aidlc-brought-files.ts";
 import {
   activeWorkflowPluginDependencies,
   canonicalScopeTableRegion,
@@ -383,6 +390,8 @@ import {
   cliVersionShown,
   probeHarnessCli,
   probeRuntime,
+  PROVIDER_PENDING_ACTIONS,
+  type ProviderPendingActionId,
   providerFiles,
   providerIssues,
   providerMenuCopy,
@@ -439,6 +448,7 @@ import {
 import {
   alreadyOffLines,
   backOnFromChatLines,
+  heldByWorkAlone,
   recordSwitchChange,
   stillRecordedLine,
   switchesOffLines,
@@ -446,7 +456,9 @@ import {
 } from "./aidlc-recorded-switches.ts";
 
 type RootContribution =
-  | { policy: "managed-block"; hash: string; marker?: string }
+  // combined: harnesses not installed here whose shipped lines a shared part
+  // keeps (a fresh clone's), so a later config keeps them too.
+  | { policy: "managed-block"; hash: string; marker?: string; combined?: string[] }
   | { policy: "json-map"; entries: Record<string, string>; key?: string }
   | { policy: "json-array"; entries: Record<string, string>; key: string }
   | { policy: "whole-file"; hash: string }
@@ -1355,7 +1367,7 @@ function showModels(
     const item = items[0];
     const label = item.layer === "agent-exception" && items.length === 1
       ? item.agent
-      : `${MODEL_GROUPS[item.group].label} (${items.length} agents)`;
+      : `${MODEL_GROUPS[item.group].label} (${items.length} ${items.length === 1 ? "agent" : "agents"})`;
     output += `  ${label}: ${item.model ?? "inherit"} / ${item.effort ?? "inherit"}\n`;
     // The sentence speaks of the medium baseline: under any other effort it is not so.
     if (item.group === "reviewing" && item.effort === "medium") {
@@ -1761,7 +1773,8 @@ function diagnosticHelp(section: DiagnosticSection): string {
       ]
     : [
         heading("Trust answers:", out),
-        "  --acknowledge",
+        // A chat words the choice it offers from this line and the title below, and it is shown no allowlist.
+        "  --acknowledge   Record that you have seen the trust status; no trust setting or permission changes",
         "  --kiro-workflows <on|off>   Kiro IDE: turn Kiro's Workflows feature on or off, a Kiro setting for all your projects (while it is on, AI-DLC's reviews and helpers do not run)",
         "  --kiro-cli-workflows <on|off>  Kiro CLI: turn Kiro CLI's Workflows feature on or off, a Kiro CLI setting for all your projects (while it is on, AI-DLC's reviews and helpers do not run)",
         "  --kiro-terminal powershell  Kiro IDE on Windows: set Kiro's default terminal to PowerShell, a Kiro setting for all your projects (in Command Prompt, AI-DLC's commands can split your words)",
@@ -1774,7 +1787,7 @@ function diagnosticHelp(section: DiagnosticSection): string {
       ? "Check and record the non-interactive hook runtime"
       : section === "providers"
       ? "Record model-provider choices and pending manual actions"
-      : "Review host trust and command allowlists",
+      : "Check host trust and record that you have seen its status",
     "",
     heading("USAGE", out),
     `  ${cmd(`${invoke} config ${section} [flags]`, out)}`,
@@ -2033,7 +2046,7 @@ function showDiagnosticSection(
     const status = data as unknown as ReturnType<typeof trustStatus> & {
       record: TrustRecord | null;
     };
-    output += `  Allowlist reviewed: ${status.record?.reviewed === true ? "yes" : "not recorded"}\n`;
+    output += `  Trust acknowledged: ${status.record?.reviewed === true ? "yes" : "not recorded"}\n`;
     if (status.kiroWorkflows?.settingsPath) {
       const workflows = status.kiroWorkflows.readable === false
         ? "could not be read"
@@ -2404,7 +2417,7 @@ function diagnosticWizard(
             : "cursor-provider-configuration";
           skipMarkDone.add(action);
           writeMenuText(
-            `  ${action} remains pending. Complete it with --acknowledge or --mark-done ${action}.\n`,
+            `  The manual provider setup stays open. Complete it with --acknowledge or --mark-done ${action}.\n`,
           );
         }
       }
@@ -2415,10 +2428,8 @@ function diagnosticWizard(
     for (const action of next.pendingActions ?? []) {
       if (action.status === "done") continue;
       if (skipMarkDone.has(action.id)) continue;
-      const answer = promptYesDefault(
-        `  Mark ${action.id} done now?`,
-        false,
-      );
+      writeMenuRow("  ", PROVIDER_PENDING_ACTIONS[action.id as ProviderPendingActionId].label);
+      const answer = promptYesDefault("  Is this done?", false);
       if (answer) {
         next = providerRecordFromArgs(
           next,
@@ -2778,6 +2789,7 @@ function diagnosticSummary(
   section: DiagnosticSection,
   next: RuntimeRecord | ProvidersRecord | TrustRecord | null,
   harness: ModelHarness,
+  mode: "human" | "quiet" | "json",
 ): { lines: string[]; notes: string[] } {
   if (section === "runtime") {
     return {
@@ -2809,15 +2821,19 @@ function diagnosticSummary(
               : ""
           }`,
       ],
+      // The id is what --mark-done takes: a script reading --json gets it, a
+      // person reads the step's own words.
       notes: record
-        ? pendingProviderIssues(record, harness).map((issue) => `${issue.id}: ${issue.message}`)
+        ? pendingProviderIssues(record, harness).map((issue) =>
+          mode === "json" ? `${issue.id}: ${issue.message}` : issue.message
+        )
         : [],
     };
   }
   return {
     lines: [
       next
-        ? "  Trust        recorded allowlist review acknowledgement"
+        ? "  Trust        recorded your acknowledgement"
         : "  Trust        reset recorded acknowledgement",
     ],
     notes: ["Trust seeds and permission rules were not regenerated or modified."],
@@ -2945,9 +2961,13 @@ function configInvocationFor(projectDir = process.cwd()): string {
   const harnessDir = ran === null
     ? configTargetHarnessDir ?? runtimeHarnessDir()
     : basename(dirname(dirname(ran)));
-  // A tool spelled from the project folder, or by its full path, with its tree's launch options.
-  const relativeIn = (root: string) =>
-    `${existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir) : "bun"} ${harnessDir}/tools/aidlc.ts`;
+  // A tool spelled from the project folder, or by its full path, with its tree's launch options
+  // in the spelling of the harness that tree is.
+  const relativeIn = (root: string) => {
+    const harnessName = discoverProjectHarnesses(root).find((tree) => tree.harnessDir === harnessDir)?.distribution;
+    const launch = existsSync(join(root, harnessDir, "tools", BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(harnessDir, harnessName) : "bun";
+    return `${launch} ${harnessDir}/tools/aidlc.ts`;
+  };
   const full = (tool: string) => `${bunLaunchAt(dirname(tool))} ${quoteCommandArgument(tool)}`;
   const toolIn = (root: string) => join(root, harnessDir, "tools", "aidlc.ts");
   if (ran === null || sameFile(ran, toolIn(projectDir))) {
@@ -3161,7 +3181,7 @@ function setupMapRows(
         : "no Copilot CLI trust issue"
     }; in VS Code, check the folder is trusted and Chat: Use Hooks is on`
     : records.trust?.reviewed
-    ? "review acknowledged"
+    ? "acknowledged"
     : "no unmet host trust";
   const providerDetail = !providerManaged
     ? `model access comes with ${projectionProductName(root, distribution)}; nothing for AI-DLC to configure`
@@ -3235,7 +3255,7 @@ function setupMapRows(
 function renderSetupMap(rows: readonly SetupMapRow[]): SetupWalkSection[] {
   const needed = rows.filter((row) => row.needs);
   process.stdout.write(
-    `\n  Setup check - ${needed.length} of ${rows.length} sections need you.\n\n`,
+    `\n  Setup check - ${needed.length} of ${rows.length} sections ${needed.length === 1 ? "needs" : "need"} you.\n\n`,
   );
   for (const row of rows) {
     const state = row.needs ? "[needs]" : "[ok]";
@@ -3414,7 +3434,7 @@ async function runSetupWalk(
     // Every flagged section is an answer only the person gives, which --yes
     // never chooses: under --yes the map and what is left, and no question.
     answer = !yes && promptYesDefault(
-      `\n  Fix the ${flagged.length} sections that need you now?`,
+      `\n  Fix the ${flagged.length} ${flagged.length === 1 ? "section that needs" : "sections that need"} you now?`,
       true,
     );
   } catch (error) {
@@ -3614,7 +3634,7 @@ function prepareDiagnosticSection(
       cancelled: `${section} configuration change cancelled`,
     };
   }
-  const summary = diagnosticSummary(section, next, selected.harness);
+  const summary = diagnosticSummary(section, next, selected.harness, options.mode);
   return {
     argv: diagnosticPipelineArgv(argv),
     context: {
@@ -3910,7 +3930,7 @@ function parsePluginAnswer(
   const unknown = names.filter((name) => !knownSet.has(name));
   if (unknown.length > 0) {
     throw new Error(
-      `unknown plugin name(s): ${unknown.join(", ")}; installed plugins: ${known.join(", ")}`,
+      `unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}; installed plugins: ${known.join(", ")}`,
     );
   }
   return names;
@@ -4243,7 +4263,8 @@ function choiceSummary(
             }`
           : "  Flags        reset to environment and shipped defaults",
       ],
-      notes: (record?.bypasses ?? []).map((name) =>
+      // The collaborators switch takes no check away: the lead works alone.
+      notes: (record?.bypasses ?? []).filter((name) => name !== CEREMONY_ENV.collaborators).map((name) =>
         `${name} weakens a deterministic guard and is enabled only by explicit opt-in.`
       ),
     };
@@ -4733,7 +4754,9 @@ function contributionValid(entry: unknown): boolean {
   const optionalString = (field: unknown) => field === undefined || typeof field === "string";
   switch (entry.policy) {
     case "managed-block":
-      return typeof entry.hash === "string" && optionalString(entry.marker);
+      return typeof entry.hash === "string" && optionalString(entry.marker) &&
+        (entry.combined === undefined ||
+          (Array.isArray(entry.combined) && entry.combined.every((name) => typeof name === "string")));
     case "json-map":
       return isStringMap(entry.entries) && optionalString(entry.key);
     case "json-array":
@@ -4903,6 +4926,18 @@ function pathPresent(path: string): boolean {
 
 function regularFile(path: string): boolean {
   return pathPresent(path) && lstatSync(path).isFile();
+}
+
+// A release's parts of a shared root file by harness (releaseBlocksPath); none
+// from a release that ships no such list or a list that is not one.
+function readReleaseBlocks(harnessRoot: string, marker: string): Record<string, string> {
+  const path = releaseBlocksPath(harnessRoot, marker);
+  try {
+    const value: unknown = regularFile(path) ? JSON.parse(readFileSync(path, "utf-8")) : {};
+    return isStringMap(value) ? value as Record<string, string> : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -5244,35 +5279,52 @@ function pluginFragments(content: string): Array<{ marker: string; anchor: strin
   return fragments;
 }
 
+// Only a real heading ends an anchor's section or step, and one starts it unless
+// the name stands in a fenced example alone. A plugin's own text never hides one: a
+// tag line or an open fence at its end would take in the heading after it, so the
+// stage is read with each plugin's block blank, and a heading in a block where it
+// stands. Compose's headingMatches keeps the same rule, so both place a fragment alike.
+function anchorHeadings(content: string, pattern: RegExp, from = 0): RegExpExecArray[] {
+  const found = [...content.matchAll(pattern)].filter((match) => match.index >= from);
+  if (found.length === 0) return found;
+  const own = markdownBlocks(content).lines;
+  const stage = markdownBlocks(content.replace(/<!-- plugin:([^\n]+) -->[\s\S]*?<!-- \/plugin:\1 -->/g, (block) => block.replace(/[^\r\n]/g, ""))).lines;
+  // markdownBlocks numbers lines after normalizing CR and CRLF to LF.
+  const real = found.filter((match) => {
+    const line = content.slice(0, match.index).match(/\r\n?|\n/g)?.length ?? 0;
+    return (stage[line]?.kind === "blank" ? own : stage)[line]?.kind === "heading";
+  });
+  return from > 0 ? real : [...real, ...found];
+}
+
 function anchorOffset(content: string, anchor: string): number {
   const step = /^(after|before)-step:(\d+)$/.exec(anchor);
   if (step) {
     const wanted = Number(step[2]);
-    for (const match of content.matchAll(/^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
+    for (const match of anchorHeadings(content, /^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
       const low = Number(match[1]);
       const high = match[2] ? Number(match[2]) : low;
       if (wanted < low || wanted > high) continue;
-      if (step[1] === "before") return match.index ?? -1;
-      const from = (match.index ?? 0) + match[0].length;
-      const next = content.slice(from).search(/^#{2,3} /m);
-      return next < 0 ? content.length : from + next;
+      if (step[1] === "before") return match.index;
+      const next = anchorHeadings(content, /^#{2,3} /gm, match.index + match[0].length)[0];
+      return next ? next.index : content.length;
     }
     return -1;
   }
   if (anchor === "end-of-steps") {
-    const section = /^## Steps\b.*$/m.exec(content);
+    const section = anchorHeadings(content, /^## Steps\b.*$/gm)[0];
     if (!section) return -1;
-    const from = (section.index ?? 0) + section[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next < 0 ? content.length : from + next;
+    const next = anchorHeadings(content, /^## /gm, section.index + section[0].length)[0];
+    return next ? next.index : content.length;
   }
   if (anchor.startsWith("in:")) {
-    const section = new RegExp(`^## ${anchor.slice(3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*$`, "m")
-      .exec(content);
+    const section = anchorHeadings(
+      content,
+      new RegExp(`^## ${anchor.slice(3).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b.*$`, "gm"),
+    )[0];
     if (!section) return -1;
-    const from = (section.index ?? 0) + section[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next < 0 ? content.length : from + next;
+    const next = anchorHeadings(content, /^## /gm, section.index + section[0].length)[0];
+    return next ? next.index : content.length;
   }
   // Persona anchors (contributions/agents/): after the delegated-knowledge
   // preflight block the packager injects (marker line + one paragraph), and the
@@ -5412,11 +5464,12 @@ function replaceGeneratedRegion(
 
 // Releases 2.8.0 to 2.11.0 kept the scope and stage tables inside the skill,
 // and a plugin sync there rewrote them, so the skill no longer matches its
-// record. With its tables put back to the ones this release ships, or to its
-// stage graph and the scope grid 2.9.0 to 2.11.0 shipped
-// (EARLIER_SKILL_SCOPE_GRID_BODY), it is the file the record says AI-DLC wrote,
-// and the refresh writes this release's skill over it. A skill recorded with
-// other tables, or changed anywhere else, keeps the conflict.
+// record. With its tables put back to the ones this release ships, or with the
+// scope grid, the stage graph or both that 2.9.0 to 2.11.0 shipped in their
+// place (EARLIER_SKILL_SCOPE_GRID_BODY, EARLIER_SKILL_STAGE_GRAPH_BODY), it is
+// the file the record says AI-DLC wrote, and the refresh writes this release's
+// skill over it. A skill recorded with other tables, or changed anywhere else,
+// keeps the conflict.
 function earlierSkillTablesOnly(
   skillPath: string,
   releaseTablesPath: string,
@@ -5426,9 +5479,11 @@ function earlierSkillTablesOnly(
   if (ownedFileHash(skillPath, [priorHash]).hash === priorHash) return false;
   const tables = readFileSync(releaseTablesPath, "utf-8").replaceAll("\r\n", "\n");
   const skill = readFileSync(skillPath, "utf-8").replaceAll("\r\n", "\n");
-  // This release's tables first, then the same tables with the scope grid
-  // those releases shipped, for a release whose scope grid has since changed.
-  for (const candidate of [tables, withEarlierScopeGrid(tables)]) {
+  // This release's tables first, then the same tables with the scope grid and
+  // the stage graph those releases shipped, for a release whose tables have
+  // since changed.
+  const earlier = withEarlierStageGraph(withEarlierScopeGrid(tables));
+  for (const candidate of [tables, withEarlierScopeGrid(tables), withEarlierStageGraph(tables), earlier]) {
     let restored: string;
     try {
       restored = replaceGeneratedRegion(skill, candidate, "stage");
@@ -5466,6 +5521,61 @@ export const EARLIER_SKILL_SCOPE_GRID_BODY = [
   "",
   "",
 ].join("\n");
+
+// The stage graph body 2.9.0 to 2.11.0 kept in their /aidlc skill, the same on
+// every harness. A later release whose stage graph differs (Code Review joined
+// Construction) still proves those skills with it. Pinned by
+// t-earlier-skill-tables-refresh. Its empty cells are a long dash, written as
+// {dash} so no line AI-DLC prints carries one.
+export const EARLIER_SKILL_STAGE_GRAPH_BODY = [
+  "",
+  "",
+  "| Slug | # | Stage | Phase | Execution | Lead Agent | Support Agents | Mode |",
+  "|------|---|-------|-------|-----------|------------|----------------|------|",
+  "| workspace-scaffold | 0.1 | Workspace Scaffold | Initialization | ALWAYS | (orchestrator) | {dash} | inline |",
+  "| workspace-detection | 0.2 | Workspace Detection | Initialization | ALWAYS | (orchestrator) | {dash} | inline |",
+  "| state-init | 0.3 | State Initialization | Initialization | ALWAYS | (orchestrator) | {dash} | inline |",
+  "| intent-capture | 1.1 | Intent Capture & Framing | Ideation | ALWAYS | aidlc-product-agent | aidlc-architect-agent | inline |",
+  "| market-research | 1.2 | Market Research | Ideation | CONDITIONAL | aidlc-product-agent | {dash} | inline |",
+  "| feasibility | 1.3 | Feasibility & Constraints | Ideation | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent, aidlc-compliance-agent | inline |",
+  "| scope-definition | 1.4 | Scope Definition | Ideation | ALWAYS | aidlc-product-agent | aidlc-delivery-agent | inline |",
+  "| team-formation | 1.5 | Team Formation | Ideation | CONDITIONAL | aidlc-delivery-agent | {dash} | inline |",
+  "| rough-mockups | 1.6 | Rough Mockups | Ideation | CONDITIONAL | aidlc-design-agent | aidlc-product-agent | inline |",
+  "| approval-handoff | 1.7 | Approval & Handoff | Ideation | ALWAYS | aidlc-delivery-agent | aidlc-product-agent | inline |",
+  "| reverse-engineering | 2.1 | Reverse Engineering | Inception | CONDITIONAL | aidlc-developer-agent | aidlc-architect-agent | pipeline |",
+  "| practices-discovery | 2.2 | Practices Discovery | Inception | CONDITIONAL | aidlc-pipeline-deploy-agent | aidlc-quality-agent, aidlc-developer-agent, aidlc-devsecops-agent | subagent |",
+  "| requirements-analysis | 2.3 | Requirements Analysis | Inception | ALWAYS | aidlc-product-agent | {dash} | inline |",
+  "| user-stories | 2.4 | User Stories | Inception | CONDITIONAL | aidlc-product-agent | aidlc-design-agent, aidlc-developer-agent, aidlc-quality-agent | mob |",
+  "| refined-mockups | 2.5 | Refined Mockups | Inception | CONDITIONAL | aidlc-design-agent | aidlc-product-agent | inline |",
+  "| domain-design | 2.6 | Domain Design | Inception | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent, aidlc-design-agent | inline |",
+  "| units-generation | 2.7 | Units Generation | Inception | ALWAYS | aidlc-architect-agent | aidlc-delivery-agent | inline |",
+  "| contract-design | 2.8 | Contract Design | Inception | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent | inline |",
+  "| delivery-planning | 2.9 | Delivery Planning | Inception | ALWAYS | aidlc-delivery-agent | aidlc-architect-agent | inline |",
+  "| functional-design | 3.1 | Functional Design | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-developer-agent | inline |",
+  "| nfr-requirements | 3.2 | NFR Requirements | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-devsecops-agent, aidlc-compliance-agent, aidlc-quality-agent | inline |",
+  "| nfr-design | 3.3 | NFR Design | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent | inline |",
+  "| infrastructure-design | 3.4 | Infrastructure Design | Construction | CONDITIONAL | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | inline |",
+  "| code-generation | 3.5 | Code Generation | Construction | ALWAYS | aidlc-developer-agent | {dash} | subagent |",
+  "| build-and-test | 3.6 | Build and Test | Construction | ALWAYS | aidlc-quality-agent | aidlc-devsecops-agent | inline |",
+  "| ci-pipeline | 3.7 | CI Pipeline | Construction | CONDITIONAL | aidlc-pipeline-deploy-agent | {dash} | inline |",
+  "| deployment-pipeline | 4.1 | Deployment Pipeline | Operation | CONDITIONAL | aidlc-pipeline-deploy-agent | {dash} | inline |",
+  "| environment-provisioning | 4.2 | Environment Provisioning | Operation | CONDITIONAL | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | inline |",
+  "| deployment-execution | 4.3 | Deployment Execution | Operation | CONDITIONAL | aidlc-pipeline-deploy-agent | aidlc-developer-agent | inline |",
+  "| observability-setup | 4.4 | Observability Setup | Operation | CONDITIONAL | aidlc-operations-agent | {dash} | inline |",
+  "| incident-response | 4.5 | Incident Response | Operation | CONDITIONAL | aidlc-operations-agent | {dash} | inline |",
+  "| performance-validation | 4.6 | Performance Validation | Operation | CONDITIONAL | aidlc-quality-agent | {dash} | inline |",
+  "| feedback-optimization | 4.7 | Feedback & Optimization | Operation | CONDITIONAL | aidlc-operations-agent | aidlc-aws-platform-agent | inline |",
+  "",
+  "",
+].join("\n").replaceAll("{dash}", String.fromCharCode(0x2014));
+
+function withEarlierStageGraph(tables: string): string {
+  const begin = tables.indexOf("<!-- BEGIN: compiled stage graph via ");
+  const open = begin < 0 ? -1 : tables.indexOf("-->", begin);
+  const close = open < 0 ? -1 : tables.indexOf("<!-- END: compiled stage graph -->", open);
+  if (close < 0) return tables;
+  return `${tables.slice(0, open + 3)}${EARLIER_SKILL_STAGE_GRAPH_BODY}${tables.slice(close)}`;
+}
 
 function withEarlierScopeGrid(tables: string): string {
   const begin = tables.indexOf("<!-- BEGIN: compiled scope grid via ");
@@ -5592,6 +5702,10 @@ function preserveClaudeProviderFields(
     ...recordedHookTargets,
     ...attributableLegacyTargets,
   ]);
+  // A row an earlier release shipped for a check that one row of this release runs.
+  const ownsRow = (target: string, event: string, matcher: unknown) =>
+    ownedHookTargets.has(target) ||
+    Object.keys(incomingHookHashes).some((shipped) => replacedByHookGroup(shipped, target, event, matcher));
   if (prior === null) {
     for (const target of attributableLegacyTargets) {
       if (Object.hasOwn(incomingHookHashes, target)) continue;
@@ -5603,9 +5717,12 @@ function preserveClaudeProviderFields(
   }
   // Start with the shipped object's key order so a pristine refresh is byte-identical.
   if (canonical(current.hooks) !== canonical(staged.hooks)) {
+    // Only a record's one hash for all hooks, from before 2.11.0, counts the
+    // replaced rows. Beside a later record they were left there by the refresh
+    // that wrote it, so they are no change of the person's to report.
     const currentOwnedHooks = aidlcHookRegistrations(
       current.hooks,
-      ownedHookTargets,
+      priorEntries?.hooks !== undefined && priorEntries.hooksAidlc === undefined ? ownsRow : ownedHookTargets,
       projectDir,
     );
     const currentOwnedHash = sha256Bytes(canonical(currentOwnedHooks));
@@ -5631,7 +5748,7 @@ function preserveClaudeProviderFields(
         if (!isRecord(group) || !Array.isArray(group.hooks)) return [group];
         const items = group.hooks.filter((item: unknown) =>
           !isRecord(item) || typeof item.command !== "string" ||
-          !ownedHookTargets.has(aidlcHookTarget(item.command, projectDir) ?? "")
+          !ownsRow(aidlcHookTarget(item.command, projectDir) ?? "", event, group.matcher)
         );
         return items.length > 0 ? [{ ...group, hooks: items }] : [];
       });
@@ -6781,6 +6898,29 @@ function mergeKiroMcpServers(
   return owned;
 }
 
+// What is left of a Kiro project's settings/mcp.json when the release does not
+// ship the file (a switch from Kiro CLI to Kiro): AI-DLC's servers nobody
+// changed go, and every server the person added or changed stays, as a refresh
+// keeps them. `entries` is AI-DLC's record of its servers there. Null when
+// nothing of the person's is left or the file cannot be read per server; the
+// whole file then goes, or stops on the ownership check, as any other.
+function kiroMcpWithoutOwnServers(path: string, entries: Record<string, string> | undefined, force: boolean): string | null {
+  if (entries === undefined || !regularFile(path)) return null;
+  const text = readFileSync(path, "utf-8");
+  let current: unknown;
+  try {
+    current = JSON.parse(withoutBom(text));
+  } catch {
+    return null;
+  }
+  if (!isRecord(current) || !isRecord(current.mcpServers)) return null;
+  const servers = { ...current.mcpServers };
+  mergeJsonMapEntries(servers, {}, entries, {}, force);
+  if (Object.keys(servers).length === 0 && Object.keys(current).length === 1) return null;
+  const kept = { ...current, mcpServers: servers };
+  return canonical(kept) === canonical(current) ? text : jsonFileText(kept, text);
+}
+
 // The person's own Kiro MCP settings, read and never written. Under the test
 // runner only a KIRO_HOME the test names is read, never the host's ~/.kiro.
 function personalKiroMcpPath(env: NodeJS.ProcessEnv = process.env): string | null {
@@ -7137,7 +7277,7 @@ function prepareRefreshSource(
     }
     if (rowChanged && current.trust !== undefined && prior) {
       notes.push(
-        `The trust review recorded for ${typedHarnessName(prior.distribution)} does not carry to ${typedHarnessName(descriptor.distribution)}; once switched, review it again with ` +
+        `The trust acknowledgement recorded for ${typedHarnessName(prior.distribution)} does not carry to ${typedHarnessName(descriptor.distribution)}; once switched, record it again with ` +
           `\`${configInvocationFor(projectDir)} config trust --harness ${afterRunNamer(projectDir, descriptor.harnessDir)(descriptor.distribution)}${projectTarget(projectDir)}\`.`,
       );
     }
@@ -7220,9 +7360,12 @@ function prepareRefreshSource(
     previousProvider,
   );
   // Kiro IDE's steering file carries the project's own memory text, not the
-  // release's reference form.
+  // release's reference form, and AI-DLC's own rules from the release staged here.
   if (descriptor.distribution === "kiro-ide" && regularFile(join(root, KIRO_IDE_STEERING))) {
-    writeFileSync(join(root, KIRO_IDE_STEERING), kiroIdeSteering(projectDir, activeSpace(projectDir)).text);
+    writeFileSync(
+      join(root, KIRO_IDE_STEERING),
+      kiroIdeSteering(projectDir, activeSpace(projectDir), join(root, descriptor.harnessDir)).text,
+    );
   }
   for (const directory of descriptor.managedDirectories) {
     const stagedDirectory = join(root, directory);
@@ -10577,6 +10720,20 @@ function planManagedFiles(
     const target = join(projectDir, rel);
     if (!pathPresent(target)) continue;
     if (readProjectFiles && !copyEraOwnFile(descriptor, rel, target)) continue;
+    // Not recorded again: from here on the file is the project's, and a switch
+    // back merges AI-DLC's servers into it as into any other.
+    const keptMcp = rel === `${descriptor.harnessDir}/settings/mcp.json`
+      ? kiroMcpWithoutOwnServers(target, prior?.entries?.[rel], force)
+      : null;
+    if (keptMcp !== null) {
+      if (keptMcp === readFileSync(target, "utf-8")) {
+        actions.push({ path: rel, action: "preserve", detail: "project-owned" });
+        continue;
+      }
+      operations.push(writeOperation(rel, keptMcp, expected(target), statSync(target).mode & 0o777));
+      actions.push({ path: rel, action: "update", detail: "AI-DLC's MCP servers taken out, the project's kept" });
+      continue;
+    }
     // An agent file Kiro upgraded from the one AI-DLC wrote, untouched since,
     // goes with the rest; its backups stay (kiroBackupsKeptNote).
     const regular = regularFile(target);
@@ -10883,12 +11040,15 @@ function planRootIntegrations(
       let legacyWholeFileHashes = integration.legacySignatures?.wholeFileHashes;
       let contributingSiblings: Set<ProjectHarness> | undefined;
       let missingCopy: ProjectHarness | undefined;
+      const contributors = [{ distribution: descriptor.distribution, text: shipped }];
+      // Harnesses not installed here whose shipped lines the part keeps.
+      const combined = new Set<string>();
+      let release: Record<string, string> = {};
       if (integration.shared === "union") {
         siblings ??= discoverProjectHarnesses(projectDir);
         siblingProjections ??= siblings
           .filter((sibling) => sibling.harnessDir !== descriptor.harnessDir)
           .map((sibling) => ({ sibling, descriptor: siblingDescriptor(sibling) }));
-        const contributors = [{ distribution: descriptor.distribution, text: shipped }];
         const legacyHashes = new Set(legacyWholeFileHashes);
         contributingSiblings = new Set();
         for (const { sibling, descriptor: siblingProjection } of siblingProjections) {
@@ -10911,22 +11071,73 @@ function planRootIntegrations(
             if (siblingIntegration?.shared === "union") missingCopy ??= sibling;
           }
         }
+        release = readReleaseBlocks(join(sourceRoot, descriptor.harnessDir), marker);
+        // Lines an earlier config combined into the part for a harness that is
+        // still not installed here stay, as this release ships them.
+        for (
+          const contribution of [
+            priorContribution,
+            ...siblings.map((sibling) => siblingBaseline(sibling)?.rootContributions?.[integration.path]),
+          ]
+        ) {
+          if (contribution?.policy !== "managed-block") continue;
+          for (const name of contribution.combined ?? []) {
+            if (release[name] === undefined || contributors.some((part) => part.distribution === name)) continue;
+            contributors.push({ distribution: name, text: release[name] });
+            combined.add(name);
+          }
+        }
         shipped = unionBlocks(contributors);
         legacyWholeFileHashes = [...legacyHashes];
       }
       siblings ??= discoverProjectHarnesses(projectDir);
-      const merged = mergeBlock(
-        integration.path,
-        current,
-        shipped,
-        marker,
-        legacyWholeFileHashes,
-        [priorContribution, ...siblings.map((sibling) => siblingBaseline(sibling)?.rootContributions?.[integration.path])]
-          .map((contribution) => contribution?.policy === "managed-block" ? contribution.hash : undefined),
-      );
+      const recordedHashes = [
+        priorContribution,
+        ...siblings.map((sibling) => siblingBaseline(sibling)?.rootContributions?.[integration.path]),
+      ].map((contribution) => contribution?.policy === "managed-block" ? contribution.hash : undefined);
+      let merged = mergeBlock(integration.path, current, shipped, marker, legacyWholeFileHashes, recordedHashes);
       if (merged.error) {
         conflict(integration.path, merged.error);
         continue;
+      }
+      let combinedWith: string | undefined;
+      // A part no install records that holds exactly the lines one or more
+      // harnesses of this release ship is AI-DLC's, as on a fresh clone of a
+      // project whose harness folders are not committed: those harnesses'
+      // lines are combined into it, not refused or dropped.
+      let recognized = false;
+      if (
+        integration.shared === "union" && merged.currentHash !== undefined &&
+        !recordedHashes.includes(merged.currentHash)
+      ) {
+        const { begin, end } = managedBlockMarkers(integration.path, marker);
+        const block = markedPart(integration.path, current, marker)?.block ?? "";
+        const found = releaseBlocksCovering(block.slice(begin.length, block.length - end.length), shipped, release)
+          ?.filter((part) => !contributors.some((contributor) => contributor.distribution === part.distribution));
+        if (found) {
+          recognized = true;
+          if (found.length > 0) {
+            for (const part of found) {
+              contributors.push(part);
+              combined.add(part.distribution);
+            }
+            combinedWith = found.map((part) => typedHarnessName(part.distribution)).join(", ");
+            shipped = unionBlocks(contributors);
+            merged = mergeBlock(integration.path, current, shipped, marker, legacyWholeFileHashes, recordedHashes);
+          }
+        }
+      }
+      // The very lines config would write, in another order, are what another
+      // harness's config left there for a teammate: the part stays as it is and
+      // is recorded as it stands, or two clones would refuse or rewrite each
+      // other's order in turn. Not .gitattributes, where the last matching line wins.
+      if (!force && integration.path === ".gitignore") {
+        const standing = markedPart(integration.path, current, marker)?.block;
+        const planned = markedPart(integration.path, merged.value as string, marker)?.block;
+        if (standing && planned && sameLinesInAnyOrder(standing, planned)) {
+          const hash = recordedHashes.find((known) => known === merged.currentHash) ?? sha256Lf(standing);
+          merged = { ...merged, value: current, currentHash: hash, nextHash: hash };
+        }
       }
       if (missingCopy && !force && merged.value !== current) {
         conflict(
@@ -10939,7 +11150,6 @@ function planRootIntegrations(
       const priorHash = priorContribution?.policy === "managed-block"
         ? priorContribution.hash
         : undefined;
-      let combinedWith: string | undefined;
 
       // A line the person wrote in place of the title in AI-DLC's part stays
       // theirs, and the rest of the part refreshes around it (#2058).
@@ -10997,7 +11207,7 @@ function planRootIntegrations(
             actions.push({ path: integration.path, action: "preserve", detail: `owned by ${typedHarnessName(owner.distribution)}` });
             continue;
           }
-        } else if (priorHash || !merged.currentBlockShipped) {
+        } else if (priorHash || (!merged.currentBlockShipped && !recognized)) {
           // A part that is exactly what a release shipped (one a copy added
           // before config ran) is AI-DLC's own even without a record.
           conflict(integration.path, priorHash ? "managed block was locally modified" : "managed block has no ownership baseline");
@@ -11012,6 +11222,7 @@ function planRootIntegrations(
         policy: "managed-block",
         hash: merged.nextHash as string,
         marker: integration.marker,
+        ...(combined.size > 0 ? { combined: [...combined].sort() } : {}),
       };
       if (value === current) {
         actions.push({ path: integration.path, action: "preserve", detail: keptTitle ? KEPT_TITLE_LINE_DETAIL : undefined });
@@ -11356,6 +11567,33 @@ function planRootIntegrations(
       });
     }
   }
+}
+
+// Each write or removal this run plans for a file holding AI-DLC's marked
+// part (a managed-block integration of the release or of the prior record),
+// with the file's bytes as they are before it.
+function markedPartWrites(
+  projectDir: string,
+  descriptor: Pick<ProjectionDescriptor, "rootIntegrations">,
+  prior: Baseline | null,
+  operations: readonly TransactionOperation[],
+): SetupWrite[] {
+  const marked = new Set([
+    ...descriptor.rootIntegrations.filter((integration) => integration.policy === "managed-block")
+      .map((integration) => integration.path),
+    ...Object.entries(prior?.rootContributions ?? {}).filter(([, contribution]) => contribution.policy === "managed-block")
+      .map(([path]) => path),
+  ]);
+  return operations.flatMap((operation) => {
+    if (!marked.has(operation.path) || (operation.kind !== "write" && operation.kind !== "remove")) return [];
+    let found: Buffer | null;
+    try {
+      found = readFileSync(join(projectDir, operation.path));
+    } catch {
+      found = null;
+    }
+    return [{ path: operation.path, found, left: operation.kind === "write" ? Buffer.from(operation.data, "base64") : null }];
+  });
 }
 
 function planRemovedRootIntegrations(
@@ -12327,7 +12565,7 @@ function handleSettingsOnlySection(
       ))]
       : [];
     if (options.mode === "human") {
-      writeMenuLines("", changes.map((line) => `  ${line}`));
+      writeMenuLines("", [...changes, ...olderReleasesStopLines(mutations)].map((line) => `  ${line}`));
       writeMenuLines("", notes.map((note) => `  Note: ${note}`));
       writeMenuLines("", switchLines);
     }
@@ -12531,6 +12769,22 @@ function stillRecordedLines(projectDir: string, name: string, harness?: string):
   );
 }
 
+// AI-DLC 2.12.0 and older do not know this one switch and stop at a settings file
+// that names it. Recording it where others read it says so once, to the person
+// alone: settingsChangeLines feeds --json too. It can go when no one is expected
+// to run 2.12.0 any more.
+function olderReleasesStopLines(mutations: readonly SettingsMutation[]): string[] {
+  const names = (file: AidlcSettingsFile | null): boolean =>
+    file?.flags?.bypasses?.includes(CEREMONY_ENV.collaborators) === true;
+  return mutations
+    .filter((change) => change.target !== "local" && names(change.next) && !names(change.previous))
+    .map((change) =>
+      change.target === "project"
+        ? "Once you share aidlc.settings.json, teammates on AI-DLC 2.12.0 or older are stopped in this project until they update AI-DLC."
+        : "Projects on this machine that run AI-DLC 2.12.0 or older are stopped until they are updated."
+    );
+}
+
 // What a settings change did, one line each, with the command that undoes it.
 // A setting that was not there before has no flag that removes it, so its undo
 // is the section's --reset, offered only when that resets nothing else the
@@ -12690,8 +12944,8 @@ function recordChangeLines(projectDir: string, context: DiagnosticsMutationConte
     }
   }
   if (context.next === null && context.section === "trust") {
-    // --acknowledge records a review, so it is the undo only when one was
-    // recorded before.
+    // --acknowledge records an acknowledgement, so it is the undo only when one
+    // was recorded before.
     return (context.previous as TrustRecord).reviewed === true
       ? [`Cleared the trust answer in ${file}. To undo: ${command(["--acknowledge"])}`]
       : [`Cleared the trust answer in ${file}.`];
@@ -12749,7 +13003,12 @@ function openWorkflowLine(
   // CLI it runs in, which this command cannot see, so the line says nothing
   // about open work when such a switch changed.
   if (switchedNames.some((name) => Object.hasOwn(process.env, name))) return null;
-  const switched = switchedNames.length > 0;
+  // A cleared switch whose setting the piece of work keeps off itself changes
+  // nothing there: recordSwitchChange's line says so in place of this one.
+  const held = switchedNames.filter((name) =>
+    wasOff.has(name) && heldByWorkAlone(projectDir, name as RecordableProjectBypass, process.env) !== null
+  );
+  const switched = switchedNames.length > held.length;
   const rightAway = [
     ...(switched ? ["the switch"] : []),
     ...changed.flatMap((id) => RIGHT_AWAY_FLAGS.get(id) ?? []),
@@ -12769,6 +13028,7 @@ function openWorkflowLine(
   if (rightAway.length > 0) return `${who} ${verb("pick")} this up right away, with no restart${scopeNote}.`;
   if (nextStep) return `${who} ${verb("pick")} this up ${from}; ${later}${scopeNote}.`;
   if (scopeNote) return `The default scope applies to new work; ${who} ${verb("keep")} the scope it started with.`;
+  if (held.length > 0) return null;
   // The file changed, but what open work reads did not: another file sets the
   // same thing, or outranks it. A saved profile reaches nothing either.
   const reached = (file: AidlcSettingsFile | null, part: "flags" | "models"): string => {
@@ -12899,7 +13159,7 @@ function treesLeftBehindLines(
   const writtenTools = dirname(writtenTool);
   const tool = source.copyChannel
     ? ranFromProject(projectDir)
-      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
+      ? `${existsSync(join(writtenTools, BUN_LAUNCH_CONFIG)) ? copyLaunchPrefix(written.harnessDir, written.distribution) : "bun"} ${written.harnessDir}/tools/aidlc.ts`
       : `${bunLaunchAt(writtenTools)} ${quoteCommandArgument(writtenTool)}`
     : configInvocationFor(projectDir);
   const command = (args: string): string => `\`${tool} config ${args}${projectTarget(projectDir)}\``;
@@ -13244,7 +13504,7 @@ function recordBypassesOnly(
       const shown = switchLines.length > 0 && !commandAtPersonsTerminal() && ownSwitchesOnly
         ? stillRecordedAfter(projectDir, mutations, undefined, context.clears)
         : changes;
-      writeMenuLines("", shown);
+      writeMenuLines("", [...shown, ...olderReleasesStopLines(mutations)]);
       writeMenuLines("", notes.map((note) => `Note: ${note}`));
       writeMenuLines("", switchLines);
       if (shown.length + notes.length + switchLines.length === 0) {
@@ -14955,6 +15215,13 @@ export async function main(
         return new Set([...next].filter((plugin) => !paused.has(plugin)));
       })())
       : [];
+    // What this run writes to the files holding AI-DLC's marked part, kept
+    // once it is in so the build's approval does not count it as the build's
+    // (keepSetupWrites). Only this release keeps it: an earlier one's tools read
+    // their files where they keep them, and the engine folder would move them.
+    const setupWrites = recordOnly || stamp.frameworkVersion !== AIDLC_VERSION
+      ? []
+      : markedPartWrites(projectDir, descriptor, prior, operations);
     if (refreshing) {
       withAuditLock(
         projectDir,
@@ -14968,6 +15235,7 @@ export async function main(
     } else {
       executeSettingsAndProjectMutation(settingsMutation, plan);
     }
+    keepSetupWrites(projectDir, setupWrites);
     // The copy of the active space's memory that the harness includes read is
     // written now, before a chat loads them, so the first chat holds the rules
     // it loaded and is not handed them again on every step (#1330). Best-effort,
@@ -15156,7 +15424,10 @@ export async function main(
         );
       }
     }
-    if (options.mode === "human") writeMenuLines("", changes.map((line) => `  ${line}`));
+    if (options.mode === "human") {
+      const older = olderReleasesStopLines(settingsMutation ? [settingsMutation] : []);
+      writeMenuLines("", [...changes, ...older].map((line) => `  ${line}`));
+    }
     // Cursor may skip project hooks in a folder outside any git repository
     // (issue #976), so such a project gets `git init` as its first next step,
     // and a Cursor already open on it has to restart to load the hooks.

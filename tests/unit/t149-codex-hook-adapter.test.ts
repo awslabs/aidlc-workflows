@@ -1342,7 +1342,7 @@ describe("t149 Codex hook adapter (live-captured payload fixtures)", () => {
       expect(out.hookSpecificOutput?.hookEventName).toBe("PreToolUse");
       expect(out.hookSpecificOutput?.permissionDecision).toBe("allow");
       const message = out.hookSpecificOutput?.updatedInput?.message ?? "";
-      expect(message).toContain("first-class");
+      expect(message).toContain("trunk-based development");
       expect(message).toContain("Given/When/Then");
       expect(message).toContain("AIDLC_DISPATCH_RULES_BEGIN");
     } finally {
@@ -2285,6 +2285,20 @@ describe("t149 Codex guard-tool-call runs the four PreToolUse checks in one proc
     try {
       const r = runAdapter(dir, "guard-tool-call", shellCall(dir, "bun .codex/tools/aidlc.ts engine hook record-human-turn"));
       expect(codexRefusal(r)).toContain("AIDLC runtime records and hooks belong to the harness");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("2b: a session record named in code is refused with how to read it, said once", () => {
+    const dir = scratchProject(false);
+    try {
+      const r = runAdapter(dir, "guard-tool-call", shellCall(
+        dir,
+        `python3 -c "print(open('aidlc/.aidlc-engine/sessions/messages/a.json').read())"`,
+      ));
+      const step = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+      expect((codexRefusal(r) ?? "").split(step)).toHaveLength(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
