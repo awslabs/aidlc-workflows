@@ -17,8 +17,8 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { planApprovalRuntimeFile } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { PLAN_APPROVAL_CHOICES } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
+import { planApprovalRuntimeFile, stateDigest, writeActiveDirectiveMarker } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { PLAN_APPROVAL_CHOICES, publishPlanApprovalAsk } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
 import { evaluateCodeGenerationApproval } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { cleanupTestProject, cleanupWorktreeFixture, seededStateFile } from "../harness/fixtures.ts";
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
@@ -260,6 +260,34 @@ describe("the plan changed after the person's last message", () => {
     expect((asked.plan_approval.targets ?? []).map((target) => target.unit)).toEqual(["beta"]);
   });
 
+  test("Request Changes recorded for both plans, then \"actually, approve both\", then one changes: the other is corrected, and only that one is asked about", () => {
+    const { pd } = groupedProject();
+    reply(pd, "both: use a Map");
+    for (const unit of ["alpha", "beta"]) {
+      expect(answer(pd, "Request Changes: use a Map", ["--units", unit]).message).toContain('Recorded "Request Changes"');
+    }
+    reply(pd, "actually, approve both as they are");
+    addTo(instructionsFile(pd, "beta"), "Run the empty list test.");
+    const taken = answer(pd, "Approve all");
+    expect(taken.code, taken.message).toBe(0);
+    expect(taken.message).toBe('Recorded "Approve Plan" for alpha, correcting the Request Changes recorded before, with ' +
+      `the plan as it stands now. ${notTaken("beta")}`);
+    expect(evaluateCodeGenerationApproval(pd, { unit: "alpha" }).ok, taken.message).toBe(true);
+    expect(evaluateCodeGenerationApproval(pd, { unit: "beta" }).ok, taken.message).toBe(false);
+    const asked = swarmState(pd);
+    expect(asked.ask_type, JSON.stringify(asked)).toBe("plan-approval");
+    expect((asked.plan_approval.targets ?? []).map((target) => target.unit)).toEqual(["beta"]);
+    // Shown and answered, it is taken once, and the other stays approved.
+    writeActiveDirectiveMarker(pd, {
+      kind: "ask", stage: "code-generation", ask_type: "plan-approval", units: ["beta"],
+      state_sha256: stateDigest(readFileSync(seededStateFile(pd), "utf-8")),
+    });
+    publishPlanApprovalAsk(pd, asked as unknown as Parameters<typeof publishPlanApprovalAsk>[1]);
+    reply(pd, "good, approve it");
+    expect(answer(pd, "Approve Plan").message).toContain('Recorded "Approve Plan" for beta');
+    expect(swarmState(pd).plan_approval).toEqual({ status: "approved" });
+  });
+
   // "Approve all", recorded plan by plan: the changed one never costs them the
   // approval they gave the other, so the order to run next stands once, last,
   // after the record that comes first.
@@ -281,6 +309,8 @@ describe("the plan changed after the person's last message", () => {
 });
 
 describe("nobody is asked twice", () => {
+  // The rule reads no Guard Policy; most scopes ship it off.
+  const POLICIES: Array<"strict" | "relaxed" | "off"> = ["strict", "relaxed", "off"];
   const recordedOnce = (proj: string): void => {
     const recorded = answer(proj, "Approve Plan");
     expect(recorded.code, recorded.message).toBe(0);
@@ -289,8 +319,8 @@ describe("nobody is asked twice", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   };
 
-  test("they edited the plan themselves, then approved it", () => {
-    const proj = project();
+  test.each(POLICIES)("they edited the plan themselves, then approved it (Guard Policy %s)", (policy) => {
+    const proj = project(policy);
     askFor(proj);
     writePlan(proj, EXTRA_STEP);
     reply(proj, "I added a step, approve it");
@@ -321,8 +351,8 @@ describe("nobody is asked twice", () => {
     expect(next(proj).plan_approval).toEqual({ status: "approved" });
   });
 
-  test("they chose to edit the files, then said done", () => {
-    const proj = project();
+  test.each(POLICIES)("they chose to edit the files, then said done (Guard Policy %s)", (policy) => {
+    const proj = project(policy);
     askFor(proj);
     reply(proj, "I'll edit the files");
     expect(answer(proj, "I'll edit the files").code).toBe(0);
@@ -331,8 +361,8 @@ describe("nobody is asked twice", () => {
     recordedOnce(proj);
   });
 
-  test("they answered after the changed plan was shown", () => {
-    const proj = project();
+  test.each(POLICIES)("they answered after the changed plan was shown (Guard Policy %s)", (policy) => {
+    const proj = project(policy);
     askFor(proj);
     reply(proj, "yes, fix them");
     writePlan(proj, EXTRA_STEP);
@@ -350,8 +380,8 @@ describe("nobody is asked twice", () => {
     recordedOnce(proj);
   });
 
-  test("the plan did not change: the same text in CRLF, saved again, and a ticked step are the same plan", () => {
-    const proj = project();
+  test.each(POLICIES)("the plan did not change: the same text in CRLF, saved again, and a ticked step are the same plan (Guard Policy %s)", (policy) => {
+    const proj = project(policy);
     askFor(proj);
     reply(proj, "yes");
     for (const path of [planFile(proj), instructionsFile(proj)]) {

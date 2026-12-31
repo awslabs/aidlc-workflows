@@ -204,8 +204,8 @@ export interface PlanApprovalAskReply {
   /** The person's message it came in, by its record's id. */
   messageId?: string;
   /**
-   * How each plan of the question stood when the reply came, by target id: the
-   * plan an approval in it is of. Absent on a reply an earlier release kept,
+   * How each plan of the question stood when the reply was kept, by target id:
+   * the plan an approval in it is of. Absent on a reply an earlier release kept,
    * and for a plan that could not be read then.
    */
   plans?: Record<string, string>;
@@ -2638,7 +2638,9 @@ export function notePlanApprovalAskReply(
  * where it is, and once it keeps a reply sent since (or in the same second, as
  * records keep whole seconds) they are no longer the latest and are not kept
  * again. The same routing answer can run again after the person answered the
- * question in a later message.
+ * question in a later message. How the plans stood is read here, as `next`
+ * runs, not when they wrote: this `next` has just put the question for them on
+ * record as they stand.
  */
 export function keepRoutedPlanApprovalReply(
   projectDir: string,
