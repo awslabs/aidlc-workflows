@@ -27,7 +27,9 @@
 //     change), with the same JSON keys;
 //   - beside another open work's line, both lines are carried;
 //   - a solo Unit's review waits while its approved build is due and has not
-//     started, and goes ahead where none is due or no hook can record a start.
+//     started, and goes ahead where none is due or no hook can record a start;
+//   - an agent that says the person asked for it, and names no message, hears
+//     which of theirs can stand for it, when a send-back used that message.
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -556,8 +558,10 @@ describe("a Unit's review waits only while its approved build is due", () => {
   }
 
   /** The person's Request Changes, and the plan revised for it with the last build's ticks still on it. */
-  function sentBack(proj: string, args: string[] = []): void {
-    say(proj, CHANGE);
+  function sentBack(proj: string, args: string[] = [], words = CHANGE): void {
+    say(proj, words);
+    // Records keep whole seconds: the send-back comes in a later one than the message it came in.
+    Bun.sleepSync(1100);
     const answer = report(proj, "rejected", ["--unit", UNIT, "--reason", "say there is one test per part", ...args]);
     const reopen = /reopen --target \S+ --stages \S+ --units \S+ --scope \S+ --via change/.exec(answer.message ?? "")?.[0];
     if (reopen !== undefined) ran(proj, [JUMP, ...reopen.split(" ")]);
@@ -567,9 +571,9 @@ describe("a Unit's review waits only while its approved build is due", () => {
     expect(ticks(proj)).toBe(TICKED);
   }
 
-  function sentBackAtTheGate(proj: string): void {
+  function sentBackAtTheGate(proj: string, words = CHANGE): void {
     gateShown(proj);
-    sentBack(proj, ["--user-input", CHANGE]);
+    sentBack(proj, ["--user-input", words], words);
   }
 
   function earlyRequestWaits(proj: string): void {
@@ -669,16 +673,26 @@ describe("a Unit's review waits only while its approved build is due", () => {
     });
   }
 
+  function namesTheBuildOnly(stderr: string): void {
+    const { error } = JSON.parse(stderr) as { error: string };
+    expect(error.replace(/`[^`]+ next`/, "`<next>`")).toBe(
+      `Start the approved build for Unit "${UNIT}" before requesting its review. Run \`<next>\`, dispatch the developer ` +
+        "for this Unit even when that step is the stage gate, then request the review again.",
+    );
+  }
+
+  const turns = (proj: string): string[] => readAuditShardEvents(proj).filter((row) => row.event === "HUMAN_TURN")
+    .map((row) => auditBlockField(row.block, "Message Id") as string);
+
+  const requests = (proj: string): string[] => readAuditShardEvents(proj)
+    .filter((row) => row.event === "REVIEW_REQUESTED").map((row) => row.block);
+
   test("the refusal names the build at the step next hands out, and no other way while the person asked for no review", () => {
     const proj = buildDueAtTheGate();
     // Their approval was of the plan: it does not say they asked for a review.
     const own = requestInChat(proj);
     expect(own.status, own.stdout).not.toBe(0);
-    const { error } = JSON.parse(own.stderr) as { error: string };
-    expect(error.replace(/`[^`]+ next`/, "`<next>`")).toBe(
-      `Start the approved build for Unit "${UNIT}" before requesting its review. Run \`<next>\`, dispatch the developer ` +
-        "for this Unit even when that step is the stage gate, then request the review again.",
-    );
+    namesTheBuildOnly(own.stderr);
   });
 
   test("a review the person asks for goes ahead before the build starts, on the message they asked in", () => {
@@ -701,6 +715,58 @@ describe("a Unit's review waits only while its approved build is due", () => {
     const line = recorded.stdout.split("\n").find((entry) => entry.includes('"emitted":"REVIEW_REQUESTED"'));
     expect(line, recorded.stdout).toBeDefined();
     verdict(proj, String((JSON.parse(line as string) as { reviewFile: string }).reviewFile));
+  });
+
+  // Recording the send-back uses the message it came in, so no unused word of
+  // theirs is left when that same message asked for the review.
+  const BOTH_IN_ONE = "Say there is one test per part, and have the reviewer look at the plan before it is built again";
+  for (const before of [undefined, "Is the cart part of this Unit?"]) {
+    test(`one message sends the Unit back and asks for the review, with no plan approval after it${before === undefined ? "" : ", and a remark before it"}: the refusal names what they sent since the last review`, () => {
+      const proj = atCodeGeneration(OFF);
+      planned(proj, "off");
+      built(proj);
+      reviewed(proj);
+      const old = turns(proj);
+      if (before !== undefined) {
+        say(proj, before);
+        // The refusal names the newest message first, and records keep whole seconds: the two come in two of them.
+        Bun.sleepSync(1100);
+      }
+      sentBackAtTheGate(proj, BOTH_IN_ONE);
+      expect(step(proj)).toMatchObject({ kind: "run-stage", unit: UNIT, gate: true, plan_approval: { status: "approved" } });
+      const sent = turns(proj).slice(old.length);
+      expect(sent.length).toBe(before === undefined ? 1 : 2);
+
+      namesTheBuildOnly(requestInChat(proj).stderr);
+      for (const [pass, command] of [["1", "the same command"], ["2", "the same command at --iteration 1"]]) {
+        const unnamed = requestInChat(proj, "--iteration", pass, "--person-asked");
+        expect(unnamed.status, unnamed.stdout).not.toBe(0);
+        const { error } = JSON.parse(unnamed.stderr) as { error: string };
+        expect(error.replace(/ \(sent [^)]+\)/g, "")).toStartWith(
+          `If their message ${[...sent].reverse().join(" or ")} asked for it, run ${command} with --message <id>. ` +
+            `Otherwise: Start the approved build for Unit "${UNIT}" before requesting its review. `,
+        );
+      }
+
+      const asked = requests(proj).length;
+      const recorded = requestInChat(proj, "--person-asked", "--message", sent.at(-1) as string);
+      expect(recorded.status, `${recorded.stdout}${recorded.stderr}`).toBe(0);
+      expect(requests(proj).length).toBe(asked + 1);
+      expect(auditBlockField(requests(proj).at(-1) ?? "", "Person Asked")).toBe("true");
+
+      // That review was asked after what they sent: it asks for no second one.
+      namesTheBuildOnly(requestInChat(proj, "--person-asked").stderr);
+    });
+  }
+
+  test("sent back and the changed plan approved after it: the refusal names that approval alone, since two decisions have used the other", () => {
+    const proj = buildDueAtTheGate();
+    const [sentBackIn, approvedIn] = turns(proj).slice(-2);
+    const unnamed = requestInChat(proj, "--person-asked");
+    expect(turns(proj).filter((id) => unnamed.stderr.includes(id))).toEqual([approvedIn]);
+    const named = requestInChat(proj, "--person-asked", "--message", sentBackIn);
+    expect(named.status, named.stdout).not.toBe(0);
+    expect(named.stderr).toContain("so it is spent");
   });
 
   test("a solo Unit's review goes ahead at the person's own terminal after a chat, and waits in the chat", () => {

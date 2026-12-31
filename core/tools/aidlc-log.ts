@@ -5089,11 +5089,23 @@ function handleReview(args: string[]): void {
           !retryPending && node.slug === "code-generation" && flags.unit &&
           approvedUnitBuildHasNotStarted(pd, flags.unit, state) && boundStands()
         ) {
-          refuseReview(unlessPersonAsked(
+          const retry = personAskedRetry();
+          const refusal = unlessPersonAsked(
             `Start the approved build for Unit "${flags.unit}" before requesting its review. `,
             `Run \`${aidlcToolInvocation("orchestrate")} next\`, dispatch the developer for this Unit even when that ` +
               "step is the stage gate, then request the review again.",
-            personAskedRetry(),
+            retry,
+          );
+          // Sending the Unit back uses the message it came in, so when that one
+          // message asked for the review too, no unused one is left for `retry`.
+          // The agent has no other place to learn the id: the step names what
+          // they sent since the review was last requested.
+          refuseReview(retry !== null || !saysPersonAsked || flags.message !== undefined ? refusal : requestMessageStep(
+            pd, refusal, "any", `the same command${iteration === expected ? "" : ` at --iteration ${expected}`}`, "",
+            (turn) => messageSinceReviewRequest(
+              pd, node.slug, flags.reviewer as string, flags.unit,
+              { id: auditBlockField(turn.block, "Message Id") ?? "", at: turn.timestamp }, intent, space,
+            ),
           ));
         }
         const { pendingStatus, teamGate } = admitReviewSummary(context, "review-request", requestChangeNotices);
