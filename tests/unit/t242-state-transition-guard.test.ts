@@ -2694,7 +2694,7 @@ describe("t242 state-transition ownership guard", () => {
     // report; the state tool's own flags never reach the report.
     const backfilled = said("gate-start", "--recovered", "--person-approves");
     expect(backfilled).toContain(`report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --project-dir`);
-    expect(said("gate-start", "--recovered", "--person-approves", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
+    expect(said("gate-start", "--recovered", "--person-approves", "--user-input", "Accept as-is")).toContain(`--result approved --user-input ${Q}Accept as-is${Q} --project-dir`);
     expect(backfilled).not.toMatch(/--recovered|--person-approves/);
     const reopened = said("gate-start", "--recovered");
     expect(reopened).toContain("report --stage feasibility --result awaiting-approval --project-dir");
