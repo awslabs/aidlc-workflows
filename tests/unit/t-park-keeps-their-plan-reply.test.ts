@@ -25,7 +25,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, seededAuditShard, seededStateFile } from "../harness/fixtures.ts";
 import { buildState, DISPATCHER, env, exec, next, ORCHESTRATE, say, SECOND_SESSION, SESSION } from "../harness/aidlc-input-corpus.ts";
-import { unitProject, writePlan } from "../harness/plan-approval-ask.ts";
+import { stageDir, unitProject, writePlan } from "../harness/plan-approval-ask.ts";
 import { auditBlockField, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { planApprovalAskState, planApprovalKeptReplyWaits } from "../../dist/claude/.claude/tools/aidlc-plan-approval-ask.ts";
 
@@ -187,6 +187,23 @@ describe("what the person types while their own pause stands is kept for the cod
     const recorded = await answer(proj, "Approve Plan");
     expect(recorded.status, recorded.message).toBe(0);
     expect(recorded.message).toContain('Recorded "Approve Plan"');
+    expect((await next(proj, [])).directive?.kind).toBe("run-stage");
+  });
+
+  // The step is not open under the pause, so the hook reads how the plan stands
+  // through the pause it lifts: their own edit made there is what they approve.
+  test("a plan they edited and approved while their pause stands is taken once the work is picked up, and not asked about again", async () => {
+    const proj = await planQuestionOpen();
+    await pause(proj);
+    const plan = join(stageDir(proj), "code-generation-plan.md");
+    writeFileSync(plan, readFileSync(plan, "utf-8").replace("- [ ] Step 2:", "- [ ] Step 2: say why in the message, and"), "utf-8");
+    await say(proj, "I added a line to step 2, approve it.", "claude");
+    expect(await pickUp(proj, "I added a line to step 2, approve it."))
+      .toContain("The code plan question is open, and the person's reply may answer it.");
+    const recorded = await answer(proj, "Approve Plan");
+    expect(recorded.status, recorded.message).toBe(0);
+    expect(recorded.message).toContain('Recorded "Approve Plan"');
+    expect(planAnswers(proj).filter((event) => event === "PLAN_APPROVAL_RECORDED").length).toBe(1);
     expect((await next(proj, [])).directive?.kind).toBe("run-stage");
   });
 

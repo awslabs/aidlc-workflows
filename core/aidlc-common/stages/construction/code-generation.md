@@ -314,10 +314,11 @@ When both files from Step 2 are written, run `next`:
   choice (`--details 'Request Changes: <what they asked>'`, single-quoted); when
   their reply only picked Request Changes, ask what should change before you
   record it. When they approved and asked for a change ("approve,
-  but add a test for the empty cart"), make that change in the plan first (once
+  but add a test for the empty cart"), make that change in the plan (once
   they have replied, its plan and test instructions are open to you; code
-  waits), then record "Approve Plan": the approval covers the plan as it stands
-  then. When they also asked to stop for now, add `--park`. A question gets an
+  waits), then run `next`. When they also asked to stop for now, add `--park`;
+  after a change to the plan, which records no answer, run `{{INVOKE}} engine
+  orchestrate park --person-asked` in place of `next`. A question gets an
   answer, and their next reply decides; ask only when their intent is genuinely
   unclear. Then run `next`.
   When the person says they answered in the file, in whatever words they use

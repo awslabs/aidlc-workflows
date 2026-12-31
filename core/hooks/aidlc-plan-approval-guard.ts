@@ -1230,7 +1230,8 @@ function reviewWaits(projectDir: string, state: string, unit: string | null): bo
 // a file-tool write of exactly one of the asked plans' own plan or test
 // instructions (planApprovalReplyEditableFiles), reached through no symlink and
 // not hard-linked to another file, carries out what they asked with their
-// answer. The approval they give then covers the plan as it stands.
+// answer. Their answer approves no plan changed after they sent it: `next` asks
+// about the changed one.
 function isRepliedPlanFileTarget(projectDir: string, target: string, editable: string[]): boolean {
   try {
     const projectLexical = resolve(projectDir);

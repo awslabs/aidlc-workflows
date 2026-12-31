@@ -2253,10 +2253,11 @@ than any other park, and where such a write meets the refusal that would name
 words. The plan's own
 files are AI-DLC's records: the conductor can write the asked plan's plan and
 test instructions for what the person asked with their answer ("approve, but add
-a test for the empty cart") and then record their choice; the approval takes the
-fingerprint of the plan as it stands then, the record says which files changed
-since the question was shown, and a plan changed under an open question is asked
-about again. One exception: while the person is editing the plan files
+a test for the empty cart") and then run `next`. An approval is taken only for the
+plan as it stood at the person's last reply: the human-turn hook keeps the plan's
+fingerprint with each reply it keeps, and a reply without one (kept by an earlier
+release, or while that plan could not be read) stands for the plan as the question
+showed it and for no other, so a changed one is asked about once. One exception: while the person is editing the plan files
 themselves (they answered "I'll edit the files"), the asked plans' own plan and
 test-instruction files are theirs, and a write to one is refused with the
 sentence that says so until they say they are done. Once they reply about one
