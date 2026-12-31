@@ -77,7 +77,7 @@ import {
   NATIVE_STARTUP_TIMEOUT_MS,
   remainingOperationTimeoutMs,
 } from "../harness/test-budget.ts";
-import { oneLine } from "../harness/review-points-words.ts";
+import { oneLine, pointRows, rowSince, statusRow } from "../harness/review-points-words.ts";
 import * as native from "../harness/swarm-checkpoint.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -1369,6 +1369,20 @@ if (invalid.ok) throw new Error("invalid manifest unexpectedly accepted");
     expect(pendingPersonLines(pd, "t343-chat").lines).toEqual([
       oneLine(pd, { stage: STAGE, unit: "alpha" }, "1 major point", ["R-01 (major: Retry is not covered)"], 1),
     ]);
+  });
+
+  test("a point left open in a batch built side by side: its row says a document changed only once one did", () => {
+    const pd = fixture(true);
+    openFinding(pd);
+    converge(pd);
+    const approved = tool(pd, "bolt", ["swarm-checkpoint", "--action", "approve", "--batch", "1", "--units", BATCH.join(","),
+      "--session", "t343-chat"]);
+    expect(approved.code, approved.out).toBe(0);
+    const row = statusRow(pd, { stage: STAGE, unit: "alpha" }, "1 major", ["R-01 (major: Retry is not covered)"], 1);
+    expect(pointRows(tool(pd, "utility", ["status"]).out)).toEqual([row]);
+    const plan = join(seededRecordDir(pd), "construction", "alpha", STAGE, "code-generation-plan.md");
+    writeFileSync(plan, `${readFileSync(plan, "utf-8")}\nRetry once.\n`, "utf-8");
+    expect(pointRows(tool(pd, "utility", ["status"]).out)).toEqual([rowSince(row, "its documents were")]);
   });
 
   test("later unrelated source and native batches do not reopen an approved batch", () => {
