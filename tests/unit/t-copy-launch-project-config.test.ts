@@ -379,7 +379,8 @@ describe("t-copy-launch-project-config: a copy install's own launches keep the p
       "Your project's bunfig.toml preloads ./setup.ts, and AI-DLC's hooks here were set up before AI-DLC kept that file out of its own runs, so the preload still runs inside each hook",
     ]);
     expect(rows[0].fix).toBe(
-      `run \`${aidlcInvocation()} config --harness claude --from <the runtime/claude root you copied from>\` to put back AI-DLC's hooks (your own hooks are kept)`,
+      `run \`${aidlcInvocation()} config --harness claude --download\` to put back AI-DLC's hooks (your own hooks are kept), ` +
+        "or run it with --from and the runtime/claude folder you copied AI-DLC from instead of --download",
     );
   });
 
