@@ -1199,3 +1199,119 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     }]]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
+
+// The line on the open points reaches the person through a hook, so the agent
+// hears of it with what they write next, as of any line a hook shows
+// (t-shown-lines-told-to-the-agent); and of none that nobody saw.
+describe("t-unit-approval-dispositions: in Claude Code's terminal the agent is told of the line the person saw", () => {
+  const told = (line: string): string => `Before this message AI-DLC itself showed the person this line:\n${line}\n` +
+    "Their message may answer it. This line was shown to the person already; act on it only where their message asks for that.";
+  // What the message hook hands the agent with it.
+  const handed = (p: string, session: string, env: NodeJS.ProcessEnv, payload: object): string => {
+    const human: NodeJS.ProcessEnv = { ...env };
+    delete human.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    const printed = hookPrints(p, session, human, "record-human-turn", payload);
+    return printed === "" ? "" : JSON.parse(printed).hookSpecificOutput?.additionalContext ?? "";
+  };
+  const types = (p: string, session: string, env: NodeJS.ProcessEnv, prompt: string): string =>
+    handed(p, session, env, { hook_event_name: "UserPromptSubmit", prompt });
+  const asked = (): { p: string; session: string; env: NodeJS.ProcessEnv } => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    return { p, ...askedFrom(p, "alpha", "cli") };
+  };
+
+  test("the box closed with Esc and words typed: told once, with those words", () => {
+    const { p, session, env } = asked();
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+    expect(types(p, session, env, "and rule 4 too")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the box answered: not told, as the box comes back to the agent as shown", () => {
+    const { p, session, env } = asked();
+    const box = shownBox(p, session, env);
+    expect(handed(p, session, env, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] },
+      tool_response: { questions: [box], answers: { [box.question]: "Approve" } },
+    })).not.toContain("The review left");
+    expect(types(p, session, env, "what is next?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the box replaced by another hook and answered without the line: not told, as nobody saw it", () => {
+    const { p, session, env } = asked();
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    const other = boxOf();
+    expect(handed(p, session, env, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [other] },
+      tool_response: { questions: [other], answers: { [other.question]: "what is rule 3?" } },
+    })).not.toContain("The review left");
+    expect(types(p, session, env, "and rule 4?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A folder in the record's place: neither read nor written.
+  test("the record of the lines cannot be read: the box shows the line all the same", () => {
+    const { p, session, env } = asked();
+    rmSync(pendingPersonLinesPath(p, session));
+    mkdirSync(pendingPersonLinesPath(p, session));
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the line too long for the box, shown under the call: told with the answer, as the box did not hold it", () => {
+    const p = fixture({ scope: "feature" });
+    buildUnit(p, "alpha", FEATURE_STAGES, {
+      "nfr-requirements": "latency", "nfr-design": "retries", "infrastructure-design": "the queue", "code-generation": "the loop", "code-review": "the handler",
+    });
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    recordCommand(p, 1024);
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    const line = (JSON.parse(shownAfterShell(p, session, env)) as { systemMessage: string }).systemMessage;
+    expect(line).toStartWith("The review left 6 points open: ");
+    const box = shownBox(p, session, env);
+    expect(box).toEqual(boxOf());
+    expect(handed(p, session, env, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] },
+      tool_response: { questions: [box], answers: { [box.question]: "fix them" } },
+    })).toContain(told(line));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the box turned away for its length: not told, as nobody saw it", () => {
+    const { p, session, env } = asked();
+    expect(turnedAway(p, session, env, boxOf(questionOf(1900)))).toEqual({ said: tooLong(1719) });
+    expect(types(p, session, env, "why does it take so long?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the stop on the fifth such box shows the line: told with the words typed next", () => {
+    const { p, session, env } = asked();
+    for (let call = 0; call < 4; call += 1) turnedAway(p, session, env, boxOf(questionOf(1800)));
+    expect(turnedAway(p, session, env, boxOf(questionOf(1800))).stopReason).toContain(ONE_OPEN);
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the line as the turn ends, for a question asked in plain text: told with the words typed next", () => {
+    const { p, session, env } = asked();
+    expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The record goes with its last line, so the box's line is marked where no file is left.
+  test("the line shown as a turn ended, and in the box asked once more, closed with Esc: told each time", () => {
+    const { p, session, env } = asked();
+    expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+    expect(types(p, session, env, "what is rule 3?")).toContain(told(ONE_OPEN));
+    expect(existsSync(pendingPersonLinesPath(p, session))).toBe(false);
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+    expect(existsSync(pendingPersonLinesPath(p, session))).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The kept copy goes unsaid as the turn ends once the Unit is approved.
+  test("a line taken off unsaid after the approval: not told, as nobody saw it", () => {
+    const { p, session, env } = asked();
+    expect(types(p, session, env, "Approve")).not.toContain("The review left");
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"], env).approved).toBe(true);
+    expect(turnEnds(p, session, env)).toBe("");
+    expect(types(p, session, env, "what is next?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
