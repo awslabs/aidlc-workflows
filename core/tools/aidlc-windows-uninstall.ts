@@ -170,6 +170,16 @@ export function windowsUninstallStillFinishingLine(
   return `${finishing}, so this command was not run.`;
 }
 
+// What the person is told when recovery just finished an interrupted uninstall.
+// Under `uninstall` that is the whole answer; under any other command that
+// command was not run, so the line says to run it again.
+export function windowsUninstallResumedLine(resumed: number, command: "uninstall" | "other"): string {
+  const finished = resumed === 1
+    ? "AI-DLC finished the uninstall that was interrupted earlier"
+    : `AI-DLC finished ${resumed} uninstalls that were interrupted earlier`;
+  return command === "uninstall" ? finished : `${finished}, so this command was not run. Run it again.`;
+}
+
 export type WindowsPathRegistration = {
   schemaVersion: 1;
   scope: "user";

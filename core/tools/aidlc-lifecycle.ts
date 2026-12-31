@@ -129,6 +129,7 @@ import {
   elevatedUninstallWarning,
   recoverWindowsUninstallContinuations,
   scheduleWindowsUninstall as scheduleWindowsUninstallContinuation,
+  windowsUninstallResumedLine,
   windowsUninstallStillFinishingLine,
 } from "./aidlc-windows-uninstall.ts";
 import {
@@ -2648,7 +2649,7 @@ function uninstallCommand(argv: string[]): CommandResult {
     const recovery = recoverWindowsUninstallContinuations(purge, { retryFailed: true });
     if (recovery.resumed > 0) {
       return success(
-        warned(`resumed ${recovery.resumed} pending Windows uninstall continuation(s)${
+        warned(`${windowsUninstallResumedLine(recovery.resumed, "uninstall")}${
           recovery.retriedFailures.length > 0
             ? ` (last attempt ${recovery.retriedFailures.map(describeWindowsUninstallFailure).join("; ")})`
             : ""
