@@ -484,6 +484,10 @@ describe("t-plan-question-new-chat: a stage approval, words in a chat that has n
     expect(gate, JSON.stringify(gate)).toMatchObject({ kind: "run-stage", stage: GATE_STAGE, gate_only: true });
     expect(String(gate.narration).split("\n")[0]).toBe(FINISHED_ELSEWHERE);
     expect(folder.shownIn(B)).toBe(1);
+    // In a later second than the stage's documents: a reply in the second of the last write counts as before it, and
+    // nothing between them waits.
+    const shown = new Date().toISOString().slice(0, 19);
+    while (new Date().toISOString().slice(0, 19) === shown) Bun.sleepSync(20);
     const printed = second.reply("1");
     expect(printed).toContain(TODAY_GATE);
     expect(printed).toContain("--message");
