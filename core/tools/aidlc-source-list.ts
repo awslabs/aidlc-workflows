@@ -232,8 +232,10 @@ function named(project: string, said: string, verb: Verb): Named {
   // A path the agent gives whole can go by another name of the project's folder (/tmp on macOS).
   const rel = below(projectDir, full) ?? below(realOf(projectDir), realOf(full));
   if (rel === null) stop(`${inertPath(said)} is not in this project.`);
-  // A lone repo mapped to the project's own folder is listed under its name.
-  return place(projectDir, rel, repos.find((repo) => resolve(repoDir(projectDir, repo)) === projectDir) ?? "", "", "");
+  // A repo mapped to the project's own folder is listed under its name. Said by that name beside another repo, it is that
+  // repo they mean and not the whole project.
+  const own = repos.find((repo) => resolve(repoDir(projectDir, repo)) === projectDir) ?? "";
+  return place(projectDir, rel, own, "", rel === "" && given === own && repos.length > 1 ? own : "");
 }
 
 // ---- The command ------------------------------------------------------------

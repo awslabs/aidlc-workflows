@@ -285,6 +285,21 @@ describe("a folder the person leaves out", () => {
     for (const repo of ["", "api", "web"]) expect(existsSync(join(root, repo, LIST))).toBe(false);
   });
 
+  // As AI-DLC lists the first repository once another is added to its work (workspaceBesideFirstRepo).
+  test("8a2. the repository that is the project's own folder, beside another one: by its name it is taken out as any is, and the whole project is not", () => {
+    const root = project({ "api/main.ts": "export const api = 1;\n", "repos.json": '{ "repos": [{ "name": "shop", "path": "." }, { "name": "api" }] }\n' });
+    const registry = join(root, "aidlc", "spaces", "default", "intents", "intents.json");
+    const entries = JSON.parse(readFileSync(registry, "utf-8"));
+    entries[0].repos = ["shop", "api"];
+    writeFileSync(registry, JSON.stringify(entries));
+    const repos = (): string[] => JSON.parse(readFileSync(registry, "utf-8"))[0].repos;
+    expect(leaveOut(root, ".").text.trim()).toBe("I can't leave out the whole project.");
+    takenOutOnAYes(root, leaveOut(root, "shop"), "shop", "remove-repo");
+    expect(repos()).toEqual(["api"]);
+    expect(existsSync(join(root, "src", "main.ts"))).toBe(true);
+    expect(existsSync(join(root, LIST))).toBe(false);
+  });
+
   test("8b. a folder of a checkout recorded with the work, by the name a line of changed files gives it, goes into that checkout's own list", () => {
     const root = project({ ".gitignore": "aidlc/\n.claude/\n" });
     const git = (...args: string[]): void => {
