@@ -5893,7 +5893,7 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `active space method copy is behind aidlc/spaces/${space}/memory/ (${drift.join(", ")}); your chats read that copy`,
-        fix: `make ${copy}/ writable in the project root (it is AI-DLC's git-ignored copy; remove what is there if it is not a plain folder of files), then run /aidlc or \`${aidlcInvocation()} engine space switch ${space}\``,
+        fix: `make ${copy}/ writable in the project root (it is AI-DLC's git-ignored copy; remove what is there if it is not a plain folder of files), then run ${entrySkillInvocation()} or \`${aidlcInvocation()} engine space switch ${space}\``,
       });
   }
 
