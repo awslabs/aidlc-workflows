@@ -606,7 +606,7 @@ function configuredTimeoutFor(mime: string): number {
 const BUILTIN_TEXT = Object.freeze({ name: "builtin-text", version: "1" });
 // One step up whenever what one of these two reads from an unchanged file changes: `readByOlderReader` then has the
 // next sync read again every document the older one read.
-const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "4" });
+const BUILTIN_OOXML = Object.freeze({ name: "builtin-ooxml", version: "5" });
 const BUILTIN_HTML = Object.freeze({ name: "builtin-html", version: "2" });
 const OFFICE_NAME = /\.(docx|xlsx)$/i;
 

@@ -88,6 +88,12 @@ To change it, just say so ("let me edit the file this time"). The agent switches
 and later stages use your new choice. However you word your answer, the agent
 records the mode you meant, so you are not asked again because of the wording.
 
+You can leave a stage's questions to the agent: say so in your own words, for example
+"choose the recommended answers" or "up to you". The agent picks, records that you left the
+answers to it, and tells you in one line what it chose and why: each choice names the document
+and line, the code, or the earlier answer it rests on, or says plainly that it is an assumption.
+Say if you want any of them changed.
+
 You can also leave the questions to the agent for the rest of the work: say so, for example
 "use your recommended answers for the later stages too". At each later stage the agent then
 chooses the recommended answers and tells you in one line what it chose; say if you want any

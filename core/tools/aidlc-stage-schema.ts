@@ -101,7 +101,8 @@ export interface StageFrontmatter {
   summary_confirmation?: "required" | "if-present";
   // when — structured activation predicate (plugin mechanism, Layer 4). A
   // single-key map; the one predicate is `producer-in-plan: <artifact-slug>`.
-  // Accepted for shape here; no engine pass evaluates it yet.
+  // Accepted for shape here; aidlc-graph.ts unmetProducerInPlan holds it
+  // against the plan.
   when?: { "producer-in-plan"?: string };
   // ars — composer screening prior: the frontmatter twin of one
   // tools/data/ars-priors.json stage entry, for stages that file does not name
@@ -110,6 +111,10 @@ export interface StageFrontmatter {
   // required_sections — named `## ` H2 sections a stage's output must contain
   // (plugin contribution mechanism §6). Optional list of non-empty names.
   required_sections?: string[];
+  // runner — `false` keeps aidlc-runner-gen from generating this stage's
+  // `--single` stage-runner skill, for a stage that only makes sense inside
+  // its scope's workflow. Absent or `true`: the stage gets its runner.
+  runner?: boolean;
   inputs: string;
   outputs: string;
 }
@@ -168,10 +173,6 @@ export const RESERVED_KEYS: Readonly<Record<string, string>> = {
 };
 
 // Allowed predicate keys for the stage `when:` map (plugin mechanism, Layer 4).
-// Today only `producer-in-plan`. `when` is an active (shape-validated)
-// structured predicate that no engine pass evaluates yet (see the Activation
-// note in docs/reference/18-plugin-mechanism.md). Adding a predicate is one
-// entry here + one case in that pass when it lands.
 export const WHEN_PREDICATE_KEYS = ["producer-in-plan"] as const;
 
 // Composer screening prior a stage may carry in its own frontmatter (`ars:`).
@@ -216,7 +217,7 @@ const REQUIRED_FIELDS = [
   "outputs",
 ] as const;
 
-const OPTIONAL_FIELDS = ["number", "name", "plugin", "for_each", "workspace_requires", "optional_produces", "produces_kinds", "sensors", "scopes", "reviewer", "review_artifact", "reviewer_max_iterations", "review_class", "summary_confirmation", "when", "ars", "required_sections"] as const;
+const OPTIONAL_FIELDS = ["number", "name", "plugin", "for_each", "workspace_requires", "optional_produces", "produces_kinds", "sensors", "scopes", "reviewer", "review_artifact", "reviewer_max_iterations", "review_class", "summary_confirmation", "when", "ars", "required_sections", "runner"] as const;
 
 const KNOWN_FIELDS = new Set<string>([...REQUIRED_FIELDS, ...OPTIONAL_FIELDS]);
 
@@ -389,6 +390,14 @@ export function validateStageFrontmatter(
     }
   }
 
+  // runner - optional. Absent -> valid (the stage gets its runner). Present ->
+  // must be boolean, coerced by the parser like workspace_requires.
+  if ("runner" in o && o.runner !== undefined) {
+    if (typeof o.runner !== "boolean") {
+      errors.push(`runner must be boolean, got ${describe(o.runner)}`);
+    }
+  }
+
   // reviewer — optional. When present, must be a string. Validated exactly
   // like lead_agent (checkString + the Rule 9 roster cross-check below), since
   // reviewer is an agent-slug field of the same kind. checkString does not
@@ -471,7 +480,7 @@ export function validateStageFrontmatter(
 
   // when — optional structured activation predicate (Layer 4). When present: a
   // plain object with exactly one key from WHEN_PREDICATE_KEYS whose value is a
-  // non-empty artifact-slug string. Grid evaluation is a separate compile pass.
+  // non-empty artifact-slug string.
   if ("when" in o && o.when !== undefined) {
     const w = o.when;
     if (!isPlainObject(w)) {

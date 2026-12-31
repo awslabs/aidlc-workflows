@@ -260,8 +260,15 @@ export function table(rows: string[][]): string[] {
   return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)];
 }
 
-/** A Word document's text, from its main part: paragraphs as lines, tables as Markdown tables. */
-export function docxText(parts: Map<string, string>, main = "word/document.xml"): string {
+/** A Word file's footnotes and endnotes parts, where it has them. */
+export interface WordNotes {
+  footnote?: string;
+  endnote?: string;
+}
+
+/** A Word document's text, from its main part: paragraphs as lines, tables as Markdown tables, and its footnotes and
+ *  endnotes after them, numbered together in the order the text refers to them. */
+export function docxText(parts: Map<string, string>, main = "word/document.xml", notes: WordNotes = {}): string {
   const xml = parts.get(main);
   if (xml === undefined) throw new OoxmlError("it has no document part");
   const out: string[] = [];
@@ -278,6 +285,10 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
   let span = 1;
   let filled = 0;
   let changes = 0;
+  let deleted = 0;
+  const cited: string[] = [];
+  const noteTexts = new Map([...wordNotes(notes.footnote, "footnote"), ...wordNotes(notes.endnote, "endnote")]);
+  const numbers = new Map<string, number>();
   let movedAway = 0;
   const add = (piece: string) => {
     if (movedAway === 0) para += piece;
@@ -291,7 +302,18 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
     if (name === "t") inText = closing !== "/" && selfClosing !== "/";
     else if (name === "tab" && closing !== "/") add("\t");
     else if (name === "noBreakHyphen" && closing !== "/") add("-");
-    else if ((name === "br" || name === "cr") && closing !== "/") add("\n");
+    // A tracked deletion keeps its note's reference, though its text (w:delText) is not read; moved text keeps it at both places.
+    else if (name === "del" && selfClosing !== "/") deleted = closing === "/" ? Math.max(0, deleted - 1) : deleted + 1;
+    else if ((name === "footnoteReference" || name === "endnoteReference") && closing !== "/" && deleted === 0 && movedAway === 0) {
+      const key = `${name.slice(0, -"Reference".length)} ${attr(attrs, "id")}`;
+      const note = noteTexts.get(key);
+      if (note === undefined) continue;
+      if (!numbers.has(key)) {
+        numbers.set(key, numbers.size + 1);
+        cited.push(`[^${numbers.size}]: ${note}`);
+      }
+      add(`[^${numbers.get(key)}]`);
+    } else if ((name === "br" || name === "cr") && closing !== "/") add("\n");
     else if (name === "p" && closing === "/") {
       if (depth > 0) cellParas.push(para);
       else out.push(para);
@@ -330,7 +352,27 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml")
       for (let i = spanOf(attr(attrs, "val"), TABLE_SPAN_MAX, 0); i > 0 && row.length < TABLE_SPAN_MAX; i--) row.push("");
     }
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return [...out, "", ...cited].join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Each note's text on one line, by its kind and id. The separator lines Word keeps in the same part have none. */
+function* wordNotes(xml: string | undefined, kind: keyof WordNotes): Generator<[string, string]> {
+  if (xml === undefined) return;
+  const open = new RegExp(`<(?:[\\w.-]+:)?${kind}\\b([^<>]*?)(/?)>`, "g");
+  for (const { tag, body } of elements(xml, open, new RegExp(`</(?:[\\w.-]+:)?${kind}>`, "g"), (t) => t[2] === "/")) {
+    const text = docxText(new Map([["note", body ?? ""]]), "note").split("\n").map((line) => line.trim()).filter(Boolean).join(" ");
+    if (text !== "") yield [`${kind} ${attr(tag[1], "id")}`, text];
+  }
+}
+
+/** The part a Word file's main part names as its footnotes or endnotes (word/footnotes.xml, or another name in word/). */
+function wordNotesPart(rels: string, kind: keyof WordNotes): string | undefined {
+  for (const m of rels.matchAll(/<(?:[\w.-]+:)?Relationship\b([^<>]*)>/g)) {
+    if (!(attr(m[1], "Type") ?? "").endsWith(`/${kind}s`) || attr(m[1], "TargetMode") === "External") continue;
+    const target = (attr(m[1], "Target") ?? "").replace(/^(?:\.\/|\/word\/)/, "");
+    if (/^[^/]+\.xml$/.test(target)) return `word/${target}`;
+  }
+  return undefined;
 }
 
 function columnIndex(ref: string): number | null {
@@ -489,7 +531,12 @@ export function officeText(buf: Buffer, kind: "word" | "excel"): string {
   if (kind === "word") {
     const main = wordMainPart(buf, new Set(listZip(buf).map((entry) => entry.name)));
     if (main === null) throw new OoxmlError("it has no document part");
-    return docxText(readParts(buf, (name) => name === main), main);
+    const mainRels = main.replace(/^word\/(.*)$/, "word/_rels/$1.rels");
+    const head = readParts(buf, (name) => name === main || name === mainRels);
+    const used = [...head.values()].reduce((total, text) => total + Buffer.byteLength(text), 0);
+    const [footnotes, endnotes] = (["footnote", "endnote"] as const).map((kind) => wordNotesPart(head.get(mainRels) ?? "", kind));
+    const rest = readParts(buf, (name) => name === footnotes || name === endnotes, { totalMax: OOXML_TOTAL_INFLATE_MAX - used });
+    return docxText(head, main, { footnote: rest.get(footnotes ?? ""), endnote: rest.get(endnotes ?? "") });
   }
   // The workbook and its relationships first, then exactly the parts they name: a sheet may live anywhere.
   const head = readParts(buf, (name) => name === "xl/workbook.xml" || name === "xl/_rels/workbook.xml.rels");

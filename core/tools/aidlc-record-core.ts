@@ -3735,6 +3735,34 @@ export function addPendingPersonLines(
   }
 }
 
+// One line kept for the reply that stands for several happenings (the stages
+// Construction finished over open review points): a later one replaces the line
+// still waiting, which `joins` knows by its words, with one that says them all.
+// `at` is when this one happened; the line keeps the time of the first it stands
+// for, and `build` gets that time and says every one since. False when it could
+// not be kept, as above.
+export function joinReplyLine(
+  projectDir: string,
+  sessionId: string,
+  at: number,
+  joins: (line: string) => boolean,
+  build: (since: number) => string,
+): boolean {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path) return false;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const waits = (entry: PendingPersonLine): boolean => entry.reply === true && joins(entry.line);
+    const since = Math.min(at, ...saved.lines.filter(waits).map((entry) => entry.at));
+    const lines = [...saved.lines.filter((entry) => !waits(entry)), { line: build(since), at: since, turn, reply: true as const }];
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The lines waiting for the next step the agent speaks from; with `replyOnly`
 // (a question the agent logs before asking it) only those kept for the reply,
 // with `ordinaryOnly` (the question box at a gate) only the others.
@@ -4025,6 +4053,47 @@ export function markPersonLinesHeard(projectDir: string, sessionId: string, line
   } catch {
     /* unrecorded: the engine says it once more */
   }
+}
+
+export interface HeardIn {
+  chat: string;
+  // Marked as heard there.
+  said: boolean;
+  // Not shown there yet: the time from which such a line still waits.
+  waitsSince: number | null;
+}
+
+// The chats of this computer whose record holds a line `isOne` knows on the
+// selected work, marked as heard or waiting; `only` asks about one of them. The
+// one reader of another chat's record: it takes the file as written, a line of an
+// earlier turn too, and passes over one kept for other work.
+export function chatsThatHeard(projectDir: string, isOne: (line: string) => boolean, only?: string): HeardIn[] {
+  const { work } = personTurnAndWork(projectDir);
+  const suffix = ".person-lines";
+  let chats: string[];
+  try {
+    chats = only !== undefined
+      ? [only]
+      : readdirSync(sessionsDir(projectDir)).filter((name) => name.endsWith(suffix)).map((name) => name.slice(0, -suffix.length));
+  } catch {
+    return [];
+  }
+  return chats.flatMap((chat) => {
+    try {
+      const saved = JSON.parse(readFileSync(pendingPersonLinesPath(projectDir, chat), "utf-8")) as
+        { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      if (saved.work !== work) return [];
+      const said = (saved.said ?? []).some((line) => typeof line === "string" && isOne(line));
+      const waiting = (saved.lines ?? []).filter((entry) => entry.handed !== true && isOne(entry.line));
+      if (!said && waiting.length === 0) return [];
+      // A line set to show with the call that ends the turn carries that call's
+      // time, not its own: it may stand for anything before it.
+      const since = waiting.map((entry) => entry.reply === true ? entry.at : 0);
+      return [{ chat, said, waitsSince: since.length === 0 ? null : Math.min(...since) }];
+    } catch {
+      return [];
+    }
+  });
 }
 
 // Whether this chat already heard `line` on the selected work.

@@ -112,6 +112,9 @@ export interface ReviewRecord {
   recorded_at: string;
 }
 
+// A backslash escapes only the `|` after it, as in a GitHub table cell; before
+// any other character it is the reviewer's own (a regex `\d+`, a Windows path
+// `C:\Users`) and stays, as the writers of these rows leave it.
 function splitMarkdownRow(line: string): string[] {
   const trimmed = line.trim();
   const inner = trimmed.startsWith("|") ? trimmed.slice(1) : trimmed;
@@ -121,7 +124,7 @@ function splitMarkdownRow(line: string): string[] {
   let escaped = false;
   for (const char of body) {
     if (escaped) {
-      cell += char;
+      cell += char === "|" ? char : `\\${char}`;
       escaped = false;
     } else if (char === "\\") {
       escaped = true;

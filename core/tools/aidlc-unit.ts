@@ -7719,8 +7719,12 @@ export interface ReposBehind {
   units: string[];
 }
 
-export function reposBehindMergedUnits(projectDir: string): ReposBehind[] {
+// `fetch` brings each such branch's copy here up to date first (refs/remotes
+// only): a fix pushed to a Unit already done can be merged since this checkout
+// last fetched, and git's old copy would say there is nothing to bring.
+export function reposBehindMergedUnits(projectDir: string, fetch = false): ReposBehind[] {
   const pd = resolveProjectDir(projectDir);
+  const fetched = new Set<string>();
   const behind = new Map<string, ReposBehind>();
   try {
     for (const claim of cachedClaims(pd).values()) {
@@ -7735,6 +7739,10 @@ export function reposBehindMergedUnits(projectDir: string): ReposBehind[] {
         // Everything its remote's branch has is here already (the Unit merged in a form of its own, a fix on its
         // pull request say): there is nothing to bring.
         const theirs = `refs/remotes/${remote}/${into}`;
+        if (fetch && !fetched.has(result.repo)) {
+          fetched.add(result.repo);
+          CHECKOUT_STEPS.fetch.run(dir, remote, into, pd);
+        }
         if (!git(dir, ["rev-parse", "--verify", "--quiet", theirs]).ok || git(dir, ["merge-base", "--is-ancestor", theirs, "HEAD"]).ok) continue;
         const on = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout.trim();
         const entry = behind.get(result.repo) ?? { repo: result.repo, dir, remote, into, branch: on === into ? into : null, units: [] };
@@ -7755,7 +7763,7 @@ export function catchUpOffer(projectDir: string, stageName: string): {
   said: string;
   ask: { mark: string; question: string; choice: { label: string; detail: string; command: string }; notNow: string } | null;
 } | null {
-  const behind = reposBehindMergedUnits(projectDir);
+  const behind = reposBehindMergedUnits(projectDir, true);
   if (behind.length === 0) return null;
   const units = [...new Set(behind.flatMap((repo) => repo.units))].sort();
   const said = `${stageName} runs on this checkout as it is, without ${joinNames(units)}.`;
@@ -7787,7 +7795,9 @@ export function catchUpOffer(projectDir: string, stageName: string): {
 // (bringBranchLevel); nothing else moves.
 function catchUp(projectDir?: string): void {
   const pd = resolveProjectDir(projectDir);
-  const behind = reposBehindMergedUnits(pd).filter((repo) => repo.branch !== null);
+  // The teams' records as their repositories have them now: a push since the last look names what to look for.
+  refreshHomeClaims(pd, { now: true });
+  const behind = reposBehindMergedUnits(pd, true).filter((repo) => repo.branch !== null);
   const level: string[] = [];
   const lines: string[] = [];
   // A repo brought level by its reset names the commit it was at.

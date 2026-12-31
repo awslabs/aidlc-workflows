@@ -219,4 +219,22 @@ const POWERSHELL = ["pwsh", "powershell"].find((exe) =>
     expect(readdirSync(join(seededRecordDir(p), FOLDER))).toEqual([]);
     shellsSeeNoText(p);
   });
+
+  // What a choice the agent made rests on can quote the project, so it travels
+  // the same way and is kept whole.
+  test("what a choice rests on travels in a file the same way, and is kept whole", () => {
+    const p = project();
+    askQuestion(p);
+    const basis = writeAnswer(p, "basis.txt", HOSTILE);
+    const r = log(p, ["answer", "--stage", "feasibility", "--details", "A", "--basis-file", basis]);
+    expect(r.status, r.out).toBe(0);
+    expect(field(p, "QUESTION_ANSWERED", "Basis")).toBe(HOSTILE);
+    expect(readdirSync(join(seededRecordDir(p), FOLDER))).toEqual([]);
+    shellsSeeNoText(p);
+    const again = writeAnswer(p, "basis.txt", "Q1: assumption");
+    const both = log(p, ["answer", "--stage", "feasibility", "--details", "B", "--basis", "Q1: assumption", "--basis-file", again]);
+    expect(both.status).not.toBe(0);
+    expect(both.out).toContain("Pass either --basis or --basis-file, not both.");
+    expect(answered(p)).toBe(1);
+  });
 });

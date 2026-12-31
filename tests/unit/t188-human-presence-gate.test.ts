@@ -1723,6 +1723,50 @@ describe("t188: human-presence approval gate (ledger-event design)", () => {
       expect(eventCount(proj, "QUESTION_ANSWERED")).toBe(2);
     });
 
+    // A proposal shows its basis: what each choice the agent made rests on is
+    // kept beside the answer, after its source. Context only: nothing is
+    // refused for lacking it.
+    test("the basis of a proposed choice is kept beside the answer, and is never required", () => {
+      const slug = field(proj, "Current Stage");
+      const id = recordTypedReply(proj, "choose the recommended answers");
+      Bun.sleepSync(1100);
+      expect(guardedLog(proj, ["decision", "--stage", slug, "--decision", "Q1-Q2", "--options", "A,B"]).rc).toBe(0);
+      const proposed = guardedLog(proj, [
+        "answer", "--stage", slug, "--details", "Q1: A; Q2: B", "--on-instruction", "--message", id,
+        "--basis", "Q1: intent.md says  \"staff sign in with the corporate SSO\"; Q2: assumption",
+      ]);
+      expect(proposed.rc, proposed.out).toBe(0);
+      expect(readAllAuditShards(proj)).toContain(
+        "**Answer Source**: chosen by the agent, reading their message\n" +
+          "**Basis**: Q1: intent.md says \"staff sign in with the corporate SSO\"; Q2: assumption",
+      );
+      // No basis, no refusal, and no Basis on that row.
+      recordHumanTurn(proj);
+      const plain = guardedLog(proj, ["answer", "--stage", slug, "--details", "Q3: A"]);
+      expect(plain.rc, plain.out).toBe(0);
+      expect(eventCount(proj, "QUESTION_ANSWERED")).toBe(2);
+      expect(readAllAuditShards(proj).split("**Basis**:").length).toBe(2);
+    });
+
+    test("a blank basis, or a basis on a checkpoint, is refused", () => {
+      const slug = field(proj, "Current Stage");
+      recordHumanTurn(proj);
+      const blank = guardedLog(proj, ["answer", "--stage", slug, "--details", "A", "--basis", "  "]);
+      expect(blank.rc).not.toBe(0);
+      expect(blank.out).toContain(
+        "--basis needs what the choice rests on (the document, line, or earlier answer), or the word assumption.",
+      );
+      const checkpoint = guardedLog(proj, [
+        "answer", "--stage", slug, "--checkpoint", "summary-confirmation", "--details", "Looks correct", "--basis", "x",
+      ]);
+      expect(checkpoint.rc).not.toBe(0);
+      expect(checkpoint.out).toContain(
+        "--basis is for a stage question's proposed choices; --checkpoint summary-confirmation is the person's own to " +
+          "answer. Record their reply without --basis.",
+      );
+      expect(eventCount(proj, "QUESTION_ANSWERED")).toBe(0);
+    });
+
     test("with nothing the person said, a checkpoint, or an unattended run, it stays theirs", () => {
       const slug = field(proj, "Current Stage");
       const unsaid = guardedLog(proj, ["answer", "--stage", slug, "--details", "A", "--on-instruction"]);
