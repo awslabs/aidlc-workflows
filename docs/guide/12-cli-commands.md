@@ -675,7 +675,8 @@ document). Scoping to an intent that has finished is refused unless you add
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
 install: a Word file's paragraphs and tables (an inserted symbol such as a tick as
 its sign, a form's check box as ☐ or ☒, raised and lowered digits as 10⁶ and CO₂,
-and an equation on one line, a fraction as `(a/b)`), and every sheet of a workbook as a
+and an equation on one line, a fraction as `(a/b)`), with its footnotes and endnotes after
+them (`[^1]` marks where each belongs), and every sheet of a workbook as a
 table, with each formula's last saved result (a date cell as `2026-12-25`, with its
 time where the cell shows one, and other numbers as the file stores them, so 15% is
 `0.15`; images, charts, comments, headers and a cell past column XFD, Excel's last
@@ -3129,7 +3130,7 @@ aidlc engine swarm prepare --batch <N> --units "<exact emitted Units>"
 
 The tool performs a read-only source/approval preflight for all Units before
 creating any child worktree. If the source is uncommitted, it returns a
-commit-and-retry instruction with no child left behind by that refusal. Commit
+commit-and-retry instruction that names the first paths that differ, with no child left behind by that refusal. Commit
 only with explicit authorization, then retry with current approval evidence.
 If the application source or plan changed, re-present any required Plan Approval.
 The requirement concerns application source, not a blanket commit of unrelated
@@ -3872,6 +3873,13 @@ movement under a strict Guard Policy returns `CODEKB_SOURCE_CHANGED` (or
 (`change_notices` in `--json`) that asks whether you want the code scanned
 again.
 
+Where the store's fingerprint is that of the code as it stands at publication (a
+git work tree whose code did not move during the scan), publication also keeps
+the list of the files that fingerprint covers, for this copy of the project
+only, in `aidlc/spaces/<space>/intents/.aidlc-codekb-scope-manifests/<repo>`, as
+`git ls-files -s -z` prints it. AI-DLC's `.gitignore` lines keep it out of
+commits, and `codekb-scope-diff --json` reads it to name the changed files.
+
 After a successful publication the utility renames the staged directory aside
 in one step, then checks each of the nine files against the bytes it just
 published and removes it at once, and finally removes the emptied directory
@@ -3905,7 +3913,14 @@ new knowledge into it cumulatively, so the stage checks first:
   not a git work tree), `UNKNOWN_SCOPE` (store predates scope tracking),
   `SCANNED` (this run of the stage already scanned the repo and published the
   store: its whole link chain is on record since the stage last started, was
-  jumped to or was asked to change; nothing to reuse or rescan).
+  jumped to or was asked to change; nothing to reuse or rescan). With `--json`,
+  a `STALE` answer also carries `changed_files`: the files under the analyzed
+  paths that were added, removed or changed since the store was published, or
+  that have since left or entered what the scan covers (a new ignore rule, a
+  file AI-DLC now counts as its own), named from the scanned folder as the
+  analyzed paths are (a rename gives both names), or `null` when that cannot be
+  told here, as in a clone that did not publish the store, or with a store that
+  an earlier version published.
 - **Compare mode** (`--compare <incoming timestamp.md>`) answers whether the
   incoming run's scope covers the store's: `COVERS`, or `NARROWER` plus the
   exact paths and components no longer claimed as deep coverage. `COVERS` is

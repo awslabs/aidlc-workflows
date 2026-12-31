@@ -132,7 +132,7 @@ import {
   type RuleFrontmatter,
   validateRuleFrontmatter,
 } from "./aidlc-rule-schema.ts";
-import { isMarkerArtifact } from "./aidlc-artifact-vocabulary.ts";
+import { isMarkerArtifact, scopeGridStages } from "./aidlc-artifact-vocabulary.ts";
 import { PLUGIN_RULES_OPENING } from "./aidlc-plugin-rules.ts";
 import {
   parseSensorManifest,
@@ -1056,6 +1056,7 @@ const FIELD_ORDER = [
   "produces",
   "optional_produces",
   "produces_kinds",
+  "when",
   "consumes",
   "cites",
   "requires_stage",
@@ -1067,6 +1068,7 @@ const FIELD_ORDER = [
   "reviewer_max_iterations",
   "review_class",
   "summary_confirmation",
+  "runner",
   "inputs",
   "outputs",
   "rules_in_context",
@@ -1799,8 +1801,7 @@ export function resolvePlanForScope(
  *  consumes. Without projectType, conditional consumes are checked as
  *  if they fire; advisories for scope-skipped producers still surface.
  *
- *  Future home of the reserved `when:` predicate evaluation —
- *  contributors extend opts rather than adding a new function. */
+ *  Extend opts rather than adding a new function. */
 export function validateScope(
   scope: string,
   opts?: { projectType?: "brownfield" | "greenfield" }
@@ -1950,6 +1951,28 @@ function unmadeInputs(
     }
   }
   return unmade;
+}
+
+export interface UnmetPlanInput {
+  stage: string;
+  artifact: string;
+}
+
+export function unmetProducerInPlan(
+  stages: readonly StageEntry[],
+  plan: Readonly<Record<string, "EXECUTE" | "SKIP">>,
+): UnmetPlanInput[] {
+  const unmet: UnmetPlanInput[] = [];
+  for (const stage of stages) {
+    const artifact = stage.when?.["producer-in-plan"];
+    if (artifact === undefined || plan[stage.slug] !== "EXECUTE") continue;
+    const produced = stages.some((producer) =>
+      plan[producer.slug] === "EXECUTE" &&
+      [...(producer.produces ?? []), ...(producer.optional_produces ?? [])].includes(artifact)
+    );
+    if (!produced) unmet.push({ stage: stage.slug, artifact });
+  }
+  return unmet;
 }
 
 /** What a plan change newly leaves its stages without, judged strict: each
@@ -2455,14 +2478,7 @@ export function transposeScopeGrid(
   }
   const grid: ScopeGrid = {};
   for (const scope of [...scopeNames].sort()) {
-    const stagesMap: Record<string, "EXECUTE" | "SKIP"> = {};
-    for (const s of stages) {
-      stagesMap[s.slug] =
-        s.phase === "initialization" || (s.scopes ?? []).includes(scope)
-          ? "EXECUTE"
-          : "SKIP";
-    }
-    grid[scope] = { stages: stagesMap };
+    grid[scope] = { stages: scopeGridStages(stages, scope) };
   }
   return grid;
 }
@@ -3319,6 +3335,9 @@ function buildGraphStage(
   if (parsed.produces_kinds !== undefined) {
     stage.produces_kinds = parsed.produces_kinds;
   }
+  if (parsed.when !== undefined) {
+    stage.when = parsed.when;
+  }
   if (parsed.sensors !== undefined) {
     stage.sensors = parsed.sensors;
   }
@@ -3350,6 +3369,9 @@ function buildGraphStage(
   }
   if (parsed.summary_confirmation !== undefined) {
     stage.summary_confirmation = parsed.summary_confirmation;
+  }
+  if (parsed.runner !== undefined) {
+    stage.runner = parsed.runner;
   }
   return stage;
 }
