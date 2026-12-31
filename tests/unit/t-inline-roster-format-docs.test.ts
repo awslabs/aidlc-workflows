@@ -158,4 +158,15 @@ describe("t-inline-roster-format-docs", () => {
     // The engine seeds a stage diary from the memory template by its own path.
     expect(authored("core/tools/aidlc-orchestrate.ts")).toContain('"memory-template.md"');
   });
+
+  test("every folder in the knowledge README's table is one the stages read", () => {
+    const folders = [...authored(`core/${SHARED}/knowledge-readme-template.md`)
+      .matchAll(/^\| `([^`]+)\/` \|/gm)]
+      .map((row) => row[1]);
+    expect(folders).toContain("aidlc-shared");
+    const unread = folders.filter((folder) =>
+      folder !== "aidlc-shared" && !existsSync(join(REPO_ROOT, "core", "agents", `${folder}.md`)),
+    );
+    expect(unread).toEqual([]);
+  });
 });
