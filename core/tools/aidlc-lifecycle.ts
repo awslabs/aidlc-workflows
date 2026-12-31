@@ -2649,11 +2649,11 @@ function uninstallCommand(argv: string[]): CommandResult {
     const recovery = recoverWindowsUninstallContinuations(purge, { retryFailed: true });
     if (recovery.resumed > 0) {
       return success(
-        warned(`${windowsUninstallResumedLine(recovery.resumed, "uninstall")}${
-          recovery.retriedFailures.length > 0
-            ? ` (last attempt ${recovery.retriedFailures.map(describeWindowsUninstallFailure).join("; ")})`
-            : ""
-        }`),
+        warned(windowsUninstallResumedLine(
+          recovery.resumed,
+          "uninstall",
+          recovery.retriedFailures.map(describeWindowsUninstallFailure),
+        )),
         { purge, deferred: true, recovered: recovery.resumed, ...(warnings ? { warnings: [warnings] } : {}) },
       );
     }

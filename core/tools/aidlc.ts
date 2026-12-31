@@ -4640,11 +4640,11 @@ export async function main(rawArgv: string[]): Promise<void> {
           argv,
           3,
           recovery.resumed > 0
-            ? `${windowsUninstallResumedLine(recovery.resumed, "other")}${
-              recovery.retriedFailures.length > 0
-                ? ` (last attempt ${recovery.retriedFailures.map(describeWindowsUninstallFailure).join("; ")})`
-                : ""
-            }`
+            ? windowsUninstallResumedLine(
+              recovery.resumed,
+              reinstalling ? "install" : "other",
+              recovery.retriedFailures.map(describeWindowsUninstallFailure),
+            )
             : windowsUninstallStillFinishingLine(recovery.finishesAt, Date.now(), reinstalling ? "install" : "other"),
         );
         return;
