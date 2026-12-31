@@ -172,16 +172,21 @@ question after a blank line, the
 gate's line of what the stage produced ("<Stage> is ready for your review. It
 produced <files>, in <folder>/."), read from the files on disk when the box is
 asked, so the person reads it before they answer even when the agent opened the
-box before its summary. The step still carries that line as its narration. It
+box before its summary. The step still carries that line as its narration. At the
+approval that takes the work from Construction into Operation, the line that says so
+and names the Operation stages the plan still runs follows it ("Approving moves the
+work from Construction into Operation: Deployment Pipeline, then Deployment
+Execution."); in the interactive CLI the step does not hand that one to the agent,
+so it is read once. The line of what the stage produced
 is left out when the agent's question already holds it, when it names nothing
 (none of the stage's files on disk), and for a stage that writes a folder per
 Unit (the open gate's record names no Unit). When the box cannot hold
-everything, that line gives way first: the gate's own lines and a reply line go
-in without it as before, and only when those do not fit either does the line
+everything, the line of what the stage produced gives way first, then the one on
+Operation: the gate's own lines and a reply line go in without them as before, and only when those do not fit either does the line
 come back with the gate's own lines, the reply line waiting for the Stop hook.
 The engine module that
 builds the line loads only for such a box (`gateBoxAsked` in
-`core/tools/aidlc-plan-approval-ask.ts`, `openGateProducedLine` in
+`core/tools/aidlc-plan-approval-ask.ts`, `openGateBoxLines` in
 `core/tools/aidlc-orchestrate.ts`).
 In Claude Code's interactive CLI (`CLAUDE_CODE_ENTRYPOINT` is `cli`, not unattended), the
 step that shows a stage's approval gate hands the agent none of the gate's own

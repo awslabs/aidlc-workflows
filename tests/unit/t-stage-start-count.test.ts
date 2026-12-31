@@ -55,14 +55,18 @@ function planOf(scope: string): string[] {
   return expectedStages(scope, false).filter((slug) => !init.has(slug));
 }
 
-// The line said when `stage` starts, with every stage before it finished.
-function startLine(scope: string, stage?: string): string {
+// The line said when `stage` starts, with every stage before it finished and
+// the stages in `skipped` taken off the plan by the person first.
+function startLine(scope: string, stage?: string, skipped: string[] = []): string {
   const proj = setupIntegrationProject({ noAidlcDocs: true, stripEnvScope: true });
   tempDirs.push(proj);
   run(proj, "aidlc-utility.ts", ["intent-create", "--scope", scope]);
+  if (skipped.length > 0) {
+    run(proj, "aidlc-utility.ts", ["recompose", "--skip", skipped.join(","), "--reason", "the person asked to skip it"]);
+  }
   if (stage) {
     run(proj, "aidlc-jump.ts", ["execute", "--target", stage, "--direction", "forward"]);
-    const before = planOf(scope).slice(0, planOf(scope).indexOf(stage));
+    const before = planOf(scope).slice(0, planOf(scope).indexOf(stage)).filter((slug) => !skipped.includes(slug));
     run(proj, "aidlc-state.ts", ["checkbox", ...before.map((slug) => `${slug}=completed`)]);
   }
   const step = runOrchestrateNext(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), proj, [], { env });
@@ -93,6 +97,60 @@ describe("each stage start says which stage of how many", () => {
     expect(startLine("feature", "practices-discovery")).toBe(
       `Bringing in the release engineer to work on Practices Discovery ` +
         `(stage ${plan.indexOf("practices-discovery") + 1} of ${plan.length}).`,
+    );
+  });
+
+  test("the first Operation stage explains the move from Construction", () => {
+    const plan = planOf("enterprise");
+    expect(startLine("enterprise", "deployment-pipeline")).toBe(
+      `Starting Operation now: Deployment Pipeline (stage ${plan.indexOf("deployment-pipeline") + 1} of ${plan.length}), ` +
+        "Environment Provisioning, Deployment Execution, then 4 more stages.",
+    );
+  });
+
+  // bugfix runs no Environment Provisioning, so the line does not name it.
+  test("the first Operation stage names the Operation stages of the plan that runs", () => {
+    const plan = planOf("bugfix");
+    expect(startLine("bugfix", "deployment-pipeline")).toBe(
+      `Starting Operation now: Deployment Pipeline (stage ${plan.indexOf("deployment-pipeline") + 1} of ${plan.length}), ` +
+        "then Deployment Execution.",
+    );
+  });
+
+  test("an Operation stage the person skipped is not named", () => {
+    const left = planOf("bugfix").length - 1;
+    expect(startLine("bugfix", "deployment-pipeline", ["deployment-execution"])).toBe(
+      `Starting Operation now: Deployment Pipeline (stage ${left} of ${left}).`,
+    );
+    expect(startLine("bugfix", "deployment-execution", ["deployment-pipeline"])).toBe(
+      `Starting Operation now: Deployment Execution (stage ${left} of ${left}).`,
+    );
+  });
+
+  test("the second Operation stage says its place in the plan, as any later stage", () => {
+    const plan = planOf("bugfix");
+    expect(startLine("bugfix", "deployment-execution")).toBe(
+      `Now working on Deployment Execution (stage ${plan.length} of ${plan.length}), wearing the release engineer hat.`,
+    );
+  });
+
+  // Deployment Pipeline skips itself where the project's own pipeline is good
+  // enough: Operation has begun by then, so its start is not said again.
+  test("Operation starts once, also when its first stage turns out not to apply", () => {
+    const proj = setupIntegrationProject({ noAidlcDocs: true, stripEnvScope: true });
+    tempDirs.push(proj);
+    const plan = planOf("bugfix");
+    run(proj, "aidlc-utility.ts", ["intent-create", "--scope", "bugfix"]);
+    run(proj, "aidlc-jump.ts", ["execute", "--target", "deployment-pipeline", "--direction", "forward"]);
+    const before = plan.slice(0, plan.indexOf("deployment-pipeline"));
+    run(proj, "aidlc-state.ts", ["checkbox", ...before.map((slug) => `${slug}=completed`)]);
+    run(proj, "aidlc-orchestrate.ts", [
+      "report", "--stage", "deployment-pipeline", "--result", "skipped", "--reason", "the project's own pipeline deploys it",
+    ]);
+    const step = runOrchestrateNext(join(proj, ".claude", "tools", "aidlc-orchestrate.ts"), proj, [], { env });
+    expect(step.directive?.stage, step.out).toBe("deployment-execution");
+    expect(String(step.directive?.narration ?? "")).toBe(
+      `Now working on Deployment Execution (stage ${plan.length - 1} of ${plan.length - 1}), wearing the release engineer hat.`,
     );
   });
 

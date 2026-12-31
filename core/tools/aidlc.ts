@@ -3261,13 +3261,13 @@ async function runGroupMembers(
 // Claude Code's box for the code plan question shows each plan's lines under
 // the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), the
 // plan question for new work the stages its plan skips (composedPlanBoxInput),
-// and a stage gate's box what the stage produced and the gate's own lines
-// (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
+// and a stage gate's box what the stage produced, that approving takes the work
+// into Operation, and the gate's own lines (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
 // ask for new work while its own work waits at a gate, and that box then offers
 // Approve too. The composer's record loads only for a box that can be the plan
-// question (composedPlanBoxAsked), and the engine that names what the stage
-// produced (openGateProducedLine) only for a box that asks an open gate
-// (gateBoxAsked); a load that fails leaves the box without that line. Any other
+// question (composedPlanBoxAsked), and the engine that writes the first two
+// (openGateBoxLines) only for a box that asks an open gate
+// (gateBoxAsked); a load that fails leaves the box without them. Any other
 // box, and any failure, prints nothing, so the box opens as the agent wrote it
 // and is never refused.
 async function claudePlanQuestionBox(input: string): Promise<string> {
@@ -3288,11 +3288,11 @@ async function claudePlanQuestionBox(input: string): Promise<string> {
         // The box without the plan's line.
       }
     }
-    let produced: ((state: string) => string | null) | undefined;
+    let produced: ((state: string) => string[]) | undefined;
     if (plan === null && composed === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
       try {
-        const { openGateProducedLine } = await import("./aidlc-orchestrate.ts");
-        produced = (state) => openGateProducedLine(projectDir, state);
+        const { openGateBoxLines } = await import("./aidlc-orchestrate.ts");
+        produced = (state) => openGateBoxLines(projectDir, state);
       } catch {
         // The box with the gate's own lines alone.
       }

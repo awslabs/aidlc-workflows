@@ -42,8 +42,8 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -51,8 +51,10 @@ import {
   resetAidlcEnv,
   runOrchestrateNext,
   seedAidlcMemory,
+  seedBoltDag,
   seededStateFile,
 } from "../harness/fixtures.ts";
+import { expectedStages } from "../harness/scope-run.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -228,7 +230,98 @@ function reportSkipped(proj: string, stage: string): Directive {
   }
 }
 
+// Every stage the bugfix scope leaves out: no CI Pipeline, no Environment Provisioning.
+const NOT_BUGFIX = ALL_SLUGS.filter((slug) => !expectedStages("bugfix", false).includes(slug));
+
+function tool(proj: string, name: string, args: string[]): string {
+  const result = spawnSync(BUN, [join(AIDLC_SRC, "tools", name), ...args, "--project-dir", proj], {
+    encoding: "utf-8",
+    env: { ...process.env, AIDLC_SKIP_SUMMARY_CONFIRMATION_GUARD: "1", AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" },
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  return result.stdout;
+}
+
+/** The reply that opens the current stage's gate, its documents written first. */
+function openGate(proj: string, stage: string): Directive {
+  const step = runNext(proj);
+  expect(step.stage).toBe(stage);
+  for (const path of step.produces as string[]) {
+    mkdirSync(dirname(join(proj, path)), { recursive: true });
+    writeFileSync(join(proj, path), path.endsWith(".json") ? "{}\n" : "# Written by the stage\n");
+  }
+  return JSON.parse(tool(proj, "aidlc-orchestrate.ts", ["report", "--stage", stage, "--result", "awaiting-approval"]));
+}
+
+const lines = (step: Directive): string[] => String(step.narration ?? "").split("\n");
+const INTO_OPERATION = "Approving moves the work from Construction into Operation: ";
+
 describe("t202 gate next-stage name (issue: approval option always said Code Generation)", () => {
+  test("the gate warns about Operation before approval", () => {
+    const gate = openGate(seedProject("ci-pipeline"), "ci-pipeline");
+    expect(gate.next_stage).toBe("Deployment Pipeline");
+    expect(lines(gate)).toContain(
+      `${INTO_OPERATION}Deployment Pipeline, Environment Provisioning, Deployment Execution, then 4 more stages.`,
+    );
+  });
+
+  // The names come from the plan: bugfix runs no Environment Provisioning, and
+  // what the person took off the plan is not named.
+  test("the gate names the Operation stages of the plan that runs", () => {
+    const bugfix = openGate(seedProject("build-and-test", { planSkipped: NOT_BUGFIX }), "build-and-test");
+    expect(bugfix.next_stage).toBe("Deployment Pipeline");
+    expect(lines(bugfix)).toContain(`${INTO_OPERATION}Deployment Pipeline, then Deployment Execution.`);
+
+    const one = openGate(
+      seedProject("build-and-test", { planSkipped: [...NOT_BUGFIX, "deployment-pipeline"] }),
+      "build-and-test",
+    );
+    expect(one.next_stage).toBe("Deployment Execution");
+    expect(lines(one)).toContain(`${INTO_OPERATION}Deployment Execution.`);
+  });
+
+  test("an approval inside Construction says nothing of Operation", () => {
+    const gate = openGate(seedProject("build-and-test"), "build-and-test");
+    expect(gate.next_stage).toBe("CI Pipeline");
+    expect(gate.narration).not.toContain("Operation");
+  });
+
+  // The person may come back to the open gate in a new chat, and approve there.
+  test("the gate shown again says it again", () => {
+    const proj = seedProject("build-and-test", { planSkipped: NOT_BUGFIX });
+    openGate(proj, "build-and-test");
+    const again = runNext(proj);
+    expect(again.gate_only).toBe(true);
+    expect(lines(again)).toContain(`${INTO_OPERATION}Deployment Pipeline, then Deployment Execution.`);
+  });
+
+  // The step tells the agent that an approval is its own only where the work has
+  // Units (construction_policy). Told so, it asks nobody, and the first Operation
+  // stage's own line tells the person (t-stage-start-count).
+  test("a gate the step says the agent approves itself does not say what approving does", () => {
+    const proj = seedProject("ci-pipeline");
+    seedBoltDag(proj, ["alpha"]);
+    writeFileSync(seededStateFile(proj), readFileSync(seededStateFile(proj), "utf-8")
+      .replace("- **Skeleton Stance**: on", "- **Skeleton Stance**: off\n- **Construction Checkpoints**: enabled"));
+    tool(proj, "aidlc-bolt.ts", ["set-autonomy", "--mode", "autonomous"]);
+    expect(runNext(proj).construction_policy).toMatchObject({ autonomy: "autonomous", human_completion_required: false });
+    const gate = openGate(proj, "ci-pipeline");
+    expect(gate.next_stage).toBe("Deployment Pipeline");
+    expect(gate.narration).not.toContain("Operation");
+  });
+
+  // Without Units no step tells the agent so, and it asked the person in three of
+  // four live chats: the person asked is to hear it.
+  test("with Continue automatically and no Units the gate says it, when it opens and when it is shown again", () => {
+    const proj = seedProject("build-and-test", { planSkipped: NOT_BUGFIX });
+    tool(proj, "aidlc-bolt.ts", ["set-autonomy", "--mode", "autonomous"]);
+    expect(runNext(proj).construction_policy).toBeUndefined();
+    const gate = openGate(proj, "build-and-test");
+    expect(lines(gate)).toContain(`${INTO_OPERATION}Deployment Pipeline, then Deployment Execution.`);
+    expect(lines(runNext(proj))).toContain(`${INTO_OPERATION}Deployment Pipeline, then Deployment Execution.`);
+  });
+
   // 1: the headline case. functional-design in-flight, feature scope (every
   // stage EXECUTE) -> the gated directive names its true next EXECUTE stage,
   // NFR Requirements, NOT a guessed "Code Generation".

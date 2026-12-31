@@ -1175,20 +1175,24 @@ function producedLine(
   return `${node.name} is ready for your review. It produced ${list}, in ${folder}/.`;
 }
 
-// The open gate's line of what its stage produced, for Claude Code's question
-// box (gateNoticeBoxInput): the box shows it under the agent's question, so the
-// person reads it before they answer however the agent ordered its summary and
-// the box. Only a line that names what was made: right above Approve, "Its
-// output goes in" reads as asking leave to write there. Null when not exactly
-// one stage of `state` awaits approval, or when that line is "". Reads the
-// state it is handed: loadStateFileIfPresent can write.
-export function openGateProducedLine(projectDir: string, state: string): string | null {
+// The open gate's line of what its stage produced, and the line that approving
+// takes the work into Operation, for Claude Code's question box
+// (gateNoticeBoxInput): the box shows them under the agent's question, so the
+// person reads them before they answer however the agent ordered its summary and
+// the box; it is drawn only where a person is asked. Of the first, only a line that names what was made: right above Approve, "Its
+// output goes in" reads as asking leave to write there. Empty when not exactly
+// one stage of `state` awaits approval, or when there is nothing to say. Reads
+// the state it is handed: loadStateFileIfPresent can write.
+export function openGateBoxLines(projectDir: string, state: string): string[] {
   const open = parseCheckboxes(state).filter((row) => row.state === "awaiting-approval");
   const node = open.length === 1 ? nodeForSlug(open[0].slug) : undefined;
-  if (!node) return null;
+  if (!node) return [];
   const scope = getField(state, "Scope")?.trim() ?? "";
   const unitFolders = isPerUnit(node) && !usesStageLevelPerUnitArtifacts(scope, state);
-  return producedLine(node, null, unitFolders, projectDir, { namedOnly: true }) || null;
+  const last = openGateApprovesTogether(projectDir, node.slug).at(-1) ?? node.slug;
+  return [
+    producedLine(node, null, unitFolders, projectDir, { namedOnly: true }), operationGateLine(projectDir, last, scope, state),
+  ].filter((line): line is string => !!line);
 }
 
 // The files the person brought that the build changed or deleted, said with the
@@ -4223,6 +4227,53 @@ function phaseInWords(phase: string): string {
   return normalized;
 }
 
+function entersOperation(from: string | undefined, to: string | undefined): boolean {
+  return from === "construction" && to === "operation";
+}
+
+// The Operation stages the plan still runs, for both lines that say the work
+// moves there; `place` is the first one's place in the plan. A long list names
+// three: in the shipped graph Environment Provisioning and Deployment Execution
+// are among them wherever the plan runs them.
+function operationStagesInWords(
+  stateContent: string, scope: string, work: { projectDir: string } | null, place = "",
+): string {
+  const boxes = parseCheckboxes(stateContent);
+  const names = plannedStages(stateContent, scope, work)
+    .filter((stage) => stage.phase === "operation" && checkboxStateOf(boxes, stage.slug) !== "completed")
+    .map((stage) => stage.name);
+  if (names.length > 4) names.splice(3, names.length, `${names.length - 3} more stages`);
+  names[0] += place;
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")}, then ${names[names.length - 1]}`;
+}
+
+// Said with the approval that takes the work into Operation (`last` is the last
+// stage it approves): drawn in Claude Code's question box (openGateBoxLines),
+// where the agent left it unsaid, and handed to the agent by handedOperationLine.
+function operationGateLine(pd: string, last: string, scope: string, stateContent: string | null): string | null {
+  if (
+    !stateContent || !entersOperation(nodeForSlug(last)?.phase, nextInScopeStage(last, scope, stateContent)?.phase)
+  ) return null;
+  return `Approving moves the work from Construction into Operation: ${operationStagesInWords(stateContent, scope, { projectDir: pd })}.`;
+}
+
+// Whether the work has Construction checkpoints on and Units: two of the tests
+// buildRunStageDirective makes before a step carries construction_policy, whose
+// human_completion_required tells the agent whether the approval is its own.
+function handsConstructionPolicy(scope: string, stateContent: string): boolean {
+  return checkpointPolicyEnabled(stateContent) && !usesStageLevelPerUnitArtifacts(scope, stateContent);
+}
+
+// When the agent is handed that line to say, at the opening and when the approval
+// is shown again: not in Claude Code's terminal, where the box is its place
+// (gateNoticesInBox), nor where the step told it that the approval is its own.
+function handedOperationLine(pd: string, node: StageEntry, last: string, scope: string, stateContent: string | null): string | null {
+  const itsOwn = stateContent !== null && handsConstructionPolicy(scope, stateContent) && agentApprovesGate(pd, stateContent, node);
+  return gateNoticesInBox(pd) || itsOwn
+    ? null
+    : operationGateLine(pd, last, scope, stateContent);
+}
+
 // The first run-stage of a workflow is the one place a spoken line can set the
 // whole frame: what kind of plan is running, and what the first real step is.
 // Later stages get the shorter per-stage line.
@@ -4234,7 +4285,8 @@ function narrateStageEntry(
   stateContent: string | null,
   work: { projectDir: string } | null,
 ): string {
-  const stageName = `${node.name}${stageOfPlan(node.slug, scope, stateContent, work)}`;
+  const place = stageOfPlan(node.slug, scope, stateContent, work);
+  const stageName = `${node.name}${place}`;
   if (isFirst) {
     // Said again wherever the work is picked up, by someone who may not have
     // approved it, so it names the plan, not who approved it.
@@ -4243,6 +4295,14 @@ function narrateStageEntry(
       `Starting ${plan} for this project. First step is ${stageName}, ` +
       `and I will stop for your review before anything is final.`
     );
+  }
+  // A stage skipped where it stood stays in this list, so Operation starts once.
+  if (node.phase === "operation" && stateContent) {
+    const plan = loadGraph().filter((stage) => effectivePlanAction(stage.slug, scope, stateContent) === "EXECUTE");
+    const at = plan.findIndex((stage) => stage.slug === node.slug);
+    if (entersOperation(plan[at - 1]?.phase, node.phase)) {
+      return `Starting Operation now: ${operationStagesInWords(stateContent, scope, work, place)}.`;
+    }
   }
   // Entering the build phase names a piece of vocabulary the user is about to
   // see in their own artifacts (bolt-plan.md, and every later beat of this
@@ -14028,9 +14088,7 @@ function buildRunStageDirective(
     }
   }
   if (
-    !singleRun && node.phase === "construction" && stateContent && codekbCtx &&
-    checkpointPolicyEnabled(stateContent) &&
-    !usesStageLevelPerUnitArtifacts(scope, stateContent)
+    !singleRun && node.phase === "construction" && stateContent && codekbCtx && handsConstructionPolicy(scope, stateContent)
   ) {
     const evidence = routingEvidenceFor(codekbCtx.projectDir, stateContent);
     const dag = resolveBoltBatches(codekbCtx.projectDir, evidence);
@@ -19310,6 +19368,9 @@ function applyGateOnlyShape(
       unitsWithoutInputsNotice(projectDir, gateNode, unit),
       broughtFilesGateLine(projectDir, gateNode, stateContent, directive.unit_gate ? unit : null),
       failedCheckNotices(projectDir, gateNode, unit).join(" "),
+      directive.unit_gate ? null : handedOperationLine(
+        projectDir, gateNode, openGateApprovesTogether(projectDir, gateNode.slug).at(-1) ?? gateNode.slug, scope, stateContent,
+      ),
     ].filter(Boolean).join("\n");
     if (narration) directive.narration = narration;
     addNoGitLine(directive, projectDir);
@@ -29172,7 +29233,9 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       if (gateReply.kind === "print") {
         gateReply.message = `${gateReply.message} ${SETTING_RIDES_APPROVAL}`;
         const listed = approvesTogetherFromToolOutput(res.stdout);
-        const next = nextInScopeStage(listed.at(-1) ?? slug, scope, loadStateFileIfPresent(pd) ?? undefined);
+        const last = listed.at(-1) ?? slug;
+        const gateState = loadStateFileIfPresent(pd);
+        const next = nextInScopeStage(last, scope, gateState ?? undefined);
         gateReply.next_stage = next ? next.name : null;
         const questionId = questionIdFromToolOutput(res.stdout);
         if (questionId !== null) gateReply.question_id = questionId;
@@ -29181,7 +29244,6 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         // repeats per unit writes under the unit's folder, so without the unit
         // named nothing is said rather than a wrong folder.
         const unit = flags.unit?.trim() || null;
-        const gateState = loadStateFileIfPresent(pd);
         const unitFolders = isPerUnit(node) && !usesStageLevelPerUnitArtifacts(scope, gateState);
         const line = producedLine(node, unit, unitFolders, pd);
         // The rules Approve adds to the project's rules, the branch it names
@@ -29196,6 +29258,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
           line, practicesRulesGateLine(pd, node), practicesBranchGateLine(pd, node), leftOutNotice(pd, node, unit),
           unitsWithoutInputsNotice(pd, node, unit),
           broughtFilesGateLine(pd, node, gateState), checks.lines.join(" "),
+          handedOperationLine(pd, node, last, scope, gateState),
         ].filter(Boolean).join("\n");
         if (narration) gateReply.narration = narration;
         // Where the findings are is the agent's, so it reads them instead of searching the sensors folder.
