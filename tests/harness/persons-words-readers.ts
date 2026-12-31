@@ -1170,7 +1170,7 @@ export const ALLOWED: Record<string, Allowed> = {
   "core/tools/aidlc-runtime-paths.ts#quoteCommandArgument": { use: "decides", why: "shell-quotes their words onto a step's line, only when the step's request file cannot be written", from: [`${ORCH}#wordsForNextStep`] },
   "core/tools/aidlc-runtime-paths.ts#readsAlikeInDoubleQuotes": { use: "decides", why: "whether every shell reads their words alike in double quotes, for quoteCommandArgument", from: ["core/tools/aidlc-runtime-paths.ts#quoteCommandArgument"] },
   "core/tools/aidlc-runtime-paths.ts#aidlcEngineCommand": { use: "keeps", why: "the engine's own command for a tool it runs, its arguments as given (the skip's reason, their words included, never through a shell)", from: [`${ORCH}#spawnState`] },
-  [`${ORCH}#spawnState`]: { use: "keeps", why: "runs the state tool with the skip's reason, their words included, as one argument", from: [`${ORCH}#handleReport`] },
+  [`${ORCH}#spawnState`]: { use: "keeps", why: "runs the state tool with the skip's reason, their words included, as one argument", from: [`${ORCH}#reportWithArgs`] },
   "core/tools/aidlc-runtime-paths.ts#shellSingleQuote": { use: "keeps", why: "copies their words into POSIX single quotes, for quoteCommandArgument's POSIX form", from: ["core/tools/aidlc-runtime-paths.ts#quoteCommandArgument"] },
   [`${LIB}#parseLiteralShellInvocation`]: { use: "decides", why: "as above", from: [`${LIB}#isTerminalConfigurationDispatch`] },
   [`${LIB}#isTerminalConfigurationDispatch`]: { use: "decides", why: "reads the engine's own step message (which may quote their request) for a configuration command" },
@@ -1219,7 +1219,7 @@ export const ALLOWED: Record<string, Allowed> = {
   [`${ORCH}#buildRunStageDirective`]: { use: "keeps", why: "as above" },
   [`${ORCH}#applyGateOnlyShape`]: { use: "keeps", why: "as above" },
   [`${ORCH}#emitTypedResumeChoice`]: { use: "keeps", why: "as above" },
-  [`${ORCH}#handleReport`]: { use: "keeps", why: "as above" },
+  [`${ORCH}#reportWithArgs`]: { use: "keeps", why: "as above" },
   [`${ORCH}#main`]: { use: "keeps", why: "as above: clears the kept restart request" },
   // The shape reads: the blank test and the `/aidlc` parse (BOUNDARY), with the callers that run them.
   [`${HOOK}#messageParse`]: { use: "keeps", why: "the /aidlc parse: the flags the engine's own parser finds, and the words after them", from: [`${HOOK}#respond`] },
