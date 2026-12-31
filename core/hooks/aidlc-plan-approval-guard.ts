@@ -112,6 +112,8 @@ import {
   REQUEST_TEXT_DIRS,
   errorMessage,
   fenceSwitchSentence,
+  findStageBySlug,
+  freshReviewReceipts,
   getField,
   GUARD_RECOVERY_ASK_TYPE,
   loadScopeMapping,
@@ -1207,6 +1209,21 @@ function besideTheBuild(projectDir: string, mutation: MutationIntent, planPaths:
   if (mutation.engineRefused) return false;
   const paths = mutation.targets.length > 0 ? planPaths() : null;
   return mutation.targets.every((candidate) => isPlanWaitSideWrite(projectDir, candidate, paths));
+}
+
+// Whether a review of the target waits for its verdict; false where that cannot
+// be read, so the build starts as ever. Asked last, since it walks the record.
+// `sourceState: null`: the answer needs no walk of the project's source.
+// `reviewClass`: any but `none` reads the same requests, and with reviews off for
+// the work the person may still ask for one, so the work's own is not asked.
+function reviewWaits(projectDir: string, state: string, unit: string | null): boolean {
+  try {
+    const stage = findStageBySlug(GUARDED_STAGE);
+    return !!stage?.reviewer &&
+      freshReviewReceipts(projectDir, state, stage, { reviewClass: "adversarial", sourceState: null }).awaitingVerdict?.has(unit ?? "") === true;
+  } catch {
+    return false;
+  }
 }
 
 // While the engine's Plan Approval question is open and the person has replied,
@@ -2861,6 +2878,15 @@ async function evaluate(
   // work (its heartbeat is above) and the install check, which is no fence,
   // held it; of the fence only the developer dispatch meets it.
   if (standAside && !guardedDispatch) return 0;
+  // A shell line whose writes cannot be seen and that names no code: no file, or
+  // only files outside the project and a stage's own records (a review file).
+  // While a review of the target waits it goes through and is recorded as ever,
+  // and starts no build: a person may have a changed plan reviewed before it is
+  // built, and what the reviewer runs is no build. A start made for it opens the
+  // plan's ticks under the review. Not `unreadShell` below, which words a
+  // refusal: that one leaves out AI-DLC's own command and any line that names a
+  // file outside the build's own record folder.
+  let unseenShell = false;
   let blockedMutation: {
     target: string;
     unit: string | null;
@@ -3057,6 +3083,8 @@ async function evaluate(
             opaqueShell: true,
             shellCommand: `unknown mutation-capable tool: ${toolName}`,
           };
+    unseenShell = toolName === "Bash" && mutation.opaqueShell &&
+      mutation.targets.every((target) => isOutsideProject(projectDir, target) || isStageRecordOutput(projectDir, target));
     judgedNext = mutation.ownNext ?? null;
     if (!guardedDispatch && mutation.targets.length === 0 && !mutation.opaqueShell) {
       return 0;
@@ -3504,10 +3532,10 @@ async function evaluate(
       } else if (blockedMutation === null) {
         const state = readFileSync(stateFilePath(projectDir), "utf-8");
         const marker = readActiveDirectiveMarker(projectDir, state);
-        if (marker?.version === 2 && marker.kind === "run-stage") {
-          changeNotices.push(...beginCodeGeneration(projectDir, { unit: marker.unit?.trim() || null }));
-        } else if (setAside !== null) {
-          changeNotices.push(...beginCodeGeneration(projectDir, { unit: setAside.unit?.trim() || null }, {}, setAside));
+        const onRecord = marker?.version === 2 && marker.kind === "run-stage";
+        const unit = (onRecord ? marker : setAside)?.unit?.trim() || null;
+        if ((onRecord || setAside !== null) && !(unseenShell && reviewWaits(projectDir, state, unit))) {
+          changeNotices.push(...beginCodeGeneration(projectDir, { unit }, {}, onRecord ? undefined : setAside ?? undefined));
         }
       }
     } catch (e) {
@@ -3590,9 +3618,12 @@ async function evaluate(
       // approval still needs source provenance before execution. Reuse the
       // locked start transaction even when edited content made the verdict fail.
       // This hook emits its own stand-aside row below, so begin only reports drift.
+      // A batch of Units that is out starts as ever: its reviews are its worktrees' own.
+      const startsNothing = unseenShell && selected.length === 1 &&
+        reviewWaits(projectDir, state ?? "", selected[0].target.unit);
       let printed = 0;
       try {
-        for (const notice of beginCodeGenerationBatch(
+        for (const notice of startsNothing ? [] : beginCodeGenerationBatch(
           projectDir, selected.map(({ target }) => target), { recordContinuation: false }, issued,
         )) {
           process.stdout.write(`${notice}\n`);
@@ -3604,8 +3635,9 @@ async function evaluate(
         return refuseProvenanceFailure(errorMessage(e));
       }
       sayOwnReleaseHeld(printed > 0 || guardStandAsideSpeaks(gate));
-      // The row is written once the build has started (the start just held and
-      // released the same lock), so it never claims a pass that did not happen.
+      // The row is written once the build has started, where the call starts it
+      // (the start just held and released the same lock), so it never claims a
+      // pass that did not happen.
       // It is this fence's account of what it let through, not approval
       // evidence: a ledger that cannot take it never refuses the person's
       // lowered fence. The line says it was not recorded, and the doctor lists it.
