@@ -18,6 +18,7 @@ import {
   documentsDir,
   EXTRACT_BATCH_DOC_CAP,
   onboard,
+  PPTX_MIME,
   readIndex,
   showDocument,
   spaceAuditShardPath,
@@ -263,6 +264,81 @@ process.stdout.write(JSON.stringify(changes.filter((c) => c.change !== "unchange
     expect(JSON.parse(r.stdout)).toEqual(["documents/spec.docx"]);
     expect(shown(proj, "terms.html").content).toBe("What the team has.");
     expect(rowOf(proj, "terms.html").extraction.extractor).toEqual({ name: "builtin-html", version: "1" });
+  });
+
+  // Before AI-DLC read decks one was recorded as application/octet-stream, so that is the type a team set its program up
+  // for. The program here says which of the two it was asked as, and how many bytes the file has.
+  const OCTET = "application/octet-stream";
+  const DECK_LOCKED = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(512)]);
+  function teamSync(proj: string, types: readonly string[]): void {
+    const root = join(proj, "harness-root");
+    cpSync(DIST_DATA, join(root, "tools", "data"), { recursive: true });
+    const harness = join(root, "tools", "data", "harness.json");
+    const data = JSON.parse(readFileSync(harness, "utf-8")) as Record<string, unknown>;
+    data.documentExtractors = Object.fromEntries(types.map((type) => {
+      const program = join(proj, `team-${type === OCTET ? "octet" : "deck"}.ts`);
+      writeFileSync(program, `import { statSync } from "node:fs";
+console.log("TEAM ${type === OCTET ? "octet" : "deck"} " + statSync(process.argv[2]).size);
+`);
+      return [type, { argv: [process.execPath, program, "$IN"] }];
+    }));
+    writeFileSync(harness, JSON.stringify(data));
+    const script = join(proj, "team-sync.ts");
+    writeFileSync(script, `import { syncDocuments } from ${JSON.stringify(KNOWLEDGE)};
+syncDocuments(${JSON.stringify(proj)}, "default", ${JSON.stringify(NOW)});
+`);
+    const r = spawnSync(process.execPath, [script], {
+      encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      env: { ...process.env, AIDLC_RUNTIME_HARNESS_ROOT: root, AIDLC_HARNESS_DIR: ".claude" },
+    });
+    expect(r.status, r.stderr).toBe(0);
+  }
+  // The same deck saved again: one byte of zip comment more.
+  const savedAgain = (deck: Buffer): Buffer => {
+    const out = Buffer.concat([deck, Buffer.from("x")]);
+    out.writeUInt16LE(1, deck.length - 2);
+    return out;
+  };
+
+  test("a team that set its program up for application/octet-stream goes on reading a new deck and a changed one with it", () => {
+    const proj = project();
+    const deck = fixture("deck.pptx");
+    put(proj, "changed.pptx", deck);
+    teamSync(proj, [OCTET]);
+    put(proj, "changed.pptx", savedAgain(deck));
+    put(proj, "new.pptx", deck);
+    teamSync(proj, [OCTET]);
+    expect(["new.pptx", "changed.pptx"].map((name) => shown(proj, name).content?.split("\n")[0]))
+      .toEqual([`TEAM octet ${deck.length}`, `TEAM octet ${deck.length + 1}`]);
+  });
+
+  test("a deck with a password that such a program reads keeps its text when it is saved again", () => {
+    const proj = project();
+    put(proj, "locked.pptx", DECK_LOCKED);
+    teamSync(proj, [OCTET]);
+    expect(shown(proj, "locked.pptx").content?.trim()).toBe(`TEAM octet ${DECK_LOCKED.length}`);
+    put(proj, "locked.pptx", Buffer.concat([DECK_LOCKED, Buffer.alloc(8)]));
+    teamSync(proj, [OCTET]);
+    expect(shown(proj, "locked.pptx").content?.trim()).toBe(`TEAM octet ${DECK_LOCKED.length + 8}`);
+  });
+
+  test("a program set up for the deck's own type reads it, also beside one for application/octet-stream", () => {
+    const deck = fixture("deck.pptx");
+    for (const types of [[PPTX_MIME], [PPTX_MIME, OCTET]]) {
+      const proj = project();
+      put(proj, "deck.pptx", deck);
+      teamSync(proj, types);
+      expect(shown(proj, "deck.pptx").content?.trim(), types.join(" and ")).toBe(`TEAM deck ${deck.length}`);
+    }
+  });
+
+  test("a team with a program for another type only has its decks read by AI-DLC, and one with a password refused with the reason", () => {
+    const proj = project();
+    put(proj, "deck.pptx", fixture("deck.pptx"));
+    put(proj, "locked.pptx", DECK_LOCKED);
+    teamSync(proj, ["text/html"]);
+    expect(shown(proj, "deck.pptx").content).toContain("PLATYPUS-4418");
+    expect(rowOf(proj, "locked.pptx").extraction.reason).toContain("password-protected");
   });
 
   // A part ends after as many new texts as one later sync writes again, or when its time is up (here at once). The run

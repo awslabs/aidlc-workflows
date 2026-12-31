@@ -636,7 +636,7 @@ describe("t-knowledge-office-readers: a PowerPoint deck is read slide by slide",
     expect(onboard(proj, DEFAULT_SPACE, undefined, NOW).refused).toBeUndefined();
     const r = row(proj, "deck.pptx");
     expect(r.extraction.state).toBe("extracted");
-    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "4" });
+    expect(r.extraction.extractor).toEqual({ name: "builtin-ooxml", version: "5" });
     // Slide 3 is the hidden one. Slide 2 also has a footer (GALAH-6620) and a slide number, which are not read.
     expect(text(proj, "deck.pptx")).toBe([
       "## Slide 1",

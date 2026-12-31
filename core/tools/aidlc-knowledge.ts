@@ -584,6 +584,13 @@ export interface ExtractionOutcome {
   text?: string;
 }
 
+/** The program the team set up for this type. A deck was recorded as application/octet-stream before AI-DLC read decks,
+ *  so a program set up for that type goes on reading them, unless the team has one for the deck's own type. */
+function teamExtractorFor(mime: string) {
+  const configured = documentExtractors();
+  return configured?.get(mime) ?? (mime === PPTX_MIME ? configured?.get("application/octet-stream") : undefined);
+}
+
 /** The argv for a MIME type: a harness-configured one, else the default when the
  *  type is one this release knows. Null means no extractor program, which is
  *  `unsupported_type` rather than `extractor_unavailable` -- except for Word,
@@ -592,7 +599,7 @@ export interface ExtractionOutcome {
  *  text needs none. */
 export function extractorArgvFor(mime: string): readonly string[] | null {
   const configured = documentExtractors();
-  const spec = configured?.get(mime);
+  const spec = teamExtractorFor(mime);
   if (spec !== undefined) return spec.argv;
   if (configured !== null && configured.size > 0) {
     // A harness that configured extractors and omitted this type has made a
@@ -603,7 +610,7 @@ export function extractorArgvFor(mime: string): readonly string[] | null {
 }
 
 function configuredTimeoutFor(mime: string): number {
-  return documentExtractors()?.get(mime)?.timeoutMs ?? EXTRACT_TIMEOUT_MS;
+  return teamExtractorFor(mime)?.timeoutMs ?? EXTRACT_TIMEOUT_MS;
 }
 
 const BUILTIN_TEXT = Object.freeze({ name: "builtin-text", version: "1" });
@@ -632,7 +639,7 @@ function builtinKind(mime: string): BuiltinKind | null {
 function builtinReadsRow(row: DocumentRow, abs: string): boolean {
   const rec = row.extraction;
   const mime = detectMimeFromRow(row);
-  if (rec.state === "unsupported_type" && documentExtractors()?.get(mime) === undefined &&
+  if (rec.state === "unsupported_type" && teamExtractorFor(mime) === undefined &&
       (builtinKind(mime) !== null || (mime === "application/octet-stream" && OFFICE_NAME.test(row.source.path)))) {
     return true;
   }
@@ -670,7 +677,7 @@ function readByOlderReader(row: DocumentRow, abs: string): boolean {
   const configured = documentExtractors();
   if (configured === null) return true;
   try {
-    return !configured.has(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP)));
+    return teamExtractorFor(detectMimeType(abs, readRegularFileNoFollowOrThrow(abs, "document", EXTRACT_INPUT_BYTE_CAP))) === undefined;
   } catch {
     return false;
   }
@@ -1016,13 +1023,15 @@ export function extractDocument(
   // process under the extraction timeout) unless the harness configured its own
   // extractor for the MIME (the team's choice wins).
   const kind = builtinKind(mime);
-  if (kind !== null && documentExtractors()?.get(mime) === undefined) {
+  if (kind !== null && teamExtractorFor(mime) === undefined) {
     return extractBuiltin(absPath, kind, sourceRevision);
   }
   // A .docx, .xlsx or .pptx name on bytes that are not an Office zip (a password-
   // protected workbook is an OLE file, or the name is wrong): recorded once as
   // not readable, which a later sync does not retry until the reader changes.
-  if (mime === "application/octet-stream" && OFFICE_NAME.test(absPath)) {
+  // A deck goes to the team's program for application/octet-stream first, where there is one.
+  const teamsDeck = /\.pptx$/i.test(absPath) && teamExtractorFor(mime) !== undefined;
+  if (mime === "application/octet-stream" && OFFICE_NAME.test(absPath) && !teamsDeck) {
     return {
       record: {
         state: "extraction_failed",
