@@ -536,7 +536,7 @@ The public groups are:
 | Group | Agents | Shipped tier |
 |-------|--------|--------------|
 | Deciding | 9 design, implementation, product, security, and quality agents | judgment |
-| Reviewing | product lead and architecture reviewer | balanced |
+| Reviewing | product lead, architecture reviewer and code reviewer | balanced |
 | Writing up | delivery, pipeline and deploy, and operations | templated |
 
 Policy resolves per agent in this order:
@@ -1390,7 +1390,7 @@ with `aidlc config --harness <installed>` first; the same holds for a baseline
 recorded before AI-DLC listed only the files it ships there, which a refresh
 brings up to date. The switch never changes a damaged one: move it aside
 yourself (the printed step names its full path), then run that refresh. A
-switch that clears the trust review names the `config trust --harness <row>`
+switch that clears the trust acknowledgement names the `config trust --harness <row>`
 command that records it again. A release passed with `--from`
 and no `--harness` never switches the row. OpenCode and Copilot are not switched
 this way. For an older installed harness whose root block

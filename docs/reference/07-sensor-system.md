@@ -214,7 +214,7 @@ compile. On a native install the six shipped sensors run their bundled worker
 by id, so editing their `command` changes nothing. Recompile after any sensor
 edit.
 
-### Per-stage sensor matrix (33 framework stages)
+### Per-stage sensor matrix (34 framework stages)
 
 | Stages | `sensors:` |
 |---|---|
@@ -226,6 +226,7 @@ edit.
 | `ci-pipeline` | `[required-sections, upstream-coverage, linter, type-check]` |
 | 4 per-Unit construction-design stages (`functional-design`, `infrastructure-design`, `nfr-design`, `nfr-requirements`) | `[required-sections, upstream-coverage, linter, type-check, traceability]` |
 | `code-generation` | `[required-sections, traceability]` (`linter` and `type-check` not imported: they ran on every file write and nothing read their results) |
+| `code-review` | `[required-sections]` |
 
 `traceability` runs at the gate (`fire_on: gate`), on each stage's finished
 tables. Requirements Analysis imports no check for its own
@@ -598,8 +599,10 @@ overrides that enclosing allowance. A shorter enclosing cap can interrupt the
 dispatcher before it publishes a terminal sensor row; the hook records a drop
 for doctor. Reaching the sensor's own per-fire cap produces
 `SENSOR_BUDGET_OVERRIDE`. An incomplete nested lint/compile execution follows
-the could-not-run path, and an unavailable probe follows the tool-unavailable
-path; neither establishes a verified pass for a blocking gate.
+the could-not-run path, as does ESLint failing to start for a file an ESLint
+config file governs (`script-error: exit-3`); any other unavailable probe follows
+the tool-unavailable path, and none of these establishes a verified pass for a
+blocking gate.
 Gate dispatch separately accepts `AIDLC_GATE_SENSOR_DISPATCH_TIMEOUT_MS`;
 when unset, it adds no enclosing timeout beyond the sensor's per-fire cap.
 

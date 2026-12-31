@@ -23,7 +23,7 @@ that ship the neutral-only block. Keep those imports when merging project instru
   the Copilot CLI's command launcher). Neither Copilot surface
   scans it; everything user-visible rides `.github/`.
 - **`.github/`** — only natively-consumed, `aidlc`-named emissions: the hook
-  wiring (`hooks/aidlc.json`), the 14 persona custom agents
+  wiring (`hooks/aidlc.json`), the 15 persona custom agents
   (`agents/aidlc-*-agent.md`), and the full skill tree (`skills/aidlc*/` —
   orchestrator, per-stage runners, scope runners, session skills). Your
   repository's own `.github/` content (workflows, templates) is untouched:

@@ -540,6 +540,25 @@ describe("t304 source and store generation interleavings", () => {
     expect(snapshot(project, ["src/payments"]).source_fingerprint).toStartWith("tree:");
   });
 
+  test("a publish that cannot keep its file list still publishes, and says only that", () => {
+    const project = freshProject();
+    const source = join(project, "src", "payments");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "index.ts"), "export const payments = 1;\n");
+    const paths = ["src/payments/"];
+    const intents = join(project, "aidlc", "spaces", DEFAULT_SPACE, "intents");
+    mkdirSync(intents, { recursive: true });
+    // A file stands where the list's folder goes.
+    writeFileSync(join(intents, ".aidlc-codekb-scope-manifests"), "in the way\n");
+    const baseline = snapshot(project, paths);
+    const candidate = join(project, "candidate");
+    writeCandidate(candidate, "PUBLISHED", "payments", paths, ["payments"], currentFingerprint(project, paths));
+    const published = publish(project, candidate, paths, baseline);
+    expect(published.status, published.stderr).toBe(0);
+    expect(published.stderr).toMatch(/^codekb-publish: published, but could not record the scope manifest \([^\n]+\)\n$/);
+    expect(readFileSync(join(storeDir(project), "architecture.md"), "utf-8")).toContain("PUBLISHED");
+  });
+
   test("a snapshot recovers an interrupted directory swap before reading generations", () => {
     const project = freshProject();
     const source = join(project, "src", "payments");
@@ -622,6 +641,41 @@ describe("t304 source and store generation interleavings", () => {
     expect(`${refused.stdout}\n${refused.stderr}`).toContain("symlink");
     expect(readFileSync(sentinel, "utf-8")).toBe("outside\n");
     expect(existsSync(externalTransaction)).toBe(true);
+  });
+
+  test("a file list folder that is a link out of the project is never written or read through", () => {
+    const project = freshProject();
+    const source = join(project, "src", "payments");
+    mkdirSync(source, { recursive: true });
+    writeFileSync(join(source, "index.ts"), "export const payments = 1;\n");
+    const paths = ["src/payments/"];
+    const lists = join(project, "aidlc", "spaces", DEFAULT_SPACE, "intents", ".aidlc-codekb-scope-manifests");
+    const outside = mkdtempSync(join(tmpdir(), "aidlc-t304-outside-"));
+    externalDirs.push(outside);
+    const publishOnce = () => {
+      const baseline = snapshot(project, paths);
+      const candidate = join(project, "candidate");
+      writeCandidate(candidate, "PUBLISHED", "payments", paths, ["payments"], currentFingerprint(project, paths));
+      const published = publish(project, candidate, paths, baseline);
+      expect(published.status, published.stderr).toBe(0);
+      return published.stderr;
+    };
+    const changedFiles = () => JSON.parse(runUtility(project, ["codekb-scope-diff", "--json"]).stdout).changed_files;
+
+    // Read: the store's own list, reached only through the link, is no list.
+    expect(publishOnce()).toBe("");
+    writeFileSync(join(source, "index.ts"), "export const payments = 2;\n");
+    expect(changedFiles()).toEqual(["src/payments/index.ts"]);
+    renameSync(lists, join(project, "lists-aside"));
+    const list = readFileSync(join(project, "lists-aside", basename(project)));
+    writeFileSync(join(outside, basename(project)), list);
+    symlinkSync(outside, lists, process.platform === "win32" ? "junction" : "dir");
+    expect(changedFiles()).toBeNull();
+
+    // Write: publish goes through and says why it kept no list.
+    expect(publishOnce()).toMatch(/^codekb-publish: published, but could not record the scope manifest \([^\n]+ is a symlink[^\n]+\)\n$/);
+    expect(readdirSync(outside)).toEqual([basename(project)]);
+    expect(readFileSync(join(outside, basename(project))).equals(list)).toBe(true);
   });
 
   // The Run Record names this commit, so the scan agent never runs git for it.

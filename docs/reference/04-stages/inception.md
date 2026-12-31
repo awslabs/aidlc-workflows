@@ -842,9 +842,9 @@ designs the refined mockups from the stories and requirements.
    `UX0.0.{n}` for an app-wide one every UI Unit owes, and its source: an
    answer (`[Q<n>]`), a document by its name on the documents card, a memory
    rule, or `[assumption]`. The `traceability` sensor checks at this stage's
-   gate that each ID names a story `stories.md` has. Design-system rows
-   separate where a component is observed in the code from the standard it
-   follows. When the work has screens to show, also write
+   gate that each ID names a story `stories.md` has, or is app-wide.
+   Design-system rows separate where a component is observed in the code from
+   the standard it follows. When the work has screens to show, also write
    `mockups-preview.html` (an optional output): one self-contained HTML file
    (inline CSS and SVG) showing each decided screen in each state, linked so
    the person can click through them with in-page anchors and CSS `:target`
@@ -871,7 +871,7 @@ All artifacts written to `<record>/inception/refined-mockups/`:
 | File                            | Contents                                                    |
 |---------------------------------|-------------------------------------------------------------|
 | `mockups.md`                    | Mid-to-high fidelity mockups per user story/screen          |
-| `interaction-spec.md`           | Interaction patterns, state management, transitions; one story-keyed `UX{x}.{y}.{n}` ID and source per experience decision, traced by Code Generation |
+| `interaction-spec.md`           | Interaction patterns, state management, transitions; one `UX` ID (story-keyed `UX{x}.{y}.{n}`, or app-wide `UX0.0.{n}`) and source per experience decision, traced by Code Generation |
 | `design-system-mapping.md`      | Component mapping to design system / component library       |
 | `accessibility-checklist.md`    | WCAG compliance checklist and requirements                   |
 | `mockups-preview.html`          | Optional: a self-contained, clickable preview of each decided screen in its states, when the work has screens; approved and fingerprinted with the other outputs when written |
@@ -889,11 +889,11 @@ Standard 2-option gate: **Approve** / **Request Changes**.
 - For mvp scope, this stage executes only if the project has UI.
 - The mockups, interaction specification, design-system mapping, and
   accessibility checklist are optional declared inputs to Construction's
-  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.6), so
+  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.7), so
   their plans, workers, and reviewers receive the approved experience when
   this stage ran; Functional Design also reads the preview.
 - The accessibility checklist provides testable criteria that feed into Build
-  and Test (3.6).
+  and Test (3.7).
 
 ---
 
@@ -1255,7 +1255,7 @@ order.
 Per the canonical Glossary in `stage-protocol.md`, a **Bolt** is the
 planned Construction delivery slice from this stage (2.9): one or more
 Units with a Definition of Done, a confidence hypothesis, and ownership.
-(Stages 3.6 build-and-test and 3.7 ci-pipeline run once at end across
+(Stages 3.7 build-and-test and 3.8 ci-pipeline run once at end across
 all Units, not per-Bolt.)
 
 Economic value cannot be derived from the DAG — AI agents can topologically
@@ -1408,7 +1408,7 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
 ### Notes
 
 - **Phase boundary stage.** This is the second of three phase boundary stages
-  (after 1.7 and before 3.7). The verification check validates
+  (after 1.7 and before 3.8). The verification check validates
   Requirements-to-Stories-to-Architecture alignment.
 - **Economic vs topological sequencing.** Stage 2.7 produces the dependency
   DAG (topological order falls out as descriptive geometry). Stage 2.9
@@ -1419,8 +1419,8 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
   marker in `bolt-plan.md` does not change which Unit the engine runs first.
 - **Bolt ≠ sprint ≠ MMF.** Per the canonical Glossary, a Bolt is the
   planned Construction delivery slice from 2.9: one or more Units with a
-  Definition of Done, a confidence hypothesis, and ownership. Stages 3.6
-  (Build and Test) and 3.7 (CI Pipeline) run once after all Bolts.
+  Definition of Done, a confidence hypothesis, and ownership. Stages 3.7
+  (Build and Test) and 3.8 (CI Pipeline) run once after all Bolts.
   Sequencing heuristics (walking skeleton, WSJF) apply to Bolt order;
   they do not redefine what a Bolt is.
 - **Deliberate deviation from upstream.** The upstream reference calls this

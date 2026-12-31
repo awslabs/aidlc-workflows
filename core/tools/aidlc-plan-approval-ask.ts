@@ -2789,6 +2789,16 @@ export function noteOpenEngineQuestion(projectDir: string, marker: { ask_type?: 
   writePlanApprovalRuntimeRecord(projectDir, openEngineQuestionPath(projectDir), `${JSON.stringify(record)}\n`);
 }
 
+/** When such a question of this type was last put to the person, else null. */
+export function engineQuestionPutAt(projectDir: string, askType: string): string | null {
+  try {
+    const noted = readPlanApprovalRuntimeRecord<OpenEngineQuestion>(openEngineQuestionPath(projectDir), "Open engine question");
+    return noted?.askType === askType ? noted.askedAt : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The ask type of such an engine question when it is the open step, else null:
  * a message sent now was sent while it was on screen. Structure only (the

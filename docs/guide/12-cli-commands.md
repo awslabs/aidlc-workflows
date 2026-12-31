@@ -674,7 +674,8 @@ document). Scoping to an intent that has finished is refused unless you add
 
 **Text extraction**: Markdown, plain text and CSV are read as they are, and Word
 (`.docx`) and Excel (`.xlsx`) files are read by AI-DLC itself, with nothing to
-install: a Word file's paragraphs and tables, and every sheet of a workbook as a
+install: a Word file's paragraphs and tables, with its footnotes and endnotes after
+them (`[^1]` marks where each belongs), and every sheet of a workbook as a
 table, with each formula's last saved result (a date cell as `2026-12-25`, with its
 time where the cell shows one, and other numbers as the file stores them, so 15% is
 `0.15`; images, charts, comments, headers and a cell past column XFD, Excel's last
@@ -768,6 +769,11 @@ scope classic)`, `Learnings: off (set by a command)`, `Summary Confirmation: off
 (set by you)`, or `Summary Confirmation: off (from env
 AIDLC_DISABLE_SUMMARY_CONFIRMATION)`. A missing saved setting falls back to
 the current scope, then `on (from default)`; see the ceremony controls below.
+
+When Construction went on by itself over points a Unit's last review left open
+(**Continue automatically**), **Points open:** lists them, a row for each stage of
+a Unit, with what each point says and where its review is. A row goes when a
+review has seen the fix, or when you approve the work of that Unit yourself.
 
 Under `Unit Ownership: team`, it appends a clearly labeled **Team Construction
 Snapshot** with the same board unscoped main renders: Unit Progress, locally
@@ -1118,13 +1124,18 @@ pushed or merged before the answer stays as it was built. If the builder pushes
 with a copy of that input that is not the same as the lead's text, the lead
 hears it once.
 
+A team that keeps the text it last took from the lead over a newer one can send
+that text too, from the computer that took it: the lead is asked as about any
+change, and told when it takes back what a newer text changed; a turn-down
+leaves that copy as it is.
 A change made on an older copy is put onto
 the text approved since; where the two do not fit together, nothing changes and
 both are shown, and the text the lead puts together from them is approved as
 written with `--file <that text>`. The lead can change a shared input themselves, with no team
 proposing it: they say the change or edit their copy, their own words approve it, and the agent
 runs `amend --input <file> [--file <their text>]`; it goes on the plan as an approved change does,
-and each team building with it hears it once. When the plan and every team already have that text,
+and each team building with it hears it once, or, with a change of its own in its copy, is asked
+whether to compare the two. When the plan and every team already have that text,
 nothing is sent. An approved change is written into the lead's project's
 record with `SHARED_INPUT_AMENDED` for each stage there that used it, and goes
 onto the claim of every Unit whose stages read it; a team it did not reach is
@@ -2932,6 +2943,8 @@ answer too: `log answer --request-file aidlc/.aidlc-engine/request-text/request.
 it as `next` does and removes it once the answer is taken, so a refused answer
 keeps it; it is not passed beside `--details` or `--details-file`.
 
+`log answer --basis '<what each choice rests on>'` keeps the document and line, code, or earlier answer behind a choice the agent proposed (or `assumption`) on the record. It is context for the person reading the record; nothing is refused for lacking it, and it cannot be given with `--checkpoint`. Text holding one of those characters goes in a file the same way, with `--basis-file`.
+
 A plain `log answer` needs a reply of the person's in this chat that no
 decision has used yet, sent before or after the question was logged: which
 question it answers is the agent's reading. For a question with choices,
@@ -3128,7 +3141,7 @@ aidlc engine swarm prepare --batch <N> --units "<exact emitted Units>"
 
 The tool performs a read-only source/approval preflight for all Units before
 creating any child worktree. If the source is uncommitted, it returns a
-commit-and-retry instruction with no child left behind by that refusal. Commit
+commit-and-retry instruction that names the first paths that differ, with no child left behind by that refusal. Commit
 only with explicit authorization, then retry with current approval evidence.
 If the application source or plan changed, re-present any required Plan Approval.
 The requirement concerns application source, not a blanket commit of unrelated
@@ -3871,6 +3884,13 @@ movement under a strict Guard Policy returns `CODEKB_SOURCE_CHANGED` (or
 (`change_notices` in `--json`) that asks whether you want the code scanned
 again.
 
+Where the store's fingerprint is that of the code as it stands at publication (a
+git work tree whose code did not move during the scan), publication also keeps
+the list of the files that fingerprint covers, for this copy of the project
+only, in `aidlc/spaces/<space>/intents/.aidlc-codekb-scope-manifests/<repo>`, as
+`git ls-files -s -z` prints it. AI-DLC's `.gitignore` lines keep it out of
+commits, and `codekb-scope-diff --json` reads it to name the changed files.
+
 After a successful publication the utility renames the staged directory aside
 in one step, then checks each of the nine files against the bytes it just
 published and removes it at once, and finally removes the emptied directory
@@ -3904,7 +3924,14 @@ new knowledge into it cumulatively, so the stage checks first:
   not a git work tree), `UNKNOWN_SCOPE` (store predates scope tracking),
   `SCANNED` (this run of the stage already scanned the repo and published the
   store: its whole link chain is on record since the stage last started, was
-  jumped to or was asked to change; nothing to reuse or rescan).
+  jumped to or was asked to change; nothing to reuse or rescan). With `--json`,
+  a `STALE` answer also carries `changed_files`: the files under the analyzed
+  paths that were added, removed or changed since the store was published, or
+  that have since left or entered what the scan covers (a new ignore rule, a
+  file AI-DLC now counts as its own), named from the scanned folder as the
+  analyzed paths are (a rename gives both names), or `null` when that cannot be
+  told here, as in a clone that did not publish the store, or with a store that
+  an earlier version published.
 - **Compare mode** (`--compare <incoming timestamp.md>`) answers whether the
   incoming run's scope covers the store's: `COVERS`, or `NARROWER` plus the
   exact paths and components no longer claimed as deep coverage. `COVERS` is

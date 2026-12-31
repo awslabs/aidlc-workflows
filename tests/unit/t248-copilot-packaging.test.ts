@@ -149,7 +149,7 @@ describe("t248 dist/copilot packaging parity + shell shape", () => {
 
     const agentsDir = join(SHELL, "agents");
     const files = readdirSync(agentsDir).filter((f) => f.endsWith(".md"));
-    expect(files.length).toBe(14);
+    expect(files.length).toBe(15);
     for (const f of files) {
       const raw = readFileSync(join(agentsDir, f), "utf-8");
       const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/)?.[1] ?? "";

@@ -214,7 +214,7 @@ const EVERY_UNIT = `${DISPATCHER} engine recompose --skip code-generation --reas
 const FIRST_THIS_UNIT = `${ORCHESTRATE} report --stage functional-design --unit alpha --result skipped --reason '${PERSON}'`;
 const FIRST_EVERY_UNIT = `${ORCHESTRATE} report --stage functional-design --result skipped --reason '${PERSON}'`;
 const EVERY_FROM = "If they name no Unit, they mean every Unit from here";
-const CODE_READERS = "Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead.";
+const CODE_READERS = "Build and Test and CI Pipeline normally use the documents from Code Generation, so they'll work from what's there instead. Code Review is skipped with Code Generation: it has no new code to read.";
 
 describe("a skip the person asks for while Construction walks Unit by Unit is carried out", () => {
   test("Code Generation for this Unit only: the Unit is skipped, owes no checkpoint, and the walk goes on to the next Unit", () => {

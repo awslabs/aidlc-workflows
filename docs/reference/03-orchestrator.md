@@ -375,7 +375,7 @@ Session re-entry, bare or with `--resume`, carries on (option 1) with no menu. T
 
 ## Scope-to-Stage Mapping
 
-The scope determines which of the 33 stages execute and at what depth. Stages not in scope are skipped: no task is created for them and no approval gate is presented. All scopes begin with the Initialization phase (0.1-0.3).
+The scope determines which of the 34 stages execute and at what depth. Stages not in scope are skipped: no task is created for them and no approval gate is presented. All scopes begin with the Initialization phase (0.1-0.3).
 
 ### Complete Mapping
 
@@ -383,23 +383,23 @@ Authoritative data lives in the `.claude/scopes/aidlc-<name>.md` files plus each
 
 | Scope | Stages Included | EXECUTE / Total | Depth | Test Strategy |
 |---|---|---|---|---|
-| `enterprise` | All: 0.1-0.3, 1.1-1.7, 2.1-2.9, 3.1-3.7, 4.1-4.7 | 33 / 33 | Comprehensive | Comprehensive |
-| `feature` | All: 0.1-0.3, 1.1-1.7, 2.1-2.9, 3.1-3.7, 4.1-4.7 | 33 / 33 | Standard | Standard |
-| `mvp` | 0.1-0.3, 1.1, 1.3, 1.4, 1.6, 2.1 (if brownfield), 2.2, 2.3, 2.4, 2.5 (if UI), 2.6, 2.7, 2.8, 2.9, 3.1-3.7 | 23 / 33 | Standard | Standard |
-| `poc` | 0.1-0.3, 1.1 (minimal), 2.1 (if brownfield), 2.3 (minimal), 3.5, 3.6 | 8 / 33 | Minimal | Minimal |
-| `bugfix` | 0.1-0.3, 2.1 (if brownfield), 2.3 (minimal), 3.5, 3.6, 4.1, 4.3 | 9 / 33 | Minimal | Minimal |
-| `refactor` | 0.1-0.3, 2.1 (if brownfield), 2.3 (minimal), 3.1 (refactoring plan), 3.5, 3.6, 4.1, 4.3 | 10 / 33 | Minimal | Minimal |
-| `infra` | 0.1-0.3, 2.2, 2.3 (infra requirements), 3.2, 3.3, 3.4, 3.5 (IaC), 3.6, 3.7, 4.1, 4.2, 4.3, 4.4 | 15 / 33 | Standard | Standard |
-| `security-patch` | 0.1-0.3, 2.1 (if brownfield), 2.3 (minimal), 3.2, 3.5, 3.6, 4.1, 4.3 | 10 / 33 | Minimal | Minimal |
-| `classic` | 0.1-0.3, 2.1-2.9, 3.1-3.6 (skips all Ideation, CI Pipeline, and Operation) | 18 / 33 | Standard | Standard |
-| `workshop` | 0.1-0.3, 2.1-2.9, 3.1-3.7, 4.1-4.7 (skips all ideation 1.1-1.7) | 26 / 33 | Standard | Minimal |
-| `express` | 0.1-0.3, 2.1 (if brownfield), 2.3, 3.5, 3.6, 4.1, 4.3, 4.4 | 10 / 33 | Minimal | Minimal |
+| `enterprise` | All: 0.1-0.3, 1.1-1.7, 2.1-2.9, 3.1-3.8, 4.1-4.7 | 34 / 34 | Comprehensive | Comprehensive |
+| `feature` | All: 0.1-0.3, 1.1-1.7, 2.1-2.9, 3.1-3.8, 4.1-4.7 | 34 / 34 | Standard | Standard |
+| `mvp` | 0.1-0.3, 1.1, 1.3, 1.4, 1.6, 2.1 (if brownfield), 2.2, 2.3, 2.4, 2.5 (if UI), 2.6, 2.7, 2.8, 2.9, 3.1-3.5, 3.7, 3.8 | 23 / 34 | Standard | Standard |
+| `poc` | 0.1-0.3, 1.1 (minimal), 2.1 (if brownfield), 2.3 (minimal), 3.5, 3.7 | 8 / 34 | Minimal | Minimal |
+| `bugfix` | 0.1-0.3, 2.1 (if brownfield), 2.3 (minimal), 3.5, 3.7, 4.1, 4.3 | 9 / 34 | Minimal | Minimal |
+| `refactor` | 0.1-0.3, 2.1 (if brownfield), 2.3 (minimal), 3.1 (refactoring plan), 3.5, 3.7, 4.1, 4.3 | 10 / 34 | Minimal | Minimal |
+| `infra` | 0.1-0.3, 2.2, 2.3 (infra requirements), 3.2, 3.3, 3.4, 3.5 (IaC), 3.7, 3.8, 4.1, 4.2, 4.3, 4.4 | 15 / 34 | Standard | Standard |
+| `security-patch` | 0.1-0.3, 2.1 (if brownfield), 2.3 (minimal), 3.2, 3.5, 3.7, 4.1, 4.3 | 10 / 34 | Minimal | Minimal |
+| `classic` | 0.1-0.3, 2.1-2.9, 3.1-3.5, 3.7 (skips all Ideation, Code Review, CI Pipeline, and Operation) | 18 / 34 | Standard | Standard |
+| `workshop` | 0.1-0.3, 2.1-2.9, 3.1-3.5, 3.7, 3.8, 4.1-4.7 (skips all ideation 1.1-1.7 and Code Review) | 26 / 34 | Standard | Minimal |
+| `express` | 0.1-0.3, 2.1 (if brownfield), 2.3, 3.5, 3.7, 4.1, 4.3, 4.4 | 10 / 34 | Minimal | Minimal |
 
 ### Detailed Scope Breakdown
 
-- **enterprise** -- All 33 stages with comprehensive depth. Every stage executes with full artifact detail, deep analysis, and all optional stages included. Suitable for regulated enterprise features requiring complete traceability.
-- **feature** -- The full lifecycle: all 33 stages with standard depth. Same stage set as enterprise but with moderate artifact detail. Available explicitly through `--scope feature` and `/aidlc-feature`, or as the project default via `AWS_AIDLC_DEFAULT_SCOPE=feature`.
-- **mvp** -- Skips part of Ideation (keeps Intent Capture, Feasibility, Scope Definition and Rough Mockups). Runs all of Inception and Construction. No Operation.
+- **enterprise** -- All 34 stages with comprehensive depth. Every stage executes with full artifact detail, deep analysis, and all optional stages included. Suitable for regulated enterprise features requiring complete traceability.
+- **feature** -- The full lifecycle: all 34 stages with standard depth. Same stage set as enterprise but with moderate artifact detail. Available explicitly through `--scope feature` and `/aidlc-feature`, or as the project default via `AWS_AIDLC_DEFAULT_SCOPE=feature`.
+- **mvp** -- Skips part of Ideation (keeps Intent Capture, Feasibility, Scope Definition and Rough Mockups). Runs all of Inception and all of Construction but Code Review. No Operation.
 - **poc** -- Minimal Ideation (only Intent Capture). Core Inception. Only Code Generation and Build and Test from Construction. No Operation.
 - **bugfix** -- No Ideation. Reverse Engineering on existing code (to find the bug; a greenfield folder skips it) plus minimal Requirements Analysis. Code Generation, Build and Test, Deployment Pipeline, and Deployment Execution complete the fix path.
 - **refactor** -- No Ideation. Same Inception start as bugfix. Adds Functional Design (as refactoring plan), then uses the same build, test, and deployment tail.
@@ -421,7 +421,7 @@ Authoritative data lives in the `.claude/scopes/aidlc-<name>.md` files plus each
 
 ## Stage Execution Engine
 
-Every stage follows one of the four active execution patterns: inline, subagent, pipeline, or mob (29 / 2 / 1 / 1 in the shipped graph). The compiled stage graph (`tools/data/stage-graph.json`) carries each stage's mode; the engine reads it and delivers it on the `run-stage` directive as `directive.mode`. The Stage Graph table in `tables.md`, beside the orchestrator skill, is a human-readable mirror, not the dispatch source.
+Every stage follows one of the four active execution patterns: inline, subagent, pipeline, or mob (30 / 2 / 1 / 1 in the shipped graph). The compiled stage graph (`tools/data/stage-graph.json`) carries each stage's mode; the engine reads it and delivers it on the `run-stage` directive as `directive.mode`. The Stage Graph table in `tables.md`, beside the orchestrator skill, is a human-readable mirror, not the dispatch source.
 
 ### Full Stage Lifecycle
 
@@ -447,20 +447,20 @@ sequenceDiagram
     O->>S: 4. Engine activates stage as [-]
     S->>AU: Emit STAGE_STARTED
 
-    alt Inline Stage (29 of 33)
+    alt Inline Stage (30 of 34)
         O->>U: Execute stage work in conversation
         U-->>O: Answer questions, provide feedback
         O->>U: Present 5-part completion message
         O->>U: AskUserQuestion: Approval Gate
         U-->>O: Approve / Request Changes
-    else Fully Dispatched Stage (3 of 33: subagent or pipeline)
+    else Fully Dispatched Stage (3 of 34: subagent or pipeline)
         O->>O: Bundle context into Task prompt
         O->>O: Call Task tool (subagent_type set to the named agent)
         O-->>O: Receive structured summary
         O->>U: Present completion message from summary
         O->>U: AskUserQuestion: Approval Gate
         U-->>O: Approve / Request Changes
-    else Mob Stage (1 of 33)
+    else Mob Stage (1 of 34)
         O->>U: Execute lead draft inline
         O->>O: Dispatch blind support-agent contributions
         O->>U: Integrate as lead and present Approval Gate
@@ -545,7 +545,9 @@ documentation, we're back at ...") and the line saying where the work picked up
 not come back. The next stage or question step clears them. A line from a checkpoint the agent approves itself under Continue
 automatically (a landing's files settled by hand, with the landing commit and
 its `git show` and `git revert`; the batch approval's and Code Generation
-gate's change lines) is kept for the reply instead: it rides every step the
+gate's change lines; a stage finished over points its last review left open,
+`keepLeftOpenLine` in `aidlc-review-brief.ts`, where one line stands for every such
+stage the person has not heard of yet) is kept for the reply instead: it rides every step the
 agent speaks from, and the question it logs before asking one in its own words
 (`log decision`), so the step it stops on carries it however long the turn ran;
 no time limit drops it, and it goes once the person writes after a step carried
@@ -555,7 +557,14 @@ the reply that ends the turn. The line that says how many of the person's
 messages a step left out (`fitKeptReplies`) is kept the same way, once in a chat
 for one set of messages. In Codex's terminal the shell hook shows it under the
 call that fetched the step; a step carries it everywhere else on Codex, and where
-the hook did not show it. On Claude Code's interactive CLI, where the agent
+the hook did not show it.
+The line on points a review left open is kept once more when the person picks the work up in a new chat
+(`keepLeftOpenLineAtPickUp`): a chat whose first `SESSION_STARTED`,
+`SESSION_RESUMED` or `HUMAN_TURN` row comes after the stage's own row in the
+audit. Its record then marks the line as heard (`said`), and `chatsThatHeard`
+reads that mark in every chat's record on this computer, so no later chat says it
+again, unless the line still waits there and was never shown. A run with
+`AIDLC_UNATTENDED=1` leaves it for the person's chat. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in
@@ -612,7 +621,7 @@ accounting's, and are never named this way.
 
 ### Inline Execution
 
-Inline stages run directly in the orchestrator conversation. The user can interact with the stage in real time. Twenty-nine of 33 stages are inline; the other four are dispatched (practices-discovery and code-generation subagents, reverse-engineering pipeline, user-stories mob).
+Inline stages run directly in the orchestrator conversation. The user can interact with the stage in real time. Thirty of 34 stages are inline; the other four are dispatched (practices-discovery and code-generation subagents, reverse-engineering pipeline, user-stories mob).
 
 The 6-step process:
 
@@ -1187,15 +1196,41 @@ makes the step `ask_type: unit-amend` once (noted with an engine ask mark; its
 answer counts, `engineAskAnswered`, so the next waiting proposal is asked after
 it; an unattended run puts none), with `amend_command` for the person's words and the
 path of the proposed text (`writeProposedText`, under the record's
-`.aidlc-engine/`). In a Unit's build, a copy of an approved input that differs
-from `approved-inputs.md` and was neither sent nor answered (`changedInputs`)
-makes the step `ask_type: unit-propose` once per its text. That question's mark
+`.aidlc-engine/`). The question says one sentence more where that text is an
+earlier one of the lead's, sent over a newer one (`takesBack`).
+In a Unit's build, a copy of an approved input that differs from
+`approved-inputs.md` and was neither sent nor answered (`changedInputs`) makes
+the step `ask_type: unit-propose` once per its text. That question's mark
 (`proposeAskName`) is what a turn-down is settled from: `propose` notes it anew
 and gives the proposal its time, and the first look after the turn-down takes it
 away and, when the copy is exactly the turned-down text, writes the approved one
-back (`settleTurnedDown`). With no mark there, or one of another time (another
-computer of the builder's), the copy is never written; the same
-text there after that look is the team's own edit, so an amendment is put beside it. An amendment goes to
+back (`settleTurnedDown`), but not over the text taken last while it is kept
+over a newer one. The proposal names the text its change was made on (`taken`):
+the one taken last, or, for that very text kept over a newer one of the lead's,
+the newer one. A text that is the same as that one, or as the lead's newest, is
+no change to send. With no mark there, or one of another time (another computer
+of the builder's), the copy is never written; the same
+text there after that look is the team's own edit, so an amendment is put beside it.
+An amendment put beside a copy on this computer (`inputsKeptOverNewer`; one that
+came there with a clone does not count) makes the step
+`ask_type: unit-lead-change` once for each version of the lead's text
+(`unitLeadChangeAsk`, noted with an engine ask mark, `leadChangeAskName`), at a
+plain `next` (a resume counts as one, and so does the `next` a jump goes on
+with) of a build that is not parked where it stands (`parkedWhereItStands`),
+where the change, read by whole lines since the text the copy was made on, is
+not in the copy already (`leadChangesOverKept`, by `changeIsIn`, the check the
+push has for a turned-down text kept over a later change). Once that version has
+its mark, the question alone writes the file beside the copy. It is the step
+until a reply (`engineAskAnswered`), or until none can have been noted
+(`engineAskUnheard`: no hook ran since it was last put, the agent's turn ended
+and no turn is on the record since, or none of this chat's messages is on it).
+Then a second mark of that version (`-said`) ends it, and one line says that the
+build goes on from the copy and where the new text is, while that file is there.
+None is put while a proposal of the team for that input waits, in an unattended
+run, on a claim the build's take is not on (`takeAside`), or once the Unit is
+done, or pushed with its workflow finished. A look that only reads puts none and
+gets one already put, so the Stop hook does not send the agent on while the two
+are compared. An amendment goes to
 the Units whose stages read the input (`teamUnitStageApplies` by Unit kind). `buildClaimNotes` says each note on a
 build's own claim once, on any step: a turn-down, the home's answer to a
 proposal, an `early_on` Unit turned down, and an amendment, which also
@@ -1204,6 +1239,10 @@ for the build's stages that used it, so its own validity check stays quiet and
 the line (naming who put the change on the plan, `amendedBy`, and the stage that
 used it, or the follow-up offer for a done Unit) comes from the amendment alone
 (a pushed build hears it as a fact, with no redo offer).
+The line of an amendment put beside the copy of a Unit that is not done is the
+exception: `sayBuildNotes` says it only where `leadChangesOverKept` still has
+that input, and the step that puts the question puts it in the place of that
+line.
 `completionReceiptsFromAudit` reads `SHARED_INPUT_AMENDED`
 as it reads `STAGE_DEFINITION_CHANGED`. A build whose claim was turned down (and is not done) reads as
 work under way again (`reopenTurnedDownBuild` sets `Status: Running`, so the
@@ -1718,7 +1757,7 @@ If user inputs from different stages contradict each other:
 
 ## Appendix A: Stage Graph Reference
 
-Complete reference of all 33 stages with execution metadata. The welcome message is rendered at session start via `companyAnnouncements` in `settings.json` — not a stage.
+Complete reference of all 34 stages with execution metadata. The welcome message is rendered at session start via `companyAnnouncements` in `settings.json` — not a stage.
 
 | # | Stage | Phase | Execution | Lead Agent | Support Agents | Mode |
 |---|---|---|---|---|---|---|
@@ -1746,8 +1785,9 @@ Complete reference of all 33 stages with execution metadata. The welcome message
 | 3.3 | NFR Design | Construction | CONDITIONAL | aidlc-architect-agent | aidlc-aws-platform-agent | inline |
 | 3.4 | Infrastructure Design | Construction | CONDITIONAL | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | inline |
 | 3.5 | Code Generation | Construction | ALWAYS | aidlc-developer-agent | -- | subagent (aidlc-developer-agent) |
-| 3.6 | Build and Test | Construction | ALWAYS | aidlc-quality-agent | aidlc-devsecops-agent | inline |
-| 3.7 | CI Pipeline | Construction | CONDITIONAL | aidlc-pipeline-deploy-agent | -- | inline |
+| 3.6 | Code Review | Construction | ALWAYS | aidlc-code-reviewer-agent | -- | inline |
+| 3.7 | Build and Test | Construction | ALWAYS | aidlc-quality-agent | aidlc-devsecops-agent | inline |
+| 3.8 | CI Pipeline | Construction | CONDITIONAL | aidlc-pipeline-deploy-agent | -- | inline |
 | 4.1 | Deployment Pipeline | Operation | CONDITIONAL | aidlc-pipeline-deploy-agent | -- | inline |
 | 4.2 | Environment Provisioning | Operation | CONDITIONAL | aidlc-aws-platform-agent | aidlc-devsecops-agent, aidlc-compliance-agent | inline |
 | 4.3 | Deployment Execution | Operation | CONDITIONAL | aidlc-pipeline-deploy-agent | aidlc-developer-agent | inline |

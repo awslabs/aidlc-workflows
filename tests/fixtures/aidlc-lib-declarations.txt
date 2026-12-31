@@ -485,7 +485,6 @@ UnitSourceManifest
 UnitSourceManifestWrite
 UnitSourceSnapshot
 UnitsRepoChange
-UnmetPlanInput
 UnsavedReason
 VERIFICATION_COMMAND_CHECKPOINT
 VerificationCommand
@@ -1160,7 +1159,6 @@ parseRefsList
 parseReviewRecordBytes
 parseSourceListing
 parseStageFrontmatter
-parseStateStageSuffixes
 parseTeamBoardArgs
 parseUnitSourceListing
 parseWorkspaceCommand
@@ -1475,7 +1473,6 @@ scopeCostSummary
 scopeDefinitionGuardPolicy
 scopeGridOnProject
 scopeGridPath
-scopeGridStages
 scopeGuardPolicyDefault
 scopeMappingPath
 scopePathCovered
@@ -1720,7 +1717,6 @@ unitsRepoChangeQuestion
 unitsReposAskPassedOver
 unlistedRecordForQuestion
 unmergedRootSettingsNotices
-unmetProducerInPlan
 unrecordedKiroCliSteers
 unresolvedTeamGateRemedy
 unsavedOutputsMessage

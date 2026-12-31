@@ -9,6 +9,7 @@ import {
 } from "./aidlc-construction-checkpoints.ts";
 import { askedQuestionFields, QUESTION_ID_FIELD, questionShows } from "./aidlc-questions.ts";
 import { APPROVAL_GATE_CHOICES } from "./aidlc-reply-reader.ts";
+import { keepLeftOpenLine } from "./aidlc-review-brief.ts";
 import {
   activeIntentUuid,
   approvedConstructionUnits,
@@ -639,7 +640,12 @@ export function approveSwarmCheckpoint(
     // them from this step as before.
     const kept = !humanRequired && session !== "" && notices.length > 0 &&
       addPendingPersonLines(pd, session, notices, { forReply: true });
-    return notices.length > 0 && !kept ? { ...result, notices } : result;
+    const stage = findStageBySlug(STAGE);
+    const leftOpen = humanRequired || stage === undefined
+      ? []
+      : keepLeftOpenLine(pd, readStateFile(pd), stage, after.result.units, session === "" ? null : session);
+    const unsaid = [...(kept ? [] : notices), ...leftOpen];
+    return unsaid.length > 0 ? { ...result, notices: unsaid } : result;
   });
 }
 

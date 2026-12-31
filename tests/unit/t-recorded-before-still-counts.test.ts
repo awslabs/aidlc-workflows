@@ -52,6 +52,7 @@ const NAMES_TABLE = /(const SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES = \[)([^\]]*)
 const ROWS_TABLE =
   /(const SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS: ReadonlyMap<string, ReadonlySet<string>> = new Map\(\[)([\s\S]*?)(\r?\n\]\);)/;
 const DOTNET_TABLE = /(const SOURCE_FINGERPRINT_DOTNET_OUTPUT_NAMES = new Set)\(\[[^\]]*\]\)/;
+const NUGET_LINE = "  if (nugetOwnsPackages(names, dir)) owned.add(\"packages\");\n";
 const quoted = (text: string): string[] => [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
 
 const earlierRoot = realpathSync(mkdtempSync(join(process.env.TMPDIR || tmpdir(), "aidlc-earlier-")));
@@ -70,8 +71,8 @@ const earlierLib = join(earlierSrc, "tools", "aidlc-lib.ts");
 const libText = readFileSync(earlierLib, "utf-8");
 const namesTable = NAMES_TABLE.exec(libText);
 const rowsTable = ROWS_TABLE.exec(libText);
-if (namesTable === null || rowsTable === null || !DOTNET_TABLE.test(libText)) throw new Error("the walk's tables of left-out folders are not where this file reads them");
-writeFileSync(earlierLib, libText.replace(NAMES_TABLE, "$1\".git\"$3").replace(ROWS_TABLE, "$1$3").replace(DOTNET_TABLE, "$1<string>()"));
+if (namesTable === null || rowsTable === null || !DOTNET_TABLE.test(libText) || !libText.includes(NUGET_LINE)) throw new Error("the walk's tables of left-out folders are not where this file reads them");
+writeFileSync(earlierLib, libText.replace(NAMES_TABLE, "$1\".git\"$3").replace(ROWS_TABLE, "$1$3").replace(DOTNET_TABLE, "$1<string>()").replace(NUGET_LINE, ""));
 
 interface Folder {
   dir: string;
@@ -360,6 +361,53 @@ describe("a value recorded before a folder left the count", () => {
     put(beside, "main.ts", "export const main = 2;\n");
     expect(stands(project, before)).toBe(false);
     expect(named(project, before)).toHaveLength(1);
+  });
+});
+
+// NuGet's packages/ has no manifest of one name that a table could hold, so it has cases of its own.
+const NUGET: ReadonlyArray<readonly [shape: string, at: string, marker: Readonly<Record<string, string>>]> = [
+  ["beside a packages.config", "legacy", { "legacy/packages.config": "<packages />\n" }],
+  ["beside a solution", "suite", { "suite/App.sln": "Microsoft Visual Studio Solution File\n" }],
+  ["inside a .nuget/ folder", "tools/.nuget", {}],
+];
+/** A restored package in each such folder under `at`. */
+function nugetFolders(at: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const [, dir, marker] of NUGET) {
+    for (const [path, body] of Object.entries(marker)) files[`${at}/${path}`] = body;
+    files[`${at}/${dir}/packages/Lib.1.0.0/Lib.1.0.0.nupkg`] = "restored\n";
+    files[`${at}/${dir}/packages/Lib.1.0.0/lib/Lib.dll`] = "restored\n";
+  }
+  return files;
+}
+
+describe("NuGet's packages/, recorded before it left the count", () => {
+  test.each(NUGET)("%s: it stands after another restore; a file the team registered in it and deleted since is named", (_shape, at) => {
+    const ours = `app/${at}/packages/ours/readme.txt`;
+    const made = `app/${at}/packages/Lib.1.0.0/lib/Lib.dll`;
+    const project = workspace();
+    putAll(project, { "app/main.cs": "class Program {}\n", ...nugetFolders("app"), [ours]: "written by the team\n", [REGISTRY]: registering(ours) });
+    const before = recorded(project);
+    expect([before.listing.has(`\0${made}`), source(project).listing.has(`\0${made}`)]).toEqual([true, false]);
+    put(project, made, "restored again\n");
+    expect(stands(project, before)).toBe(true);
+    expect(named(project, before)).toEqual([]);
+    rmSync(join(project, ours));
+    expect(stands(project, before)).toBe(false);
+    expect(named(project, before)).toEqual([ours]);
+  });
+
+  // The folder was the project's own when it was recorded: the marker is the person's step, not the update's.
+  test.each(NUGET.slice(0, 2))("%s put there since the record: the folder is compared as recorded", (_shape, at, marker) => {
+    const restored = ["Lib.1.0.0.nupkg", "lib/Lib.dll"].map((file) => `app/${at}/packages/Lib.1.0.0/${file}`);
+    const project = workspace();
+    putAll(project, { "app/main.cs": "class Program {}\n" });
+    for (const path of restored) put(project, path, "restored\n");
+    const before = recorded(project);
+    for (const [path, body] of Object.entries(marker)) put(project, `app/${path}`, body);
+    expect(source(project).listing.has(`\0${restored[0]}`)).toBe(false);
+    expect(stands(project, before)).toBe(false);
+    expect(named(project, before)).toEqual([...restored, ...Object.keys(marker).map((path) => `app/${path}`)].sort());
   });
 });
 
@@ -707,6 +755,26 @@ describe("a file the team registered in a tool's folder and deleted while work i
   });
 });
 
+test("a plan approved before the update with NuGet's packages/ in the project: it builds with nothing said", () => {
+  const project = approved("off", { files: nugetFolders("app") });
+  quiet(`${next(NOW, project)}${firstWrite(project)}`);
+  expect(events(project)).not.toContain("CHANGE_ACCEPTED");
+});
+
+test.each([["before", () => BEFORE], ["after", () => NOW]] as const)("a file the team registered in NuGet's packages/ and deleted, work begun %s the update: the build names it, and strict refuses the verdict", (_when, begun) => {
+  const ours = "app/legacy/packages/ours/readme.txt";
+  const files = { ...nugetFolders("app"), [ours]: "written by the team\n", [REGISTRY]: registering(ours) };
+  const plan = approved("off", { release: begun(), files });
+  rmSync(join(plan, ours));
+  expect(`${next(NOW, plan)}${firstWrite(plan)}`).toContain(`1 file changed since this plan was approved: ${ours}.`);
+
+  const reviewed = built("strict", { release: begun(), files });
+  rmSync(join(reviewed, ours));
+  const verdict = review(NOW, reviewed, "--verdict", "READY");
+  expect(verdict.code).not.toBe(0);
+  expect(verdict.text).toContain("workspace source changed after REVIEW_REQUESTED");
+});
+
 // ---- Units built one after the other ---------------------------------------
 
 const UNIT_STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design", STAGE];
@@ -866,6 +934,46 @@ describe("a Unit approved before the update over a whole folder with a tool's fo
     expect(nextUnitStep(project, { [observer]: "1" })).toMatchObject({ stage: "functional-design", unit: "beta" });
     expect(files(project)).toEqual(before);
   });
+
+  test("reviewed, strict, NuGet's packages/ in it: it stays approved, and the work goes on to the next Unit", () => {
+    const project = twoUnits("strict", "advisory");
+    putAll(project, { "infra/main.txt": "the person's\n", ...nugetFolders("infra") });
+    buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], true);
+    expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
+    expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+  });
+  // NuGet's packages/ goes by the rule of .NET's outputs below: where no listing of the whole project was kept, today's registry is asked.
+  test.each((["reviewed", "not reviewed"] as const).flatMap((how) => POLICIES.map((policy) => [how, policy] as const)))(
+    "%s, Guard Policy %s, NuGet's packages/ and no whole listing kept: it stays approved and nothing is said; a file the team registers there and deletes is named", (how, policy) => {
+      const reviewed = how === "reviewed";
+      const ours = "infra/legacy/packages/ours/readme.txt";
+      const approvedBefore = (): string => {
+        const project = twoUnits(policy, reviewed ? "advisory" : "none");
+        putAll(project, { "infra/main.txt": "the person's\n", ...nugetFolders("infra"), [ours]: "written by the team\n" });
+        buildUnit(BEFORE, project, "alpha", ["src/alpha.ts", "infra/"], reviewed);
+        expect(approveUnit(BEFORE, project, "alpha")).toEqual([]);
+        const kept = join(seededRecordDir(project), ".aidlc-engine", "source-review", STAGE);
+        if (reviewed) for (const file of readdirSync(kept).filter((name) => !name.startsWith("unit-"))) rmSync(join(kept, file));
+        return project;
+      };
+      // Said once, at the next step that records changes: beta's own review request, or its check where there is none.
+      const saidWithBeta = (project: string): string =>
+        `${buildUnit(NOW, project, "beta", ["src/beta.ts"], reviewed)}${approveUnit(NOW, project, "beta").join("\n")}`;
+      const project = approvedBefore();
+      expect(nextUnitStep(project)).toMatchObject({ stage: "functional-design", unit: "beta" });
+      expect(saidWithBeta(project)).not.toContain("changed after");
+
+      const deleted = approvedBefore();
+      put(deleted, REGISTRY, registering(ours));
+      rmSync(join(deleted, ours));
+      if (policy === "strict") {
+        expect(nextUnitStep(deleted)).toMatchObject({ construction_checkpoint: { unit: "alpha" } });
+        return;
+      }
+      expect(nextUnitStep(deleted)).toMatchObject({ stage: "functional-design", unit: "beta" });
+      expect(saidWithBeta(deleted)).toContain(`${ours} changed after ${reviewed ? "the alpha Unit was reviewed" : "you approved Unit alpha"}; carrying on.`);
+    });
+
 
   // A Unit's own files do not show the registry at the root: the review's row names the whole listing of its moment.
   test("reviewed, strict, a registry at the root: it stays approved, and is asked about once the registry changed", () => {
@@ -1045,7 +1153,7 @@ describe("a batch side by side, its Unit's claim a folder with tools' folders th
   });
 
   // As on a teammate's clone, or here once git pruned it: the listing the review committed stands in for its commit.
-  // Beside a manifest a folder is a tool's only with the registry then, which no listing here shows; .NET's outputs go by today's.
+  // Beside a manifest a folder is a tool's only with the registry then, which no listing here shows; .NET's outputs and NuGet's packages/ go by today's.
   test.each([["by its name", NAMES, true], ["beside its manifest", ROWS, false], ["beside a .NET project", DOTNET, true]] as const)("strict, the reviewed commit gone, a folder left out %s: approved %p", (_how, folders, stays) => {
     const project = reviewedInWorktree("strict", folders);
     finalize(BEFORE, project);
@@ -1053,6 +1161,15 @@ describe("a batch side by side, its Unit's claim a folder with tools' folders th
     BEFORE.swarm.approveNativeCheckpoint(project, ["alpha"]);
     git(project, "gc", "--prune=now", "-q");
     expect(batch(project).approved).toBe(stays);
+  });
+
+  test.each(["there", "gone"] as const)("strict, NuGet's packages/ in it, the reviewed commit %s: approved before the update, it stays approved", (commit) => {
+    const project = reviewedInWorktree("strict", [], nugetFolders("infra"));
+    finalize(BEFORE, project);
+    land(BEFORE, project);
+    BEFORE.swarm.approveNativeCheckpoint(project, ["alpha"]);
+    if (commit === "gone") git(project, "gc", "--prune=now", "-q");
+    expect(batch(project)).toMatchObject({ approved: true, errors: [] });
   });
 
   test("strict, the reviewed commit gone, a file the team registered in .NET's output and deleted: not approved", () => {

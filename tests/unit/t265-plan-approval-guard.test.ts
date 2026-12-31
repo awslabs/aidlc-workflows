@@ -512,6 +512,7 @@ function scratchProject(): string {
     "aidlc-subagent-inflight.ts",
     "aidlc-record-core.ts",
     "aidlc-learned-date.ts",
+    "aidlc-nuget-packages.ts",
     "aidlc-git-name.ts",
     "aidlc-unit-landing.ts",
     "aidlc-unit-holders.ts",
@@ -572,6 +573,7 @@ function scratchProject(): string {
     // aidlc-doctor-bundle.ts writes its archive through this.
     "aidlc-archive.ts",
     "aidlc-review-brief.ts",
+    "aidlc-review-finding-changed.ts",
     "aidlc-construction-checkpoints.ts",
     // The checkpoint question names the person's files a build changed.
     "aidlc-brought-files.ts",

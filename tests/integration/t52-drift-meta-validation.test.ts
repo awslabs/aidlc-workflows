@@ -3,11 +3,12 @@
 // Meta-test on t48-audit-event-emitters.test.ts.
 //
 // SUBJECT: the t48 drift test's detection LOGIC. t48 enforces doc/code
-// consistency for the audit-event taxonomy with five checks — forward
+// consistency for the audit-event taxonomy with six checks — forward
 // (every doc (event, emitter) row has a matching call site), reverse (every
 // source emission site is documented), tertiary (deleted events stay deleted),
-// pairing (handlers emit their paired events), and MD↔MD (audit-format.md and
-// 12-state-machine.md agree). This meta-test verifies t48 actually CATCHES each
+// pairing (handlers emit their paired events), MD↔MD (audit-format.md and
+// 12-state-machine.md agree), and stated counts (the numbers the taxonomy
+// section writes match its tables). This meta-test verifies t48 actually CATCHES each
 // failure mode by injecting a synthetic regression into a sandboxed copy of the
 // source tree, running t48 against it, and asserting t48 fails (`(fail)`) with
 // the relevant diagnostic. Without this guard, a bug in t48's detection could
@@ -17,7 +18,7 @@
 // MECHANISM: cli. The subject is the t48 drift DETECTOR, so this stays a bun
 // test that SHELLS OUT (spawns the detector as a subprocess) and asserts in TS.
 // Each case stands up a sandbox copy of dist/claude + docs + tests in a fresh
-// temp dir, mutates ONE file in dist/claude, then runs t48 from inside that
+// temp dir, mutates ONE file in dist/claude or docs, then runs t48 from inside that
 // sandbox.
 //
 // The t48 twin (tests/integration/t48-audit-event-emitters.test.ts) resolves
@@ -26,7 +27,7 @@
 // tree (sandbox/tests/integration/...) makes its REPO_ROOT/AIDLC_SRC resolve
 // to the sandbox (the mutate-and-detect contract). We drive the twin with
 // `bun test` and parse bun's `(fail) <name>` rows (whose names carry the
-// check keyword: forward/reverse/tertiary/pairing/md-md) instead of bash TAP
+// check keyword: forward/reverse/tertiary/pairing/md-md/stated counts) instead of bash TAP
 // `not ok`. bun resolves bun:test + node builtins natively, so the sandbox needs
 // no node_modules. The injected event/token surfaces in bun's assertion diff
 // (the twin asserts `toEqual([])` over arrays of offending event names).
@@ -38,12 +39,14 @@
 //       * tertiary check    -> t48 (DELETED_EVENTS incl. JUMP_AUTO_STOPPED)
 //       * pairing check     -> t48 (check_pairing handleApprove ...)
 //       * md-md check       -> t48 (audit-format.md <-> 12-state-machine.md)
+//       * stated counts     -> t48 (12-state-machine.md numbers <-> its tables)
 //   - dist/claude/.claude/tools/aidlc-state.ts handleApprove
 //       * emitAudit(pd, "GATE_APPROVED", gateFields) (injection 1 target)
 //       * function handleApprove(args: string[]): void (injection 4 target)
 //   - dist/claude/.claude/knowledge/aidlc-shared/audit-format.md
 //       * | `ARTIFACT_REUSED` | ... | row (injection 5 target)
 //   - docs/reference/12-state-machine.md retains ARTIFACT_REUSED (drift partner)
+//       * the Swarm paragraph's event count (injection 6 target)
 //
 // Each case below asserts BOTH (a) t48 prints a `(fail)` row for the TARGETED
 // check AND (b) the injected token / diagnostic appears, so a token mention
@@ -131,7 +134,7 @@ function docFile(sandbox: string, rel: string): string {
 
 /** The failing-test lines from the t48 twin's bun output. bun prints
  *  `(fail) <describe> > <test name> [Nms]` for each failure; the test name
- *  carries the check keyword (forward/reverse/tertiary/pairing/md-md), so a
+ *  carries the check keyword (forward/reverse/tertiary/pairing/md-md/stated counts), so a
  *  keyword filter on these lines isolates the targeted check. */
 function notOkLines(out: string): string[] {
   return out.split("\n").filter((l: string) => /\(fail\)/.test(l));
@@ -259,6 +262,26 @@ describe("t52 — meta-test on t48 drift detection (migrated from t52-drift-meta
     const mdNotOk = notOkLines(r.out).filter((l) => /md-md/i.test(l));
     expect(mdNotOk.length).toBeGreaterThan(0);
     expect(r.out).toContain("ARTIFACT_REUSED");
+    expect(r.status).not.toBe(0);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("stated-counts check catches a wrong number in the Swarm paragraph", () => {
+    const sb = makeSandbox();
+    // Change the count in the paragraph ONLY. The Swarm table still lists nine
+    // rows, so the check must quote the sentence and give the right number.
+    const f = docFile(sb, join("reference", "12-state-machine.md"));
+    const before = readFileSync(f, "utf-8");
+    const after = before.replace(
+      "The swarm taxonomy has nine events",
+      "The swarm taxonomy has ten events",
+    );
+    expect(after).not.toBe(before);
+    writeFileSync(f, after);
+
+    const r = runT48(sb);
+    const countNotOk = notOkLines(r.out).filter((l) => /stated counts/i.test(l));
+    expect(countNotOk.length).toBeGreaterThan(0);
+    expect(r.out).toContain('"The swarm taxonomy has ten events": change ten to nine');
     expect(r.status).not.toBe(0);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

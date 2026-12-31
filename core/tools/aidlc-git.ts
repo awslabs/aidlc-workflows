@@ -51,13 +51,37 @@ export function gitIgnoredPaths(dir: string, paths: readonly string[]): Set<stri
   return ignored.status === 0 || ignored.status === 1 ? new Set(ignored.stdout.split("\0").filter(Boolean)) : null;
 }
 
+// The file list of each tree indexTree makes while withIndexListing runs.
+let listings: Map<string, Buffer> | null = null;
+
 // The tree the index `env` names holds; null when it is empty or git fails.
 export function indexTree(dir: string, env: NodeJS.ProcessEnv): string | null {
   const wt = spawnSync("git", ["write-tree"], { cwd: dir, env, encoding: "utf-8" });
   const emptyTree = spawnSync("git", ["hash-object", "-t", "tree", "--stdin"], { cwd: dir, env, input: "", encoding: "utf-8" });
   if (wt.status !== 0 || emptyTree.status !== 0) return null;
   const hash = wt.stdout.trim();
-  return /^[0-9a-f]{40,64}$/.test(hash) && hash !== emptyTree.stdout.trim() ? hash : null;
+  if (!/^[0-9a-f]{40,64}$/.test(hash) || hash === emptyTree.stdout.trim()) return null;
+  if (listings !== null) {
+    const listed = spawnSync("git", ["ls-files", "-s", "-z"], { cwd: dir, env, maxBuffer: 1024 ** 3 });
+    listings.set(hash, listed.status === 0 ? listed.stdout : Buffer.alloc(0));
+  }
+  return hash;
+}
+
+// The tree `make` settles on, with its file list as `git ls-files -s -z` prints
+// it. The index is make's own and gone when it returns, so indexTree reads the
+// list while it is there, and only here: a caller that wants the tree alone
+// pays for no list. A list git could not print is empty, and never costs the
+// tree.
+export function withIndexListing(make: () => string | null): { tree: string; listing: Buffer } | null {
+  const outer = listings;
+  listings = new Map();
+  try {
+    const tree = make();
+    return tree === null ? null : { tree, listing: listings.get(tree) ?? Buffer.alloc(0) };
+  } finally {
+    listings = outer;
+  }
 }
 
 // `git add -A` into an empty index takes a file the repository tracks for an

@@ -29,8 +29,9 @@
 //   `bunx <tool>` returns non-127 codes for several failure modes
 //   (network-fetch failure, package-resolution failure, registry timeout)
 //   so the dispatcher's `result.status === 127` check alone won't catch
-//   them. If the probe fails for ANY non-zero reason we exit 127
-//   ourselves, propagating to dispatcher branch b.
+//   them. If the probe fails for ANY non-zero reason we exit ourselves:
+//   3 when an ESLint config file governs the file (the lint was asked for
+//   and could not run, branch e), else 127 (nothing to check, branch b).
 //
 // * pass = errorCount === 0. Warnings tracked but DO NOT fail. Real
 //   eslint configs ship `no-unused-vars: warn` and similar; warning-as-
@@ -40,7 +41,9 @@
 //
 // Exit codes:
 //   0   pass or fail (the JSON pass field carries the verdict)
-//   127 eslint unresolvable OR no eslint config found
+//   127 no eslint config found, no config file and eslint did not start, or a
+//       --print-config failure of no known kind
+//   3   an eslint config file governs the file and eslint did not start (script-error)
 //   1   execution incomplete or stdout JSON parse failed (script-error)
 //   2   malformed eslint config (script-error)
 
@@ -236,14 +239,16 @@ function invokeEslint(args: string[], cwd: string, filePath: string) {
 
 // Probe `eslint --version` at startup. `bunx <tool>` returns non-127
 // codes for several failure modes (network-fetch failure, package-
-// resolution failure, registry timeout). The dispatcher's branch b
-// (status === 127) won't catch those — so we propagate by exiting 127
-// ourselves on any non-zero exit from this probe.
+// resolution failure, registry timeout), so any non-zero exit means ESLint
+// did not start. With no config file nothing asks for a lint: 127, the
+// dispatcher's noted pass. A config file asks for one, so the lint could not
+// run and is never a pass: 3, which the dispatcher records as could not run.
+const EXIT_COULD_NOT_RUN = 3;
 function probeEslintAvailable(filePath: string, cwd: string): void {
 	const result = invokeEslint(["--version"], cwd, filePath);
 	if (result.status !== 0) {
 		process.stderr.write("eslint-unavailable\n");
-		process.exit(127);
+		process.exit(configFilePresent(filePath, cwd) ? EXIT_COULD_NOT_RUN : 127);
 	}
 }
 
@@ -402,9 +407,10 @@ export function main(argv: string[]): void {
 		findProjectRoot(args.filePath) ?? dirname(resolve(args.filePath));
 
 	// Probe order: tool first (cheap, ~1s for cached bunx), then config
-	// (~1s for --print-config). Both gates feed dispatcher branch b
-	// (PASSED Note=tool-unavailable) for unavailable tools or config;
-	// malformed config exits 2 (script-error).
+	// (~1s for --print-config). Nothing to check feeds dispatcher branch b
+	// (PASSED Note=tool-unavailable) from either, as does a --print-config
+	// failure of no known kind; a config file with no ESLint to start exits 3
+	// and a malformed config exits 2 (both script-error).
 	probeEslintAvailable(args.filePath, projectRoot);
 	probeEslintConfig(args.filePath, projectRoot);
 

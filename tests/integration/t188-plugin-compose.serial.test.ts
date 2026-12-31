@@ -1349,7 +1349,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     const slugs = graph(project).map((s) => s.slug);
     expect(slugs).toContain("test-pro-integration");
     expect(slugs).toContain("test-pro-full-suite");
-    expect(graph(project).length).toBe(35); // 33 core + 2 test-pro
+    expect(graph(project).length).toBe(36); // 34 core + 2 test-pro
   });
 
   test("plugin stages carry their authored ars: prior into the graph and the ars subcommand screens them", () => {
@@ -1539,6 +1539,35 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     expect(readFileSync(scopeRunner, "utf-8")).toContain("name: test-pro-validation");
     expect(readFileSync(join(project, ".claude", "skills", "aidlc-code-generation", "SKILL.md"), "utf-8"))
       .toBe(coreRunnerBefore);
+  });
+
+  // Compose starts the runner generator again when a plugin stage has no runner
+  // skill. A stage that says runner: false is meant to have none.
+  test("compose does not start the runner generator again for a stage that says runner: false", () => {
+    const slug = "syn-no-runner-intent";
+    const { proj } = composeSynthetic("syn-no-runner", {
+      [`stages/construction/${slug}.md`]: [
+        "---", `slug: ${slug}`, "plugin: syn-no-runner", "phase: construction", "execution: ALWAYS",
+        "condition: always", "lead_agent: aidlc-quality-agent", "support_agents: []", "mode: inline",
+        "produces: []", "consumes: []", "requires_stage: []", "runner: false", "inputs: x", "outputs: y", "---", "",
+        "# Intent", "", "Step 1.", "",
+      ].join("\n"),
+    });
+    const skills = join(proj, ".claude", "skills");
+    expect(stage(proj, slug)).toMatchObject({ runner: false });
+    expect(existsSync(join(skills, slug))).toBe(false);
+
+    // The generator writes every runner each time it runs, so a core runner tells whether it did.
+    const coreRunner = join(skills, "aidlc-code-generation", "SKILL.md");
+    const before = statSync(coreRunner).mtimeMs;
+    Bun.sleepSync(50);
+    const root = join(proj, "_plugin-syn-no-runner");
+    const again = spawnSync(BUN, [join(root, "hooks", "compose.ts")], {
+      cwd: proj, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PROJECT_DIR: proj, AIDLC_HARNESS_DIR: ".claude" },
+    });
+    expect(again.status, again.stderr).toBe(0);
+    expect(statSync(coreRunner).mtimeMs).toBe(before);
   });
 
   // Codex discovers skills at <project>/.agents/skills/ and ships no .codex/skills/.
@@ -1862,7 +1891,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   });
 
   test("adds.requires_stage set-unions an earlier stage and strips on disable", () => {
-    // nfr-requirements (3.2) is pinned before build-and-test (3.6), so the edge
+    // nfr-requirements (3.2) is pinned before build-and-test (3.7), so the edge
     // holds. code-generation is already a core edge: the union must not
     // duplicate it, and the sidecar records only what was actually added.
     const contrib = [
@@ -2163,7 +2192,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
   test("adds.requires_stage compares full pinned numbers when a stage moved phase", () => {
     // The compiler keeps a pinned row's number when its stage moves phase
     // directory: feedback-optimization moved to inception still compiles as
-    // 4.7, after build-and-test (3.6). The guard must follow the number, not
+    // 4.7, after build-and-test (3.7). The guard must follow the number, not
     // the directory, so only that edge is refused and the plugin's valid edge
     // still lands instead of the whole compose rolling back.
     const scope = [
@@ -2192,7 +2221,7 @@ describe("t188 plugin compose — emit + compose the contribution seam", () => {
     });
     expect(drops).not.toContain("compile failed");
     expect(drops).toContain(
-      'adds.requires_stage "feedback-optimization" (4.7) is not lower-numbered than build-and-test (3.6)',
+      'adds.requires_stage "feedback-optimization" (4.7) is not lower-numbered than build-and-test (3.7)',
     );
     const node = stage(proj, "build-and-test");
     expect(node?.requires_stage).toContain("nfr-requirements");
