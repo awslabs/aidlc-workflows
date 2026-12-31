@@ -69,8 +69,11 @@ describe("a Unit's review waits for the build that was ordered", () => {
         `with --message <id>. Otherwise: Start the approved build for Unit "${UNIT}" before requesting its review. `,
     );
     for (const { id } of [both, first]) {
-      const recorded = personAsked(sentBackInOneMessage(), "--message", id);
+      const copy = sentBackInOneMessage();
+      const recorded = personAsked(copy, "--message", id);
       expect(recorded.status, recorded.out).toBe(0);
+      const row = readAuditShardEvents(copy).filter((entry) => entry.event === "REVIEW_REQUESTED").at(-1)?.block ?? "";
+      expect(auditBlockField(row, "Message Id")).toBe(id);
     }
   });
 

@@ -759,6 +759,24 @@ describe("a Unit's review waits only while its approved build is due", () => {
     });
   }
 
+  for (const later of [undefined, "How long will this take?"]) {
+    test(`a review recorded on the message that sent the Unit back keeps that message and their words${later === undefined ? "" : ", not those of a later remark"}`, () => {
+      const proj = atCodeGeneration(OFF);
+      planned(proj, "off");
+      built(proj);
+      reviewed(proj);
+      sentBackAtTheGate(proj, BOTH_IN_ONE);
+      expect(step(proj).plan_approval?.status).toBe("approved");
+      const message = turns(proj).at(-1) as string;
+      if (later !== undefined) say(proj, later);
+      const recorded = requestInChat(proj, "--person-asked", "--message", message);
+      expect(recorded.status, `${recorded.stdout}${recorded.stderr}`).toBe(0);
+      const row = requests(proj).at(-1) ?? "";
+      expect(["Person Asked", "Person Reply", "Message Id", "Message Ids"].map((field) => auditBlockField(row, field)))
+        .toEqual(["true", BOTH_IN_ONE, message, null]);
+    });
+  }
+
   test("sent back and the changed plan approved after it: the refusal names that approval alone, since two decisions have used the other", () => {
     const proj = buildDueAtTheGate();
     const [sentBackIn, approvedIn] = turns(proj).slice(-2);

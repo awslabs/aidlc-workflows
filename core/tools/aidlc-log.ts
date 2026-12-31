@@ -5590,7 +5590,17 @@ function handleReview(args: string[]): void {
         fields["Request Id"] = requestId;
         if (lifted || planLifted) {
           fields["Person Asked"] = "true";
-          const reply = personsGateReply(pd, invokingChat(pd), flags.stage as string);
+          // The window holds what no decision has used yet. The message the agent
+          // named stands behind the lift even when a send-back used it: outside
+          // the window it is named by itself.
+          const window = personsGateReply(pd, invokingChat(pd), flags.stage as string);
+          const named = window.replies.some((entry) => entry.id === flags.message)
+            ? null : readMessage(pd, flags.message as string);
+          const reply = named === null ? window : {
+            words: named.words === null || named.cut === true ? null : personsWordsText(named.words),
+            messageId: named.id,
+            replies: [],
+          };
           if (reply.words) fields["Person Reply"] = reply.words;
           if (reply.messageId) fields["Message Id"] = reply.messageId;
           Object.assign(fields, windowMessageIds(reply));
