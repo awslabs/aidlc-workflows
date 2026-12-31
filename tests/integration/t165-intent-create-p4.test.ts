@@ -1850,6 +1850,9 @@ describe("t165 intent delete", () => {
     // The question shown, then their reply in that chat, kept as the prompt hook keeps it: a message that can stand.
     const ask = JSON.parse(next(["intent", "delete", a], proj, inChat()).stdout.trim()) as { choices?: { command?: string }[] };
     const shown = (ask.choices?.[0].command ?? "").split(" ").at(-1) as string;
+    // In a later second than their first line: of two messages in one second latestMessage may give either.
+    const asked = new Date().toISOString().slice(0, 19);
+    while (new Date().toISOString().slice(0, 19) === asked) Bun.sleepSync(20);
     said("Delete it");
     const kept = latestMessage(proj, CHAT.AIDLC_SESSION_OVERRIDE);
     expect(kept).not.toBeNull();
