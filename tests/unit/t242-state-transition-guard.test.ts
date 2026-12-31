@@ -2701,7 +2701,7 @@ describe("t242 state-transition ownership guard", () => {
     expect(reopened).not.toContain("--recovered");
     // The reply the call carried stands in for the default one.
     // The reply the call carried is the one recorded, as given.
-    expect(said("approve", "--user-input", "Accept as-is")).toContain("--result approved --user-input 'Accept as-is' --project-dir");
+    expect(said("approve", "--user-input", "Accept as-is")).toContain(`--result approved --user-input ${Q}Accept as-is${Q} --project-dir`);
     expect(said("approve", "--user-input", "Accept as-is")).not.toContain("<their choice>");
     // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
     const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
@@ -2722,7 +2722,7 @@ describe("t242 state-transition ownership guard", () => {
     });
     expect(r.status).toBe(1);
     const text = refusalText(r);
-    expect(text).toContain(`\`${COPY_ORCHESTRATE} park --person-asked --project-dir ${project}\``);
+    expect(text).toContain(`\`${COPY_ORCHESTRATE} park --person-asked${AT(project)}\``);
     expect(text.indexOf("park --person-asked")).toBeLessThan(text.indexOf("orchestrate.ts next"));
     expect(unfilledSlots(text)).toEqual([]);
   });
@@ -2758,7 +2758,8 @@ describe("t242 state-transition ownership guard", () => {
     // the refusal's own. Only the shell is ours, so the step must be one plain
     // command (no wrapper, pipe or second command) that this tree spells.
     expect(step, text).toMatch(/^bun (?:--[^\s]+ )*\.claude\/tools\/aidlc-orchestrate\.ts (?:next|report)(?: [^;&|<>`$]*)?$/);
-    const words = step.match(/'[^']*'|\S+/g)?.map((w) => w.replace(/^'(.*)'$/, "$1")) ?? [];
+    // A value in single quotes (POSIX) or the double quotes every Windows shell reads alike.
+    const words = step.match(/'[^']*'|"[^"]*"|\S+/g)?.map((w) => w.replace(/^'(.*)'$/, "$1").replace(/^"(.*)"$/, "$1")) ?? [];
     const at = words.indexOf("--project-dir");
     if (at >= 0) expect(resolve(project, words[at + 1] ?? ""), step).toBe(resolve(project));
     cpSync(join(REPO_ROOT, "dist", "claude", ".claude"), join(project, ".claude"), { recursive: true });
