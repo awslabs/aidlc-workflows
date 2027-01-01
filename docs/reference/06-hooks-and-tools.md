@@ -1612,6 +1612,8 @@ conversation, or count semantics.
 7. **Event-class filter:** Recompiles only when one of the last 3 blocks carries `GATE_APPROVED`, `STAGE_STARTED`, `STAGE_AWAITING_APPROVAL`, `AUDIT_MERGED`, or `WORKFLOW_COMPLETED`; when the record has no `runtime-graph.json` yet and any of its shards holds one of them; or when another clone's shard is newer than `runtime-graph.json` and holds one (a teammate's transition that came with a pull, compiled once). Exits on no match.
 8. **Dispatch:** Runs `runtime compile` through the selected channel (`aidlc engine runtime compile` on a native install, `bun aidlc-runtime.ts compile` on a Bun projection). On non-zero exit, records a hook drop for `--doctor`; never blocks the parent Bash call.
 
+On Kiro CLI (V2) the dispatcher looks at the command first, without loading the engine (`kiroCliShellSkips` in `core/tools/aidlc-hook-front-gate.ts`). A command that names neither AI-DLC nor an intent would stop at step 3 with nothing written, so the hook is skipped. An unreadable payload, a helper's own session and hook debugging run it in full.
+
 #### Engine error relay
 
 The conductor skills used to rely on the model alone to print an `error`

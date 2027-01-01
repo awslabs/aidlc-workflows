@@ -3137,6 +3137,14 @@ async function runAdapter(action: Extract<Action, { type: "adapter" }>): Promise
         return 0;
       }
     }
+    // Kiro CLI hands this hook the shell command, and most name nothing of AI-DLC's.
+    if (action.harness === "kiro" && action.target === "rebuild-stage-graph" && !kasAdapter(action)) {
+      const gate = await import("./aidlc-hook-front-gate.ts");
+      if (gate.kiroCliShellSkips(await readStdin(), gate.frontGateProjectDirs(action.path))) {
+        hookTrace("adapter-front-gate-skip", { target: action.target });
+        return 0;
+      }
+    }
     hookTrace("adapter-import-begin");
     const mod = await import(pathToFileURL(action.path).href);
     hookTrace("adapter-import-end");

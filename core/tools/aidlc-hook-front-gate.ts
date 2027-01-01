@@ -1,5 +1,8 @@
 // aidlc-hook-front-gate.ts - a first look, before the engine loads, for the
-// two Kiro IDE hooks that run after every shell command.
+// hooks that Kiro IDE and Kiro CLI run after every shell command.
+//
+// Kiro CLI passes the command, so kiroCliShellSkips reads that (at the end of
+// this file). The rest is Kiro IDE's.
 //
 // Kiro IDE passes no shell command to its PostToolUse hooks, so
 // rebuild-stage-graph and sync-workflow-state run after every `ls` or test run,
@@ -201,5 +204,32 @@ function refreshHeartbeat(path: string, stamp: string): void {
     }
   } catch {
     // A heartbeat that cannot be written is lost telemetry, never a blocked command.
+  }
+}
+
+// What the command must name before rebuild-stage-graph does anything with it
+// on Kiro CLI: an AI-DLC command or tool (classifyRuntimeCompileCommand fires on
+// nothing else), or the creation of an intent, whose chat it binds. The lines
+// that hook can also write are for other harnesses.
+const AIDLC_SHELL_WORK = /aidlc|intent/i;
+
+/**
+ * Whether Kiro CLI's rebuild-stage-graph has nothing to do after this shell
+ * command, from its payload alone. A payload it cannot read, a helper's own
+ * session (the adapter notes which chat started it) and hook debugging run the
+ * full hook.
+ */
+export function kiroCliShellSkips(input: string, projectDirs: readonly string[]): boolean {
+  if (process.env.AIDLC_HOOK_DEBUG) return false;
+  try {
+    const payload = JSON.parse(input) as { cwd?: unknown; session_id?: unknown; tool_input?: { command?: unknown } | null };
+    const command = payload.tool_input?.command;
+    if (typeof command !== "string" || AIDLC_SHELL_WORK.test(command)) return false;
+    const chat = process.env.KIRO_SESSION_ID?.trim();
+    if (chat && payload.session_id !== chat) return false;
+    const dirs = typeof payload.cwd === "string" ? [...projectDirs, payload.cwd] : projectDirs;
+    return dirs.every((dir) => entry(join(dir, "aidlc", ".aidlc-hook-debug")) === null);
+  } catch {
+    return false;
   }
 }
