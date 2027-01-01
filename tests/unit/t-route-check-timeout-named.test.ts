@@ -61,10 +61,14 @@ describe("a route check stopped by its time limit says so", () => {
     for (const message of [named, two, flat]) expect(message).not.toContain(".aidlc-source-paths.json");
   });
 
-  test("nobody attends: what it read before, to the letter", () => {
+  test("nobody attends: it does not decide by itself, and stops with one line that names the folder", () => {
     process.env.AIDLC_UNATTENDED = "1";
-    expect(engineRouteCheckFailure(STOPPED, 300_000, project(3))).toBe(`${HEAD}; leave large dependency or generated folders outside the source ` +
-      "boundary with the `exclude` list in .aidlc-source-paths.json, then try again.");
+    expect(engineRouteCheckFailure(STOPPED, 300_000, project(3))).toBe(`${HEAD}. The largest folder it reads is data/cache (3 files). Only the person can say ` +
+      "whether it is not their code, and nobody attends this run: stop here and name it in your report.");
+    expect(engineRouteCheckFailure(STOPPED, 300_000, project(3, ["data/cache", "docs"]))).toEndWith("Only the person can say whether one of them is not " +
+      "their code, and nobody attends this run: stop here and name them in your report.");
+    expect(engineRouteCheckFailure(STOPPED, 300_000, project(0))).toBe(`${HEAD}. Only the person can say whether a large folder here is not their code, and ` +
+      "nobody attends this run: stop here and say so in your report.");
   });
 
   test("an ordinary failure still carries the child's stderr", () => {

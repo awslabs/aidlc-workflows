@@ -16,7 +16,6 @@ import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from "no
 import { join } from "node:path";
 import * as lib from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { pendingPersonLinesPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
-import { aidlcInvocation } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
 import * as swarmSource from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
 import { resetAidlcEnv, seededRecordDir, seededStateFile } from "../harness/fixtures.ts";
 import {
@@ -341,8 +340,6 @@ describe("a project over the size when the work began", () => {
   const WHY = "there are more of them than AI-DLC can check (250,000 files and folders or 4 GB). Most of what it met is in data/cache (";
   const LEAVE = "If that folder is not your code, I can leave it out; what changes in it is then no longer checked or reviewed.";
   const ANYWAY = "If you want the plan built anyway, say so, and it is recorded as your approval with no check of the project's files.";
-  const BY_HAND = "Repair the source boundary: add the offending path to the exclude list in .aidlc-source-paths.json, declare real source " +
-    "under an excluded directory in its paths list, or remove the broken symlink; then run next.";
   const NOBODY = { AIDLC_UNATTENDED: "1" };
   const step = (project: string, env: NodeJS.ProcessEnv = {}): string =>
     run(NOW, project, "aidlc-orchestrate.ts", ["next", "--project-dir", project], undefined, env).text;
@@ -353,18 +350,21 @@ describe("a project over the size when the work began", () => {
     return project;
   }
 
+  /** What the project was when the work started, as its record keeps it. */
+  function startedFrom(project: string, baseline: string): void {
+    const audit = join(seededRecordDir(project), "audit");
+    for (const name of readdirSync(audit)) {
+      const path = join(audit, name);
+      writeFileSync(path, readFileSync(path, "utf-8").replace("**Event**: WORKFLOW_STARTED\n", `**Event**: WORKFLOW_STARTED\n**Source Baseline**: ${baseline}\n`));
+    }
+    expect(lib.readAllAuditShards(project)).toContain(`**Source Baseline**: ${baseline}`);
+  }
+
   /** The first Unit's steps before the code are done, its plan is written, and the project is past the size. */
   function unitPlanned(policy: Policy, start: "unbindable" | "earlier release", reviews: "advisory" | "none" = "advisory"): string {
     const project = twoUnits(NOW, policy, reviews);
     putAll(project, DATA);
-    if (start === "unbindable") {
-      const audit = join(seededRecordDir(project), "audit");
-      for (const name of readdirSync(audit)) {
-        const path = join(audit, name);
-        writeFileSync(path, readFileSync(path, "utf-8").replace("**Event**: WORKFLOW_STARTED\n", `**Event**: WORKFLOW_STARTED\n**Source Baseline**: ${lib.UNBINDABLE_FINGERPRINT}\n`));
-      }
-      expect(lib.readAllAuditShards(project)).toContain(`**Source Baseline**: ${lib.UNBINDABLE_FINGERPRINT}`);
-    }
+    if (start === "unbindable") startedFrom(project, lib.UNBINDABLE_FINGERPRINT);
     buildUnit(NOW, project, "alpha", [], reviews === "advisory", ["functional-design", "nfr-requirements", "nfr-design", "infrastructure-design"]);
     expect(nextUnitStep(project)).toMatchObject({ kind: "run-stage", stage: STAGE, unit: "alpha" });
     planFor(project, "alpha");
@@ -485,23 +485,112 @@ describe("a project over the size when the work began", () => {
     expect(note).not.toContain("exclude list");
   });
 
-  // A run nobody attends has nobody to ask.
-  test("nobody attends: at each of these places it reads what it read before, to the letter", () => {
-    const BOUND = `the workspace source cannot be bound (reason: budget-entries; ${aidlcInvocation()} doctor names the path)`;
-    const LAST = "Last resort, only on the person's own word: if they want the plan built anyway, they can say so, and it is recorded as their approval " +
-      "with no check of the project's files.";
-    const plan = (blocked: string, so: string): string => `Plan Approval cannot be ${blocked}: ${BOUND}, so ${so}. Remedies, in order: (1) ${BY_HAND} (2) ${LAST}`;
+  // A run nobody attends has nobody to ask, and does not decide by itself what is their code: it stops with one line.
+  const ONLY_THEY = "Only the person can say whether that folder is not their code, and nobody attends this run: stop here and name it in your report.";
+  /** How often the Stop hook sends such a run back to work before it lets the turn end. */
+  function sentBack(project: string): number {
+    for (let times = 0; times < 5; times++) {
+      const said = run(NOW, project, "aidlc.ts", ["engine", "hook", "continue-workflow"], { hook_event_name: "Stop", stop_hook_active: times > 0 }, NOBODY);
+      if (!said.text.includes('"decision":"block"')) return times;
+    }
+    throw new Error("the turn never ends");
+  }
+
+  test("nobody attends, the plan waits for its approval: one line names the step and the folder, and no list is written", () => {
     const waiting = unitPlanned("strict", "unbindable");
-    expect(JSON.parse(step(waiting, NOBODY))).toEqual({ kind: "error", message: plan("presented", "no challenge was minted") });
+    const { kind, message } = JSON.parse(step(waiting, NOBODY));
+    expect(kind).toBe("error");
+    expect(message).toStartWith(`I can't ask for the approval of the plan for Unit alpha yet, as the project's files cannot all be checked: ${WHY}`);
+    expect(message).toEndWith(`). ${ONLY_THEY}`);
+    expect(offeredAnyway(waiting)).toBe(false);
+    // Doctor is a report and stops nobody: it names the path and whose it is to say, and nothing after that.
     const doctor = run(NOW, waiting, "aidlc-utility.ts", ["doctor", "--verbose", "--project-dir", waiting], undefined, NOBODY).text;
-    expect(doctor).toContain(`fix: Plan Approval decisions are refused while the source cannot be bound. ${BY_HAND} Last resort,`);
+    expect(doctor).toMatch(/fix: Plan Approval decisions are refused while the source cannot be bound\. Only the person can say whether data\/cache is not their code\.\s*\n/);
+    expect(doctor).not.toContain("exclude list");
+    // A note of a command that decides nothing: the stop is the next command's to say.
     const note = run(NOW, waiting, "aidlc-testing-posture.ts", ["fingerprint", "--unit", "alpha", "--project-dir", waiting], undefined, NOBODY).text;
-    expect(note).toContain(`until the boundary is repaired. ${BY_HAND}`);
+    expect(note).toContain('a decision on this plan will be refused until the boundary is repaired."}');
     expect(existsSync(join(waiting, REGISTRY))).toBe(false);
-    delete process.env[LIMIT];
+    expect(sentBack(waiting)).toBeLessThanOrEqual(2);
+  });
+
+  test("nobody attends, a plan approved before the folder grew: it stops there too, where it went on by itself before", () => {
     const project = grown(approved("strict", { release: NOW, files: DATA }));
-    expect(JSON.parse(step(project, NOBODY))).toEqual({ kind: "error", message: plan("presented", "no challenge was minted") });
-    delete process.env[LIMIT];
+    const { kind, message } = JSON.parse(step(project, NOBODY));
+    expect(kind).toBe("error");
+    expect(message).toStartWith(`I can't check the project's files against the plan approved for Code Generation: ${WHY}`);
+    expect(message).toEndWith(`). ${ONLY_THEY}`);
+    expect(offeredAnyway(project)).toBe(false);
+    expect(existsSync(join(project, REGISTRY))).toBe(false);
+    expect(sentBack(project)).toBeLessThanOrEqual(2);
+  });
+
+  /** Built, and its review recorded; the project is past the size from just before that review, or from just after it. */
+  function reviewedPastTheSize(from: "before its review" | "after its review"): string {
+    const project = approved("strict", { release: NOW, files: DATA });
+    next(NOW, project);
+    begins(NOW, project);
+    put(project, "src/made.ts", "export const made = 1;\n");
+    const dir = join(seededRecordDir(project), "construction", STAGE);
+    put(dir, "code-generation-plan.md", readFileSync(join(dir, "code-generation-plan.md"), "utf-8").replace("- [ ] Step 1", "- [x] Step 1"));
+    put(dir, "code-summary.md", "# Code Summary\n\n- `src/made.ts` written.\n");
+    put(dir, "traceability.json", "{}\n");
+    if (from === "before its review") grown(project);
+    const slot = /have it write (\S+\.review\.md):/.exec(ok(review(NOW, project)))?.[1] as string;
+    put(project, slot, `## Review\n\n**Verdict:** READY\n**Reviewer:** ${REVIEWER}\n**Iteration:** 1\n\n### Findings\n\nNo blocking findings.\n`);
+    ok(review(NOW, project, "--verdict", "READY"));
+    return from === "after its review" ? grown(project) : project;
+  }
+  // The stage's end reaches the run as the ways on alone, so its reason stands in the one way that is left.
+  test.each([["whose review could not read the project", "before its review"], ["with a sound review, the project cannot be read now", "after its review"]] as const)(
+    "nobody attends, the end of a stage %s: the run reads why it stops, and is handed no work", (_name, from) => {
+    const project = reviewedPastTheSize(from);
+    const { kind, remedies, agent_work } = JSON.parse(ok(run(NOW, project, "aidlc-orchestrate.ts",
+      ["report", "--stage", STAGE, "--result", "awaiting-approval", "--project-dir", project], undefined, NOBODY)));
+    expect({ kind, agent_work }).toEqual({ kind: "ask", agent_work: undefined });
+    expect(remedies).toHaveLength(1);
+    expect(remedies[0]).toMatchObject({ op: "request-changes", requiresHuman: true });
+    // It asks about the path alone: an answer to that sends no stage back.
+    expect(remedies[0].action).toBe("Only the person can say whether the path that stops it (doctor names it) is not their code, and nobody attends this run: " +
+      "stop here and name the path in your report. Unset AIDLC_UNATTENDED when a person takes over, and end the turn.");
+    expect(existsSync(join(project, REGISTRY))).toBe(false);
+    expect(sentBack(project)).toBeLessThanOrEqual(2);
+    expect(events(project).filter((event) => event === "REVIEW_REQUESTED")).toHaveLength(1);
+  });
+
+  test("nobody attends, a change that no Unit covers at the end of a stage: the line names the file, leaves the other two ways, and the run rests", () => {
+    const project = twoUnits(NOW, "strict", "advisory");
+    putAll(project, DATA);
+    startedFrom(project, lib.writeBaselineSourceSnapshot(project, STAGE, source(project).listing));
+    put(project, "data/cache/new.bin", "new\n");
+    for (const unit of ["alpha", "beta"]) {
+      buildUnit(NOW, project, unit, [`src/${unit}.ts`], true);
+      approveUnit(NOW, project, unit);
+    }
+    const { kind, message } = JSON.parse(step(project, NOBODY));
+    expect(kind).toBe("error");
+    expect(message).toContain("1 change made during Code Generation that no Unit's review covers (data/cache/new.bin). A Unit that made one of them lists the path in " +
+      "its source manifest and is reviewed once more; a change nobody meant is undone; for a path that is neither, stop here and name it in your report: whether " +
+      "it is not this project's code only the person can say, and nobody attends this run.");
+    expect(existsSync(join(project, REGISTRY))).toBe(false);
+    expect(sentBack(project)).toBeLessThanOrEqual(2);
+  });
+
+  test("nobody attends, a plan approved before, and the files that were added lie flat: it stops there too, writes no list and builds nothing", () => {
+    const project = approved("strict", { release: NOW, files: DATA });
+    putAll(project, Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`more-${at}.bin`, `${at}\n`])));
+    process.env[LIMIT] = "40";
+    const { kind, message } = JSON.parse(step(project, NOBODY));
+    expect(kind).toBe("error");
+    expect(message).toBe("I can't check the project's files against the plan approved for Code Generation: there are more of them than AI-DLC can check " +
+      "(250,000 files and folders or 4 GB). Only the person can say what in this project is not their code, and nobody attends this run: stop here and say so in your report.");
+    expect(offeredAnyway(project)).toBe(false);
+    expect(existsSync(join(project, REGISTRY))).toBe(false);
+    expect(sentBack(project)).toBeLessThanOrEqual(2);
+    expect(events(project)).not.toContain("PLAN_APPROVAL_OVERRIDDEN");
+  });
+
+  test("nobody attends, relaxed: the build starts as before, and says so in the words it had", () => {
     const relaxed = grown(approved("relaxed", { release: NOW, files: DATA }));
     expect(ok(run(NOW, relaxed, "aidlc-testing-posture.ts", ["begin", "--stage-level", "--project-dir", relaxed], undefined, NOBODY)))
       .toContain("Building without a check of the project's files: they could not all be read (reason: budget-entries; ");

@@ -5,7 +5,9 @@
 // every tool that says one.
 //
 // Where a person is there, AI-DLC offers to leave the folder out and they
-// decide. A run nobody attends has nobody to ask: `atHand` is the one fork.
+// decide. A run nobody attends has nobody to ask, and what is their code is not
+// its to decide: it stops there with one line that names the step and what
+// stands in the way, and leaves the rest to them.
 // aidlc-lib.ts imports this module, so nothing here may import it back; what a
 // line needs from there (the folder's size, why the look stopped) is handed in.
 
@@ -14,6 +16,15 @@ import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 
 /** Somebody is there who can say whether a folder is their code. */
 const atHand = humanTurnMintAllowed;
+
+/** In place of the one way on that is the person's, in a run nobody attends. */
+const onlyTheySay = (what: string, then: string): string =>
+  `Only the person can say ${what}, and nobody attends this run: stop here and ${then} in your report.`;
+const theirsToSay = (what: string, then: string): string => onlyTheySay(`whether ${what}`, then);
+const NOTHING_NAMED = "what in this project is not their code";
+const THE_PATH = "the path that stops it (doctor names it) is not their code";
+const named = ({ kind }: Unread): boolean => kind === "folder" || kind === "file";
+const unreadIsTheirs = (unread: Unread): string => theirsToSay(`${named(unread) ? `that ${unread.kind}` : "it"} is not their code`, "name it");
 
 export const PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY =
   "Repair the source boundary: add the offending path to the exclude list in " +
@@ -74,60 +85,76 @@ export interface Unread {
  * stops at; null where it stops at nothing.
  */
 export function unreadSourceLine(
-  { today, offer, unread }: { today: string; offer: string | null; unread: Unread | null; alone: string | null; stops: string | null },
+  { today, offer, unread, alone, stops }:
+    { today: string; offer: string | null; unread: Unread | null; alone: string | null; stops: string | null },
 ): string {
-  return offer !== null && unread !== null && atHand() ? offer : today;
+  if (atHand()) return offer !== null && unread !== null ? offer : today;
+  if (stops === null || (unread === null && alone === null)) return today;
+  return unread === null ? `${stops} ${alone}. ${onlyTheySay(NOTHING_NAMED, "say so")}`
+    : `${stops} ${unread.why}. ${unreadIsTheirs(unread)}`;
 }
 
 /**
  * What doctor says to do about them. `path` is what could be left out;
  * `unnamed`: leaving something out would mend it, and what cannot be named.
- * `last` is the last resort where the plan question waits for them.
+ * `last` is the last resort where the plan question waits for them. Doctor is a
+ * report and stops nobody; a run nobody attends that was stopped is sent here
+ * for the path, and reads whose it is to say in the words of that stop.
  */
 export function doctorSourceLine(
-  { offer, today, last }: { offer: string | null; today: string; last: string; path: string | null; unnamed: boolean },
+  { path, unnamed, offer, today, last }: { path: string | null; unnamed: boolean; offer: string | null; today: string; last: string },
 ): string {
-  return `${offer !== null && atHand() ? offer : today}${last}`;
+  if (!atHand() && path !== null) return `Only the person can say whether ${path} is not their code.`;
+  if (!atHand() && unnamed) return `Only the person can say ${NOTHING_NAMED}.`;
+  return `${offer ?? today}${last}`;
 }
 
 /** Whether that line offers to have the plan built all the same, so that a later reply can take it up. */
-export function offersToBuildAnyway(_unread: Unread | null, _alone: string | null): boolean {
-  return true;
+export function offersToBuildAnyway(unread: Unread | null, alone: string | null): boolean {
+  return atHand() || (unread === null && alone === null);
 }
 
 /** The first remedy beside that line, and whose it is. */
-export function unreadSourceRepair(unread: Unread | null, _alone: string | null): { action: string; requiresHuman: boolean; executableNow: boolean } {
-  return unread !== null && atHand()
-    ? { action: unread.repair, requiresHuman: true, executableNow: false }
+export function unreadSourceRepair(unread: Unread | null, alone: string | null): { action: string; requiresHuman: boolean; executableNow: boolean } {
+  const theirs = unread !== null ? (atHand() ? unread.repair : unreadIsTheirs(unread))
+    : alone !== null && !atHand() ? onlyTheySay(NOTHING_NAMED, "say so") : null;
+  return theirs !== null ? { action: theirs, requiresHuman: true, executableNow: false }
     : { action: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, requiresHuman: false, executableNow: true };
 }
 
 /** The same as the note of a command that is no decision of its own, after its first sentence. */
 export function unreadSourceNote(unread: Unread | null, alone: string | null): string {
-  return ` ${unreadSourceRepair(unread, alone).action}`;
+  // `next` says the stop, one command later.
+  return !atHand() && (unread !== null || alone !== null) ? "" : ` ${unreadSourceRepair(unread, alone).action}`;
 }
 
 /** A step stopped because reading the project took too long: what can be done. `folders` names the largest, two at most. */
 export function longReadLine({ folders, command }: { folders: readonly string[]; command: string }): string {
-  if (!atHand()) {
-    return "Running the same command again stops the same way; leave large dependency or generated folders outside the source " +
-      "boundary with the `exclude` list in .aidlc-source-paths.json, then try again.";
-  }
   const [largest, which] = folders.length === 0
     ? ["", "a large folder in this project"]
     : folders.length === 1
       ? [`The largest folder it reads is ${folders[0]}. `, "it"]
       : [`The largest folders it reads are ${folders.join(" and ")}. `, "one of them"];
+  if (!atHand()) {
+    const what = folders.length === 0 ? "a large folder here" : which;
+    return `Running the same command again stops the same way. ${largest}` +
+      theirsToSay(`${what} is not their code`, folders.length === 0 ? "say so" : folders.length === 1 ? "name it" : "name them");
+  }
   return `Running the same command again stops the same way. ${largest}Unless they already said no, ask the person whether ${which} is not ` +
     `their code and can be left out; on a yes run \`${command}\`, then this command again.`;
 }
 
-/** The way through for a changed path that is not source, as the last of several in one sentence. `list` names the file that reaches it. */
-export function notSourceLine({ list }: { list: string; lastOfThree: boolean }): string {
-  const path = "a path that is not source (a tool's cache, a build output, a folder that is not this project's code)";
-  return atHand()
-    ? `${path} can be left out of the source checks: say so and I'll do it`
-    : `${path} is left out of the source checks by naming it under "exclude" in ${list}`;
+/** The way through for a changed path that is not source. `lastOfThree`: after the ways of a change that is a Unit's or nobody's. Neither sentence names `list`, the file that reaches it. */
+export function notSourceLine({ lastOfThree }: { list: string; lastOfThree: boolean }): string {
+  if (atHand()) {
+    return "a path that is not source (a tool's cache, a build output, a folder that is not this project's code) can be left out of the source " +
+      "checks: say so and I'll do it";
+  }
+  return lastOfThree
+    ? "for a path that is neither, stop here and name it in your report: whether it is not this project's code only the person can say, " +
+      "and nobody attends this run"
+    : "whether a path is not this project's code only the person can say, and nobody attends this run: where that is the case, stop here " +
+      "and name the paths in your report";
 }
 
 // The ones below are parts of a refusal over a review recorded while the project
@@ -150,9 +177,12 @@ export function leavingOutMends(failure: StoppedLook): boolean {
 
 /** A stage already approved whose files cannot be read: the way on. `jump` is what the person types to redo it, `cost` what that costs. */
 export function approvedUnreadRepair(
-  { jump, cost, unattended, unreadNow }: { stage: string; jump: string; cost: string } & UnreadReview,
+  { stage, jump, cost, unattended, unreadNow }: { stage: string; jump: string; cost: string } & UnreadReview,
 ): string {
-  return `This stage is already approved; ${unattended || !unreadNow
+  if (unattended && unreadNow) {
+    return `Stage "${stage}" is already approved and its files can no longer be checked. ` + theirsToSay(`${THE_PATH}, or have the stage redone`, "name the path");
+  }
+  return `This stage is already approved; ${!unreadNow
     ? "repair .aidlc-source-paths.json or the workspace source boundary"
     : "repair the path doctor names, or leave it out on the person's word,"} so the application source can be checked, or ` +
     `jump back with ${jump} to redo it.${cost}`;
@@ -160,7 +190,9 @@ export function approvedUnreadRepair(
 
 /** The end of the choice to redo that stage. */
 export function keepApprovalLine({ unattended, unreadNow }: UnreadReview): string {
-  return unattended || !unreadNow
+  // A choice says what picking it does; the stop is said once, by approvedUnreadRepair beside it.
+  if (unattended && unreadNow) return "";
+  return !unreadNow
     ? " To keep the approval instead, fix the list of source folders in .aidlc-source-paths.json so the files can be checked."
     : " To keep the approval instead, tell me which folder is not your code, and I'll leave it out so the files can be checked.";
 }
@@ -178,14 +210,37 @@ export function unreadStageEnd(failure: StoppedLook, then: string, unattended: b
 }
 /** What to do there. */
 export function unreadBoundaryStep({ checkout, then, unattended, unreadNow }: UnreadStageEnd): string {
-  return (unattended || !unreadNow
+  if (unattended && unreadNow) return `${checkout === null ? "" : `If ${takeOut(checkout)}. `}${theirsToSay(THE_PATH, "name the path")}`;
+  return (!unreadNow
     ? "Repair .aidlc-source-paths.json or the workspace source boundary"
     : "Repair the path doctor names, or leave it out if the person says it is not their code") +
-    (checkout === null ? "" : `, or, if the checkout recorded as ${checkout.name} does not hold this work's code, take it out with ` +
-      `\`${checkout.command}\``) + then;
+    (checkout === null ? "" : `, or, if ${takeOut(checkout)}`) + then;
+}
+const takeOut = ({ name, command }: { name: string; command: string }): string =>
+  `the checkout recorded as ${name} does not hold this work's code, take it out with \`${command}\``;
+
+/** The review is sound and the project cannot be read now: the same stop, and with somebody there `today`, which sends them to doctor for the path. */
+export function unreadHereStep(today: string, end: UnreadStageEnd): string {
+  return end.unattended && end.unreadNow ? unreadBoundaryStep(end) : today;
 }
 
-/** The same beside that refusal, as the agent's own work; null where there is none for it to do. */
+/**
+ * The one way such a run is handed there, the person's own: null where the
+ * refusal is no such stop. `report` hands on the ways and not the refusal's own
+ * sentence, so why it stops is said in it; what is asked is whether the path is
+ * their code, and not what should change, which would send the stage back.
+ */
+export function unreadBoundaryStop(
+  { code, attempt }: { code: string; attempt: { sourceCoverage: string } }, failure: { code: string; path?: string } | null,
+): string | null {
+  return (code === "SOURCE_BOUNDARY_UNBINDABLE" || (code === "SOURCE_REVIEW_STALE" && attempt.sourceCoverage === "unreadable")) && leavingOutMends(failure)
+    ? `${theirsToSay(THE_PATH, "name the path")} Unset AIDLC_UNATTENDED when a person takes over, and end the turn.`
+    : null;
+}
+
+/** What unreadBoundaryStep says, beside that refusal as the agent's own work; null where there is none for it to do. */
 export function unreadBoundaryRemedy(end: UnreadStageEnd): string | null {
-  return unreadBoundaryStep(end);
+  if (!end.unattended || !end.unreadNow) return unreadBoundaryStep(end);
+  // The refusal's own line has the stop, and a remedy that is the agent's sends the run back to work at its turn's end.
+  return end.checkout === null ? null : `If ${takeOut(end.checkout)}${end.then}`;
 }
