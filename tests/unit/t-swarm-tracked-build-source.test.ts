@@ -17,6 +17,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, ut
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boltSlugForUnit } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { sourceBoundaryDroppedTrackedPaths } from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
@@ -375,6 +376,23 @@ describe("what the check still sees", () => {
     expect(command, stopped.detail).not.toBeNull();
     for (const run of (command as RegExpExecArray).slice(1)) git(child, ["-c", "protocol.file.allow=always", ...run.split(" ").slice(1)]);
     expect(checked(pd).code).toBe(0);
+  });
+
+  test("a sparse checkout: a file outside its cone a build wrote back counts, one it left off disk does not", () => {
+    const repoDir = mkdtempSync(join(tmpdir(), "aidlc-build-sparse-"));
+    subs.push(repoDir);
+    git(repoDir, ["init", "-q", "-b", "main"]);
+    for (const [path, text] of [["src/build/tool.ts", "1\n"], ["other/build/x.js", "1\n"], ["other/y.ts", "y\n"]]) {
+      mkdirSync(join(repoDir, path, ".."), { recursive: true });
+      writeFileSync(join(repoDir, path), text);
+    }
+    git(repoDir, ["add", "-A"]);
+    git(repoDir, [...ID, "commit", "-qm", "init"]);
+    git(repoDir, ["sparse-checkout", "set", "--cone", "src"]);
+    expect(sourceBoundaryDroppedTrackedPaths(repoDir, "HEAD")).toEqual({ paths: [] });
+    mkdirSync(join(repoDir, "other", "build"), { recursive: true });
+    writeFileSync(join(repoDir, "other", "build", "x.js"), "regenerated\n");
+    expect(sourceBoundaryDroppedTrackedPaths(repoDir, "HEAD")).toEqual({ paths: ["other/build/x.js"] });
   });
 
   test("a registry the boundary cannot use is named, not Git", () => {

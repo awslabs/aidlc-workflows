@@ -798,7 +798,9 @@ export function sourceBoundaryDroppedTrackedPaths(
     if (there.status !== 0) return failed("Git could not list the worktree's files", there);
     const present = CONDITIONAL_PATHSPECS.filter((_, at) => there.stdout.split("\0").some((path) =>
       `/${path}`.includes(`/${SOURCE_FINGERPRINT_CONDITIONAL_NAMES[at]}/`)));
-    const staged = present.length === 0 ? null : git(["add", "-A", "--", ...present]);
+    // A sparse checkout's add skips files outside its cone without a word.
+    const sparse = git(["config", "--type=bool", "core.sparseCheckout"], process.env).stdout.trim() === "true";
+    const staged = present.length === 0 ? null : git(["add", "-A", ...(sparse ? ["--sparse"] : []), "--", ...present]);
     if (staged && staged.status !== 0) return failed("Git could not read the worktree's files", staged);
     const inWorktree = shaped(claimed);
     if ("error" in inWorktree) return inWorktree;
@@ -974,9 +976,11 @@ export function droppedTrackedPathsMessage(
   let commands: string[] | null;
   if (folderArgs !== null) {
     const restored = folders.filter((folder) => [...had].some((path) => path.startsWith(`${folder}/`)));
+    const modules = back.filter((path) => gitlinks.has(path));
     commands = [
       `git rm -r -q --cached --ignore-unmatch -- ${folderArgs}`,
       ...(restored.length > 0 ? [`git restore --source=${landsFrom} --staged --worktree -- ${argv(restored)}`] : []),
+      ...(modules.length > 0 ? [`git submodule update --init -- ${argv(modules)}`] : []),
     ];
   } else {
     const backArgs = argv(back);
