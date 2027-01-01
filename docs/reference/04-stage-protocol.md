@@ -1531,14 +1531,16 @@ instead of another request. With Construction checkpoints on, a Unit whose
 code or documents changed after their review gets that recovery again each
 time the person approves the Unit, and under `relaxed` and `off`, where such a
 change is accepted, a review of that Unit is the same one recovery. A review
-the person asked for (the conductor passes `--person-asked`, and they spoke
-since the last decision and since that review was last requested) is never
-refused, under every Guard Policy: the conductor records it the first time they
-ask, the request row carries `Person Asked` and their words, and the budget and
-the recovery bound only the passes the conductor starts on its own. When they
-spoke but the flag is missing, the refusal is the conductor's step: it names
-the flag first, then the usual way on if they did not ask, and puts no question
-to the person.
+the person asked for (the conductor passes `--person-asked` and names with
+`--message` the message they asked in: sent since that review was last
+requested, and one the message proof's request form proves (`proveMessage` in
+`aidlc-message-store.ts`)) is never refused, under every Guard Policy: the
+conductor records it the first time they ask, the request row carries `Person
+Asked` and their words, and the budget and the recovery bound only the passes
+the conductor starts on its own. When they spoke since the last decision and
+since that review was last requested but the flag is missing, the refusal is the
+conductor's step: it names the flag first, then the usual way on if they did not
+ask, and puts no question to the person.
 After Request Changes at a stage gate the count usually starts again from the
 rejection, and the conductor re-reviews the revision before it reports
 revised, with no `next` in between: the rejection's reply names that request's
