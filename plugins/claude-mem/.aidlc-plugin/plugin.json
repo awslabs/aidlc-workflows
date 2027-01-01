@@ -1,0 +1,20 @@
+{
+  "name": "claude-mem",
+  "version": "0.1.0",
+  "description": "Persistent cross-session AI-DLC memory via Claude-Mem progressive disclosure (search -> timeline -> get) and opt-in decision saving.",
+  "author": { "name": "Claude-Mem" },
+  "dependencies": ["core"],
+  "aidlc": {
+    "rulesLevel": "team",
+    "commands": {
+      "claude-mem": {
+        "script": "tools/claude-mem.ts",
+        "description": "Query or save cross-session Claude-Mem persistent memory"
+      }
+    },
+    "contributes": {
+      "tools": "tools/",
+      "memory": "memory/"
+    }
+  }
+}
