@@ -8,7 +8,7 @@
 // is and spent only once the decision is recorded; and on Windows the state
 // tool's step for a refused direct call names such a file, which cmd.exe runs.
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
@@ -139,17 +139,24 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     const file = /--decision-args-file (\S+\.json)/.exec(step as string)?.[1] as string;
     expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
     // cmd.exe reads the step as printed, from the project, against the tree the
-    // project has installed (as t242's "runs as printed" case does), handed to
-    // cmd.exe verbatim as the engine hands it its own lines: the pair stays a
-    // pair, because it never reaches the command line.
+    // project has installed (as t242's "runs as printed" case does). The line
+    // goes to cmd.exe as a command file, the way a pasted line reaches its
+    // parser: Bun rebuilds a Windows child's command line from the argument
+    // array and escapes the step's quotes on the way (windowsVerbatimArguments
+    // notwithstanding), so handed as an argument the quoted choice and path
+    // arrive split and quoted. The pair stays a pair, because it never reaches
+    // the command line at all.
     cpSync(join(DIST, ".claude"), join(project, ".claude"), { recursive: true });
-    const ran = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${step}"`], {
-      cwd: project,
-      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-      encoding: "utf-8",
-      env: env(project),
-      windowsVerbatimArguments: true,
-    });
+    const asCmd = (name: string, line: string): SpawnSyncReturns<string> => {
+      writeFileSync(join(project, name), `@echo off\r\n${line}\r\n`, "utf-8");
+      return spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/c", name], {
+        cwd: project,
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: env(project),
+      });
+    };
+    const ran = asCmd("run-step.cmd", step as string);
     let said = `${step}\n${ran.stdout}${ran.stderr}`;
     if (!ran.stdout.includes('Recorded rejected for "feasibility".')) {
       // What a Windows failure needs to say: how the arguments reached a
@@ -159,13 +166,7 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
       writeFileSync(probePath, "console.log(JSON.stringify(process.argv.slice(2)));\n", "utf-8");
       const line = step as string;
       const tail = line.slice(line.indexOf(" report "));
-      const probe = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${process.execPath} ${probePath}${tail}"`], {
-        cwd: project,
-        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
-        encoding: "utf-8",
-        env: env(project),
-        windowsVerbatimArguments: true,
-      });
+      const probe = asCmd("probe.cmd", `"${process.execPath}" "${probePath}"${tail}`);
       const target = join(project, ...file.split("/"));
       const attempt = (label: string, run: () => unknown): string => {
         try {
