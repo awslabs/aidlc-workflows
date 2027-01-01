@@ -40,7 +40,8 @@ function env(project: string): NodeJS.ProcessEnv {
   return out;
 }
 
-// `message` is the directive's, where the output is one.
+// `message` is the directive's (`message`, or the state tool's `error`), where
+// the output is one: the text as printed, not its JSON spelling.
 function run(project: string, tool: string, args: string[]): { status: number | null; out: string; message: string } {
   const r = spawnSync(process.execPath, [tool, ...args, "--project-dir", project], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
@@ -49,7 +50,8 @@ function run(project: string, tool: string, args: string[]): { status: number | 
   });
   let message = "";
   try {
-    message = String((JSON.parse(r.stdout.trim()) as { message?: unknown }).message ?? "");
+    const parsed = JSON.parse(r.stdout.trim()) as { message?: unknown; error?: unknown };
+    message = String(parsed.message ?? parsed.error ?? "");
   } catch {
     message = `${r.stdout}${r.stderr}`;
   }
@@ -134,7 +136,9 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     const project = projectAtTheGate();
     const refused = run(project, STATE, ["reject", "feasibility", "--feedback", "costs %PATH%"]);
     expect(refused.status).toBe(1);
-    const step = /run `([^`]*--decision-args-file[^`]*)` first/.exec(refused.out)?.[1];
+    // The step as printed: the refusal is a JSON directive, whose spelling of
+    // the step would carry escaped quotes into the shell.
+    const step = /run `([^`]*--decision-args-file[^`]*)` first/.exec(refused.message)?.[1];
     expect(step, refused.out).toBeDefined();
     const file = /--decision-args-file (\S+\.json)/.exec(step as string)?.[1] as string;
     expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
