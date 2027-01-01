@@ -46,6 +46,8 @@ It also never counts a file AI-DLC wrote whole into the folder, such as Cursor's
 
 Nested-project fallback: when NO top-level signal fires (the layout that would otherwise classify greenfield), the scanner performs a deterministic recursive walk of arbitrarily-named container directories, capped at three levels below the workspace root. At every level it skips the excluded directories above, sample/documentation directories, known source-directory names, hidden dirs, symlinks, and non-directories, then re-applies the same signal set at each visited directory (including that directory's own known-source-dir recursion). Every brownfield hit within the cap has its languages/frameworks/build system merged into the result and its slash-joined relative path recorded as the nested root; the walker does not descend below a hit. When at least one hit is found, every visited git repository (a directory holding `.git`) with no hit at or below it is recorded as a nested root too, so a parent folder of several repos names all of them even when one holds only files outside the language list (such as `index.html`); this never changes the classification. This catches layouts such as `services/api/src/main.py` while avoiding duplicate file counts. The fallback never runs when the root already has a source signal.
 
+Infrastructure files: a second walk, to three levels below the root, looks for CloudFormation and SAM templates, Kubernetes manifests and Helm charts. It reads `templates/` folders and skips hidden folders, `cdk.out/`, the excluded directories above and the sample/documentation directories. It reads the first 16 KB of at most 500 `.yaml`, `.yml`, `.json` or `.template` files, those nearest the root first.
+
 Scan signals:
 - Directory structure (top-level and key subdirectories)
 - Configuration files (package.json, pom.xml, build.gradle, Cargo.toml, pyproject.toml, etc.)
@@ -73,10 +75,12 @@ Signals are evaluated at the root first; if none fires, the nested-project fallb
 - Application framework configuration detected (next.config, vite.config, angular.json, etc.)
 - Package manifest with application dependencies (package.json with non-dev deps, requirements.txt, Cargo.toml, go.mod, pom.xml, etc.)
 - Application source directories exist (src/, app/, lib/, pages/, components/)
+- Infrastructure written in YAML or JSON, recognised by content and never by extension alone: a CloudFormation or SAM template (`AWSTemplateFormatVersion`, an `AWS::Serverless` transform, or `Resources` with `AWS::` types), a Kubernetes manifest (top-level `apiVersion` and `kind`; YAML only, Backstage catalog files excluded), or a Helm chart (`Chart.yaml`)
 - A parseable `.gitmodules` at the workspace root with at least one submodule path entry (repo metadata declares code even when the submodule dirs are not yet initialized)
 
 **Greenfield** — ALL of these must be true:
 - No source code files in any recognized language
+- No CloudFormation or SAM template, Kubernetes manifest or Helm chart
 - No application framework configuration
 - No package manifest, OR manifest with only scaffolding/dev tooling
 - No application source directories

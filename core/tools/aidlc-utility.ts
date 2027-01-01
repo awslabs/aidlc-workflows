@@ -13,6 +13,7 @@ import {
 import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  closeSync,
   constants as fsConstants,
   copyFileSync,
   cpSync,
@@ -20,8 +21,10 @@ import {
   lstatSync,
   mkdtempSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -8353,6 +8356,96 @@ function countFilesByLang(
   }
 }
 
+// YAML and JSON are mostly configuration, so infrastructure written in them is
+// recognised by what a file says, never by its extension: a CloudFormation or
+// SAM template, a Kubernetes manifest, a Helm chart's Chart.yaml.
+const INFRA_EXTENSIONS = new Set([".yaml", ".yml", ".json", ".template"]);
+// Read bounds: the head of a file, where these formats declare themselves, and
+// a cap on the files opened so a folder of thousands stays cheap to scan.
+const INFRA_HEAD_BYTES = 16 * 1024;
+const INFRA_MAX_FILES_READ = 500;
+
+function readHead(path: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(INFRA_HEAD_BYTES);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.toString("utf-8", 0, length).replace(/^\uFEFF/, "");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function infraLanguage(name: string, head: string): string | null {
+  if (name.endsWith(".json") || head.trimStart().startsWith("{")) {
+    return /"AWSTemplateFormatVersion"\s*:|"Transform"\s*:\s*\[?[^\]}]{0,200}?"AWS::Serverless/.test(head) ||
+      (/"Resources"\s*:/.test(head) && /"Type"\s*:\s*"AWS::/.test(head))
+      ? "CloudFormation"
+      : null;
+  }
+  if (
+    /^AWSTemplateFormatVersion\s*:/m.test(head) ||
+    /^Transform\s*:[^\n]*(\n[ \t-][^\n]*){0,5}?AWS::Serverless/m.test(head) ||
+    /^Resources\s*:[\s\S]*?\n[ \t]+Type\s*:\s*["']?AWS::/m.test(head)
+  ) {
+    return "CloudFormation";
+  }
+  if (!/^apiVersion\s*:/m.test(head)) return null;
+  if (name === "Chart.yaml") return "Kubernetes";
+  // Backstage's catalog file borrows the Kubernetes shape and deploys nothing.
+  if (/^apiVersion\s*:\s*["']?backstage\.io\//m.test(head)) return null;
+  return /^kind\s*:/m.test(head) ? "Kubernetes" : null;
+}
+
+// Its own walk, apart from the source-file sweeps: it reads `templates/`, where
+// CloudFormation and Helm keep their files, and a hit never stops a sweep from
+// descending to code further down. Level by level, so the files nearest the
+// root are read before the cap is reached; `cdk.out` is what `cdk synth` writes.
+function countInfraFiles(
+  root: string,
+  counts: Record<string, number>,
+  leftOut: ReadonlySet<string> = new Set(),
+): void {
+  let filesLeft = INFRA_MAX_FILES_READ;
+  let level: string[][] = [[]];
+  for (let depth = 0; depth <= NESTED_SCAN_MAX_DEPTH; depth++) {
+    const below: string[][] = [];
+    for (const parts of level) {
+      if (filesLeft === 0) return;
+      let entries: string[];
+      try {
+        entries = readdirSync(join(root, ...parts)).sort();
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const lower = entry.toLowerCase();
+        if (entry.startsWith(".") || leftOut.has([...parts, entry].join("/"))) continue;
+        const full = join(root, ...parts, entry);
+        let st: import("node:fs").Stats;
+        try {
+          st = lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          const skipped = SCAN_EXCLUDE_LOWER.has(lower) || lower === "cdk.out" ||
+            (NESTED_SCAN_EXCLUDE.has(lower) && lower !== "templates");
+          if (!skipped) below.push([...parts, entry]);
+        } else if (st.isFile() && filesLeft > 0 && INFRA_EXTENSIONS.has(extname(lower))) {
+          filesLeft--;
+          const lang = infraLanguage(entry, readHead(full));
+          if (lang) counts[lang] = (counts[lang] || 0) + 1;
+        }
+      }
+    }
+    level = below;
+  }
+}
+
 function detectFrameworks(topEntries: Set<string>, projectDir: string): string[] {
   const fws: string[] = [];
   const has = (name: string) => topEntries.has(name);
@@ -8636,6 +8729,10 @@ export function detectWorkspace(projectDir: string, { ownCodeBeside }: { ownCode
 
   if (!brownfield) walkContainers(projectDir, [], 0);
 
+  const infraCounts: Record<string, number> = {};
+  countInfraFiles(projectDir, infraCounts, leftOut);
+  if (Object.keys(infraCounts).length > 0) brownfield = true;
+
   // A repo repos.json puts outside the workspace (beside it, say) is code of
   // this work too, which neither sweep above reaches: read as a nested hit is,
   // never named as a nested root (that list is the workspace's own folders).
@@ -8644,6 +8741,8 @@ export function detectWorkspace(projectDir: string, { ownCodeBeside }: { ownCode
       const dir = repoDir(projectDir, name);
       const inside = relative(resolve(projectDir), resolve(dir));
       if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) continue;
+      countInfraFiles(dir, infraCounts);
+      if (Object.keys(infraCounts).length > 0) brownfield = true;
       const sub = scanSignals(dir, 0);
       if (!sub.brownfield) {
         // Its code in folders below its root (one big repo's services and
@@ -8663,20 +8762,19 @@ export function detectWorkspace(projectDir: string, { ownCodeBeside }: { ownCode
   }
 
   // Language list: primary = highest count; secondary = >= 20% of primary count.
-  const sortedLangs = Object.entries(langCounts).sort((a, b) => b[1] - a[1]);
-  let languages: string;
-  if (sortedLangs.length === 0) {
-    languages = "Unknown";
-  } else {
-    const primary = sortedLangs[0][0];
-    const primaryCount = sortedLangs[0][1];
-    const threshold = Math.max(1, Math.floor(primaryCount * 0.2));
-    const extras = sortedLangs
-      .slice(1)
-      .filter(([, c]) => c >= threshold)
-      .map(([l]) => l);
-    languages = [primary, ...extras].join(", ");
-  }
+  // Infrastructure files never push a programming language off the list: those
+  // are measured against each other, infrastructure against the primary.
+  const byCount = (a: [string, number], b: [string, number]) => b[1] - a[1];
+  const atLeastFifth = (entries: [string, number][], of: number) =>
+    entries.filter(([, c]) => c >= Math.max(1, Math.floor(of * 0.2)));
+  const code = Object.entries(langCounts).sort(byCount);
+  const infra = Object.entries(infraCounts).sort(byCount);
+  const codeTop = code[0]?.[1] ?? 0;
+  const listed = [
+    ...atLeastFifth(code, codeTop),
+    ...atLeastFifth(infra, Math.max(codeTop, infra[0]?.[1] ?? 0)),
+  ].sort(byCount);
+  const languages = listed.map(([l]) => l).join(", ") || "Unknown";
 
   // Repo metadata: a .gitmodules with >= 1 valid submodule path declares code,
   // even when the submodule dirs are empty/uninitialized. Languages stay AS
