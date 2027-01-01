@@ -44,6 +44,8 @@ import {
   renderTestingContract,
   resolveTestingPosture,
 } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
+import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { hooksNeverRanHere } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { reviewRequestNote } from "../../dist/claude/.claude/tools/aidlc-directive.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -202,6 +204,10 @@ function build(proj: string, unit: string | null = UNIT): void {
     tool_input: { subagent_type: "aidlc-developer-agent", prompt: String(brief.stdout) },
   }));
   expect(dispatch.status, String(dispatch.stderr)).toBe(0);
+  writeBuildArtifacts(proj, unit);
+}
+
+function writeBuildArtifacts(proj: string, unit: string | null = UNIT): void {
   writeFileSync(join(proj, "src", "cart.ts"), "export const cart = [];\n", "utf-8");
   const dir = recordDir(proj, unit);
   writeFileSync(join(dir, "code-summary.md"), "# Code Summary\n\n- `src/cart.ts`: the cart.\n", "utf-8");
@@ -305,6 +311,121 @@ describe("the review of an approved plan that changed and built without asking a
       `${dispatchNote(request)} Its brief carries these lines word for word: ${folderLine(request)} ${changeLine(proj)}`,
     );
   });
+});
+
+test("a Unit review waits until the newly approved build has started", () => {
+  const proj = project("strict");
+  approvedPlan(proj);
+  build(proj);
+  writeFileSync(planPath(proj), planText(proj, [
+    ...STEPS.slice(0, 3),
+    "Step 4: Clarify the cart comment",
+  ], true), "utf-8");
+  approve(proj);
+  expect(next(proj).plan_approval?.status).toBe("approved");
+
+  const before = readFileSync(planPath(proj), "utf-8");
+  const args = [
+    LOG, "review", "--stage", "code-generation", "--reviewer", REVIEWER,
+    "--iteration", "1", "--unit", UNIT, "--project-dir", proj,
+  ];
+  let result = run(proj, args);
+  if (String(result.stdout).includes('"kind":"print"')) result = run(proj, args);
+  const out = `${result.stdout}${result.stderr}`;
+  expect(result.status, out).not.toBe(0);
+  expect(out).toContain("Start the approved build");
+  expect(out).not.toContain("REVIEW_REQUESTED");
+  expect(readFileSync(planPath(proj), "utf-8")).toBe(before);
+
+  build(proj);
+  expect(requestReview(proj).reviewFile).toBeTruthy();
+});
+
+for (const source of ["environment", "local settings"] as const) {
+  test(`a solo Unit can be reviewed with the local plan approval hook off via ${source}`, () => {
+    const flag = "AIDLC_DISABLE_PLAN_APPROVAL_GUARD";
+    const saved = process.env[flag];
+    delete process.env[flag];
+    try {
+      const proj = project("strict");
+      approvedPlan(proj);
+      if (source === "environment") process.env[flag] = "1";
+      else {
+        writeFileSync(join(proj, "aidlc.settings.local.json"), JSON.stringify({
+          schemaVersion: 1,
+          flags: { schemaVersion: 1, bypasses: [flag] },
+        }));
+      }
+
+      build(proj);
+      const plan = planPath(proj);
+      writeFileSync(plan, readFileSync(plan, "utf-8").replace(/^- \[ \] Step/gm, "- [x] Step"));
+      const completed = readFileSync(plan, "utf-8");
+      expect(requestReview(proj).reviewFile).toBeTruthy();
+      expect(readFileSync(plan, "utf-8")).toBe(completed);
+    } finally {
+      if (saved === undefined) delete process.env[flag];
+      else process.env[flag] = saved;
+    }
+  });
+}
+
+test("a solo Unit built from a standalone terminal can be reviewed without hook records", () => {
+  const presence = "AIDLC_SKIP_HUMAN_PRESENCE_GUARD";
+  const saved = process.env[presence];
+  process.env[presence] = "1";
+  try {
+    const proj = project("relaxed");
+    appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation" }, proj);
+    const configured = run(proj, [
+      DISPATCHER, "config", "set", "guard.plan-approval", "off", "--project-dir", proj,
+    ]);
+    expect(configured.status, `${configured.stdout}${configured.stderr}`).toBe(0);
+    mkdirSync(recordDir(proj), { recursive: true });
+    writeFileSync(planPath(proj), planText(proj));
+    writeFileSync(instructionsPath(proj), INSTRUCTIONS);
+    expect(next(proj).plan_approval?.status).toBe("approved");
+    expect(hooksNeverRanHere(proj)).toBe(true);
+    writeBuildArtifacts(proj);
+    expect(requestReview(proj).reviewFile).toBeTruthy();
+    expect(hooksNeverRanHere(proj)).toBe(true);
+  } finally {
+    if (saved === undefined) delete process.env[presence];
+    else process.env[presence] = saved;
+  }
+});
+
+test("a Unit review waits for the build an approval carried into a change request's attempt", () => {
+  const proj = project("strict", UNIT, "\n- **Guards Off**: plan-approval (set by you)");
+  approvedPlan(proj);
+  build(proj);
+  writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8").replace(/^- \[ \] Step/gm, "- [x] Step"), "utf-8");
+  say(proj, "Request changes: say there is one test per part");
+  const rejected = run(proj, [
+    ORCHESTRATE, "report", "--result", "rejected", "--stage", "code-generation", "--unit", UNIT,
+    "--reason", "say there is one test per part", "--project-dir", proj,
+  ]);
+  expect(rejected.status, `${rejected.stdout}${rejected.stderr}`).toBe(0);
+  next(proj);
+  writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8")
+    .replace("- Tests: 3 unit tests", "- Tests: 3 unit tests, one per part"), "utf-8");
+  expect(next(proj).plan_approval?.status).toBe("approved");
+
+  const before = readFileSync(planPath(proj), "utf-8");
+  const args = [
+    LOG, "review", "--stage", "code-generation", "--reviewer", REVIEWER,
+    "--iteration", "1", "--unit", UNIT, "--project-dir", proj,
+  ];
+  let result = run(proj, args);
+  if (String(result.stdout).includes('"kind":"print"')) result = run(proj, args);
+  const out = `${result.stdout}${result.stderr}`;
+  expect(result.status, out).not.toBe(0);
+  expect(out).toContain("Start the approved build");
+  expect(readFileSync(planPath(proj), "utf-8")).toBe(before);
+
+  build(proj);
+  expect(requestReview(proj).reviewFile).toBeTruthy();
 });
 
 describe("every other review request carries the folder line and nothing more", () => {

@@ -186,6 +186,8 @@ function built(p: string): void {
   says(p, "1");
   expect(answer(p, "Approve Plan").status).toBe(0);
   expect(next(p).plan_approval).toEqual({ status: "approved" });
+  const begun = tool(p, "testing-posture", ["begin", "--unit", UNIT]);
+  expect(begun.status, begun.out).toBe(0);
   const stage = findStageBySlug(CG)!;
   for (const name of stage.produces ?? []) {
     const file = artifactFilename(name);
