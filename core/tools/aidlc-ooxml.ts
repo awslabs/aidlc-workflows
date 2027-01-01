@@ -260,6 +260,92 @@ export function table(rows: string[][]): string[] {
   return [line(rows[0]), `|${" --- |".repeat(width)}`, ...rows.slice(1).map(line)];
 }
 
+// A symbol Word inserts from a symbol font (Insert > Symbol) is a w:sym element naming the font and the
+// character's code in that font, not text: the tick in a "yes / no" column is one. The code sits in F000-F0FF
+// (or below 100), the font's own table, and is read through that table as the sign a person sees. Where the
+// exact sign is outside the common fonts the plain sign of the same meaning is written (Wingdings' bold ballot
+// X reads as ✗). A code these tables do not hold is written as U+FFFD, so a mark is never silently missing,
+// and a symbol from any other font is the character its code names.
+// Each entry is the code's two hex digits and then its sign.
+const signs = (list: string): Map<number, string> =>
+  new Map(list.split(" ").map((entry): [number, string] => [Number.parseInt(entry.slice(0, 2), 16), entry.slice(2)]));
+const SYMBOL_FONTS: Record<string, Map<number, string>> = {
+  wingdings: signs(
+    "4a☺ 4c☹ 6c● 6e■ 6f☐ 70☐ 71❑ 72❒ 75◆ 76❖ 77◆ 9f• a7▪ a8☐ ab★ df← e0→ e1↑ e2↓ e7← e8→ e9↑ ea↓ ef⇦ " +
+    "f0⇨ f1⇧ f2⇩ fb✗ fc✔ fd☒ fe☑",
+  ),
+  "wingdings 2": signs("4f✗ 50✓ 51☒ 52☑ 53☒ 54☒ 97● 98● a3☐"),
+  symbol: signs(
+    "44Δ 53Σ 57Ω 61α 62β 64δ 67γ 6cλ 6dμ 70π 73σ 77ω a2′ a3≤ a5∞ ab↔ ac← ad↑ ae→ af↓ b0° b1± b2″ b3≥ " +
+    "b4× b7• b8÷ b9≠ ba≡ bb≈ ce∈ d6√ d7⋅ db⇔ dc⇐ de⇒ e5∑ f2∫",
+  ),
+};
+
+function symbolText(font: string | undefined, char: string | undefined): string {
+  if (char === undefined || !/^[0-9a-fA-F]{1,6}$/.test(char)) return "";
+  const code = Number.parseInt(char, 16);
+  const ownTable = code < 0x100 || (code >= 0xf000 && code <= 0xf0ff);
+  const table = SYMBOL_FONTS[(font ?? "").trim().toLowerCase()];
+  if (table !== undefined && ownTable) return table.get(code & 0xff) ?? "\uFFFD";
+  if (code >= 0xe000 && code <= 0xf8ff) return "\uFFFD";
+  return code > 0x1f && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "";
+}
+
+// Raised and lowered text is formatting, and without it a power reads as another number: 10 with a raised 6
+// read as 106. A raised or lowered piece made only of characters that have a raised or lowered form is written
+// in that form (10⁶, m², CO₂, 2ⁿ); any other piece, the "st" of 1st or a trade mark, is read as before.
+const RAISED: Record<string, string> = {
+  "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹",
+  "+": "⁺", "-": "⁻", "\u2212": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", n: "ⁿ", i: "ⁱ",
+};
+const LOWERED: Record<string, string> = {
+  "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄", "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
+  "+": "₊", "-": "₋", "\u2212": "₋", "=": "₌", "(": "₍", ")": "₎",
+};
+
+function scripted(text: string, forms: Record<string, string>): string | null {
+  let out = "";
+  for (const ch of text) {
+    const form = forms[ch];
+    if (form === undefined) return null;
+    out += form;
+  }
+  return out;
+}
+
+// An equation (m:oMath) keeps a fraction, a power, a root and a bracket as elements around their parts, and
+// only the parts are characters: "amount over 100" read as amount100 and "b squared" as b2. Each is written the
+// way it is typed on one line: a fraction as (amount/100), a power or index in its raised or lowered form or
+// as ^(...) and _(...), a root as √(...), and a bracket with the signs the equation names (round by default).
+type MathPart = { name: string; text: string; said: number; open?: string; close?: string; between?: string; sign?: string };
+const MATH_PARTS = new Set(["f", "num", "den", "sup", "sub", "deg", "rad", "d", "nary", "e"]);
+
+function mathText(part: MathPart, within: string | undefined, around: MathPart | undefined): string {
+  const inside = part.text;
+  // Text that is one bracket already takes no second one.
+  const bracketed = /^\([^()]*\)$/.test(inside);
+  const whole = bracketed || /^[\p{L}\p{N}.,]*$/u.test(inside) ? inside : `(${inside})`;
+  switch (part.name) {
+    case "f": return `(${inside})`;
+    case "num": return whole;
+    // Under the line, 2a is one thing: a number or a word stands bare, anything else in a bracket.
+    case "den": return `${around?.between ?? "/"}${bracketed || /^(?:\p{L}+|[\p{N}.,]+)$/u.test(inside) ? inside : `(${inside})`}`;
+    case "sup": return scripted(inside, RAISED) ?? `^(${inside})`;
+    case "sub": return scripted(inside, LOWERED) ?? `_(${inside})`;
+    case "deg": return inside === "" ? "" : `[${inside}]`;
+    case "rad": return `√${inside}`;
+    case "d": return bracketed && part.open === undefined && part.close === undefined
+        ? inside
+        : `${part.open ?? "("}${inside}${part.close ?? ")"}`;
+    case "nary": return `${part.sign ?? "∫"}${inside}`;
+  }
+  if (within === "rad") return `(${inside})`;
+  if (within === "sSup" || within === "sSub" || within === "sSubSup") return whole;
+  if (within === "d" && around?.name === "d") return `${around.said++ > 0 ? around.between ?? "|" : ""}${inside}`;
+  if (within === "nary" || within === "func") return ` ${inside}`;
+  return inside;
+}
+
 /** A Word file's footnotes and endnotes parts, where it has them. */
 export interface WordNotes {
   footnote?: string;
@@ -290,16 +376,79 @@ export function docxText(parts: Map<string, string>, main = "word/document.xml",
   const noteTexts = new Map([...wordNotes(notes.footnote, "footnote"), ...wordNotes(notes.endnote, "endnote")]);
   const numbers = new Map<string, number>();
   let movedAway = 0;
+  // A run's own properties say whether its text is raised or lowered. A paragraph mark's properties sit in no
+  // run, and rPrChange holds the formatting from before a tracked change. A style's raised text is not read.
+  let inRun = false;
+  let script: Record<string, string> | null = null;
+  let formerFormat = 0;
+  // A check box of a form field (w:ffData) has no text: w:checked is its state, else w:default, else it is clear.
+  let box: { checked?: boolean; preset?: boolean } | null = null;
+  const on = (attrs: string) => !["0", "false", "off"].includes(attr(attrs, "val") ?? "1");
+  let inMath = 0;
+  const mathPath: string[] = [];
+  const math: MathPart[] = [];
   const add = (piece: string) => {
-    if (movedAway === 0) para += piece;
+    if (movedAway !== 0) return;
+    if (math.length > 0) math[math.length - 1].text += piece;
+    else para += piece;
+  };
+  const mathTag = (name: string, attrs: string, opens: boolean, closes: boolean) => {
+    const part = math[math.length - 1];
+    if (opens && closes) {
+      // A bracket's signs and a sum's sign are properties of the part they belong to.
+      const of = mathPath[mathPath.length - 1];
+      const val = attr(attrs, "val") ?? "";
+      if (of === "dPr" && part?.name === "d") {
+        if (name === "begChr") part.open = val;
+        else if (name === "endChr") part.close = val;
+        else if (name === "sepChr") part.between = val;
+      } else if (of === "naryPr" && part?.name === "nary" && name === "chr") part.sign = val;
+      // Two parts stacked without a bar, as in a binomial, are no division: a space stands between them.
+      else if (of === "fPr" && part?.name === "f" && name === "type" && val === "noBar") part.between = " ";
+    } else if (opens) {
+      mathPath.push(name);
+      if (MATH_PARTS.has(name)) math.push({ name, text: "", said: 0 });
+    } else {
+      if (mathPath[mathPath.length - 1] === name) mathPath.pop();
+      if (!MATH_PARTS.has(name) || part?.name !== name) return;
+      math.pop();
+      add(mathText(part, mathPath[mathPath.length - 1], math[math.length - 1]));
+    }
   };
   for (const m of dropFallbacks(xml).matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)(?![\w.-])([^<>]*?)(\/?)>|([^<]+)/g)) {
     const [, closing, name, attrs, selfClosing, text] = m;
     if (text !== undefined) {
-      if (inText) add(decode(text));
+      if (inText) add(script === null ? decode(text) : scripted(decode(text), script) ?? decode(text));
       continue;
     }
-    if (name === "t") inText = closing !== "/" && selfClosing !== "/";
+    if (name === "oMath") {
+      if (selfClosing !== "/") inMath = closing === "/" ? Math.max(0, inMath - 1) : inMath + 1;
+      if (inMath === 0) {
+        // An equation that ends with a part still open keeps that part's text.
+        while (math.length > 0) add((math.pop() as MathPart).text);
+        mathPath.length = 0;
+      }
+    } else if (inMath > 0) mathTag(name, attrs, closing !== "/", closing === "/" || selfClosing === "/");
+    if (name === "r") {
+      inRun = closing !== "/" && selfClosing !== "/";
+      script = null;
+    } else if (name === "rPrChange") {
+      if (selfClosing !== "/") formerFormat = closing === "/" ? Math.max(0, formerFormat - 1) : formerFormat + 1;
+    } else if (name === "vertAlign" && inRun && formerFormat === 0 && closing !== "/") {
+      const val = attr(attrs, "val");
+      script = val === "superscript" ? RAISED : val === "subscript" ? LOWERED : null;
+    } else if (name === "sym" && closing !== "/" && deleted === 0) add(symbolText(attr(attrs, "font"), attr(attrs, "char")));
+    // A deleted w:t is written as w:delText, which is never read; a symbol and a form's check box have no such form, so
+    // only the w:del around them says they are gone.
+    else if (name === "checkBox") {
+      if (closing !== "/" && selfClosing !== "/") box = {};
+      else {
+        if (deleted === 0) add(box?.checked ?? box?.preset ?? false ? "☒" : "☐");
+        box = null;
+      }
+    } else if (name === "checked" && box !== null && closing !== "/") box.checked = on(attrs);
+    else if (name === "default" && box !== null && closing !== "/") box.preset = on(attrs);
+    else if (name === "t") inText = closing !== "/" && selfClosing !== "/";
     else if (name === "tab" && closing !== "/") add("\t");
     else if (name === "noBreakHyphen" && closing !== "/") add("-");
     // A tracked deletion keeps its note's reference, though its text (w:delText) is not read; moved text keeps it at both places.
