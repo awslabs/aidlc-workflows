@@ -48,12 +48,19 @@ function run(project: string, tool: string, args: string[]): { status: number | 
     encoding: "utf-8",
     env: env(project),
   });
-  let message = "";
-  try {
-    const parsed = JSON.parse(r.stdout.trim()) as { message?: unknown; error?: unknown };
-    message = String(parsed.message ?? parsed.error ?? "");
-  } catch {
-    message = `${r.stdout}${r.stderr}`;
+  // The orchestrator answers on stdout; the state tool's refusal goes to stderr.
+  let message = `${r.stdout}${r.stderr}`;
+  for (const stream of [r.stdout, r.stderr]) {
+    try {
+      const parsed = JSON.parse(stream.trim()) as { message?: unknown; error?: unknown };
+      const said = parsed.message ?? parsed.error;
+      if (typeof said === "string") {
+        message = said;
+        break;
+      }
+    } catch {
+      // Not a directive on this stream.
+    }
   }
   return { status: r.status, out: `${r.stdout}${r.stderr}`, message };
 }
@@ -140,6 +147,7 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
     // the step would carry escaped quotes into the shell.
     const step = /run `([^`]*--decision-args-file[^`]*)` first/.exec(refused.message)?.[1];
     expect(step, refused.out).toBeDefined();
+    expect(step, "the step as printed, not as JSON spells it").not.toContain('\\"');
     const file = /--decision-args-file (\S+\.json)/.exec(step as string)?.[1] as string;
     expect(JSON.parse(readFileSync(join(project, file), "utf-8"))).toEqual({ args: ["--reason", "costs %PATH%"] });
     // cmd.exe reads the step as printed, from the project, against the tree the
