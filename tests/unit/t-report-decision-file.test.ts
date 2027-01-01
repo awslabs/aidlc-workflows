@@ -9,12 +9,14 @@
 // tool's step for a refused direct call names such a file, which cmd.exe runs.
 import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { NATIVE_FIXTURE_SETUP_TIMEOUT_MS, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { cleanupTestProject, createTestProject, FIXTURES_DIR, seededAuditShard, seededStateFile, seedStateFile } from "../harness/fixtures.ts";
 import { DECISION_FILE_USAGE, parseDecisionFile } from "../../dist/claude/.claude/tools/aidlc-decision-file.ts";
 import { REQUEST_TEXT_DIR } from "../../dist/claude/.claude/tools/aidlc-runtime-paths.ts";
+import { readRequestFileResult } from "../../dist/claude/.claude/tools/aidlc-log.ts";
+import { readRegularFileNoFollowOrThrow, recordFileTargetOrThrow } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 
 setDefaultTimeout(NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
@@ -148,7 +150,39 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
       env: env(project),
       windowsVerbatimArguments: true,
     });
-    const said = `${step}\n${ran.stdout}${ran.stderr}`;
+    let said = `${step}\n${ran.stdout}${ran.stderr}`;
+    if (!ran.stdout.includes('Recorded rejected for "feasibility".')) {
+      // What a Windows failure needs to say: how the arguments reached a
+      // process started the same way, and what the reader says of the file
+      // from here.
+      const probePath = join(project, "probe-args.ts");
+      writeFileSync(probePath, "console.log(JSON.stringify(process.argv.slice(2)));\n", "utf-8");
+      const tail = step.slice(step.indexOf(" report "));
+      const probe = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${process.execPath} ${probePath}${tail}"`], {
+        cwd: project,
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: env(project),
+        windowsVerbatimArguments: true,
+      });
+      const target = join(project, ...file.split("/"));
+      const attempt = (label: string, run: () => unknown): string => {
+        try {
+          return `${label}: ${JSON.stringify(run())}`;
+        } catch (e) {
+          return `${label} threw: ${e instanceof Error ? e.message : String(e)}`;
+        }
+      };
+      said += [
+        "",
+        `argv as received: ${probe.stdout.trim()} ${probe.stderr.trim()}`,
+        attempt("lstat", () => { const s = lstatSync(target); return { size: s.size, nlink: s.nlink, isFile: s.isFile() }; }),
+        attempt("realpath(project)", () => realpathSync(project)),
+        attempt("recordFileTargetOrThrow", () => recordFileTargetOrThrow(project, file)),
+        attempt("readRegularFileNoFollowOrThrow", () => readRegularFileNoFollowOrThrow(target, "probe", 131072).length),
+        attempt("readRequestFileResult", () => { const r = readRequestFileResult(project, file); return "refusal" in r ? r.refusal : r.text.length; }),
+      ].join("\n");
+    }
     expect(ran.status, said).toBe(0);
     expect(ran.stdout, said).toContain('Recorded rejected for "feasibility".');
     expect(readFileSync(seededStateFile(project), "utf-8"), said).toContain("- [R] feasibility");
