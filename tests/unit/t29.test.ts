@@ -64,7 +64,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   AIDLC_SRC,
@@ -111,12 +111,12 @@ interface HookResult {
   out: string;
 }
 
-function runHook(proj: string, json: string): HookResult {
-  const res = spawnSync(BUN, [HOOK], {
+function runHook(proj: string, json: string, hook = HOOK, env: Record<string, string> = {}): HookResult {
+  const res = spawnSync(BUN, [hook], {
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
     input: json,
     encoding: "utf-8",
-    env: { ...process.env, CLAUDE_PROJECT_DIR: proj },
+    env: { ...process.env, CLAUDE_PROJECT_DIR: proj, ...env },
   });
   return { status: res.status ?? -1, out: `${res.stdout ?? ""}${res.stderr ?? ""}` };
 }
@@ -227,6 +227,30 @@ describe("t29 aidlc-sync-workflow-state hook (migrated from t29-hook-sync-status
     // aidlc-record-core.ts).
     const hb = readFileSync(heartbeatPath(p), "utf-8");
     expect(hb).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("8: loads the utility tool only for a task that moves the stage", () => {
+    const p = createTestProject();
+    tempDirs.push(p);
+    // A copy of the tree whose utility tool leaves a file behind when it is loaded.
+    cpSync(AIDLC_SRC, join(p, ".claude"), { recursive: true });
+    const utility = join(p, ".claude", "tools", "aidlc-utility.ts");
+    writeFileSync(utility, `${readFileSync(utility, "utf-8")}\nrequire("node:fs").writeFileSync(process.env.T29_LOADED!, "x");\n`);
+    seedStateFile(p, MID_IDEATION);
+    const loaded = join(p, "utility-loaded");
+    const loads = (toolInput: Record<string, unknown>): boolean => {
+      rmSync(loaded, { force: true });
+      const r = runHook(p, JSON.stringify({ tool_name: "TaskUpdate", tool_input: { taskId: "t1", ...toolInput } }),
+        join(p, ".claude", "hooks", "aidlc-sync-workflow-state.ts"), { T29_LOADED: loaded });
+      expect(r.status, r.out).toBe(0);
+      return existsSync(loaded);
+    };
+    expect(loads({ status: "completed" })).toBe(false);
+    expect(loads({ status: "in_progress" })).toBe(false);
+    expect(loads({ status: "in_progress", activeForm: "Validating jump target" })).toBe(false);
+    expect(stateField(p, "Current Stage")).toBe("feasibility");
+    expect(loads({ status: "in_progress", activeForm: "Running Scope Definition [scope-definition]" })).toBe(true);
+    expect(stateField(p, "Current Stage")).toBe("scope-definition");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });
 
