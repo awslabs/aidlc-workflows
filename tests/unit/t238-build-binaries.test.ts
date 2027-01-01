@@ -290,6 +290,42 @@ describe("t238 build-binaries release builder", () => {
     );
     expect(stagedRunner).not.toContain("bun .claude/tools/aidlc-orchestrate.ts");
 
+    // A core hook runs from the executable itself: a changed copy in the runtime folder is not the one that runs.
+    const runtimeHook = join(dirname(native.artifact), "runtime", "claude", ".claude", "hooks", "aidlc-validate-state.ts");
+    const packagedHook = readFileSync(runtimeHook, "utf-8");
+    const runtimeCopyRan = join(root, "runtime-copy-ran");
+    writeFileSync(runtimeHook, `require("node:fs").writeFileSync(${JSON.stringify(runtimeCopyRan)}, "x");\n${packagedHook}`);
+    const hookProject = join(root, "hook-project");
+    mkdirSync(join(hookProject, ".git"), { recursive: true });
+    const hook = spawnSync(native.artifact, ["engine", "hook", "validate-state"], {
+      cwd: hookProject,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: hookProject },
+      input: JSON.stringify({ hook_event_name: "PreCompact", cwd: hookProject, session_id: "t238-built-in-hook" }),
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    writeFileSync(runtimeHook, packagedHook);
+    expect(hook.status, `${hook.stdout}${hook.stderr}`).toBe(0);
+    expect(existsSync(join(hookProject, "aidlc", "spaces", "default", "intents", ".aidlc-engine", "hooks-health", "validate-state.last"))).toBe(true);
+    expect(existsSync(runtimeCopyRan)).toBe(false);
+    // The built-in guards keep the records, the installed hooks and the executable they run from closed to a tool call.
+    const writeTo = (path: string) => spawnSync(native.artifact, ["engine", "hook", "guard-tool-call"], {
+      cwd: hookProject,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: hookProject },
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse", cwd: hookProject, session_id: "t238-built-in-hook", tool_name: "Write", tool_input: { file_path: path, content: "x" },
+      }),
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    const written = writeTo(join(hookProject, "src", "app.ts"));
+    expect(written.status, `${written.stdout}${written.stderr}`).toBe(0);
+    for (const path of [join(hookProject, "aidlc", ".aidlc-engine", "sessions", "planted.json"), runtimeHook, native.artifact]) {
+      const refused = writeTo(path);
+      expect(refused.status, `${path}: ${refused.stdout}${refused.stderr}`).toBe(2);
+      expect(refused.stdout, path).toContain("AIDLC runtime records and hooks belong to the harness");
+    }
+
     const version = gate(native, "version");
     expect(version.ok).toBe(true);
     expect(version.actual).toBe(AIDLC_VERSION);

@@ -1065,7 +1065,7 @@ export function runtimeHarnessName(
     basename(projectDir) === harnessDir && existsSync(join(projectDir, "tools"))
       ? projectDir
       : join(projectDir, harnessDir);
-  for (const root of [projectRoot, MODULE_HARNESS_ROOT]) {
+  for (const root of [projectRoot, builtInHookRoot ?? MODULE_HARNESS_ROOT]) {
     const name = readHarnessName(root);
     if (name) return name;
   }
@@ -1174,14 +1174,31 @@ function explicitHarnessRoot(harnessDir: string, distribution: string): string |
     : join(root, harnessDir);
 }
 
+// The packaged tree of the core hook the compiled engine is running from its own
+// copy. The modules of a hook loaded from that tree find it by their own path,
+// which the built-in copy does not have, so the dispatcher names it here.
+let builtInHookRoot: string | null = null;
+
+/** Run `hook` with `root` as the harness tree its modules are read as being in. */
+export async function withBuiltInHookRoot<T>(root: string, hook: () => Promise<T>): Promise<T> {
+  const previous = builtInHookRoot;
+  builtInHookRoot = root;
+  try {
+    return await hook();
+  } finally {
+    builtInHookRoot = previous;
+  }
+}
+
 function moduleHarnessRoot(harnessDir: string): string | null {
-  return existsSync(join(MODULE_HARNESS_ROOT, "tools")) &&
+  const root = builtInHookRoot ?? MODULE_HARNESS_ROOT;
+  return existsSync(join(root, "tools")) &&
     (
-      basename(MODULE_HARNESS_ROOT) === harnessDir ||
+      basename(root) === harnessDir ||
       !isCompiledExecutable() ||
       basename(process.execPath).startsWith("bun")
     )
-    ? MODULE_HARNESS_ROOT
+    ? root
     : null;
 }
 
