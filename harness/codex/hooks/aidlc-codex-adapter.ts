@@ -86,6 +86,7 @@ import {
   stateFilePath,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { recordFailedCoreHook } from "../tools/aidlc-hook-failure.ts";
 import { bunLaunchFlags } from "../tools/aidlc-runtime-paths.ts";
 import { patchTargets } from "./review-freeze-command.ts";
 
@@ -479,6 +480,13 @@ if (!bypassReplay) {
 
 // --- Core-hook subprocess plumbing ------------------------------------------
 
+// Codex shows the person nothing of a core hook that fails on its own, and the
+// call goes ahead, so its reason goes where doctor reads it, in the workflow of
+// this chat.
+function noteFailure(hookFile: string, result: { code: number | null; signal?: string; stderr: string }): void {
+  recordFailedCoreHook(projectDir, "Codex", hookFile.replace(/^aidlc-|\.ts$/g, ""), result, payloadSessionId ?? undefined);
+}
+
 function runCore(hookFile: string, input: string): { stdout: string; code: number } {
   // Reuse the exact bun binary running this adapter; the child must not depend on
   // PATH containing bun (the hook environment often lacks the bun install dir).
@@ -500,12 +508,13 @@ function runCore(hookFile: string, input: string): { stdout: string; code: numbe
   const r = Bun.spawnSync(command, {
     stdin: Buffer.from(input, "utf-8"),
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
     cwd: projectDir,
     env: authorityToken
       ? { ...projectEnv, AIDLC_INTERNAL_HUMAN_TURN_TOKEN: authorityToken }
       : projectEnv,
   });
+  noteFailure(hookFile, { code: r.exitCode, signal: r.signalCode, stderr: r.stderr?.toString() ?? "" });
   return { stdout: r.stdout?.toString() ?? "", code: r.exitCode ?? 0 };
 }
 
@@ -539,9 +548,11 @@ function runCoreWithStderr(
       ? { ...projectEnv, AIDLC_INTERNAL_HUMAN_TURN_TOKEN: authorityToken }
       : projectEnv,
   });
+  const stderr = r.stderr?.toString() ?? "";
+  noteFailure(hookFile, { code: r.exitCode, signal: r.signalCode, stderr });
   return {
     stdout: r.stdout?.toString() ?? "",
-    stderr: r.stderr?.toString() ?? "",
+    stderr,
     code: r.exitCode ?? 0,
   };
 }
@@ -556,8 +567,10 @@ async function runCoreHere(
   hookFile: string,
   input: string,
 ): Promise<{ stdout: string; stderr: string; code: number }> {
-  return (await runHookHere(join(HOOKS_DIR, hookFile), input, projectPins)) ??
-    runCoreWithStderr(hookFile, input);
+  const here = await runHookHere(join(HOOKS_DIR, hookFile), input, projectPins);
+  if (here === null) return runCoreWithStderr(hookFile, input);
+  noteFailure(hookFile, here);
+  return here;
 }
 
 // Re-wrap the core context output ({"additionalContext": ...}) into the
