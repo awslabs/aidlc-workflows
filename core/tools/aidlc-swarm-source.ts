@@ -735,7 +735,7 @@ export function requestedUnitSourceStands(
  * The tracked files under those folders that `worktree` changed against
  * `landsFrom`: the commit the Unit started from at the check (unitStartCommit),
  * the Source Commit at a landing. `claims` is the Unit's source manifest: an
- * untracked file it names counts as the Unit's, where other untracked files
+ * untracked file it names by name counts as the Unit's, where other untracked files
  * there are build output. `beforeSourceCommit` is the check's: HEAD is compared
  * too, as the Source Commit will take those folders from it.
  */
@@ -759,7 +759,9 @@ export function sourceBoundaryDroppedTrackedPaths(
     const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--",
       ...SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map((name) => `:(glob)**/${name}/**`)], process.env);
     if (untracked.status !== 0) return failed("Git could not list the worktree's new files", untracked);
-    const claimed = claims === null ? [] : untracked.stdout.split("\0").filter((path) => path !== "" && sourceClaimCovers(`\0${path}`, claims));
+    // Only a file the manifest names counts: a folder entry claims what the
+    // Unit wrote as code, and build output a build writes into it stays out.
+    const claimed = claims === null ? [] : untracked.stdout.split("\0").filter((path) => path !== "" && claims.claims.has(`\0${path}`));
     const own = git(["rev-parse", "--path-format=absolute", "--git-path", "index"], process.env);
     const ownIndex = own.status === 0 ? own.stdout.trim() : "";
     if (ownIndex !== "" && existsSync(ownIndex)) copyFileSync(ownIndex, indexFile);

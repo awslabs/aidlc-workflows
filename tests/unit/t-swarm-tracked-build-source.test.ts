@@ -235,6 +235,10 @@ describe("a way round the check", () => {
 
     claim(["src/alpha.ts"]);
     expect(checked(pd).code).toBe(0);
+
+    // A folder entry claims the Unit's code, not the build output written into it.
+    claim(["src/alpha.ts", "src/alpha/"]);
+    expect(checked(pd).code).toBe(0);
   });
 
   test.skipIf(process.platform === "win32")("a chmod +x alone stops the check where Git keeps the mode, and not where it does not", () => {
