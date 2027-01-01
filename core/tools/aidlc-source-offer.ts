@@ -21,7 +21,7 @@ import {
 import { UNCHECKED_BUILD_LEAD } from "./aidlc-record-core.ts";
 import { inertPath, quoteCommandArgument } from "./aidlc-runtime-paths.ts";
 import { leftOutAmong } from "./aidlc-source-output-tree.ts";
-import { leaveOutCommand, OTHERS, SIZES, type Unread } from "./aidlc-source-words.ts";
+import { leaveOutCommand, OTHERS, SIZES, type Unnamed, type Unread } from "./aidlc-source-words.ts";
 import { readWorkspaceRepos, repoDir } from "./aidlc-workspace-manifest.ts";
 
 const within = (folder: string, path: string): boolean => path === folder || path.startsWith(`${folder}/`);
@@ -289,9 +289,17 @@ function linkOn(root: string, path: string): string | null {
   return null;
 }
 
-/** Which size the project is past, where there is no one folder or file to name for it; null for every other look that failed. */
-export function sizeAlone(unread: UnreadSource | null): string | null {
-  return unread !== null ? null : SIZES[lastWorkspaceSourceFailure()?.code ?? ""]?.said ?? null;
+/**
+ * Where a size is the matter and there is no one folder or file to name for it:
+ * which size, and what the agent does once they named one. Null for every other
+ * look that failed.
+ */
+export function sizeAlone(unread: UnreadSource | null): Unnamed | null {
+  const why = unread !== null ? undefined : SIZES[lastWorkspaceSourceFailure()?.code ?? ""]?.said;
+  return why === undefined ? null : {
+    why,
+    repair: `If the person says that a folder or a file in the project is not their code, run \`${leaveOutCommand("<folder or file>")}\`, then run next.`,
+  };
 }
 
 /** What is said of the path itself: what a yes means, or the other way to mend it. */
@@ -300,8 +308,13 @@ const ifNotTheirs = ({ kind }: UnreadSource): string => kind === "folder" || kin
   : "If it is not your code, I can leave it out, or you can put it right.";
 
 /** The offer where the plan question, their approval or an approved plan needs the files: `lead` says which, `ahead` what else they should know first, `approved` that they have approved it. */
-export function planSourceOffer(lead: string, unread: UnreadSource | null, ahead: string | null, approved = false): string | null {
-  return unread === null ? null : `${lead} ${unread.why}. ${ifNotTheirs(unread)} ${ahead === null ? "" : `${ahead} `}` +
+export function planSourceOffer(
+  lead: string, unread: UnreadSource | null, ahead: string | null, approved = false, alone: Unnamed | null = null,
+): string | null {
+  const found = unread ?? alone;
+  return found === null ? null : `${lead} ${found.why}. ` +
+    `${unread === null ? "If a folder or a file in your project is not your code, tell me which and I'll leave it out." : ifNotTheirs(unread)} ` +
+    (ahead === null ? "" : `${ahead} `) +
     (approved
       ? "If you want it built anyway, say so, and it is built with no check of the project's files."
       : "If you want the plan built anyway, say so, and it is recorded as your approval with no check of the project's files.");
@@ -348,7 +361,7 @@ export function buildOfferOver(projectDir: string): (line: string) => boolean {
 }
 
 /** The offer in doctor's row, which has the reason and the path before it. */
-export function doctorSourceOffer(unread: UnreadSource | null): string | null {
-  return unread === null ? null
+export function doctorSourceOffer(unread: UnreadSource | null, alone: Unnamed | null = null): string | null {
+  return unread === null ? (alone === null ? null : "If a folder or a file in this project is not your code, ask the assistant in chat to leave it out.")
     : `If ${unread.path} is not your code, ask the assistant in chat to leave it out${unread.kind === "link" ? ", or remove the link" : ""}.`;
 }

@@ -212,7 +212,7 @@ import { leftOutInTheirWords, swarmSourceChanged, swarmSourceUnchangedInStage, w
 import { UNCHECKED_BUILD_LEAD } from "./aidlc-record-core.ts";
 import { listingUnderBoundary } from "./aidlc-source-output-tree.ts";
 import { buildSourceOffer, buildStartLine, planSourceOffer, sizeAlone, type UnreadSource, unreadSource } from "./aidlc-source-offer.ts";
-import { offerStep, offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
+import { offerStep, offersToBuildAnyway, PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, type Unnamed, unreadSourceLine, unreadSourceNote, unreadSourceRepair } from "./aidlc-source-words.ts";
 export { PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY } from "./aidlc-source-words.ts";
 import { leadRuleFiles } from "./aidlc-unit-teams.ts";
 import { CHECK_GLOSS } from "./aidlc-guard-fences.ts";
@@ -384,7 +384,7 @@ export interface PlanApprovalRemedy {
   executableNow: boolean;
 }
 
-export function planApprovalUnbindableRemedies(unread: UnreadSource | null, alone: string | null): PlanApprovalRemedy[] {
+export function planApprovalUnbindableRemedies(unread: UnreadSource | null, alone: Unnamed | null): PlanApprovalRemedy[] {
   return [
     { op: "repair-source-boundary", ...unreadSourceRepair(unread, alone) },
     ...(offersToBuildAnyway(unread, alone)
@@ -424,7 +424,7 @@ export class PlanApprovalUnbindableError extends Error {
     super(unreadSourceLine({
       unread,
       alone,
-      offer: planSourceOffer(UNREAD_LEADS[when], unread, unread === null ? null : ahead?.() ?? null, when === "approved"),
+      offer: planSourceOffer(UNREAD_LEADS[when], unread, unread === null && alone === null ? null : ahead?.() ?? null, when === "approved", alone),
       today: `Plan Approval cannot be ${when === "answer" ? "recorded" : "presented"}: the workspace source cannot be ` +
         `bound${workspaceSourceFailureSuffix()}, so ${when === "answer" ? "no receipt was written" : "no challenge was minted"}. ` +
         "Remedies, in order: " +
