@@ -94,6 +94,7 @@
 
 import {
   droppedTrackedPathsMessage, droppedTrackedPathsUnknown, reviewedSourceMoved, sourceBoundaryDroppedTrackedPaths,
+  unitStartCommit,
 } from "./aidlc-swarm-source.ts";
 import { offerStep } from "./aidlc-source-words.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
@@ -508,10 +509,13 @@ function verdictFor(
   // so now, while the worktree can still keep it. Finalize runs this before it
   // writes the Source Commit, so the refusal there is this one too.
   if (converged && confineError === undefined) {
-    const dropped = sourceBoundaryDroppedTrackedPaths(wt);
+    // Against the commit the Unit started from, so a change it committed there
+    // (which would land unreviewed) stops the same way as one it did not.
+    const start = unitStartCommit(projectDir, wt);
+    const dropped = sourceBoundaryDroppedTrackedPaths(wt, start);
     if ("error" in dropped) confineError = droppedTrackedPathsUnknown(wt, dropped.error);
     else if (dropped.paths.length > 0) {
-      confineError = droppedTrackedPathsMessage(wt, dropped.paths, "HEAD", "the check and the review again, then finalize");
+      confineError = droppedTrackedPathsMessage(wt, dropped.paths, start, "the check and the review again, then finalize");
     }
   }
   return {

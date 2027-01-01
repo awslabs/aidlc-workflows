@@ -712,20 +712,24 @@ path beneath it still wins (it is bound, its excluded siblings are not).
 A file HEAD or the worktree's own index tracks under one of the conditional
 names (`build`, `coverage`, `dist`, `logs`, `target`, `tmp`) is the project's
 code, not build output. When a Bolt worktree changed, deleted or added (to its
-index, `git add -f` included) one that no registered path covers and no other
-rule leaves out (AI-DLC's own paths, a registry `exclude`, a .NET or dependency
-output folder, a file excluded by name), `swarm check` refuses, and so does
-`swarm finalize`, which runs it before it writes the Source Commit; `worktree
-merge` refuses the same way for a file that differs from the Source Commit (an
-edit, or a commit, after finalize). A file whose bytes are what Git would check
+index, `git add -f` included) one since the commit the Unit started from (the
+commit its HEAD shares with the project checkout, or the recorded base commit),
+committed or not, and no registered path covers it and no other rule leaves it
+out (AI-DLC's own paths, a registry `exclude`, a .NET or dependency output
+folder, a file excluded by name), `swarm check` refuses, and so does `swarm
+finalize`, which runs it before it writes the Source Commit. A change that is
+not committed would not land; a committed one would land with no review having
+seen it. `worktree merge` refuses the same way for a file that differs from the
+Source Commit (an edit, or a commit, after finalize). A file whose bytes are what Git would check
 out is untouched, whatever a line-ending rule or filter makes of it. The
 refusal names the files, says the call is the person's, and gives both ways
 on: list the folder in the `.aidlc-source-paths.json` at the root of the Unit's
 worktree (`{"version":1,"paths":["src/web/build"]}`; it lands with the Unit, so
-the Unit's source manifest lists it with those files) and run the check, the
-review and finalize again, or leave the files out with `git restore --staged
---worktree` (from the Source Commit at a landing) or, for a new file, `git rm
---cached`. The worktree stays. A bypassed convergence and
+the Unit's source manifest lists it and every file under that folder) and run
+the check, the review and finalize again, or leave the files out with `git
+restore --staged --worktree` (from the start commit for a committed change,
+from the Source Commit at a landing) or, for a new file, `git rm --cached`, and
+at the check commit that where the change was committed. The worktree stays. A bypassed convergence and
 `AIDLC_SKIP_SOURCE_FRESHNESS=1` skip the landing's check, as they skip the
 fingerprint. The boundary and the fingerprint do not change; untracked output
 under those names stays out as before.

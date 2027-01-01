@@ -773,19 +773,21 @@ nowhere removed, a folder that cannot be read made readable. Then run `/aidlc`
 `.aidlc-source-paths.json`, that file itself is what to correct. `/aidlc --doctor` has a "Workspace source boundary binds"
 check that names the failing path and says which of these applies to you.
 
-If a side-by-side Unit stops with "changes to tracked files ... would not land",
-it changed files your repository tracks (or that the Unit added to Git) inside
-a folder named `build`, `coverage`, `dist`, `logs`, `target` or `tmp`. AI-DLC
-leaves those folders out as build output, so it stops rather than land the
-Unit without them; the Unit's worktree and its changes stay. Whether those
-files are your code is your call. If they are, add the folder to the
+If a side-by-side Unit stops with "changes to tracked files ... would not land"
+(or "would land without review"), it changed files your repository tracks (or
+that the Unit added to Git) inside a folder named `build`, `coverage`, `dist`,
+`logs`, `target` or `tmp`. AI-DLC leaves those folders out as build output, so
+it stops rather than land the Unit without them, or land what the Unit
+committed there unreviewed; the Unit's worktree and its changes stay. Whether
+those files are your code is your call. If they are, add the folder to the
 `.aidlc-source-paths.json` at the root of the Unit's worktree, as the message
 shows (for example `{"version":1,"paths":["src/web/build"]}`); the file lands
-with the Unit, so it goes in the Unit's list of changed files too. Then run the
-check and the review again, and finalize. If the change should not land, run
-the command the message gives in the Unit's worktree: `git restore --staged
---worktree` puts a changed file back, and `git rm --cached` takes a new file
-back out of Git and leaves it on disk.
+with the Unit, so it goes in the Unit's list of changed files too, with every
+file under that folder. Then run the check and the review again, and finalize.
+If the change should not land, run the command the message gives in the Unit's
+worktree: `git restore --staged --worktree` puts a changed file back, and `git
+rm --cached` takes a new file back out of Git and leaves it on disk; where the
+Unit had committed the change, commit that too.
 
 A valid Git checkout kept inside the project can share its object store with
 jj, including through a linked worktree. If an older AI-DLC install reports

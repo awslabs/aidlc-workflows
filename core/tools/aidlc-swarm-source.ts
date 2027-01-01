@@ -31,6 +31,7 @@ import {
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
   aidlcOwnedSourceKey,
+  boltWorktreeBaseCommit,
   attemptEventDefinitelyBefore,
   auditBlockField,
   baselineSourceSnapshotMissing,
@@ -722,7 +723,8 @@ export function requestedUnitSourceStands(
 
 // A tracked file under build/, dist/ and the like is the person's code, though
 // the boundary leaves those folders out as build output: a Source Commit keeps
-// HEAD's copy of it, so a Unit's change there would land as nothing. The check
+// HEAD's copy of it, so a Unit's change there would land as nothing, or, once
+// committed, land with no review having seen it. The check
 // (and so finalize, which runs it) and the landing ask the shape the Source
 // Commit is made from and refuse while the worktree can still keep the change.
 // The throwaway index starts from a copy of the worktree's own, as `git status`
@@ -730,8 +732,9 @@ export function requestedUnitSourceStands(
 // with `git add -f` is seen.
 
 /**
- * The tracked files under those folders that would not land from `worktree`:
- * against `landsFrom` (HEAD before finalize, the Source Commit at a landing).
+ * The tracked files under those folders that `worktree` changed against
+ * `landsFrom`: the commit the Unit started from at the check (unitStartCommit),
+ * the Source Commit at a landing.
  */
 export function sourceBoundaryDroppedTrackedPaths(
   worktree: string,
@@ -788,16 +791,34 @@ export function droppedTrackedPathsUnknown(worktree: string, error: string): str
 }
 
 /**
- * One line naming `paths` (ten at most), why they would not land and the two
- * ways on, both the person's call: list the folder in the Unit's worktree's
- * registry (it lands with the Unit), or put the files back as `landsFrom` has
- * them. `rerun` is what runs after a registry change.
+ * The commit a Unit's worktree started from, as the project sees it: prepare's
+ * approval transfer may fast-forward a kept worktree past its recorded base, so
+ * the commit it shares with the project checkout, and the recorded base where
+ * that checkout is not the Unit's repository (as workerRecordEdits reads it).
+ */
+export function unitStartCommit(projectDir: string, worktree: string): string {
+  const projectHead = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "HEAD^{commit}"], { encoding: "utf-8" });
+  const shared = projectHead.status === 0
+    ? spawnSync("git", ["-C", worktree, "merge-base", "HEAD", projectHead.stdout.trim()], { encoding: "utf-8" })
+    : null;
+  return shared?.status === 0 && shared.stdout.trim() !== "" ? shared.stdout.trim() : (boltWorktreeBaseCommit(worktree) ?? "HEAD");
+}
+
+/**
+ * One line naming `paths` (ten at most), what becomes of them and the two ways
+ * on, both the person's call: list the folder in the Unit's worktree's registry
+ * (it lands with the Unit), or put the files back as `landsFrom` has them. At
+ * the check `landsFrom` is the commit the Unit started from: a change there that
+ * is not committed would not land, and a committed one would land unreviewed,
+ * so putting it back is committed too. At a landing it is the Source Commit,
+ * which lands as it is. `rerun` is what runs after a registry change.
  */
 export function droppedTrackedPathsMessage(
   worktree: string,
   paths: readonly string[],
   landsFrom: string,
   rerun: string,
+  atLanding = false,
 ): string {
   const one = paths.length === 1;
   const shown = paths.slice(0, 10).join(", ") + (paths.length > 10 ? ` and ${paths.length - 10} more` : "");
@@ -807,30 +828,39 @@ export function droppedTrackedPathsMessage(
       index < parts.length - 1 && (SOURCE_FINGERPRINT_CONDITIONAL_NAMES as readonly string[]).includes(part));
     return parts.slice(0, at + 1).join("/");
   }))].sort();
-  const atHead = spawnSync("git", ["-C", worktree, "ls-tree", "-r", "-z", "--name-only", landsFrom, "--", ...folders], {
-    encoding: "utf-8", maxBuffer: 512 * 1024 * 1024,
-  });
-  const headHas = new Set(atHead.status === 0 ? atHead.stdout.split("\0") : paths);
-  const command = (git: string, files: readonly string[]): string | null => {
+  const git = (args: string[]) =>
+    spawnSync("git", ["-C", worktree, ...args, "--", ...folders], { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
+  const listed = (run: ReturnType<typeof git>): Set<string> | null =>
+    run.status === 0 ? new Set(run.stdout.split("\0")) : null;
+  const had = listed(git(["ls-tree", "-r", "-z", "--name-only", landsFrom])) ?? new Set(paths);
+  const committed = atLanding || landsFrom === "HEAD"
+    ? new Set<string>()
+    : listed(git(["diff", "--name-only", "-z", "--no-renames", landsFrom, "HEAD"])) ?? new Set<string>();
+  const anyCommitted = paths.some((path) => committed.has(path));
+  const command = (verb: string, files: readonly string[]): string | null => {
     const args = files.map(quoted);
-    return files.length === 0 || args.some((arg) => arg === null) ? null : `${git} -- ${args.join(" ")}`;
+    return files.length === 0 || args.some((arg) => arg === null) ? null : `${verb} -- ${args.join(" ")}`;
   };
-  const back = paths.filter((path) => headHas.has(path));
-  const fresh = paths.filter((path) => !headHas.has(path));
+  const back = paths.filter((path) => had.has(path));
+  const fresh = paths.filter((path) => !had.has(path));
+  const from = atLanding || back.some((path) => committed.has(path)) ? ` --source=${landsFrom}` : "";
   const commands = [
-    command(`git restore${landsFrom === "HEAD" ? "" : ` --source=${landsFrom}`} --staged --worktree`, back),
+    command(`git restore${from} --staged --worktree`, back),
     command("git rm --cached", fresh),
   ].filter((line): line is string => line !== null);
-  const leaveOut = commands.length === (back.length > 0 ? 1 : 0) + (fresh.length > 0 ? 1 : 0)
+  const leaveOut = (commands.length === (back.length > 0 ? 1 : 0) + (fresh.length > 0 ? 1 : 0)
     ? `run ${commands.join(" and ")} there`
-    : "put back the files that would land as they are and take the new ones out of Git (git rm --cached keeps them on disk)";
+    : "put back the files the Unit started with and take the new ones out of Git (git rm --cached keeps them on disk)") +
+    (anyCommitted ? ", then commit that" : "");
+  const fate = paths.every((path) => committed.has(path)) ? "would land without review"
+    : anyCommitted ? "would not land, or where committed would land without review" : "would not land";
   return (
-    `changes to tracked file${one ? "" : "s"} ${shown} would not land: AI-DLC leaves folders named ` +
+    `changes to tracked file${one ? "" : "s"} ${shown} ${fate}: AI-DLC leaves folders named ` +
     `${SOURCE_FINGERPRINT_CONDITIONAL_NAMES.join(", ")} out of the code it reviews and lands, as build output. ` +
     `Whether ${one ? "it is" : "they are"} the project's code is the person's call, so ask them. To keep ` +
     `${one ? "the change" : "the changes"}, add the folder to ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
     `Unit's worktree ${worktree}, for example {"version":1,"paths":${JSON.stringify(folders)}}; it lands with the Unit, ` +
-    `so list it with ${one ? "that file" : "those files"} in the Unit's source manifest, ` +
+    `so list it, and every file under ${folders.length === 1 ? "that folder" : "those folders"}, in the Unit's source manifest, ` +
     `then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. The worktree is kept`
   );
 }

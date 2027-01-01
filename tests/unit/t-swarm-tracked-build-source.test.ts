@@ -5,7 +5,8 @@
 // output. A tracked file under such a folder (src/alpha/build/tool.ts) is the
 // person's code, so a side-by-side Unit's change to it, deletion of it, or new
 // file it added to Git there stops the check (and so finalize) and the landing
-// instead of landing as nothing: the line names the files, the registry entry
+// instead of landing as nothing, and so does one it committed, which would
+// otherwise land with no review having seen it: the line names the files, the registry entry
 // in the Unit's worktree that keeps them and the command that leaves them out,
 // and the worktree stays. Following either way goes on to a landing. Build
 // output Git does not track, and a file only a line-ending rule makes look
@@ -72,8 +73,8 @@ describe("a Unit that changes a tracked file under build/", () => {
     expect(stopped.detail).toContain("the person's call, so ask them");
     expect(stopped.detail).toContain(
       `add the folder to .aidlc-source-paths.json at the root of the Unit's worktree ${child}, ` +
-        'for example {"version":1,"paths":["src/alpha/build"]}; it lands with the Unit, so list it with that file ' +
-        "in the Unit's source manifest, then run the check and the review again, then finalize",
+        'for example {"version":1,"paths":["src/alpha/build"]}; it lands with the Unit, so list it, and every file ' +
+        "under that folder, in the Unit's source manifest, then run the check and the review again, then finalize",
     );
     expect(stopped.detail).toContain(`run git restore --staged --worktree -- ${TOOL} there`);
     expect(readFileSync(join(child, TOOL), "utf-8")).toBe("export const tool = 2;\n");
@@ -154,6 +155,62 @@ describe("a new file the Unit added to Git under build/", () => {
     const stopped = checked(pd);
     expect(stopped.code).toBe(1);
     expect(stopped.detail).toContain(`run git rm --cached -- ${forced} there`);
+  });
+});
+
+describe("a change the Unit committed under build/", () => {
+  test("a committed edit stops the check; putting it back and committing that goes on", () => {
+    const pd = project();
+    const child = started(pd);
+    writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+    git(child, [...ID, "commit", "-qm", "worker: tool", "--", TOOL]);
+
+    const stopped = checked(pd);
+    expect(stopped.code).toBe(1);
+    expect(stopped.detail).toContain(`changes to tracked file ${TOOL} would land without review`);
+    const command = /run (git restore --source=[0-9a-f]{40} --staged --worktree -- \S+) there, then commit that/.exec(stopped.detail ?? "");
+    expect(command, stopped.detail).not.toBeNull();
+
+    git(child, (command as RegExpExecArray)[1].split(" ").slice(1));
+    git(child, [...ID, "commit", "-qm", "worker: leave the tool out"]);
+    reviewAndFinalize(pd);
+    expect(merge(pd).code).toBe(0);
+    expect(landedFiles(pd)).toEqual(["src/alpha.ts"]);
+    expect(readFileSync(join(pd, TOOL), "utf-8")).toBe("export const tool = 1;\n");
+  });
+
+  test("a committed new file stops the check, and the registry in the worktree lands it reviewed", () => {
+    const pd = project();
+    const child = started(pd);
+    const added = "src/alpha/build/new.ts";
+    writeFileSync(join(child, added), "export const fresh = 1;\n");
+    git(child, ["add", "--", added]);
+    git(child, [...ID, "commit", "-qm", "worker: new"]);
+
+    const stopped = checked(pd);
+    expect(stopped.code).toBe(1);
+    expect(stopped.detail).toContain(`changes to tracked file ${added} would land without review`);
+    expect(stopped.detail).toContain(`run git rm --cached -- ${added} there, then commit that`);
+
+    writeFileSync(join(child, ".aidlc-source-paths.json"), JSON.stringify({ version: 1, paths: ["src/alpha/build"] }));
+    reviewAndFinalize(pd, ["src/alpha.ts", TOOL, added, ".aidlc-source-paths.json"]);
+    expect(merge(pd).code).toBe(0);
+    expect(landedFiles(pd)).toContain(added);
+  });
+});
+
+describe("a project that commits its dist/", () => {
+  test("a Unit whose build rewrites it stops the check, with the entry that keeps dist", () => {
+    const pd = project((code) => {
+      mkdirSync(join(code, "dist"), { recursive: true });
+      writeFileSync(join(code, "dist", "index.js"), "console.log(1);\n");
+    });
+    const child = started(pd);
+    writeFileSync(join(child, "dist", "index.js"), "console.log(2);\n");
+    const stopped = checked(pd);
+    expect(stopped.code).toBe(1);
+    expect(stopped.detail).toContain("changes to tracked file dist/index.js would not land");
+    expect(stopped.detail).toContain('for example {"version":1,"paths":["dist"]}');
   });
 });
 

@@ -2029,7 +2029,7 @@ function assertConvergedSourceUnchanged(
       slug,
       `refusing to merge: ${"error" in dropped
         ? droppedTrackedPathsUnknown(wtPath, dropped.error)
-        : droppedTrackedPathsMessage(wtPath, dropped.paths, record.commit, "the check, the review and finalize again, then the merge")}`,
+        : droppedTrackedPathsMessage(wtPath, dropped.paths, record.commit, "the check, the review and finalize again, then the merge", true)}`,
     );
   }
   return record.commit;
