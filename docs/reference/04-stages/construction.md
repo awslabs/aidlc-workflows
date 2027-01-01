@@ -1358,9 +1358,10 @@ The stage's own approval (work without Units, or Units built stage by stage)
 names the review's open findings. Approve takes the Unit on as it is. Request
 Changes sends the person's words to the developer, who changes the Unit's source
 and tests, and a fresh review pass follows. On a Unit-major walk the Unit's
-checkpoint is the approval: its question gives the check's result and not the
-findings, which are in `code-review/reviews/`, and its Request Changes starts
-the Unit again at its first stage.
+checkpoint is the approval: the open findings of all the Unit's reviews are
+named with its question, this stage's whole review is in
+`code-review/reviews/`, and its Request Changes starts the Unit again at its
+first stage.
 
 ### Notes
 

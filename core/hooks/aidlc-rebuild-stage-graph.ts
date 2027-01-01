@@ -47,7 +47,7 @@
 // kept for the reply (a landing settled by hand, a plan closed) is this hook's
 // only after the call that ends the turn in a question (a question the agent
 // logs, one of the engine's own, or a Construction checkpoint's:
-// showReplyLinesWithThisCall); otherwise the
+// showReplyLinesWithThisCall), but for the line a Unit's own box shows; otherwise the
 // gate's box or the Stop hook shows it.
 
 import { LONG_SUBPROCESS_TIMEOUT_MS } from "../tools/aidlc-runtime-budget.ts";
