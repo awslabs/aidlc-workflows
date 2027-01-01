@@ -157,7 +157,8 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
       // from here.
       const probePath = join(project, "probe-args.ts");
       writeFileSync(probePath, "console.log(JSON.stringify(process.argv.slice(2)));\n", "utf-8");
-      const tail = step.slice(step.indexOf(" report "));
+      const line = step as string;
+      const tail = line.slice(line.indexOf(" report "));
       const probe = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"${process.execPath} ${probePath}${tail}"`], {
         cwd: project,
         timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
