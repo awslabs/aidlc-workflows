@@ -320,6 +320,7 @@ import {
 import { chatTookStepHere, reviewStageOf, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import { projectDirArgument } from "./aidlc-recorded-switches.ts";
+import { decisionFileFor } from "./aidlc-decision-file.ts";
 import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
@@ -1476,34 +1477,39 @@ function skippedAfter(pd: string, stage: string): { slug: string; name: string }
 // The step's shell dialect: on Windows the one the conductor's tool runs,
 // which the engine cannot know (stock opencode's cmd.exe, PowerShell or Git
 // Bash), so a value rides the step only in the double quotes every one of them
-// reads alike. A carried value with no such form (a reason with "!" or "$")
-// rides as the <their words> slot, which the agent fills with what the person
-// said, quoted for the shell it runs: no one inline spelling runs in all three.
-// A finding disposition (`<artifact>#R-NN=<reason>`) keeps its selector and
-// slots only the reason, so the report still knows which finding it records.
+// reads alike. When a carried value has no such form (a reason with "!" or
+// "%"), the carried values ride a decision file the step names instead
+// (aidlc-decision-file.ts, `report --decision-args-file`), whole. Where that file
+// cannot be written, such a value rides as the <their words> slot, which the
+// agent fills with what the person said, quoted for the shell it runs; a
+// finding disposition (`<artifact>#R-NN=<reason>`) keeps its selector and
+// slots only the reason.
 const STEP_SHELL: "posix" | "windows" = process.platform === "win32" ? "windows" : "posix";
 const THEIR_WORDS_SLOT = "<their words>";
 const FINDING_FLAGS = new Set(["--accept-finding", "--reject-finding", "--reopen-finding", "--fix-finding"]);
-function portableCarried(carried: readonly string[]): { args: string[]; slotted: boolean } {
+function portableCarried(pd: string, name: readonly string[], carried: readonly string[]): { args: string[]; slotted: boolean } {
   if (STEP_SHELL !== "windows") return { args: [...carried], slotted: false };
   const unportable = (value: string): boolean => quoteCommandArgument(value, "windows", "pasted").startsWith("'");
-  const args: string[] = [];
-  let slotted = false;
+  const pairs: Array<{ flag: string; value?: string }> = [];
   for (let i = 0; i < carried.length; i++) {
     const flag = carried[i];
+    pairs.push(CARRIED_FLAGS.has(flag) || i + 1 >= carried.length ? { flag } : { flag, value: carried[++i] });
+  }
+  if (!pairs.some((pair) => pair.value !== undefined && unportable(pair.value))) return { args: [...carried], slotted: false };
+  const file = decisionFileFor(pd, name, carried);
+  if (file !== null) return { args: ["--decision-args-file", file], slotted: false };
+  const args: string[] = [];
+  for (const { flag, value } of pairs) {
     args.push(flag);
-    if (CARRIED_FLAGS.has(flag) || i + 1 >= carried.length) continue;
-    const value = carried[++i];
+    if (value === undefined) continue;
     if (!unportable(value)) {
       args.push(value);
       continue;
     }
     const selector = FINDING_FLAGS.has(flag) ? /^[^=]*=/.exec(value)?.[0] : undefined;
-    const kept = selector === undefined || unportable(`${selector}${THEIR_WORDS_SLOT}`) ? THEIR_WORDS_SLOT : `${selector}${THEIR_WORDS_SLOT}`;
-    args.push(kept);
-    slotted = true;
+    args.push(selector === undefined || unportable(`${selector}${THEIR_WORDS_SLOT}`) ? THEIR_WORDS_SLOT : `${selector}${THEIR_WORDS_SLOT}`);
   }
-  return { args, slotted };
+  return { args, slotted: true };
 }
 
 function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
@@ -1532,31 +1538,49 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
   }
   const at = rest.indexOf("--unit");
   const rawUnit = at >= 0 ? rest[at + 1] : undefined;
-  const portable = portableCarried(carriedDecisionArgs(rest));
-  const carried = portable.args;
-  const slotNote = portable.slotted ? `what the person said in place of ${THEIR_WORDS_SLOT}` : "";
+  let chat = "";
+  try {
+    chat = resolveInvokingSessionId(pd) ?? "";
+  } catch {
+    // The file is then this project's, not this chat's.
+  }
+  // `given` is what the call carried, read for what it named. How it rides a
+  // report this step prints (as given, in a decision file, or slotted) is
+  // settled per branch (portableCarried), so a step that names no report
+  // writes no file.
+  const given = carriedDecisionArgs(rest);
+  const ride = (args: readonly string[]) => portableCarried(pd, ["decision", stage ?? "", rawUnit ?? "", chat], args);
+  const slotNote = (portable: { slotted: boolean }): string =>
+    portable.slotted ? `what the person said in place of ${THEIR_WORDS_SLOT}` : "";
   if (subcommand === "skip" && isStage && stage !== undefined) {
     if (at < 0) {
       return `${from}If the person asked to skip this stage, run ${step(render(["next", "--skip", stage]))}; if not, run ${next}`;
     }
     if (rawUnit) {
-      const message = carried.indexOf("--message");
+      // Only the message id rides the skip's report, and an id is portable.
+      const message = given.indexOf("--message");
       const skipped = render([
         "report", "--stage", stage, "--unit", rawUnit, "--result", "skipped", "--reason", PERSON_ASKED_SKIP_REASON,
-        ...(message >= 0 ? ["--message", carried[message + 1]] : []),
+        ...(message >= 0 ? ["--message", given[message + 1]] : []),
       ]);
       return `${from}If the person asked to skip this Unit's step, run ${step(skipped)} first. Then run ${next}`;
     }
   }
   let first: { when: string; command: string; fill?: string; after?: string } | null = null;
   if (subcommand === "reject" && isStage && stage !== undefined) {
-    const command = requestChangesReportCommand(pd, stage, rawUnit, carried, STEP_SHELL);
-    if (command.includes(" --change")) {
+    // The report's own Request Changes label is the choice a rejection
+    // records, so a carried --user-input never rides beside it.
+    const own = given.flatMap((arg, i) => arg === "--user-input" || given[i - 1] === "--user-input" ? [] : [arg]);
+    const asGiven = requestChangesReportCommand(pd, stage, rawUnit, own, STEP_SHELL);
+    if (asGiven.includes(" --change")) {
       // The one Unit's own step: it prints what follows it, so no `next` is added after it.
-      return `${from}If the person's reply already asked for changes to this Unit's step, run ${step(command)} and follow ` +
+      return `${from}If the person's reply already asked for changes to this Unit's step, run ${step(asGiven)} and follow ` +
         `the step it prints; if not, run ${next}`;
     }
-    first = { when: "If the person's reply already asked for changes to this stage", command, fill: slotNote && `, with ${slotNote}` };
+    const portable = ride(own);
+    const command = requestChangesReportCommand(pd, stage, rawUnit, portable.args, STEP_SHELL);
+    const note = slotNote(portable);
+    first = { when: "If the person's reply already asked for changes to this stage", command, fill: note && `, with ${note}` };
   } else if (DECISION_REPORTS[subcommand] !== undefined && isStage && stage !== undefined && (at < 0 || rawUnit)) {
     let teamGate: ReturnType<typeof teamUnitGateStatus>;
     try {
@@ -1569,8 +1593,10 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
     // --recovered --person-approves) is that approval's report.
     const approves = subcommand === "approve" || (subcommand === "gate-start" && rest.includes("--person-approves"));
     const { when, args } = approves ? DECISION_REPORTS.approve : DECISION_REPORTS[subcommand];
-    const theirWords = approves && !carried.includes("--user-input");
+    const theirWords = approves && !given.includes("--user-input");
     const userInput = theirWords ? ["--user-input", "<their choice>"] : [];
+    const portable = ride(given);
+    const note = slotNote(portable);
     // An approval that also adds a skipped stage is the gate's own choice with
     // its own route, never a plain approval report.
     const added = approves && !rawUnit ? skippedAfter(pd, stage) : [];
@@ -1582,10 +1608,10 @@ function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []
       "which names the report that records their approval. ").join("");
     first = {
       when,
-      command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
+      command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...portable.args]),
       fill: theirWords
-        ? `, with the option their reply picked (Approve or Accept as-is) in place of <their choice>${slotNote && `, and ${slotNote}`}; their words themselves are already on record`
-        : slotNote && `, with ${slotNote}`,
+        ? `, with the option their reply picked (Approve or Accept as-is) in place of <their choice>${note && `, and ${note}`}; their words themselves are already on record`
+        : note && `, with ${note}`,
       after: addRoutes,
     };
   }

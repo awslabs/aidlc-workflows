@@ -620,6 +620,7 @@ import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgent
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
+import { DECISION_FILE_FLAGS, DECISION_FILE_USAGE, parseDecisionFile } from "./aidlc-decision-file.ts";
 import { LOCK_FOLDER_HELD_STEP_KEY, lockFolderHeldAgentStep } from "./aidlc-lock-line.ts";
 import {
   autonomyGrantedOnRecord,
@@ -3767,7 +3768,15 @@ function withParkedReply(directive: Directive): Directive {
   return directive;
 }
 
+// Whether the report running now recorded its decision: set where the handler
+// has committed it (the state tool returned), read by handleReport to spend
+// the decision file. A `done` from the handler counts too (a committed skip,
+// an idempotent re-report); a refusal, `error` or `print`, leaves the file.
+let reportCommitted = false;
+let lastEmittedKind: Directive["kind"] | null = null;
+
 function emit(requested: Directive): void {
+  lastEmittedKind = requested.kind;
   const directive = withBuiltPlanReviewRoute(withPlanApprovalRoute(requested));
   // A refusal that offers building the plan anyway keeps when it was first
   // shown, so a reply of the person's after it can be told from one before.
@@ -26149,6 +26158,7 @@ const REPORT_FLAGS = [
   "--override-blocking-sensors",
   "--park",
   "--message",
+  "--decision-args-file",
   "--choice",
   "--target",
   "--every-unit",
@@ -28228,6 +28238,48 @@ function linesOfTheLeftStepWait(projectDir: string): void {
 // inside the spawned subcommand(s); the engine itself writes only the lines kept
 // for the person (linesOfTheLeftStepWait).
 function handleReport(args: string[], projectDir: string | undefined): void {
+  const carried = args.includes("--decision-args-file")
+    ? reportArgsWithDecisionFile(args, resolveProjectDir(projectDir))
+    : { args: [...args], spend: () => {} };
+  if (typeof carried === "string") {
+    emit(errorDirective(carried));
+    return;
+  }
+  reportCommitted = false;
+  lastEmittedKind = null;
+  reportWithArgs(carried.args, projectDir);
+  // The file is spent once its decision is recorded; a refused report leaves
+  // it for the corrected re-run.
+  if (reportCommitted || lastEmittedKind === "done") carried.spend();
+}
+
+// The decision file's arguments take the flag's place, as if typed
+// (aidlc-decision-file.ts); a decision flag both on the line and in the file
+// is refused rather than one of them dropped. A string is the refusal.
+function reportArgsWithDecisionFile(
+  args: readonly string[],
+  projectDir: string,
+): { args: string[]; spend(): void } | string {
+  const at = args.indexOf("--decision-args-file");
+  if (at < 0) return { args: [...args], spend: () => {} };
+  const file = args[at + 1];
+  const rest = [...args.slice(0, at), ...args.slice(at + 2)];
+  if (file === undefined || file.startsWith("--")) return DECISION_FILE_USAGE;
+  if (rest.includes("--decision-args-file")) return "Pass --decision-args-file once.";
+  const read = readRequestFileResult(projectDir, file);
+  if ("refusal" in read) {
+    return read.refusal === REQUEST_FILE_USAGE
+      ? DECISION_FILE_USAGE
+      : `AI-DLC could not read the decision file ${file.replaceAll("\\", "/")}. Write it again as {"args": [...]} and run the same report.`;
+  }
+  const fromFile = parseDecisionFile(read.text);
+  if (typeof fromFile === "string") return fromFile;
+  const both = fromFile.find((arg) => DECISION_FILE_FLAGS.includes(arg) && rest.includes(arg));
+  if (both !== undefined) return `Pass ${both} either on the line or in the decision file, not both.`;
+  return { args: [...rest, ...fromFile], spend: read.spend };
+}
+
+function reportWithArgs(args: string[], projectDir: string | undefined): void {
   // A report is a step: it keeps the notes on the files its walks read.
   keepSourceNotes();
   const flags = parseReportFlags(args);
@@ -28835,6 +28887,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
         personsFeedback ||= personsFeedbackFromToolOutput(res.stdout);
         if (subArgs[0] === "gate-start") gateQuestionId = questionIdFromToolOutput(res.stdout) ?? gateQuestionId;
       }
+      reportCommitted = true;
       // A Unit approval where the person also asked to stop for now parks.
       const parked = flags.result === "approved" && flags.park === true &&
           workflowContinues(pd).workflow_continues
@@ -29134,6 +29187,7 @@ function handleReport(args: string[], projectDir: string | undefined): void {
       emit(stateRefusalDirective(`Could not update the approval status for "${slug}"`, `"${slug}"`, detail));
       return;
     }
+    reportCommitted = true;
     // The person's Override opened a late gate of a solo unit-major walk, one
     // the engine settles itself (settleBookkeepingGate): no one is asked to
     // approve it, so the reply is the walk's next step, not the gate's question.

@@ -341,7 +341,9 @@ through normal recovery; do not rewrite receipts or assume a new receipt format.
      explicitly rejects a finding as inapplicable, append
      `--reject-finding '<review-artifact>#R-NN=<exact human reason>'` to the
      rejection command (the rejected report, or a checkpoint's
-     `--action reject`) for each rejected finding. When the human
+     `--action reject`) for each rejected finding; on a report, a reason no
+     shell carries whole goes with the other decision flags in a decision
+     file instead (`stage-protocol.md` Part 0, step 4). When the human
      disagrees that a reviewer-fixed finding is fixed (for example
      `R-03 isn't fixed: <why>`), append
      `--reopen-finding '<review-artifact>#R-03=<why>'`. The review artifact

@@ -29,6 +29,7 @@ import {
   ENGINE_OWNED_STATE_TRANSITIONS,
   MESSAGE_FILL,
   MESSAGE_SLOT,
+  PERSON_ASKED_SKIP_REASON,
   UTILITY_COMMANDS,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { RECORDABLE_PROJECT_BYPASSES } from "../../dist/claude/.claude/tools/aidlc-settings.ts";
@@ -2590,8 +2591,9 @@ describe("t242 state-transition ownership guard", () => {
   });
 
   // On Windows the step's shell may be cmd.exe, PowerShell or Git Bash, and a
-  // carried value rides it only in the double quotes all three read alike.
-  test.skipIf(process.platform !== "win32")("#1593: on Windows a carried value no shell spelling runs in everywhere becomes the <their words> slot", () => {
+  // carried value rides it only in the double quotes all three read alike; the
+  // carried values ride a decision file (#4807) when one of them has no such form.
+  test.skipIf(process.platform !== "win32")("#1593: on Windows a carried value no shell spelling runs in everywhere sends the carried values to a decision file the step names", () => {
     const project = createTestProject();
     projects.push(project);
     seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
@@ -2604,18 +2606,36 @@ describe("t242 state-transition ownership guard", () => {
     );
     const plain = said("reject", "feasibility", "--feedback", "needs the API first", "--message", "7");
     expect(plain).toContain(`--result rejected --user-input "Request Changes" --reason "needs the API first" --message 7`);
-    expect(plain).not.toContain("<their words>");
+    expect(plain).not.toContain("--decision-args-file");
+    const decisionFile = (step: string): { file: string; args: unknown } => {
+      const file = /--decision-args-file (aidlc\/\.aidlc-engine\/request-text\/decision-feasibility[^ `]*\.json)/.exec(step)?.[1];
+      expect(file, step).toBeDefined();
+      return { file: file as string, args: (JSON.parse(readFileSync(join(project, file as string), "utf-8")) as { args: unknown }).args };
+    };
     const shouted = said("reject", "feasibility", "--feedback", "Fix this now!", "--message", "7");
-    expect(shouted).toContain(`--result rejected --user-input "Request Changes" --reason "<their words>" --message 7`);
-    expect(shouted).toContain("first, with what the person said in place of <their words>. Then run");
+    const { file, args } = decisionFile(shouted);
+    expect(shouted).toContain(`--result rejected --user-input "Request Changes" --decision-args-file ${file} --project-dir`);
+    expect(args).toEqual(["--reason", "Fix this now!", "--message", "7"]);
+    expect(shouted).not.toContain("<their words>");
     expect(unfilledSlots(shouted)).toEqual([]);
-    // A finding disposition keeps the finding it names; only the reason is the slot.
+    // Every carried value goes with it, a finding disposition whole.
     const disposed = said("reject", "feasibility", "--reject-finding", "review.md#R-01=costs $5", "--reopen-finding", "review.md#R-02=not fixed", "--message", "7");
-    expect(disposed).toContain(`--reject-finding "review.md#R-01=<their words>" --reopen-finding "review.md#R-02=not fixed" --message 7`);
-    expect(unfilledSlots(disposed)).toEqual([]);
+    expect(decisionFile(disposed).args).toEqual(["--reject-finding", "review.md#R-01=costs $5", "--reopen-finding", "review.md#R-02=not fixed", "--message", "7"]);
+    // A rejection's choice is the report's own Request Changes: a carried one
+    // never goes to the file beside it.
+    const labelled = said("reject", "feasibility", "--user-input", "Reject it", "--feedback", "Fix this now!");
+    expect(decisionFile(labelled).args).toEqual(["--reason", "Fix this now!"]);
+    expect(labelled).toContain(`--user-input "Request Changes" --decision-args-file `);
     const approved = said("approve", "feasibility", "--reason", "costs $5");
-    expect(approved).toContain(`--result approved --user-input "<their choice>" --reason "<their words>"`);
-    expect(approved).toContain("in place of <their choice>, and what the person said in place of <their words>; their words themselves are already on record");
+    expect(approved).toContain(`--result approved --user-input "<their choice>" --decision-args-file ${decisionFile(approved).file}`);
+    expect(approved).toContain("in place of <their choice>; their words themselves are already on record");
+    // A choice that went to the file is not asked for on the line as well, and a
+    // Unit skip's message id, portable itself, still rides its own report.
+    const chosen = said("approve", "feasibility", "--user-input", "Yes!");
+    expect(decisionFile(chosen).args).toEqual(["--user-input", "Yes!"]);
+    expect(chosen).not.toContain("<their choice>");
+    const skipped = said("skip", "feasibility", "--unit", "u1", "--message", "7", "--feedback", "Now!");
+    expect(skipped).toContain(`--result skipped --reason "${PERSON_ASKED_SKIP_REASON}" --message 7`);
   });
 
   test("#1593: every stage still skipped after the gate gets its add route, adjacent to it or not", () => {
