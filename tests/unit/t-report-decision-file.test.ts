@@ -169,8 +169,15 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
       });
     };
     const ran = asCmd("run-step.cmd", step as string);
+    // The engine answers with a JSON directive; its message is what it said.
+    let answer = "";
+    try {
+      answer = String((JSON.parse(ran.stdout.trim()) as { message?: unknown }).message ?? "");
+    } catch {
+      answer = ran.stdout;
+    }
     let said = `${step}\n${ran.stdout}${ran.stderr}`;
-    if (!ran.stdout.includes('Recorded rejected for "feasibility".')) {
+    if (answer !== 'Recorded rejected for "feasibility".') {
       // What a Windows failure needs to say: how the arguments reached a
       // process started the same way, and what the reader says of the file
       // from here.
@@ -198,7 +205,7 @@ describe("t-report-decision-file (#4807) a report's decision rides a file when n
       ].join("\n");
     }
     expect(ran.status, said).toBe(0);
-    expect(ran.stdout, said).toContain('Recorded rejected for "feasibility".');
+    expect(answer, said).toBe('Recorded rejected for "feasibility".');
     expect(readFileSync(seededStateFile(project), "utf-8"), said).toContain("- [R] feasibility");
     expect(readFileSync(seededAuditShard(project), "utf-8")).toContain("costs %PATH%");
     expect(existsSync(join(project, file)), said).toBe(false);
