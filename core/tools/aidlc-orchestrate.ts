@@ -1115,7 +1115,7 @@ import {
   rulesContentEntries,
   type RuleContent,
 } from "./aidlc-steering.ts";
-import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
+import { chatNeedsPersona, noteRulesDelivered, rulesHeldByChat, rulesHeldNote } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
 import { gateOpenPointsLine, isLeftOpenLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
@@ -2990,7 +2990,7 @@ function writePrepared(prepared: PreparedEmission): void {
       preparedRulesDelivery.held,
       preparedRulesDelivery.persona,
     );
-    // The rules went in full, so the memory files changed or the chat is new:
+    // Rule text went out, so the memory files changed or the chat is new:
     // the copy the harness includes read (and Kiro IDE's steering file) gets
     // their text now, so the host's next request carries it too (a no-op when
     // it already does).
@@ -14980,22 +14980,25 @@ function transportRunStage(
     ...new Set(loaded.content.map((entry) => entry.path)),
   ];
   const bundle = `sha256:${sha256(JSON.stringify(loaded.content))}`;
-  // The chat this command runs in already holds this exact text (#2023, see
-  // aidlc-rules-held.ts): the run-stage names the bundle instead of carrying
-  // it. Decided before the directive digest, so a delivery to a chat that holds
-  // the rules and one to a chat that does not are never mixed.
-  const held = loaded.content.length > 0 && chatHoldsRules(
+  // The chat this command runs in already holds this exact text, or that of
+  // some of the files (#2023, #4778, see aidlc-rules-held.ts): the run-stage
+  // names the bundle and carries only the other files. Decided before the
+  // directive digest, which covers the note and so the files it names: a
+  // delivery to a chat that holds them and one to a chat that does not are
+  // never mixed.
+  const heldPaths = new Set(rulesHeldByChat(
     route.codekbCtx.projectDir,
     engineSessionId,
     route.codekbCtx.space,
     directive.rules_in_context,
     bundle,
-  );
-  if (held) {
+  ));
+  const content = loaded.content.filter((entry) => !heldPaths.has(entry.path));
+  if (heldPaths.size > 0) {
     directive.rules_held = bundle;
-    directive.rules_held_note = RULES_HELD_NOTE;
+    directive.rules_held_note = rulesHeldNote([...new Set(content.map((entry) => entry.path))]);
   }
-  const content = held ? [] : loaded.content;
+  const held = heldPaths.size > 0 && content.length === 0;
   preparedRulesDelivery = {
     projectDir: route.codekbCtx.projectDir,
     space: route.codekbCtx.space,

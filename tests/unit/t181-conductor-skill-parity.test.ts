@@ -1312,8 +1312,8 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
   });
 
   // Step 2 is the one owner of how a brief gets the stage's rules, the
-  // `rules_held` case included: there the directive carries only the bundle's
-  // digest, so a paste order cannot be met. Every recipe that dispatches
+  // `rules_held` case included: there the directive carries the bundle's digest
+  // and at most some of its files, so a paste order cannot be met. Every recipe that dispatches
   // defers to step 2 instead of restating a paste order.
   test("step 2 owns brief rule delivery, rules_held included, and every dispatch recipe defers to it", () => {
     const citation = '`stage-protocol.md` § "For subagent stages" step 2';
@@ -1332,7 +1332,7 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       expect(step, path).toContain("`run-stage.rules_content`, or the accumulated `load-steering` parts");
       expect(step, path).toContain("Kiro CLI `resources`");
       expect(step, path).toContain(
-        "When `run-stage` carries `rules_held` instead of `rules_content`, the chat already holds the bundle and the directive does not repeat it: paste nothing for the rules and name `directive.stage_file` in the brief",
+        "When `run-stage` carries `rules_held`, the chat already holds the bundle, or all of it but the files `rules_held_note` names: paste nothing for the rules and name `directive.stage_file` in the brief",
       );
       expect(step, path).not.toMatch(/Paste the accumulated/);
     };
