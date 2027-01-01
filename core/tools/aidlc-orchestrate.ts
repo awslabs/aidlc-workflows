@@ -616,7 +616,7 @@ import {
   isolatedRunWithoutWork,
   type TerminalCommand,
 } from "./aidlc-lib.ts";
-import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
+import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, otherSpaceWithWork, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
 import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
@@ -989,7 +989,7 @@ import {
 } from "./aidlc-state-upgrade.ts";
 import { renderEngineInvocation, sameGuardOperation } from "./aidlc-guard-operation.ts";
 import { claimedCheckoutMovesElsewhere, claimedCheckoutReopens, completedUnits, UNIT_PROGRESS_NOTE } from "./aidlc-unit-landing.ts";
-import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
+import { isHookPreDispatch, JUMP_LINE_TO_CALLER_ENV, namedActiveSpace, pinnedWork, withAuditLock, withWorkPinned } from "./aidlc-locks.ts";
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import { buildOfferOver } from "./aidlc-source-offer.ts";
 import {
@@ -16714,8 +16714,10 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
     // is neither) is the agent's to read, with the noun's verbs and records
     // beside it; the tool never guesses, and the person never reads "Unknown
     // intent" for it.
-    if (command.kind === "switch" && !workspaceRecordExists(resolveProjectDir(projectDir), command.noun, command.name)) {
-      emit(printDirective(unknownWorkspaceWordStep(resolveProjectDir(projectDir), command)));
+    const pd = resolveProjectDir(projectDir);
+    if (command.kind === "switch" && !workspaceRecordExists(pd, command.noun, command.name) &&
+      (command.noun !== "intent" || otherSpaceWithWork(pd, command.name, engineSelection(pd).space) === null)) {
+      emit(printDirective(unknownWorkspaceWordStep(pd, command)));
       return;
     }
     if (command.kind === "delete") {
@@ -29737,6 +29739,12 @@ function handleTeamBoard(
   if (parsed.kind === "error") throw new Error(parsed.message);
   const explicitSpace = parsed.space;
   const defaultSelection = resolveWorkflowSelection(pd);
+  // Before a clone's first chat no cursor names its space: every reading of the
+  // board is then the work its selection found, not the default space's.
+  if (defaultSelection.intent !== null && pinnedWork() === null && namedActiveSpace(pd) === null) {
+    withWorkPinned({ space: defaultSelection.space, intent: defaultSelection.intent }, () => handleTeamBoard(args, projectDir));
+    return;
+  }
   const selectedSpace = explicitSpace ?? defaultSelection.space;
   const selectedIntent = parsed.intent;
   let stateContent: string;

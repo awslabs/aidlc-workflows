@@ -518,6 +518,7 @@ import {
   isScopeName,
   scopeArg,
   stateFilePath,
+  stateFilePathForSelection,
   commandAtPersonsTerminal,
   clearSessionIntentUuid,
   sourceBaselineAuditFields,
@@ -615,6 +616,7 @@ import {
   chatTookStep,
   readListedIntents,
   RECORD_ENTRY_FILE,
+  otherSpaceWithWork,
   relativeRecordDirForSelection,
   UNIT_SCOPE_FILE,
   worktreesDir,
@@ -693,7 +695,7 @@ import {
   workspaceEngineFile,
 } from "./aidlc-runtime-paths.ts";
 import { KIRO_REPLY_TEE_ENV } from "./aidlc-kiro-ide-terminal.ts";
-import { ENGINE_DIR, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
+import { ENGINE_DIR, READ_ONLY_COMMAND_ENV, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
@@ -2280,16 +2282,22 @@ export function workHereRows(projectDir: string, space: string): string[] {
 
 // The work here while none is selected in this conversation (a teammate's
 // clone, a chat that has not joined it): each piece by name and where it
-// stands, then the two ways on. Null when no record is here.
+// stands, under a heading for each space that has some, the chat's own first,
+// then the two ways on. The archived line is about the chat's own space, the
+// one its command lists. Null when no record is here.
 function workHereStatus(projectDir: string, space: string): string | null {
-  const present = listIntents(projectDir, space, null).filter((intent) => intent.dirName !== null);
-  const rows = workHereRows(projectDir, space);
-  if (rows.length === 0) return null;
-  const archived = present.length - rows.length;
+  const lists = [space, ...listSpaces(projectDir).map(({ name }) => name).filter((name) => name !== space)]
+    .map((name) => ({ name, rows: workHereRows(projectDir, name) })).filter(({ rows }) => rows.length > 0);
+  if (lists.length === 0) return null;
   const entry = entrySkillInvocation();
-  return `No work is selected in this conversation. Work in this project${space === DEFAULT_SPACE ? "" : ` (space "${space}")`}:\n` +
-    rows.map((row) => `  ${row}\n`).join("") +
-    (archived > 0 ? `  (${archived} archived; ${entry} intent list --all shows ${archived === 1 ? "it" : "them"})\n` : "") +
+  const list = ({ name, rows }: { name: string; rows: string[] }): string => {
+    const archived = name !== space ? 0
+      : listIntents(projectDir, name, null).filter((intent) => intent.dirName !== null).length - rows.length;
+    return `Work in this project${name === DEFAULT_SPACE && name === space && lists.length === 1 ? "" : ` (space "${name}")`}:\n` +
+      rows.map((row) => `  ${row}\n`).join("") +
+      (archived > 0 ? `  (${archived} archived; ${entry} intent list --all shows ${archived === 1 ? "it" : "them"})\n` : "");
+  };
+  return `No work is selected in this conversation. ${lists.map(list).join("")}` +
     `\nTo carry on with one, or go back to one of its stages: ${entry} intent <record>\n` +
     `To start new work: ${entry} "build the auth service"\n`;
 }
@@ -2327,10 +2335,7 @@ async function handleStatus(projectDir: string, flags: Record<string, string>): 
     space: flags.space,
     intent: flags.intent,
   });
-  const sp =
-    selection.intent === null
-      ? join(intentsDir(projectDir, selection.space), "aidlc-state.md")
-      : stateFilePath(projectDir, selection.intent, selection.space);
+  const sp = stateFilePathForSelection(projectDir, selection);
   if (!existsSync(sp)) {
     process.stdout.write(
       (selection.intent === null ? workHereStatus(projectDir, selection.space) : null) ??
@@ -10180,7 +10185,7 @@ function handleIntent(
     return;
   }
   const selection = resolveWorkflowSelection(projectDir);
-  const space = selection.space;
+  const space = otherSpaceWithWork(projectDir, target, selection.space) ?? selection.space;
   const intents = listIntents(projectDir, space, selection.intent);
   const match = resolveIntentByName(intents, target, space);
   // Refuse before moving the cursor: a name the session binding cannot carry
@@ -10190,6 +10195,11 @@ function handleIntent(
       "That record directory cannot be selected: its name has a surrounding space, a control character, or a path separator. " +
         "Rename the directory (and its entry in intents.json), then select it again.",
     );
+  }
+  // The work is in another space: the chat goes there, as `space <name>` takes it.
+  if (space !== selection.space) {
+    setActiveSpaceCursor(projectDir, space);
+    refreshActiveMemory(projectDir, space);
   }
   setActiveIntentCursor(projectDir, match.dirName, space);
   // The selected work gets the engine mark new work gets from `intent create`,
@@ -10242,15 +10252,17 @@ function handleIntent(
   }
   // What the person sees after picking or switching: the work they are on now,
   // by the name they know it by.
-  const where = space === DEFAULT_SPACE ? "" : ` in space \`${space}\``;
+  const where = space === DEFAULT_SPACE && space === selection.space ? "" : ` in space \`${space}\``;
   // The way back, when this chat was on another record: by the name they know
   // it by, or its record dir when two records share the slug.
+  const there = space === selection.space ? intents : listIntents(projectDir, selection.space, selection.intent);
   const prior = selection.intent && selection.intent !== match.dirName
-    ? intents.find((i) => i.dirName === selection.intent)
+    ? there.find((i) => i.dirName === selection.intent)
     : undefined;
   const priorName = prior === undefined
     ? null
-    : intents.filter((i) => i.slug === prior.slug && i.dirName !== null).length > 1 ? prior.dirName : intentDisplayLabel(prior);
+    : space !== selection.space || intents.filter((i) => i.slug === prior.slug && i.dirName !== null).length > 1
+      ? prior.dirName : intentDisplayLabel(prior);
   const back = priorName === null ? "" : ` You were on \`${priorName}\`: \`${entrySkillInvocation()} intent ${priorName}\` goes back.`;
   process.stdout.write(`Now working on \`${intentDisplayLabel(match)}\`${where}.${back}\n`);
   if (kept.length > 0) process.stdout.write(`${kept.join("\n")}\n`);
@@ -16869,6 +16881,7 @@ export async function main(argv: string[]): Promise<void> {
   }
   const { positional, flags, bareFlags, blankFlags } = parseArgs(rawArgs);
   const subcommand = positional[0];
+  if (subcommand === "status") process.env[READ_ONLY_COMMAND_ENV] = "1";
   const isIntentCreate =
     subcommand === "intent-create" ||
     subcommand === "init" ||

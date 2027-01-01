@@ -569,6 +569,7 @@ import {
   refuseEngineObserverWrite,
   releaseAuditLock,
   releaseCanonicalOwnerStampedLock,
+  spaceHoldingTheWork,
   spaceRecordRoot,
   withAuditLock,
   workspaceRoot,
@@ -5474,12 +5475,11 @@ export function workflowDisplayName(space: string, intent: { dirName?: unknown; 
   }`;
 }
 
-// Materialize the active-space cursor without overwriting a concurrent explicit
-// switch. A clone does not carry this gitignored file, so SessionStart and any
-// active-intent write recreate the resolved pointer on first use. The exclusive
-// create never replaces a cursor a space switch already wrote.
+// A clone does not carry the gitignored space cursor: SessionStart and any
+// active-intent write create it, naming the space every reading of the work
+// here resolves. Never over a cursor a space switch already wrote.
 export function ensureActiveSpaceCursor(projectDir: string): void {
-  const space = activeSpace(projectDir);
+  const space = spaceHoldingTheWork(projectDir);
   const root = workspaceRoot(projectDir);
   try {
     mkdirSync(root, { recursive: true });

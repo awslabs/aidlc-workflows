@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, isReadOnlyCommand, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceHoldingTheWork, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -532,6 +532,17 @@ export function listIntents(
     });
   }
   return infos;
+}
+
+// The one other space whose work `target` names, by record dir or slug, when
+// `space` has no such work: what `intent <name>` switches to from a chat in
+// another space. Null when `space` has it, and with none or several others.
+export function otherSpaceWithWork(projectDir: string, target: string, space: string): string | null {
+  const has = (name: string): boolean =>
+    listIntents(projectDir, name, null).some((intent) => intent.dirName !== null && (intent.dirName === target || intent.slug === target));
+  if (has(space)) return null;
+  const others = listSpaces(projectDir).filter(({ name }) => name !== space && has(name));
+  return others.length === 1 ? others[0].name : null;
 }
 //
 // A conversation (one Claude Code `session_id`) works ONE intent at a time, but
@@ -1527,7 +1538,10 @@ export function resolveChat(
   const chatId = helperSessionRoot(projectDir, id) ?? id;
   const existing = readSessionBinding(projectDir, chatId);
   const bind = options.bind ?? false;
-  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, bind) ?? existing };
+  // A command that only reports answers as first contact settles the chat, and
+  // leaves the settling to the chat's next step: it writes no binding.
+  const write = bind && !isReadOnlyCommand();
+  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, write) ?? existing };
   // Read-only: the chat keeps whatever the shared selection names, as before.
   if (!bind) return { chatId, binding: null };
   // A worker's own worktree already names the work it was prepared for, and
@@ -1545,10 +1559,10 @@ export function resolveChat(
       binding: { space: delegated.space, intent: delegated.intent, boundAt: isoTimestamp(), source: "worktree" },
     };
   }
-  const space = activeSpace(projectDir);
+  const space = spaceHoldingTheWork(projectDir);
   const resolved: WorkflowSelection = { space, intent: activeIntent(projectDir, space), sessionId: chatId, binding: null };
   const contact = classifyFirstContact(projectDir, resolved);
-  writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
+  if (write) writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
   // A record the binding cannot carry, or a write that failed, still answers
   // what the chat is on for this process.
   const binding = readSessionBinding(projectDir, chatId) ??
@@ -1861,7 +1875,7 @@ export function resolveWorkflowSelection(
     : null;
   const sessionId = chat?.chatId ?? null;
   const binding = chat?.binding ?? null;
-  const space = options.space ?? binding?.space ?? activeSpace(projectDir);
+  const space = options.space ?? binding?.space ?? spaceHoldingTheWork(projectDir);
   let intent: string | null;
   if (options.intent !== undefined) {
     intent = options.intent;
