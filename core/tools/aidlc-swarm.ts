@@ -511,7 +511,7 @@ function verdictFor(
   if (converged && confineError === undefined) {
     // Against the commit the Unit started from, so a change it committed there
     // (which would land unreviewed) stops the same way as one it did not.
-    const start = unitStartCommit(projectDir, wt);
+    const start = unitStartCommit(projectDir, wt, unitLandingBranch(projectDir, unit));
     const stage = getField(childState || parentState, "Current Stage")?.trim() ?? "";
     const manifest = stage === "" ? null : readUnitSourceManifest(wt, stage, unit, { worktreeRelative: true });
     const dropped = sourceBoundaryDroppedTrackedPaths(wt, start,
@@ -3808,6 +3808,14 @@ function currentSwarmAttempt(projectDir: string): SwarmAttemptStamp | null {
 // checkout when prepare started it, from the newest SWARM_STARTED row naming
 // the Unit in this batch. Null for a row that names none (a detached checkout,
 // or an earlier release).
+// The branch the Unit lands on, as the latest prepare that started it recorded.
+function unitLandingBranch(projectDir: string, unit: string): string | null {
+  const started = readAuditShardEvents(projectDir).filter((row) => row.event === "SWARM_STARTED" &&
+    splitCsv(auditBlockField(row.block, "Unit names") ?? "").includes(unit));
+  const latest = latestResumeRow(started) ?? started.at(-1) ?? null;
+  return latest === null ? null : auditBlockField(latest.block, "Landing branch");
+}
+
 function preparedLandingBranch(rows: readonly AuditShardEvent[], batch: string, unit: string): string | null {
   const started = latestResumeRow(rows.filter((row) => row.event === "SWARM_STARTED" &&
     auditBlockField(row.block, "Batch number") === batch &&

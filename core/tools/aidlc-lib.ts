@@ -22175,6 +22175,8 @@ export function shapeSourceSnapshotIndex(
   // Untracked files there that count as the Unit's (its source manifest names
   // them); false where the index is a commit's, so every added file counts.
   claimedUntracked: readonly string[] | false = [],
+  // False where only droppedTrackedPaths is wanted: the index is left as it is.
+  shapesIndex = true,
 ): SourceSnapshotIndexShape | null {
   const hasWorktreeContext = existsSync(
     join(repoDir, ".aidlc", "worktree-meta.json"),
@@ -22214,8 +22216,9 @@ export function shapeSourceSnapshotIndex(
     listed(["diff", "--cached", "--name-only", "--no-renames", `--diff-filter=${filter}`, landsFrom], specs);
   const conditional = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "MDT");
   const added = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "A");
+  // An untracked Git repository is listed as `dir/`, where `add -A` stages `dir`.
   const untracked = claimedUntracked === false ? [] : listed(["ls-files", "--others", "--exclude-standard"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
-    Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")));
+    Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")))?.map((path) => path.replace(/\/$/, "")) ?? null;
   const otherwise = changed(staticExcluded.filter((spec) => !SOURCE_FINGERPRINT_CONDITIONAL_GLOBS.includes(spec)), "ADMT");
   if (conditional === null || added === null || untracked === null || otherwise === null) return null;
   const output = new Set(untracked.filter((path) => !(claimedUntracked || []).includes(path)));
@@ -22224,6 +22227,9 @@ export function shapeSourceSnapshotIndex(
   const droppedTrackedPaths = [...conditional, ...added.filter((path) => !output.has(path))].sort().filter((path) =>
     !ruled.has(path) && !sourceFingerprintHardExcludedFile(basename(path)) &&
     ![...outputs, ...sourceIdentity.registeredSnapshotPaths].some((entry) => path === entry || path.startsWith(`${entry}/`)));
+  if (!shapesIndex) {
+    return { externalSymlinkPaths: sourceIdentity.externalSymlinkPaths, includedRegularPaths: new Set(sourceIdentity.includedRegularPaths), droppedTrackedPaths };
+  }
   if (staticExcluded.length > 0) {
     const restored = spawnSync(
       "git",

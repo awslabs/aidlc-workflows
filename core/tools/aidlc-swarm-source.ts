@@ -78,6 +78,7 @@ import {
   unitSkippedUnits,
   usesStageLevelPerUnitArtifacts,
   withRepoBaselineAdditions,
+  workspaceSourceFailureSuffix,
   writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
 import { getField, readStateFile } from "./aidlc-record-core.ts";
@@ -731,13 +732,16 @@ export function requestedUnitSourceStands(
 // would: a file nobody touched is not hashed again, and a file the Unit added
 // with `git add -f` is seen.
 
+const CONDITIONAL_PATHSPECS = SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map((name) => `:(glob)**/${name}/**`);
+const GIT_BUFFER = 512 * 1024 * 1024;
+
 /**
  * The tracked files under those folders that `worktree` changed against
  * `landsFrom`: the commit the Unit started from at the check (unitStartCommit),
  * the Source Commit at a landing. `claims` is the Unit's source manifest: an
- * untracked file it names by name counts as the Unit's, where other untracked files
- * there are build output. `beforeSourceCommit` is the check's: HEAD is compared
- * too, as the Source Commit will take those folders from it.
+ * untracked file it names by name counts as the Unit's, where other untracked
+ * files there are build output. `beforeSourceCommit` is the check's: HEAD is
+ * compared too, as the Source Commit will take those folders from it.
  */
 export function sourceBoundaryDroppedTrackedPaths(
   worktree: string,
@@ -747,21 +751,23 @@ export function sourceBoundaryDroppedTrackedPaths(
 ): { paths: string[] } | { error: string } {
   const indexFile = join(tmpdir(), `aidlc-source-dropped-${process.pid}-${randomUUID().slice(0, 8)}`);
   const env = { ...process.env, GIT_INDEX_FILE: indexFile };
-  const git = (args: string[], gitEnv: NodeJS.ProcessEnv = env) =>
-    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
+  const git = (args: string[], gitEnv: NodeJS.ProcessEnv = env, input?: string) =>
+    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, encoding: "utf-8", maxBuffer: GIT_BUFFER, input });
   const failed = (step: string, run: ReturnType<typeof git>) =>
     ({ error: `${step}: ${(run.stderr || run.stdout || `exit ${run.status}`).trim().split("\n")[0]}` });
   const shaped = (claimedUntracked: readonly string[] | false) => {
-    const shape = shapeSourceSnapshotIndex(worktree, indexFile, true, null, landsFrom, claimedUntracked);
-    return shape === null ? { error: "the worktree's code could not be read the way a landing reads it" } : { paths: shape.droppedTrackedPaths };
+    const shape = shapeSourceSnapshotIndex(worktree, indexFile, true, null, landsFrom, claimedUntracked, false);
+    return shape === null
+      ? { error: `the worktree's code could not be read the way a landing reads it${workspaceSourceFailureSuffix()}` }
+      : { paths: shape.droppedTrackedPaths };
   };
   try {
-    const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--",
-      ...SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map((name) => `:(glob)**/${name}/**`)], process.env);
+    const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--", ...CONDITIONAL_PATHSPECS], process.env);
     if (untracked.status !== 0) return failed("Git could not list the worktree's new files", untracked);
     // Only a file the manifest names counts: a folder entry claims what the
     // Unit wrote as code, and build output a build writes into it stays out.
-    const claimed = claims === null ? [] : untracked.stdout.split("\0").filter((path) => path !== "" && claims.claims.has(`\0${path}`));
+    const claimed = claims === null ? [] : untracked.stdout.split("\0")
+      .filter((path) => path !== "" && claims.claims.has(`\0${path}`));
     const own = git(["rev-parse", "--path-format=absolute", "--git-path", "index"], process.env);
     const ownIndex = own.status === 0 ? own.stdout.trim() : "";
     if (ownIndex !== "" && existsSync(ownIndex)) copyFileSync(ownIndex, indexFile);
@@ -769,13 +775,36 @@ export function sourceBoundaryDroppedTrackedPaths(
       const seeded = git(["read-tree", "HEAD"]);
       if (seeded.status !== 0) return failed("Git could not read the worktree's HEAD", seeded);
     }
-    const staged = git(["add", "-A"]);
-    if (staged.status !== 0) return failed("Git could not read the worktree's files", staged);
+    // assume-unchanged, or skip-worktree over a file that is on disk, would
+    // hide an edit from `add -A`, and the Source Commit, read from HEAD, keeps
+    // neither bit. A skip-worktree file a sparse checkout left off disk stays.
+    const flags = git(["ls-files", "-v", "-z", "--", ...CONDITIONAL_PATHSPECS]);
+    if (flags.status !== 0) return failed("Git could not read the worktree's index", flags);
+    const entries = flags.stdout.split("\0").filter((entry) => entry.length > 2);
+    // With --stdin Git applies only the last such option, so one run each.
+    for (const [option, hides] of [
+      ["--no-assume-unchanged", (tag: string) => /[a-z]/.test(tag)],
+      ["--no-skip-worktree", (tag: string) => tag.toUpperCase() === "S"],
+    ] as const) {
+      const hidden = entries.filter((entry) => hides(entry[0]) &&
+        (option === "--no-assume-unchanged" || existsSync(join(worktree, entry.slice(2))))).map((entry) => entry.slice(2));
+      if (hidden.length === 0) continue;
+      const shown = git(["update-index", option, "-z", "--stdin"], env, hidden.map((path) => `${path}\0`).join(""));
+      if (shown.status !== 0) return failed("Git could not read the worktree's index", shown);
+    }
+    // Only those folders matter here: the rest of the worktree is the review's.
+    // `add` refuses a pathspec nothing matches, so only the names there are.
+    const there = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...CONDITIONAL_PATHSPECS]);
+    if (there.status !== 0) return failed("Git could not list the worktree's files", there);
+    const present = CONDITIONAL_PATHSPECS.filter((_, at) => there.stdout.split("\0").some((path) =>
+      `/${path}`.includes(`/${SOURCE_FINGERPRINT_CONDITIONAL_NAMES[at]}/`)));
+    const staged = present.length === 0 ? null : git(["add", "-A", "--", ...present]);
+    if (staged && staged.status !== 0) return failed("Git could not read the worktree's files", staged);
     const inWorktree = shaped(claimed);
     if ("error" in inWorktree) return inWorktree;
-    // A file whose bytes and mode are what Git would check out from `landsFrom`
-    // is untouched, even where a line-ending rule or a filter hashes it otherwise.
-    const paths = new Set(inWorktree.paths.filter((path) => !checksOutAs(worktree, landsFrom, path)));
+    const untouched = checkOutAs(worktree, landsFrom, inWorktree.paths);
+    if ("error" in untouched) return untouched;
+    const paths = new Set(inWorktree.paths.filter((path) => !untouched.paths.has(path)));
     if (beforeSourceCommit && landsFrom !== "HEAD") {
       // The Source Commit finalize makes takes these folders from HEAD, so what
       // the Unit committed there counts even where the worktree was put back. A
@@ -794,58 +823,105 @@ export function sourceBoundaryDroppedTrackedPaths(
   }
 }
 
-function checksOutAs(worktree: string, commit: string, path: string): boolean {
-  let bytes: Buffer;
-  let executable: boolean;
-  try {
-    const stat = lstatSync(join(worktree, path));
-    if (!stat.isFile()) return false;
-    executable = (stat.mode & 0o111) !== 0;
-    bytes = readFileSync(join(worktree, path));
-  } catch {
-    return false;
+/**
+ * Of `paths`, the files whose bytes and mode on disk are what Git would check
+ * out from `commit`, though a line-ending rule or a filter hashes them
+ * otherwise. Only a path some conversion applies to can be one, and those are
+ * checked out together into a throwaway folder, the person's filters and all.
+ */
+function checkOutAs(worktree: string, commit: string, paths: readonly string[]): { paths: Set<string> } | { error: string } {
+  const untouched = new Set<string>();
+  if (paths.length === 0) return { paths: untouched };
+  const git = (args: string[], input?: string, gitEnv: NodeJS.ProcessEnv = process.env) =>
+    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, maxBuffer: GIT_BUFFER, input });
+  const setting = (key: string) => git(["config", "--type=bool", key]).stdout.toString().trim();
+  const autocrlf = git(["config", "core.autocrlf"]).stdout.toString().trim().toLowerCase();
+  const converts = autocrlf === "true" || autocrlf === "input";
+  const attributes = git(["check-attr", "-z", "--stdin", "text", "eol", "filter", "ident", "working-tree-encoding"],
+    paths.map((path) => `${path}\0`).join(""));
+  if (attributes.status !== 0) return { error: `Git could not read the worktree's attributes: ${attributes.stderr.toString().trim()}` };
+  const converted = new Set<string>();
+  const fields = attributes.stdout.toString().split("\0");
+  for (let at = 0; at + 2 < fields.length; at += 3) {
+    const [path, value] = [fields[at], fields[at + 2]];
+    if (converts || (value !== "unspecified" && value !== "unset")) converted.add(path);
   }
-  const git = (args: string[]) => spawnSync("git", ["-C", worktree, ...args], { maxBuffer: 512 * 1024 * 1024 });
-  const checkedOut = git(["cat-file", "--filters", `${commit}:${path}`]);
-  if (checkedOut.status !== 0 || Buffer.compare(checkedOut.stdout, bytes) !== 0) return false;
-  // Where Git keeps the executable bit (core.fileMode, off on Windows), a
-  // chmod alone is a change too.
-  const fileMode = git(["config", "--type=bool", "core.fileMode"]).stdout.toString().trim() !== "false";
-  if (!fileMode) return true;
-  const entry = git(["ls-tree", commit, "--", path]).stdout.toString();
-  return entry.startsWith("100755 ") === executable;
+  const candidates = paths.filter((path) => converted.has(path) && lstatSync(join(worktree, path), { throwIfNoEntry: false })?.isFile());
+  if (candidates.length === 0) return { paths: untouched };
+  // Windows keeps no executable bit, whatever core.fileMode says.
+  const fileMode = process.platform !== "win32" && setting("core.fileMode") !== "false";
+  const out = join(tmpdir(), `aidlc-source-checkout-${process.pid}-${randomUUID().slice(0, 8)}`);
+  const indexFile = `${out}.index`;
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  try {
+    if (git(["read-tree", commit], undefined, env).status !== 0) return { paths: untouched };
+    const entries = git(["ls-files", "-s", "-z"], undefined, env).stdout.toString().split("\0");
+    const modes = new Map(entries.filter(Boolean).map((entry) => [entry.slice(entry.indexOf("\t") + 1), entry.slice(0, 6)]));
+    const present = candidates.filter((path) => modes.get(path)?.startsWith("100"));
+    const written = git(["checkout-index", "-z", "--stdin", `--prefix=${out}/`], present.map((path) => `${path}\0`).join(""), env);
+    if (written.status !== 0) return { paths: untouched };
+    for (const path of present) {
+      try {
+        if (Buffer.compare(readFileSync(join(out, path)), readFileSync(join(worktree, path))) !== 0) continue;
+        const executable = (lstatSync(join(worktree, path)).mode & 0o111) !== 0;
+        if (!fileMode || (modes.get(path) === "100755") === executable) untouched.add(path);
+      } catch { /* Not checked out, so not shown untouched. */ }
+    }
+    return { paths: untouched };
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+    rmSync(indexFile, { force: true });
+  }
 }
 
 /** The line a refused check or landing says when that comparison itself failed. */
 export function droppedTrackedPathsUnknown(worktree: string, error: string): string {
   return (
     `could not check whether the Unit's changes under build/, dist/ and the like would land (${error}). ` +
-    `The worktree ${worktree} is kept as it is; fix what Git reports there, then run this again`
+    `The worktree ${worktree} is kept as it is; put right what that names, then run this again`
   );
 }
 
 /**
- * The commit a Unit's worktree started from, as the project sees it: prepare's
- * approval transfer may fast-forward a kept worktree past its recorded base, so
- * the commit it shares with the project checkout, and the recorded base where
- * that checkout is not the Unit's repository (as workerRecordEdits reads it).
+ * The commit a Unit's worktree started from: the base prepare recorded, or,
+ * where the worktree has since taken in more of the branch it lands on
+ * (prepare's approval transfer may fast-forward a kept worktree; the Unit may
+ * merge it in), the commit it shares with that branch. Never the project
+ * checkout's HEAD as such: the person may have another branch checked out.
  */
-export function unitStartCommit(projectDir: string, worktree: string): string {
-  const projectHead = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "HEAD^{commit}"], { encoding: "utf-8" });
-  const shared = projectHead.status === 0
-    ? spawnSync("git", ["-C", worktree, "merge-base", "HEAD", projectHead.stdout.trim()], { encoding: "utf-8" })
-    : null;
-  return shared?.status === 0 && shared.stdout.trim() !== "" ? shared.stdout.trim() : (boltWorktreeBaseCommit(worktree) ?? "HEAD");
+export function unitStartCommit(projectDir: string, worktree: string, landingBranch: string | null = null): string {
+  const git = (cwd: string, args: string[]) => {
+    const run = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8" });
+    return run.status === 0 ? run.stdout.trim() : "";
+  };
+  const recorded = boltWorktreeBaseCommit(worktree);
+  const tip = landingBranch === null ? "" : git(projectDir, ["rev-parse", "--verify", "-q", `refs/heads/${landingBranch}^{commit}`]);
+  const shared = tip === "" ? "" : git(worktree, ["merge-base", "HEAD", tip]);
+  if (recorded !== null && git(worktree, ["cat-file", "-t", recorded]) === "commit") {
+    const later = shared !== "" && shared !== recorded &&
+      spawnSync("git", ["-C", worktree, "merge-base", "--is-ancestor", recorded, shared]).status === 0;
+    return later ? shared : recorded;
+  }
+  if (shared !== "") return shared;
+  const projectHead = git(projectDir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+  const checkout = projectHead === "" ? "" : git(worktree, ["merge-base", "HEAD", projectHead]);
+  return checkout === "" ? "HEAD" : checkout;
 }
+
+const SHOWN_PATHS = 10;
+const shownPaths = (paths: readonly string[]) =>
+  paths.slice(0, SHOWN_PATHS).join(", ") + (paths.length > SHOWN_PATHS ? ` and ${paths.length - SHOWN_PATHS} more` : "");
 
 /**
  * One line naming `paths` (ten at most), what becomes of them and the two ways
- * on, both the person's call: list the folder in the Unit's worktree's registry
+ * on, both the person's call: list them in the Unit's worktree's registry
  * (it lands with the Unit), or put the files back as `landsFrom` has them. At
  * the check `landsFrom` is the commit the Unit started from: a change there that
  * is not committed would not land, and a committed one would land unreviewed,
  * so putting it back is committed too. At a landing it is the Source Commit,
- * which lands as it is. `rerun` is what runs after a registry change.
+ * which finalize made with every one of those files as the Unit started with
+ * them. Past ten files the commands name their folders, where nothing else
+ * there would move.
  */
 export function droppedTrackedPathsMessage(
   worktree: string,
@@ -855,7 +931,7 @@ export function droppedTrackedPathsMessage(
   atLanding = false,
 ): string {
   const one = paths.length === 1;
-  const shown = paths.slice(0, 10).join(", ") + (paths.length > 10 ? ` and ${paths.length - 10} more` : "");
+  const dropped = new Set(paths);
   const folders = [...new Set(paths.map((path) => {
     const parts = path.split("/");
     const at = parts.findIndex((part, index) =>
@@ -863,43 +939,80 @@ export function droppedTrackedPathsMessage(
     return parts.slice(0, at + 1).join("/");
   }))].sort();
   const git = (args: string[]) =>
-    spawnSync("git", ["-C", worktree, ...args, "--", ...folders], { encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
+    spawnSync("git", ["-C", worktree, ...args, "--", ...folders], { encoding: "utf-8", maxBuffer: GIT_BUFFER });
   const listed = (run: ReturnType<typeof git>): Set<string> | null =>
-    run.status === 0 ? new Set(run.stdout.split("\0")) : null;
-  const had = listed(git(["ls-tree", "-r", "-z", "--name-only", landsFrom])) ?? new Set(paths);
+    run.status === 0 ? new Set(run.stdout.split("\0").filter(Boolean).map((path) => path.replace(/\/$/, ""))) : null;
+  const tree = git(["ls-tree", "-r", "-z", landsFrom]);
+  const had = tree.status === 0
+    ? new Set(tree.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(entry.indexOf("\t") + 1)))
+    : new Set(paths);
+  const gitlinks = new Set(tree.status === 0
+    ? tree.stdout.split("\0").filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1))
+    : []);
   const committed = atLanding || landsFrom === "HEAD"
     ? new Set<string>()
     : listed(git(["diff", "--name-only", "-z", "--no-renames", landsFrom, "HEAD"])) ?? new Set<string>();
   const anyCommitted = paths.some((path) => committed.has(path));
-  const command = (verb: string, files: readonly string[]): string | null => {
-    const args = files.map(quoted);
-    return files.length === 0 || args.some((arg) => arg === null) ? null : `${verb} -- ${args.join(" ")}`;
-  };
   const untracked = listed(git(["ls-files", "-z", "--others", "--exclude-standard"])) ?? new Set<string>();
   const unlisted = paths.filter((path) => !had.has(path) && untracked.has(path));
   const back = paths.filter((path) => had.has(path));
   const fresh = paths.filter((path) => !had.has(path) && !untracked.has(path));
-  const from = atLanding || back.some((path) => committed.has(path)) ? ` --source=${landsFrom}` : "";
-  const commands = [
-    command(`git restore${from} --staged --worktree`, back),
-    command("git rm --cached", fresh),
-  ].filter((line): line is string => line !== null);
+  const source = atLanding || back.some((path) => committed.has(path)) ? ` --source=${landsFrom}` : "";
+  const argv = (files: readonly string[]): string | null => {
+    const args = files.map(quoted);
+    return args.some((arg) => arg === null) ? null : args.join(" ");
+  };
+  // A folder names what else moved there too: it stands in for the files only
+  // where everything in it that differs from `landsFrom` is one of them.
+  const moved = [
+    ...(listed(git(["diff", "--name-only", "-z", "--no-renames", landsFrom])) ?? [""]),
+    ...(listed(git(["diff", "--cached", "--name-only", "-z", "--no-renames", landsFrom])) ?? [""]),
+    ...committed,
+  ];
+  const byFolder = back.length + fresh.length > SHOWN_PATHS && moved.every((path) => dropped.has(path));
+  const folderArgs = byFolder ? argv(folders) : null;
+  let commands: string[] | null;
+  if (folderArgs !== null) {
+    const restored = folders.filter((folder) => [...had].some((path) => path.startsWith(`${folder}/`)));
+    commands = [
+      `git rm -r -q --cached --ignore-unmatch -- ${folderArgs}`,
+      ...(restored.length > 0 ? [`git restore --source=${landsFrom} --staged --worktree -- ${argv(restored)}`] : []),
+    ];
+  } else {
+    const backArgs = argv(back);
+    const freshArgs = argv(fresh);
+    const modules = back.filter((path) => gitlinks.has(path));
+    commands = backArgs === null || freshArgs === null ? null : [
+      ...(back.length > 0 ? [`git restore${source} --staged --worktree -- ${backArgs}`] : []),
+      ...(modules.length > 0 ? [`git submodule update --init -- ${argv(modules)}`] : []),
+      ...(fresh.length > 0 ? [`git rm -q --cached --ignore-unmatch -- ${freshArgs}`] : []),
+    ];
+  }
+  const prose = [
+    back.length > 0 ? "put back the files the Unit started with" : "",
+    fresh.length > 0 ? "take the new ones out of Git (git rm --cached keeps them on disk)" : "",
+  ].filter(Boolean).join(" and ");
   const runs = back.length + fresh.length === 0 ? ""
-    : (commands.length === (back.length > 0 ? 1 : 0) + (fresh.length > 0 ? 1 : 0)
-      ? `run ${commands.join(" and ")} there`
-      : "put back the files the Unit started with and take the new ones out of Git (git rm --cached keeps them on disk)") +
-      (anyCommitted ? ", then commit that" : "");
-  const unclaim = unlisted.length === 0 ? "" : `take ${unlisted.slice(0, 10).join(", ")} off the Unit's source manifest`;
+    : (commands === null ? prose : `run ${commands.join(" and ")} there`) + (anyCommitted ? ", then commit that" : "");
+  const unclaim = unlisted.length === 0 ? "" : `take ${shownPaths(unlisted)} off the Unit's source manifest`;
   const leaveOut = [runs, unclaim].filter(Boolean).join(", and ");
   const fate = paths.every((path) => committed.has(path)) ? "would land without review"
     : anyCommitted ? "would not land, or where committed would land without review" : "would not land";
+  // A file names no more than the change; a folder takes in the build output
+  // beside it, which would then have to land as code too.
+  const keep = paths.length <= SHOWN_PATHS ? paths : folders;
+  const keepWhat = paths.length <= SHOWN_PATHS
+    ? `${one ? "the file" : "the files"} to`
+    : `the folder${folders.length === 1 ? "" : "s"} to`;
+  const listKeep = paths.length <= SHOWN_PATHS
+    ? "so list it in the Unit's source manifest"
+    : `so list it, and every file under ${folders.length === 1 ? "that folder" : "those folders"}, in the Unit's source manifest`;
   return (
-    `changes to tracked file${one ? "" : "s"} ${shown} ${fate}: AI-DLC leaves folders named ` +
+    `changes to ${unlisted.length === 0 ? "tracked " : ""}file${one ? "" : "s"} ${shownPaths(paths)} ${fate}: AI-DLC leaves folders named ` +
     `${SOURCE_FINGERPRINT_CONDITIONAL_NAMES.join(", ")} out of the code it reviews and lands, as build output. ` +
     `Whether ${one ? "it is" : "they are"} the project's code is the person's call, so ask them. To keep ` +
-    `${one ? "the change" : "the changes"}, add the folder to ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
-    `Unit's worktree ${worktree}, for example {"version":1,"paths":${JSON.stringify(folders)}}; it lands with the Unit, ` +
-    `so list it, and every file under ${folders.length === 1 ? "that folder" : "those folders"}, in the Unit's source manifest, ` +
-    `then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. The worktree is kept`
+    `${one ? "the change" : "the changes"}, add ${keepWhat} ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
+    `Unit's worktree ${worktree}, with any entries already there, for example {"version":1,"paths":${JSON.stringify(keep)}}; ` +
+    `it lands with the Unit, ${listKeep}, then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. The worktree is kept`
   );
 }

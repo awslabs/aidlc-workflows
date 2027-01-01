@@ -713,29 +713,37 @@ A file HEAD or the worktree's own index tracks under one of the conditional
 names (`build`, `coverage`, `dist`, `logs`, `target`, `tmp`) is the project's
 code, not build output. When a Bolt worktree changed, deleted or added (to its
 index, `git add -f` included) one since the commit the Unit started from (the
-commit its HEAD shares with the project checkout, or the recorded base commit),
-committed or not, and no registered path covers it and no other rule leaves it
-out (AI-DLC's own paths, a registry `exclude`, a .NET or dependency output
-folder, a file excluded by name), `swarm check` refuses, and so does `swarm
-finalize`, which runs it before it writes the Source Commit. A change that is
-not committed would not land; a committed one would land with no review having
-seen it. `worktree merge` refuses the same way for a file that differs from the
-Source Commit (an edit, or a commit, after finalize). A committed change put
-back on disk but not committed still counts, since the commit would land; a
-never-added file there counts when the Unit's source manifest names it; and a
-change to the executable bit alone counts where `core.fileMode` is on. A file
-whose bytes and mode are what Git would check out is untouched, whatever a
-line-ending rule or filter makes of it. The
-refusal names the files, says the call is the person's, and gives both ways
-on: list the folder in the `.aidlc-source-paths.json` at the root of the Unit's
-worktree (`{"version":1,"paths":["src/web/build"]}`; it lands with the Unit, so
-the Unit's source manifest lists it and every file under that folder) and run
-the check, the review and finalize again, or leave the files out with `git
+base prepare recorded, or the commit its HEAD shares with the branch it lands
+on where it has taken in more of that branch since; never the project
+checkout's HEAD as such, which may be on another branch), committed or not,
+and no registered path covers it and no other rule leaves it out (AI-DLC's own
+paths, a registry `exclude`, a .NET or dependency output folder, a file
+excluded by name), `swarm check` refuses, and so does `swarm finalize`, which
+runs it before it writes the Source Commit. A change that is not committed
+would not land; a committed one would land with no review having seen it.
+`worktree merge` refuses the same way for a file that differs from the Source
+Commit (an edit, or a commit, after finalize). A committed change put back on
+disk but not committed still counts, since the commit would land; a
+never-added file there counts when the Unit's source manifest names it by name
+(a folder entry does not claim the build output under it); an edit under
+`assume-unchanged` or `skip-worktree` counts; and a change to the executable
+bit alone counts where `core.fileMode` is on (never on Windows). A file whose
+bytes and mode are what Git would check out is untouched, whatever a
+line-ending rule or filter makes of it, and an untracked Git repository a build
+cloned there is output. The refusal names the files (ten, then how many
+more), says the call is the person's, and gives both ways on: list the files
+(past ten, their folders) in the `.aidlc-source-paths.json` at the root of the
+Unit's worktree, with its existing entries
+(`{"version":1,"paths":["src/web/build/tool.ts"]}`; it lands with the Unit, so
+the Unit's source manifest lists it, and for a folder every file under it) and
+run the check, the review and finalize again, or leave the files out with `git
 restore --staged --worktree` (from the start commit for a committed change,
-from the Source Commit at a landing) or, for a new file, `git rm --cached`, and
-at the check commit that where the change was committed (take a never-added
-file off the source manifest instead). The worktree stays. A bypassed convergence and
-`AIDLC_SKIP_SOURCE_FRESHNESS=1` skip the landing's check, as they skip the
+from the Source Commit at a landing; `git submodule update --init` after it for
+a submodule), `git rm --cached --ignore-unmatch` for a new file, and past ten
+files the same two on their folders where nothing else there differs, taking
+a never-added file off the source manifest, and at the check committing that
+where the change was committed. The worktree stays. A bypassed convergence
+and `AIDLC_SKIP_SOURCE_FRESHNESS=1` skip the landing's check, as they skip the
 fingerprint. The boundary and the fingerprint do not change; untracked output
 under those names stays out as before.
 Registered paths are content-bound regardless of encoding and are included in

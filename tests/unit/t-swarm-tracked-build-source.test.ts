@@ -13,7 +13,8 @@
 // changed, stay out without a word.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boltSlugForUnit } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
@@ -24,7 +25,11 @@ import {
 } from "../harness/swarm-checkpoint.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
-afterEach(cleanupCheckpointFixtures);
+const subs: string[] = [];
+afterEach(() => {
+  cleanupCheckpointFixtures();
+  for (const sub of subs.splice(0)) rmSync(sub, { recursive: true, force: true });
+});
 
 const TOOL = "src/alpha/build/tool.ts";
 const ID = ["-c", "user.name=Worker", "-c", "user.email=worker@example.com"];
@@ -73,27 +78,29 @@ describe("a Unit that changes a tracked file under build/", () => {
     expect(stopped.detail).toContain(`changes to tracked file ${TOOL} would not land`);
     expect(stopped.detail).toContain("the person's call, so ask them");
     expect(stopped.detail).toContain(
-      `add the folder to .aidlc-source-paths.json at the root of the Unit's worktree ${child}, ` +
-        'for example {"version":1,"paths":["src/alpha/build"]}; it lands with the Unit, so list it, and every file ' +
-        "under that folder, in the Unit's source manifest, then run the check and the review again, then finalize",
+      `add the file to .aidlc-source-paths.json at the root of the Unit's worktree ${child}, with any entries ` +
+        `already there, for example {"version":1,"paths":["${TOOL}"]}; it lands with the Unit, so list it in the ` +
+        "Unit's source manifest, then run the check and the review again, then finalize",
     );
     expect(stopped.detail).toContain(`run git restore --staged --worktree -- ${TOOL} there`);
     expect(readFileSync(join(child, TOOL), "utf-8")).toBe("export const tool = 2;\n");
   });
 
-  test("listing the folder in the worktree's registry, as the line says, lands the change", () => {
+  test("listing the file in the worktree's registry, as the line says, lands the change and not the output beside it", () => {
     const pd = project();
     const child = started(pd);
     writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+    writeFileSync(join(child, "src/alpha/build/tool.js"), "exports.tool = 2;\n");
     expect(checked(pd).code).toBe(1);
 
-    writeFileSync(join(child, ".aidlc-source-paths.json"), JSON.stringify({ version: 1, paths: ["src/alpha/build"] }));
+    writeFileSync(join(child, ".aidlc-source-paths.json"), JSON.stringify({ version: 1, paths: [TOOL] }));
     reviewAndFinalize(pd, ["src/alpha.ts", TOOL, ".aidlc-source-paths.json"]);
     const landed = merge(pd);
     expect(landed.code, `${landed.out}\n${landed.err}`).toBe(0);
     expect(landedFiles(pd)).toContain(TOOL);
     expect(readFileSync(join(pd, TOOL), "utf-8")).toBe("export const tool = 2;\n");
-    expect(readFileSync(join(pd, ".aidlc-source-paths.json"), "utf-8")).toContain("src/alpha/build");
+    expect(readFileSync(join(pd, ".aidlc-source-paths.json"), "utf-8")).toContain(TOOL);
+    expect(existsSync(join(pd, "src/alpha/build/tool.js"))).toBe(false);
   });
 
   test("running the command the line gives goes on, and the edit stays out", () => {
@@ -139,7 +146,7 @@ describe("a new file the Unit added to Git under build/", () => {
     const stopped = checked(pd);
     expect(stopped.code).toBe(1);
     expect(stopped.detail).toContain(`changes to tracked file ${added} would not land`);
-    expect(stopped.detail).toContain(`run git rm --cached -- ${added} there`);
+    expect(stopped.detail).toContain(`run git rm -q --cached --ignore-unmatch -- ${added} there`);
 
     git(child, ["rm", "-q", "--cached", "--", added]);
     expect(checked(pd).code).toBe(0);
@@ -155,7 +162,7 @@ describe("a new file the Unit added to Git under build/", () => {
     git(child, ["add", "-f", "--", forced]);
     const stopped = checked(pd);
     expect(stopped.code).toBe(1);
-    expect(stopped.detail).toContain(`run git rm --cached -- ${forced} there`);
+    expect(stopped.detail).toContain(`run git rm -q --cached --ignore-unmatch -- ${forced} there`);
   });
 });
 
@@ -191,10 +198,10 @@ describe("a change the Unit committed under build/", () => {
     const stopped = checked(pd);
     expect(stopped.code).toBe(1);
     expect(stopped.detail).toContain(`changes to tracked file ${added} would land without review`);
-    expect(stopped.detail).toContain(`run git rm --cached -- ${added} there, then commit that`);
+    expect(stopped.detail).toContain(`run git rm -q --cached --ignore-unmatch -- ${added} there, then commit that`);
 
-    writeFileSync(join(child, ".aidlc-source-paths.json"), JSON.stringify({ version: 1, paths: ["src/alpha/build"] }));
-    reviewAndFinalize(pd, ["src/alpha.ts", TOOL, added, ".aidlc-source-paths.json"]);
+    writeFileSync(join(child, ".aidlc-source-paths.json"), JSON.stringify({ version: 1, paths: [added] }));
+    reviewAndFinalize(pd, ["src/alpha.ts", added, ".aidlc-source-paths.json"]);
     expect(merge(pd).code).toBe(0);
     expect(landedFiles(pd)).toContain(added);
   });
@@ -230,7 +237,7 @@ describe("a way round the check", () => {
 
     const stopped = checked(pd);
     expect(stopped.code).toBe(1);
-    expect(stopped.detail).toContain(`changes to tracked file ${helper} would not land`);
+    expect(stopped.detail).toContain(`changes to file ${helper} would not land`);
     expect(stopped.detail).toContain(`take ${helper} off the Unit's source manifest`);
 
     claim(["src/alpha.ts"]);
@@ -256,17 +263,127 @@ describe("a way round the check", () => {
 });
 
 describe("a project that commits its dist/", () => {
+  const FILES = Array.from({ length: 12 }, (_, at) => `dist/chunk-${at}.js`);
+  const committed = () => project((code) => {
+    mkdirSync(join(code, "dist"), { recursive: true });
+    for (const file of FILES) writeFileSync(join(code, file), `console.log("${file}", 1);\n`);
+    writeFileSync(join(code, "dist", "kept.js"), "console.log(0);\n");
+  });
+
   test("a Unit whose build rewrites it stops the check, with the entry that keeps dist", () => {
-    const pd = project((code) => {
-      mkdirSync(join(code, "dist"), { recursive: true });
-      writeFileSync(join(code, "dist", "index.js"), "console.log(1);\n");
-    });
+    const pd = committed();
     const child = started(pd);
     writeFileSync(join(child, "dist", "index.js"), "console.log(2);\n");
+    git(child, ["add", "--", "dist/index.js"]);
+    for (const file of FILES) writeFileSync(join(child, file), `console.log("${file}", 2);\n`);
     const stopped = checked(pd);
     expect(stopped.code).toBe(1);
-    expect(stopped.detail).toContain("changes to tracked file dist/index.js would not land");
+    expect(stopped.detail).toContain("changes to tracked files dist/chunk-0.js, dist/chunk-1.js");
+    expect(stopped.detail).toContain("and 3 more would not land");
+    expect(stopped.detail).toContain('add the folder to .aidlc-source-paths.json');
     expect(stopped.detail).toContain('for example {"version":1,"paths":["dist"]}');
+  });
+
+  test("past ten files the way back names the folder, and running it goes on with the new file kept on disk", () => {
+    const pd = committed();
+    const child = started(pd);
+    writeFileSync(join(child, "dist", "index.js"), "console.log(2);\n");
+    git(child, ["add", "--", "dist/index.js"]);
+    for (const file of FILES) writeFileSync(join(child, file), `console.log("${file}", 2);\n`);
+    rmSync(join(child, "dist", "kept.js"));
+    const stopped = checked(pd);
+    const command = /To leave them out, run (git rm -r -q --cached --ignore-unmatch -- dist) and (git restore --source=[0-9a-f]{40} --staged --worktree -- dist) there\./
+      .exec(stopped.detail ?? "");
+    expect(command, stopped.detail).not.toBeNull();
+    expect((stopped.detail ?? "").length).toBeLessThan(1500);
+
+    for (const run of (command as RegExpExecArray).slice(1)) git(child, run.split(" ").slice(1));
+    expect(checked(pd).code).toBe(0);
+    expect(readFileSync(join(child, "dist", "index.js"), "utf-8")).toBe("console.log(2);\n");
+    expect(readFileSync(join(child, "dist", "kept.js"), "utf-8")).toBe("console.log(0);\n");
+  });
+});
+
+describe("what is not the Unit's", () => {
+  test("a build/ change the person committed stays theirs while their checkout is on another branch", () => {
+    const pd = project();
+    writeFileSync(join(pd, TOOL), "export const tool = 7;\n");
+    git(pd, [...ID, "commit", "-qm", "person: tool 7", "--", TOOL]);
+    started(pd);
+    git(pd, ["checkout", "-q", "-b", "other", "HEAD~1"]);
+    expect(checked(pd).code).toBe(0);
+  });
+
+  test("a committed build/ change still stops while the person's checkout is on a branch that holds it", () => {
+    const pd = project();
+    const child = started(pd);
+    writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+    git(child, [...ID, "commit", "-qm", "worker: tool", "--", TOOL]);
+    git(pd, ["checkout", "-q", "-b", "try", git(child, ["rev-parse", "HEAD"])]);
+    expect(checked(pd).detail).toContain(`changes to tracked file ${TOOL} would land without review`);
+  });
+
+  test("the Unit amending the commit it started from does not make that commit's build/ change its own", () => {
+    const pd = project();
+    writeFileSync(join(pd, TOOL), "export const tool = 7;\n");
+    git(pd, [...ID, "commit", "-qm", "person: tool 7", "--", TOOL]);
+    const child = started(pd);
+    git(child, [...ID, "commit", "-q", "--amend", "--no-edit", "--", "src/alpha.ts"]);
+    expect(checked(pd).code).toBe(0);
+  });
+
+  test("a Git repository a build cloned into build/ is output, not a change", () => {
+    const pd = project();
+    const child = started(pd);
+    const clone = join(child, "src", "alpha", "build", "_deps", "fmt-src");
+    mkdirSync(clone, { recursive: true });
+    git(clone, ["init", "-q"]);
+    writeFileSync(join(clone, "a.c"), "int a;\n");
+    git(clone, ["add", "."]);
+    git(clone, [...ID, "commit", "-qm", "x"]);
+    expect(checked(pd).code).toBe(0);
+  });
+});
+
+describe("what the check still sees", () => {
+  test("an edit under assume-unchanged or skip-worktree", () => {
+    for (const bit of ["--assume-unchanged", "--skip-worktree"]) {
+      const pd = project();
+      const child = started(pd);
+      git(child, ["update-index", bit, TOOL]);
+      writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+      expect(checked(pd).detail, bit).toContain(`changes to tracked file ${TOOL} would not land`);
+    }
+  });
+
+  test("a submodule under build/ moved to another commit, and the way back puts its checkout back too", () => {
+    const sub = mkdtempSync(join(tmpdir(), "aidlc-build-sub-"));
+    subs.push(sub);
+    git(sub, ["init", "-q", "-b", "main"]);
+    writeFileSync(join(sub, "s.txt"), "1\n");
+    git(sub, ["add", "."]);
+    git(sub, [...ID, "commit", "-qm", "s1"]);
+    const pd = project((code) => git(code, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "src/alpha/build/sub"]));
+    const child = started(pd);
+    git(child, ["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+    const inner = join(child, "src", "alpha", "build", "sub");
+    writeFileSync(join(inner, "s.txt"), "2\n");
+    git(inner, [...ID, "commit", "-qam", "s2"]);
+
+    const stopped = checked(pd);
+    const command = /run (git restore --staged --worktree -- \S+) and (git submodule update --init -- \S+) there/.exec(stopped.detail ?? "");
+    expect(command, stopped.detail).not.toBeNull();
+    for (const run of (command as RegExpExecArray).slice(1)) git(child, ["-c", "protocol.file.allow=always", ...run.split(" ").slice(1)]);
+    expect(checked(pd).code).toBe(0);
+  });
+
+  test("a registry the boundary cannot use is named, not Git", () => {
+    const pd = project();
+    const child = started(pd);
+    writeFileSync(join(child, ".aidlc-source-paths.json"), "{not json");
+    const stopped = checked(pd);
+    expect(stopped.code).toBe(1);
+    expect(stopped.detail).toContain("AI-DLC cannot use .aidlc-source-paths.json as it is now");
   });
 });
 
