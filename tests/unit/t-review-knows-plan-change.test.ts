@@ -645,6 +645,9 @@ describe("a Unit's review waits only while its approved build is due", () => {
 
       reviewed(proj);
       expect(readFileSync(planPath(proj), "utf-8")).toBe(kept);
+      // No build is due here, so no request says it came before one.
+      const asked = readAuditShardEvents(proj).filter((row) => row.event === "REVIEW_REQUESTED");
+      expect(asked.map((row) => auditBlockField(row.block, "Before Build"))).toEqual([null, null]);
       gateShown(proj);
       approved(proj);
     });

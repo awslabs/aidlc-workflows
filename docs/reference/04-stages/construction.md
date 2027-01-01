@@ -1274,8 +1274,10 @@ This stage has a **two-part structure**: planning followed by generation.
    switched off on this machine or does not run here (other hooks ran in this work
    and it never did, or the work went on for more than five minutes after it last
    did), no hook ever ran for this work, or the person types the command at their
-   own terminal. Then verify the unit's code and summary artifacts. Do not edit
-   state; report the gate outcome through `aidlc-orchestrate.ts`.
+   own terminal. A review the person asked for before that build is not the review
+   of the build: `next` still hands the build out and, once it has started and
+   something changed, names one review of the work as it is now. Then verify the unit's code and summary artifacts. Do not
+   edit state; report the gate outcome through `aidlc-orchestrate.ts`.
 
 7. **Completion** -- Present completion message and approval gate.
 

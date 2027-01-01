@@ -415,6 +415,7 @@ import {
   writePlanApprovalRuntimeRecord,
   recordDir,
   renderReviewRequestCommand,
+  reviewRequestAction,
   type FreshReviewReceipts,
   type ReviewClass,
   isLearningsNoteDecision,
@@ -619,7 +620,9 @@ import {
 import { atATerminal, bringBackHandedPersonLines, canonicalPathKey, carriesAgentHostSign, chatTookStep, collaboratorNotePath, collaboratorNotesDir, hostNamesThisChat, leadHereByWord, leadsThroughMainCheckout, MESSAGES_LEFT_OUT_LEAD, otherSpaceWithWork, planMadeElsewhere, replyTurnsAfter, requiresEnsembleEvidence, REVERSE_ENGINEERING_REDO_LEAD, reviewedStageOf, showReplyLinesWithThisCall, shownSkipReason } from "./aidlc-record-core.ts";
 import { maskUserinfo } from "./aidlc-workspace-sync.ts";
 import { unrecordedFinishSince } from "./aidlc-subagent-inflight.ts";
-import { readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep } from "./aidlc-log.ts";
+import {
+  readRequestFileResult, REQUEST_FILE_USAGE, reviewRecoverySpentMessage, reviewVerdictStep, unitRecoveryReviewFree,
+} from "./aidlc-log.ts";
 import { LOCK_FOLDER_HELD_STEP_KEY, lockFolderHeldAgentStep } from "./aidlc-lock-line.ts";
 import {
   autonomyGrantedOnRecord,
@@ -1040,6 +1043,8 @@ import {
 } from "./aidlc-plan-approval-ask.ts";
 import {
   approvedPlanChangeLine,
+  approvedUnitBuild,
+  REVIEW_BEFORE_BUILD_FIELD,
   codeGenerationIssuance,
   codeGenerationPlanWaits,
   codeGenerationPlanWaitsStep,
@@ -20062,11 +20067,12 @@ interface UnitRecordStep { text: string; receipt: boolean }
 // round the same Unit step with no reason given. So the step names the exact
 // commands instead. A fresh final review
 // (READY, or NOT-READY once its review turns are spent, which goes to the
-// person as it is) is the evidence the files are this attempt's; without one,
-// as with reviews off (#2021), the evidence is that this is the stage's first
-// attempt for the Unit: nothing has moved its floor since the workflow (or the
-// stage) began, so no earlier attempt left files. Null whenever anything but
-// those records is left, or a wave owns the stage's completions.
+// person as it is) is the evidence the files are this attempt's, unless an
+// ordered build has not started, since the person may have its plan reviewed
+// first; without one, as with reviews off (#2021), the evidence is that this is
+// the stage's first attempt for the Unit: nothing has moved its floor since the
+// workflow (or the stage) began, so no earlier attempt left files. Null whenever
+// anything but those records is left, or a wave owns the stage's completions.
 function unitReceiptOnlyStep(
   projectDir: string,
   node: GraphStage,
@@ -20112,12 +20118,50 @@ function unitReceiptOnlyStep(
       const text = unitReviewStep(projectDir, node, unit, review, stateContent);
       return text === null ? null : { text, receipt: false };
     }
+    // A review asked before the build it follows was started, as the person may ask, is no proof of that build: the build
+    // is handed out, and once it has started the work as it is now is reviewed. On the stage's first attempt no review
+    // comes before the build, since its documents are not there yet.
+    if (node.slug === "code-generation" && !unitFirstStageAttempt(projectDir, node.slug, unit, stateContent)) {
+      const build = approvedUnitBuild(projectDir, unit, stateContent, "issued now");
+      if (build?.started === false) return null;
+      const text = build === null ? null : reviewAfterItsBuildStep(projectDir, node, unit, review, stateContent);
+      if (text !== null) return { text, receipt: false };
+    }
   }
   const command = (action: string): string =>
     `\`${renderEngineInvocation({ route: "state", args: ["unit", action, "--stage", node.slug, "--unit", unit] })}\``;
   const steps = own ? command("complete") : `${command("start")}, then ${command("complete")}`;
   const done = reviewClass === "none" ? "written" : "written and reviewed";
   return { text: `Unit "${unit}"'s ${node.name} work is ${done}, but its completion is not recorded: run ${steps}.`, receipt: true };
+}
+
+// The review of a started build whose Unit's last review was taken before it
+// (the kept verdict's own request says so). A Guard Policy that keeps a review
+// through a change keeps that one too, though it saw nothing of the build. It is
+// the attempt's one recovery pass, so it is named only where the log grants that
+// pass: something changed since, and none was taken. Whether the build is done is
+// not read: a build stopped half way is reviewed as it is. Null leaves the
+// completion.
+function reviewAfterItsBuildStep(
+  projectDir: string,
+  node: GraphStage,
+  unit: string,
+  review: FreshReviewReceipts,
+  stateContent: string,
+): string | null {
+  const requestId = auditBlockField(review.verdictBlocks?.get(unit) ?? "", "Request Id");
+  if (requestId === null || !readAuditShardEvents(projectDir).some((row) =>
+    row.event === "REVIEW_REQUESTED" && auditBlockField(row.block, "Request Id") === requestId &&
+    auditBlockField(row.block, REVIEW_BEFORE_BUILD_FIELD) === "true")) return null;
+  if (review.unitPending.has(unit)) return unitReviewStep(projectDir, node, unit, review, stateContent);
+  if (!readUnitSourceManifest(projectDir, node.slug, unit).ok ||
+    !unitRecoveryReviewFree(projectDir, node, unit, review, stateContent)) return null;
+  return reviewRequestAction(
+    `Unit "${unit}"'s last review was taken before its build started, so request one of the work as it is now`,
+    renderReviewRequestCommand({
+      projectDir, stage: node.slug, reviewer: node.reviewer as string, unit, iteration: (review.unitIterations.get(unit) ?? 0) + 1,
+    }),
+  );
 }
 
 // A Unit's review whose receipt went stale, which has its own recovery path.
