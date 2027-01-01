@@ -30206,7 +30206,12 @@ export function removeField(content: string, field: string): string {
     `^- \\*\\*${escapeRegex(field)}\\*\\*:[ \\t]*.*(?:\\r?\\n)?`,
     "m"
   );
-  return content.replace(regex, "");
+  const match = regex.exec(content);
+  if (!match) return content;
+  const before = content.slice(0, match.index);
+  let after = content.slice(match.index + match[0].length);
+  if (/(?:^|\n)\r?\n$/.test(before)) after = after.replace(/^\r?\n/, "");
+  return before + after;
 }
 
 // --- Refs-list field operations (Bolt Refs in v7 state template) ---
