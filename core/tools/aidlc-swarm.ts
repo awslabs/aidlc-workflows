@@ -512,7 +512,10 @@ function verdictFor(
     // Against the commit the Unit started from, so a change it committed there
     // (which would land unreviewed) stops the same way as one it did not.
     const start = unitStartCommit(projectDir, wt);
-    const dropped = sourceBoundaryDroppedTrackedPaths(wt, start);
+    const stage = getField(childState || parentState, "Current Stage")?.trim() ?? "";
+    const manifest = stage === "" ? null : readUnitSourceManifest(wt, stage, unit, { worktreeRelative: true });
+    const dropped = sourceBoundaryDroppedTrackedPaths(wt, start,
+      manifest?.ok ? { claims: manifest.claims, prefixes: manifest.prefixes } : null, true);
     if ("error" in dropped) confineError = droppedTrackedPathsUnknown(wt, dropped.error);
     else if (dropped.paths.length > 0) {
       confineError = droppedTrackedPathsMessage(wt, dropped.paths, start, "the check and the review again, then finalize");

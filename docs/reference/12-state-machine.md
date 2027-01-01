@@ -720,8 +720,12 @@ folder, a file excluded by name), `swarm check` refuses, and so does `swarm
 finalize`, which runs it before it writes the Source Commit. A change that is
 not committed would not land; a committed one would land with no review having
 seen it. `worktree merge` refuses the same way for a file that differs from the
-Source Commit (an edit, or a commit, after finalize). A file whose bytes are what Git would check
-out is untouched, whatever a line-ending rule or filter makes of it. The
+Source Commit (an edit, or a commit, after finalize). A committed change put
+back on disk but not committed still counts, since the commit would land; a
+never-added file there counts when the Unit's source manifest names it; and a
+change to the executable bit alone counts where `core.fileMode` is on. A file
+whose bytes and mode are what Git would check out is untouched, whatever a
+line-ending rule or filter makes of it. The
 refusal names the files, says the call is the person's, and gives both ways
 on: list the folder in the `.aidlc-source-paths.json` at the root of the Unit's
 worktree (`{"version":1,"paths":["src/web/build"]}`; it lands with the Unit, so
@@ -729,7 +733,8 @@ the Unit's source manifest lists it and every file under that folder) and run
 the check, the review and finalize again, or leave the files out with `git
 restore --staged --worktree` (from the start commit for a committed change,
 from the Source Commit at a landing) or, for a new file, `git rm --cached`, and
-at the check commit that where the change was committed. The worktree stays. A bypassed convergence and
+at the check commit that where the change was committed (take a never-added
+file off the source manifest instead). The worktree stays. A bypassed convergence and
 `AIDLC_SKIP_SOURCE_FRESHNESS=1` skip the landing's check, as they skip the
 fingerprint. The boundary and the fingerprint do not change; untracked output
 under those names stays out as before.

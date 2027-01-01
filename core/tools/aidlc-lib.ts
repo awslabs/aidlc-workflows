@@ -22172,6 +22172,9 @@ export function shapeSourceSnapshotIndex(
   recordBase: string | null = null,
   // The commit droppedTrackedPaths compares with: the Source Commit at a landing.
   landsFrom = "HEAD",
+  // Untracked files there that count as the Unit's (its source manifest names
+  // them); false where the index is a commit's, so every added file counts.
+  claimedUntracked: readonly string[] | false = [],
 ): SourceSnapshotIndexShape | null {
   const hasWorktreeContext = existsSync(
     join(repoDir, ".aidlc", "worktree-meta.json"),
@@ -22211,13 +22214,14 @@ export function shapeSourceSnapshotIndex(
     listed(["diff", "--cached", "--name-only", "--no-renames", `--diff-filter=${filter}`, landsFrom], specs);
   const conditional = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "MDT");
   const added = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "A");
-  const staged = listed(["ls-files"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")));
+  const untracked = claimedUntracked === false ? [] : listed(["ls-files", "--others", "--exclude-standard"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
+    Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")));
   const otherwise = changed(staticExcluded.filter((spec) => !SOURCE_FINGERPRINT_CONDITIONAL_GLOBS.includes(spec)), "ADMT");
-  if (conditional === null || added === null || staged === null || otherwise === null) return null;
-  const inIndex = new Set(staged);
+  if (conditional === null || added === null || untracked === null || otherwise === null) return null;
+  const output = new Set(untracked.filter((path) => !(claimedUntracked || []).includes(path)));
   const ruled = new Set(otherwise);
   const outputs = sourceIdentity.excludedOutputPathspecs.map((spec) => spec.replace(":(top,literal)", ""));
-  const droppedTrackedPaths = [...conditional, ...added.filter((path) => inIndex.has(path))].sort().filter((path) =>
+  const droppedTrackedPaths = [...conditional, ...added.filter((path) => !output.has(path))].sort().filter((path) =>
     !ruled.has(path) && !sourceFingerprintHardExcludedFile(basename(path)) &&
     ![...outputs, ...sourceIdentity.registeredSnapshotPaths].some((entry) => path === entry || path.startsWith(`${entry}/`)));
   if (staticExcluded.length > 0) {

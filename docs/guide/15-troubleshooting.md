@@ -787,7 +787,10 @@ file under that folder. Then run the check and the review again, and finalize.
 If the change should not land, run the command the message gives in the Unit's
 worktree: `git restore --staged --worktree` puts a changed file back, and `git
 rm --cached` takes a new file back out of Git and leaves it on disk; where the
-Unit had committed the change, commit that too.
+Unit had committed the change, commit that too, since a file put back on disk
+alone still lands as committed. A file there that Git never had stops the Unit
+too when its list of changed files names it; take it off that list. A change to
+a file's executable bit alone counts as a change wherever Git keeps that bit.
 
 A valid Git checkout kept inside the project can share its object store with
 jj, including through a linked worktree. If an older AI-DLC install reports

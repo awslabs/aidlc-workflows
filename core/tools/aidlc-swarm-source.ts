@@ -734,11 +734,16 @@ export function requestedUnitSourceStands(
 /**
  * The tracked files under those folders that `worktree` changed against
  * `landsFrom`: the commit the Unit started from at the check (unitStartCommit),
- * the Source Commit at a landing.
+ * the Source Commit at a landing. `claims` is the Unit's source manifest: an
+ * untracked file it names counts as the Unit's, where other untracked files
+ * there are build output. `beforeSourceCommit` is the check's: HEAD is compared
+ * too, as the Source Commit will take those folders from it.
  */
 export function sourceBoundaryDroppedTrackedPaths(
   worktree: string,
   landsFrom = "HEAD",
+  claims: SourceClaimModel | null = null,
+  beforeSourceCommit = false,
 ): { paths: string[] } | { error: string } {
   const indexFile = join(tmpdir(), `aidlc-source-dropped-${process.pid}-${randomUUID().slice(0, 8)}`);
   const env = { ...process.env, GIT_INDEX_FILE: indexFile };
@@ -746,7 +751,15 @@ export function sourceBoundaryDroppedTrackedPaths(
     spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
   const failed = (step: string, run: ReturnType<typeof git>) =>
     ({ error: `${step}: ${(run.stderr || run.stdout || `exit ${run.status}`).trim().split("\n")[0]}` });
+  const shaped = (claimedUntracked: readonly string[] | false) => {
+    const shape = shapeSourceSnapshotIndex(worktree, indexFile, true, null, landsFrom, claimedUntracked);
+    return shape === null ? { error: "the worktree's code could not be read the way a landing reads it" } : { paths: shape.droppedTrackedPaths };
+  };
   try {
+    const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--",
+      ...SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map((name) => `:(glob)**/${name}/**`)], process.env);
+    if (untracked.status !== 0) return failed("Git could not list the worktree's new files", untracked);
+    const claimed = claims === null ? [] : untracked.stdout.split("\0").filter((path) => path !== "" && sourceClaimCovers(`\0${path}`, claims));
     const own = git(["rev-parse", "--path-format=absolute", "--git-path", "index"], process.env);
     const ownIndex = own.status === 0 ? own.stdout.trim() : "";
     if (ownIndex !== "" && existsSync(ownIndex)) copyFileSync(ownIndex, indexFile);
@@ -756,11 +769,22 @@ export function sourceBoundaryDroppedTrackedPaths(
     }
     const staged = git(["add", "-A"]);
     if (staged.status !== 0) return failed("Git could not read the worktree's files", staged);
-    const shape = shapeSourceSnapshotIndex(worktree, indexFile, true, null, landsFrom);
-    if (shape === null) return { error: "the worktree's code could not be read the way a landing reads it" };
-    // A file whose bytes are what Git would check out from `landsFrom` is
-    // untouched, even where a line-ending rule or a filter hashes it otherwise.
-    return { paths: shape.droppedTrackedPaths.filter((path) => !checksOutAs(worktree, landsFrom, path)) };
+    const inWorktree = shaped(claimed);
+    if ("error" in inWorktree) return inWorktree;
+    // A file whose bytes and mode are what Git would check out from `landsFrom`
+    // is untouched, even where a line-ending rule or a filter hashes it otherwise.
+    const paths = new Set(inWorktree.paths.filter((path) => !checksOutAs(worktree, landsFrom, path)));
+    if (beforeSourceCommit && landsFrom !== "HEAD") {
+      // The Source Commit finalize makes takes these folders from HEAD, so what
+      // the Unit committed there counts even where the worktree was put back. A
+      // landing takes its Source Commit as it is, and HEAD no longer matters.
+      const seeded = git(["read-tree", "HEAD"]);
+      if (seeded.status !== 0) return failed("Git could not read the worktree's HEAD", seeded);
+      const committed = shaped(false);
+      if ("error" in committed) return committed;
+      for (const path of committed.paths) paths.add(path);
+    }
+    return { paths: [...paths].sort() };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   } finally {
@@ -770,16 +794,24 @@ export function sourceBoundaryDroppedTrackedPaths(
 
 function checksOutAs(worktree: string, commit: string, path: string): boolean {
   let bytes: Buffer;
+  let executable: boolean;
   try {
-    if (!lstatSync(join(worktree, path)).isFile()) return false;
+    const stat = lstatSync(join(worktree, path));
+    if (!stat.isFile()) return false;
+    executable = (stat.mode & 0o111) !== 0;
     bytes = readFileSync(join(worktree, path));
   } catch {
     return false;
   }
-  const checkedOut = spawnSync("git", ["-C", worktree, "cat-file", "--filters", `${commit}:${path}`], {
-    maxBuffer: 512 * 1024 * 1024,
-  });
-  return checkedOut.status === 0 && Buffer.compare(checkedOut.stdout, bytes) === 0;
+  const git = (args: string[]) => spawnSync("git", ["-C", worktree, ...args], { maxBuffer: 512 * 1024 * 1024 });
+  const checkedOut = git(["cat-file", "--filters", `${commit}:${path}`]);
+  if (checkedOut.status !== 0 || Buffer.compare(checkedOut.stdout, bytes) !== 0) return false;
+  // Where Git keeps the executable bit (core.fileMode, off on Windows), a
+  // chmod alone is a change too.
+  const fileMode = git(["config", "--type=bool", "core.fileMode"]).stdout.toString().trim() !== "false";
+  if (!fileMode) return true;
+  const entry = git(["ls-tree", commit, "--", path]).stdout.toString();
+  return entry.startsWith("100755 ") === executable;
 }
 
 /** The line a refused check or landing says when that comparison itself failed. */
@@ -841,17 +873,22 @@ export function droppedTrackedPathsMessage(
     const args = files.map(quoted);
     return files.length === 0 || args.some((arg) => arg === null) ? null : `${verb} -- ${args.join(" ")}`;
   };
+  const untracked = listed(git(["ls-files", "-z", "--others", "--exclude-standard"])) ?? new Set<string>();
+  const unlisted = paths.filter((path) => !had.has(path) && untracked.has(path));
   const back = paths.filter((path) => had.has(path));
-  const fresh = paths.filter((path) => !had.has(path));
+  const fresh = paths.filter((path) => !had.has(path) && !untracked.has(path));
   const from = atLanding || back.some((path) => committed.has(path)) ? ` --source=${landsFrom}` : "";
   const commands = [
     command(`git restore${from} --staged --worktree`, back),
     command("git rm --cached", fresh),
   ].filter((line): line is string => line !== null);
-  const leaveOut = (commands.length === (back.length > 0 ? 1 : 0) + (fresh.length > 0 ? 1 : 0)
-    ? `run ${commands.join(" and ")} there`
-    : "put back the files the Unit started with and take the new ones out of Git (git rm --cached keeps them on disk)") +
-    (anyCommitted ? ", then commit that" : "");
+  const runs = back.length + fresh.length === 0 ? ""
+    : (commands.length === (back.length > 0 ? 1 : 0) + (fresh.length > 0 ? 1 : 0)
+      ? `run ${commands.join(" and ")} there`
+      : "put back the files the Unit started with and take the new ones out of Git (git rm --cached keeps them on disk)") +
+      (anyCommitted ? ", then commit that" : "");
+  const unclaim = unlisted.length === 0 ? "" : `take ${unlisted.slice(0, 10).join(", ")} off the Unit's source manifest`;
+  const leaveOut = [runs, unclaim].filter(Boolean).join(", and ");
   const fate = paths.every((path) => committed.has(path)) ? "would land without review"
     : anyCommitted ? "would not land, or where committed would land without review" : "would not land";
   return (

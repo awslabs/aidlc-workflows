@@ -13,9 +13,10 @@
 // changed, stay out without a word.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { boltSlugForUnit } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
   cleanupCheckpointFixtures, fixtureWithSource, git, prepare, reviewRevisedSource, runCheckpointTool, swarm, wt,
@@ -196,6 +197,57 @@ describe("a change the Unit committed under build/", () => {
     reviewAndFinalize(pd, ["src/alpha.ts", TOOL, added, ".aidlc-source-paths.json"]);
     expect(merge(pd).code).toBe(0);
     expect(landedFiles(pd)).toContain(added);
+  });
+});
+
+describe("a way round the check", () => {
+  test("a committed edit put back but not committed still stops the check, and the landing never takes it", () => {
+    const pd = project();
+    const child = started(pd);
+    writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+    git(child, [...ID, "commit", "-qm", "worker: tool", "--", TOOL]);
+    const first = checked(pd);
+    const command = /run (git restore --source=[0-9a-f]{40} --staged --worktree -- \S+) there, then commit that/.exec(first.detail ?? "");
+    expect(command, first.detail).not.toBeNull();
+
+    git(child, (command as RegExpExecArray)[1].split(" ").slice(1));
+    const again = checked(pd);
+    expect(again.code).toBe(1);
+    expect(again.detail).toContain(`changes to tracked file ${TOOL} would land without review`);
+    expect(again.detail).toContain("then commit that");
+  });
+
+  test("a new file the manifest names but Git never had stops the check, and taking it off the manifest goes on", () => {
+    const pd = project();
+    const child = started(pd);
+    const helper = "src/alpha/build/new-helper.ts";
+    writeFileSync(join(child, helper), "export const helper = 1;\n");
+    const manifest = join(codeGenerationRecordDir(child, "alpha"), "source-manifest.json");
+    const claim = (writes: string[]) => writeFileSync(manifest, JSON.stringify({
+      stage: "code-generation", unit: "alpha", version: 1, writes: writes.map((path) => ({ path })),
+    }));
+    claim(["src/alpha.ts", helper]);
+
+    const stopped = checked(pd);
+    expect(stopped.code).toBe(1);
+    expect(stopped.detail).toContain(`changes to tracked file ${helper} would not land`);
+    expect(stopped.detail).toContain(`take ${helper} off the Unit's source manifest`);
+
+    claim(["src/alpha.ts"]);
+    expect(checked(pd).code).toBe(0);
+  });
+
+  test.skipIf(process.platform === "win32")("a chmod +x alone stops the check where Git keeps the mode, and not where it does not", () => {
+    const pd = project();
+    const child = started(pd);
+    chmodSync(join(child, TOOL), 0o755);
+    const stopped = checked(pd);
+    expect(stopped.code).toBe(1);
+    expect(stopped.detail).toContain(`run git restore --staged --worktree -- ${TOOL} there`);
+
+    // As on Windows, where Git does not keep the executable bit.
+    git(child, ["config", "core.fileMode", "false"]);
+    expect(checked(pd).code).toBe(0);
   });
 });
 
