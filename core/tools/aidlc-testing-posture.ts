@@ -3279,9 +3279,9 @@ export function codeGenerationStepOnRecord(
 }
 
 /**
- * How every command AI-DLC names is to be run: as printed and alone. A `cd`, a
- * pipe, or a second command around an admitted command makes the whole line a
- * shell the plan-approval guard cannot read.
+ * How every command AI-DLC names is to be run: as printed and alone. The
+ * plan-approval guard holds a relative path that is not the installed tool where
+ * run; opencode, Copilot and host permissions want it alone.
  */
 export const AS_ITS_OWN_COMMAND =
   "exactly as written, as a command of its own (no `cd` before it, no pipe or second command after it)";

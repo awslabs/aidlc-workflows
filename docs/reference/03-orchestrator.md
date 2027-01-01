@@ -568,12 +568,14 @@ again, unless the line still waits there and was never shown. A run with
 stage whose documents no longer match the fingerprint its last finished review
 recorded (`sumMovedSince`) is said as changed since, up to three documents by
 name where their writes are on record; the line of the chat that finished the
-stage never says it. On Claude Code's interactive CLI, where the agent
+stage never says it. The step that brings a Unit's own approval question does not
+carry this line: `bolt checkpoint` hands on what that question does not name
+itself. On Claude Code's interactive CLI, where the agent
 often ends its turn in a question box with no message before it, every line kept
 for the reply (the landing's, a plan closed, the rest) rides no step and no `log decision`,
 and goes when a hook shows it: the shell hook under the call that ends the turn in
 a question (that `log decision`, but for the plan approval batch, the step of a
-question of the engine's own, or a Construction checkpoint's `bolt checkpoint --action ask`), else the gate's box under its question, or the Stop
+question of the engine's own, or a Construction checkpoint's `bolt checkpoint --action ask`, whose own line on open points goes in its box when it fits), else the gate's box under its question, or the Stop
 hook when the turn ends. Once that call has handed it to the shell hook it waits as
 an ordinary marked line does: fifteen minutes, and with the next step the agent
 speaks from if that hook did not show it. In a run where the person approves each checkpoint those
@@ -1439,7 +1441,16 @@ question (or present it when they answer nothing). When `ask` returns
 leave out of its build), `changed_files` (the files the person brought that the
 build changed or deleted, with the way back) or `check_offer` (a stage's review
 passes are spent and its reviewed work changed after the last review), say each
-line just before the question. The human's reply
+line just before the question. `ask` also returns, in `change_notices`, the line
+naming the review points a plain Approve leaves open (`unitQuestionLine`), or
+leaves that line, in Claude Code's terminal, to the question box, which shows it
+under the question, or to the shell hook when it does not fit there
+(`unitLineGoesInBox`); with `earlier_reply` `ask` says no such line. The line that
+waits on stages Construction finished over open points (`keepLeftOpenLine`) is left
+to this checkpoint by its step: it goes without each stage of the Unit whose every
+point this line names (`leaveNamedPointsToQuestion`), and what is left of it comes
+with `ask` too, or with a `verify` that does not pass; where a hook shows such
+lines, it stays kept for the hook instead. The human's reply
 to this checkpoint question authorizes the action the conductor reads from it, in that chat or a
 new one: with no question of its own, a new chat's reply is kept for the
 checkpoint question another chat asked, while it is the newest question asked

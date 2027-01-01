@@ -235,7 +235,8 @@ export interface ConstructionCheckpoint {
    *  verdict). The checkpoint says so in one line before the person is asked. */
   review_no_reviewer?: { stages: string[] };
   /** From verify: the one line for each change to this Unit's reviewed work
-   *  its Guard Policy accepted, said before the person is asked. */
+   *  its Guard Policy accepted, said before the person is asked. From ask: the
+   *  line naming the review points a plain Approve leaves open. */
   change_notices?: string[];
   /** The person was asked to approve this Unit since its last checkpoint
    *  decision, so its learnings question, asked first, is behind them. */

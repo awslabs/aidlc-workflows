@@ -3559,6 +3559,9 @@ describe("t218 Kiro IDE plan-approval enforcement", () => {
         seedCodeGenerationDirective(dir);
         const questions = seedStageLevelPlanApproval(dir);
         const unansweredQuestions = readFileSync(questions, "utf-8");
+        const copy = join(dir, "other");
+        mkdirSync(join(copy, ".kiro", "tools"), { recursive: true });
+        cpSync(join(dir, ".kiro", "tools", "aidlc.ts"), join(copy, ".kiro", "tools", "aidlc.ts"));
         expect(evaluateCodeGenerationApproval(dir, { unit: null })).toMatchObject({
           ok: false,
           planExists: true,
@@ -3589,16 +3592,23 @@ describe("t218 Kiro IDE plan-approval enforcement", () => {
           },
           // A cmdlet on its own passes in every shell: read as PowerShell it is
           // a read-only cmdlet; read as Bash it is a program the guard does not
-          // know, which writes nothing it can see. Set-Location beside the
-          // engine counts only where the adapter says the command runs in
-          // PowerShell, on Windows too.
+          // know, which writes nothing it can see.
           {
             command: "Get-Content aidlc/aidlc-state.md",
             code: 0,
           },
           {
             command: `Set-Location -LiteralPath '${dir}'; aidlc engine orchestrate next`,
-            code: toolName === "execute_pwsh" ? 0 : 2,
+            code: 0,
+          },
+          {
+            command: `Set-Location -LiteralPath '${copy}'; bun .kiro/tools/aidlc.ts engine orchestrate next`,
+            code: 2,
+          },
+          // Read as Bash, the folder has lost its backslashes: no reader can name it.
+          {
+            command: "Set-Location C:\\other; bun .kiro/tools/aidlc.ts engine orchestrate next",
+            code: 2,
           },
           // A plain native engine command is the engine's own to judge: the
           // state tool refuses a bare advance itself, and `report` holds a

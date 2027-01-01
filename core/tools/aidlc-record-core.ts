@@ -3621,10 +3621,11 @@ export function shownSkipReason(reason: string): string {
 //
 // A line kept for the reply (forReply) comes from a checkpoint the agent
 // approved itself under Continue automatically, where the next step it speaks
-// from is still the middle of a long turn. It rides every step the agent speaks
-// from, so the step it stops on carries it whenever the turn ends, and goes
-// only once the person has written after a step carried it (the prompt hook's
-// carry); it has no age limit.
+// from is still the middle of a long turn, or from a Unit's checkpoint question
+// (withOpenPointsLine in aidlc-bolt.ts), where the question's box shows it. It
+// rides every step the agent speaks from, so the step it stops on carries it
+// whenever the turn ends, and goes only once the person has written after a step
+// carried it (the prompt hook's carry); it has no age limit.
 //
 // A line its writer marks `tool`, and every line kept for the reply, is one a
 // hook may show the person itself where the host draws a hook's line
@@ -3738,15 +3739,16 @@ export function addPendingPersonLines(
 // One line kept for the reply that stands for several happenings (the stages
 // Construction finished over open review points): a later one replaces the line
 // still waiting, which `joins` knows by its words, with one that says them all.
-// `at` is when this one happened; the line keeps the time of the first it stands
-// for, and `build` gets that time and says every one since. False when it could
-// not be kept, as above.
+// `at` is when this one happened (Infinity adds none, to say the waiting line
+// anew); the line keeps the time of the first it stands for, and `build` gets
+// that time and says every one since, or null when there is nothing left to say.
+// False when it could not be kept, as above.
 export function joinReplyLine(
   projectDir: string,
   sessionId: string,
   at: number,
   joins: (line: string) => boolean,
-  build: (since: number) => string,
+  build: (since: number) => string | null,
 ): boolean {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   if (!path) return false;
@@ -3755,7 +3757,12 @@ export function joinReplyLine(
     const saved = readPendingPersonLines(path, turn, work);
     const waits = (entry: PendingPersonLine): boolean => entry.reply === true && joins(entry.line);
     const since = Math.min(at, ...saved.lines.filter(waits).map((entry) => entry.at));
-    const lines = [...saved.lines.filter((entry) => !waits(entry)), { line: build(since), at: since, turn, reply: true as const }];
+    if (since === Number.POSITIVE_INFINITY) return true;
+    const line = build(since);
+    const lines = [
+      ...saved.lines.filter((entry) => !waits(entry)),
+      ...(line === null ? [] : [{ line, at: since, turn, reply: true as const }]),
+    ];
     writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
     return true;
   } catch {
@@ -3782,7 +3789,8 @@ export function joinReplyLine(
 // prompt hook that ran `next` ahead of the agent
 // and wrote its step) keeps to the lines that step carried, queued by the time
 // that `next` ended: one of its notices, or within its narration (where a line
-// said as the stage comes is joined).
+// said as the stage comes is joined). `which` keeps to the lines it accepts; the
+// others stay waiting as they are.
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
@@ -3792,6 +3800,7 @@ export function pendingPersonLines(
     tool?: "leave" | "only";
     lead?: string;
     carried?: { notices: readonly string[]; narration: string; by: number };
+    which?: (line: string) => boolean;
   } = {},
 ): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
@@ -3824,7 +3833,7 @@ export function pendingPersonLines(
   const hookShows = (entry: PendingPersonLine): boolean => marked(entry) && (entry.reply === true || entry.at >= started);
   const leftBehind = (entry: PendingPersonLine): boolean => entry.handed === true && entry.reply !== true;
   const handed = saved.lines.filter((entry) =>
-    !leftBehind(entry) &&
+    !leftBehind(entry) && options.which?.(entry.line) !== false &&
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
     (options.tool === undefined || (options.tool === "only" ? marked(entry) : !hookShows(entry))) &&
     (options.carried === undefined ||
@@ -3988,16 +3997,25 @@ export function carryPendingPersonLines(
 // become lines this command wrote: the shell hook after it shows them, above the
 // box, and takes them (markedLinesMessage). Called once the call's output is
 // written; a line it cannot rewrite waits for the gate's box or the turn's end.
-export function showReplyLinesWithThisCall(projectDir: string, sessionId: string): void {
+// A Unit's own line (isOpenPointsLine) is about that Unit's question alone, and
+// that question's box shows it, so no call takes it but the `ask` that found it
+// too long for the box (`unitLine`); under another question it would be read as
+// that one's, maybe after the Unit was approved.
+export function showReplyLinesWithThisCall(
+  projectDir: string,
+  sessionId: string,
+  { unitLine = false }: { unitLine?: boolean } = {},
+): void {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   if (!path || !existsSync(path)) return;
   const { turn, work } = personTurnAndWork(projectDir);
   try {
     const saved = readPendingPersonLines(path, turn, work);
-    if (!saved.lines.some((entry) => entry.reply === true)) return;
+    const shows = (entry: PendingPersonLine): boolean => entry.reply === true && (unitLine || !isOpenPointsLine(entry.line));
+    if (!saved.lines.some(shows)) return;
     const at = Date.now();
     const lines = saved.lines.map((entry): PendingPersonLine =>
-      entry.reply === true ? { line: entry.line, at, turn, tool: true } : entry);
+      shows(entry) ? { line: entry.line, at, turn, tool: true } : entry);
     writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
   } catch {
     // They wait for the gate's box or the turn's end.
@@ -4011,6 +4029,11 @@ export const REVERSE_ENGINEERING_REDO_LEAD = "Once you approve the code's docume
 // The opening words of the line on what a cut step goes without (tellMessagesLeftOut in aidlc-orchestrate.ts), the one
 // waiting line a hook shows in Codex's terminal (linesAHookShows in aidlc-plan-approval-ask.ts).
 export const MESSAGES_LEFT_OUT_LEAD = "What you wrote earlier was too much for AI-DLC to pass on in full, so your ";
+
+// The opening words of the line on the review points a plain Approve leaves open (openPointsLine in
+// aidlc-review-brief.ts). Among the lines kept for the reply only a Unit's checkpoint question has one.
+export const OPEN_POINTS_LEAD = "The review left ";
+export const isOpenPointsLine = (line: string): boolean => line.startsWith(OPEN_POINTS_LEAD);
 
 /**
  * The agent left the step that carried these lines for a skip, for any reason,

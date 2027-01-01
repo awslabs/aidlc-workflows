@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { hookGroupMembers, PRE_TOOL_USE_GROUP_TARGET } from "../../core/tools/aidlc-command.ts";
 import { hooksTracedToCompletion } from "../../scripts/ci-update-from-previous.ts";
 import { stateDigest, writeActiveDirectiveMarker } from "../../core/tools/aidlc-lib.ts";
+import { addPendingPersonLines, pendingPersonLines } from "../../core/tools/aidlc-record-core.ts";
 import { AIDLC_SRC, createTestProject, REPO_ROOT, seedAidlcMemory, seededStateFile } from "../harness/fixtures.ts";
 import { COPY_LAUNCH_CONFIG, withCopyLaunchOptions } from "../harness/copy-launch.ts";
 
@@ -570,6 +571,22 @@ describe("t-claude-guard-group the same refusal over and over stops the turn", (
       const sixth = call(project, "touch REFUSE");
       expect(sixth.decision?.hookSpecificOutput?.permissionDecision).toBe("deny");
       expect(sixth.decision?.continue).toBeUndefined();
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
+  test("a line this chat keeps for the person waits through that stop, and the stop says nothing of it", () => {
+    const project = scratchProject();
+    try {
+      refusingFreeze(project);
+      const kept = ["The review left one point open: Functional Design R-01 (major: It is not covered).", "beta's work is in the shared line now."];
+      expect(addPendingPersonLines(project, SESSION, kept, { forReply: true, tool: true })).toBe(true);
+      for (let i = 0; i < 4; i++) call(project, "touch REFUSE");
+      expect(call(project, "touch REFUSE").decision?.stopReason).toBe(
+        "AI-DLC stopped the agent: it tried the same Bash call 5 times in a row, and AI-DLC refused it each time for the same reason. Ask the agent why, or tell it what to do next.",
+      );
+      expect(pendingPersonLines(project, SESSION).lines).toEqual(kept);
     } finally {
       rmSync(project, { recursive: true, force: true });
     }

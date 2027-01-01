@@ -56,6 +56,7 @@ import {
 import {
   approvalDispositionField,
   gateOpenPointsLine,
+  revisionCycleOffer,
   hydrateReviewArtifactContexts,
   parseReviewArtifact,
   readReviewArtifactContexts,
@@ -5248,9 +5249,11 @@ describe("t304 protocol and harness projections use the deterministic renderer",
 // are the findings a plain Approve records as Left open, from the one
 // builder approve writes through, each with its text (from four points on, the
 // ids and the count by severity); the Approve option no longer says it a second
-// time. A Unit's own checkpoint shows no line: its brief's Approve choice says
-// it. The step that shows the gate carries the line
-// (t-gate-carries-approve-accepts-line), so the brief prints none.
+// time. A Unit's own checkpoint gets the line too, each point with its stage and
+// its text however many. The step that shows the gate, or the ask of the
+// checkpoint, carries the line
+// (t-gate-carries-approve-accepts-line), so the brief prints none. A checkpoint's
+// brief keeps that Approve option wherever no question box shows the line.
 describe("t304 the gate brief says once what a plain Approve leaves open", () => {
   const STAGE = "requirements-analysis";
   const lineOf = (brief: string): string[] => brief.split("\n").filter((line) => line.startsWith("The review left"));
@@ -5374,7 +5377,7 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
     expect(brief).toContain("- **Approve** - continue with the work as changed after review.");
   });
 
-  test("a Unit's own checkpoint shows no line: its brief's Approve choice says what a plain Approve leaves open and how to decide each point", () => {
+  test("a Unit's own checkpoint gets the line, which never offers Accept as-is, and off a question box its brief says the choices too", () => {
     const units = ["u1-note-store", "u2-note-tags"];
     const { proj } = perUnitReviewProject("code-generation", units);
     const statePath = seededStateFile(proj);
@@ -5387,8 +5390,12 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
       "utf-8",
     );
     const own = renderReviewBrief(proj, findStageBySlug("code-generation")!, "first", "u2-note-tags");
-    expect(lineAt(proj, "code-generation", own, "u2-note-tags")).toEqual([]);
-    // No line of the step says what this Approve leaves open, so the brief's list does, whole.
+    const line = "The review left one point open: Code Generation R-02 (major: u2-note-tags concern). " +
+      "If you just approve, I'll move on with it still open. Or type your approval and add what you want for it: " +
+      "that I should fix it, that you're fine living with it, or that it doesn't apply (and why).";
+    expect(lineAt(proj, "code-generation", own, "u2-note-tags")).toEqual([line]);
+    expect(own).toContain("| R-02 | Major |");
+    // No box carries the line here, and an agent may drop it, so the brief's list says it too, whole.
     expect(own).toEndWith(
       [
         "**Decision options:**",
@@ -5398,6 +5405,15 @@ describe("t304 the gate brief says once what a plain Approve leaves open", () =>
         "- **Request Changes** - return to the listed artifacts so the required actions can be addressed.",
       ].join("\n"),
     );
+    // Three change requests open Accept as-is at a gate; a checkpoint offers Approve and Request Changes only.
+    for (let request = 0; request < 3; request++) {
+      appendAuditEntry("GATE_REJECTED", {
+        Stage: "code-generation", Unit: "u2-note-tags", "Gate Scope": "unit-end", "Gate Stages": "code-generation",
+        Checkpoint: "construction-unit", "User Input": "Request Changes",
+      }, proj);
+    }
+    expect(revisionCycleOffer(proj, "code-generation", "u2-note-tags").acceptAsIs).toBe("offered");
+    expect(lineAt(proj, "code-generation", own, "u2-note-tags")).toEqual([line]);
   });
 
   test("the printed brief leaves the line to the gate's step, and the brief kept for the gate holds it", () => {

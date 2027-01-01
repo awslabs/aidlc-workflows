@@ -1117,7 +1117,7 @@ import {
 } from "./aidlc-steering.ts";
 import { chatHoldsRules, chatNeedsPersona, noteRulesDelivered, RULES_HELD_NOTE } from "./aidlc-rules-held.ts";
 import { dropOwnWorkingFilesIgnore, refreshActiveMemory } from "./aidlc-includes.ts";
-import { gateOpenPointsLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
+import { gateOpenPointsLine, isLeftOpenLine, keepLeftOpenLineAtPickUp, NamedFindingRefusal, namedFindingsByStage, revisionCycleOffer } from "./aidlc-review-brief.ts";
 
 // Read the workflow state file if it exists, else null. The engine's `next` is
 // a pure read: an absent state file is a legitimate branch (no workflow yet),
@@ -2245,7 +2245,14 @@ function sayPendingPersonLines(
   }
   // Where a hook shows the marked lines, those it is still to show are left to it.
   const shownByHook = linesAHookShows(projectDir);
-  const pending = pendingPersonLines(projectDir, sessionId, shownByHook !== null ? { tool: "leave", ...shownByHook } : {});
+  // At a Unit's own question the line on what its reviews left open waits for `ask`,
+  // which knows after the check what the question names (withOpenPointsLine). With no
+  // check command approved yet the question is not this turn's, so the step has it.
+  const checkpoint = transported.kind === "run-stage" ? transported.construction_checkpoint : undefined;
+  const pending = pendingPersonLines(projectDir, sessionId, {
+    ...(shownByHook !== null ? { tool: "leave" as const, ...shownByHook } : {}),
+    ...(checkpoint?.ready === true && checkpoint.human_required && checkpoint.command_authorized ? { which: (line: string) => !isLeftOpenLine(line) } : {}),
+  });
   // A line kept for the reply rides every step the agent speaks from, even one
   // with no line of its own, so the one it stops on carries it whenever that is
   // (the agent knows when it stops); a rules part never takes it.
