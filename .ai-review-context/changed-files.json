@@ -1,0 +1,255 @@
+{
+  "base": "13a2b4775feaeb3fd899fc98256b9beea6e06890",
+  "head": "6693225aca3f5bc44acdba79ccc1d5c9f62a1853",
+  "files": [
+    {
+      "status": "M",
+      "path": "core/aidlc-common/protocols/stage-protocol-reviewer.md",
+      "added": [
+        {
+          "start": 344,
+          "end": 346
+        }
+      ],
+      "deleted": [
+        {
+          "start": 344,
+          "end": 344
+        }
+      ],
+      "fileLevelEvidence": false,
+      "snapshot": "head/core/aidlc-common/protocols/stage-protocol-reviewer.md"
+    },
+    {
+      "status": "M",
+      "path": "core/aidlc-common/protocols/stage-protocol.md",
+      "added": [
+        {
+          "start": 407,
+          "end": 407
+        }
+      ],
+      "deleted": [],
+      "fileLevelEvidence": false,
+      "snapshot": "head/core/aidlc-common/protocols/stage-protocol.md"
+    },
+    {
+      "status": "A",
+      "path": "core/tools/aidlc-decision-file.ts",
+      "added": [
+        {
+          "start": 1,
+          "end": 76
+        }
+      ],
+      "deleted": [],
+      "fileLevelEvidence": false,
+      "snapshot": "head/core/tools/aidlc-decision-file.ts"
+    },
+    {
+      "status": "M",
+      "path": "core/tools/aidlc-orchestrate.ts",
+      "added": [
+        {
+          "start": 623,
+          "end": 623
+        },
+        {
+          "start": 3753,
+          "end": 3756
+        },
+        {
+          "start": 3758,
+          "end": 3758
+        },
+        {
+          "start": 26027,
+          "end": 26027
+        },
+        {
+          "start": 28107,
+          "end": 28149
+        }
+      ],
+      "deleted": [],
+      "fileLevelEvidence": false,
+      "snapshot": "head/core/tools/aidlc-orchestrate.ts"
+    },
+    {
+      "status": "M",
+      "path": "core/tools/aidlc-state.ts",
+      "added": [
+        {
+          "start": 321,
+          "end": 321
+        },
+        {
+          "start": 1478,
+          "end": 1484
+        },
+        {
+          "start": 1488,
+          "end": 1488
+        },
+        {
+          "start": 1491,
+          "end": 1491
+        },
+        {
+          "start": 1494,
+          "end": 1500
+        },
+        {
+          "start": 1502,
+          "end": 1502
+        },
+        {
+          "start": 1508,
+          "end": 1508
+        },
+        {
+          "start": 1510,
+          "end": 1510
+        },
+        {
+          "start": 1539,
+          "end": 1545
+        }
+      ],
+      "deleted": [
+        {
+          "start": 1477,
+          "end": 1481
+        },
+        {
+          "start": 1485,
+          "end": 1485
+        },
+        {
+          "start": 1488,
+          "end": 1489
+        },
+        {
+          "start": 1493,
+          "end": 1494
+        },
+        {
+          "start": 1500,
+          "end": 1502
+        },
+        {
+          "start": 1504,
+          "end": 1504
+        },
+        {
+          "start": 1533,
+          "end": 1533
+        }
+      ],
+      "fileLevelEvidence": false,
+      "snapshot": "head/core/tools/aidlc-state.ts"
+    },
+    {
+      "status": "M",
+      "path": "docs/guide/12-cli-commands.md",
+      "added": [
+        {
+          "start": 243,
+          "end": 257
+        }
+      ],
+      "deleted": [],
+      "fileLevelEvidence": false,
+      "snapshot": "head/docs/guide/12-cli-commands.md"
+    },
+    {
+      "status": "M",
+      "path": "docs/reference/03-orchestrator.md",
+      "added": [
+        {
+          "start": 1580,
+          "end": 1580
+        }
+      ],
+      "deleted": [
+        {
+          "start": 1580,
+          "end": 1580
+        }
+      ],
+      "fileLevelEvidence": false,
+      "snapshot": "head/docs/reference/03-orchestrator.md"
+    },
+    {
+      "status": "A",
+      "path": "tests/unit/t-report-decision-file.test.ts",
+      "added": [
+        {
+          "start": 1,
+          "end": 153
+        }
+      ],
+      "deleted": [],
+      "fileLevelEvidence": false,
+      "snapshot": "head/tests/unit/t-report-decision-file.test.ts"
+    },
+    {
+      "status": "M",
+      "path": "tests/unit/t242-state-transition-guard.test.ts",
+      "added": [
+        {
+          "start": 2589,
+          "end": 2591
+        },
+        {
+          "start": 2604,
+          "end": 2609
+        },
+        {
+          "start": 2611,
+          "end": 2614
+        },
+        {
+          "start": 2616,
+          "end": 2616
+        },
+        {
+          "start": 2618,
+          "end": 2618
+        },
+        {
+          "start": 2620,
+          "end": 2621
+        }
+      ],
+      "deleted": [
+        {
+          "start": 2589,
+          "end": 2590
+        },
+        {
+          "start": 2603,
+          "end": 2603
+        },
+        {
+          "start": 2605,
+          "end": 2606
+        },
+        {
+          "start": 2608,
+          "end": 2608
+        },
+        {
+          "start": 2610,
+          "end": 2611
+        },
+        {
+          "start": 2613,
+          "end": 2614
+        }
+      ],
+      "fileLevelEvidence": false,
+      "snapshot": "head/tests/unit/t242-state-transition-guard.test.ts"
+    }
+  ]
+}

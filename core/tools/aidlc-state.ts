@@ -1,4 +1,4 @@
-import { constructionPolicyRecovery } from "./aidlc-guard-operation.ts";
+import { constructionPolicyRecovery, renderEngineInvocation } from "./aidlc-guard-operation.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { keepSourceNotes } from "./aidlc-source-file-record.ts";
@@ -250,6 +250,9 @@ import {
   setCheckbox,
   setField,
   setFieldStrict,
+  requestChangesReportCommand,
+  PERSON_ASKED_SKIP_REASON,
+  harnessDir,
   setOrInsertField,
   setPhaseProgress,
   singleStageAttemptIsOpen,
@@ -317,6 +320,7 @@ import {
 } from "./aidlc-lib.js";
 import { chatTookStepHere, reviewStageOf, setRunningStateCommandArgv, withdrawnTurnPositions } from "./aidlc-record-core.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
+import { projectDirArgument } from "./aidlc-recorded-switches.ts";
 import {
   mainCheckoutChangeStep, personTurnStands, proveMessage, readMessage, requestMessageStep, settingAskedIn, standingPersonTurn,
 } from "./aidlc-message-store.ts";
@@ -331,7 +335,7 @@ import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStar
 import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
 import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
 import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
-import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, syncFolderClause } from "./aidlc-runtime-paths.ts";
+import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, isCompiledExecutable, memoryLinkRefusal, quoteCommandArgument, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
 import { type EngineUnitDirective, engineRouteCheckFailure, readEngineUnitDirective, reviewHasUnseenFinding, routesUnitStep, routesWave } from "./aidlc-log.ts";
@@ -1094,10 +1098,10 @@ export function main(argv: string[]): void {
     } else {
       exitWithError(
         `Stage status cannot be changed with aidlc-state.ts ${subcommand} because that bypasses ` +
-          `the workflow's completion and approval checks. Use ${aidlcToolInvocation("orchestrate")} report ` +
-          "--stage <slug> --result " +
-          "<awaiting-approval|approved|rejected|revised|completed|skipped>; use " +
-          `${aidlcToolInvocation("orchestrate")} park to pause, and next/jump to move through the workflow. ` +
+          "the workflow's completion and approval checks. " +
+          // #1593: one step written out in full, the engine's own (its report,
+          // a pause, a stage skip, or next), so nothing is left to fill in.
+          ownedTransitionStep(pd, subcommand, args.slice(1)) +
           // The way out is named here, so the human is not told to go and find it.
           fenceSwitchSentence(pd, "state-transition"),
       );
@@ -1392,6 +1396,208 @@ function refusalOf(e: unknown): { plain: string } | { logged: EmitErrorMessage }
     return { logged: { message: e.message, auditMessage: e.message, agentGuidance: "blocking-check" } };
   }
   return { logged: errorMessage(e) };
+}
+
+// The report each decision verb maps to, and when it is the agent's step;
+// reject's is requestChangesReportCommand's. An approval's --user-input is the
+// option the person picked (Approve, Accept as-is), as the stage protocol
+// records a choice: the call's own when it carried one, else a slot the agent
+// fills with the choice it read from their reply, never a label of its own and
+// never the reply itself, which the human-turn record already keeps.
+const DECISION_REPORTS: Readonly<Record<string, { when: string; args: string[] }>> = {
+  approve: { when: "If the person's reply already approved this stage", args: ["--result", "approved"] },
+  revise: { when: "If the revision is made", args: ["--result", "revised"] },
+  "gate-start": { when: "If this stage's work is done", args: ["--result", "awaiting-approval"] },
+};
+
+// The report's own decision arguments a refused call named, kept as given so
+// the step records what the person decided (#1593): a finding they accepted
+// or rejected, the message they decided in, their reply, a sensor override.
+// The state tool's `--feedback` is the report's `--reason`. `--unit` is the
+// step's own, and an argument the report does not take (`--recovered`,
+// `--person-approves`, `--artifacts`) is left out rather than refused by it.
+const CARRIED_VALUE_FLAGS: Readonly<Record<string, string>> = {
+  "--user-input": "--user-input", "--reason": "--reason", "--feedback": "--reason", "--message": "--message",
+  "--accept-finding": "--accept-finding", "--reject-finding": "--reject-finding",
+  "--reopen-finding": "--reopen-finding", "--fix-finding": "--fix-finding",
+};
+const CARRIED_FLAGS = new Set(["--override-blocking-sensors"]);
+
+function carriedDecisionArgs(rest: readonly string[]): string[] {
+  const carried: string[] = [];
+  for (let i = 1; i < rest.length; i++) {
+    const flag = rest[i];
+    if (flag === "--unit") {
+      i++;
+    } else if (CARRIED_VALUE_FLAGS[flag] !== undefined && i + 1 < rest.length && !rest[i + 1].startsWith("--")) {
+      carried.push(CARRIED_VALUE_FLAGS[flag], rest[++i]);
+    } else if (CARRIED_FLAGS.has(flag)) {
+      carried.push(flag);
+    }
+  }
+  return carried;
+}
+
+// The engine-owned step for a lifecycle verb refused through the state tool
+// (#1593): written out in full, rendered as every recovery step is
+// (renderEngineInvocation), for the project the refused call named, with the
+// decision arguments the call carried. A report comes first where the verb
+// records one: for approve and reject, the answer the person's reply already
+// gave (a Request Changes as the engine renders it; the one Unit's own
+// `--change` step prints what follows it itself); for gate-start and revise,
+// the agent's own work (the stage's work done, the revision made); for one
+// Unit's skip, the report that skips its step as the person asked. A team
+// Unit's report names its gate stage, as the engine records it. Then `next`,
+// which is the whole step where no report applies. A pause and a whole-stage
+// skip keep their own routes, so a stop or a skip is never turned into
+// carrying on. The project selector follows the one rule every printed
+// command keeps (projectDirArgument): where cmd.exe could split the path, the
+// step says to run from the project's folder instead of printing it.
+// Every stage still skipped after a stage in the plan, adjacent or not: the
+// gate's own "Approve, and add <stage> next" choice (stage-protocol.md's
+// approval gate) adds one of them, and its route is `next --add <slug>`, which
+// names the report that records the approval itself. A stage in the state file
+// reached through no stage of the graph is left out.
+function skippedAfter(pd: string, stage: string): { slug: string; name: string }[] {
+  try {
+    const lines = parseCheckboxes(readStateFile(pd));
+    const at = lines.findIndex((line) => line.slug === stage);
+    if (at < 0) return [];
+    const added: { slug: string; name: string }[] = [];
+    for (const line of lines.slice(at + 1)) {
+      if (line.state !== "skipped" && !/^SKIP\b/.test(line.suffix)) continue;
+      const entry = findStageBySlug(line.slug);
+      if (entry) added.push({ slug: line.slug, name: entry.name });
+    }
+    return added;
+  } catch {
+    return [];
+  }
+}
+
+// The step's shell dialect: on Windows the one the conductor's tool runs,
+// which the engine cannot know (stock opencode's cmd.exe, PowerShell or Git
+// Bash), so a value rides the step only in the double quotes every one of them
+// reads alike. A carried value with no such form (a reason with "!" or "$")
+// rides as the <their words> slot, which the agent fills with what the person
+// said, quoted for the shell it runs: no one inline spelling runs in all three.
+// A finding disposition (`<artifact>#R-NN=<reason>`) keeps its selector and
+// slots only the reason, so the report still knows which finding it records.
+const STEP_SHELL: "posix" | "windows" = process.platform === "win32" ? "windows" : "posix";
+const THEIR_WORDS_SLOT = "<their words>";
+const FINDING_FLAGS = new Set(["--accept-finding", "--reject-finding", "--reopen-finding", "--fix-finding"]);
+function portableCarried(carried: readonly string[]): { args: string[]; slotted: boolean } {
+  if (STEP_SHELL !== "windows") return { args: [...carried], slotted: false };
+  const unportable = (value: string): boolean => quoteCommandArgument(value, "windows", "pasted").startsWith("'");
+  const args: string[] = [];
+  let slotted = false;
+  for (let i = 0; i < carried.length; i++) {
+    const flag = carried[i];
+    args.push(flag);
+    if (CARRIED_FLAGS.has(flag) || i + 1 >= carried.length) continue;
+    const value = carried[++i];
+    if (!unportable(value)) {
+      args.push(value);
+      continue;
+    }
+    const selector = FINDING_FLAGS.has(flag) ? /^[^=]*=/.exec(value)?.[0] : undefined;
+    const kept = selector === undefined || unportable(`${selector}${THEIR_WORDS_SLOT}`) ? THEIR_WORDS_SLOT : `${selector}${THEIR_WORDS_SLOT}`;
+    args.push(kept);
+    slotted = true;
+  }
+  return { args, slotted };
+}
+
+function ownedTransitionStep(pd: string, subcommand: string, rest: string[] = []): string {
+  // The selector the refused call was given, as this tool parsed it (after a
+  // host such as Kiro's Command Prompt rejoined its words).
+  const selector = projectDir ? projectDirArgument(projectDir) : "";
+  const from = selector === null ? "From the project's folder: " : "";
+  // Quoted for the step's shell (STEP_SHELL), as the project selector is.
+  const render = (args: string[]): string => renderEngineInvocation(
+    { route: "orchestrate", args },
+    { harnessDir: harnessDir(), shell: STEP_SHELL },
+  );
+  const step = (command: string): string => `\`${command}${selector ?? ""}\``;
+  const next = `${step(render(["next"]))}: it prints this stage's next step. `;
+  if (subcommand === "park") {
+    return `${from}If the person asked to stop, run ${step(render(["park", "--person-asked"]))}; if not, run ${next}`;
+  }
+  const stage = rest[0];
+  // A stage graph that cannot be read leaves `next` as the whole step, inside
+  // the refusal, rather than a stack trace in its place.
+  let isStage = false;
+  try {
+    isStage = stage !== undefined && SLUG_RE.test(stage) && Boolean(findStageBySlug(stage));
+  } catch {
+    isStage = false;
+  }
+  const at = rest.indexOf("--unit");
+  const rawUnit = at >= 0 ? rest[at + 1] : undefined;
+  const portable = portableCarried(carriedDecisionArgs(rest));
+  const carried = portable.args;
+  const slotNote = portable.slotted ? `what the person said in place of ${THEIR_WORDS_SLOT}` : "";
+  if (subcommand === "skip" && isStage && stage !== undefined) {
+    if (at < 0) {
+      return `${from}If the person asked to skip this stage, run ${step(render(["next", "--skip", stage]))}; if not, run ${next}`;
+    }
+    if (rawUnit) {
+      const message = carried.indexOf("--message");
+      const skipped = render([
+        "report", "--stage", stage, "--unit", rawUnit, "--result", "skipped", "--reason", PERSON_ASKED_SKIP_REASON,
+        ...(message >= 0 ? ["--message", carried[message + 1]] : []),
+      ]);
+      return `${from}If the person asked to skip this Unit's step, run ${step(skipped)} first. Then run ${next}`;
+    }
+  }
+  let first: { when: string; command: string; fill?: string; after?: string } | null = null;
+  if (subcommand === "reject" && isStage && stage !== undefined) {
+    const command = requestChangesReportCommand(pd, stage, rawUnit, carried, STEP_SHELL);
+    if (command.includes(" --change")) {
+      // The one Unit's own step: it prints what follows it, so no `next` is added after it.
+      return `${from}If the person's reply already asked for changes to this Unit's step, run ${step(command)} and follow ` +
+        `the step it prints; if not, run ${next}`;
+    }
+    first = { when: "If the person's reply already asked for changes to this stage", command, fill: slotNote && `, with ${slotNote}` };
+  } else if (DECISION_REPORTS[subcommand] !== undefined && isStage && stage !== undefined && (at < 0 || rawUnit)) {
+    let teamGate: ReturnType<typeof teamUnitGateStatus>;
+    try {
+      teamGate = rawUnit ? teamUnitGateStatus(pd, readStateFile(pd), stage, rawUnit) : undefined;
+    } catch {
+      teamGate = undefined;
+    }
+    const gateStage = teamGate?.resolved === true && rawUnit ? teamGate.gateStage : stage;
+    // A gate the engine backfills for the person's own approval (gate-start
+    // --recovered --person-approves) is that approval's report.
+    const approves = subcommand === "approve" || (subcommand === "gate-start" && rest.includes("--person-approves"));
+    const { when, args } = approves ? DECISION_REPORTS.approve : DECISION_REPORTS[subcommand];
+    const theirWords = approves && !carried.includes("--user-input");
+    const userInput = theirWords ? ["--user-input", "<their choice>"] : [];
+    // An approval that also adds a skipped stage is the gate's own choice with
+    // its own route, never a plain approval report.
+    const added = approves && !rawUnit ? skippedAfter(pd, stage) : [];
+    // Each added stage is a whole branch of its own after the plain path, so
+    // neither the report nor the trailing `next` is read as part of it. Like
+    // `next`, each ends with the space the line after the step relies on.
+    const addRoutes = added.map((entry) =>
+      `If their reply also added ${entry.name}, run ${step(render(["next", "--add", entry.slug]))} instead of both and follow its step, ` +
+      "which names the report that records their approval. ").join("");
+    first = {
+      when,
+      command: render(["report", "--stage", gateStage, ...(rawUnit ? ["--unit", rawUnit] : []), ...args, ...userInput, ...carried]),
+      fill: theirWords
+        ? `, with the option their reply picked (Approve or Accept as-is) in place of <their choice>${slotNote && `, and ${slotNote}`}; their words themselves are already on record`
+        : slotNote && `, with ${slotNote}`,
+      after: addRoutes,
+    };
+  }
+  if (first !== null) {
+    // The report first: a person who already answered is not shown the gate
+    // again (the report's own checks still prove they replied), and work that
+    // is done is recorded before the engine says what follows it.
+    return `${from}${first.when}, run ${step(first.command)} first${first.fill ?? ""}. Then run ${next}${first.after ?? ""}`;
+  }
+  return `${from}Run ${next}`;
 }
 
 if (import.meta.main) {

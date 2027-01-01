@@ -26986,10 +26986,14 @@ export function hookActivation(): HookActivation | null {
 /** Doctor's repair for a missing or unreadable project settings file; the hooks-off step names it too. */
 export function projectSettingsRepair(distribution: string): string {
   const invoke = aidlcInvocation();
-  const source = invoke === "aidlc"
-    ? ""
-    : ` --from <the runtime/${distribution} root you copied from>`;
-  return `run \`${invoke} config --harness ${typedHarnessName(distribution)}${source}\` to put back AI-DLC's hooks (your own hooks are kept)`;
+  // A copied install's step runs as printed (#1593): it downloads the release,
+  // and the folder it was copied from, which only the person knows, is said in
+  // words rather than left as a slot to fill in.
+  const harness = typedHarnessName(distribution);
+  return invoke === "aidlc"
+    ? `run \`${invoke} config --harness ${harness}\` to put back AI-DLC's hooks (your own hooks are kept)`
+    : `run \`${invoke} config --harness ${harness} --download\` to put back AI-DLC's hooks (your own hooks ` +
+      `are kept), or run it with --from and the runtime/${distribution} folder you copied AI-DLC from instead of --download`;
 }
 
 /**
@@ -30765,16 +30769,26 @@ function requestChangesUnit(
 
 // The step that sends back one Unit's step as the person's change, with their
 // words: the reopen `next` prints for it pauses any other Unit's open step.
-function unitChangeCommand(stage: string, unit: string): string {
+function unitChangeCommand(stage: string, unit: string, shell?: "posix" | "powershell" | "windows"): string {
   return renderEngineInvocation(
     { route: "orchestrate", args: ["next", "--stage", stage, "--unit", unit, "--change"] },
-    { harnessDir: harnessDir() },
+    { harnessDir: harnessDir(), ...(shell ? { shell } : {}) },
   );
 }
 
 // The same Request Changes step, rendered for this checkout, from the record's
-// own state.
-export function requestChangesReportCommand(projectDir: string, stage: string, unit: string | undefined): string {
+// own state. `carried` are the report's own decision arguments a refused call
+// already named (finding dispositions, the message id); the one Unit's reopen
+// takes the person's words from their messages, so they ride only the report.
+// `shell` is the dialect the step is quoted for (renderEngineInvocation's),
+// where the caller knows it; the renderer's default otherwise.
+export function requestChangesReportCommand(
+  projectDir: string,
+  stage: string,
+  unit: string | undefined,
+  carried: readonly string[] = [],
+  shell?: "posix" | "powershell" | "windows",
+): string {
   let teamGate: GuardRefusalInput["teamGate"];
   let stateContent: string | null = null;
   try {
@@ -30784,10 +30798,10 @@ export function requestChangesReportCommand(projectDir: string, stage: string, u
     teamGate = undefined;
   }
   const own = stateContent === null ? null : requestChangesUnit({ stateContent, stage, unit, teamGate, projectDir });
-  if (own !== null) return unitChangeCommand(stage, own);
+  if (own !== null) return unitChangeCommand(stage, own, shell);
   return renderEngineInvocation(
-    { route: "orchestrate", args: requestChangesReportArgs(stage, unit, teamGate) },
-    { harnessDir: harnessDir() },
+    { route: "orchestrate", args: [...requestChangesReportArgs(stage, unit, teamGate), ...carried] },
+    { harnessDir: harnessDir(), ...(shell ? { shell } : {}) },
   );
 }
 
@@ -31979,13 +31993,17 @@ export interface GuardRecoveryAskData {
   detail?: string;
 }
 
+// `channel` keeps a guard's own count apart from the stage's record (the
+// plan-approval hook): one record holds one streak and one pending question,
+// so a second guard writing to it would reset the streak and drop the question.
 export function guardRefusalPath(
   projectDir: string,
   stage: string,
   unit?: string,
+  channel?: string,
 ): string {
   const key = createHash("sha256")
-    .update(`${stage}\0${unit ?? ""}`, "utf-8")
+    .update(`${stage}\0${unit ?? ""}${channel ? `\0${channel}` : ""}`, "utf-8")
     .digest("hex");
   return join(engineDir(projectDir), "guard-refusals", `${key}.json`);
 }
@@ -32099,8 +32117,9 @@ export function guardRefusalStreakView(
   attempt: GuardAttemptState,
   resourceFingerprints: ReadonlyArray<string> = [],
   asRecorded = false,
+  channel?: string,
 ): GuardRefusalStreak & { record: GuardRefusalRecord } {
-  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit);
+  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit, channel);
   const prior = readGuardRefusalRecord(path);
   const resetToken = guardRefusalResetToken(
     projectDir,
@@ -32197,14 +32216,17 @@ export function recordGuardRefusal(
   attempt: GuardAttemptState,
   resourceFingerprints: ReadonlyArray<string> = [],
   leaveAsk = false,
+  channel?: string,
 ): GuardRefusalStreak {
   const { record, ...streak } = guardRefusalStreakView(
     projectDir,
     refusal,
     attempt,
     resourceFingerprints,
+    false,
+    channel,
   );
-  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit);
+  const path = guardRefusalPath(projectDir, refusal.stage, refusal.unit, channel);
   try {
     const left: GuardRefusalRecord = leaveAsk
       ? {

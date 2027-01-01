@@ -13,7 +13,7 @@ import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 import {
   DELEGATE_ADMITTED_VERBS,
@@ -32,8 +32,11 @@ import {
   UTILITY_COMMANDS,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { RECORDABLE_PROJECT_BYPASSES } from "../../dist/claude/.claude/tools/aidlc-settings.ts";
+import { projectDirArgument } from "../../dist/claude/.claude/tools/aidlc-recorded-switches.ts";
+import { withCopyLaunchOptions } from "../harness/copy-launch.ts";
 import {
   cleanupTestProject,
+  createOrchestrationTestProject,
   createTestProject,
   FIXTURES_DIR,
   seededStateFile,
@@ -2466,6 +2469,315 @@ describe("t242 state-transition ownership guard", () => {
         `Stage status cannot be changed with aidlc-state.ts ${verb}`,
       );
     }
+  });
+
+  // #1593: a refusal names a step that works when run. The option the person
+  // picked, and the id of the message they asked in, are the only slots the
+  // agent fills in; every other part of the step is
+  // written out, so the agent runs it as printed instead of guessing.
+  const refusalText = (r: { stdout: string; stderr: string }): string => {
+    const said = `${r.stdout}${r.stderr}`.trim();
+    try {
+      return String((JSON.parse(said) as { error?: unknown }).error ?? said);
+    } catch {
+      return said;
+    }
+  };
+  const unfilledSlots = (text: string): string[] =>
+    text.replaceAll("<their choice>", "").replaceAll("<their words>", "").replaceAll(MESSAGE_SLOT, "").match(/<[^<>\s][^<>]*>/g) ?? [];
+  const OWNING_STEP = /(?:aidlc-orchestrate\.ts|\baidlc(?:\.exe)? engine orchestrate) (?:next|report)\b/;
+  // The copied tree's tool, launched as the copy launch spells it (its config
+  // and --no-env-file before the path), which is how this tree prints it.
+  const COPY_ORCHESTRATE = withCopyLaunchOptions("bun .claude/tools/aidlc-orchestrate.ts");
+  // The quote the step puts round a value: single on POSIX, double on Windows,
+  // where the shell may be cmd.exe, PowerShell or Git Bash (quoteCommandArgument's "pasted" form).
+  const Q = process.platform === "win32" ? '"' : "'";
+  // The project selector as the step prints it: bare on POSIX, in the double
+  // quotes every Windows shell reads alike (projectDirArgument).
+  const AT = (p: string): string => projectDirArgument(p) ?? ` --project-dir ${p}`;
+  const SWITCH_OFFER = "offer to turn the state-transition check off";
+
+  test("#1593: the state tool's refusal leaves no part of its step for the agent to fill in, for every lifecycle verb", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const unfilled: Record<string, string[]> = {};
+    for (const verb of ENGINE_OWNED) {
+      const r = spawnSync(process.execPath, [STATE, verb, "feasibility", "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      });
+      expect(r.status, `${verb}: ${r.stdout}${r.stderr}`).toBe(1);
+      const text = refusalText(r);
+      // A step is named, not just left blank: the engine's own next or report.
+      expect(text, verb).toMatch(OWNING_STEP);
+      const slots = unfilledSlots(text);
+      if (slots.length > 0) unfilled[verb] = slots;
+    }
+    expect(unfilled).toEqual({});
+  });
+
+  test("#1593: a decision refused through the state tool names the report the engine records a given answer with, then next", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const said = (verb: string, ...extra: string[]): string => refusalText(
+      spawnSync(process.execPath, [STATE, verb, "feasibility", ...extra, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    for (const [verb, result] of [
+      ["approve", `--result approved --user-input ${Q}<their choice>${Q}`],
+      ["reject", `--result rejected --user-input ${Q}Request Changes${Q}`],
+      ["revise", "--result revised"],
+      ["gate-start", "--result awaiting-approval"],
+    ] as const) {
+      const text = said(verb);
+      const report = `\`${COPY_ORCHESTRATE} report --stage feasibility ${result}${AT(project)}\``;
+      expect(text, verb).toContain(report);
+      // The report comes first, so a person who already answered is not asked again.
+      expect(text.indexOf(report), verb).toBeLessThan(text.indexOf(`orchestrate.ts next --project-dir`));
+      expect(unfilledSlots(text), verb).toEqual([]);
+    }
+    // The Unit of the refused call travels with it.
+    expect(said("approve", "--unit", "u1")).toContain(`--stage feasibility --unit u1 --result approved --user-input ${Q}<their choice>${Q} --project-dir`);
+    // A Request Changes is the engine's own (requestChangesReportCommand): outside a
+    // team Unit's gate or a solo walk one Unit at a time it reports the stage alone.
+    expect(said("reject", "--unit", "u1")).toContain(
+      `report --stage feasibility --result rejected --user-input ${Q}Request Changes${Q}${AT(project)}\``,
+    );
+    // No such stage: next alone.
+    expect(refusalText(
+      spawnSync(process.execPath, [STATE, "approve", "not-a-stage", "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    )).not.toContain("orchestrate.ts report --stage");
+  });
+
+  test("#1593: an approval that also adds the skipped stage after it keeps the gate's own route, never the plain report", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const statePath = seededStateFile(project);
+    writeFileSync(statePath, readFileSync(statePath, "utf-8").replace("- [ ] user-stories — EXECUTE", "- [S] user-stories — SKIP (poc scope)"), "utf-8");
+    const said = (verb: string, stage: string): string => refusalText(
+      spawnSync(process.execPath, [STATE, verb, stage, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    // The gate after Requirements Analysis offers "Approve, and add User Stories
+    // next": that choice's route is the stage's own, which records the approval itself.
+    const withAdd = said("approve", "requirements-analysis");
+    expect(withAdd).toContain(`\`${COPY_ORCHESTRATE} next --add user-stories${AT(project)}\``);
+    expect(withAdd).toContain("If their reply also added User Stories, run ");
+    expect(withAdd).toContain(`--result approved --user-input ${Q}<their choice>${Q}`);
+    expect(unfilledSlots(withAdd)).toEqual([]);
+    // The add route is a whole branch after the plain path: nothing follows it.
+    const addBranch = withAdd.slice(withAdd.indexOf("If their reply also added"));
+    expect(withAdd.indexOf("Then run ")).toBeLessThan(withAdd.indexOf("If their reply also added"));
+    expect(addBranch).toContain("instead of both and follow its step, which names the report that records their approval. ");
+    expect(addBranch).not.toContain("Then run");
+    expect(withAdd).not.toContain("  If their reply");
+    // A stage with nothing skipped after it offers no such choice.
+    expect(said("approve", "domain-design")).not.toContain("--add");
+  });
+
+  // On Windows the step's shell may be cmd.exe, PowerShell or Git Bash, and a
+  // carried value rides it only in the double quotes all three read alike.
+  test.skipIf(process.platform !== "win32")("#1593: on Windows a carried value no shell spelling runs in everywhere becomes the <their words> slot", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const said = (...args: string[]): string => refusalText(
+      spawnSync(process.execPath, [STATE, ...args, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    const plain = said("reject", "feasibility", "--feedback", "needs the API first", "--message", "7");
+    expect(plain).toContain(`--result rejected --user-input "Request Changes" --reason "needs the API first" --message 7`);
+    expect(plain).not.toContain("<their words>");
+    const shouted = said("reject", "feasibility", "--feedback", "Fix this now!", "--message", "7");
+    expect(shouted).toContain(`--result rejected --user-input "Request Changes" --reason "<their words>" --message 7`);
+    expect(shouted).toContain("first, with what the person said in place of <their words>. Then run");
+    expect(unfilledSlots(shouted)).toEqual([]);
+    // A finding disposition keeps the finding it names; only the reason is the slot.
+    const disposed = said("reject", "feasibility", "--reject-finding", "review.md#R-01=costs $5", "--reopen-finding", "review.md#R-02=not fixed", "--message", "7");
+    expect(disposed).toContain(`--reject-finding "review.md#R-01=<their words>" --reopen-finding "review.md#R-02=not fixed" --message 7`);
+    expect(unfilledSlots(disposed)).toEqual([]);
+    const approved = said("approve", "feasibility", "--reason", "costs $5");
+    expect(approved).toContain(`--result approved --user-input "<their choice>" --reason "<their words>"`);
+    expect(approved).toContain("in place of <their choice>, and what the person said in place of <their words>; their words themselves are already on record");
+  });
+
+  test("#1593: every stage still skipped after the gate gets its add route, adjacent to it or not", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const statePath = seededStateFile(project);
+    // User Stories stays in the plan; Refined Mockups and Domain Design are skipped.
+    writeFileSync(statePath, readFileSync(statePath, "utf-8")
+      .replace("- [ ] refined-mockups — EXECUTE", "- [S] refined-mockups — SKIP (poc scope)")
+      .replace("- [ ] domain-design — EXECUTE", "- [S] domain-design — SKIP (poc scope)"), "utf-8");
+    const said = refusalText(
+      spawnSync(process.execPath, [STATE, "approve", "requirements-analysis", "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    expect(said).toContain("If their reply also added Refined Mockups, run ");
+    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add refined-mockups${AT(project)}\``);
+    expect(said).toContain("If their reply also added Domain Design, run ");
+    expect(said).toContain(`\`${COPY_ORCHESTRATE} next --add domain-design${AT(project)}\``);
+    expect(said).not.toContain("--add user-stories");
+    expect(unfilledSlots(said)).toEqual([]);
+  });
+
+  test("#1593: a stage skip refused through the state tool keeps the engine's skip route", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const said = (...rest: string[]): string => refusalText(
+      spawnSync(process.execPath, [STATE, "skip", ...rest, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    const stage = said("feasibility");
+    expect(stage).toContain(`\`${COPY_ORCHESTRATE} next --skip feasibility${AT(project)}\``);
+    expect(stage.indexOf("next --skip")).toBeLessThan(stage.indexOf(`orchestrate.ts next --project-dir`));
+    expect(unfilledSlots(stage)).toEqual([]);
+    // One Unit's skip is the engine's report that skips its step as the person
+    // asked, with the message they asked in when the call named it; a slug that
+    // is no stage names next alone.
+    const unit = said("feasibility", "--unit", "u1", "--message", "42");
+    expect(unit).not.toContain("--skip");
+    expect(unit).toContain(
+      `\`${COPY_ORCHESTRATE} report --stage feasibility --unit u1 --result skipped --reason ${Q}the person asked to skip it${Q} --message 42${AT(project)}\``,
+    );
+    expect(unfilledSlots(unit)).toEqual([]);
+    expect(said("not-a-stage")).not.toContain("--skip");
+    expect(said("not-a-stage")).not.toContain("--result skipped");
+  });
+
+  test("#1593: a refused decision carries the decision arguments the call named, and leaves out what the report does not take", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const said = (verb: string, ...extra: string[]): string => refusalText(
+      spawnSync(process.execPath, [STATE, verb, "feasibility", ...extra, "--project-dir", project], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        encoding: "utf-8",
+        env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+      }),
+    );
+    // A finding the person accepted, and the message they decided in, ride the
+    // approval; their reply is theirs to fill in, never a label put in their mouth.
+    const approved = said("approve", "--accept-finding", "review.md#R-03=we carry it", "--message", "42", "--artifacts", "a.md");
+    expect(approved).toContain(
+      `report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --accept-finding ${Q}review.md#R-03=we carry it${Q} --message 42${AT(project)}\``,
+    );
+    expect(approved).toContain("with the option their reply picked (Approve or Accept as-is) in place of <their choice>");
+    expect(approved).not.toContain("--artifacts");
+    expect(approved).not.toContain("--user-input Approve");
+    // A gate the engine backfills for the person's approval is that approval's
+    // report; the state tool's own flags never reach the report.
+    const backfilled = said("gate-start", "--recovered", "--person-approves");
+    expect(backfilled).toContain(`report --stage feasibility --result approved --user-input ${Q}<their choice>${Q} --project-dir`);
+    expect(said("gate-start", "--recovered", "--person-approves", "--user-input", "Accept as-is")).toContain(`--result approved --user-input ${Q}Accept as-is${Q} --project-dir`);
+    expect(backfilled).not.toMatch(/--recovered|--person-approves/);
+    const reopened = said("gate-start", "--recovered");
+    expect(reopened).toContain("report --stage feasibility --result awaiting-approval --project-dir");
+    expect(reopened).not.toContain("--recovered");
+    // The reply the call carried stands in for the default one.
+    // The reply the call carried is the one recorded, as given.
+    expect(said("approve", "--user-input", "Accept as-is")).toContain(`--result approved --user-input ${Q}Accept as-is${Q} --project-dir`);
+    expect(said("approve", "--user-input", "Accept as-is")).not.toContain("<their choice>");
+    // A Request Changes keeps its dispositions and reason; the state tool's --feedback is the report's --reason.
+    const rejected = said("reject", "--reject-finding", "review.md#R-01=not a defect", "--feedback", "needs the API first", "--message", "7");
+    expect(rejected).toContain(
+      `--result rejected --user-input ${Q}Request Changes${Q} --reject-finding ${Q}review.md#R-01=not a defect${Q} --reason ${Q}needs the API first${Q} --message 7${AT(project)}\``,
+    );
+    for (const text of [approved, rejected]) expect(unfilledSlots(text)).toEqual([]);
+  });
+
+  test("#1593: a pause refused through the state tool keeps its own step, so a person's stop is not turned into carrying on", () => {
+    const project = createTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    const r = spawnSync(process.execPath, [STATE, "park", "feasibility", "--project-dir", project], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...unownedEnv(), CLAUDE_PROJECT_DIR: project },
+    });
+    expect(r.status).toBe(1);
+    const text = refusalText(r);
+    expect(text).toContain(`\`${COPY_ORCHESTRATE} park --person-asked${AT(project)}\``);
+    expect(text.indexOf("park --person-asked")).toBeLessThan(text.indexOf("orchestrate.ts next"));
+    expect(unfilledSlots(text)).toEqual([]);
+  });
+
+  test("#1593: the state tool's refusal names the engine's own step ahead of the switch, and that step runs as printed", () => {
+    const project = createOrchestrationTestProject();
+    projects.push(project);
+    seedStateFile(project, join(FIXTURES_DIR, "state-mid-ideation.md"));
+    seedAuditFile(project);
+    const env = { ...unownedEnv(), CLAUDE_PROJECT_DIR: project };
+    const refused = spawnSync(process.execPath, [STATE, "advance", "feasibility", "--project-dir", project], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env,
+    });
+    expect(refused.status).toBe(1);
+    // advance, a verb whose owning step is next: a decision verb's first step is
+    // the report that records the person's given answer, which only runs once
+    // they replied (pinned by the decision test above).
+    const text = refusalText(refused);
+    // The step is a command written out in full: quoted, as every runnable
+    // step in a refusal is, and the engine's own (next or report), not the switch.
+    const steps = [...text.matchAll(/`([^`]+)`/g)].map((m) => m[1]).filter((c) => OWNING_STEP.test(c));
+    expect(steps, text).not.toEqual([]);
+    const step = steps[0];
+    // The engine's step comes first; the switch stays the person's option after it.
+    expect(text.indexOf(step), text).toBeLessThan(
+      text.includes(SWITCH_OFFER) ? text.indexOf(SWITCH_OFFER) : Number.POSITIVE_INFINITY,
+    );
+    expect(unfilledSlots(step)).toEqual([]);
+    // Run the step exactly as printed, from the project, against the tree the
+    // project has installed: the launcher, the tool path and every argument are
+    // the refusal's own. Only the shell is ours, so the step must be one plain
+    // command (no wrapper, pipe or second command) that this tree spells.
+    expect(step, text).toMatch(/^bun (?:--[^\s]+ )*\.claude\/tools\/aidlc-orchestrate\.ts (?:next|report)(?: [^;&|<>`$]*)?$/);
+    // A value in single quotes (POSIX) or the double quotes every Windows shell reads alike.
+    const words = step.match(/'[^']*'|"[^"]*"|\S+/g)?.map((w) => w.replace(/^'(.*)'$/, "$1").replace(/^"(.*)"$/, "$1")) ?? [];
+    const at = words.indexOf("--project-dir");
+    if (at >= 0) expect(resolve(project, words[at + 1] ?? ""), step).toBe(resolve(project));
+    cpSync(join(REPO_ROOT, "dist", "claude", ".claude"), join(project, ".claude"), { recursive: true });
+    // Bun's own launch options come before the tool path; they are the step's too.
+    const toolAt = words.findIndex((w, i) => i > 0 && !w.startsWith("--"));
+    const tool = join(project, words[toolAt]);
+    expect(existsSync(tool), tool).toBe(true);
+    const ran = spawnSync(process.execPath, [...words.slice(1, toolAt), tool, ...words.slice(toolAt + 1)], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      cwd: project,
+      encoding: "utf-8",
+      env,
+    });
+    expect(ran.status, `${ran.stdout}${ran.stderr}`).toBe(0);
+    // The engine answers with a directive, the way a step it owns does, and
+    // one the agent can act on: an error directive also exits 0.
+    expect(() => JSON.parse(ran.stdout.trim()), ran.stdout).not.toThrow();
+    expect((JSON.parse(ran.stdout.trim()) as { kind?: unknown }).kind, ran.stdout).not.toBe("error");
   });
 
   test("the state CLI honors a lowered state-transition fence without corrupting JSON stdout", () => {

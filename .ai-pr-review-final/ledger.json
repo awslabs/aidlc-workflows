@@ -1,0 +1,59 @@
+{
+  "version": 4,
+  "pullRequest": 4817,
+  "nextId": 2,
+  "findings": [
+    {
+      "id": "F1",
+      "priority": "P2",
+      "category": "correctness",
+      "title": "Windows recovery step: approve and Unit-skip branches read carried flags after they moved into the decision file",
+      "anchors": [
+        {
+          "kind": "line",
+          "path": "core/tools/aidlc-state.ts",
+          "side": "RIGHT",
+          "sha256": "f0d2de1176fe979eb2b9513a4190bfc6858f3e8ca10d83233dd7d69e5dbc3593"
+        },
+        {
+          "kind": "line",
+          "path": "core/tools/aidlc-state.ts",
+          "side": "RIGHT",
+          "sha256": "58260ea8086ab6abab7aa7d1be0a5f700fa50a199835826f11ff83670afbe80e"
+        },
+        {
+          "kind": "line",
+          "path": "core/tools/aidlc-state.ts",
+          "side": "RIGHT",
+          "sha256": "a257c68d989f27dd46c54e05d6383c3008f7ec372c7858ba5c076963f4d1cfa7"
+        }
+      ],
+      "status": "open",
+      "firstSeen": {
+        "head": "6693225aca3f5bc44acdba79ccc1d5c9f62a1853",
+        "at": "2026-12-31T16:13:23.866Z"
+      },
+      "lastSeen": {
+        "head": "6693225aca3f5bc44acdba79ccc1d5c9f62a1853",
+        "at": "2026-12-31T16:13:23.866Z"
+      }
+    }
+  ],
+  "events": [
+    {
+      "at": "2026-12-31T16:13:23.866Z",
+      "kind": "opened",
+      "by": "aida",
+      "id": "F1",
+      "head": "6693225aca3f5bc44acdba79ccc1d5c9f62a1853"
+    }
+  ],
+  "review": {
+    "head": "6693225aca3f5bc44acdba79ccc1d5c9f62a1853",
+    "readiness": 4,
+    "risk": 2,
+    "decision": "merge"
+  },
+  "migrated": false,
+  "expectedDigest": null
+}

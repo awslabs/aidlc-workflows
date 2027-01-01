@@ -41,6 +41,7 @@ import {
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
   clearSwitchCommand,
+  projectDirArgument,
   markSwitchOffNoticesSaid,
   type SwitchOff,
   switchesOff,
@@ -255,7 +256,7 @@ describe("a check switched off for the project is always said, never refused", (
     expect(shown.data.switches[0]).not.toContain("--project-dir");
     // Printed from somewhere else, the way back names the project.
     expect(switchesOffLines(proj, NONE, "command")[0])
-      .toContain(`--clear-bypass ${NAME} --yes --project-dir ${proj}`);
+      .toContain(`--clear-bypass ${NAME} --yes${projectDirArgument(proj) ?? ""}`);
     const row = flagsDoctorCheck(proj, ".claude", switchesOffLines(proj, NONE, "command"));
     expect(row).toMatchObject({ pass: false, severity: "warn", label: "Flags: 1 check switched off" });
     expect(row.fix).toContain(FROM_CHAT);
@@ -488,8 +489,14 @@ describe("a check switched off for the project is always said, never refused", (
     const back = `config flags --clear-bypass ${NAME} --yes`;
     expect(clearSwitchCommand(NAME, process.cwd(), "win32")).toEndWith(back);
     expect(clearSwitchCommand(NAME, "/work/Jo's app", "linux")).toEndWith(`${back} --project-dir '/work/Jo'"'"'s app'`);
+    // cmd.exe (stock opencode), PowerShell and Git Bash read only the
+    // double-quoted form alike: a space, an apostrophe.
     expect(clearSwitchCommand(NAME, "C:\\Users\\O'Brien\\app", "win32"))
-      .toEndWith(`${back} --project-dir 'C:\\Users\\O''Brien\\app'`);
+      .toEndWith(`${back} --project-dir "C:\\Users\\O'Brien\\app"`);
+    expect(clearSwitchCommand(NAME, "C:\\Work Space\\app", "win32"))
+      .toEndWith(`${back} --project-dir "C:\\Work Space\\app"`);
+    // A path the shells read differently inside double quotes is not printed either.
+    expect(clearSwitchCommand(NAME, "C:\\work\\$env\\app", "win32")).toEndWith(`${back}, run from the project's folder`);
     // cmd.exe, which runs native Windows aidlc, would split or expand these.
     for (const dir of ["C:\\R&D\\app", "C:\\work\\%USERNAME%\\app", "C:\\a^b\\app"]) {
       const shown = clearSwitchCommand(NAME, dir, "win32");

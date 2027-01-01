@@ -74,6 +74,7 @@
 // emits a PLAN_APPROVAL_BLOCKED audit event so the run's record shows when the
 // ordering bit; audit failures never change the decision.
 
+import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -177,6 +178,10 @@ import {
   unitCompletedReceipts,
   validateLiveUnitScope,
   validSessionId,
+  GUARD_REFUSAL_STREAK_CAP,
+  guardAttemptState,
+  recordGuardRefusal,
+  type GuardLifecycleState,
 } from "../tools/aidlc-lib.ts";
 import {
   LOCK_FOLDER_HELD_GUARD_STEP_KEY,
@@ -3131,6 +3136,11 @@ async function evaluate(
   // refusal naming the person's own step or an error keeps its words.
   let lockedPark = false;
   let noBuildStep = false;
+  // The call this hook refuses and the Unit its directive names, for the count
+  // at the final refusal (countPlanApprovalRefusal, #1593); the stand-aside and
+  // rules-arriving exits above it are not counted.
+  let refusedTarget: string | null = null;
+  let refusedUnit: string | null = null;
   try {
     const statePath = stateFilePath(projectDir);
     if (!existsSync(statePath)) return 0; // no workflow - fail open
@@ -3154,6 +3164,9 @@ async function evaluate(
     const dispatchPrompt = [toolInput.prompt, toolInput.description]
       .filter((value): value is string => typeof value === "string")
       .join("\n");
+    // A refused handoff is the same call only when its brief (prompt and
+    // description) is the same, hashed so the record key stays short (#1593).
+    if (guardedDispatch) refusedTarget = createHash("sha256").update(dispatchPrompt).digest("hex").slice(0, 16);
     const explicitPlanDispatch =
       promptUnitMarkers(dispatchPrompt).length > 0 ||
       promptStageMarkers(dispatchPrompt).length > 0 ||
@@ -3196,6 +3209,7 @@ async function evaluate(
     unseenShell = toolName === "Bash" && mutation.opaqueShell &&
       mutation.targets.every((target) => isOutsideProject(projectDir, target) || isStageRecordOutput(projectDir, target));
     judgedNext = mutation.ownNext ?? null;
+    if (!guardedDispatch) refusedTarget = mutation.targets[0] ?? (mutation.shellCommand?.trim().slice(0, 160) || null);
     if (!guardedDispatch && mutation.targets.length === 0 && !mutation.opaqueShell) {
       return 0;
     }
@@ -3311,6 +3325,7 @@ async function evaluate(
       if (besideTheBuild(projectDir, mutation, () => parkedBuildPlansNamedPaths(projectDir))) return 0;
     }
     rulesArriving = codeGenerationRulesArrivingReason(activeDirective, projectDir);
+    refusedUnit = activeDirective?.unit?.trim() || (activeDirective === null ? staleActiveDirectiveUnit(projectDir) : null);
     // A pass on the person's turn leaves its row: the call, and their message and words.
     const askedChange = (turn: AuditShardEvent, why: Record<string, string>): void => {
       const command = toolName === "Bash" ? oneLine(String(toolInput.command ?? "")).trim() : "";
@@ -3791,7 +3806,46 @@ async function evaluate(
     }
   }
 
-  process.stderr.write(`${lockedPark && noBuildStep ? fenceSwitchSentence(projectDir, "plan-approval", state) : refusalProse(null)}\n`);
+  const prose = refusalProse(null);
+  // A call whose reading threw before it was named is still told apart by what
+  // it was given, so two different files are not one repeat.
+  const calledOn = refusedTarget ??
+    (toolName === "Bash"
+      ? oneLine(String(toolInput.command ?? "")).trim().slice(0, 160)
+      : typeof toolInput.file_path === "string" ? toolInput.file_path : "");
+  const refusedCall = guardedDispatch
+    ? `dispatch:${subagentType}:${refusedTarget ?? ""}`
+    : `${toolName}:${blockedMutation?.target ?? calledOn}`;
+  const refusedFor = blockedMutation ? blockedMutation.unit : refusedUnit;
+  // An authority refusal whose Unit cannot be told, in work that has Units,
+  // is not counted: merging different Units' refusals would claim a repeat.
+  // A record folder that does not resolve (a delegated worktree with malformed
+  // metadata) reads as work with Units: the refusal still goes out, uncounted.
+  const unitUnknown = blockedMutation === null && refusedFor === null && authorityFailure !== null &&
+    workHasUnits(projectDir);
+  const repeats = state === null || unitUnknown
+    ? 0
+    : countPlanApprovalRefusal(projectDir, state, refusedFor, prose, `${refusedCall}\0${authorityFailure ?? ""}`);
+  // Said once, at the first refusal past the cap: the count is kept, the line
+  // does not grow, and an identical refusal reads the same after that. It is
+  // for an agent whose way on is plain `next`, the step the prose itself names,
+  // so it is left off where the refusal names another step or speaks to the
+  // person: a jump's own way on (jumpWayOn), a write held while the Units are
+  // built (swarmHeldWayOn), the person's locked park, and a wait on the person
+  // (the plan question open with no answer yet, an engine question, a built
+  // Unit, the lead's wait), whose sentence some hosts show them as written.
+  // Under a lowered fence (Guard Policy off) the refusal leaves through the
+  // stand-aside branch above, before it is counted.
+  const lockedParkLine = lockedPark && noBuildStep;
+  const waitsOnPerson = authorityFailure === ENGINE_QUESTION_OPEN || authorityFailure === UNIT_BUILT_ASKED ||
+    authorityFailure === ENGINE_SPELLING || authorityFailure === TEAMS_WAIT_ASKED ||
+    (authorityFailure === PLAN_APPROVAL_ASK_OPEN && standing?.stands !== "approved" && asked !== "answered");
+  const wayOnIsNext = !lockedParkLine && swarmHeldWayOn === null && jumpWayOn === null && !waitsOnPerson;
+  const sayStop = wayOnIsNext && repeats === GUARD_REFUSAL_STREAK_CAP + 1;
+  process.stderr.write(
+    `${lockedParkLine ? fenceSwitchSentence(projectDir, "plan-approval", state) : prose}` +
+      `${sayStop ? ` This call has been refused ${repeats} times as things stand: stop retrying it and run ${nextOnItsOwn()}.` : ""}\n`,
+  );
   recordGuardBlockedRow(projectDir, {
     eventType: "PLAN_APPROVAL_BLOCKED",
     hook: HOOK_NAME,
@@ -3801,6 +3855,86 @@ async function evaluate(
     session: validSessionId(typeof parsed.session_id === "string" ? parsed.session_id : undefined),
   });
   return 2; // harness PreToolUse reject contract: exit 2 + stderr blocks
+}
+
+// The Unit the step the engine issued last names (#1593), so a refusal met
+// once the current read came back null is counted for that Unit: the step is
+// retired, the work it named is not. Read only; it carries no authority.
+function staleActiveDirectiveUnit(projectDir: string): string | null {
+  const unit = readIssuedDirectiveMarker(projectDir)?.unit;
+  return typeof unit === "string" && unit.trim() ? unit.trim() : null;
+}
+
+// The plan and unit-test instructions as they stand, so a revised plan starts a
+// new refusal count. A file not there yet is hashed as missing, apart from an
+// empty one, so creating it starts a new count too.
+function planFilesDigest(projectDir: string, unit: string | null): string {
+  const hash = createHash("sha256");
+  const dir = codeGenerationRecordDir(projectDir, unit);
+  for (const name of ["code-generation-plan.md", "unit-test-instructions.md"]) {
+    hash.update(name);
+    try {
+      hash.update(readFileSync(join(dir, name)));
+    } catch {
+      hash.update("\0missing");
+    }
+  }
+  return hash.digest("hex");
+}
+
+// Whether this work has Units; true when its record folder cannot be resolved
+// (docsRoot; knownUnits swallows its own reads), so a count that might merge
+// Units is skipped. Never throws: the refusal it serves still holds.
+function workHasUnits(projectDir: string): boolean {
+  try {
+    return knownUnits(projectDir, docsRoot(projectDir)).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+// Count this refusal in the work's guard-refusals record, the way the review
+// freeze counts its own, so a refusal the agent meets again and again is seen
+// (#1593). The count has a record of its own (the "plan-approval" channel):
+// the stage's record holds one streak and the question another guard left for
+// `next` to ask, which this write would reset and drop. It leaves no recovery
+// question: `next` already puts the plan to the person, and a second question
+// would stand in front of that one. The record carries no authority, so a
+// failure here only under-counts.
+function countPlanApprovalRefusal(
+  projectDir: string,
+  state: string,
+  unit: string | null,
+  userMessage: string,
+  refusedCall: string,
+): number {
+  try {
+    const stage = loadStageGraph().find((entry) => entry.slug === GUARDED_STAGE);
+    if (!stage) return 0;
+    const checkbox = parseCheckboxes(state).find((entry) => entry.slug === GUARDED_STAGE)?.state;
+    const snapshot = guardAttemptState(projectDir, state, stage, unit ? { unit } : {});
+    const streak = recordGuardRefusal(projectDir, {
+      code: "PLAN_APPROVAL_BLOCKED",
+      blockedAction: "plan-approval",
+      stage: GUARDED_STAGE,
+      ...(unit ? { unit } : {}),
+      state: (checkbox ?? "in-progress") as GuardLifecycleState,
+      invariant: "Code generation builds only what the person approved.",
+      userMessage,
+      remedies: [],
+    }, snapshot.attempt, [
+      ...snapshot.resources,
+      // A repeat is the same call against the same plan: a different call, or
+      // a plan or instructions the person revised, starts a new count.
+      `refused:${refusedCall}`,
+      `plan:${planFilesDigest(projectDir, unit)}`,
+    ], false, "plan-approval");
+    return streak.count;
+  } catch (e) {
+    // Under-counted, and said where the doctor lists this hook's faults.
+    recordHookDrop(projectDir, HOOK_NAME, `refusal not counted: ${errorMessage(e)}`);
+    return 0;
+  }
 }
 
 if (import.meta.main) {

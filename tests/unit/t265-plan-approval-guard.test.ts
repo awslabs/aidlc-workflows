@@ -928,6 +928,21 @@ function runHook(
   return { code: r.status ?? -1, stderr: r.stderr ?? "", stdout: r.stdout ?? "" };
 }
 
+// The same call refused again is counted, and its third refusal says so once
+// (#1593): a call whose words are compared with another's starts from no count.
+function freshRefusal(
+  proj: string,
+  payload: Record<string, unknown> | string,
+  env: Record<string, string> = {},
+): { code: number; stderr: string; stdout: string } {
+  for (const entry of readdirSync(proj, { recursive: true }) as string[]) {
+    if (entry.replaceAll("\\", "/").endsWith(".aidlc-engine/guard-refusals")) {
+      rmSync(join(proj, entry), { recursive: true, force: true });
+    }
+  }
+  return runHook(proj, payload, env);
+}
+
 // Two intents, each bound to its own session: intent-a (S-A) is at Code
 // Generation with no plan; intent-b (S-B) is at another stage and holds the
 // shared cursor.
@@ -3785,7 +3800,7 @@ describe("t265b hook lifecycle", () => {
       writeFileSync(join(machine, "active-executable"), `${active}\n`);
       const env = { AIDLC_INSTALL_ROOT: machine, AIDLC_BIN_DIR: join(machine, "bin") };
       const pwsh = (command: string) =>
-        runHook(proj, { ...BASH(command), cwd: proj, aidlc_shell: "powershell" }, env);
+        freshRefusal(proj, { ...BASH(command), cwd: proj, aidlc_shell: "powershell" }, env);
       const next = "engine orchestrate next";
 
       for (const command of [
@@ -3857,7 +3872,7 @@ describe("t265b hook lifecycle", () => {
       // nothing it can see and so passes like any other, on its own and beside
       // the engine, whose command is judged for itself.
       const posix = (command: string) =>
-        runHook(proj, { ...BASH(command), cwd: proj }, env).code;
+        freshRefusal(proj, { ...BASH(command), cwd: proj }, env).code;
       expect(posix(`aidlc ${next} 2>$null`)).toBe(2);
       expect(posix(`aidlc.cmd ${next}`)).toBe(windows ? 0 : 2);
       expect(posix(`'${active}' ${next}`)).toBe(windows ? 0 : 2);
@@ -3982,30 +3997,30 @@ describe("t265b hook lifecycle", () => {
         `tee ${target} >/dev/null <<'EOF'\n${body}EOF`,
         `cat <<'EOF' | tee ${target}\n${body}EOF`,
       ];
-      expect(runHook(proj, BASH(reported)).code, "the reported command").toBe(0);
+      expect(freshRefusal(proj, BASH(reported)).code, "the reported command").toBe(0);
       for (const command of heredocs(plan)) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect(result.code, `${command}\n${result.stderr}`).toBe(0);
       }
       // Both of the stage's files in one command, as an agent writes them.
       expect(
-        runHook(proj, BASH(`cat > ${plan} <<'EOF'\n${body}EOF\ncat > ${instructions} <<'EOF'\nbun test\nEOF`)).code,
+        freshRefusal(proj, BASH(`cat > ${plan} <<'EOF'\n${body}EOF\ncat > ${instructions} <<'EOF'\nbun test\nEOF`)).code,
       ).toBe(0);
       // Each target is judged as the same write by printf: the code waits with
       // the ordinary refusal, a document beside it goes through.
       for (const target of ["src/tasks.ts", "NOTES.md", toPosix(join(proj, plan)), toPosix(join(proj, "src", "tasks.ts"))]) {
-        const redirect = runHook(proj, BASH(`printf plan > ${target}`));
+        const redirect = freshRefusal(proj, BASH(`printf plan > ${target}`));
         for (const command of heredocs(target)) {
-          const result = runHook(proj, BASH(command));
+          const result = freshRefusal(proj, BASH(command));
           expect({ code: result.code, stderr: result.stderr }, command).toEqual({ code: redirect.code, stderr: redirect.stderr });
         }
       }
-      expect(runHook(proj, BASH(`cat > src/tasks.ts <<'EOF'\n${body}EOF`)).stderr)
+      expect(freshRefusal(proj, BASH(`cat > src/tasks.ts <<'EOF'\n${body}EOF`)).stderr)
         .toContain("Code generation cannot modify workspace paths");
       // With a command the guard cannot read before it, the line reads as its printf twin does.
       const folder = plan.replace("/code-generation-plan.md", "");
-      expect(runHook(proj, BASH(`mkdir -p ${folder} && cat > ${plan} <<'EOF'\n${body}EOF`)).stderr)
-        .toBe(runHook(proj, BASH(`mkdir -p ${folder} && printf plan > ${plan}`)).stderr);
+      expect(freshRefusal(proj, BASH(`mkdir -p ${folder} && cat > ${plan} <<'EOF'\n${body}EOF`)).stderr)
+        .toBe(freshRefusal(proj, BASH(`mkdir -p ${folder} && printf plan > ${plan}`)).stderr);
       // A body something runs is a program, an unquoted body that runs a
       // command still runs it, and a target the reading cannot name stays
       // unnamed: each is refused as it is without the heredoc rule.
@@ -4047,7 +4062,7 @@ describe("t265b hook lifecycle", () => {
         // A rest of the line it cannot read keeps the line's reading, heredoc and all.
         [`shopt -s expand_aliases\nalias cat=sh\ncat <<'EOF'\nprintf x > src/x.ts\nEOF`, "cannot modify workspace paths"],
       ] as const) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect(result.code, command).toBe(2);
         expect(result.stderr, command).toContain(words);
       }
@@ -4058,7 +4073,7 @@ describe("t265b hook lifecycle", () => {
         [`cat > ${plan} <<'EOF'\n# Plan\nEOF\npython3 <<'PY'\nprint(1)\nPY`, 2],
         [`cat > ${plan} <<'EOF'\r\n# Plan\r\nEOF\r\n`, 2],
       ] as const) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect(result.code, `${command}\n${result.stderr}`).toBe(code);
         if (code === 2) expect(result.stderr, command).toContain("could not be read");
       }
@@ -4067,14 +4082,14 @@ describe("t265b hook lifecycle", () => {
       // only cat reads is data.
       const hook = ".claude/hooks/aidlc-plan-approval-guard.ts";
       for (const [open, close] of [["<<-'EOF'", "\tEOF"], ['<<"EOF"', "EOF"], ["<<'EOF'", "EOF\r"]]) {
-        const after = runHook(proj, BASH(`cat ${open}\nbody\n${close}\nprintf x > ${hook}`));
+        const after = freshRefusal(proj, BASH(`cat ${open}\nbody\n${close}\nprintf x > ${hook}`));
         expect(after.code, open).toBe(2);
         expect(after.stderr, open).toContain("hooks belong to the harness");
-        expect(runHook(proj, BASH(`cat ${open}\nprintf x > ${hook}\n${close}\n`)).stderr, open)
+        expect(freshRefusal(proj, BASH(`cat ${open}\nprintf x > ${hook}\n${close}\n`)).stderr, open)
           .not.toContain("hooks belong to the harness");
       }
       // A line read as PowerShell keeps its own reading.
-      const pwsh = runHook(proj, { ...BASH(reported), cwd: proj, aidlc_shell: "powershell" });
+      const pwsh = freshRefusal(proj, { ...BASH(reported), cwd: proj, aidlc_shell: "powershell" });
       expect(pwsh.code, pwsh.stderr).toBe(2);
       expect(pwsh.stderr).toContain("could not be read");
     } finally {
@@ -4106,18 +4121,18 @@ describe("t265b hook lifecycle", () => {
         `apply_patch '${patch(lines)}'`,
         `apply_patch <<'PATCH'\n${patch(lines).replace(/^\*\*\*/gm, "  ***")}\nPATCH`,
       ];
-      const through = runHook(proj, BASH(reported));
+      const through = freshRefusal(proj, BASH(reported));
       expect(through.code, through.stderr).toBe(0);
       for (const command of [...forms(add(plan)), ...forms([...add(plan), ...add(instructions)])]) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect(result.code, `${command}\n${result.stderr}`).toBe(0);
       }
       // A cd before it is followed as for any write (a line continuation in the body is data).
       const sub = { cwd: join(proj, "src") };
-      expect(runHook(proj, { ...BASH(`cd ${toPosix(proj)} && apply_patch <<'PATCH'\n${patch(add(plan))}\ndocker \\\n  run\nPATCH`), ...sub }).code).toBe(0);
-      expect(runHook(proj, { ...BASH(`cd ${toPosix(proj)} && cat > ${plan} <<'EOF'\ndocker run \\\n  image\nEOF`), ...sub }).code).toBe(0);
+      expect(freshRefusal(proj, { ...BASH(`cd ${toPosix(proj)} && apply_patch <<'PATCH'\n${patch(add(plan))}\ndocker \\\n  run\nPATCH`), ...sub }).code).toBe(0);
+      expect(freshRefusal(proj, { ...BASH(`cd ${toPosix(proj)} && cat > ${plan} <<'EOF'\ndocker run \\\n  image\nEOF`), ...sub }).code).toBe(0);
       // Code, or a file beside the plan the patch also names, waits with the words printf gets.
-      const ordinary = runHook(proj, BASH("printf code > src/tasks.ts")).stderr;
+      const ordinary = freshRefusal(proj, BASH("printf code > src/tasks.ts")).stderr;
       expect(ordinary).toContain("Code generation cannot modify workspace paths");
       for (const lines of [
         add("src/new.ts"),
@@ -4128,14 +4143,14 @@ describe("t265b hook lifecycle", () => {
         [...add(plan), ...add("src/routes/[id].tsx")],
       ]) {
         for (const command of forms(lines)) {
-          const result = runHook(proj, BASH(command));
+          const result = freshRefusal(proj, BASH(command));
           expect({ code: result.code, stderr: result.stderr }, command).toEqual({ code: 2, stderr: ordinary });
         }
       }
       // The argument is the patch when there is one: the binary never reads the heredoc then.
-      expect(runHook(proj, BASH(`apply_patch '${patch(add("src/x.ts"))}' <<'PATCH'\n${patch(add(plan))}\nPATCH`)).code).toBe(2);
+      expect(freshRefusal(proj, BASH(`apply_patch '${patch(add("src/x.ts"))}' <<'PATCH'\n${patch(add(plan))}\nPATCH`)).code).toBe(2);
       // An argument with no file lines writes nothing.
-      expect(runHook(proj, BASH("apply_patch --help")).code).toBe(0);
+      expect(freshRefusal(proj, BASH("apply_patch --help")).code).toBe(0);
       // A patch typed in afterwards cannot be read: today's line, and one sentence
       // naming the way on, on every platform (Codex applies the heredoc form
       // itself, on Windows too).
@@ -4143,13 +4158,13 @@ describe("t265b hook lifecycle", () => {
         "An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`, the patch, then `PATCH` on its own line) is read as the writes it names.";
       const today = "This shell command could not be read, so AI-DLC cannot tell whether it writes files. Code generation cannot run it for the zero-Unit stage-level implementation because the plan, unit-test instructions, and current Testing Contract do not have a current matching approval. Reason: code-generation-plan.md is missing or empty. A read written out, naming each file (for example `cat src/app.ts`), runs while the plan waits. Writes inside the selected code-generation record directory remain available for planning. When the plan is ready, run `bun --config=.claude/tools/aidlc-bunfig.toml --no-env-file .claude/tools/aidlc-orchestrate.ts next` exactly as written, as a command of its own (no `cd` before it, no pipe or second command after it): the engine asks the person to approve it before any code is written.";
       // Every other line the guard cannot read keeps today's words, byte for byte.
-      const unread = runHook(proj, BASH(`sh <<'EOF'\nprintf x > ${plan}\nEOF`)).stderr.trim();
+      const unread = freshRefusal(proj, BASH(`sh <<'EOF'\nprintf x > ${plan}\nEOF`)).stderr.trim();
       if (process.platform !== "win32") expect(unread).toBe(today);
       expect(unread).not.toContain(sentence);
       const withSentence = unread.replace(" Writes inside", ` ${sentence} Writes inside`);
       expect(withSentence).toContain(sentence);
       for (const command of ["apply_patch", "applypatch", "cat p.patch | apply_patch", "apply_patch < p.patch", "apply_patch 2>/dev/null"]) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect(result.code, command).toBe(2);
         expect(result.stderr.trim(), command).toBe(withSentence);
       }
@@ -4158,7 +4173,7 @@ describe("t265b hook lifecycle", () => {
         `mkdir -p x && apply_patch <<'PATCH'\n${patch(add(plan))}\nPATCH`,
         `echo "$HOME"; apply_patch <<'PATCH'\n${patch(add(plan))}\nPATCH`,
       ]) {
-        expect(runHook(proj, BASH(command)).stderr.trim(), command).toBe(unread);
+        expect(freshRefusal(proj, BASH(command)).stderr.trim(), command).toBe(unread);
       }
       // A patch heredoc the walk keeps as written is a write nobody has read:
       // today's words, with no added sentence.
@@ -4173,7 +4188,7 @@ describe("t265b hook lifecycle", () => {
         // The binary reads a redirect of its input, never the heredoc beside it.
         `apply_patch <<'PATCH' < p.patch\n${patch(add(plan))}\nPATCH`,
       ]) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect({ code: result.code, stderr: result.stderr.trim() }, command).toEqual({ code: 2, stderr: unread });
       }
       // A patch the walk read stays read when the rest of the line is read as
@@ -4182,10 +4197,10 @@ describe("t265b hook lifecycle", () => {
         `apply_patch <<'PATCH'\n${patch(["*** Add File: /tmp/t265-outside.js", "+x"])}\nPATCH\nnode /tmp/t265-outside.js`,
         `./apply_patch <<'PATCH'\n${patch([`*** Add File: ${plan}`, "+# Plan"])}\nPATCH`,
       ]) {
-        expect(runHook(proj, BASH(command)).code, command).toBe(0);
+        expect(freshRefusal(proj, BASH(command)).code, command).toBe(0);
       }
       // A heredoc with something else in its pipeline is read as before.
-      expect(runHook(proj, BASH(`apply_patch <<'PATCH' | tee log.txt\n${patch(add(plan))}\nPATCH`)).stderr)
+      expect(freshRefusal(proj, BASH(`apply_patch <<'PATCH' | tee log.txt\n${patch(add(plan))}\nPATCH`)).stderr)
         .toContain("Code generation cannot modify workspace paths");
     } finally {
       rmSync(proj, { recursive: true, force: true });
@@ -4208,11 +4223,11 @@ describe("t265b hook lifecycle", () => {
       const binaries = ["codex", "codex.exe", "'C:\\Users\\p\\AppData\\Roaming\\npm\\codex.exe'", "& 'C:\\x y\\codex.exe'"];
       const literal = (lines: string[]) => binaries.map((bin) => `${bin} --codex-run-as-apply-patch '${patch(lines)}'`);
       for (const command of literal(add(plan))) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect(result.code, `${command}\n${result.stderr}`).toBe(0);
       }
       // Code waits with the words printf gets.
-      const ordinary = runHook(proj, BASH("printf code > src/tasks.ts")).stderr;
+      const ordinary = freshRefusal(proj, BASH("printf code > src/tasks.ts")).stderr;
       expect(ordinary).toContain("Code generation cannot modify workspace paths");
       for (const lines of [
         add("src/new.ts"),
@@ -4220,13 +4235,13 @@ describe("t265b hook lifecycle", () => {
         [...add(plan), "*** Delete File: src/tasks.ts"],
       ]) {
         for (const command of literal(lines)) {
-          const result = runHook(proj, BASH(command));
+          const result = freshRefusal(proj, BASH(command));
           expect({ code: result.code, stderr: result.stderr }, command).toEqual({ code: 2, stderr: ordinary });
         }
       }
       // A patch the reader cannot see: the unread line and the sentence a bare
       // apply_patch gets.
-      const bare = runHook(proj, BASH("apply_patch")).stderr.trim();
+      const bare = freshRefusal(proj, BASH("apply_patch")).stderr.trim();
       expect(bare).toContain("An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`");
       const exe = "'C:\\Users\\p\\AppData\\Roaming\\npm\\node_modules\\@openai\\codex\\bin\\codex.exe'";
       for (const command of [
@@ -4241,13 +4256,13 @@ describe("t265b hook lifecycle", () => {
         `codex --codex-run-as-apply-patch "$(cat p.patch)"`,
         `& ${exe} --codex-run-as-apply-patch (Get-Content -Raw p.patch)`,
       ]) {
-        const result = runHook(proj, BASH(command));
+        const result = freshRefusal(proj, BASH(command));
         expect({ code: result.code, stderr: result.stderr.trim() }, command).toEqual({ code: 2, stderr: bare });
       }
       // For Codex on Windows the sentence also says the form works there: Codex
       // applies it itself, before PowerShell reads it. Said nowhere else.
       const clause = "On Windows Codex applies that form itself, before PowerShell reads it, so it works there too.";
-      const asCodex = runHook(proj, BASH("apply_patch"), { AIDLC_HARNESS_NAME: "codex" }).stderr;
+      const asCodex = freshRefusal(proj, BASH("apply_patch"), { AIDLC_HARNESS_NAME: "codex" }).stderr;
       expect(asCodex.includes(clause), "the clause on win32 for Codex only").toBe(process.platform === "win32");
       expect(bare).not.toContain(clause);
       const both = (codexOnWindows: boolean) => mutationBlockReason(null, true, null, false, false, true, true, codexOnWindows);
@@ -4256,32 +4271,32 @@ describe("t265b hook lifecycle", () => {
       expect(mutationBlockReason(null, true, null, false, false, true, false, true)).not.toContain(clause);
       // With no operand the binary writes nothing; a flag after the first word is some other command's,
       // and another program given the flag first is no patch: it is read as that program.
-      expect(runHook(proj, BASH("codex --codex-run-as-apply-patch")).code).toBe(0);
-      const script = runHook(proj, BASH("./build.sh")).stderr;
+      expect(freshRefusal(proj, BASH("codex --codex-run-as-apply-patch")).code).toBe(0);
+      const script = freshRefusal(proj, BASH("./build.sh")).stderr;
       expect(script).toContain("Code generation cannot");
-      expect(runHook(proj, BASH("./build.sh --codex-run-as-apply-patch")).stderr).toBe(script);
-      expect(runHook(proj, BASH(`./build.sh --codex-run-as-apply-patch '${patch(add("src/x.ts"))}'`)).stderr).toBe(script);
-      expect(runHook(proj, BASH(`echo x --codex-run-as-apply-patch '${patch(add("src/x.ts"))}'`)).code).toBe(0);
+      expect(freshRefusal(proj, BASH("./build.sh --codex-run-as-apply-patch")).stderr).toBe(script);
+      expect(freshRefusal(proj, BASH(`./build.sh --codex-run-as-apply-patch '${patch(add("src/x.ts"))}'`)).stderr).toBe(script);
+      expect(freshRefusal(proj, BASH(`echo x --codex-run-as-apply-patch '${patch(add("src/x.ts"))}'`)).code).toBe(0);
       // A PowerShell here-string written as the operand is a patch in the command too (a backtick
       // in a double-quoted one is PowerShell's escape, so its text here has none).
       for (const quote of ["'", '"']) {
         const hereString = (path: string) =>
           `& ${exe} --codex-run-as-apply-patch @${quote}\n${patch([`*** Add File: ${path}`, "+# Plan"])}\n${quote}@`;
-        expect(runHook(proj, BASH(hereString(plan))).code, `here-string ${quote}`).toBe(0);
-        expect(runHook(proj, BASH(hereString("src/new.ts"))).code, `here-string ${quote}`).toBe(2);
+        expect(freshRefusal(proj, BASH(hereString(plan))).code, `here-string ${quote}`).toBe(0);
+        expect(freshRefusal(proj, BASH(hereString("src/new.ts"))).code, `here-string ${quote}`).toBe(2);
       }
       // One apostrophe in its text turns the reading's quoting over, so the rest of the line is
       // unread: the patch mode on a line read only in part is a patch nobody has read, with its
       // sentence, and for Codex on Windows its clause.
       const unpaired = `& ${exe} --codex-run-as-apply-patch @'\n${patch([`*** Add File: ${plan}`, "+Don't touch the API yet"])}\n'@`;
-      expect({ code: runHook(proj, BASH(unpaired)).code, stderr: runHook(proj, BASH(unpaired)).stderr.trim() }).toEqual({ code: 2, stderr: bare });
-      const unpairedAsCodex = runHook(proj, BASH(unpaired), { AIDLC_HARNESS_NAME: "codex" }).stderr;
+      expect({ code: freshRefusal(proj, BASH(unpaired)).code, stderr: freshRefusal(proj, BASH(unpaired)).stderr.trim() }).toEqual({ code: 2, stderr: bare });
+      const unpairedAsCodex = freshRefusal(proj, BASH(unpaired), { AIDLC_HARNESS_NAME: "codex" }).stderr;
       expect(unpairedAsCodex).toContain("An apply_patch with its patch in the command itself (`apply_patch <<'PATCH'`");
       expect(unpairedAsCodex.includes(clause), "the clause on win32 for Codex only").toBe(process.platform === "win32");
       // A spelling the reading does not take as Codex is read as any program is: an unquoted
       // Windows path loses its backslashes, and an operand that names no file is no patch.
-      expect(runHook(proj, BASH(`C:\\Users\\p\\AppData\\Roaming\\npm\\codex.exe --codex-run-as-apply-patch '${patch(add(plan))}'`)).code).toBe(0);
-      expect(runHook(proj, BASH("codex.cmd --codex-run-as-apply-patch (Get-Content -Raw p.patch)")).code).toBe(2);
+      expect(freshRefusal(proj, BASH(`C:\\Users\\p\\AppData\\Roaming\\npm\\codex.exe --codex-run-as-apply-patch '${patch(add(plan))}'`)).code).toBe(0);
+      expect(freshRefusal(proj, BASH("codex.cmd --codex-run-as-apply-patch (Get-Content -Raw p.patch)")).code).toBe(2);
     } finally {
       rmSync(proj, { recursive: true, force: true });
     }
@@ -5629,6 +5644,294 @@ describe("t265b the composer's grid proposal during Code Generation", () => {
       rmSync(proj, { recursive: true, force: true });
     }
   });
+});
+
+// #1593: a refusal says what would let the call through, and a refusal the
+// agent meets again and again is counted, in a record of its own in the
+// guard-refusals folder, so past the cap the refusal itself tells the agent
+// once to stop and run `next`, which already puts the plan to the person; no
+// recovery question is left. That line is only for a refusal whose own way on
+// is `next`: while the plan waits for the person's approval the sentence is
+// theirs, and the count is kept without it.
+describe("t265b #1593 a refusal while a Unit plan waits names what would let the call through", () => {
+  test("a Write to source is refused and the plain read is allowed", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      expect(runHook(proj, WRITE(join(proj, "src", "app.ts"))).code).toBe(2);
+      expect(runHook(proj, BASH("cat src/app.ts")).code).toBe(0);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  for (const [form, command] of [["$(...)", "cat $(ls src)"], ["backticks", "cat `ls src`"]]) {
+    test(`#1593: a read through ${form} is refused as a read the guard cannot see, and the refusal names the plain form`, () => {
+      const proj = scratchProject();
+      try {
+        seedState(proj);
+        seedUnit(proj, "todo-core", { plan: true, answer: null });
+        const refused = runHook(proj, BASH(command));
+        // Still refused: what the substitution runs is not known before it runs.
+        expect(refused.code, refused.stderr).toBe(2);
+        // Refused as a command the guard could not read, not as a write.
+        expect(refused.stderr).not.toContain("mutation-capable shell commands");
+        expect(refused.stderr).toContain("could not be read");
+        // It says the read passes once the files are named without a substitution.
+        expect(refused.stderr).toMatch(/\b(?:name|list|write)s? (?:the|each) files?\b|\bwritten out\b/i);
+      } finally {
+        rmSync(proj, { recursive: true, force: true });
+      }
+    });
+  }
+
+  // The step the engine issued goes out of date (the state moved past it): the
+  // refusal says so and names `next`, its own way on, so the count's line can
+  // be checked on it, and the Unit the step named is the count's.
+  function staleStep(proj: string): void {
+    const marker = join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json");
+    const raw = JSON.parse(readFileSync(marker, "utf-8")) as Record<string, unknown>;
+    raw.state_sha256 = "0".repeat(64);
+    writeFileSync(marker, JSON.stringify(raw), "utf-8");
+  }
+  const refusalRecords = (proj: string): string[] => {
+    const dir = join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals");
+    return existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".json")) : [];
+  };
+  const highestCount = (proj: string): number =>
+    Math.max(0, ...refusalRecords(proj).map((name) =>
+      (JSON.parse(readFileSync(join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals", name), "utf-8")) as { count: number }).count));
+  const STOP = "stop retrying";
+
+  test("#1593: an authority refusal is counted for the Unit its stale directive names", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const said = [0, 1, 2].map(() => runHook(proj, WRITE(join(proj, "src", "app.ts"))).stderr);
+      expect(said[1]).not.toContain(STOP);
+      expect(said[2]).toContain("has been refused 3 times");
+      const record = JSON.parse(readFileSync(join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals", refusalRecords(proj)[0]), "utf-8")) as { refusal: { unit?: string } };
+      expect(record.refusal.unit).toBe("todo-core");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: while the engine asks the person to approve the plan, the refusal is counted and its sentence stays the person's", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, null, { plan: true, answer: null });
+      const state = readFileSync(join(proj, RECORD_REL, "aidlc-state.md"), "utf-8");
+      writeActiveDirectiveMarker(proj, {
+        kind: "ask",
+        ask_type: "plan-approval",
+        stage: "code-generation",
+        state_sha256: stateDigest(state),
+      });
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const refused = runHook(proj, WRITE(join(proj, "src", "inline.ts")));
+        expect(refused.code).toBe(2);
+        expect(refused.stderr).toContain("Nothing is built or changed while the plan waits for your approval.");
+        expect(refused.stderr).not.toContain(STOP);
+      }
+      expect(highestCount(proj)).toBeGreaterThanOrEqual(3);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: under Guard Policy off the lowered fence refuses before the count, so nothing is recorded and no repeat line is said", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      const statePath = join(proj, RECORD_REL, "aidlc-state.md");
+      writeFileSync(
+        statePath,
+        readFileSync(statePath, "utf-8").replace("## Project Information\n", "## Project Information\n- **Guard Policy**: off (from scope bugfix)\n"),
+        "utf-8",
+      );
+      // Off does not release a missing directive: still refused, every time alike.
+      rmSync(join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json"), { force: true });
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
+        expect(refused.code).toBe(2);
+        expect(refused.stderr).not.toContain(STOP);
+      }
+      expect(refusalRecords(proj)).toEqual([]);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: an authority refusal whose Unit cannot be told is never counted", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      // No directive at all: nothing names which Unit the call is for.
+      rmSync(join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json"), { force: true });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
+        expect(refused.code).toBe(2);
+        expect(refused.stderr).not.toContain(STOP);
+      }
+      expect(refusalRecords(proj)).toEqual([]);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: a different refused call starts its own count", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const app = WRITE(join(proj, "src", "app.ts"));
+      const other = WRITE(join(proj, "src", "other.ts"));
+      expect(runHook(proj, app).stderr).not.toContain(STOP);
+      expect(runHook(proj, app).stderr).not.toContain(STOP);
+      // The record holds one streak for the stage and Unit: the other call is
+      // never told it repeated, and it reaches the cap on its own repeats.
+      expect(runHook(proj, other).stderr).not.toContain(STOP);
+      expect(runHook(proj, other).stderr).not.toContain(STOP);
+      expect(runHook(proj, other).stderr).toContain("has been refused 3 times");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: a plan the person revised starts a new count", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const app = WRITE(join(proj, "src", "app.ts"));
+      runHook(proj, app);
+      runHook(proj, app);
+      const plan = join(codeGenerationRecordDir(proj, "todo-core"), "code-generation-plan.md");
+      writeFileSync(plan, `${readFileSync(plan, "utf-8")}\n- [ ] One more step\n`, "utf-8");
+      expect(runHook(proj, app).stderr).not.toContain(STOP);
+      runHook(proj, app);
+      expect(runHook(proj, app).stderr).toContain("has been refused 3 times");
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: a handoff refused again with the same brief is counted; a different brief is its own call", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const said = [0, 1, 2].map(() => runHook(proj, DISPATCH(proj, "Implement todo-core")));
+      for (const refused of said) expect(refused.code, refused.stderr).toBe(2);
+      expect(said[1].stderr).not.toContain(STOP);
+      expect(said[2].stderr).toContain("has been refused 3 times");
+      const other = runHook(proj, DISPATCH(proj, "Implement todo-core, the second step"));
+      expect(other.code).toBe(2);
+      expect(other.stderr).not.toContain(STOP);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: past the repetition cap the refusal tells the agent to stop retrying and run next, and leaves no question", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      const said: string[] = [];
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
+        expect(refused.code).toBe(2);
+        said.push(refused.stderr);
+      }
+      // Said once: the fourth identical refusal reads like the first.
+      expect(said[3]).toBe(said[0]);
+      expect(said[0]).not.toContain(STOP);
+      expect(said[1]).not.toContain(STOP);
+      expect(said[2]).toContain("has been refused 3 times as things stand: stop retrying it and run");
+      expect(said[2]).toMatch(/`[^`]*orchestrate[^`]* next`/);
+      // `next` already puts the waiting plan to the person, so the record keeps
+      // no recovery question that would stand in front of it.
+      for (const name of refusalRecords(proj)) {
+        expect(JSON.parse(readFileSync(join(proj, RECORD_REL, ".aidlc-engine", "guard-refusals", name), "utf-8")).pendingAsk).toBeUndefined();
+      }
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+
+  test("#1593: the same plan-approval refusal met again is counted in a guard-refusals record of its own", () => {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      staleStep(proj);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        expect(runHook(proj, WRITE(join(proj, "src", "app.ts"))).code).toBe(2);
+      }
+      const records = refusalRecords(proj);
+      expect(records.length).toBe(1);
+      // How the shared record counts is the shared model's; here only that the repeat is counted.
+      expect(highestCount(proj)).toBeGreaterThan(1);
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  });
+});
+
+// #1593: an authority refusal says what it found and names the step that ends
+// it, and never hedges between "ambiguous" and "stale" or sends the agent
+// looking for a directive by its engine name. Each state the guard can find
+// when no current Code Generation step is on record reads as one plain
+// sentence followed by the `next` that runs.
+describe("t265b #1593 an authority refusal names what it found, in plain words, and the step that ends it", () => {
+  // Bent after the plan and its fingerprints are written: both need a current
+  // directive to resolve, so the fixture earns one first and loses it after.
+  function authorityRefusal(bend: "missing" | "other-stage" | "out-of-date"): string {
+    const proj = scratchProject();
+    try {
+      seedState(proj);
+      seedUnit(proj, "todo-core", { plan: true, answer: null });
+      const marker = join(proj, RECORD_REL, ".aidlc-engine", "active-directive.json");
+      if (bend === "missing") {
+        rmSync(marker, { force: true });
+      } else if (bend === "other-stage") {
+        seedActiveDirective(proj, "functional-design");
+      } else {
+        const raw = JSON.parse(readFileSync(marker, "utf-8")) as Record<string, unknown>;
+        raw.state_sha256 = "0".repeat(64);
+        writeFileSync(marker, JSON.stringify(raw), "utf-8");
+      }
+      const refused = runHook(proj, WRITE(join(proj, "src", "app.ts")));
+      expect(refused.code, refused.stderr).toBe(2);
+      return refused.stderr;
+    } finally {
+      rmSync(proj, { recursive: true, force: true });
+    }
+  }
+
+  for (const bend of ["missing", "other-stage", "out-of-date"] as const) {
+    test(`#1593: a directive that is ${bend} is refused in plain words, with the step that ends it`, () => {
+      const said = authorityRefusal(bend);
+      expect(said, bend).toContain("Code generation cannot start: AI-DLC is not on the build step.");
+      expect(said, bend).toMatch(/`[^`]*aidlc-orchestrate\.ts next`/);
+      // No hedge, no engine name for the person to decode, and no lowercase
+      // join where the lead sentence meets the reason.
+      expect(said, bend).not.toMatch(/ambiguous or stale|\bv2\b|active directive|no matching/);
+      expect(said, bend).not.toMatch(/\.\s+(?:the|a|an)\s/);
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

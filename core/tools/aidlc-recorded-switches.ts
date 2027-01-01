@@ -187,11 +187,9 @@ function where(target: SettingsTarget): string {
 
 // The way back: at the person's own terminal a clear with no layer turns the
 // switch off in every settings file that records it, so the check is really
-// back on; `place` names the one file to clear. Printed from another
-// folder it names the project, quoted for the platform's shell. Native Windows
-// `aidlc` is aidlc.cmd, and cmd.exe acts on & | < > ^ in an argument with no
-// space and on %NAME% even inside quotes, so for a folder holding one the line
-// says to run the command from the project's folder and never prints the path.
+// back on; `place` names the one file to clear. Printed from another folder it
+// names the project (projectDirArgument), or says to run from the project's
+// folder where that path cannot be printed.
 export function clearSwitchCommand(
   name: RecordableProjectBypass,
   projectDir?: string,
@@ -205,10 +203,24 @@ export function clearSwitchCommand(
   ) {
     return command;
   }
-  if (platform !== "win32") return `${command} --project-dir ${quoteCommandArgument(projectDir, "posix")}`;
-  return /[&|<>^%]/.test(projectDir)
-    ? `${command}, run from the project's folder`
-    : `${command} --project-dir ${quoteCommandArgument(projectDir, "powershell")}`;
+  const selector = projectDirArgument(projectDir, platform);
+  return selector === null ? `${command}, run from the project's folder` : `${command}${selector}`;
+}
+
+// The one rule for the `--project-dir` tail a printed command carries (#1593):
+// the project folder quoted for the platform's shell. On Windows the agent's
+// command may run in cmd.exe (stock opencode), PowerShell or Git Bash, and only
+// the double-quoted form is read alike by all three (single quotes are
+// PowerShell's), so that is the form printed. Native Windows `aidlc` is
+// aidlc.cmd, and cmd.exe acts on & | < > ^ in an argument with no space and on
+// %NAME% even inside quotes; a path holding one, or one the shells read
+// differently inside double quotes (a `$`, a backtick, a quote), is not
+// printed: this is null and the caller says to run from the project's folder.
+export function projectDirArgument(projectDir: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform !== "win32") return ` --project-dir ${quoteCommandArgument(projectDir, "posix")}`;
+  if (/[&|<>^%]/.test(projectDir)) return null;
+  const quoted = quoteCommandArgument(projectDir, "windows", "pasted");
+  return quoted.startsWith("'") ? null : ` --project-dir ${quoted}`;
 }
 
 /**

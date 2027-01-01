@@ -1324,8 +1324,8 @@ describe("claude: a .claude/settings.json that is missing, not valid JSON or wit
   const config = withCopyLaunchOptions("bun .claude/tools/aidlc.ts config --harness claude");
   const MISSING =
     ".claude/settings.json is missing from this project, so Claude Code runs none of AI-DLC's hooks here. In a " +
-    `terminal in this folder, run \`${config} --from <the runtime/claude ` +
-    `root you copied from>\` to put back AI-DLC's hooks (your own hooks are kept), ${restart}`;
+    `terminal in this folder, run \`${config} --download\` to put back AI-DLC's hooks (your own hooks are kept), ` +
+    `or run it with --from and the runtime/claude folder you copied AI-DLC from instead of --download, ${restart}`;
   const INVALID =
     "Claude Code cannot read this project's .claude/settings.json because it is not valid JSON, so it runs none " +
     `of AI-DLC's hooks here. Correct the file, ${restart}`;
@@ -1358,8 +1358,8 @@ describe("claude: a .claude/settings.json that is missing, not valid JSON or wit
 
   const UNWIRED =
     ".claude/settings.json in this project does not register AI-DLC's hooks, so Claude Code runs none of them " +
-    `here. In a terminal in this folder, run \`${config} --from <the ` +
-    `runtime/claude root you copied from>\` to put back AI-DLC's hooks (your own hooks are kept), ${restart}`;
+    `here. In a terminal in this folder, run \`${config} --download\` to put back AI-DLC's hooks (your own hooks ` +
+    `are kept), or run it with --from and the runtime/claude folder you copied AI-DLC from instead of --download, ${restart}`;
 
   test("registers none of AI-DLC's hooks: the line names the config command that puts them back", () => {
     const proj = installed(h);
