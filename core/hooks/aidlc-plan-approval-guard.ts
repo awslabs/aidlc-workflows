@@ -3831,7 +3831,7 @@ async function evaluate(
   // stand-aside branch above, before it is counted.
   const lockedParkLine = lockedPark && noBuildStep;
   const waitsOnPerson = authorityFailure === ENGINE_QUESTION_OPEN || authorityFailure === UNIT_BUILT_ASKED ||
-    authorityFailure === UNIT_BUILT_ENGINE_SPELLING || authorityFailure === TEAMS_WAIT_ASKED ||
+    authorityFailure === ENGINE_SPELLING || authorityFailure === TEAMS_WAIT_ASKED ||
     (authorityFailure === PLAN_APPROVAL_ASK_OPEN && standing?.stands !== "approved" && asked !== "answered");
   const wayOnIsNext = !lockedParkLine && swarmHeldWayOn === null && jumpWayOn === null && !waitsOnPerson;
   const sayStop = wayOnIsNext && repeats === GUARD_REFUSAL_STREAK_CAP + 1;
