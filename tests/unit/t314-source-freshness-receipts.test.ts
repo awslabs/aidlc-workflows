@@ -4825,15 +4825,17 @@ describe("t314 swarm finalize source-fingerprint check (#646 review P1#3)", () =
     git(proj, ["config", "filter.tidy.clean", "sed 's/[[:space:]]*$//'"]);
     writeFileSync(
       join(proj, ".gitattributes"),
-      "dist/** filter=tidy\n.claude/** filter=tidy\n",
+      ".cache/** filter=tidy\n.claude/** filter=tidy\n",
     );
-    mkdirSync(join(proj, "dist"), { recursive: true });
+    // A tracked file under build/ or dist/ stops finalize instead
+    // (t-swarm-tracked-build-source); .cache is left out by another rule.
+    mkdirSync(join(proj, ".cache"), { recursive: true });
     mkdirSync(join(proj, ".claude", "tools", "data"), { recursive: true });
     writeFileSync(
       join(proj, ".claude", "tools", "data", "harness.json"),
       `${JSON.stringify({ name: "claude" })}\n`,
     );
-    writeFileSync(join(proj, "dist", "out.js"), "BASELINE_GENERATED\n");
+    writeFileSync(join(proj, ".cache", "out.js"), "BASELINE_GENERATED\n");
     writeFileSync(join(proj, ".claude", "managed.md"), "BASELINE_HARNESS\n");
     git(proj, ["add", "-A"]);
     git(proj, ["commit", "-qm", "tracked filtered exclusions"]);
@@ -4850,7 +4852,7 @@ describe("t314 swarm finalize source-fingerprint check (#646 review P1#3)", () =
     const wt = wtPath(proj, "filtered-excluded");
     writeFileSync(join(wt, "reviewed.ts"), "export const reviewed = true;\n");
     recordReview(wt, "code-generation", REVIEWER, "filtered-excluded");
-    writeFileSync(join(wt, "dist", "out.js"), "UNREVIEWED_GENERATED   \n");
+    writeFileSync(join(wt, ".cache", "out.js"), "UNREVIEWED_GENERATED   \n");
     writeFileSync(
       join(wt, ".claude", "managed.md"),
       "UNREVIEWED_HARNESS   \n",
@@ -4873,7 +4875,7 @@ describe("t314 swarm finalize source-fingerprint check (#646 review P1#3)", () =
     )?.[1];
     expect(sourceCommit).toBeDefined();
     for (const [path, expected] of [
-      ["dist/out.js", "BASELINE_GENERATED\n"],
+      [".cache/out.js", "BASELINE_GENERATED\n"],
       [".claude/managed.md", "BASELINE_HARNESS\n"],
     ] as const) {
       const shown = spawnSync(

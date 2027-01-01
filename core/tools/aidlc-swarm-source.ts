@@ -16,9 +16,11 @@
 // Unit's): it does where the listing kept with it shows that only a rule moved,
 // or a folder the person left out themselves since (leftOutInTheirWords).
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { quoted } from "./aidlc-brought-files.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { listingStands, namesPathOutside } from "./aidlc-source-output-tree.ts";
 import {
@@ -60,6 +62,9 @@ import {
   resolveBoltDag,
   resolveGuardPolicy,
   resolveReviewClass,
+  SOURCE_FINGERPRINT_CONDITIONAL_NAMES,
+  SOURCE_FINGERPRINT_REGISTRY,
+  shapeSourceSnapshotIndex,
   sortAttemptEvents,
   sourceChangedOutsideAidlc,
   sourceClaimCovers,
@@ -713,4 +718,119 @@ export function requestedUnitSourceStands(
   if (kept === null || currentFingerprintForm(kept.manifestSha256) !== manifest.rawBytesSha256) return false;
   return unitSourceStands(kept.listing, current.listing, manifest, () =>
     sourceFingerprint === null ? null : readWorkspaceSourceSnapshot(projectDir, stageSlug, sourceFingerprint));
+}
+
+// A tracked file under build/, dist/ and the like is the person's code, though
+// the boundary leaves those folders out as build output: a Source Commit keeps
+// HEAD's copy of it, so a Unit's change there would land as nothing. The check
+// (and so finalize, which runs it) and the landing ask the shape the Source
+// Commit is made from and refuse while the worktree can still keep the change.
+// The throwaway index starts from a copy of the worktree's own, as `git status`
+// would: a file nobody touched is not hashed again, and a file the Unit added
+// with `git add -f` is seen.
+
+/**
+ * The tracked files under those folders that would not land from `worktree`:
+ * against `landsFrom` (HEAD before finalize, the Source Commit at a landing).
+ */
+export function sourceBoundaryDroppedTrackedPaths(
+  worktree: string,
+  landsFrom = "HEAD",
+): { paths: string[] } | { error: string } {
+  const indexFile = join(tmpdir(), `aidlc-source-dropped-${process.pid}-${randomUUID().slice(0, 8)}`);
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  const git = (args: string[], gitEnv: NodeJS.ProcessEnv = env) =>
+    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
+  const failed = (step: string, run: ReturnType<typeof git>) =>
+    ({ error: `${step}: ${(run.stderr || run.stdout || `exit ${run.status}`).trim().split("\n")[0]}` });
+  try {
+    const own = git(["rev-parse", "--path-format=absolute", "--git-path", "index"], process.env);
+    const ownIndex = own.status === 0 ? own.stdout.trim() : "";
+    if (ownIndex !== "" && existsSync(ownIndex)) copyFileSync(ownIndex, indexFile);
+    else {
+      const seeded = git(["read-tree", "HEAD"]);
+      if (seeded.status !== 0) return failed("Git could not read the worktree's HEAD", seeded);
+    }
+    const staged = git(["add", "-A"]);
+    if (staged.status !== 0) return failed("Git could not read the worktree's files", staged);
+    const shape = shapeSourceSnapshotIndex(worktree, indexFile, true, null, landsFrom);
+    if (shape === null) return { error: "the worktree's code could not be read the way a landing reads it" };
+    // A file whose bytes are what Git would check out from `landsFrom` is
+    // untouched, even where a line-ending rule or a filter hashes it otherwise.
+    return { paths: shape.droppedTrackedPaths.filter((path) => !checksOutAs(worktree, landsFrom, path)) };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    rmSync(indexFile, { force: true });
+  }
+}
+
+function checksOutAs(worktree: string, commit: string, path: string): boolean {
+  let bytes: Buffer;
+  try {
+    if (!lstatSync(join(worktree, path)).isFile()) return false;
+    bytes = readFileSync(join(worktree, path));
+  } catch {
+    return false;
+  }
+  const checkedOut = spawnSync("git", ["-C", worktree, "cat-file", "--filters", `${commit}:${path}`], {
+    maxBuffer: 512 * 1024 * 1024,
+  });
+  return checkedOut.status === 0 && Buffer.compare(checkedOut.stdout, bytes) === 0;
+}
+
+/** The line a refused check or landing says when that comparison itself failed. */
+export function droppedTrackedPathsUnknown(worktree: string, error: string): string {
+  return (
+    `could not check whether the Unit's changes under build/, dist/ and the like would land (${error}). ` +
+    `The worktree ${worktree} is kept as it is; fix what Git reports there, then run this again`
+  );
+}
+
+/**
+ * One line naming `paths` (ten at most), why they would not land and the two
+ * ways on, both the person's call: list the folder in the Unit's worktree's
+ * registry (it lands with the Unit), or put the files back as `landsFrom` has
+ * them. `rerun` is what runs after a registry change.
+ */
+export function droppedTrackedPathsMessage(
+  worktree: string,
+  paths: readonly string[],
+  landsFrom: string,
+  rerun: string,
+): string {
+  const one = paths.length === 1;
+  const shown = paths.slice(0, 10).join(", ") + (paths.length > 10 ? ` and ${paths.length - 10} more` : "");
+  const folders = [...new Set(paths.map((path) => {
+    const parts = path.split("/");
+    const at = parts.findIndex((part, index) =>
+      index < parts.length - 1 && (SOURCE_FINGERPRINT_CONDITIONAL_NAMES as readonly string[]).includes(part));
+    return parts.slice(0, at + 1).join("/");
+  }))].sort();
+  const atHead = spawnSync("git", ["-C", worktree, "ls-tree", "-r", "-z", "--name-only", landsFrom, "--", ...folders], {
+    encoding: "utf-8", maxBuffer: 512 * 1024 * 1024,
+  });
+  const headHas = new Set(atHead.status === 0 ? atHead.stdout.split("\0") : paths);
+  const command = (git: string, files: readonly string[]): string | null => {
+    const args = files.map(quoted);
+    return files.length === 0 || args.some((arg) => arg === null) ? null : `${git} -- ${args.join(" ")}`;
+  };
+  const back = paths.filter((path) => headHas.has(path));
+  const fresh = paths.filter((path) => !headHas.has(path));
+  const commands = [
+    command(`git restore${landsFrom === "HEAD" ? "" : ` --source=${landsFrom}`} --staged --worktree`, back),
+    command("git rm --cached", fresh),
+  ].filter((line): line is string => line !== null);
+  const leaveOut = commands.length === (back.length > 0 ? 1 : 0) + (fresh.length > 0 ? 1 : 0)
+    ? `run ${commands.join(" and ")} there`
+    : "put back the files that would land as they are and take the new ones out of Git (git rm --cached keeps them on disk)";
+  return (
+    `changes to tracked file${one ? "" : "s"} ${shown} would not land: AI-DLC leaves folders named ` +
+    `${SOURCE_FINGERPRINT_CONDITIONAL_NAMES.join(", ")} out of the code it reviews and lands, as build output. ` +
+    `Whether ${one ? "it is" : "they are"} the project's code is the person's call, so ask them. To keep ` +
+    `${one ? "the change" : "the changes"}, add the folder to ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
+    `Unit's worktree ${worktree}, for example {"version":1,"paths":${JSON.stringify(folders)}}; it lands with the Unit, ` +
+    `so list it with ${one ? "that file" : "those files"} in the Unit's source manifest, ` +
+    `then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. The worktree is kept`
+  );
 }

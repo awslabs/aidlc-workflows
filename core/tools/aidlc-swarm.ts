@@ -92,7 +92,9 @@
 //   - aidlc-bolt fail              -> close a failed unit's Bolt lifecycle
 //     (BOLT_FAILED paired with the BOLT_STARTED that `start --worktree` emitted).
 
-import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
+import {
+  droppedTrackedPathsMessage, droppedTrackedPathsUnknown, reviewedSourceMoved, sourceBoundaryDroppedTrackedPaths,
+} from "./aidlc-swarm-source.ts";
 import { offerStep } from "./aidlc-source-words.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS, EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
@@ -500,6 +502,16 @@ function verdictFor(
         tampered = false;
         tamperNotice = `Unit ${unit} changed its protected test file ${renderChangedPaths([testFile])}; its check passed with that change.`;
       }
+    }
+  }
+  // A passing check over a change that would not land is no convergence: say
+  // so now, while the worktree can still keep it. Finalize runs this before it
+  // writes the Source Commit, so the refusal there is this one too.
+  if (converged && confineError === undefined) {
+    const dropped = sourceBoundaryDroppedTrackedPaths(wt);
+    if ("error" in dropped) confineError = droppedTrackedPathsUnknown(wt, dropped.error);
+    else if (dropped.paths.length > 0) {
+      confineError = droppedTrackedPathsMessage(wt, dropped.paths, "HEAD", "the check and the review again, then finalize");
     }
   }
   return {

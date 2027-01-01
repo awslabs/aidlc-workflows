@@ -21311,7 +21311,7 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
 // cannot change the boundary. Real source beneath them must be named explicitly
 // in .aidlc-source-paths.json; registered paths are content-bound regardless of
 // extension or binary/text encoding.
-const SOURCE_FINGERPRINT_CONDITIONAL_NAMES = [
+export const SOURCE_FINGERPRINT_CONDITIONAL_NAMES = [
   "build",
   "coverage",
   "dist",
@@ -21366,7 +21366,7 @@ function manifestDependencyDirs(names: readonly string[], dir: string): Readonly
   if (nugetOwnsPackages(names, dir)) owned.add("packages");
   return owned;
 }
-const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
+export const SOURCE_FINGERPRINT_REGISTRY = ".aidlc-source-paths.json";
 handOverSourceBoundary({
   names: SOURCE_FINGERPRINT_HARD_EXCLUDED_DIRS,
   rows: SOURCE_FINGERPRINT_MANIFEST_DEPENDENCY_DIRS,
@@ -22123,6 +22123,8 @@ function sourceSnapshotPathBatches(
 export interface SourceSnapshotIndexShape {
   externalSymlinkPaths: string[];
   includedRegularPaths: Set<string>;
+  /** Files HEAD or the worktree's index tracks under build/, dist/ and the like that differ from what lands. */
+  droppedTrackedPaths: string[];
 }
 
 /** Paths staged against HEAD that the walk excludes by name, as literal pathspecs. */
@@ -22168,6 +22170,8 @@ export function shapeSourceSnapshotIndex(
   indexFile: string,
   carriesWorkspaceShell: boolean,
   recordBase: string | null = null,
+  // The commit droppedTrackedPaths compares with: the Source Commit at a landing.
+  landsFrom = "HEAD",
 ): SourceSnapshotIndexShape | null {
   const hasWorktreeContext = existsSync(
     join(repoDir, ".aidlc", "worktree-meta.json"),
@@ -22194,6 +22198,28 @@ export function shapeSourceSnapshotIndex(
     ...SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS,
     ...SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
   ];
+  // Generated output is normally untracked, so a file HEAD or the worktree's
+  // own index tracks under a conditional name is the Unit's work this reset
+  // would drop silently (sourceBoundaryDroppedTrackedPaths). What another rule
+  // leaves out (AI-DLC's own paths, a registry exclude, a .NET or dependency
+  // output) is that rule's.
+  const listed = (args: string[], specs: string[], gitEnv: NodeJS.ProcessEnv = env) => {
+    const run = spawnSync("git", ["-C", repoDir, ...args, "-z", "--", ...specs], { env: gitEnv, encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
+    return run.status === 0 ? run.stdout.split("\0").filter(Boolean) : null;
+  };
+  const changed = (specs: string[], filter: string) =>
+    listed(["diff", "--cached", "--name-only", "--no-renames", `--diff-filter=${filter}`, landsFrom], specs);
+  const conditional = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "MDT");
+  const added = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "A");
+  const staged = listed(["ls-files"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")));
+  const otherwise = changed(staticExcluded.filter((spec) => !SOURCE_FINGERPRINT_CONDITIONAL_GLOBS.includes(spec)), "ADMT");
+  if (conditional === null || added === null || staged === null || otherwise === null) return null;
+  const inIndex = new Set(staged);
+  const ruled = new Set(otherwise);
+  const outputs = sourceIdentity.excludedOutputPathspecs.map((spec) => spec.replace(":(top,literal)", ""));
+  const droppedTrackedPaths = [...conditional, ...added.filter((path) => inIndex.has(path))].sort().filter((path) =>
+    !ruled.has(path) && !sourceFingerprintHardExcludedFile(basename(path)) &&
+    ![...outputs, ...sourceIdentity.registeredSnapshotPaths].some((entry) => path === entry || path.startsWith(`${entry}/`)));
   if (staticExcluded.length > 0) {
     const restored = spawnSync(
       "git",
@@ -22313,6 +22339,7 @@ export function shapeSourceSnapshotIndex(
   return {
     externalSymlinkPaths: sourceIdentity.externalSymlinkPaths,
     includedRegularPaths: new Set(sourceIdentity.includedRegularPaths),
+    droppedTrackedPaths,
   };
 }
 

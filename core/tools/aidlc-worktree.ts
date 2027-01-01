@@ -100,7 +100,10 @@ import {
 import { afterApprovedSkeleton, autonomyGrantedOnRecord } from "./aidlc-construction-checkpoints.ts";
 import { quoted } from "./aidlc-brought-files.ts";
 import { mainCheckoutChangeStep } from "./aidlc-message-store.ts";
-import { reviewedSourceMoved, swarmSourceChanged, swarmSourceChangedSince } from "./aidlc-swarm-source.ts";
+import {
+  droppedTrackedPathsMessage, droppedTrackedPathsUnknown, reviewedSourceMoved, sourceBoundaryDroppedTrackedPaths,
+  swarmSourceChanged, swarmSourceChangedSince,
+} from "./aidlc-swarm-source.ts";
 import { aidlcDispatcherInvocation } from "./aidlc-runtime-paths.ts";
 import { captureCodeGenerationDiscardApproval } from "./aidlc-testing-posture.ts";
 import {
@@ -2015,6 +2018,19 @@ function assertConvergedSourceUnchanged(
   const object = runGit(["cat-file", "-e", `${record.commit}^{commit}`], wtPath);
   if (!object.ok) {
     errorWithSlug(slug, `refusing to merge: reviewed Source Commit ${record.commit} is unavailable`);
+  }
+  // The fingerprint leaves build/ and the like out, so a tracked file there
+  // changed or committed after finalize (or before a release that refused it)
+  // differs from the Source Commit unseen; landing it and removing the
+  // worktree would lose the change for good.
+  const dropped = sourceBoundaryDroppedTrackedPaths(wtPath, record.commit);
+  if ("error" in dropped || dropped.paths.length > 0) {
+    errorWithSlug(
+      slug,
+      `refusing to merge: ${"error" in dropped
+        ? droppedTrackedPathsUnknown(wtPath, dropped.error)
+        : droppedTrackedPathsMessage(wtPath, dropped.paths, record.commit, "the check, the review and finalize again, then the merge")}`,
+    );
   }
   return record.commit;
 }
