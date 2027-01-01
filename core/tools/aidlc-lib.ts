@@ -568,6 +568,7 @@ import {
   refuseEngineObserverWrite,
   releaseAuditLock,
   releaseCanonicalOwnerStampedLock,
+  sameDirectory,
   spaceRecordRoot,
   withAuditLock,
   workspaceRoot,
@@ -620,6 +621,7 @@ export {
   replaceWithStaged,
   ROUTE_CHECK_ENV,
   runWithOwnerStampedLock,
+  sameDirectory,
   sameFileIdentity,
   STOP_HOOK_PROBE_ENV,
   unstampedPastGrace,
@@ -3367,20 +3369,6 @@ function unescapeUnquotedShellTextForEngagement(text: string): string {
     }
   }
   return result;
-}
-
-export function sameDirectory(left: string, right: string): boolean {
-  const canonical = (directory: string): string => {
-    let path = resolvePath(directory);
-    try {
-      path = realpathSync.native(path);
-    } catch {
-      // Unavailable directories retain their resolved lexical identity.
-    }
-    path = path.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
-    return process.platform === "win32" ? path.toLowerCase() : path;
-  };
-  return canonical(left) === canonical(right);
 }
 
 // The shell tool under every name a hook payload or transcript gives it: Bash

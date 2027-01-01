@@ -171,7 +171,6 @@ import {
   personAskedForThisLowering,
   RECORDABLE_PROJECT_BYPASSES,
   type ProjectFlagsRecord,
-  normalizeDriveLetter,
   pausedBySelection,
   pausedLine,
   resolveInvokingSessionId,
@@ -183,6 +182,7 @@ import {
   workflowDisplayName,
   writeFileAtomic,
 } from "./aidlc-lib.ts";
+import { ranFromProject } from "./aidlc-locks.ts";
 import {
   cutPluginFragment,
   editTomlInstructions,
@@ -2888,10 +2888,6 @@ function commandToken(value: string): string {
   return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value)
     ? value
     : JSON.stringify(value);
-}
-
-function ranFromProject(projectDir: string): boolean {
-  return normalizeDriveLetter(resolve(projectDir)) === normalizeDriveLetter(resolve(process.cwd()));
 }
 
 // A concrete follow-up command runs from the same shell, so it names the

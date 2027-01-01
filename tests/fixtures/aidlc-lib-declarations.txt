@@ -1458,7 +1458,6 @@ runtimeGraphPath
 runtimeSessionSegment
 safeIntentRecordName
 sameArtifactIdentity
-sameDirectory
 sameWorkspaceSource
 sanitizeHarnessPlainText
 savedScopeNameRefusal

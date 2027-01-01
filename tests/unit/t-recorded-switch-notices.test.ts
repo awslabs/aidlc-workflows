@@ -17,9 +17,9 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   AIDLC_SRC,
   cleanupTestProject,
@@ -31,6 +31,7 @@ import {
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { flagsDoctorCheck } from "../../dist/claude/.claude/tools/aidlc-config-diagnostics.ts";
 import { listMessages } from "../../dist/claude/.claude/tools/aidlc-message-store.ts";
+import { ranFromProject } from "../../dist/claude/.claude/tools/aidlc-locks.ts";
 import {
   auditBlockField,
   personsWordsText,
@@ -484,9 +485,46 @@ describe("a check switched off for the project is always said, never refused", (
     expect(clearSwitchCommand(NAME)).toEndWith(`config flags --clear-bypass ${NAME} --yes`);
   });
 
+  test("the shell is in the project when the two folders are one file, whatever their spelling; two folders are two", () => {
+    const root = mkdtempSync(join(tmpdir(), "aidlc-switch-case-"));
+    const upper = join(root, "App");
+    mkdirSync(upper);
+    expect(ranFromProject(upper, upper)).toBe(true);
+    // The project reached through a link is the folder the shell is in.
+    const linked = join(root, "here");
+    symlinkSync(upper, linked, process.platform === "win32" ? "junction" : "dir");
+    expect(ranFromProject(upper, linked)).toBe(true);
+    // Identity decides, either way, when both sides read: two folders that
+    // differ only in letter case on case-sensitive Windows storage are two,
+    // where the spelled-out compare would lowercase them into one. Default
+    // Windows storage cannot hold such a pair, so the reader is the seam: the
+    // same spelling with two identities is two folders, and two spellings
+    // with one identity are one, on every platform.
+    const lower = join(root, "app");
+    let next = 1n;
+    const distinct = () => ({ dev: 1n, ino: next++ });
+    expect(ranFromProject(upper, upper, distinct)).toBe(false);
+    expect(ranFromProject(upper, lower, () => ({ dev: 1n, ino: 7n }))).toBe(true);
+    if (!existsSync(lower)) {
+      mkdirSync(lower);
+      expect(ranFromProject(upper, lower)).toBe(false);
+    }
+    // A missing identity (a volume that reports none, or a side that cannot be
+    // read) leaves it to the spelled-out path.
+    expect(ranFromProject(upper, upper, () => ({ dev: 1n, ino: 0n }))).toBe(true);
+    expect(ranFromProject(join(root, "gone"), join(root, "gone"))).toBe(true);
+    expect(ranFromProject(join(root, "gone"), upper)).toBe(false);
+    rmSync(root, { recursive: true, force: true });
+  });
+
   test("the way back, printed from another folder, names the project so the shell reads it as one path", () => {
     const back = `config flags --clear-bypass ${NAME} --yes`;
     expect(clearSwitchCommand(NAME, process.cwd(), "win32")).toEndWith(back);
+    // The project reached through a link is still the folder the shell is in.
+    const linked = join(mkdtempSync(join(tmpdir(), "aidlc-switch-link-")), "here");
+    symlinkSync(process.cwd(), linked, process.platform === "win32" ? "junction" : "dir");
+    expect(clearSwitchCommand(NAME, linked)).toEndWith(back);
+    rmSync(dirname(linked), { recursive: true, force: true });
     expect(clearSwitchCommand(NAME, "/work/Jo's app", "linux")).toEndWith(`${back} --project-dir '/work/Jo'"'"'s app'`);
     expect(clearSwitchCommand(NAME, "C:\\Users\\O'Brien\\app", "win32"))
       .toEndWith(`${back} --project-dir 'C:\\Users\\O''Brien\\app'`);

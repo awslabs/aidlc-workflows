@@ -2162,6 +2162,47 @@ export function sameFileIdentity(
   return left.dev === right.dev && left.ino === right.ino;
 }
 
+export function sameDirectory(left: string, right: string): boolean {
+  const canonical = (directory: string): string => {
+    let path = resolvePath(directory);
+    try {
+      path = realpathSync.native(path);
+    } catch {
+      // Unavailable directories retain their resolved lexical identity.
+    }
+    path = path.replace(process.platform === "win32" ? /[\\/]+$/ : /\/+$/, "");
+    return process.platform === "win32" ? path.toLowerCase() : path;
+  };
+  return canonical(left) === canonical(right);
+}
+
+// Whether a command ran from the project: the shell's folder and the project
+// are one directory, however either is spelled (a home that is a link, macOS's
+// /var under /private, a Windows 8.3 short name or junction, letter case). File
+// identity settles it, either way, where both sides can be read: two folders
+// that differ only in letter case on case-sensitive Windows storage are two,
+// where the spelled-out comparison (which lowercases a Windows path) would make
+// them one. Spelled-out real paths decide only where an identity is missing (an
+// unreadable side, or a volume that reports none). One owner: the follow-up
+// commands config, doctor and the switch notices print name the project only
+// when this says the shell is elsewhere. `identity` is the reader, a test's
+// seam: default Windows storage has no two folders that differ only in case to
+// prove the identity read on.
+export function ranFromProject(
+  projectDir: string,
+  cwd: string = process.cwd(),
+  identity: (target: string) => FileIdentity = fileIdentity,
+): boolean {
+  try {
+    const here = identity(cwd);
+    const project = identity(projectDir);
+    if (here.ino !== 0n && project.ino !== 0n) return sameFileIdentity(here, project);
+  } catch {
+    // An unreadable side falls to the spelled-out comparison.
+  }
+  return sameDirectory(projectDir, cwd);
+}
+
 // Defined beside hardLinkRefusal, which ends every hardlink refusal with it.
 export { HARDLINK_REMEDY } from "./aidlc-runtime-paths.ts";
 

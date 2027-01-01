@@ -90,7 +90,7 @@ import { installedExecutablePath } from "./aidlc-install-paths.ts";
 import { cmdScriptLaunch, isCmdScript, pathEntries, resolveExecutableOnPath } from "./aidlc-executable-path.ts";
 import { personaTwinRels } from "./aidlc-plugin.ts";
 import { readBoundedRegularFile } from "./aidlc-inline-context.ts";
-import { sameDirectory } from "./aidlc-lib.ts";
+import { ranFromProject } from "./aidlc-locks.ts";
 import {
   HARNESS_PRODUCT_NAMES,
   isModelHarness,
@@ -235,7 +235,7 @@ function invocationForHarness(harnessDir: string): string {
 // names that folder once, above them. It states the fact only: a fix's own
 // words say where it runs (one runs git outside the project).
 export function otherFolderLine(projectDir: string, command: "doctor" | "config"): string | null {
-  if (sameDirectory(projectDir, process.cwd())) return null;
+  if (ranFromProject(projectDir)) return null;
   const folder = resolve(projectDir).replace(/\p{Cc}/gu, "?");
   return `Project folder for this report: ${folder} (not the folder you ran ${command} from).`;
 }

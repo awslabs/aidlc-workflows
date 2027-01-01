@@ -8017,6 +8017,16 @@ process.exit(0);
       );
       expect(check.stdout).toContain(` config providers --harness ${typedHarnessName(harness)}'`);
       expect(check.stdout).not.toContain("shipped fallback");
+      // Run from the project through a link to it, the shell's folder is the
+      // project's real path: still the project, so the command names no folder.
+      const link = join(temp(`aidlc-t294-link-${harness}-`), "project");
+      symlinkSync(project, link, process.platform === "win32" ? "junction" : "dir");
+      const linked = run(["config", "providers", "--project-dir", link, "--check"], link, env);
+      expect(linked.status, linked.stdout + linked.stderr).toBe(0);
+      expect(linked.stdout).toContain(` config providers --harness ${typedHarnessName(harness)}'`);
+      // The command is spelled from the project, with no path of it.
+      expect(linked.stdout).not.toContain(project);
+      expect(linked.stdout).not.toContain(link);
       // Run from elsewhere, the command still names the project.
       const elsewhere = temp(`aidlc-t294-elsewhere-${harness}-`);
       const away = run([
