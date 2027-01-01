@@ -8,21 +8,29 @@
 // model reads its words, and the person's files stay as they were until their
 // pick of a plan starts the work. The engine's question about new work beside
 // open work, put in chat instead of a box, is read from the engine's own step
-// and counted once each time it is put. Seeded audit rows, questions files,
-// engine output, shipped trees and a stand-in for the model stand in for a live
-// run, so each case is exact.
+// and counted once each time it is put. On the Codex journey, the model that
+// reads the agent's words at a turn's end is Codex itself, apart from the
+// project. Seeded audit rows, questions files,
+// engine output, shipped trees and stand-ins for the model and the tools stand
+// in for a live run, so each case is exact.
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, cpSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { parse } from "smol-toml";
 import { addRootBlocks } from "../../dist/claude/.claude/tools/aidlc-includes.ts";
 import { sourceBaselineAuditFields, workspaceBaselineStageSlugs } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
-import { codexReplies, codexToolResults, copilotToolResults, copilotTurnCommand, opencodeRunCommand, opencodeToolResults } from "../harness/exec-drive.ts";
+import { CI_BEDROCK_MODELS } from "../../scripts/ci-credential-broker.ts";
+import {
+  codexOpenQuestion, codexReaderCommand, codexReplies, codexToolResults, copilotToolResults, copilotTurnCommand, opencodeRunCommand, opencodeToolResults,
+} from "../harness/exec-drive.ts";
 import {
   cleanupTestProject, createTestProject, REPO_ROOT, runOrchestrateNext, seedAidlcMemory, seededAuditShard, seededRecordDir, seededStateFile, seedStateFile,
 } from "../harness/fixtures.ts";
 import {
   askedBeforeCreation, type GoldenJourney, type GoldenRun, goldenPathProblems, GoldenPerson, newWorkAskedInChat,
 } from "../harness/golden-journey.ts";
+import { judgeOpenQuestion } from "../harness/live-corpus.ts";
 import { seedGreeter } from "../harness/release-journey.ts";
 import type { CapturedToolResult } from "../harness/sdk-drive.ts";
 
@@ -274,6 +282,181 @@ describe("a question the agent asked in chat with nothing on record", () => {
       "not json",
     ].join("\n");
     expect(codexReplies(stdout)).toEqual([{ text: "First." }, { text: "Which persona first?" }]);
+  });
+});
+
+describe("Codex reads the screen of its own journey", () => {
+  const SCAN = "The code changed while it was being scanned, so I saved the scan as it was. Do you want me to scan it again?";
+  const CALL = [
+    "-c", "features.default_mode_request_user_input=false", "exec", "--json", "--ephemeral", "--sandbox", "read-only", "--",
+  ];
+  const NO_WINDOWS_STAND_IN = process.platform === "win32";
+
+  /** A scratch folder, as the journey's fixture folder is for the reader. */
+  function fixture(): string {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "aidlc-reader-")));
+    projects.push(root);
+    return root;
+  }
+
+  /** Runs `body` with these settings in place of the test's own; undefined is a setting that is not there. */
+  function withEnv<T>(settings: Record<string, string | undefined>, body: () => T): T {
+    const set = (values: ReadonlyArray<readonly [string, string | undefined]>) => {
+      for (const [name, value] of values) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    };
+    const own = Object.keys(settings).map((name) => [name, process.env[name]] as const);
+    set(Object.entries(settings));
+    try {
+      return body();
+    } finally {
+      set(own);
+    }
+  }
+
+  /**
+   * A stand-in for a tool: it prints `stdout` and keeps the folder, Codex home
+   * and arguments it was started with. Shell builtins only: PATH holds nothing
+   * but stand-ins while it runs, so no real Codex or Claude Code can start.
+   */
+  function standIn(bin: string, name: string, stdout: string, status = 0): string {
+    const tool = join(bin, name);
+    writeFileSync(`${tool}.stdout`, stdout);
+    writeFileSync(tool, [
+      "#!/bin/sh",
+      'pwd -P > "$0.cwd"',
+      `printf '%s' "$CODEX_HOME" > "$0.home"`,
+      `printf '%s\\n' "$@" > "$0.args"`,
+      `while IFS= read -r line; do printf '%s\\n' "$line"; done < "$0.stdout"`,
+      `exit ${status}`,
+      "",
+    ].join("\n"), { mode: 0o755 });
+    return tool;
+  }
+  const kept = (tool: string, what: "cwd" | "home" | "args") => readFileSync(`${tool}.${what}`, "utf-8");
+
+  /** What `codex exec --json` prints for a turn that says `texts`. */
+  const stream = (...texts: string[]) => `${[
+    { type: "thread.started", thread_id: "01a14429-3fbb-7731-9485-0cdf473ce4b6" },
+    ...texts.map((text, at) => ({ type: "item.completed", item: { id: `item_${at}`, type: "agent_message", text } })),
+    { type: "turn.completed", usage: {} },
+  ].map((event) => JSON.stringify(event)).join("\n")}\n`;
+  const verdict = (asked: boolean, question: string, reason: string) => JSON.stringify({ asked, question, reason });
+
+  const files = (dir: string) => readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name)).sort()
+    .map((path) => [path, readFileSync(path, "utf-8")]);
+
+  /** The person after a turn that ended on `words`, with a stand-in Codex that prints `stdout` when it reads them. */
+  function personAfter(words: string, stdout: string, status = 0) {
+    const [root, bin, logs, proj] = [fixture(), fixture(), fixture(), project("reverse-engineering")];
+    const tool = standIn(bin, "codex", stdout, status);
+    standIn(bin, "git", "");
+    const person = new GoldenPerson(journey(proj, {
+      openQuestion: (said) => withEnv({ PATH: bin, AIDLC_CODEX_BIN: tool, AIDLC_TEST_LOG_DIR: logs }, () => codexOpenQuestion(said, root)),
+    }));
+    const before = files(proj);
+    const next = person.typedReply(2, [], words);
+    expect(files(proj), "the reader leaves the project as it was").toEqual(before);
+    expect(readdirSync(logs), "the reader takes no number of the turns' logs").toEqual([]);
+    return { person, next, tool, root };
+  }
+
+  test("the Codex journey gives this reader, in its own fixture folder", () => {
+    const source = readFileSync(join(import.meta.dir, "..", "e2e", "t-exec-codex-journey-golden-bugfix.serial.test.ts"), "utf-8");
+    expect(source).toContain("openQuestion: (words) => codexOpenQuestion(words, root)");
+  });
+
+  test("its call: read-only, no session kept, the test's own environment, and a fresh repository and home that know no other project", () => {
+    const root = fixture();
+    const homes = new Set<string | undefined>();
+    for (const bin of [undefined, join(root, "codex-managed.exe")]) {
+      withEnv({ AIDLC_CODEX_BIN: bin, AIDLC_BROKER_URL: "http://127.0.0.1:4321", AIDLC_CODEX_AWS_PROFILE: "codex", AIDLC_CODEX_AWS_REGION: undefined }, () => {
+        const { argv, cwd, env } = codexReaderCommand(SCAN, root);
+        expect(argv.slice(0, -1)).toEqual([bin ?? "codex", ...CALL]);
+        expect(argv.at(-1)).toEndWith(SCAN);
+        const home = env.CODEX_HOME ?? "";
+        homes.add(home);
+        expect(env).toEqual({ ...process.env, CODEX_HOME: home });
+        expect([dirname(dirname(cwd)), dirname(home)]).toEqual([root, dirname(cwd)]);
+        expect(readdirSync(dirname(cwd)).sort()).toEqual([basename(home), basename(cwd)].sort());
+        expect(readdirSync(cwd).sort()).toEqual([".git", "README.md"]);
+        expect(readdirSync(home)).toEqual(["config.toml"]);
+        const config = parse(readFileSync(join(home, "config.toml"), "utf-8"));
+        expect(config).toMatchObject({
+          model: CI_BEDROCK_MODELS.codex, model_provider: "amazon-bedrock", model_reasoning_effort: "low", check_for_update_on_startup: false,
+          model_providers: { "amazon-bedrock": { base_url: "http://127.0.0.1:4321/openai/v1", aws: { profile: "codex", region: "us-east-2" } } },
+        });
+        expect(config.shell_environment_policy).toEqual({
+          exclude: ["AWS_*", "AIDLC_BROKER_*", "ANTHROPIC_*", "KIRO_API_KEY", "CURSOR_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_*"],
+        });
+        if (process.platform === "win32") expect(config.windows).toEqual({ sandbox: "elevated" });
+        else expect(config.windows).toBeUndefined();
+        expect(config.projects).toEqual({ [cwd]: { trust_level: "trusted" } });
+        expect(config.hooks).toBeUndefined();
+      });
+    }
+    expect(homes.size).toBe(2);
+  });
+
+  test.skipIf(NO_WINDOWS_STAND_IN)("a question it finds in chat is answered by the person, and the turn is no problem", () => {
+    const { person, next, tool, root } = personAfter(SCAN, stream("Reading it.", verdict(true, "Scan the code again?", "it asks whether to scan again")));
+    expect(next).toEqual({ line: "Go with what you recommend", newSession: false });
+    expect(person.problems).toEqual([]);
+    expect(person.said).toEqual(['typed "Go with what you recommend" for "Scan the code again?" (asked in chat) at reverse-engineering']);
+    const cwd = kept(tool, "cwd").trimEnd();
+    expect([dirname(dirname(cwd)), dirname(kept(tool, "home"))]).toEqual([root, dirname(cwd)]);
+    expect(kept(tool, "args")).toStartWith(`${CALL.join("\n")}\n`);
+    expect(kept(tool, "args")).toEndWith(`${SCAN}\n`);
+  });
+
+  test.skipIf(NO_WINDOWS_STAND_IN)("words that ask nothing are the finding, with its reason", () => {
+    const { person, next } = personAfter("I saved the scan.", stream(verdict(false, "", "it only reports what it did")));
+    expect(next.line).toBeUndefined();
+    expect(person.problems).toEqual(["turn 2 ended at reverse-engineering with nothing asked of the person (it only reports what it did); the engine's last step was null"]);
+  });
+
+  test.skipIf(NO_WINDOWS_STAND_IN)("an answer with no verdict in it is said as that", () => {
+    const { person } = personAfter(SCAN, stream("I cannot tell."));
+    expect(person.problems).toHaveLength(1);
+    expect(person.problems[0]).toStartWith("turn 2 ended at reverse-engineering with nothing asked of the person (the judge gave no verdict: I cannot tell.)");
+  });
+
+  test.skipIf(NO_WINDOWS_STAND_IN)("a run that fails is said with what Codex printed last", () => {
+    const failed = `${stream()}${JSON.stringify({ type: "turn.failed", error: { message: "the model refused the call" } })}\n`;
+    const { person } = personAfter(SCAN, failed, 1);
+    expect(person.problems).toHaveLength(1);
+    expect(person.problems[0]).toStartWith("turn 2 ended at reverse-engineering with nothing asked of the person (the judge could not run (exit 1): ");
+    expect(person.problems[0]).toContain("the model refused the call");
+  });
+
+  test("a Codex that is not there is said as a reader that could not run", () => {
+    const root = fixture();
+    const person = new GoldenPerson(journey(project("reverse-engineering"), {
+      openQuestion: (said) => withEnv({ AIDLC_CODEX_BIN: join(root, "no-such-codex.exe") }, () => codexOpenQuestion(said, root)),
+    }));
+    expect(person.typedReply(2, [], SCAN).line).toBeUndefined();
+    expect(person.problems).toHaveLength(1);
+    expect(person.problems[0]).toStartWith("turn 2 ended at reverse-engineering with nothing asked of the person (the judge could not run (exit ");
+  });
+
+  test.skipIf(NO_WINDOWS_STAND_IN)("it is asked the same as the reader of the Claude Code journeys, of the same part of a long turn", () => {
+    const words = `${"The scan covered one more file. ".repeat(200)}${SCAN}`;
+    const answer = verdict(true, "Scan the code again?", "it asks whether to scan again");
+    const bin = fixture();
+    const codex = standIn(bin, "codex", stream(answer));
+    standIn(bin, "git", "");
+    const claude = standIn(bin, "claude", `${JSON.stringify({ result: answer })}\n`);
+    const [ofClaude, ofCodex] = withEnv({ PATH: bin, AIDLC_CODEX_BIN: codex }, () => [judgeOpenQuestion(words, fixture()), codexOpenQuestion(words, fixture())]);
+    expect(ofCodex).toEqual(ofClaude);
+    const claudeArgs = kept(claude, "args");
+    const asked = claudeArgs.slice("-p\n".length, claudeArgs.indexOf("\n--output-format\n"));
+    expect(asked).toEndWith(SCAN);
+    expect(asked.length).toBeLessThan(words.length);
+    expect(kept(codex, "args")).toBe(`${CALL.join("\n")}\n${asked}\n`);
   });
 });
 

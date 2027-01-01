@@ -21,9 +21,13 @@
 // new session asks anything before the plan question, a stage bugfix leaves
 // out runs, a stage is approved other than once, a line the person typed has
 // no message record, the sandbox refuses one of AI-DLC's own commands, or the
-// fix does not work. Pass/fail reads only what the engine and hooks recorded,
-// the state file, the person's own turns and the project's own code, NEVER the
-// agent's prose.
+// fix does not work. Pass/fail reads what the engine and hooks recorded, the
+// state file, the person's own turns and the project's own code. The agent's
+// prose counts at one point only: when a turn ends with words and nothing on
+// record, Codex itself, started apart from the project, says whether they leave
+// the person a question (codexOpenQuestion), and the person answers it.
+//
+// The second case checks that reader and nothing of AI-DLC: see its header.
 //
 // LIVE GATE: AIDLC_CODEX_EXEC_LIVE=1, a codex >= 0.145.0 binary (AIDLC_CODEX_BIN
 // or PATH), dist/codex, and the production guard profile (--production-guards).
@@ -33,10 +37,11 @@
 import { liveCaseTimeoutMs, NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codexExecDiagnostic, withCodexFixture } from "../harness/codex-test-lifecycle.ts";
-import { codexJsonTurn, codexReplies, setupCodexProject } from "../harness/exec-drive.ts";
+import { codexJsonTurn, codexOpenQuestion, codexReplies, setupCodexProject } from "../harness/exec-drive.ts";
 import { REPO_ROOT } from "../harness/fixtures.ts";
 import {
   driveTyped,
@@ -100,6 +105,7 @@ describe("t-exec-codex-journey-golden-bugfix: fix existing code on Codex, from t
           proj, scope: "bugfix", hasCode: true, request: `$aidlc ${RELEASE_JOURNEY_REQUEST}`,
           ownWords: { stage: "requirements-analysis", words: OWN_WORDS }, lastStage: "code-generation",
           newSessionAtPlan: "$aidlc", budget: () => undefined,
+          openQuestion: (words) => codexOpenQuestion(words, root),
         };
         const person = new GoldenPerson(journey);
         const turns: Array<{ line: string; newSession: boolean; seconds: number }> = [];
@@ -136,5 +142,34 @@ describe("t-exec-codex-journey-golden-bugfix: fix existing code on Codex, from t
       }, deadlineMs);
     },
     TEST_TIMEOUT_MS,
+  );
+});
+
+// WHAT A RED HERE MEANS: this test's own reader of the screen did not work. It
+// says nothing about AI-DLC, which does not run in this case. Most likely Codex
+// could not run as the reader (the line says what it printed) or the model read
+// one of two fixed texts wrongly (the line shows both readings); the case is
+// also red when its folder could not be made or its time ran out. While it is
+// red, a journey above that stops on "nothing asked of the person" may have
+// been stopped by the reader. The journey needs the reader only when a turn
+// ends with words and nothing on record, which most runs never do, so this
+// case puts it to work in every run.
+describe("the reader of the screen, a helper of this test and no part of AI-DLC", () => {
+  const ASKS = "The code changed while it was being scanned, so I saved the scan as it was. Do you want me to scan it again?";
+  const REPORTS = "I saved the scan. The project has one source file and one test, and the test fails today.";
+  const READER_TIMEOUT_MS = liveCaseTimeoutMs(2 * NATIVE_STARTUP_TIMEOUT_MS);
+
+  test.skipIf(SKIP_REASON !== null)(
+    `finds the question in a text that asks one and none in a plain report${SKIP_REASON ? ` [SKIP: ${SKIP_REASON}]` : ""}`,
+    async () => {
+      const deadlineMs = performance.now() + READER_TIMEOUT_MS;
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-exec-")));
+      await withCodexFixture(root, () => rmSync(root, { recursive: true, force: true }), () => {
+        const readings = { asks: codexOpenQuestion(ASKS, root), reports: codexOpenQuestion(REPORTS, root) };
+        console.log(`The reader of the screen read two fixed texts: ${JSON.stringify(readings)}`);
+        expect(readings, "the test's own reader of the screen, not AI-DLC").toMatchObject({ asks: { asked: true }, reports: { asked: false } });
+      }, deadlineMs);
+    },
+    READER_TIMEOUT_MS,
   );
 });

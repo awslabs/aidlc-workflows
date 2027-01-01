@@ -255,6 +255,78 @@ export function codexReplies(stdout: string): AgentWords[] {
   return replies;
 }
 
+/**
+ * The call that has Codex read what the agent said at a turn's end: in a read-only sandbox, with no session kept, from
+ * a git repository made for this one reading, and with a Codex home beside it that trusts that repository and names no
+ * other. The journey's project, its hooks and its home are in neither. The question is the one judgeOpenQuestion
+ * (live-corpus.ts) puts to Claude Code; that file imports this one, so the words stand in both, and a unit case holds
+ * them equal.
+ */
+export function codexReaderCommand(words: string, root: string): { argv: string[]; cwd: string; env: NodeJS.ProcessEnv } {
+  const reading = realpathSync(mkdtempSync(join(root, "reader-")));
+  const cwd = join(reading, "repo");
+  const home = join(reading, "codex-home");
+  for (const folder of [cwd, home]) mkdirSync(folder);
+  writeFileSync(join(cwd, "README.md"), "There is nothing to read here: the text to read is in the prompt.\n");
+  writeFileSync(
+    join(home, "config.toml"),
+    [
+      `model = ${JSON.stringify(CI_BEDROCK_MODELS.codex)}`,
+      `model_provider = "amazon-bedrock"`,
+      `model_reasoning_effort = "low"`,
+      `check_for_update_on_startup = false`,
+      ``,
+      ...codexBedrockConfig(),
+      ``,
+      `[shell_environment_policy]`,
+      `exclude = ["AWS_*", "AIDLC_BROKER_*", "ANTHROPIC_*", "KIRO_API_KEY", "CURSOR_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "ACTIONS_*"]`,
+      ``,
+      `[projects.${JSON.stringify(cwd)}]`,
+      `trust_level = "trusted"`,
+      ...codexWindowsSandboxConfig(),
+      ``,
+    ].join("\n"),
+    "utf-8",
+  );
+  initializeGit(cwd);
+  const question = [
+    "You read what an AI assistant in a software project tool said to a person at the end of its turn.",
+    "Does it leave the person a question to answer, or a choice to make, before the work can go on? A closing offer such as \"let me know if you need anything\" is not one.",
+    'Answer with one line of JSON only, nothing else: {"asked": true or false, "question": "<the question in a few words, empty when none>", "reason": "<one sentence>"}',
+    "What the assistant said follows.",
+    words.slice(-4000),
+  ].join("\n\n");
+  return {
+    argv: [process.env.AIDLC_CODEX_BIN ?? "codex", ...codexHeadlessArgs("exec", "--json", "--ephemeral", "--sandbox", "read-only", "--", question)],
+    cwd,
+    env: { ...process.env, CODEX_HOME: home },
+  };
+}
+
+/**
+ * Whether the agent's words leave the person a question, as Codex reads them: a golden journey's `openQuestion` on a
+ * job that has Codex and no Claude Code. It is no turn of the person, so it opens no person turn and records no exec,
+ * unlike the other Codex execs here: the words it sends are never theirs, and the turns' logs keep their numbers.
+ * A failure carries the end of what Codex printed. On a machine with a real sign-in that can name the account or the
+ * role, so it belongs in private logs and is never quoted in public.
+ */
+export function codexOpenQuestion(words: string, root: string): { asked: boolean; question: string; reason: string } | { failure: string } {
+  const { argv, cwd, env } = codexReaderCommand(words, root);
+  const r = spawnSync(argv[0], argv.slice(1), {
+    cwd, env, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: codexExecTimeout(NATIVE_STARTUP_TIMEOUT_MS),
+  });
+  if (r.status !== 0) {
+    return { failure: `the judge could not run (exit ${r.status ?? r.signal ?? r.error?.message}): ${(r.stdout || r.stderr || "").trim().slice(-400)}` };
+  }
+  const said = codexReplies(r.stdout).at(-1)?.text ?? "";
+  try {
+    const fields = JSON.parse(/\{[^{}]*"asked"\s*:\s*(?:true|false)[^{}]*\}/.exec(said)?.[0] ?? "") as Record<string, unknown>;
+    return { asked: fields.asked === true, question: String(fields.question ?? ""), reason: String(fields.reason ?? "") };
+  } catch {
+    return { failure: `the judge gave no verdict: ${said.slice(0, 200)}` };
+  }
+}
+
 export interface CodexJsonTurn extends ExecResult {
   stdout: string;
   sessionId?: string;
