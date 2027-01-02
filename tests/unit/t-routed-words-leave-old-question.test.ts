@@ -380,6 +380,13 @@ function sendToNewWork(proj: string, routing: Emitted): void {
   expect(printed.kind, JSON.stringify(printed)).toBe("print");
 }
 
+// What they type next comes in a later second than their approval of the plan: of two messages in one second either can
+// be the latest, and nothing between them waits.
+function nextSecond(): void {
+  const from = new Date().toISOString().slice(0, 19);
+  while (new Date().toISOString().slice(0, 19) === from) Bun.sleepSync(20);
+}
+
 describe("words sent to separate new work leave the question the work in progress has open", () => {
   for (const policy of ["off", "strict"] as const) {
     test(`${policy}: a stage gate approves only on a reply of its own`, () => {
@@ -413,6 +420,7 @@ describe("words sent to separate new work leave the question the work in progres
   test("a Unit checkpoint keeps none of them, and approves only on a reply of its own", () => {
     const proj = checkpointProject("off");
     askCheckpoint(proj);
+    nextSecond();
     const routing = routingQuestionOverTheStep(proj);
     say(proj, "2");
     sendToNewWork(proj, routing);
@@ -426,6 +434,7 @@ describe("words sent to separate new work leave the question the work in progres
   test("a Unit checkpoint gives back words the agent handed on as it read them", () => {
     const proj = checkpointProject("off");
     askCheckpoint(proj);
+    nextSecond();
     const typed = "please also handle an empty list, thanks";
     const routing = routingQuestionOverTheStep(proj, SESSION, "also handle an empty list", `/aidlc ${typed}`);
     expect(keptReply(proj)).toEqual({ choice: null, words: typed });

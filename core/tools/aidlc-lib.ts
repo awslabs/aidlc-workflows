@@ -568,6 +568,7 @@ import {
   type OwnerStampedLockReceipt,
   readAppendOnlyFileNoFollowOrThrow,
   readAtomicReplacedFileNoFollowOrThrow,
+  readRecordOrThrow,
   readRegularFileNoFollowOrThrow,
   reapSuffix,
   refuseEngineObserverWrite,
@@ -5947,9 +5948,7 @@ function ensurePlanApprovalRuntimeDir(projectDir: string): string {
 function readPlanApprovalRuntimeJson<T>(path: string, what: string): T | null {
   if (!path) return null;
   try {
-    return JSON.parse(
-      readAtomicReplacedFileNoFollowOrThrow(path, what).toString("utf-8"),
-    ) as T;
+    return JSON.parse(readRecordOrThrow(path, what).toString("utf-8")) as T;
   } catch {
     return null;
   }

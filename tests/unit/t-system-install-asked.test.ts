@@ -434,6 +434,10 @@ function approvedWith(policy: Policy, words: string, last: boolean): { proj: str
   const proj = openCodeGenerationGate(policy === "locked" ? "relaxed" : policy, "on", last);
   created.push(proj);
   if (policy === "locked") lockStrict(proj);
+  // In a later second than their message before it: the line names their newest first, of two in one second either can
+  // come first, and nothing between them waits.
+  const before = new Date().toISOString().slice(0, 19);
+  while (new Date().toISOString().slice(0, 19) === before) Bun.sleepSync(20);
   const said = reply(proj, words);
   const id = /on record as ([0-9a-f]{8})/.exec(said.stdout)?.[1];
   expect(id, said.stdout).toBeDefined();

@@ -214,6 +214,9 @@ function built(p: string): void {
 // The person's redo with its change, carried out as `next --stage` prints it,
 // up to the plan question it brings up.
 function redoneToPlanQuestion(p: string): void {
+  // In a later second than the message that approved the plan: of two in the newest second neither is taken, and
+  // nothing between them waits.
+  Bun.sleepSync(1100);
   says(p, REDO);
   // Records keep whole seconds, and a decision in the message's own second leaves it unspent: the reopen comes later.
   Bun.sleepSync(1100);

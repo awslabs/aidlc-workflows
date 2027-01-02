@@ -132,7 +132,9 @@ describe("a swarm Unit changed after its review", () => {
     const path = isAbsolute(kept.shard) ? kept.shard : join(auditShardDir(pd)!, kept.shard);
     const text = readFileSync(path, "utf-8");
     const sameSecond = kept.block.replace(`**Timestamp**: ${kept.timestamp}`, `**Timestamp**: ${review.timestamp}`);
-    expect(sameSecond).not.toBe(kept.block);
+    // The row may stand in the review's second already. It never did while a finalize waited a second or
+    // more for records that are not there; a finalize that waits for nothing can share that second.
+    expect(sameSecond).toContain(`**Timestamp**: ${review.timestamp}`);
     expect(text).toContain(kept.block);
     writeFileSync(path, text.replace(kept.block, sameSecond));
     const status = batchStatus(pd);
