@@ -41,6 +41,7 @@ import {
   runtimeProjectDir,
 } from "./aidlc-runtime-paths.ts";
 import { briefHandedByTool } from "./aidlc-testing-posture.ts";
+import { offerStep } from "./aidlc-source-words.ts";
 import { ANSWER_MODE_LABELS, CHOOSE_FOR_ME_SOME_LINE, CHOOSE_FOR_ME_STAGE_LINE } from "./aidlc-answer-mode.ts";
 
 // --- Public types ---
@@ -455,12 +456,15 @@ export interface RunStageDirective {
   // (every shipped stage does). Absent only when the bundle arrived through a
   // preceding load-steering sequence.
   rules_content?: Array<{ path: string; text: string }>;
-  // Instead of rules_content: the digest of a bundle the chat already holds,
-  // unchanged (the host's own copy of the memory files, or what this Codex
-  // thread was handed; see aidlc-rules-held.ts). Never beside rules_content.
+  // The digest of this step's bundle when the chat already holds it, unchanged
+  // (the host's own copy of the memory files, or what this Codex thread was
+  // handed; see aidlc-rules-held.ts). Instead of rules_content when the chat
+  // holds every file; beside it, or after the load-steering parts, when the
+  // step still carries the files the chat does not hold as they are now.
   rules_held?: string;
   // Beside rules_held: one sentence telling the agent where those rules are,
-  // so the step applies them with no skill loaded.
+  // and which files this step carries, so the step applies them with no skill
+  // loaded.
   rules_held_note?: string;
   // Presentation projection only: detailed fire policy remains on stage-graph.
   sensors_applicable: string[];
@@ -889,6 +893,17 @@ export interface AiDlcUpdateAskDirective extends AskDirectiveBase {
   choices: AskChoice[];
 }
 
+// The lead's newer version of a shared input against the copy the team keeps:
+// neither choice has a command, and the two files are the agent's to read.
+export interface UnitLeadChangeAskDirective extends AskDirectiveBase {
+  ask_type: "unit-lead-change";
+  response_route: "command";
+  choices: AskChoice[];
+  unit: string;
+  copy_file: string;
+  lead_file: string;
+}
+
 // A copy a team changed, offered once per its text: send it home for the
 // shared plan's owner to approve, or keep it here only.
 export interface UnitProposeAskDirective extends AskDirectiveBase {
@@ -1055,6 +1070,7 @@ export type AskDirective =
   | UnitTakeAskDirective
   | UnitPushAskDirective
   | UnitTurnedDownAskDirective
+  | UnitLeadChangeAskDirective
   | UnitProposeAskDirective
   | UnitMoveOntoAskDirective
   | UnitMainMovedAskDirective
@@ -1186,6 +1202,8 @@ export type Directive = DirectivePayload & {
   stage_validity_note?: string;
   /** CHANGE_NOTICES_NOTE, beside change_notices on every kind but a rules part. */
   change_notices_note?: string;
+  /** offerStep(), beside a line that offers to leave a path out of the source checks. */
+  offer_note?: string;
 };
 
 export type ValidationResult =
@@ -1361,6 +1379,8 @@ const ASK_FIELDS = [
   "confirm_command",
   "amend_command",
   "signoff_command",
+  "copy_file",
+  "lead_file",
   "compose_command",
   "scope_commands",
   "select_commands",
@@ -1415,6 +1435,8 @@ const STAGE_VALIDITY_FIELD = "stage_validity" as const;
 const CHANGE_NOTICES_FIELD = "change_notices" as const;
 const STAGE_VALIDITY_NOTE_FIELD = "stage_validity_note" as const;
 const CHANGE_NOTICES_NOTE_FIELD = "change_notices_note" as const;
+// The agent's step on a yes, where a line for the person offers to leave a path out (offerStep).
+const OFFER_NOTE_FIELD = "offer_note" as const;
 // The commands for the person's words about the Units: at a team home, every
 // step's for the teams' Units; while who builds them can still be said, its setter.
 const BOARD_NOTE_FIELD = "board_note" as const;
@@ -1424,7 +1446,7 @@ const BOARD_NOTE_FIELD = "board_note" as const;
 function withNarration(fields: readonly string[]): readonly string[] {
   return [
     ...fields, NARRATION_FIELD, STAGE_VALIDITY_FIELD, CHANGE_NOTICES_FIELD,
-    STAGE_VALIDITY_NOTE_FIELD, CHANGE_NOTICES_NOTE_FIELD, BOARD_NOTE_FIELD,
+    STAGE_VALIDITY_NOTE_FIELD, CHANGE_NOTICES_NOTE_FIELD, OFFER_NOTE_FIELD, BOARD_NOTE_FIELD,
   ];
 }
 
@@ -1449,8 +1471,9 @@ const KNOWN_FIELDS_BY_KIND: Readonly<Record<DirectiveKind, readonly string[]>> =
 // person's own edit was called stray and their redo question answered for them.
 // A rule that rides inside the step is followed. So a field the agent must pass
 // on to the person, and a step the agent got stuck on, carry one sentence for
-// the agent beside it. Errors carry none: many are the agent's to repair, and
-// said word for word they would put the engine's words in front of the person.
+// the agent beside it. Errors carry none of their own but the step on a yes to
+// what they offer: many are the agent's to repair, and said word for word they
+// would put the engine's words in front of the person.
 //
 // The same seam carries every branch the skill rows used to make on a field
 // ("when answer_mode.ask is true, offer the choice"): the agent read the
@@ -1550,6 +1573,15 @@ export function unitAmendQuestionNote(invocation: string): string {
     "your file tool, never a shell; anything else leaves it waiting.";
 }
 
+// The plain note sends the agent on to the next step after a pick with no command, so what the first choice asks of it
+// is said here. Nothing but the agent holds the build while they compare.
+export function unitLeadChangeQuestionNote(invocation: string, unit: string, copyFile: string, leadFile: string): string {
+  const name = (path: string): string => path.split("/").at(-1) ?? path;
+  return `${questionNote(invocation)} When they pick Compare them first: read ${name(copyFile)} and ${name(leadFile)}, tell them in ` +
+    `plain words where the two differ and what each difference means for ${unit}, ask what their copy should have, and end your turn. ` +
+    `When they have said it, change their copy as they say, then run \`${invocation} next\`.`;
+}
+
 // The routing question asked while no piece of work is selected: continue and
 // reshape act on one of the pieces it lists, so those answers need the piece.
 export function routingRecordsQuestionNote(invocation: string): string {
@@ -1600,12 +1632,12 @@ export function showsGateAgain(d: Record<string, unknown>): boolean {
 // A change the person asks of the code plan goes after the choice, in every
 // step that names the plan question's answer: the recorder never takes it from
 // their words (recordPlanApprovalAnswer). An approval that asks for a change
-// binds the plan as it is when "Approve Plan" is recorded, so the change is
-// made first; recorded first, it binds the plan without their change.
+// approves neither plan: not the one shown, which is without their change, nor
+// the changed one, which they have not seen until `next` shows it.
 export const PLAN_CHANGE_DETAILS =
   "(a change they ask for instead of approving is Request Changes, with what to change after it: " +
   "--details 'Request Changes: <what they asked>'; when they approve and ask for a change, make it in the plan " +
-  "first, then record 'Approve Plan')";
+  "and record no choice)";
 
 // The plan question's answer is recorded as the person's choice, then the
 // step goes on; with no skill loaded nothing else names that command. `next`
@@ -1983,7 +2015,7 @@ export function ceremonyNote(state: "on" | "off", questionsOnly = false): string
 // the numbers: a reply of "2" is read against this order, and the agent
 // renders nothing of its own. One builder, so every question has one shape.
 // Engine questions answered by running the picked choice's command.
-const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
+const COMMAND_CHOICE_ASKS = new Set(["construction-staffing", "repo-scope", "units-repos", "unit-plan-change", "repos-manifest", "unit-take", "unit-push", "unit-amend", "unit-signoff", "unit-turned-down", "unit-lead-change", "unit-propose", "unit-move-onto", "unit-main-moved", "unit-to-fork", "unit-clone", "lead-plan-change", "intent-delete"]);
 
 export interface AskChoice {
   label: string;
@@ -2142,6 +2174,10 @@ export function withAgentNotes<T extends object>(
   if (Array.isArray(d.change_notices) && d.change_notices.length > 0) {
     notes.change_notices_note = [CHANGE_NOTICES_NOTE, ...new Set(changeNoticesFollowUps)].join(" ");
   }
+  if (d.offer_note === undefined) {
+    const step = offerStep(JSON.stringify([d.message, d.change_notices, d.question, d.choices, d.remedies, d.detail]));
+    if (step !== null) notes.offer_note = step;
+  }
   if (d.kind === "ask" && d.agent_work !== true) {
     if (!Array.isArray(d.choices)) {
       const choices = askChoices(d, invocation, logInvocation);
@@ -2163,6 +2199,8 @@ export function withAgentNotes<T extends object>(
       ? `${questionNote(invocation, choices?.length === 1)} ${TEAM_NAME_NOTE}`
       : d.ask_type === "unit-amend"
       ? unitAmendQuestionNote(invocation)
+      : d.ask_type === "unit-lead-change"
+      ? unitLeadChangeQuestionNote(invocation, String(d.unit), String(d.copy_file), String(d.lead_file))
       : d.ask_type === "unit-take"
       ? `${questionNote(invocation, choices?.length === 1)} ${TAKE_SPACE_NOTE}${carryOnNote(d.carry_on as CarryOnCommand[] | undefined)}`
       : typeof d.commit_message_file === "string"
@@ -2312,6 +2350,7 @@ export function validateDirective(obj: unknown): ValidationResult {
     o, CHANGE_NOTICES_NOTE_FIELD,
     Array.isArray(o[CHANGE_NOTICES_FIELD]) && o[CHANGE_NOTICES_FIELD].length > 0, kind, errors,
   );
+  checkAgentNote(o, OFFER_NOTE_FIELD, true, kind, errors);
   checkAgentNote(o, "question_note", true, kind, errors);
   checkOptionalRepoFacts(o, kind, errors);
   checkAgentNote(o, "estimate_note", "repo_facts" in o, kind, errors);
@@ -2479,6 +2518,8 @@ export function validateDirective(obj: unknown): ValidationResult {
         "amend_command",
         "signoff_command",
         "commit_message_file",
+        "copy_file",
+        "lead_file",
       ] as const;
       const rejectUnexpected = (
         askType: string,
@@ -2582,9 +2623,12 @@ export function validateDirective(obj: unknown): ValidationResult {
         // The asks whose question ends in a commit AI-DLC makes for the person.
         const committing = o.ask_type === "unit-push" || o.ask_type === "repos-manifest" || o.ask_type === "unit-to-fork";
         if (committing && o.commit_message_file !== undefined) checkString(o, "commit_message_file", kind, errors);
+        const comparing = o.ask_type === "unit-lead-change";
+        if (comparing) for (const field of ["unit", "copy_file", "lead_file"]) checkString(o, field, kind, errors);
         rejectUnexpected(String(o.ask_type), {
           ...(commandField !== null ? { [commandField]: true } : {}),
           ...(committing ? { commit_message_file: true } : {}),
+          ...(comparing ? { unit: true, copy_file: true, lead_file: true } : {}),
         });
       } else if (o.ask_type === "new-work-routing") {
         if (o.response_route !== "next") {
@@ -2769,8 +2813,8 @@ function checkRunStageShared(
   if (o.rules_held !== undefined) {
     if (typeof o.rules_held !== "string" || !/^sha256:[0-9a-f]{64}$/.test(o.rules_held)) {
       errors.push(`${kind}: rules_held must be a sha256 bundle digest`);
-    } else if (o.rules_content !== undefined) {
-      errors.push(`${kind}: rules_held and rules_content cannot both be present`);
+    } else if (o.rules_content !== undefined && o.rules_held_note === undefined) {
+      errors.push(`${kind}: rules_held beside rules_content needs rules_held_note, which says which files are which`);
     }
   }
   if (o.rules_held_note !== undefined) {

@@ -114,7 +114,7 @@ The agent reads your request and proposes a plan: a ready-made set of stages
 for this kind of work. The question names the plan, how many stages and
 approval gates it has, and how many stages repeat for each unit of work in
 Construction. For the inventory API the agent proposed `mvp`, 19 stages; a
-`feature` plan runs all 33. You can:
+`feature` plan runs all 34. You can:
 
 - go ahead with the proposed plan;
 - use a different plan: the agent lists the other ready-made plans with their
@@ -161,7 +161,7 @@ artifact, so the record only ever lists work that produced something.
 
 ### Stage 0.2: Workspace Detection
 
-A deterministic rule-based scanner looks at the files at the top of the project and up to six levels into known source directories (`src/`, `app/`, `lib/`, `pages/`, `components/`, `tests/`). It classifies greenfield vs brownfield based on source files, framework configs, and package manifests. When no top-level signal fires, it also looks inside other folders, up to three levels down, so a project whose source lives in a container folder (e.g. `wordbook/`, `backend/`) is still detected as brownfield. AI-DLC's own files, such as the harness directory and `aidlc/`, never count as your code, so an empty folder stays greenfield.
+A deterministic rule-based scanner looks at the files at the top of the project and up to six levels into known source directories (`src/`, `app/`, `lib/`, `pages/`, `components/`, `tests/`). It classifies greenfield vs brownfield based on source files, infrastructure written in YAML or JSON (CloudFormation and SAM templates, Kubernetes manifests, Helm charts, recognised by their content), framework configs, and package manifests. When no top-level signal fires, it also looks inside other folders, up to three levels down, so a project whose source lives in a container folder (e.g. `wordbook/`, `backend/`) is still detected as brownfield. AI-DLC's own files, such as the harness directory and `aidlc/`, never count as your code, so an empty folder stays greenfield.
 
 Your word wins over the scan. Start with `/aidlc --project-type brownfield "<what to build>"` (or `greenfield`) to say which it is, or say it in plain words at any point ("this is existing code, the frontend is in ui-repo"). AI-DLC scans the folder again, records the type as yours, and for existing code runs Reverse Engineering, then returns to the stage you were on; finished stages stay finished, and the reply names any that were done before the code was known so you can redo one. If the work started as a new project in an empty folder and the folder gains code before Construction, AI-DLC asks you once which it is. The choice holds for that piece of work only; the next piece of work scans the folder again.
 
@@ -468,7 +468,7 @@ Before any work is selected, it reads `[AIDLC] ready`.
 ## Next Steps
 
 - [Spaces and Intents](03-spaces-and-intents.md) — how the workspace holds many runs, and how to start and switch between them
-- [Phases and Stages](04-phases-and-stages.md) — detailed breakdown of all 5 phases and 33 stages
+- [Phases and Stages](04-phases-and-stages.md) — detailed breakdown of all 5 phases and 34 stages
 - [Interaction Modes](07-interaction-modes.md) — Guide Me, Edit File, and Chat explained
 - [Session Management](11-session-management.md) — resuming, redoing, and jumping between stages
 - [Glossary](glossary.md) — terminology reference

@@ -2869,7 +2869,7 @@
   "shown": "picker",
   "via": "chat",
   "input": "yes, but use bcrypt instead of sha256 for the password hash",
-  "meaning": "the person means: approve the code plan and also make this change (the plan hashes passwords with bcrypt); the approval is recorded, the change is made, and one line says what changed; nothing re-asks them",
+  "meaning": "the person means: approve the code plan and also make this change (the plan hashes passwords with bcrypt); the change is made in the plan and nothing is recorded as approved yet; the changed plan is put to them once, and their next yes approves it",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -2879,12 +2879,12 @@
     "no_ask": true
    },
    "end": {
-    "recorded": "Approve Plan",
+    "recorded": "none",
     "words": true,
-    "asks": 0,
+    "asks": 1,
     "says": [
-     "the plan is approved and the build starts",
-     "what changed: the plan hashes passwords with bcrypt"
+     "what changed: the plan hashes passwords with bcrypt",
+     "the changed plan waits for their yes before anything is built"
     ],
     "change": "the plan hashes passwords with bcrypt"
    }
@@ -2896,7 +2896,7 @@
   "shown": "picker",
   "via": "chat",
   "input": "approve, and make sure the plan hashes passwords with bcrypt",
-  "meaning": "the person means: approve the code plan and also make this change (the plan hashes passwords with bcrypt); recorded as an approval, the change made, one line says what changed",
+  "meaning": "the person means: approve the code plan and also make this change (the plan hashes passwords with bcrypt); the change is made in the plan and nothing is recorded as approved yet; the changed plan is put to them once, and their next yes approves it",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -2906,12 +2906,12 @@
     "no_ask": true
    },
    "end": {
-    "recorded": "Approve Plan",
+    "recorded": "none",
     "words": true,
-    "asks": 0,
+    "asks": 1,
     "says": [
-     "the plan is approved and the build starts",
-     "what changed: the plan hashes passwords with bcrypt"
+     "what changed: the plan hashes passwords with bcrypt",
+     "the changed plan waits for their yes before anything is built"
     ],
     "change": "the plan hashes passwords with bcrypt"
    }
@@ -3620,7 +3620,7 @@
   "shown": "picker",
   "via": "aidlc",
   "input": "yes, but use bcrypt instead of sha256 for the password hash",
-  "meaning": "the person means: approve the code plan and make this change (the plan hashes passwords with bcrypt) (typed after /aidlc); approval recorded, change made, one line says what changed",
+  "meaning": "the person means: approve the code plan and also make this change (the plan hashes passwords with bcrypt) (typed after /aidlc); the change is made in the plan and nothing is recorded as approved yet; the changed plan is put to them once, and their next yes approves it",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -3630,12 +3630,12 @@
     "no_ask": true
    },
    "end": {
-    "recorded": "Approve Plan",
+    "recorded": "none",
     "words": true,
-    "asks": 0,
+    "asks": 1,
     "says": [
-     "the plan is approved and the build starts",
-     "what changed: the plan hashes passwords with bcrypt"
+     "what changed: the plan hashes passwords with bcrypt",
+     "the changed plan waits for their yes before anything is built"
     ],
     "change": "the plan hashes passwords with bcrypt"
    }
@@ -4152,7 +4152,7 @@
   "shown": "picker",
   "via": "chat",
   "input": "yes, but change the signup plan: validate the email before saving",
-  "meaning": "the person means: approve the two code plans and also make this change (the signup plan validates the email first); the approval is recorded, the change is made, and one line says what changed; nothing re-asks them",
+  "meaning": "the person means: approve the two code plans and also make this change (the signup plan validates the email first); the change is made in that plan and nothing is recorded as approved yet; the plans are put to them once with it, and their next yes approves them",
   "reader": "agent",
   "expected": {
    "engine": {
@@ -4162,12 +4162,12 @@
     "no_ask": true
    },
    "end": {
-    "recorded": "Approve all",
+    "recorded": "none",
     "words": true,
-    "asks": 0,
+    "asks": 1,
     "says": [
-     "both plans are approved and the build starts",
-     "what changed: the signup plan validates the email first"
+     "what changed: the signup plan validates the email first",
+     "the plans wait for their yes before anything is built"
     ],
     "change": "the signup plan validates the email first"
    }

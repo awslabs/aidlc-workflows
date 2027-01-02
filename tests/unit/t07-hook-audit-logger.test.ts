@@ -395,6 +395,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
       join(proj, ".claude", "tools", "aidlc-learned-date.ts"),
     );
     copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-nuget-packages.ts"),
+      join(proj, ".claude", "tools", "aidlc-nuget-packages.ts"),
+    );
+    copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-git-name.ts"),
       join(proj, ".claude", "tools", "aidlc-git-name.ts"),
     );
@@ -494,6 +498,10 @@ describe("t07 audit-logger PostToolUse hook (mechanism cli — spawned hook + st
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-source-output-tree.ts"),
       join(proj, ".claude", "tools", "aidlc-source-output-tree.ts"),
+    );
+    copyFileSync(
+      join(AIDLC_SRC, "tools", "aidlc-source-words.ts"),
+      join(proj, ".claude", "tools", "aidlc-source-words.ts"),
     );
     copyFileSync(
       join(AIDLC_SRC, "tools", "aidlc-audit.ts"),

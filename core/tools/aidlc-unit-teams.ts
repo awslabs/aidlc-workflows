@@ -1484,8 +1484,8 @@ export interface UnitResult {
   // Record-relative paths of the Unit outputs the home's later stages read,
   // carried as files under result/ in the Unit's record.
   outputs: string[];
-  // Shared inputs the team's own edit was kept for, made on the version before
-  // the home's change (record-relative).
+  // Shared inputs the team's copy was kept for, an edit made on the version before
+  // the home's change or that version itself (record-relative).
   kept_edits?: string[];
   // Of those, each input whose change the lead had turned down and whose copy
   // lacks a later change of the lead's that had arrived at the build: the
@@ -2101,9 +2101,10 @@ export interface Proposal {
   by: string;
   words: string;
   at: string;
-  // The fingerprint of the copy the change was made on, as its build last took
-  // it: only the build knows it, and the lead's answer puts the change onto
-  // what was approved since from there. None from an older AI-DLC.
+  // The fingerprint of the text the change was made on: the one its build last
+  // took, or the lead's newer one where it sends that very text, kept over it.
+  // Only the build knows it, and the lead's answer puts the change onto what was
+  // approved since from there. None from an older AI-DLC.
   taken?: string;
   answer?: "approved" | "turned down";
   answer_words?: string;

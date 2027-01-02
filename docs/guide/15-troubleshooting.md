@@ -621,9 +621,11 @@ section. The gate remains closed until the matching verdict is recorded.
 `contains ignored application source "src/main.js.map"` after a build.
 
 Git ignore rules alone do not remove files from the review source boundary.
-For generated output outside that boundary, add its exact path (or its output
-directory) to `exclude` in the repo root's `.aidlc-source-paths.json`, for
-example `{"version":1,"exclude":["src/main.js.map"]}`, then retry the review.
+For generated output that is not your code, tell the assistant that the file (or
+its output directory) is not your code: it leaves it out, and the review is tried
+again. The choice is kept under `exclude` in the repo root's
+`.aidlc-source-paths.json`, for example
+`{"version":1,"exclude":["src/main.js.map"]}`.
 The directory claim can still cover the source beside it. A registered `paths`
 entry takes precedence over `exclude`, and other ignored files still inside
 the boundary retain the refusal. Exact-file claims must still name admissible
@@ -659,10 +661,11 @@ manifest lists. The line names the three ways through, and the assistant takes
 the one that fits: the Unit that made the change lists the path and is
 reviewed once more; a change nobody meant is undone; a path that
 is not source (a tool's cache written inside the repo, a build output, a nested
-repository that is not this project's code) is left out of the source checks by
-naming it under `exclude` in `.aidlc-source-paths.json` (the file in its own
-folder for a recorded repo or a recorded checkout). The exclude works at once,
-with no further review; remove the line to put the path back. A path the
+repository that is not this project's code) can be left out of the source checks:
+tell the assistant that it is not your code, and it leaves it out. That works at
+once, with no further review; tell the assistant when you want the path checked
+again. The choice is kept under `exclude` in `.aidlc-source-paths.json` (the file
+in its own folder for a recorded repo or a recorded checkout). A path the
 project's `.gitignore` already ignores is never counted, and neither is a file
 another open piece of work in this folder lists in its own Units' source
 manifests (a second chat building its own work here), or anything under a folder
@@ -759,11 +762,13 @@ source path outside the project), what happens depends on your settings. Under G
 plan cannot be approved yet, because nothing could say what the build starts
 from. Otherwise the plan question is asked as usual (with plan approval off,
 the plan is built as written) and the build starts without a check of the
-project's files, with one line that says so. To have the files checked, repair
-the source boundary the message names (add the offending path to the exclude
-list in `.aidlc-source-paths.json`, which looks like
-`{"version":1,"exclude":["<path>"]}`, declare real source under an excluded
-directory in its paths list, or remove a broken symlink), then run `/aidlc`
+project's files, with one line that says so. The message says what stands in the
+way: most often one very large folder. When that folder is not your code, tell the
+assistant, and it leaves it out; what changes in it is then no longer checked or
+reviewed. The choice is kept in `.aidlc-source-paths.json`, which looks like
+`{"version":1,"exclude":["<path>"]}`, and your team gets it when you commit that
+file. A path that is your code has to be put right instead: a link that leads
+nowhere removed, a folder that cannot be read made readable. Then run `/aidlc`
 (`$aidlc` on Codex). When the message says AI-DLC cannot use
 `.aidlc-source-paths.json`, that file itself is what to correct. `/aidlc --doctor` has a "Workspace source boundary binds"
 check that names the failing path and says which of these applies to you.

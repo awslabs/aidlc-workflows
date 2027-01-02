@@ -496,7 +496,7 @@ length, and you pick one or type its name:
  Which plan would you like for the inventory REST API?
  > 1. classic (14 stages)
       V1-style ceremony through Inception and Construction - the implicit default.
-   2. feature (29 stages)
+   2. feature (30 stages)
       Full lifecycle for new features, practical depth.
    3. express (6 stages)
       Lightest run: requirements to deploy, no design pass, no reviewers.

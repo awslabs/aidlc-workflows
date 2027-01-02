@@ -4,7 +4,7 @@ Add markdown files here to extend AI-DLC agent behavior for your project.
 
 ## How It Works
 
-Files placed in these directories are loaded by agents during every stage (after the built-in methodology). Use them for:
+Files in `aidlc-shared/` are loaded on every stage. Files in an agent's directory are loaded when that agent works on the stage. Use them for:
 - Company coding standards and conventions
 - Architectural decisions and tech stack preferences
 - Domain-specific terminology and business rules
@@ -16,7 +16,7 @@ Files placed in these directories are loaded by agents during every stage (after
 
 | Directory | Purpose | Example files |
 |-----------|---------|---------------|
-| `shared/` | Team-wide standards | coding-standards.md, api-conventions.md |
+| `aidlc-shared/` | Team-wide standards | coding-standards.md, api-conventions.md |
 | `aidlc-architect-agent/` | Architecture decisions | tech-stack.md, infrastructure-preferences.md |
 | `aidlc-developer-agent/` | Coding patterns | db-conventions.md, error-handling.md |
 | `aidlc-quality-agent/` | Testing standards | test-strategy.md, coverage-requirements.md |

@@ -539,8 +539,8 @@ git push origin main
 ```
 
 Dependents become claimable from the merged row. After the last row merges,
-the per-Unit block settles and main routes Build and Test (3.6), then CI
-Pipeline (3.7), exactly as solo Construction does. Main can also move on to
+the per-Unit block settles and main routes Build and Test (3.7), then CI
+Pipeline (3.8), exactly as solo Construction does. Main can also move on to
 Build and Test before then, typed (`/aidlc --stage build-and-test`) or asked
 in plain words. The Units are still the teams' to build, whether or not someone
 has taken one yet, so moving on keeps them: the move says once which Units are
@@ -731,7 +731,10 @@ each of those files where it is, read only, just before the team's own file of
 the same name, so the team's are on top. One more choice takes a Unit under the
 team's own rules only: **Start <unit> under your team's own rules only** when
 one Unit is offered, else **Start one under your team's own rules only**, which
-asks which Unit. In a clone where the team's own build is finished or pushed, its
+asks which Unit. A Unit built in the lead's own space (the space the lead's work
+is in, when you have chosen no space of your own) follows that space's rules as
+its own: the question then says nothing of the lead's rules and has no such
+choice. In a clone where the team's own build is finished or pushed, its
 `/aidlc` puts the Units it can start, once in a chat, never "everything is done"
 or a new piece of work. Over a pushed build, or one whose push was put off, a new
 chat's first words are read first: words that name a Unit (redo it, take
@@ -771,7 +774,8 @@ AI-DLC asks once whether to update it now and carry on.
 
 A take builds the Unit in the space you are working in: your team's space
 (made once with `/aidlc space-create <team>`, then `/aidlc space <team>`), or the
-default space; a space you ask for by name at the take is made then. Every Unit nobody has
+default space (in a fresh clone whose work is all in one other space, that
+space); a space you ask for by name at the take is made then. Every Unit nobody has
 taken is offered, once each. A Unit that waits on another is listed as waiting
 until that Unit is done at the lead's project, and a Unit already being built is
 listed with who took it and where (a build in a default space by who took it
@@ -1240,20 +1244,22 @@ fact, and the others hear the offer to redo a stage that used it:
 Functional Design as it is and carrying on. Do you want me to redo it with the
 new requirements?"
 A team that edited its own copy and never sent that edit to the lead keeps its copy as
-it left it: the new version is put beside it (`<file>.from-lead.md`), said once,
-and when its result comes to the lead's project the lead hears once that the team's copy has its
-own edit, made on the version before the change. The same goes for a turned-down
-text the team put back in its copy.
+it left it: the new version is put beside it (`<file>.from-lead.md`), and the team is
+asked once whether to compare the two before the build goes on. When it keeps its own
+text without the change, the lead hears once, when its result comes to the lead's
+project, that the team's copy has its own edit, made on the version before the change.
+The same goes for a turned-down text the team put back in its copy.
 A team whose Unit was
 already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
 words. If the team's copy still holds exactly the turned-down text, AI-DLC puts
 the approved version back, on the computer the change was sent from; a copy
-edited since stays as they left it. A stage made with that text meanwhile is
-named, with the way to have it redone: "Functional Design was made with your
-change to the requirements, and I've left it as it is. Ask me if you want it
-redone with the approved ones."
+edited since stays as they left it, and so does the text they last took from
+the lead and keep over a newer one, on the computer that took it. A stage made
+with the turned-down text meanwhile is named, with the way to have it redone:
+"Functional Design was made with your change to the requirements, and I've left
+it as it is. Ask me if you want it redone with the approved ones."
 
 The lead can also change a shared input themselves, with no team proposing it:
 at their project they say the change, or edit their copy and ask AI-DLC to send

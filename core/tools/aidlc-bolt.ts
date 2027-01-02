@@ -1,6 +1,6 @@
 // aidlc-bolt.ts — Construction-phase bolt lifecycle
 //
-// A bolt is one execution of stages 3.1-3.5 for a Unit (or small group of
+// A bolt is one execution of stages 3.1-3.6 for a Unit (or small group of
 // dependency-linked Units). This tool owns BOLT_STARTED, BOLT_COMPLETED,
 // BOLT_FAILED, and AUTONOMY_MODE_SET emissions — separated from aidlc-state
 // to keep Construction-phase specifics out of the general state tool.
@@ -88,7 +88,9 @@ import {
   resolveInvokingSessionId,
 } from "./aidlc-lib.js";
 import { isReadOnlyEngineProbe } from "./aidlc-locks.ts";
-import { chatTookStepHere, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
+import {
+  chatTookStepHere, isOpenPointsLine, joinReplyLine, pendingPersonLines, showReplyLinesWithThisCall,
+} from "./aidlc-record-core.ts";
 import { aidlcDispatcherInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation } from "./aidlc-runtime-paths.ts";
 import { type EngineInvocation, renderEngineInvocation } from "./aidlc-guard-operation.ts";
 import {
@@ -102,7 +104,8 @@ import {
   type RejectedFindingDispositions,
 } from "./aidlc-construction-checkpoints.ts";
 import {
-  approvalDispositionField, rejectedFindingDispositionField, REVIEW_FINDING_DISPOSITIONS_FIELD,
+  approvalDispositionField, isLeftOpenLine, leaveNamedPointsToQuestion, rejectedFindingDispositionField,
+  REVIEW_FINDING_DISPOSITIONS_FIELD, unitLineGoesInBox, unitQuestionLine,
 } from "./aidlc-review-brief.ts";
 import {
   askSwarmCheckpoint,
@@ -1409,6 +1412,49 @@ function checkpointRejectedFindings(pd: string, args: string[]): RejectedFinding
   };
 }
 
+// The step at a Unit's question leaves the line on the points Construction went
+// on over (keepLeftOpenLine) to that checkpoint, so its answer hands on what still
+// waits of it, and `line` after it. In Claude Code's terminal (gateNoticesInBox)
+// both are kept, for the question's box and the hooks around it, since the agent's
+// own text before a box is often never seen; elsewhere, or where `line` cannot be
+// kept, the agent says them.
+async function withCheckpointLines<T extends { change_notices?: string[] }>(
+  pd: string, session: string, result: T, line: string | null,
+): Promise<T> {
+  const { gateNoticesInBox } = await import("./aidlc-plan-approval-ask.ts");
+  const inBox = gateNoticesInBox(pd);
+  // A line still waiting from an older question of a Unit goes, and this one takes its place.
+  const kept = (inBox && joinReplyLine(pd, session, line === null ? Number.POSITIVE_INFINITY : Date.now(), isOpenPointsLine, () => line)) ||
+    line === null;
+  const waiting = inBox ? null : pendingPersonLines(pd, session, { which: isLeftOpenLine });
+  const lines = [...(waiting?.lines ?? []), ...(kept ? [] : [line])];
+  waiting?.said();
+  return lines.length === 0 ? result : { ...result, change_notices: [...(result.change_notices ?? []), ...lines] };
+}
+
+// A Unit's checkpoint question comes with the line a stage's gate says of the
+// review points a plain Approve leaves open (unitQuestionLine), over every
+// review its one Approve decides; the waiting line then goes without the points
+// it names. Not when the person's reply is already in: the line is about an
+// Approve still to come. It is kept then only where the question's box shows it,
+// for words that decide nothing: the question is asked after all, and once it is
+// answered no hook shows the line. A line, never a check: a record that cannot be
+// read says nothing.
+async function withOpenPointsLine(
+  pd: string, session: string, asked: ReturnType<typeof askConstructionCheckpoint>,
+): Promise<ReturnType<typeof askConstructionCheckpoint>> {
+  try {
+    const { stages, line } = unitQuestionLine(pd, asked.unit);
+    if (asked.earlier_reply !== undefined) {
+      return await withCheckpointLines(pd, session, asked, line !== null && unitLineGoesInBox(pd, line) ? line : null);
+    }
+    if (line !== null) leaveNamedPointsToQuestion(pd, stages, asked.unit, session);
+    return await withCheckpointLines(pd, session, asked, line);
+  } catch {
+    return asked;
+  }
+}
+
 async function handleCheckpoint(args: string[]): Promise<void> {
   // The person said to approve the Unit as it is over a review that did not
   // finish; verify reads it, and the engine checks their words are on record.
@@ -1453,7 +1499,7 @@ async function handleCheckpoint(args: string[]): Promise<void> {
       break;
     case "ask":
       asked = checkpointSession(pd, flags.session, true);
-      result = askConstructionCheckpoint(pd, flags.unit, checkpointKind, asked);
+      result = await withOpenPointsLine(pd, asked, askConstructionCheckpoint(pd, flags.unit, checkpointKind, asked));
       break;
     case "verify":
       result = await verifyConstructionCheckpoint(
@@ -1463,6 +1509,14 @@ async function handleCheckpoint(args: string[]): Promise<void> {
           timeoutMs: flags["timeout-ms"] === undefined ? undefined : Number(flags["timeout-ms"]),
         },
       );
+      // No question follows a check that did not pass, so what waits for it is said here.
+      if (!result.verified) {
+        try {
+          result = await withCheckpointLines(pd, checkpointSession(pd, flags.session, false), result, null);
+        } catch {
+          // A line, never a check: the answer stands without it.
+        }
+      }
       break;
     case "approve":
       result = approveConstructionCheckpoint(
@@ -1482,14 +1536,18 @@ async function handleCheckpoint(args: string[]): Promise<void> {
   console.log(JSON.stringify(result));
   if (flags.action === "verify" && !result.verified && !result.check_not_passed) process.exitCode = 1;
   // The checkpoint's question ends the turn: where a hook shows the lines kept
-  // for the reply, the shell hook after this call shows them, above its box.
+  // for the reply, the shell hook after this call shows them, above its box, but
+  // for the Unit's own line when the box itself shows it (unitLineGoesInBox).
   // When the person's reply is already in, no box opens, and the lines wait for
   // the next question, the gate's box or the turn's end, as they do when this
   // cannot be read.
   if (asked !== null && !("earlier_reply" in result) && !isReadOnlyEngineProbe()) {
     try {
       const { gateNoticesInBox } = await import("./aidlc-plan-approval-ask.ts");
-      if (gateNoticesInBox(pd)) showReplyLinesWithThisCall(pd, asked);
+      if (gateNoticesInBox(pd)) {
+        const waits = pendingPersonLines(pd, asked, { replyOnly: true, which: isOpenPointsLine }).lines;
+        showReplyLinesWithThisCall(pd, asked, { unitLine: !waits.every((line) => unitLineGoesInBox(pd, line)) });
+      }
     } catch {
       // The question is already out; the lines wait as above.
     }

@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, isReadOnlyCommand, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceHoldingTheWork, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -532,6 +532,17 @@ export function listIntents(
     });
   }
   return infos;
+}
+
+// The one other space whose work `target` names, by record dir or slug, when
+// `space` has no such work: what `intent <name>` switches to from a chat in
+// another space. Null when `space` has it, and with none or several others.
+export function otherSpaceWithWork(projectDir: string, target: string, space: string): string | null {
+  const has = (name: string): boolean =>
+    listIntents(projectDir, name, null).some((intent) => intent.dirName !== null && (intent.dirName === target || intent.slug === target));
+  if (has(space)) return null;
+  const others = listSpaces(projectDir).filter(({ name }) => name !== space && has(name));
+  return others.length === 1 ? others[0].name : null;
 }
 //
 // A conversation (one Claude Code `session_id`) works ONE intent at a time, but
@@ -1527,7 +1538,10 @@ export function resolveChat(
   const chatId = helperSessionRoot(projectDir, id) ?? id;
   const existing = readSessionBinding(projectDir, chatId);
   const bind = options.bind ?? false;
-  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, bind) ?? existing };
+  // A command that only reports answers as first contact settles the chat, and
+  // leaves the settling to the chat's next step: it writes no binding.
+  const write = bind && !isReadOnlyCommand();
+  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, write) ?? existing };
   // Read-only: the chat keeps whatever the shared selection names, as before.
   if (!bind) return { chatId, binding: null };
   // A worker's own worktree already names the work it was prepared for, and
@@ -1545,10 +1559,10 @@ export function resolveChat(
       binding: { space: delegated.space, intent: delegated.intent, boundAt: isoTimestamp(), source: "worktree" },
     };
   }
-  const space = activeSpace(projectDir);
+  const space = spaceHoldingTheWork(projectDir);
   const resolved: WorkflowSelection = { space, intent: activeIntent(projectDir, space), sessionId: chatId, binding: null };
   const contact = classifyFirstContact(projectDir, resolved);
-  writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
+  if (write) writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
   // A record the binding cannot carry, or a write that failed, still answers
   // what the chat is on for this process.
   const binding = readSessionBinding(projectDir, chatId) ??
@@ -1861,7 +1875,7 @@ export function resolveWorkflowSelection(
     : null;
   const sessionId = chat?.chatId ?? null;
   const binding = chat?.binding ?? null;
-  const space = options.space ?? binding?.space ?? activeSpace(projectDir);
+  const space = options.space ?? binding?.space ?? spaceHoldingTheWork(projectDir);
   let intent: string | null;
   if (options.intent !== undefined) {
     intent = options.intent;
@@ -3614,27 +3628,47 @@ export function shownSkipReason(reason: string): string {
 // the person's current turn, and a line still waiting when that turn ends is
 // carried into the next one (carryPendingPersonLines, from the prompt hook and
 // from creation), so one the person has not heard yet is not lost because they
-// answered something in between; an age past PENDING_PERSON_LINES_MAX_AGE_MS
-// ends the wait, and nothing surfaces in another chat. The same file keeps,
+// answered something in between; its age ends the wait (personLineAged), and
+// nothing surfaces in another chat. The same file keeps,
 // per work, the lines this chat has already heard that the engine would
 // otherwise repeat (a finished stage that is out of date).
 //
 // A line kept for the reply (forReply) comes from a checkpoint the agent
 // approved itself under Continue automatically, where the next step it speaks
-// from is still the middle of a long turn. It rides every step the agent speaks
-// from, so the step it stops on carries it whenever the turn ends, and goes
-// only once the person has written after a step carried it (the prompt hook's
-// carry); it has no age limit.
+// from is still the middle of a long turn, or from a Unit's checkpoint question
+// (withOpenPointsLine in aidlc-bolt.ts), where the question's box shows it. It
+// rides every step the agent speaks from, so the step it stops on carries it
+// whenever the turn ends, and goes only once the person has written after a step
+// carried it (the prompt hook's carry); it has no age limit.
 //
 // A line its writer marks `tool`, and every line kept for the reply, is one a
 // hook may show the person itself where the host draws a hook's line
-// (gateNoticesInBox): the hook takes it off this record before it prints it, and
-// no step hands out a line a hook is still to show. There a box often ends the
+// (gateNoticesInBox): the hook takes it off the waiting lines before it prints
+// it, and no step hands out a line a hook is still to show. There a box often ends the
 // turn with no message before it, so a line handed to the agent for its last
 // message was never read. Everywhere else, and to an engine that does not know
 // the mark, it is an ordinary line and rides a step.
+//
+// The agent is handed nothing of a line a hook shows, and the person may answer
+// it ("yes, fix them"). So the line stays in `said` behind SHOWN_MARK until they
+// write again, and the message hook hands it to the agent with what they wrote
+// (changeShownPersonLines). A line shown is not counted as heard. An older AI-DLC
+// keeps such an entry and says nothing of it.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
+// The opening words of the line on a build that starts without the check of the
+// project's files; aidlc-source-offer.ts builds the offer that waits from them.
+export const UNCHECKED_BUILD_LEAD = "Building without a check of the project's files: ";
+// Whether a waiting line has waited too long to be said. A line kept for the
+// reply never has. Nor has the offer to leave a folder out that a build's start
+// keeps: that build outlasts the limit in the very project the offer is for, and
+// the offer is what the line is for. It is the one line told by its words: a
+// second that wants no age is a matter of a mark in the record, which is the
+// maintainer's to decide by name.
+function personLineAged({ line, at, reply }: PendingPersonLine, now: number): boolean {
+  return reply !== true && !line.startsWith(UNCHECKED_BUILD_LEAD) && now - at > PENDING_PERSON_LINES_MAX_AGE_MS;
+}
 const PERSON_LINES_SAID_MAX = 20;
+const SHOWN_MARK = "shown\u0000";
 
 interface PendingPersonLine {
   line: string;
@@ -3652,7 +3686,8 @@ interface PendingPersonLine {
 
 interface PendingPersonLines {
   lines: PendingPersonLine[];
-  // Lines this chat already heard on this work.
+  // Lines this chat already heard on this work, and behind SHOWN_MARK those a
+  // hook showed the person since they last wrote.
   said: string[];
 }
 
@@ -3686,7 +3721,7 @@ function readPendingPersonLines(path: string, turn: string, work: string, text?:
       if (!entry || typeof entry !== "object") return false;
       const { line, at, turn: lineTurn } = entry as Partial<PendingPersonLine>;
       if (typeof line !== "string" || typeof at !== "number") return false;
-      return lineTurn === turn && ((entry as PendingPersonLine).reply === true || now - at <= PENDING_PERSON_LINES_MAX_AGE_MS);
+      return lineTurn === turn && !personLineAged(entry as PendingPersonLine, now);
     });
     const said = saved.work === work && Array.isArray(saved.said)
       ? saved.said.filter((line): line is string => typeof line === "string")
@@ -3704,6 +3739,19 @@ function writePendingPersonLines(projectDir: string, path: string, work: string,
   }
   mkdirSync(sessionsDir(projectDir), { recursive: true });
   writeFileSync(path, `${JSON.stringify({ work, ...saved })}\n`, "utf-8");
+}
+
+function shownIn(said: readonly string[]): string[] {
+  return said.filter((entry) => entry.startsWith(SHOWN_MARK)).map((entry) => entry.slice(SHOWN_MARK.length));
+}
+
+// `said` with `shown` as its shown lines, after the heard ones: each once, in the
+// order last shown.
+function saidWithShown(said: readonly string[], shown: readonly string[]): string[] {
+  return [
+    ...said.filter((entry) => !entry.startsWith(SHOWN_MARK)),
+    ...shown.filter((line, index) => shown.lastIndexOf(line) === index).map((line) => `${SHOWN_MARK}${line}`),
+  ].slice(-PERSON_LINES_SAID_MAX);
 }
 
 // Keep the lines for the next step the agent speaks from. False when they
@@ -3738,15 +3786,16 @@ export function addPendingPersonLines(
 // One line kept for the reply that stands for several happenings (the stages
 // Construction finished over open review points): a later one replaces the line
 // still waiting, which `joins` knows by its words, with one that says them all.
-// `at` is when this one happened; the line keeps the time of the first it stands
-// for, and `build` gets that time and says every one since. False when it could
-// not be kept, as above.
+// `at` is when this one happened (Infinity adds none, to say the waiting line
+// anew); the line keeps the time of the first it stands for, and `build` gets
+// that time and says every one since, or null when there is nothing left to say.
+// False when it could not be kept, as above.
 export function joinReplyLine(
   projectDir: string,
   sessionId: string,
   at: number,
   joins: (line: string) => boolean,
-  build: (since: number) => string,
+  build: (since: number) => string | null,
 ): boolean {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   if (!path) return false;
@@ -3755,7 +3804,12 @@ export function joinReplyLine(
     const saved = readPendingPersonLines(path, turn, work);
     const waits = (entry: PendingPersonLine): boolean => entry.reply === true && joins(entry.line);
     const since = Math.min(at, ...saved.lines.filter(waits).map((entry) => entry.at));
-    const lines = [...saved.lines.filter((entry) => !waits(entry)), { line: build(since), at: since, turn, reply: true as const }];
+    if (since === Number.POSITIVE_INFINITY) return true;
+    const line = build(since);
+    const lines = [
+      ...saved.lines.filter((entry) => !waits(entry)),
+      ...(line === null ? [] : [{ line, at: since, turn, reply: true as const }]),
+    ];
     writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
     return true;
   } catch {
@@ -3782,7 +3836,10 @@ export function joinReplyLine(
 // prompt hook that ran `next` ahead of the agent
 // and wrote its step) keeps to the lines that step carried, queued by the time
 // that `next` ended: one of its notices, or within its narration (where a line
-// said as the stage comes is joined).
+// said as the stage comes is joined). `over` names a line with nothing left to
+// say (an offer whose folder is left out by now): this read does not hand it
+// out, and its `said()` takes it off the record. `which` keeps to the lines it
+// accepts; the others stay waiting as they are.
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
@@ -3792,8 +3849,10 @@ export function pendingPersonLines(
     tool?: "leave" | "only";
     lead?: string;
     carried?: { notices: readonly string[]; narration: string; by: number };
+    over?: (line: string) => boolean;
+    which?: (line: string) => boolean;
   } = {},
-): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
+): { lines: string[]; reply: boolean; said(): void; take(as?: { shown: (line: string) => boolean }): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const none = { lines: [], reply: false, said: () => {}, take: () => [] };
   if (!path || !existsSync(path)) return none;
@@ -3822,9 +3881,10 @@ export function pendingPersonLines(
     ? entry.tool === true || entry.reply === true
     : entry.tool === true && entry.line.startsWith(options.lead);
   const hookShows = (entry: PendingPersonLine): boolean => marked(entry) && (entry.reply === true || entry.at >= started);
-  const leftBehind = (entry: PendingPersonLine): boolean => entry.handed === true && entry.reply !== true;
+  const leftBehind = (entry: PendingPersonLine): boolean =>
+    (entry.handed === true && entry.reply !== true) || options.over?.(entry.line) === true;
   const handed = saved.lines.filter((entry) =>
-    !leftBehind(entry) &&
+    !leftBehind(entry) && options.which?.(entry.line) !== false &&
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
     (options.tool === undefined || (options.tool === "only" ? marked(entry) : !hookShows(entry))) &&
     (options.carried === undefined ||
@@ -3882,14 +3942,18 @@ export function pendingPersonLines(
         /* the next step says them again rather than never */
       }
     },
-    // The handed lines still on the record, taken off it before a hook prints
-    // them. The take holds the workspace's audit lock, so a second hook reads
+    // The handed lines still waiting on the record, taken off the waiting ones
+    // before a hook prints them. The take holds the workspace's audit lock, so a second hook reads
     // the record after the first wrote and finds them gone; a lock another
     // command still holds after a short wait (six tries, 20 ms apart) takes
     // nothing, and the lines wait for the next call. The record is rewritten in
     // place with what is on it then, a line written since the read included,
-    // less the lines taken, so a failure part way takes nothing.
-    take: () => {
+    // less the lines taken, so a failure part way takes nothing. `shown` says which
+    // of them the hook goes on to print, and those are kept as shown to the person;
+    // without it the take writes no mark: the log
+    // command's line was read by nobody, and a box's lines were marked as it was
+    // filled.
+    take: (as) => {
       if (read === "" || handed.length === 0) return [];
       try {
         return withAuditLock(projectDir, () => {
@@ -3914,9 +3978,10 @@ export function pendingPersonLines(
             taken.push((entry as PendingPersonLine).line);
           }
           if (taken.length === 0) return [];
+          const said = entries(current.said).filter((line): line is string => typeof line === "string");
           writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
             lines: kept,
-            said: entries(current.said).filter((line): line is string => typeof line === "string"),
+            said: as === undefined ? said : saidWithShown(said, [...shownIn(said), ...taken.filter(as.shown)]),
           });
           return taken;
         }, undefined, undefined, 5, 20);
@@ -3934,8 +3999,7 @@ export function pendingPersonLines(
  * agent asked of its own accord, which is how a switch line went unsaid on Kiro
  * CLI). Either way the line is still about what they just asked for, so it
  * follows them and the next step the agent speaks from says it. Each line keeps
- * the time it was first queued, so the age cap still ends an ordinary line's
- * wait; a line kept for the reply has none.
+ * the time it was first queued, so its age still ends its wait (personLineAged).
  */
 export function carryPendingPersonLines(
   projectDir: string,
@@ -3957,7 +4021,7 @@ export function carryPendingPersonLines(
       entry !== null && typeof entry === "object" &&
       typeof (entry as PendingPersonLine).line === "string" &&
       typeof (entry as PendingPersonLine).at === "number" &&
-      ((entry as PendingPersonLine).reply === true || now - (entry as PendingPersonLine).at <= PENDING_PERSON_LINES_MAX_AGE_MS) &&
+      !personLineAged(entry as PendingPersonLine, now) &&
       !carried(entry as PendingPersonLine));
     const dropped = (Array.isArray(raw.lines) ? raw.lines : [])
       .some((entry) => entry !== null && typeof entry === "object" && carried(entry as PendingPersonLine));
@@ -3988,16 +4052,25 @@ export function carryPendingPersonLines(
 // become lines this command wrote: the shell hook after it shows them, above the
 // box, and takes them (markedLinesMessage). Called once the call's output is
 // written; a line it cannot rewrite waits for the gate's box or the turn's end.
-export function showReplyLinesWithThisCall(projectDir: string, sessionId: string): void {
+// A Unit's own line (isOpenPointsLine) is about that Unit's question alone, and
+// that question's box shows it, so no call takes it but the `ask` that found it
+// too long for the box (`unitLine`); under another question it would be read as
+// that one's, maybe after the Unit was approved.
+export function showReplyLinesWithThisCall(
+  projectDir: string,
+  sessionId: string,
+  { unitLine = false }: { unitLine?: boolean } = {},
+): void {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   if (!path || !existsSync(path)) return;
   const { turn, work } = personTurnAndWork(projectDir);
   try {
     const saved = readPendingPersonLines(path, turn, work);
-    if (!saved.lines.some((entry) => entry.reply === true)) return;
+    const shows = (entry: PendingPersonLine): boolean => entry.reply === true && (unitLine || !isOpenPointsLine(entry.line));
+    if (!saved.lines.some(shows)) return;
     const at = Date.now();
     const lines = saved.lines.map((entry): PendingPersonLine =>
-      entry.reply === true ? { line: entry.line, at, turn, tool: true } : entry);
+      shows(entry) ? { line: entry.line, at, turn, tool: true } : entry);
     writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
   } catch {
     // They wait for the gate's box or the turn's end.
@@ -4011,6 +4084,11 @@ export const REVERSE_ENGINEERING_REDO_LEAD = "Once you approve the code's docume
 // The opening words of the line on what a cut step goes without (tellMessagesLeftOut in aidlc-orchestrate.ts), the one
 // waiting line a hook shows in Codex's terminal (linesAHookShows in aidlc-plan-approval-ask.ts).
 export const MESSAGES_LEFT_OUT_LEAD = "What you wrote earlier was too much for AI-DLC to pass on in full, so your ";
+
+// The opening words of the line on the review points a plain Approve leaves open (openPointsLine in
+// aidlc-review-brief.ts). Among the lines kept for the reply only a Unit's checkpoint question has one.
+export const OPEN_POINTS_LEAD = "The review left ";
+export const isOpenPointsLine = (line: string): boolean => line.startsWith(OPEN_POINTS_LEAD);
 
 /**
  * The agent left the step that carried these lines for a skip, for any reason,
@@ -4055,6 +4133,44 @@ export function markPersonLinesHeard(projectDir: string, sessionId: string, line
   }
 }
 
+/**
+ * The lines a hook showed the person in this chat, on the selected work, since they
+ * last wrote. `change` gives back those that stay so; the lines as they were
+ * before it come back. The change is made under the audit lock, with take()'s
+ * short wait: while another command holds it nothing changes and none come back,
+ * so they are there for the next call.
+ */
+export function changeShownPersonLines(
+  projectDir: string,
+  sessionId: string,
+  change: (shown: string[]) => string[],
+): string[] {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path) return [];
+  try {
+    // The record goes with its last line, so a line just taken off it may be marked with no file there.
+    const kept = (): string => existsSync(path) ? readFileSync(path, "utf-8") : "{}";
+    if (kept() === "{}" && change([]).length === 0) return [];
+    const { work } = personTurnAndWork(projectDir);
+    if (work === "none") return [];
+    const read = (): { lines: PendingPersonLine[]; before: string[]; shown: string[]; after: string[] } => {
+      const saved = JSON.parse(kept()) as { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      const before = saved.work === work ? (saved.said ?? []).filter((entry): entry is string => typeof entry === "string") : [];
+      const shown = shownIn(before);
+      return { lines: saved.lines ?? [], before, shown, after: saidWithShown(before, change(shown)) };
+    };
+    const now = read();
+    if (JSON.stringify(now.after) === JSON.stringify(now.before)) return now.shown;
+    return withAuditLock(projectDir, () => {
+      const { lines, after, shown } = read();
+      writePendingPersonLines(projectDir, path, work, { lines, said: after });
+      return shown;
+    }, undefined, undefined, 5, 20);
+  } catch {
+    return [];
+  }
+}
+
 export interface HeardIn {
   chat: string;
   // Marked as heard there.
@@ -4083,7 +4199,7 @@ export function chatsThatHeard(projectDir: string, isOne: (line: string) => bool
       const saved = JSON.parse(readFileSync(pendingPersonLinesPath(projectDir, chat), "utf-8")) as
         { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
       if (saved.work !== work) return [];
-      const said = (saved.said ?? []).some((line) => typeof line === "string" && isOne(line));
+      const said = (saved.said ?? []).some((line) => typeof line === "string" && !line.startsWith(SHOWN_MARK) && isOne(line));
       const waiting = (saved.lines ?? []).filter((entry) => entry.handed !== true && isOne(entry.line));
       if (!said && waiting.length === 0) return [];
       // A line set to show with the call that ends the turn carries that call's
@@ -4116,4 +4232,64 @@ export function personLineHeardThisTurn(projectDir: string, sessionId: string, l
 
 export function markPersonLineHeardThisTurn(projectDir: string, sessionId: string, line: string): void {
   markPersonLinesHeard(projectDir, sessionId, [turnKeyedPersonLine(projectDir, line)]);
+}
+
+// The stage plan a record carries, as each stage's EXECUTE or SKIP suffix in
+// Stage Progress, and the review stages that read another stage's code (Code
+// Review after Code Generation).
+
+// Each review stage, with the stage whose code it reads.
+// shortcut: an AI-DLC 2.8 to 2.11 tool refreshing to this release validates
+// its stage files and refuses a key it does not know, so code-review.md cannot
+// name the stage it reviews yet; move this to its frontmatter once those
+// releases no longer refresh from this one.
+const REVIEWED_STAGE: Readonly<Record<string, string>> = { "code-review": "code-generation" };
+
+// Each stage added to the stage graph after records were written, with the
+// stage whose row a record of that time already lists.
+const STAGES_ADDED_TO_PLANS: ReadonlyArray<readonly [string, string]> = [["code-review", "code-generation"]];
+
+/** The review stage that reads `slug`'s code, or null. */
+export function reviewStageOf(slug: string): string | null {
+  return Object.entries(REVIEWED_STAGE).find(([, reviewed]) => reviewed === slug)?.[0] ?? null;
+}
+
+/** The stage whose code the review stage `slug` reads, or null. A Unit that
+ *  skipped that stage has nothing for the review to read, so it skips the
+ *  review too, for the same reason. */
+export function reviewedStageOf(slug: string): string | null {
+  return REVIEWED_STAGE[slug] ?? null;
+}
+
+// Parse each stage's EXECUTE or SKIP suffix from Stage Progress. The suffix is
+// the approved plan action, independent of the checkbox run state.
+export function parseStateStageSuffixes(
+  content: string
+): Map<string, "EXECUTE" | "SKIP"> {
+  const out = new Map<string, "EXECUTE" | "SKIP">();
+  const regex = /^- \[[ xSR?-]\] (\S+)\s*—\s*(EXECUTE|SKIP)\b/gm;
+  let m: RegExpExecArray | null = regex.exec(content);
+  while (m !== null) {
+    // The regex's second capture group only matches "EXECUTE" or "SKIP";
+    // narrow via predicate so the Map.set call is fully typed.
+    const action = m[2];
+    if (action === "EXECUTE" || action === "SKIP") {
+      out.set(m[1], action);
+    }
+    m = regex.exec(content);
+  }
+  // A stage the graph gained after a record listed its plan is not in the plan
+  // the person approved: work started before Code Review existed lists Code
+  // Generation and no Code Review row, and carries on as it was approved. New
+  // work lists every stage, so its own row decides.
+  for (const [added, listedWith] of STAGES_ADDED_TO_PLANS) {
+    if (out.has(listedWith) && !out.has(added)) out.set(added, "SKIP");
+  }
+  // A plan that stops running the stage a review stage reads stops the review
+  // with it: there is no new code for the review to read. A skip the person
+  // asks for says so in its line (orchestrate's skip line).
+  for (const [review, reviewed] of Object.entries(REVIEWED_STAGE)) {
+    if (out.get(reviewed) === "SKIP" && out.get(review) === "EXECUTE") out.set(review, "SKIP");
+  }
+  return out;
 }

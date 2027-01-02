@@ -24,7 +24,7 @@ script (top-level dispatch, `process.exit`) crashes the session
   knowledge, scopes, sensors, aidlc-common). opencode never scans it; the
   shipped `opencode.json` registers `skills.paths: [".aidlc/skills"]` so the
   orchestrator skill and every generated runner are discovered there.
-- **`.opencode/`** — only natively-consumed surfaces: the 14 persona
+- **`.opencode/`** — only natively-consumed surfaces: the 15 persona
   subagents (`agents/*.md`, `mode: subagent`), the `/aidlc` command
   (`command/aidlc.md`), and the hook-adapter plugin
   (`plugin/aidlc-opencode-adapter.ts`, auto-discovered by opencode).

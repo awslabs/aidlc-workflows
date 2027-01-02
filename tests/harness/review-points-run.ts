@@ -1,8 +1,9 @@
 // The set-up for the points a Unit's last review leaves open when Construction
 // finishes the stage by itself (#4072): a seeded Construction workflow, driven
 // through the real tools and hooks in chats of its own, and what each chat keeps
-// for the person's reply. Used by t-autonomous-review-points-line.test.ts and
-// t-review-points-at-pick-up.test.ts.
+// for the person's reply. Used by t-autonomous-review-points-line.test.ts,
+// t-review-points-at-pick-up.test.ts, t-review-points-changed-since.test.ts and
+// t-shown-lines-told-to-the-agent.test.ts.
 
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "./test-budget.ts";
 import { expect } from "bun:test";
@@ -10,7 +11,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AIDLC_SRC, cleanupTestProject, createOrchestrationTestProject, runOrchestrateNext, seedBoltDag, seededRecordDir, seededStateFile } from "./fixtures.ts";
-import { STATUS_LABEL, type Place } from "./review-points-words.ts";
+import type { Place } from "./review-points-words.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
 import { artifactFilename, auditBlockField, findStageBySlug, readAuditShardEvents } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { sessionRecordPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
@@ -161,6 +162,20 @@ export function repair(proj: string, at: Place = HERE): void {
   writeFileSync(join(seededRecordDir(proj), "construction", at.unit, at.stage, name), `# ${name}\n${at.unit} design, repaired\n`, "utf-8");
 }
 
+// Documents of a finished stage change: by the agent, whose write the shipped
+// hook records, or `byHand`, in an editor, with nothing on record. Each file by
+// its name; gives back the texts they had.
+export function changes(at: Place, names: readonly string[], byHand = false): Map<string, string> {
+  const before = new Map<string, string>();
+  for (const name of names) {
+    const path = join(seededRecordDir(proj), "construction", at.unit, at.stage, name);
+    before.set(path, readFileSync(path, "utf-8"));
+    writeFileSync(path, `${before.get(path)}\nThe log never holds a card number.\n`, "utf-8");
+    if (!byHand) hook(proj, "write-audit-log", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: path }, tool_response: { filePath: path } });
+  }
+  return before;
+}
+
 export function hook(proj: string, name: string, payload: Record<string, unknown>, env = chatEnv()): string {
   const own: NodeJS.ProcessEnv = { ...env, AIDLC_PROJECT_DIR: proj, CLAUDE_PROJECT_DIR: proj };
   delete own.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
@@ -286,20 +301,6 @@ export function status(env = chatEnv()): string {
   const shown = run(UTILITY, ["status"], proj, env);
   expect(shown.rc, shown.out).toBe(0);
   return shown.out;
-}
-
-// The rows under the label, as the person reads them.
-export function pointRows(out: string): string[] {
-  const rows = out.split("\n");
-  const at = rows.findIndex((row) => row.startsWith(STATUS_LABEL));
-  if (at === -1) return [];
-  const first = rows[at].slice(STATUS_LABEL.length).trim();
-  const rest: string[] = [];
-  for (const row of rows.slice(at + 1)) {
-    if (!/^ {16}\S/.test(row)) break;
-    rest.push(row.trim());
-  }
-  return [first, ...rest];
 }
 
 export const MAJOR: Row = ["Major", "No limit is set on failed sign-ins."];
