@@ -79,7 +79,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterAll, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readAllAuditShards } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import {
@@ -370,6 +370,18 @@ describe("t117 flag-validation, env-scope, scope/config change, phase jump, free
     const d = directive(r.stdout);
     expect(d.kind).toBe("error");
     expect(d.message).toContain("Invalid AWS_AIDLC_DEFAULT_SCOPE");
+  });
+
+  // The engine of one project can be asked about another. The project it is
+  // installed in has work of its own, whose audit trail this is no part of.
+  test("10b: env-scope-invalid for another project → not recorded in the engine's own project", () => {
+    const own = proj("state-mid-ideation.md");
+    cpSync(join(REPO_ROOT, "dist", "claude", ".claude"), join(own, ".claude"), { recursive: true });
+    const r = run(join(own, ".claude", "tools", "aidlc-orchestrate.ts"), ["next"], cleanProj(), {
+      AWS_AIDLC_DEFAULT_SCOPE: "bogus",
+    });
+    expect(directive(r.stdout).message).toContain("Invalid AWS_AIDLC_DEFAULT_SCOPE");
+    expect(readAllAuditShards(own)).not.toContain("ERROR_LOGGED");
   });
 
   // state-mid-ideation is feature scope; --scope mvp is a scope change → print

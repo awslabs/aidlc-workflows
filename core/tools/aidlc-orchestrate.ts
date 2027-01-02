@@ -17431,7 +17431,8 @@ function routeNext(agentArgs: string[], projectDir: string | undefined): void {
   // string downstream tests assert on. This precedes the generic
   // unknown-scope check so the env-specific wording wins for the env source.
   if (source === "env") {
-    const run = runTool("aidlc-utility.ts", ["resolve-env-scope"]);
+    // Named, or the tool records the refusal in the project it is installed in.
+    const run = runTool("aidlc-utility.ts", ["resolve-env-scope", "--project-dir", resolveProjectDir(projectDir)]);
     if (!run.ok) {
       emit(errorDirective(toolErrorMessage(run)));
       return;

@@ -914,12 +914,15 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
 
   test("8: ROUTING — the engine carries `--export --output <dir>` into the named doctor command (Arden #1)", () => {
     const outDir = "/tmp/aidlc-export-routing-x";
+    // With no project named the engine takes the one it sits in, the dist tree
+    // here, and leaves its own folder in it.
+    const env = { ...process.env, AIDLC_PROJECT_DIR: freshProject() };
     // The real `/aidlc` path: aidlc-orchestrate `next` parses the flags and emits
     // the terminal print directive naming the exact aidlc-utility.ts command.
     const withExport = spawnSync(
       BUN,
       [ORCH, "next", "--doctor", "--export", "--output", outDir],
-      { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env: { ...process.env } },
+      { timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", env },
     );
     expect(withExport.status).toBe(0);
     const dir = JSON.parse((withExport.stdout ?? "").trim());
@@ -930,7 +933,7 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     const verbose = spawnSync(BUN, [ORCH, "next", "--doctor", "--verbose"], {
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
       encoding: "utf-8",
-      env: { ...process.env },
+      env,
     });
     expect(verbose.status).toBe(0);
     const verboseDir = JSON.parse((verbose.stdout ?? "").trim());
@@ -940,7 +943,7 @@ describe("t243 doctor --export diagnostic exporter (#575)", () => {
     const plain = spawnSync(BUN, [ORCH, "next", "--doctor"], {
       timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
       encoding: "utf-8",
-      env: { ...process.env },
+      env,
     });
     expect(plain.status).toBe(0);
     const plainDir = JSON.parse((plain.stdout ?? "").trim());

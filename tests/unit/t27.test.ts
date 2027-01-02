@@ -1224,7 +1224,9 @@ describe("t27 aidlc-utility resolve-env-scope", () => {
   });
 
   test("64: resolve-env-scope with invalid env exits 1 with canonical error", () => {
-    const r = util(["resolve-env-scope"], undefined, { AWS_AIDLC_DEFAULT_SCOPE: "bogus" });
+    // A refusal looks for work to record it in, so it is given a project here
+    // and not left with the dist tree the tool sits in.
+    const r = util(["resolve-env-scope"], bareProj(), { AWS_AIDLC_DEFAULT_SCOPE: "bogus" });
     expect(r.status).toBe(1);
     expect(r.out).toContain("Invalid AWS_AIDLC_DEFAULT_SCOPE");
   });
