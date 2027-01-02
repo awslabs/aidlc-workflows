@@ -1,4 +1,4 @@
-// covers: file:aidlc-common/stages/inception/reverse-engineering.md, file:aidlc-common/stages/inception/requirements-analysis.md, file:aidlc-common/stages/construction/ci-pipeline.md, file:aidlc-common/stages/operation/deployment-execution.md, file:aidlc-common/stages/operation/environment-provisioning.md
+// covers: file:aidlc-common/stages/inception/reverse-engineering.md, file:aidlc-common/stages/inception/requirements-analysis.md, file:aidlc-common/stages/inception/domain-design.md, file:aidlc-common/stages/construction/ci-pipeline.md, file:aidlc-common/stages/operation/deployment-execution.md, file:aidlc-common/stages/operation/environment-provisioning.md
 //
 // A stage file's own step says what the engine and the stage protocol do, not
 // something else beside them:
@@ -15,7 +15,9 @@
 //     developer-alone path too, not left to the full roster;
 //   - Reverse Engineering's links and receipts are the ones in
 //     directive.pipeline.links (the developer's alone with collaborators off),
-//     never a fixed two.
+//     never a fixed two;
+//   - Domain Design offers to add Units Generation only when the plan skips it
+//     and it is pending, not as a choice whose condition is a note beside it.
 // Every shipped tree is read, with its stage list from the shipped stage graph,
 // so a later stage file that does the same fails here.
 import { describe, expect, test } from "bun:test";
@@ -86,6 +88,19 @@ describe("t-stage-steps-agree-with-the-engine", () => {
       expect(reverse).toContain("scanned repos still require each link in `directive.pipeline.links`");
       expect(reverse).toContain("any change to the handoff means every link in `directive.pipeline.links` runs again");
       expect(reverse).not.toMatch(/\bboth receipts?\b/);
+    },
+  );
+
+  test.each(HARNESS_MATRIX.map((harness) => [harness.name, harness] as const))(
+    "%s: Domain Design offers to add Units Generation only when the plan skips it and it is pending",
+    (_name, harness) => {
+      const design = read(join(harness.engineRoot, "aidlc-common", "stages", "inception", "domain-design.md")).split("\n");
+      const offers = design.flatMap((line, index) => /^\s+- Approve, and add Units Generation next/.test(line) ? [index] : []);
+      expect(offers).toHaveLength(1);
+      const lead = design.slice(0, offers[0]).findLast((line) => /^- /.test(line)) ?? "";
+      expect(lead).toMatch(/^- If .*`units-generation` as `SKIP` and its checkbox is `\[ \]`/);
+      const next = design.slice(offers[0] + 1).find((line) => line.trim() !== "");
+      expect(next).toBe("- Otherwise, standard 2-option approval (Approve / Request Changes)");
     },
   );
 });
