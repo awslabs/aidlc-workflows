@@ -33,7 +33,10 @@ import {
   resolveProjectDirFromHook,
   stateFilePath,
 } from "../tools/aidlc-lib.ts";
-import { setStatus, statusSyncLeavesCursor } from "../tools/aidlc-utility.ts";
+
+// The utility tool is most of what this hook could load, and a call that moves
+// nothing (a completed task, a task that names no stage) never needs it.
+const loadUtility = () => import("../tools/aidlc-utility.ts");
 
 // Whether Current Stage `stage` is where a Unit reopen moved the work back to,
 // with no main-workflow STAGE_STARTED definitely after it. `aidlc-jump.ts
@@ -153,6 +156,7 @@ if (source === "ide-audit-sync") {
   //     the engine put it for that step. The rule is statusSyncLeavesCursor's;
   //     asking it here leaves the state file untouched, so the front gate can
   //     skip the next command's call.
+  const { statusSyncLeavesCursor } = await loadUtility();
   if (statusSyncLeavesCursor(stateContent, readActiveDirectiveMarker(projectDir, stateContent), auditSlug)) {
     hookDebug(projectDir, "sync-workflow-state", "skip: the issued step holds the cursor", {
       auditSlug,
@@ -181,6 +185,7 @@ writeHookStatusFile(healthDir, "sync-workflow-state.last", isoTimestamp());
 
 // Update state through the shared implementation; the hook owns this mutation.
 hookDebug(projectDir, "sync-workflow-state", "set-status", { slug });
+const { setStatus } = await loadUtility();
 try {
   setStatus(projectDir, { stage: slug });
 } catch (error) {
