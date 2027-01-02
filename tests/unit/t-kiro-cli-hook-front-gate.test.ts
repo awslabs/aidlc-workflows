@@ -2,8 +2,9 @@
 //
 // Kiro CLI runs rebuild-stage-graph after every shell command, and a full run
 // loads the engine twice, in the adapter and in the hook it starts. The payload
-// carries the command, so the dispatcher reads it first and ends there for `ls`. A command that names AI-DLC or an intent, and
-// anything the gate cannot read, runs the full hook.
+// carries the command, so the dispatcher reads it first and ends there for `ls`.
+// A command that names AI-DLC or an intent, and anything the gate cannot read,
+// runs the full hook.
 
 import { NATIVE_STARTUP_TIMEOUT_MS, remainingOperationTimeoutMs } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -27,13 +28,17 @@ afterEach(() => {
   while (created.length > 0) cleanupTestProject(created.pop());
 });
 
-/** A Kiro CLI project with a stage just started, whose engine library leaves a file behind when it is loaded. */
+/** A Kiro CLI project with a stage just started, whose adapter and engine library each leave a file behind when loaded. */
 function project(): string {
   const dir = mkdtempSync(join(tmpdir(), "t-cli-gate-"));
   created.push(dir);
   cpSync(TREE, join(dir, ".kiro"), { recursive: true });
-  const lib = join(dir, ".kiro", "tools", "aidlc-lib.ts");
-  writeFileSync(lib, `if (process.env.T_ENGINE_LOADED) require("node:fs").writeFileSync(process.env.T_ENGINE_LOADED, "x");\n${readFileSync(lib, "utf-8")}`);
+  for (const [file, name] of [["tools/aidlc-lib.ts", "T_ENGINE_LOADED"], ["hooks/aidlc-kiro-adapter.ts", "T_ADAPTER_LOADED"]]) {
+    const path = join(dir, ".kiro", file);
+    const marker = `if (process.env.${name}) require("node:fs").writeFileSync(process.env.${name}, "x");\n`;
+    // After the #! line, which is only valid as the first one.
+    writeFileSync(path, readFileSync(path, "utf-8").replace(/^(#!.*\n)?/, (first) => first + marker));
+  }
   const intents = intentsDirOf(dir, DEFAULT_SPACE);
   cpSync(join(TREE, "tools", "data", "memory-seed"), join(dir, "aidlc", "spaces", DEFAULT_SPACE, "memory"), { recursive: true });
   mkdirSync(seededAuditDir(dir), { recursive: true });
@@ -57,9 +62,10 @@ function project(): string {
 const graph = (dir: string): string => join(seededRecordDir(dir), "runtime-graph.json");
 
 let calls = 0;
-function afterShell(dir: string, command: string, env: Record<string, string> = {}): { code: number | null; out: string; engineLoaded: boolean } {
-  const loaded = join(dir, `engine-loaded-${++calls}`);
-  const childEnv: Record<string, string | undefined> = { ...process.env, T_ENGINE_LOADED: loaded, ...env };
+function afterShell(dir: string, command: string, env: Record<string, string> = {}): { code: number | null; out: string; ran: boolean } {
+  const engine = join(dir, `engine-loaded-${++calls}`);
+  const adapter = join(dir, `adapter-loaded-${calls}`);
+  const childEnv: Record<string, string | undefined> = { ...process.env, T_ENGINE_LOADED: engine, T_ADAPTER_LOADED: adapter, ...env };
   for (const name of ["AIDLC_PROJECT_DIR", "CLAUDE_PROJECT_DIR", "AIDLC_HOOK_DEBUG", "KIRO_SESSION_ID"]) {
     if (!(name in env)) delete childEnv[name];
   }
@@ -73,35 +79,38 @@ function afterShell(dir: string, command: string, env: Record<string, string> = 
     encoding: "utf-8",
     timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
   });
-  return { code: result.status, out: `${result.stdout}${result.stderr}`, engineLoaded: existsSync(loaded) };
+  const ran = existsSync(adapter);
+  // A skipped call loads no engine either. On Windows the dispatcher's check for an unfinished uninstall loads it first.
+  if (!ran && process.platform !== "win32") expect(existsSync(engine), command).toBe(false);
+  return { code: result.status, out: `${result.stdout}${result.stderr}`, ran };
 }
 
 const payload = (command: unknown, rest: Record<string, unknown> = {}): string =>
   JSON.stringify({ session_id: SESSION, tool_input: { command }, ...rest });
 
 describe("t-kiro-cli-hook-front-gate: the hook after a shell command on Kiro CLI", () => {
-  test("a command that names nothing of AI-DLC's loads no engine and changes nothing", () => {
+  test("a command that names nothing of AI-DLC's ends before the hook and changes nothing", () => {
     const dir = project();
-    expect(afterShell(dir, "ls -la && bun test")).toEqual({ code: 0, out: "", engineLoaded: false });
+    expect(afterShell(dir, "ls -la && bun test")).toEqual({ code: 0, out: "", ran: false });
     expect(existsSync(graph(dir))).toBe(false);
   });
 
   test("an AI-DLC command compiles the graph after a transition, also when a skipped command came between", () => {
     const dir = project();
-    expect(afterShell(dir, "ls").engineLoaded).toBe(false);
+    expect(afterShell(dir, "ls").ran).toBe(false);
     const run = afterShell(dir, "aidlc engine orchestrate report --stage requirements-analysis");
     expect(run.code, run.out).toBe(0);
-    expect(run.engineLoaded).toBe(true);
+    expect(run.ran).toBe(true);
     expect(existsSync(graph(dir))).toBe(true);
   });
 
   test("hook debugging and a helper's own session run the full hook", () => {
     const dir = project();
-    expect(afterShell(dir, "ls", { AIDLC_HOOK_DEBUG: "1" }).engineLoaded).toBe(true);
-    expect(afterShell(dir, "ls", { KIRO_SESSION_ID: "0190a000-0000-7000-8000-00000000beef" }).engineLoaded).toBe(true);
-    expect(afterShell(dir, "ls", { KIRO_SESSION_ID: SESSION }).engineLoaded).toBe(false);
+    expect(afterShell(dir, "ls", { AIDLC_HOOK_DEBUG: "1" }).ran).toBe(true);
+    expect(afterShell(dir, "ls", { KIRO_SESSION_ID: "0190a000-0000-7000-8000-00000000beef" }).ran).toBe(true);
+    expect(afterShell(dir, "ls", { KIRO_SESSION_ID: SESSION }).ran).toBe(false);
     writeFileSync(join(dir, "aidlc", ".aidlc-hook-debug"), "");
-    expect(afterShell(dir, "ls").engineLoaded).toBe(true);
+    expect(afterShell(dir, "ls").ran).toBe(true);
   });
 
   test("a payload with no readable command is never skipped", () => {
