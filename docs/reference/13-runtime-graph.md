@@ -174,7 +174,9 @@ audit emit. The hook fires on every `Bash` tool call from the
 conductor. Before these compile filters it relays an engine `error`
 directive's message to the human and binds a new intent to its session (see
 [Hooks and Tools](06-hooks-and-tools.md#posttooluse-rebuild-stage-graphts));
-neither affects the compile. It then filters cheaply:
+neither affects the compile. On Kiro CLI (V2) a command that names neither
+AI-DLC nor an intent does not start the hook at all (the dispatcher reads the
+command first). It then filters cheaply:
 
 1. **Command filter** (`classifyRuntimeCompileCommand` in `aidlc-lib.ts`):
    only the `state`, `jump`, `bolt`, `unit`, and `utility` tools,
