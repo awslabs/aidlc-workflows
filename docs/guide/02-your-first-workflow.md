@@ -42,7 +42,7 @@ example `/aidlc Read ./vision.md and build what it describes`. Relative paths
 resolve from the project root. When nothing is at that path, the workflow looks
 for project files with that name: with one match it reads it and tells you which
 file (at the latest when it asks you to approve the stage), with several it offers a numbered pick, and with none it asks for the
-path. It finds only document files (Markdown, text, PDF, Word, and similar),
+path. It finds only document files (Markdown, text, PDF, Word, Excel, and similar),
 outside hidden folders such as `.docker` or `.aws` and outside any nested
 repository. It never lists git-ignored files, symlinks, or files that look like
 secrets (`.env`, `*.pem`, `*.key`, `id_*`, or a name with
@@ -84,7 +84,7 @@ You can also add a document yourself at any time with
 anywhere in your project; one outside the knowledge folder is copied in and the
 line says where.
 
-A PDF or Word file works the same way: name it, for example
+A PDF, Word or Excel (`.xlsx`) file works the same way: name it, for example
 `/aidlc Build what ./brief.pdf describes`. The workflow copies it into
 `aidlc/spaces/<space>/knowledge/documents/`, adds it to the
 [knowledge base](08-knowledge.md), tells you in one line where it copied it and
@@ -114,7 +114,7 @@ The agent reads your request and proposes a plan: a ready-made set of stages
 for this kind of work. The question names the plan, how many stages and
 approval gates it has, and how many stages repeat for each unit of work in
 Construction. For the inventory API the agent proposed `mvp`, 19 stages; a
-`feature` plan runs all 33. You can:
+`feature` plan runs all 34. You can:
 
 - go ahead with the proposed plan;
 - use a different plan: the agent lists the other ready-made plans with their
@@ -161,7 +161,7 @@ artifact, so the record only ever lists work that produced something.
 
 ### Stage 0.2: Workspace Detection
 
-A deterministic rule-based scanner looks at the files at the top of the project and up to six levels into known source directories (`src/`, `app/`, `lib/`, `pages/`, `components/`, `tests/`). It classifies greenfield vs brownfield based on source files, framework configs, and package manifests. When no top-level signal fires, it also looks inside other folders, up to three levels down, so a project whose source lives in a container folder (e.g. `wordbook/`, `backend/`) is still detected as brownfield. AI-DLC's own files, such as the harness directory and `aidlc/`, never count as your code, so an empty folder stays greenfield.
+A deterministic rule-based scanner looks at the files at the top of the project and up to six levels into known source directories (`src/`, `app/`, `lib/`, `pages/`, `components/`, `tests/`). It classifies greenfield vs brownfield based on source files, infrastructure written in YAML or JSON (CloudFormation and SAM templates, Kubernetes manifests, Helm charts, recognised by their content), framework configs, and package manifests. When no top-level signal fires, it also looks inside other folders, up to three levels down, so a project whose source lives in a container folder (e.g. `wordbook/`, `backend/`) is still detected as brownfield. AI-DLC's own files, such as the harness directory and `aidlc/`, never count as your code, so an empty folder stays greenfield.
 
 Your word wins over the scan. Start with `/aidlc --project-type brownfield "<what to build>"` (or `greenfield`) to say which it is, or say it in plain words at any point ("this is existing code, the frontend is in ui-repo"). AI-DLC scans the folder again, records the type as yours, and for existing code runs Reverse Engineering, then returns to the stage you were on; finished stages stay finished, and the reply names any that were done before the code was known so you can redo one. If the work started as a new project in an empty folder and the folder gains code before Construction, AI-DLC asks you once which it is. The choice holds for that piece of work only; the next piece of work scans the folder again.
 
@@ -220,9 +220,9 @@ Review outcome: Concerns remain for your decision.
   metric is sufficient, or ask a follow-up to add a data-accuracy or reliability metric ...
 
 The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
-binary success metric ("at least one real...). If you just approve, I'll move on and leave them
-as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
-I should fix, which you're fine living with, and which don't apply (and why).
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open; if one comes up while I build, I may choose an answer myself. Or type your approval and add
+which ones I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?
@@ -246,7 +246,7 @@ it is looked at again only if this stage is reviewed again, so choose **Request
 Changes** when you want to see the change before you move on), "approve, I'm fine
 with R-01" (it is settled as something you chose to live with), or "approve, R-02
 doesn't apply, we dropped that client" (it is settled as not applying, with your
-reason). A point you don't mention stays open: nothing is decided for you. If
+reason). A point you don't mention stays open. If
 a reviewer marks one fixed and you disagree, request changes
 with that ID and explain why it is not fixed; the engine reopens it for the
 next check. Ordinary revision feedback changes no finding decision. After a
@@ -326,8 +326,8 @@ back, run `git checkout HEAD -- README.md`.", or that there is no committed
 copy to put back. Built Unit by Unit, each Unit's approval names what that
 Unit changed and puts it back as that Unit found it. AI-DLC's own files, as its
 setup or a later `aidlc config` wrote them, are not among them, and neither is AI-DLC's marked part of a file
-it shares with you, such as AGENTS.md or `.gitignore`, when git holds your copy
-of it: your part of that file still is. After a `git pull`, the files a
+it shares with you, such as AGENTS.md or `.gitignore`, committed or not: your
+part of that file still is. After a `git pull`, the files a
 teammate's commit brought, as your branch's remote branch holds them, are not
 among them either (in a submodule, once `git submodule update` checks out the
 commit that branch records for it), and neither is a change the build made once
@@ -339,7 +339,8 @@ Skeleton-off offers this choice at Construction entry instead. Your answer is
 recorded as `Construction Autonomy Mode` and respected on resume; explicit
 on-demand requests can change it later. **Continue automatically** skips routine
 completion questions, while Plan Approval, enabled summary confirmation,
-verification command selection, and failures still require your attention.
+verification command selection, and the failures Construction stops on
+([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still require your attention.
 Summary confirmation applies only when
 `directive.ceremony.summary_confirmation === "on"`. **Review each checkpoint**
 waits for your approval at each completed Unit.
@@ -467,7 +468,7 @@ Before any work is selected, it reads `[AIDLC] ready`.
 ## Next Steps
 
 - [Spaces and Intents](03-spaces-and-intents.md) — how the workspace holds many runs, and how to start and switch between them
-- [Phases and Stages](04-phases-and-stages.md) — detailed breakdown of all 5 phases and 33 stages
+- [Phases and Stages](04-phases-and-stages.md) — detailed breakdown of all 5 phases and 34 stages
 - [Interaction Modes](07-interaction-modes.md) — Guide Me, Edit File, and Chat explained
 - [Session Management](11-session-management.md) — resuming, redoing, and jumping between stages
 - [Glossary](glossary.md) — terminology reference

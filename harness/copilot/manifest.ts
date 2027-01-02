@@ -24,7 +24,7 @@
 //     — and emit.ts writes only aidlc-named files into .github/.
 //   - .github/ carries ONLY natively-consumed emissions (emit.ts): the hook
 //     wiring (.github/hooks/aidlc.json → the adapter in .aidlc/hooks/), the
-//     14 persona agents (.github/agents/aidlc-*-agent.md), and the full
+//     15 persona agents (.github/agents/aidlc-*-agent.md), and the full
 //     skills tree (.github/skills/: orchestrator + generated runners +
 //     session skills — Copilot discovers project skills there, so the
 //     standard <harnessDir>/skills/ runner-gen step is skipped).
@@ -86,6 +86,17 @@ const manifest: HarnessManifest = {
       'do not touch the project\'s files or the workflow, and read any "fix it" as this setting. ' +
       "End your turn right after " +
       "the line: your own next command in this turn would still run without the change.",
+    // Nothing Copilot documents tells a `copilot -p` run from an interactive
+    // one, so the Copilot CLI's line is true in both.
+    agentStepInHost: {
+      env: ["COPILOT_CLI"],
+      text:
+        "Copilot is not running AI-DLC's hooks in this folder. Show the person this line: \"Quit Copilot if it " +
+        "is open, start copilot in this folder and trust the folder when it asks (choose to remember it if you " +
+        "use copilot -p here). Then type <entry> to carry on, or run your copilot -p command again.\" Until the " +
+        "person has done their step, do not touch the project's files or the workflow. End your turn right " +
+        "after the line.",
+    },
   },
   // Copilot CLI marks every process it starts with COPILOT_CLI=1 (#2921). VS
   // Code agent mode marks none, so beside another tool it is not told apart.
@@ -233,6 +244,16 @@ const manifest: HarnessManifest = {
           // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/ and before its
           // copy commands started Bun with the copy launch's two options.
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
+          // The variant whose harness-neutral bullet said to keep the trees in sync via the
+          // framework's packaging, a step no install has.
+          "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
+          // The variant whose harness-neutral bullet named `config --harness` and doctor,
+          // before the onboarding named a Unit's own diary and said how often the gate
+          // sensors run.
+          "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
+          // The copy channel's variant before its commands wrote the copy launch's config
+          // argument in double quotes.
+          "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
         ],
       },
     },

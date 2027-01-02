@@ -444,6 +444,30 @@ describe("t327 background-subagent Stop-hook carve-out", () => {
     );
   });
 
+  test("one of Claude Code's own model calls stops: the helper at work keeps its entry, and the turn may still end", () => {
+    const proj = makeProject();
+    seedActive(proj);
+    bindSession(proj, "session-a");
+    expect(dispatchBackground(proj, "session-a").rc).toBe(0);
+    expect(inspectSubagentInflight(proj).freshCount).toBe(1);
+
+    // No agent type, and a transcript path Claude Code never writes.
+    expect(runHook(LOG_SUBAGENT_HOOK, proj, {
+      hook_event_name: "SubagentStop",
+      session_id: "session-a",
+      agent_type: "",
+      agent_id: "a7c31e5b90d24f816",
+      agent_transcript_path: join(proj, "chat", "subagents", "agent-a7c31e5b90d24f816.jsonl"),
+      last_assistant_message: "Reading the requirements",
+    }).rc).toBe(0);
+    expect(inspectSubagentInflight(proj).freshCount).toBe(1);
+    expect(runStopHook(proj, "session-a").out).not.toContain('"decision":"block"');
+
+    expect(completeBackground(proj, "session-a", "worker-a").rc).toBe(0);
+    expect(existsSync(subagentInflightMarkerPath(proj))).toBe(false);
+    expect(runStopHook(proj, "session-a").out).toContain('"decision":"block"');
+  });
+
   test("completion and authorization remain isolated across sessions", () => {
     const proj = makeProject();
     seedActive(proj);

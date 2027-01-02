@@ -16,8 +16,10 @@
 //     they are; nothing in one-repository work;
 //   - stopping for now: the park and the unpark the engine names get through
 //     the guard, and coming back builds an approved plan or asks about the
-//     same plan again; while the work is parked, the person's other work in
-//     the project goes on and the files the plan names and its developer wait.
+//     same plan again; while the work is parked, what the person asks for in
+//     the project goes on, the files the plan names included when they parked
+//     it themselves (not under a strict Guard Policy their team locked), and
+//     its developer waits.
 //   - the zero-Unit lockout reported in #1172 (refactor and bugfix, Brownfield,
 //     rules in parts): one approval reaches the build, each refusal while a
 //     part is the step names that part's `continue`, the stage-level handoff
@@ -92,6 +94,7 @@ import {
   hooksHealthDir,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
+import { noteLeadWaitsOnTeams } from "../../dist/claude/.claude/tools/aidlc-unit-teams.ts";
 import {
   COPY_TOOLS_PATTERN,
   BUN,
@@ -552,11 +555,47 @@ describe("the question's summary", () => {
     expect(planSummaryLines("# P\n\n- [ ] a\n- [x] b\n", "run it"))
       .toEqual(["2 plan steps", "Tests: see unit-test-instructions.md"]);
   });
+
+  // The Touches line names the person's own files the build changes, often at
+  // its end: it is shown whole, however long. Every other line is cut at 200
+  // characters, as before.
+  const LONG_TOUCHES = "`package.json`, `package-lock.json`, the config files at the root, `contracts/`, `src/shared/`, " +
+    "`src/server/`, `src/page/`, `public/`, `scripts/`, `tests/u1/`, and two of your files: new lines in " +
+    "`.gitignore` and a new section in `README.md`";
+
+  test("shows the Touches line whole, and cuts any other line at 200 characters", () => {
+    expect(`Touches: ${LONG_TOUCHES}`.length).toBeGreaterThan(200);
+    const long = "x".repeat(250);
+    expect(planSummaryLines(`# P\n\n## Summary\n\n- Builds: ${long}\n- Touches: ${LONG_TOUCHES}\n- Tests: ${long}\n`, "t"))
+      .toEqual([`Builds: ${long}`.slice(0, 197) + "...", `Touches: ${LONG_TOUCHES}`, `Tests: ${long}`.slice(0, 197) + "..."]);
+    for (const label of ["**Touches:**", "**Touches**:", "touches:", "Touches :", "* Touches:", "`Touches`:", "Touches (12 files):", "Touches -"]) {
+      const line = label.startsWith("* ") ? label : `- ${label}`;
+      const text = `${line.replace(/^[-*][ \t]+/, "")} ${LONG_TOUCHES}`;
+      expect(planSummaryLines(`# P\n\n## Summary\n\n${line} ${LONG_TOUCHES}\n`, "t"), label).toEqual([text]);
+    }
+    // A line that only starts with the word is cut as any other.
+    expect(planSummaryLines(`# P\n\n## Summary\n\n- Touchscreen: ${LONG_TOUCHES}\n`, "t"))
+      .toEqual([`Touchscreen: ${LONG_TOUCHES}`.slice(0, 197) + "..."]);
+  });
+
+  test("the question, its prose and its record show the whole Touches line", () => {
+    const proj = project();
+    writePlan(proj, "", null, LONG_TOUCHES);
+    const asked = next(proj);
+    expect(asked.ask_type, JSON.stringify(asked)).toBe("plan-approval");
+    expect(asked.plan_approval.targets?.[0].summary).toEqual([
+      "Builds: slugify for titles", `Touches: ${LONG_TOUCHES}`, "Tests: 3 unit tests",
+    ]);
+    const prose = (asked as unknown as Record<string, unknown>).numbered_prose_question as string;
+    expect(prose).toContain(`- Touches: ${LONG_TOUCHES}\n`);
+    expect(questions(proj)).toContain(`- Touches: ${LONG_TOUCHES}\n- Tests: 3 unit tests\n\nFull plan: `);
+  });
 });
 
 // In work with several repositories the question says which of them the plan
 // names files in, in one line the tool writes from the plan's own paths: a
-// summary line is cut at 200 characters, and a repository named after the cut
+// summary line other than Touches is cut at 200 characters, and a box too small
+// for the summary shows the plan's path alone, so a repository named only there
 // would not be on screen. In work with one repository nothing is added.
 describe("in work with several repositories the question names the plan's repositories", () => {
   const CUT_TOUCHES = "api/src/routes/orders.ts, api/src/routes/payments.ts, api/src/services/orders-service.ts, " +
@@ -587,17 +626,17 @@ describe("in work with several repositories the question names the plan's reposi
     return /^\[Approval Fingerprint\]: (\S+)$/m.exec(questions(proj))?.[1] ?? null;
   }
 
-  test("two repositories: the line is under the cut summary, whole, in the question, its prose and its record", () => {
+  test("two repositories: the line is under the summary, whole, in the question, its prose and its record", () => {
     const proj = reposProject(["api", "web"]);
     const asked = askedWith(proj, CUT_TOUCHES);
-    const cut = `Touches: ${CUT_TOUCHES}`.slice(0, 197) + "...";
-    expect(cut).not.toContain("web/");
+    const touches = `Touches: ${CUT_TOUCHES}`;
+    expect(touches.length).toBeGreaterThan(200);
     expect(asked.plan_approval.targets?.[0].summary).toEqual([
-      "Builds: slugify for titles", cut, "Tests: 3 unit tests", "Names files in api and web.",
+      "Builds: slugify for titles", touches, "Tests: 3 unit tests", "Names files in api and web.",
     ]);
     const prose = (asked as unknown as Record<string, unknown>).numbered_prose_question as string;
-    expect(prose).toContain(`- ${cut}\n- Tests: 3 unit tests\n- Names files in api and web.\n`);
-    expect(questions(proj)).toContain(`- ${cut}\n- Tests: 3 unit tests\n- Names files in api and web.\n\nFull plan: `);
+    expect(prose).toContain(`- ${touches}\n- Tests: 3 unit tests\n- Names files in api and web.\n`);
+    expect(questions(proj)).toContain(`- ${touches}\n- Tests: 3 unit tests\n- Names files in api and web.\n\nFull plan: `);
   });
 
   test("each form of the line, and nothing where the plan names no file in a repository", () => {
@@ -1068,7 +1107,7 @@ describe("what the engine names while a plan waits", () => {
 // A project whose files cannot all be read (a very large repository, a link
 // that loops) is no stop when Guard Policy is relaxed or off, or plan approval
 // is off: the plan is asked about, or built as written, and the build starts
-// with one line. Strict with plan approval on still names the repair.
+// with one line. Strict with plan approval on still says what stands in the way.
 describe("a project whose files cannot all be read", () => {
   function unreadable<T>(run: () => T): T {
     const before = process.env.AIDLC_TEST_SOURCE_MAX_ENTRIES;
@@ -1111,13 +1150,13 @@ describe("a project whose files cannot all be read", () => {
     });
   });
 
-  test("strict with plan approval on still says what to repair before asking", () => {
+  test("strict with plan approval on still says what stands in the way before asking", () => {
     const proj = project("strict");
     unreadable(() => {
       writePlan(proj);
       const stopped = next(proj);
       expect(stopped.kind, JSON.stringify(stopped)).toBe("error");
-      expect(stopped.message).toContain("cannot be presented");
+      expect(stopped.message).toStartWith("I can't ask you to approve the plan yet. ");
     });
   });
 
@@ -1371,16 +1410,16 @@ describe("stopping for now at Code Generation", () => {
     expect(auditText(proj)).not.toContain("**Event**: PLAN_APPROVAL_RECORDED");
   });
 
-  // #3227: work parked at Code Generation is not being built, so the person's
-  // other work in the project goes on under every Guard Policy, before and
-  // after `next` says it is parked; the files the plan names and its developer
-  // wait for the resume.
+  // Work the person parked at Code Generation is not being built, so what they
+  // ask for in the project goes on under every Guard Policy, before and after
+  // `next` says it is parked, the files the plan names included; its developer
+  // waits for the resume.
   test.each([
     ["at the plan question", "strict"],
     ["at the plan question", "relaxed"],
     ["after approval", "strict"],
     ["after approval", "off"],
-  ] as const)("parked %s, other work in the project goes on and the plan's own files wait (%s)", (when, policy) => {
+  ] as const)("parked %s by the person, what they ask for goes on, the plan's own files included, and the developer waits (%s)", (when, policy) => {
     const proj = project(policy);
     cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
     askFor(proj);
@@ -1405,8 +1444,7 @@ describe("stopping for now at Code Generation", () => {
       const edit = guardWrite(proj, join(proj, "src", "inline.ts"));
       expect(edit.code, `${point}\n${edit.stderr}`).toBe(0);
       const planned = guardWrite(proj, join(proj, "src", "slugify.ts"));
-      expect(planned.code, point).toBe(2);
-      expect(planned.stderr, point).toContain(" next`");
+      expect(planned.code, `${point}\n${planned.stderr}`).toBe(0);
       expect(guardDispatch(proj, "AIDLC-STAGE: code-generation\n").code, point).toBe(2);
     };
     otherWorkGoesOn("parked");
@@ -1414,12 +1452,11 @@ describe("stopping for now at Code Generation", () => {
     otherWorkGoesOn("after next says parked");
   });
 
-  // A built Unit's files are not the parked build: with unit-a built and the
-  // work parked at unit-b's Code Generation, a file only unit-a's plan names is
-  // the person's other work, as it is at unit-b's plan question; unit-b's own
-  // file and the developer wait for the resume.
+  // With unit-a built and the work the person parked at unit-b's Code
+  // Generation, a file of either Unit's plan is theirs to change while it is
+  // paused; unit-b's developer waits for the resume.
   test.each(["at the plan question", "after approval"] as const)(
-    "parked %s of a later Unit, a file only a built Unit's plan names goes on and the parked Unit's waits",
+    "parked %s of a later Unit by the person, either Unit's files go on and the parked Unit's developer waits",
     (when) => {
       const proj = unitProject("unit-a", "unit-b");
       cpSync(AIDLC_SRC, join(proj, ".claude"), { recursive: true });
@@ -1462,8 +1499,7 @@ describe("stopping for now at Code Generation", () => {
         const built = guardWrite(proj, join(proj, "src", "a.ts"));
         expect(built.code, `${point}\n${built.stderr}`).toBe(0);
         const parked = guardWrite(proj, join(proj, "src", "b.ts"));
-        expect(parked.code, point).toBe(2);
-        expect(parked.stderr, point).toContain(" next`");
+        expect(parked.code, `${point}\n${parked.stderr}`).toBe(0);
         expect(guardDispatch(proj, "AIDLC-UNIT: unit-b\n").code, point).toBe(2);
       };
       builtUnitsFilesGoOn("parked");
@@ -1471,6 +1507,182 @@ describe("stopping for now at Code Generation", () => {
       builtUnitsFilesGoOn("after next says parked");
     },
   );
+
+  // Parked by the person when Code Generation was handed out, before its plan
+  // is written: nothing is the build's yet, so what they ask for goes on under
+  // every Guard Policy and with plan approval off, AI-DLC's own files and the
+  // harness folder included; the build waits for the resume (the developer and
+  // the engine's own start), and the audit trail stays the record hook's.
+  test.each([
+    ["strict", "on"],
+    ["off", "on"],
+    ["relaxed", "off"],
+  ] as const)("parked by the person before the plan is written, what they ask for goes on and the build waits (%s, plan approval %s)", (policy, planApproval) => {
+    const proj = project(policy, planApproval);
+    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
+    expect(next(proj)).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    reply(proj, "let's stop here for today");
+    expect(JSON.parse(runInstalled(proj, withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate park --person-asked"))).kind)
+      .toBe("parked");
+    const theirEditsGoOn = (point: string): void => {
+      // The build waits: AI-DLC's own command in a spelling the guard holds (a
+      // copy of the tools outside the installed folder) and one inside a shell
+      // line the guard cannot read keep their verdict, and so do the developer
+      // and the engine's own start; the audit trail is the record hook's.
+      for (const command of [
+        "bun scripts/aidlc-orchestrate.ts next > src/parser.ts",
+        "sh -c \"aidlc engine jump execute --target build-and-test\" > src/parser.ts",
+      ]) {
+        expect(guardBash(proj, command).code, `${point}: ${command}`).toBe(2);
+      }
+      const dispatched = guardDispatch(proj, "AIDLC-STAGE: code-generation\n");
+      expect(dispatched.code, point).toBe(2);
+      expect(dispatched.stderr, point).toContain(" next`");
+      expect(posture(proj, "begin", null).status, point).not.toBe(0);
+      expect(guardWrite(proj, join(seededRecordDir(proj), "audit", "notes.md")).code, point).toBe(2);
+      for (const path of [join(proj, "src", "parser.ts"), join(proj, ".claude", "CLAUDE.md"), join(proj, "aidlc", "active-space")]) {
+        const edit = guardWrite(proj, path);
+        expect(edit.code, `${point}: ${path}\n${edit.stderr}`).toBe(0);
+      }
+      const shell = guardBash(proj, "printf x > src/parser.ts");
+      expect(shell.code, `${point}\n${shell.stderr}`).toBe(0);
+    };
+    theirEditsGoOn("parked");
+    expect(next(proj).kind).toBe("parked");
+    theirEditsGoOn("after next says parked");
+  });
+
+  // One recorded fact from the person's own park, the same edit still waits:
+  // the conductor's own park, a park that does not say the person asked for
+  // it, a park the work has moved past, and the work resumed before its plan
+  // is written (only a document then).
+  test.each([
+    "the conductor's own park",
+    "a park with no Parked By",
+    "a park the work has moved past",
+    "the work resumed",
+  ] as const)("one fact from the person's own park, a source edit before the plan still waits (%s)", (how) => {
+    const proj = project("relaxed");
+    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
+    expect(next(proj)).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    reply(proj, "let's stop here for today");
+    const park = withCopyLaunchOptions(`bun .claude/tools/aidlc.ts engine orchestrate park${how === "the conductor's own park" ? "" : " --person-asked"}`);
+    expect(JSON.parse(runInstalled(proj, park)).kind).toBe("parked");
+    const state = seededStateFile(proj);
+    if (how === "a park with no Parked By") {
+      writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \*\*Parked By\*\*: person\n/m, ""));
+    } else if (how === "a park the work has moved past") {
+      writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \*\*Parked At Stage\*\*: code-generation$/m, "- **Parked At Stage**: functional-design"));
+    } else if (how === "the work resumed") {
+      runInstalled(proj, resumeNamesUnpark(proj));
+      expect(next(proj, ["--resume"])).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    }
+    expect(readFileSync(state, "utf-8").includes("- **Parked By**: person")).toBe(how === "a park the work has moved past");
+    const edit = guardWrite(proj, join(proj, "src", "parser.ts"));
+    expect(edit.code, edit.stderr).toBe(2);
+    expect(guardBash(proj, "printf x > src/parser.ts").code).toBe(2);
+    expect(guardWrite(proj, join(proj, "README.md")).code).toBe(how === "a park the work has moved past" ? 2 : 0);
+  });
+
+  // Back from the pause, the plan question names the file changed while the
+  // work was paused under the plan's summary, as it names any other change.
+  test("a file changed while the person's park stood is named at the plan question after the resume", () => {
+    const proj = project("relaxed");
+    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
+    // Code Generation's start on record, with the source as it stood then.
+    const listing = workspaceSourceListing(proj);
+    expect(listing).not.toBeNull();
+    const baseline = writeBaselineSourceSnapshot(proj, "code-generation", listing!);
+    appendAuditEntry("STAGE_STARTED", { Stage: "code-generation", "Source Baseline": baseline }, proj);
+    expect(next(proj)).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    reply(proj, "let's stop here for today");
+    expect(JSON.parse(runInstalled(proj, withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate park --person-asked"))).kind)
+      .toBe("parked");
+    expect(guardWrite(proj, join(proj, "src", "parser.ts")).code).toBe(0);
+    writeFileSync(join(proj, "src", "parser.ts"), "export const parse = (s: string) => s.trim();\n", "utf-8");
+    runInstalled(proj, resumeNamesUnpark(proj));
+    expect(next(proj, ["--resume"])).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    writePlan(proj);
+    const asked = next(proj);
+    expect(asked.ask_type, JSON.stringify(asked)).toBe("plan-approval");
+    expect(JSON.stringify(asked)).toContain("Already changed before you approved: src/parser.ts.");
+  });
+
+  // A strict Guard Policy the team locked in its memory outranks one person's
+  // request, a park among them: their park lets through what any park does,
+  // and an edit it refuses says where the lock is, never a `next` that would
+  // undo the park. The build's own refusals keep their words.
+  test.each(["at the plan question", "before the plan is written"] as const)(
+    "parked by the person %s under the team's locked strict Guard Policy, the edit waits with the lock line",
+    (when) => {
+      const proj = project("strict");
+      cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
+      const memory = join(proj, "aidlc", "spaces", "default", "memory", "project.md");
+      const content = readFileSync(memory, "utf-8");
+      writeFileSync(memory, content.includes("## Guard Policy\n")
+        ? content.replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n")
+        : `${content.trimEnd()}\n\n## Guard Policy\n\nMode: strict\n`);
+      if (when === "at the plan question") askFor(proj);
+      else expect(next(proj)).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+      reply(proj, "let's stop here for today");
+      expect(JSON.parse(runInstalled(proj, withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate park --person-asked"))).kind)
+        .toBe("parked");
+      const held = when === "at the plan question" ? "src/slugify.ts" : "src/parser.ts";
+      for (const refused of [guardWrite(proj, join(proj, held)), guardBash(proj, `printf x > ${held}`)]) {
+        expect(refused.code, refused.stderr).toBe(2);
+        expect(refused.stderr).toContain("Your team set Guard Policy to strict in ");
+        expect(refused.stderr).toContain(
+          "project.md, so the plan-approval check stays on for everyone on this repo. Changing that line there changes it.",
+        );
+        expect(refused.stderr).not.toContain(" next`");
+      }
+      // What passes on any park passes here too.
+      expect(guardWrite(proj, join(proj, "README.md")).code).toBe(0);
+      if (when === "at the plan question") expect(guardWrite(proj, join(proj, "src", "parser.ts")).code).toBe(0);
+      const dispatched = guardDispatch(proj, "AIDLC-STAGE: code-generation\n");
+      expect(dispatched.code).toBe(2);
+      expect(dispatched.stderr).toContain(" next`");
+      const own = guardBash(proj, "bun scripts/aidlc-orchestrate.ts next > src/parser.ts");
+      expect(own.code).toBe(2);
+      expect(own.stderr).not.toContain("Your team set Guard Policy to strict");
+    },
+  );
+
+  // Under the team's lock only the refusal that would send the agent to `next`
+  // names the lock: one that names the person's own step keeps its words, here
+  // a lead's project waiting on its teams (its step on record dropped by a hand
+  // edit of the state, as the engine records the wait for the state then).
+  test("under the team's locked strict Guard Policy, a refusal on the person's park that names their own step keeps its words", () => {
+    const proj = project("strict");
+    cpSync(join(AIDLC_SRC, "tools"), join(proj, ".claude", "tools"), { recursive: true });
+    const memory = join(proj, "aidlc", "spaces", "default", "memory", "project.md");
+    const content = readFileSync(memory, "utf-8");
+    writeFileSync(memory, content.includes("## Guard Policy\n")
+      ? content.replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n")
+      : `${content.trimEnd()}\n\n## Guard Policy\n\nMode: strict\n`);
+    expect(next(proj)).toMatchObject({ kind: "run-stage", plan_approval: { status: "plan" } });
+    reply(proj, "let's stop here for today");
+    expect(JSON.parse(runInstalled(proj, withCopyLaunchOptions("bun .claude/tools/aidlc.ts engine orchestrate park --person-asked"))).kind)
+      .toBe("parked");
+    const state = seededStateFile(proj);
+    writeFileSync(state, readFileSync(state, "utf-8").replace(/^- \*\*Last Updated\*\*: .*$/m, "- **Last Updated**: 2026-12-17T00:00:00Z"));
+    expect(readFileSync(state, "utf-8")).toContain("- **Parked By**: person");
+    noteLeadWaitsOnTeams(proj, readFileSync(state, "utf-8"), [{ unit: "refunds", team: null }]);
+    // The agent's own write with no turn of the person's behind it (an unattended run keeps none).
+    const result = spawnSync(BUN, [GUARD], {
+      cwd: proj,
+      input: JSON.stringify({
+        hook_event_name: "PreToolUse", session_id: SESSION, cwd: proj,
+        tool_name: "Write", tool_input: { file_path: join(proj, "src", "parser.ts"), content: "x\n" },
+      }),
+      env: { ...process.env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj, AIDLC_UNATTENDED: "1" },
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    });
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain("nothing is built here meanwhile");
+    expect(result.stderr).not.toContain("Your team set Guard Policy to strict");
+  });
 });
 
 // From a live run under production guards: at the plan question the person

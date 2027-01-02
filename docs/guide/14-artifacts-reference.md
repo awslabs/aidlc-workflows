@@ -258,9 +258,9 @@ The welcome message is rendered at session start via `companyAnnouncements` in `
 | 2.8 Contract Design | `contract-summary.md` (inter-unit contracts and public or external APIs) | More than one unit, or a unit with an API used outside the system |
 | 2.9 Delivery Planning | `bolt-plan.md`, `team-allocation.md`, `risk-and-sequencing-rationale.md`, `external-dependency-map.md` | Always |
 
-### Construction (stages 3.1-3.7)
+### Construction (stages 3.1-3.8)
 
-Stages 3.1-3.5 repeat per unit of work. Artifacts go in `construction/{unit-name}/{stage-name}/`. Stages 3.6-3.7 run once after all units.
+Stages 3.1-3.6 repeat per unit of work. Artifacts go in `construction/{unit-name}/{stage-name}/`. Stages 3.7-3.8 run once after all units.
 
 The four design stages (3.1-3.4) prune their artifacts to each unit's **kind** (tagged in 2.7's edge block: `service`, `spec`, `ui`, `packaging`, or `library`). A `spec` unit owes no scalability doc, a `packaging` unit no functional spec; a unit left untagged receives the full matrix below. Which artifact applies to which kind is stage frontmatter data (`produces_kinds`, see [Stage definition](../reference/15-stage-definition.md)). A unit for which none of a stage's artifacts apply is complete for that stage with zero files.
 
@@ -273,8 +273,9 @@ The four design stages (3.1-3.4) prune their artifacts to each unit's **kind** (
 | 3.3 NFR Design | `observability-design.md` | Per plan, service units only |
 | 3.4 Infrastructure Design | `infrastructure-specification.md`, `monitoring-design.md`, `cicd-pipeline.md` | Per plan, per unit (by kind) |
 | 3.5 Code Generation | `code-generation-plan.md`, `code-generation-questions.md`, `unit-test-instructions.md`, `code-summary.md`, `traceability.json`, plus engine-required `source-manifest.json` (code goes to workspace root) | Always, per unit |
-| 3.6 Build and Test | `build-instructions.md`, `test-results.md` | Always, after all units |
-| 3.7 CI Pipeline | `ci-config.md`, `quality-gates.md` | Conditional, after all units |
+| 3.6 Code Review | `code-review.md` (the review dossier); the review record, with a readable copy under `code-review/reviews/` | Per unit, in `enterprise` and `feature` |
+| 3.7 Build and Test | `build-instructions.md`, `test-results.md` | Always, after all units |
+| 3.8 CI Pipeline | `ci-config.md`, `quality-gates.md` | Conditional, after all units |
 
 ### Operation (stages 4.1-4.7)
 
@@ -320,14 +321,16 @@ settings, and machine-local derived state are ignored.
 | `audit/*.md` (per-clone shards) | `.aidlc-engine/` (framework state) |
 | All stage artifacts | `runtime-graph.json` (re-derivable from the audit shards) |
 | `verification/` phase check results | `aidlc/.aidlc-engine/clone-id` (names this clone's shard; must stay machine-local) |
-| Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map) |
+| Space-level `aidlc/spaces/<space>/knowledge/` team knowledge files | `aidlc/.aidlc-engine/sessions/` (per-session UUID stamps, workflow bindings, PID ancestry map, `refusal-streak/` per-chat counts of the same refused call) |
 | Per-stage `memory.md` diaries; space `memory/` layer | `.aidlc-engine/hooks-health/`, `.aidlc-engine/sensors/` (heartbeats, advisory findings) |
 | Each reviewed stage's `reviews/` copies | `.claude/settings.local.json`, `aidlc.settings.local.json` (your own settings) |
 | `repos.json` (the workspace's repos and where they live) | `aidlc/repos.local.json` (where your own clones of them live) |
 | A Unit's build: `approved-inputs.md` (what it was approved with by the lead) and `aidlc-intent.json` (its registry entry, kept in its own folder) | |
-| | `aidlc/.aidlc-engine/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh) |
+| | `aidlc/.aidlc-engine/active-memory/` (the engine's copy of the active space's `memory/` that every harness include reads; written at session start and on a space switch, so a switch changes no tracked file; each copied file starts with a comment naming the file to edit, and an edit made in the copy is replaced at the next refresh; its copy of `org.md` starts with AI-DLC's own rules for every agent, which come with AI-DLC itself) |
 | | `aidlc/.aidlc-engine/request-text/` (a request the agent wrote to a file for the engine to read; removed once the command goes ahead, left there when it did not) |
 | | `aidlc/.aidlc-engine/approved-check-commands` (a fingerprint of each check command you said yes to in this copy of the project; your yes counts for this copy only) |
+| | `aidlc/.aidlc-engine/source-files/` (AI-DLC's notes on the files in your project it has already read, so it does not spend time reading again a file that has not changed; safe to delete: AI-DLC reads every file again the next time it needs to and writes the folder again; a program that is running, such as a database or a search index, can change one of its files without changing the size or the date and time shown for that file, and AI-DLC may miss the change until they do change; to have AI-DLC leave such a file or folder out altogether, tell the assistant to leave it out) |
+| | `aidlc/.aidlc-engine/setup-writes.json` (what `aidlc config`, or on a copy install the session start, wrote to `.gitignore`, `.gitattributes` and AGENTS.md, so the build's approval does not count AI-DLC's own refresh as the build's change) |
 | | `.aidlc/worktree-meta.json`, `.aidlc/base-source-listing.tsv` (the metadata inside a side-by-side Unit's checkout; machine-local, and never carried by a Unit's landing) |
 
 ---
@@ -354,7 +357,7 @@ Three stages end their phase with a traceability check and write it to `verifica
 |-----------|-----------|-------------------|
 | `phase-check-ideation.md` | 1.7 Approval and Handoff | Intent to scope to intent backlog consistency |
 | `phase-check-inception.md` | 2.9 Delivery Planning | Requirements to stories to architecture alignment |
-| `phase-check-construction.md` | 3.7 CI Pipeline | All units built and tested, CI configured |
+| `phase-check-construction.md` | 3.8 CI Pipeline | All units built and tested, CI configured |
 
 ---
 

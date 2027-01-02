@@ -31,6 +31,7 @@ import {
   tipLabel,
 } from "./aidlc-color.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
+import { readStdinText } from "./aidlc-stdin.ts";
 import {
   aidlcInvocation,
   bunLaunchFlags,
@@ -49,6 +50,7 @@ import {
   runtimeHarnessDir,
   hookSessionProjectDir,
   moduleProjectDir,
+  normalizeDriveLetter,
   runtimeProjectDir,
   runtimeProjectDirFrom,
   runtimeHarnessName,
@@ -171,6 +173,7 @@ export const TOOLS = {
   sensorTraceability: "aidlc-sensor-traceability.ts",
   sensorTypeCheck: "aidlc-sensor-type-check.ts",
   sensorUpstreamCoverage: "aidlc-sensor-upstream-coverage.ts",
+  sourceList: "aidlc-source-list.ts",
   state: "aidlc-state.ts",
   swarm: "aidlc-swarm.ts",
   unit: "aidlc-unit.ts",
@@ -843,6 +846,15 @@ export const ROUTES: readonly Route[] = [
     ...HIDDEN_ENGINE,
   },
   {
+    id: "source",
+    group: "source",
+    kind: "noun-passthrough",
+    classification: "passthrough",
+    verbs: ["leave-out", "keep"],
+    tool: TOOLS.sourceList,
+    ...HIDDEN_ENGINE,
+  },
+  {
     id: "testing-posture",
     group: "testing-posture",
     kind: "noun-passthrough",
@@ -1059,9 +1071,9 @@ export const ROUTES: readonly Route[] = [
     // this literal, because reading the route is exactly what missed it.
     kind: "noun-passthrough",
     classification: "passthrough",
-    // `read-pdf` is the built-in PDF reader's child-process entry in a compiled binary (aidlc-knowledge.ts
-    // extractDocument); it is routed but never listed in help.
-    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf"],
+    // `read-pdf` and `read-office` are the built-in PDF and Word/Excel/PowerPoint readers' child-process entries in a
+    // compiled binary (aidlc-knowledge.ts extractDocument); they are routed but never listed in help.
+    verbs: ["onboard", "sync", "list", "show", "associate", "dissociate", "rebind", "summarize", "help", "read-pdf", "read-office"],
     tool: TOOLS.knowledge,
     ...PUBLIC_ENGINE,
     // ONE line in the human help, which is capped at 20 lines: it is a summary
@@ -1115,6 +1127,7 @@ export const ROUTES: readonly Route[] = [
       "project-description": "project-description",
       "document-input": "document-input",
     },
+    verbHelp: true,
   },
   {
     id: "review-brief",
@@ -2854,6 +2867,7 @@ const DELEGATES: Record<ToolFile, () => Promise<DelegateModule>> = {
   "aidlc-sensor-type-check.ts": () => import("./aidlc-sensor-type-check.ts"),
   "aidlc-sensor-upstream-coverage.ts": () => import("./aidlc-sensor-upstream-coverage.ts"),
   "aidlc-sensor.ts": () => import("./aidlc-sensor.ts"),
+  "aidlc-source-list.ts": () => import("./aidlc-source-list.ts"),
   "aidlc-state.ts": () => import("./aidlc-state.ts"),
   "aidlc-swarm.ts": () => import("./aidlc-swarm.ts"),
   "aidlc-testing-posture.ts": () => import("./aidlc-testing-posture.ts"),
@@ -2895,7 +2909,7 @@ async function runDelegateInProcess(tool: string, args: string[]): Promise<numbe
 let bufferedStdin: string | null = null;
 
 async function readStdin(): Promise<string> {
-  if (bufferedStdin === null) bufferedStdin = await Bun.stdin.text();
+  if (bufferedStdin === null) bufferedStdin = await readStdinText();
   return bufferedStdin;
 }
 
@@ -2961,6 +2975,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
   // project code cannot import a public run(input) function and forge a host
   // UserPromptSubmit payload.
   if (action.name === "record-human-turn") {
+    const input = await readStdin();
     const processToken = crypto.randomUUID();
     const dispatcher = isCompiledExecutable()
       ? [process.execPath]
@@ -2978,7 +2993,7 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
         AIDLC_INTERNAL_HUMAN_TURN_TOKEN: processToken,
       },
     });
-    child.stdin.write(await readStdin());
+    child.stdin.write(input);
     child.stdin.end();
     hookTrace("hook-child-started", { childPid: child.pid });
     const childCode = await child.exited;
@@ -3003,9 +3018,13 @@ async function runHook(action: Extract<Action, { type: "hook" }>): Promise<numbe
 // that decision, with the words it wrote to stderr. Exit 2 blocks on its own,
 // so the call stays refused if the JSON is ever not read. Adapters pin their
 // own harness name and read stderr, so nothing changes for them.
+// `countRefusals` is set only for the guard group, the one registration that
+// both refuses and lets calls through: the usage fold runs beside it on every
+// call and must not start the refusal count over.
 async function runHookModule(
   run: (input: string) => number | Promise<number>,
   input: string,
+  countRefusals = false,
 ): Promise<number> {
   let event: unknown;
   try {
@@ -3042,9 +3061,23 @@ async function runHookModule(
     process.stdout.write = stdoutWrite;
   }
   const reason = written.join("").trim();
+  // The same call refused for the same reason REPEATED_REFUSAL_LIMIT times in
+  // a row stops the turn (`continue: false`), with a line for the person.
+  let stopReason: string | null = null;
+  // A hook that answered on stdout itself has no deny line to carry the stop.
+  if (countRefusals && !(code === 2 && wroteStdout)) {
+    try {
+      const { noteRefusal } = await import("./aidlc-refusal-streak.ts");
+      stopReason = noteRefusal(runtimeProjectDir(), input, code, reason);
+      if (stopReason !== null) stopReason = await stopWithUnitLine(stopReason, input);
+    } catch {
+      // No streak to keep: the refusal stands as it is.
+    }
+  }
   // A hook that already answered on stdout keeps its own answer.
   if (code === 2 && reason && !wroteStdout) {
     process.stdout.write(`${JSON.stringify({
+      ...(stopReason ? { continue: false, stopReason } : {}),
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
@@ -3177,7 +3210,7 @@ async function runHookGroup(
   action: Extract<Action, { type: "hook-group" }>,
 ): Promise<number> {
   const input = await readStdin();
-  const code = await runHookModule(() => runGroupMembers(action, input), input);
+  const code = await runHookModule(() => runGroupMembers(action, input), input, true);
   // The group's own run ended, with the code the host reads. A reader of the
   // phase trace (the release check's hooksTracedToCompletion among them) sees
   // the same begin/load/end shape here as for a hook that runs on its own.
@@ -3190,9 +3223,16 @@ async function runGroupMembers(
   input: string,
 ): Promise<number> {
   let toolName: string | null = null;
+  // What the members read: Claude Code's PowerShell tool is the shell call the
+  // members know as Bash, marked as run in PowerShell, as the Kiro and Copilot
+  // adapters mark theirs, so each reads the command the way PowerShell runs it.
+  let memberInput = input;
   try {
     const parsed = JSON.parse(input) as { tool_name?: unknown };
     if (typeof parsed.tool_name === "string") toolName = parsed.tool_name;
+    if (toolName === "PowerShell") {
+      memberInput = JSON.stringify({ ...parsed, tool_name: "Bash", aidlc_shell: "powershell" });
+    }
   } catch {
     // A payload this process cannot read goes to every member, which judges it.
   }
@@ -3202,7 +3242,7 @@ async function runGroupMembers(
   const failures: string[] = [];
   for (const member of action.members) {
     if (toolName !== null && !new RegExp(member.matcher).test(toolName)) continue;
-    const said = await runGroupMember(member, input);
+    const said = await runGroupMember(member, memberInput);
     printed ||= said.printed;
     if (said.code === 2) {
       code = 2;
@@ -3224,30 +3264,53 @@ async function runGroupMembers(
     if (allow) process.stdout.write(allow);
   }
   if (code === 0 && !printed && toolName === "AskUserQuestion") {
-    const box = await claudePlanQuestionBox(input);
+    const { box, refusal } = await claudePlanQuestionBox(input);
     if (box) process.stdout.write(box);
+    if (refusal) {
+      process.stderr.write(refusal);
+      code = 2;
+    }
   }
   return code;
 }
 
 // Claude Code's box for the code plan question shows each plan's lines under
-// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), and
-// a stage gate's box what the stage produced and the gate's own lines
-// (gateNoticeBoxInput). The engine that names what the stage produced
-// (openGateProducedLine) loads only for a box that asks an open gate
-// (gateBoxAsked), and a load that fails leaves the gate's own lines. Any other
-// box, and any failure, prints nothing, so the box opens as the agent wrote it
-// and is never refused.
-async function claudePlanQuestionBox(input: string): Promise<string> {
+// the agent's question (planQuestionBoxInput in aidlc-plan-approval-ask.ts), the
+// plan question for new work the stages its plan skips (composedPlanBoxInput),
+// the box of a Unit's checkpoint what a plain Approve leaves open
+// (unitQuestionBoxAnswer), and a stage gate's box what the stage produced and the
+// gate's own lines (gateNoticeBoxInput). The plan question comes before a gate's box: a chat can
+// ask for new work while its own work waits at a gate, and that box then offers
+// Approve too. The composer's record loads only for a box that can be the plan
+// question (composedPlanBoxAsked), and the engine that names what the stage
+// produced (openGateProducedLine) only for a box that asks an open gate
+// (gateBoxAsked); a load that fails leaves the box without that line. Any other
+// box, and any failure, prints nothing, so the box opens as the agent wrote it.
+// No box is refused but one: a Unit's checkpoint whose question is too long to
+// stand beside its line, which Claude Code would refuse without telling the
+// agent how long it may be.
+async function claudePlanQuestionBox(input: string): Promise<{ box?: string; refusal?: string }> {
   try {
     const payload = JSON.parse(input) as { hook_event_name?: unknown; session_id?: unknown; tool_input?: unknown };
-    if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return "";
+    if (payload.hook_event_name !== "PreToolUse" || runtimeHarnessName() !== "claude") return {};
     const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
-    const { gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput } = await import("./aidlc-plan-approval-ask.ts");
+    const { composedPlanBoxAsked, composedPlanBoxInput, gateBoxAsked, gateNoticeBoxInput, planQuestionBoxInput, unitQuestionBoxAnswer } =
+      await import("./aidlc-plan-approval-ask.ts");
     const projectDir = resolveProjectDirFromHook(import.meta.url);
     const plan = planQuestionBoxInput(projectDir, payload.tool_input, payload.session_id);
+    let composed: Record<string, unknown> | null = null;
+    if (plan === null && composedPlanBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+      try {
+        const { keptPlanSkippedNote } = await import("./aidlc-graph.ts");
+        composed = composedPlanBoxInput(projectDir, payload.tool_input, payload.session_id, keptPlanSkippedNote(projectDir));
+      } catch {
+        // The box without the plan's line.
+      }
+    }
+    const unit = plan === null && composed === null ? unitQuestionBoxAnswer(projectDir, payload.tool_input, payload.session_id) : null;
+    if (unit !== null && "refusal" in unit) return { refusal: unit.refusal };
     let produced: ((state: string) => string | null) | undefined;
-    if (plan === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
+    if (plan === null && composed === null && gateBoxAsked(projectDir, payload.tool_input, payload.session_id)) {
       try {
         const { openGateProducedLine } = await import("./aidlc-orchestrate.ts");
         produced = (state) => openGateProducedLine(projectDir, state);
@@ -3255,11 +3318,29 @@ async function claudePlanQuestionBox(input: string): Promise<string> {
         // The box with the gate's own lines alone.
       }
     }
-    const updatedInput = plan ?? gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
-    if (updatedInput === null) return "";
-    return `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n`;
+    const updatedInput = plan ?? composed ?? unit?.updatedInput ??
+      gateNoticeBoxInput(projectDir, payload.tool_input, payload.session_id, produced);
+    if (updatedInput === null) return {};
+    return { box: `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } })}\n` };
   } catch {
-    return "";
+    return {};
+  }
+}
+
+// The stop on a run of refusals of a Unit's box carries the line that box was to
+// show: on Claude Code 2.1.358 nothing of the Stop hook, which shows a kept line as
+// a turn ends, stood on the screen after such a stop. Any other stop is as it was,
+// a helper's too: the person may not see that one, and the line would be gone.
+async function stopWithUnitLine(stopReason: string, input: string): Promise<string> {
+  try {
+    const payload = JSON.parse(input) as { tool_name?: unknown; session_id?: unknown; agent_id?: unknown };
+    if (payload.tool_name !== "AskUserQuestion" || payload.agent_id != null) return stopReason;
+    const { resolveProjectDirFromHook } = await import("./aidlc-lib.ts");
+    const { unitLineForStop } = await import("./aidlc-plan-approval-ask.ts");
+    const line = unitLineForStop(resolveProjectDirFromHook(import.meta.url), payload.session_id);
+    return line === null ? stopReason : `${stopReason}\n\n${line}`;
+  } catch {
+    return stopReason;
   }
 }
 
@@ -3928,7 +4009,9 @@ async function dispatchPinnedVersion(
   }
   try {
     const child = Bun.spawnSync([result.executable, ...argv], {
-      cwd: process.cwd(),
+      // An older pinned release looks for its registration by the spelling of
+      // this folder, and canonicalProjectPath registers `C:\...`, not `c:\...`.
+      cwd: normalizeDriveLetter(process.cwd()),
       stdin: input === null ? "inherit" : new TextEncoder().encode(input),
       stdout: "inherit",
       stderr: "inherit",

@@ -20,6 +20,24 @@ export function posixBackslashEscapes(
   );
 }
 
+// Whether a backslash escapes a shell operator (`\>`, `\&`). Inside quotes the
+// two characters are text, as in `grep 'a\|b'`.
+export function escapesOperator(command: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (posixBackslashEscapes(command, i, quote)) {
+      if (quote === null && "<>&|;".includes(command[i + 1] ?? " ")) return true;
+      i++;
+    } else if (quote !== null) {
+      if (ch === quote) quote = null;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+    }
+  }
+  return false;
+}
+
 function shellWords(command: string): string[] {
   const words: string[] = [];
   let word = "";
@@ -717,6 +735,35 @@ function parseShellArgs(
   return { operands, options, optionValues };
 }
 
+// BSD sed (the one macOS ships) takes -i's backup suffix as its own word:
+// `sed -i '' <expression> <file>`, `sed -Ei .bak ...`. GNU sed takes only an
+// attached suffix. The index of that word when -i ends its cluster and the
+// next word is empty or starts with a dot. BSD sed stops reading options at
+// the first operand or `--`, so the scan does too.
+function bsdSedSuffixIndex(args: string[]): number | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--" || arg === "-" || !arg.startsWith("-")) return undefined;
+    if (arg.startsWith("--")) {
+      if (["--expression", "--file", "--line-length"].includes(arg)) i++;
+      continue;
+    }
+    for (let j = 1; j < arg.length; j++) {
+      // -e, -f and -l take the rest of the cluster, or the next word.
+      if ("efl".includes(arg[j])) {
+        if (j === arg.length - 1) i++;
+        break;
+      }
+      if (arg[j] !== "i") continue;
+      // GNU reads the rest of the cluster as -i's suffix.
+      if (j < arg.length - 1) break;
+      const next = args[i + 1];
+      if (next !== undefined && (next === "" || next.startsWith("."))) return i + 1;
+    }
+  }
+  return undefined;
+}
+
 function findTraversalRoots(args: string[]): string[] {
   let index = 0;
   while (["-H", "-L", "-P"].includes(args[index] ?? "")) index++;
@@ -1330,6 +1377,10 @@ interface PowerShellCommand {
   name: string | null;
   args: CmdletArg[];
   piped: boolean;
+  // Every word, the name's too, as read.
+  words: PowerShellWord[];
+  // Run through the & call operator.
+  call: boolean;
 }
 
 // This reader answers what a command line may write, so it reads every line
@@ -1380,6 +1431,8 @@ function readPowerShell(
         name: named ? shellExecutableName(first.arg.values[0]) : null,
         args: named ? rest.map((word) => word.arg) : [],
         piped,
+        words,
+        call,
       });
     }
     words = [];
@@ -1476,6 +1529,61 @@ function readPowerShell(
   }
   finish(false);
   return { commands, redirects };
+}
+
+/** One command a PowerShell line runs, read as readPowerShell reads it. */
+export interface PowerShellCommandWords {
+  /** The name PowerShell runs, lower case without folder or .exe (shellExecutableName); null for an expression. */
+  name: string | null;
+  /** The words after the name, or every word of an expression: a parameter as -Name, each array value its own word. */
+  words: string[];
+  /** Some word holds a variable or a group, so the command runs on what PowerShell computes. */
+  computed: boolean;
+  /** The line calls (& or .) a command whose name PowerShell computes. */
+  dynamic: boolean;
+  /** The command reads the output of the command before it through a pipe. */
+  piped: boolean;
+}
+
+/**
+ * The commands of a PowerShell command line, with the commands its groups and
+ * script blocks hold after them. Groups nested deeper than eight read as one
+ * dynamic command.
+ */
+export function powerShellCommandWords(command: string, depth = 0): PowerShellCommandWords[] {
+  if (depth > 8) return [{ name: null, words: [], computed: true, dynamic: true, piped: false }];
+  const nested: string[] = [];
+  const out: PowerShellCommandWords[] = [];
+  const texts = (words: PowerShellWord[]): string[] =>
+    words.flatMap(({ arg }) => arg.parameter === undefined ? arg.values : [`-${arg.parameter}`, ...arg.values]);
+  for (const { name, words, call, piped } of readPowerShell(command, nested).commands) {
+    const computed = words.some((word) => word.computed);
+    // `. <command>` dot-sources the command after the dot.
+    // A script block written out is not a computed name: its commands are
+    // read with the groups below.
+    const block = (word: PowerShellWord | undefined): boolean => /^\{/.test(word?.arg.values[0] ?? "");
+    const [dot, target] = words;
+    if (name === null && !call && dot?.bare && dot.arg.parameter === undefined && dot.arg.values.join() === "." && target) {
+      const named = target.arg.parameter === undefined && target.arg.values.length === 1 && !target.computed;
+      out.push({
+        name: named ? shellExecutableName(target.arg.values[0]) : null,
+        words: texts(words.slice(named ? 2 : 1)),
+        computed,
+        dynamic: !named && !block(target),
+        piped,
+      });
+      continue;
+    }
+    out.push({
+      name,
+      words: texts(name === null ? words : words.slice(1)),
+      computed,
+      dynamic: name === null && call && !block(words[0]),
+      piped,
+    });
+  }
+  for (const inner of nested) out.push(...powerShellCommandWords(inner, depth + 1));
+  return out;
 }
 
 // PowerShell aliases of the commands shellWriteTargets reads. Aliases that
@@ -1771,6 +1879,9 @@ function traceabilityTableWrite(args: readonly string[]): string | undefined {
   return undefined;
 }
 
+// Whitespace or a line continuation the lexer decodes differently from the shell.
+const decodesDifferently = (command: string): boolean => /[^\S \t\n]/u.test(command) || command.includes("\\\n");
+
 /**
  * The folder a command line's first command moves the shell to from `cwd`,
  * and the rest of the line, which runs there: `cd <folder>` (read as
@@ -1790,11 +1901,19 @@ export function leadingDirectoryChange(
   cwd: string,
   shell: CommandShell = "posix",
 ): { dir: string; rest: string } | null {
-  if (/[^\S \t\n]/u.test(command) || command.includes("\\\n")) return null;
+  if (decodesDifferently(command)) return null;
   const [first] = shellCommandSegments(command);
   const joint = /^(?:&&|;|\n)/.exec(command.slice(first.length))?.[0];
   const rest = command.slice(first.length + (joint?.length ?? 0));
-  if (joint === undefined || rest.trim() === "" || /[()<>{}[\]*?$`]/.test(first)) return null;
+  if (joint === undefined || rest.trim() === "") return null;
+  const dir = certainMove(first, cwd, shell);
+  return dir === null ? null : { dir, rest };
+}
+
+// The folder one command moves the shell to, when it is certain in the way
+// leadingDirectoryChange says; null for any other command or folder.
+function certainMove(first: string, cwd: string, shell: CommandShell): string | null {
+  if (/[()<>{}[\]*?$`]/.test(first)) return null;
   const [name = "", ...args] = shellWords(first);
   const move = name === "cd" && args.length === (args[0] === "--" ? 2 : 1) ? directoryChange(name, args) : "unknown";
   const operands = shell === "powershell"
@@ -1813,10 +1932,41 @@ export function leadingDirectoryChange(
   const dir = resolve(operand);
   try {
     accessSync(dir, constants.X_OK);
-    return statSync(dir).isDirectory() ? { dir, rest } : null;
+    return statSync(dir).isDirectory() ? dir : null;
   } catch {
     return null;
   }
+}
+
+// Commands that move the shell, beside SHELL_DIRECTORY_CHANGES.
+const STACK_MOVES = new Set(["popd", "push-location", "pop-location"]);
+
+/**
+ * The folder each directory change on a line leads to, as leadingDirectoryChange
+ * reads one; null when one of them is not certain in the way that function says.
+ */
+export function certainMoves(command: string, cwd: string, shell: CommandShell = "posix"): string[] | null {
+  const moves: string[] = [];
+  for (const segment of shellCommandSegments(command)) {
+    const name = shellInvocation(shellWords(withoutRedirections(segment)))?.name.toLowerCase() ?? "";
+    if (!SHELL_DIRECTORY_CHANGES.has(name) && !STACK_MOVES.has(name)) continue;
+    const dir = decodesDifferently(command) ? null : certainMove(segment, cwd, shell);
+    if (dir === null) return null;
+    moves.push(dir);
+  }
+  // A PowerShell group or script block holds moves the segments do not show.
+  return shell === "powershell" && powerShellLocationChanges(command, 0).length !== moves.length ? null : moves;
+}
+
+// Whether a line sets where commands are looked for in the shell itself
+// (`export PATH=...`), for the commands after it. A setting in front of one
+// command is shellCommandAltersExecutableResolution's.
+export function exportsExecutableResolution(command: string): boolean {
+  return shellCommandSegments(command).some((segment) => {
+    const invocation = shellInvocation(shellWords(segment));
+    return invocation !== null && ["export", "declare", "typeset", "readonly"].includes(invocation.name) &&
+      invocation.args.some((arg) => arg.includes("=") && changesExecutableResolution(arg.slice(0, arg.indexOf("="))));
+  });
 }
 
 /**
@@ -2255,8 +2405,9 @@ function shellWriteTargetsFrom(
           : basic;
     for (const operand of parsed.operands) add(operand);
   } else if (commandName === "sed") {
+    const suffix = bsdSedSuffixIndex(args);
     const parsed = parseShellArgs(
-      args,
+      suffix === undefined ? args : args.filter((_, index) => index !== suffix),
       new Set(["-e", "-f", "-l"]),
       new Set(["--expression", "--file", "--line-length"]),
     );
@@ -2266,6 +2417,24 @@ function shellWriteTargetsFrom(
       parsed.optionValues.has("-f") ||
       parsed.optionValues.has("--expression") ||
       parsed.optionValues.has("--file");
+    // With -e or -f, GNU sed edits the word BSD sed takes as the suffix.
+    if (suffix !== undefined && programFromOption) add(args[suffix]);
+    const [program] = parsed.operands;
+    // GNU sed reads `-i ''` as an empty program, so the word BSD sed takes as
+    // the expression is then a file it edits. A lone word is always that file
+    // (BSD sed refuses -i with no file). Otherwise the empty program rewrites
+    // it unchanged unless -n empties it, so a word that names no place is
+    // read as BSD's expression.
+    if (suffix !== undefined && args[suffix] === "" && !programFromOption && program !== undefined) {
+      const quiet = parsed.options.has("-n") ||
+        [...parsed.options].some((name) => name.startsWith("--q") || name.startsWith("--si"));
+      if (
+        parsed.operands.length === 1 || quiet || resolveTarget(program) ||
+        homeReadings(program, powerShell).length > 0
+      ) {
+        add(program);
+      }
+    }
     for (const operand of parsed.operands.slice(programFromOption ? 0 : 1)) add(operand);
   } else if (commandName === "perl") {
     const parsed = parseShellArgs(

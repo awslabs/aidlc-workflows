@@ -10,13 +10,22 @@
 // fingerprint, receipt or recorded listing changes. A build in the project
 // itself keeps its own compare, `reviewedSourceMoved`, which finalize and the
 // landing also read for a review: there an ignored file can be source.
+//
+// It also answers whether a value recorded before a folder left the source
+// still counts (standsByKeptListing for the project's, unitSourceStands for a
+// Unit's): it does where the listing kept with it shows that only a rule moved,
+// or a folder the person left out themselves since (leftOutInTheirWords).
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmdirSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmdirSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
+import { listingStands, namesPathOutside } from "./aidlc-source-output-tree.ts";
 import {
   type AuditShardEvent,
+  type ChangeCheckpoint,
+  type ReviewRequestBinding,
+  type SourceClaimModel,
   type WorkspaceSourceListing,
   type WorkspaceSourceState,
   aidlcOwnedSourceKey,
@@ -24,30 +33,48 @@ import {
   auditBlockField,
   baselineSourceSnapshotMissing,
   committedTextBytes,
+  currentFingerprintForm,
   currentSwarmSourceMergeChain,
   currentSwarmSourceOpeningFingerprint,
   entrySkillInvocation,
+  filterProducesByKind,
   findStageBySlug,
+  freshReviewReceipts,
   gitCommitSourceListing,
+  guardPolicyAcceptsChanges,
   intentRepos,
+  isAutonomousSwarmStage,
   isLinkTargetListingKey,
   namesSourceCheckout,
+  parseSourceListing,
   readAuditShardEvents,
   readBaselineSourceSnapshot,
+  readUnitSourceSnapshot,
+  readWorkspaceSourceSnapshot,
   recordedSourceListingForCompare,
   recordedSourceListingUnderCurrentBoundary,
+  registryExcludedSourceKeys,
+  renderChangedPaths,
+  renderSourcePathKeys,
   repoDir,
+  resolveBoltDag,
   resolveGuardPolicy,
+  resolveReviewClass,
   sortAttemptEvents,
   sourceChangedOutsideAidlc,
+  sourceClaimCovers,
   sourceKeysChangedOutsideAidlcSince,
   sourceListingChangedKeys,
   sourcePathIsRegistered,
+  sourceSnapshotDir,
   splitSourcePathKey,
   unitPlainName,
+  unitSkippedUnits,
+  usesStageLevelPerUnitArtifacts,
   withRepoBaselineAdditions,
   writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
+import { getField, readStateFile } from "./aidlc-record-core.ts";
 
 // Deeper than this, a submodule's paths are asked of nobody and stay source.
 const SUBMODULE_DEPTH = 16;
@@ -239,6 +266,101 @@ export function stageStartUncheckedLine(
   return acceptsChanges || state === "missing"
     ? `I couldn't check whether anything else in your project changed during ${stageName}, so I carried on without that check.`
     : null;
+}
+
+// Whether the stage's end asks for reviews, of which class, and whether for each
+// Unit: asked there (verifyReviewerPrecondition, aidlc-state.ts) and by the line
+// that says before what that end will ask (restartAheadLine). Null where it asks
+// for none. Interactive directives omit the reviewer when the effective class
+// resolves to `none`; their completion path must use that same resolution or it
+// asks for a receipt the conductor was explicitly told not to create. Autonomous
+// swarm stages are the exception: their declared reviewer is the only pre-merge
+// verification inside each Bolt, so caps/overrides do not silence the receipt
+// requirement there.
+export function stageEndReviews(
+  pd: string,
+  content: string,
+  stage: { slug: string; phase: string; mode?: string; for_each?: string; reviewer?: string; review_class?: "adversarial" | "advisory" },
+): { autonomousSwarm: boolean; reviewClass: "adversarial" | "advisory"; perUnit: boolean } | null {
+  if (!stage.reviewer) return null; // stage declares no reviewer - nothing to enforce
+  const scope = getField(content, "Scope");
+  const autonomousSwarm = isAutonomousSwarmStage(pd, content, stage);
+  const declared = stage.review_class ?? "adversarial";
+  const reviewClass = autonomousSwarm ? declared : resolveReviewClass(declared, scope ?? "", content);
+  return reviewClass === "none" ? null
+    : { autonomousSwarm, reviewClass, perUnit: stage.for_each === "unit-of-work" && !usesStageLevelPerUnitArtifacts(scope, content) };
+}
+
+// The Units whose review the stage's end asks for. A kind-pruned unit with no
+// applicable produces[] never receives a stage directive, so it cannot owe a
+// review. If every unit is vacuous, no stage-level fallback review is required.
+// A unit skipped for this stage (UNIT_SKIPPED) wrote nothing to review, the same way.
+export function unitsOwingReview(
+  pd: string,
+  content: string,
+  stage: { slug: string; produces?: string[]; produces_kinds?: Record<string, string[]> },
+  resolution: Extract<ReturnType<typeof resolveBoltDag>, { state: "ok" }>,
+): string[] {
+  const produces = stage.produces ?? [];
+  const skipped = unitSkippedUnits(pd, stage.slug, undefined, content);
+  return resolution.units.filter(
+    (unit) =>
+      !skipped.has(unit) &&
+      filterProducesByKind(
+        stage.produces_kinds,
+        produces,
+        resolution.unitKinds?.get(unit) ?? null,
+      ).length > 0,
+  );
+}
+
+// What the stage's end meets when it asks whether anything outside the Units
+// changed since the stage started: the start's record as it was taken, or why
+// that record says nothing. Null where the end does not ask.
+export function stageStartCheck(
+  stage: { workspace_requires?: boolean },
+  receipts: ReturnType<typeof freshReviewReceipts>,
+  settledSwarm: boolean,
+): "as recorded" | "unbindable" | "invalid" | "missing" | null {
+  if (stage.workspace_requires !== true || process.env.AIDLC_SKIP_SOURCE_FRESHNESS === "1" || settledSwarm) return null;
+  const { state } = receipts.sourceBaseline;
+  return state === "unbindable" || state === "invalid" || state === "missing" ? state : "as recorded";
+}
+
+/**
+ * Said before the person decides about a plan whose project cannot be read now:
+ * it could not be read when Code Generation started either, so the end, or
+ * with the Units side by side the first merge, will ask them to restart it. It
+ * asks the tests the end and the merge ask, and judges nothing. Null where they
+ * will not stop for that, and where one of those tests cannot tell. Only for a
+ * start that could not be taken: one that is here and damaged can be put right
+ * by a review before then.
+ */
+export function restartAheadLine(pd: string, sideBySide: boolean): string | null {
+  try {
+    const stage = findStageBySlug("code-generation");
+    const content = readStateFile(pd);
+    if (stage === undefined || stageStartUncheckedLine("unbindable", stage.name, guardPolicyAcceptsChanges(pd, content)) !== null) return null;
+    const ahead = (when: string): string => `One thing first: I couldn't take a snapshot of your project before ${stage.name} started, so ${when} ` +
+      `I'll have to ask you to restart ${stage.name}`;
+    if (sideBySide) {
+      const opening = currentSwarmSourceOpeningFingerprint(pd, stage.slug);
+      if (opening.state !== "invalid" || opening.baseline !== "unbindable") return null;
+      return `${ahead("before I merge the first Unit")}${teamGuardPolicyLock(pd, content) === null ? ", or to go ahead without that check" : ""}.`;
+    }
+    const reviews = stageEndReviews(pd, content, stage);
+    const resolution = resolveBoltDag(pd);
+    if (
+      reviews === null || !reviews.perUnit || resolution.state !== "ok" || unitsOwingReview(pd, content, stage, resolution).length === 0 ||
+      // Built side by side, the end does not ask once every Unit is back; whether they are is the end's own to tell.
+      (reviews.autonomousSwarm && getField(content, "Construction Iteration")?.trim() !== "unit-major")
+    ) return null;
+    // The look that has just failed, so the project is not read to its limit again.
+    const receipts = freshReviewReceipts(pd, content, stage, { reviewClass: reviews.reviewClass, sourceState: null });
+    return stageStartCheck(stage, receipts, false) === "unbindable" ? `${ahead("at its end")}.` : null;
+  } catch {
+    return null;
+  }
 }
 
 // Whether what sits at a baseline listing's address (the first 12 hex of the
@@ -468,4 +590,127 @@ export function reviewedSourceMoved(
   const owned = aidlcOwnedSourceKey(dir);
   const moved = counted === null || counted.size > 0 || [...sourceListingChangedKeys(reviewed, current.listing)].some(owned);
   return { moved, listing };
+}
+
+/**
+ * Whether the project's recorded value stands by the listing kept with it,
+ * against the source this process walked (listingStands), read once per value.
+ * Null where none is here or it does not read back. A listing with a link in it
+ * may name what lies behind the link as an earlier release did, so where such a
+ * one does not stand the caller's own compare still decides.
+ */
+export function standsByKeptListing(
+  walked: { projectDir: string; listing: WorkspaceSourceListing; stands: Map<string, boolean> } | undefined,
+  recorded: string,
+): boolean | null {
+  if (walked === undefined) return null;
+  const known = walked.stands.get(recorded);
+  if (known !== undefined) return known;
+  const kept = keptListing(walked.projectDir, recorded, walked.listing);
+  if (kept === null) return null;
+  const stands = listingStands(kept, walked.listing, () => kept);
+  if (!stands && [...kept.values()].some((entry) => entry.startsWith("120000 "))) return null;
+  walked.stands.set(recorded, stands);
+  return stands;
+}
+
+// The listing kept for a project's value: a plan's lies under Code Generation, a
+// review request's under its own stage, and the value names neither. Read whole
+// only where it names a path `current` lacks: without one nothing left the
+// source since, and an empty listing says so.
+function keptListing(
+  projectDir: string, recorded: string, current: WorkspaceSourceListing,
+): WorkspaceSourceListing | null {
+  const dir = sourceSnapshotDir(projectDir, "code-generation");
+  let stages: string[] = [];
+  try {
+    if (dir !== null) stages = readdirSync(dirname(dir));
+  } catch {
+    // None kept there; an earlier release's place is still read below.
+  }
+  for (const stage of new Set(["code-generation", ...stages])) {
+    const kept = readWorkspaceSourceSnapshot(projectDir, stage, recorded, (text) =>
+      namesPathOutside(text, current) ? parseSourceListing(text) : new Map());
+    if (kept !== null) return kept;
+  }
+  return null;
+}
+
+/**
+ * Whether a Unit's recorded value stands: its own listing (`files`, which that
+ * value is the sum of), less what today's walk leaves out, is what the Unit
+ * claims today. `then` is the whole listing of the record's own moment, null
+ * where none is here.
+ */
+export function unitSourceStands(
+  files: WorkspaceSourceListing,
+  current: ReadonlyMap<string, string>,
+  claims: SourceClaimModel,
+  then: () => ReadonlyMap<string, string> | null,
+  theirs?: (key: string) => boolean,
+): boolean {
+  return listingStands(files, current, then, (key) => sourceClaimCovers(key, claims), theirs);
+}
+
+/**
+ * Which paths of a listing kept with one approval are no change to it because
+ * the person said since that their folder is not their code. A CHANGE_ACCEPTED
+ * row says so (aidlc-source-list.ts writes it): it names that approval, the
+ * message they said it in and the folder, and the list has to leave the folder
+ * out still. An entry someone wrote into the list by hand has no such row, so
+ * its files are named as any other change is. A row speaks for no other approval,
+ * and where the row that gave this one is not found (`given`) none speaks for it.
+ * No other row at these two checkpoints carries a message; one that comes to
+ * could speak only for paths under its own Changed that the list leaves out.
+ */
+export function leftOutInTheirWords(
+  projectDir: string,
+  approval: { checkpoint: ChangeCheckpoint; stage: string; unit: string | null; given: AuditShardEvent | null | undefined },
+  rows: readonly AuditShardEvent[],
+  recorded: ReadonlyMap<string, string>,
+  current: ReadonlyMap<string, string>,
+): (key: string) => boolean {
+  const { checkpoint, stage, unit, given } = approval;
+  const folders = !given ? [] : rows.filter((row) =>
+    row.event === "CHANGE_ACCEPTED" && auditBlockField(row.block, "Message Id") !== null &&
+    auditBlockField(row.block, "Checkpoint") === checkpoint && auditBlockField(row.block, "Stage") === stage &&
+    (auditBlockField(row.block, "Unit") ?? null) === unit && attemptEventDefinitelyBefore(given, row),
+  ).map((row) => auditBlockField(row.block, "Changed") as string);
+  if (folders.length === 0) return () => false;
+  const left = registryExcludedSourceKeys(projectDir, [...recorded.keys()].filter((key) => !current.has(key)));
+  return (key) => {
+    if (!left.has(key)) return false;
+    const path = renderChangedPaths(renderSourcePathKeys([key]));
+    return folders.some((folder) => path === folder || path.startsWith(`${folder}/`));
+  };
+}
+
+/**
+ * The whole project's listing of a reviewed Unit's own moment, from the review's
+ * row: the one the verdict kept, which proves itself by its sum, else the one the
+ * request kept under its value, cut from the same walk as the Unit's files. A
+ * verdict taken over source that moved since its request keeps none of its own.
+ */
+export function reviewedWholeListing(projectDir: string, stageSlug: string, block: string): WorkspaceSourceListing | null {
+  const verdict = auditBlockField(block, "Source Listing");
+  const request = auditBlockField(block, "Source Fingerprint");
+  return (verdict === null ? null : readBaselineSourceSnapshot(projectDir, stageSlug, verdict)) ??
+    (request === null ? null : readWorkspaceSourceSnapshot(projectDir, stageSlug, request));
+}
+
+/** unitSourceStands for the value a review's request recorded: the request kept both listings from its one walk. */
+export function requestedUnitSourceStands(
+  projectDir: string,
+  stageSlug: string,
+  unit: string,
+  request: Pick<ReviewRequestBinding, "sourceFingerprint" | "unitSourceFingerprint">,
+  current: WorkspaceSourceState | null,
+  manifest: SourceClaimModel & { rawBytesSha256: string },
+): boolean {
+  const { sourceFingerprint, unitSourceFingerprint } = request;
+  if (unitSourceFingerprint === null || current === null) return false;
+  const kept = readUnitSourceSnapshot(projectDir, stageSlug, unit, unitSourceFingerprint);
+  if (kept === null || currentFingerprintForm(kept.manifestSha256) !== manifest.rawBytesSha256) return false;
+  return unitSourceStands(kept.listing, current.listing, manifest, () =>
+    sourceFingerprint === null ? null : readWorkspaceSourceSnapshot(projectDir, stageSlug, sourceFingerprint));
 }

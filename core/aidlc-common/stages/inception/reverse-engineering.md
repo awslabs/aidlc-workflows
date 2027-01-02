@@ -82,14 +82,16 @@ from the intent's registry row before making any reuse or scan decision:
 1. Read the active intent's `repos` array from
    `aidlc/spaces/<active-space>/intents/intents.json` (the row whose `uuid`/`slug`
    matches the active intent). This is the set captured at intent creation (an explicit
-   `--repos a,b` or sibling auto-discovery).
+   `--repos a,b` or auto-discovery).
 2. **Unrecorded project-root repo:** if `repos` is absent or empty, RE runs once
    against the workspace root. Its handoff and receipts omit repo qualification.
 3. **Registered repos (one or more):** resolve the Step 1 guard decision for
    every recorded repo, then run Steps 2-3 once for each repo selected for a
-   scan. Scan that repo's sibling directory (`<workspace>/<repo>/`), qualify its
-   handoff and both receipts with that exact repo identity, and write its 9
-   artifacts to the directory `codekb-path --repo <repo>` prints (the
+   scan. Scan that repo's folder inside the workspace root (`<workspace>/<repo>/`,
+   unless `repos.json` or `repos.local.json` gives it another `path` from the
+   workspace root), qualify its handoff and every receipt with that exact repo
+   identity, and write its 9 artifacts to the directory
+   `codekb-path --repo <repo>` prints (the
    space-level `aidlc/spaces/<active-space>/codekb/<repo>/`; see Step 3). Each
    repo's codekb is independent, so selected scans may run as parallel subagents.
 
@@ -97,7 +99,7 @@ In the steps below, `<repo>` is the repository whose decision or scan is being
 processed.
 
 For each repo selected for scanning, Steps 2-3 are one independent receipt
-chain. Add `--repo <repo>` to both receipt commands whenever the intent records
+chain. Add `--repo <repo>` to every receipt command whenever the intent records
 that repo identity, including an exactly-one repo set. Omit it only for an
 unrecorded project-root repo.
 
@@ -211,9 +213,9 @@ Only after every repository decision has been resolved:
   `report --single --stage "reverse-engineering" --result completed`.
 - If any repo needs scanning, do not report a skip. Proceed to Steps 2-3 for
   only the full/focused scan repos; leave each reused repo's store unchanged.
-  The reuse rows exempt those repos while scanned repos still require both
-  links. On an isolated run, the link commands in `directive.pipeline.record`
-  carry `--single`.
+  The reuse rows exempt those repos while scanned repos still require each
+  link in `directive.pipeline.links`. On an isolated run, the link commands in
+  `directive.pipeline.record` carry `--single`.
 
 ### Step 2: Developer Code Scan
 
@@ -238,8 +240,9 @@ what was left out unopened. Include the repo's snapshot `paths`; the deeply
 analyzed result MUST stay within that set.
 
 For each repo selected for scanning, the developer scans `<repo>`'s codebase
-(the sibling dir `<workspace>/<repo>/`; for a single-repo intent this is the
-whole codebase) for:
+(its folder inside the workspace root, `<workspace>/<repo>/` unless `repos.json`
+or `repos.local.json` gives it another `path` from the workspace root; for a
+single-repo intent this is the whole codebase) for:
 - All packages, modules, and their purposes
 - Build systems, configuration, and dependency relationships
 - External and internal APIs (endpoints, contracts, methods)
@@ -303,7 +306,7 @@ contains `## Developer Code Scan Results`, `### Scan Coverage`, and
 Record it from the handoff this attempt wrote, at the path above, and never
 rename, move, or edit the handoff afterwards. Under Guard Policy strict, a
 rejection or resume cannot reuse an older file, and any change to the handoff
-means the developer and the architect run again.
+means every link in `directive.pipeline.links` runs again.
 
 ### Step 3: Architect Synthesis
 

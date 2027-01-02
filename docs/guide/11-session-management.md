@@ -50,7 +50,7 @@ flowchart TD
 
 <!-- Text fallback: bare /aidlc with state carries on like /aidlc --resume; you can ask to redo, jump, or start fresh at any time; without state it starts with a plan proposal. /aidlc --resume with state clears a park marker if needed and continues directly; without state it errors. /aidlc --resume --stage jumps to the named stage. -->
 
-Park from the command surface with `/aidlc park`; the engine names the park command and the conductor reports where it stopped. `/aidlc --resume` brings it back.
+Park from the command surface with `/aidlc park`; the engine names the park command and the conductor reports where it stopped. `/aidlc --resume` brings it back. Parking is also how you do something in the project without AI-DLC for a while, such as a bug fix that is not part of this work (see [`/aidlc park`](12-cli-commands.md#aidlc-park-park-the-workflow)).
 
 ### Redo, jump, or start fresh
 

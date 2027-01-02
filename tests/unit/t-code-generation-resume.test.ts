@@ -51,6 +51,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlin
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import {
+  addTeamRules,
   AIDLC_SRC,
   cleanupTestProject,
   cleanupWorktreeFixture,
@@ -643,6 +644,8 @@ describe("a fresh start for the steps", () => {
     // The first start in this attempt clears the previous build's ticks.
     dispatch(proj, brief(proj));
     expect(readFileSync(planPath(proj), "utf-8")).not.toContain("- [x]");
+    // Nothing of the revision is built yet: the brief picks no earlier build up.
+    expect(brief(proj)).not.toContain("## Progress");
     // The build ticks as it goes. Every later change it makes starts generation
     // again through the guard, and those ticks stay.
     tick(proj, UNIT, 1, 2);
@@ -1071,6 +1074,44 @@ describe("the pick-up says only what is certain", () => {
     });
     expect(next(proj).narration).toBe(`Picking up ${UNIT}'s code at step 3 of 9 (1-2 done).`);
   });
+
+  test("a one-step plan, code written and nothing marked", () => {
+    const proj = project();
+    startedBuildOf(proj, ["Step 1: wire up storage"]);
+    mkdirSync(join(proj, "src", "storage"), { recursive: true });
+    writeFileSync(join(proj, "src", "storage", "part1.ts"), "export const part1 = 1;\n", "utf-8");
+    expect(next(proj).narration).toBe(
+      `Picking up ${UNIT}'s code: the plan does not mark its only step done, checking what is built.`,
+    );
+  });
+
+  test("a one-step plan, ticked", () => {
+    const proj = project();
+    startedBuildOf(proj, ["Step 1: build part 1 in `src/part1.ts`"]);
+    writeFileSync(join(proj, "src", "part1.ts"), "export const part1 = 1;\n", "utf-8");
+    tickOnly(proj, 1);
+    expect(next(proj).narration).toBe(
+      `Picking up ${UNIT}'s code: the only step is done, checking its files.`,
+    );
+  });
+
+  test("a one-step plan, its files written and nothing ticked", () => {
+    const proj = project();
+    startedBuildOf(proj, ["Step 1: build part 1 in `src/part1.ts`"]);
+    writeFileSync(join(proj, "src", "part1.ts"), "export const part1 = 1;\n", "utf-8");
+    expect(next(proj).narration).toBe(
+      `Picking up ${UNIT}'s code: the only step wrote its files, checking them.`,
+    );
+  });
+
+  test("one step's files written", () => {
+    const proj = project();
+    interrupted(proj);
+    writeFileSync(join(proj, "src", "part1.ts"), "export const part1 = 1;\n", "utf-8");
+    expect(next(proj).narration).toBe(
+      `Picking up ${UNIT}'s code at step 2 of 9 (1 wrote its files).`,
+    );
+  });
 });
 
 // One owner for the count. The agent once counted the plan's "Step N" headings
@@ -1144,6 +1185,47 @@ describe("the start line and the pick-up line count the plan the same way", () =
     expect(build.narration).toBe(
       "Generating code for 9 plan steps. This may take several minutes depending on project complexity. " +
         "I'll show a summary when complete.",
+    );
+  });
+
+  test("one task ticked", () => {
+    const proj = project();
+    startedBuildOf(proj, [], groupedPlan(proj));
+    tickTasks(proj, 1);
+    expect(next(proj).narration).toBe(`Picking up ${UNIT}'s code at task 2 of 5, in Step 1 (task 1 done).`);
+  });
+
+  test("one task's files written", () => {
+    const proj = project();
+    startedBuildOf(proj, [], groupedPlan(proj));
+    writeFileSync(join(proj, "src", "part1.ts"), "export const part1 = 1;\n", "utf-8");
+    expect(next(proj).narration).toBe(
+      `Picking up ${UNIT}'s code at task 2 of 5, in Step 1 (task 1 wrote its files).`,
+    );
+  });
+
+  test("the start line with every task under one heading", () => {
+    const proj = project();
+    const singleHeadingPlan = "# Code Generation Plan\n\n## Summary\n\n- Builds: three parts\n- Touches: src/\n- Tests: 3 unit tests\n\n" +
+      [
+        "## Step 1: Fix the filter",
+        "- [ ] Task 1: change `src/part1.ts`",
+        "- [ ] Task 2: change `src/part2.ts`",
+        "- [ ] Task 3: test `src/part3.ts`",
+      ].join("\n") +
+      `\n\n${renderTestingContract(resolveTestingPosture(proj))}`;
+    mkdirSync(codeGenerationRecordDir(proj, UNIT), { recursive: true });
+    writeFileSync(planPath(proj), singleHeadingPlan, "utf-8");
+    writeFileSync(
+      join(codeGenerationRecordDir(proj, UNIT), "unit-test-instructions.md"),
+      "# Unit Test Instructions\n\nRun `bun test src/parts.test.ts`.\n",
+      "utf-8",
+    );
+    expect(next(proj).ask_type).toBe("plan-approval");
+    approve(proj);
+    expect(next(proj).narration).toBe(
+      `Generating ${UNIT}'s code for the 3 tasks in 1 plan step. This may take several minutes depending on ` +
+        "project complexity. I'll show a summary when complete.",
     );
   });
 });
@@ -1377,6 +1459,9 @@ describe("the developer is handed its plan as it starts", () => {
 
   test("a plan that changed after its approval, with the check on: the developer is told to write nothing", () => {
     const proj = project();
+    // The shipped rules and the line telling the developer to write nothing fit
+    // inline; a team's own rules take the start over the size.
+    addTeamRules(proj);
     approvedBuild(proj);
     writeFileSync(planPath(proj), readFileSync(planPath(proj), "utf-8").replace("Step 9:", "Step 9: and more,"), "utf-8");
     const context = startContext(proj);

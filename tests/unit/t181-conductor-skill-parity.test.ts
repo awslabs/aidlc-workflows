@@ -805,13 +805,15 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
   // with the stage table, off screen. The plan's own gaps reach the offer once,
   // in one line; the tables still come when asked.
   test("a stage the plan skips that a stage it keeps uses is said once on the offer", () => {
-    const line = "When the `summary` carries `skipped_inputs`";
+    const line = "When the `summary` carries `skipped_note`, say that line once, after the plan line.";
     const missing = skills.flatMap((rel) => {
       const composer = readFileSync(join(REPO_ROOT, rel.replace(/SKILL\.md$/, "composer.md")), "utf-8");
       return [
-        ...(composer.split(line).length === 2 ? [] : [`${rel}: the skipped_inputs line, once`]),
-        ...(composer.includes("Apart from the `skipped_inputs` line, the composer's stage-decision table")
+        ...(composer.split(line).length === 2 ? [] : [`${rel}: the plan check's skip line, once`]),
+        ...(composer.includes("Apart from the `skipped_note` line, the composer's stage-decision table")
           ? [] : [`${rel}: the tables stay on request apart from that line`]),
+        // The plan check writes the line, so nothing here says what its list holds.
+        ...(composer.includes("skipped_inputs") ? [`${rel}: no recipe for the skip line`] : []),
       ];
     });
     expect(missing).toEqual([]);
@@ -1310,8 +1312,8 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
   });
 
   // Step 2 is the one owner of how a brief gets the stage's rules, the
-  // `rules_held` case included: there the directive carries only the bundle's
-  // digest, so a paste order cannot be met. Every recipe that dispatches
+  // `rules_held` case included: there the directive carries the bundle's digest
+  // and at most some of its files, so a paste order cannot be met. Every recipe that dispatches
   // defers to step 2 instead of restating a paste order.
   test("step 2 owns brief rule delivery, rules_held included, and every dispatch recipe defers to it", () => {
     const citation = '`stage-protocol.md` § "For subagent stages" step 2';
@@ -1330,7 +1332,7 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       expect(step, path).toContain("`run-stage.rules_content`, or the accumulated `load-steering` parts");
       expect(step, path).toContain("Kiro CLI `resources`");
       expect(step, path).toContain(
-        "When `run-stage` carries `rules_held` instead of `rules_content`, the chat already holds the bundle and the directive does not repeat it: paste nothing for the rules and name `directive.stage_file` in the brief",
+        "When `run-stage` carries `rules_held`, the chat already holds the bundle, or all of it but the files `rules_held_note` names: paste nothing for the rules and name `directive.stage_file` in the brief",
       );
       expect(step, path).not.toMatch(/Paste the accumulated/);
     };
@@ -1367,6 +1369,8 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       // The authored module carries every binding; a shipped tree only its own.
       const ensemble = join(tree.protocols, "stage-protocol-ensemble.md");
       expectDefers(ensemble, section(ensemble, "- **`mode: subagent`**", "\n- **`mode: "));
+      // Said with no second trade running, the chain line told the person one followed.
+      expect(read(ensemble), ensemble).not.toContain("takes a look first, then the [next trade] builds on what comes back");
       const present = ensembleBindings.filter((name) => read(ensemble).includes(`\n### ${name}\n`));
       expect(present.length, ensemble).toBe(tree.label === "core" ? ensembleBindings.length : 1);
       for (const name of present) {
@@ -1872,7 +1876,11 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
     for (const rule of [
       'When a user leaves a choice to you ("up to you", "whatever you think is best", or "choose the recommended answers" for this stage), decide',
       "--on-instruction --message <id>`, with `<id>` the message of theirs that left it to you",
-      '**SAY:** "You left <the question> to me, so I chose <the choice>. Say if you want something else."',
+      "--details '<your choice>' --basis '<what each choice rests on>' --on-instruction --message <id>`",
+      '**SAY:** "You left <the question> to me, so I chose <the choice> (<its basis>). Say if you want something else."',
+      '**SAY:** "You left <Stage>\'s <N> questions to me, so I chose the recommended answers: <question: choice (basis); ...>. Say if you want any of them changed."',
+      "**A proposal shows its basis.** Each choice you make this way names what it rests on",
+      "When nothing the person or the project gave you supports it, the basis is the word **assumption**",
       '**SAY:** "Approvals are still yours: I\'ll stop at each stage for you to approve."',
       // "Do not ask me anything" beside the choice waives the summary confirmation
       // and the learnings step for the work; an isolated run reads only its own
@@ -1920,6 +1928,31 @@ describe("t181 per-harness conductor-SKILL freshness gate (P11 RESOLVE-2)", () =
       "Present questions as structured questions in batches, each with the trade its heading names in front of its text (Step 1; none when the heading has none;",
     ].filter((rule) => !protocol.includes(rule));
     expect(missing).toEqual([]);
+  });
+
+  test("Guide me logs recommendations per question, and seven annexes keep the recommended choice first with its mark", () => {
+    const protocol = readConductorSurface("core/aidlc-common/protocols/stage-protocol.md").replace(/\s+/g, " ");
+    expect(protocol).toContain("run one `log decision` for each question");
+    expect(protocol).toContain("add `--recommended-options` with positions within that question");
+    expect(protocol).toContain("once for the batch");
+    for (const rel of harnessQuestionAnnexes()) {
+      const annex = readConductorSurface(rel).replace(/\s+/g, " ");
+      expect(annex, rel).toContain('When a question has a recommended option, list it FIRST and append "(Recommended)" to its label');
+      // The Claude annex has no line on keeping the logged labels.
+      if (rel === "harness/claude/skills/aidlc/question-rendering.md") continue;
+      expect(annex, rel).toMatch(/keep the choice labels and order from `log decision`/);
+    }
+  });
+
+  test("on Claude Code no surface moves the recommendation off the label of the choice", () => {
+    // The hook reads the "(Recommended)" mark of the box label onto the reply row; a line that sends the
+    // recommendation to the description leaves that row with nothing to read when the box shows other words
+    // than were logged.
+    const claude = readConductorSurface("harness/claude/skills/aidlc/question-rendering.md").replace(/\s+/g, " ");
+    expect(claude).not.toMatch(/Explain any recommendation/);
+    const protocol = readConductorSurface("core/aidlc-common/protocols/stage-protocol.md").replace(/\s+/g, " ");
+    expect(protocol).not.toContain("in the option's description or beside its numbered line");
+    expect(protocol).not.toContain("Keep the choice label as logged");
   });
 
   test("a bare re-entry carries on: no surface offers the old resume menu", () => {

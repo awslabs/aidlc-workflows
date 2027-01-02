@@ -443,9 +443,9 @@ lists the commands AI-DLC's settings let run without asking:
 
  Claude Code'll be able to read, edit, and execute files here.
 
- ! This folder pre-approves 46 tool permissions in .claude/settings.json:
+ ! This folder pre-approves 47 tool permissions in .claude/settings.json:
    WebSearch, Edit(/**), Bash(aidlc engine *), Bash(aidlc doctor), Bash(aidlc doctor --verbose),
- Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 38 more
+ Bash(aidlc version), Bash(aidlc --doctor), Bash(aidlc --doctor --verbose), and 39 more
  These will apply without asking. Only proceed if you trust this configuration.
 
  > No, exit
@@ -496,7 +496,7 @@ length, and you pick one or type its name:
  Which plan would you like for the inventory REST API?
  > 1. classic (14 stages)
       V1-style ceremony through Inception and Construction - the implicit default.
-   2. feature (29 stages)
+   2. feature (30 stages)
       Full lifecycle for new features, practical depth.
    3. express (6 stages)
       Lightest run: requirements to deploy, no design pass, no reviewers.
@@ -614,9 +614,9 @@ to remove. R-03 is your call: one success measure is enough, or you may want to 
 accuracy. After you approve, the next step is Feasibility & Constraints.
 
 The review left 3 points open: R-01 (...), R-02 (...) and R-03 (The table carries a single,
-binary success metric ("at least one real...). If you just approve, I'll move on and leave them
-as they are: not fixed, and nothing decided about them. Or type your approval and add which ones
-I should fix, which you're fine living with, and which don't apply (and why).
+binary success metric ("at least one real...). If you just approve, I'll move on with them still
+open; if one comes up while I build, I may choose an answer myself. Or type your approval and add
+which ones I should fix, which you're fine living with, and which don't apply (and why).
 
  Approval
  Intent Capture & Framing complete. How would you like to proceed?

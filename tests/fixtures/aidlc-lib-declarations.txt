@@ -80,8 +80,6 @@ CONFIG_KEYS
 CONSTRUCTION_POLICY_CHECKPOINT
 CONSTRUCTION_STAFFING_ASK
 CREATION_RECEIPT_FILE
-CURRENT_FINGERPRINTS
-CURRENT_SESSION_FILE
 CeremonyKey
 CeremonyPolicy
 CeremonyResolution
@@ -138,8 +136,6 @@ GATE_WORDS_MAX_FILE_BYTES
 GATE_WORDS_MAX_MESSAGES
 GATE_WORDS_SPENT_BY
 GIT_BASH_TMP_WARNING
-GIT_OBJECT_ID_CASE_INSENSITIVE_RE
-GIT_OBJECT_ID_RE
 GIT_PLATFORM_ARGS
 GUARDS_OFF_FIELD
 GUARDS_ON_FIELD
@@ -160,7 +156,6 @@ GUARD_REMEDY_RECORD_WORK
 GUARD_REMEDY_WORDING_BY_OP
 GateReply
 GateWordsRecord
-GitObjectType
 GitPathModeIndex
 GitPathModeIndexCache
 GitSourceClaimValidationCache
@@ -245,7 +240,6 @@ LEGACY_SOURCE_REVIEW_DIR
 LEGACY_SUMMARY_AUTHORIZATION_DIR
 LEGACY_SUMMARY_CONFIRMATION_HASH_SCOPES
 LIVE_CLAIM_PAYLOADS
-LONE_INTENT_PREFIX
 LatestSensorResult
 LegacyReviewAppendixBinding
 MAIN_CHECKOUT_CHANGE_STAGE
@@ -260,7 +254,6 @@ NEXT_OWN_COMMAND_WORDS
 NON_REPO_WORKSPACE_DIRS
 NOT_ANSWERED_YET_STEP
 NO_CHECK_OFF_OFFER
-NO_PRIOR_INTENT
 NextFlagShape
 NextLineReading
 NextReviewStep
@@ -299,7 +292,6 @@ PROJECT_TYPE_ASK
 PROTECTED_RESPONSE_REPLIES_MAX
 PROTECTED_RESPONSE_WORDS_MAX_CHARS
 PackageJson
-PackedGitObjectLocation
 PairedReviewCompletion
 PendingReviewProgress
 PendingReviewRequestStatus
@@ -332,9 +324,7 @@ ProtectedQuestion
 ProtectedReply
 ProtectedResponse
 QUESTION_TURN_REPLY
-RAW_FINGERPRINTS
 READ_ONLY_FLAGS
-RECORD_INTENT_PREFIX
 REDO_REUSE_SOURCE
 REPOSITORY_ANALYSIS_MINUTES
 REPO_BASELINE_ADDITION_FIELD
@@ -397,7 +387,6 @@ SCOPE_CHANGE_STEP
 SCOPE_NAME
 SCOPE_NAME_RULE
 SELECTION_NOTICE_FOLLOW
-SESSION_INTENT_HANDOFF_TTL_MS
 SINGLE_RUN_REQUEST_DIR
 SINGLE_RUN_REQUEST_FIELD
 SKELETON_STANCES
@@ -440,7 +429,6 @@ ScopeDefinition
 ScopeGridForMapping
 ScopeMetadata
 SensorFixStage
-SessionIntentHandoff
 ShippedHarnessData
 ShownWriting
 SourceBaselineResult
@@ -497,7 +485,6 @@ UnitSourceManifest
 UnitSourceManifestWrite
 UnitSourceSnapshot
 UnitsRepoChange
-UnmetPlanInput
 UnsavedReason
 VERIFICATION_COMMAND_CHECKPOINT
 VerificationCommand
@@ -516,7 +503,6 @@ WorkspaceSourceState
 WorkspaceSourceWalk
 WorktreeReviewAttemptProjection
 _agents
-_errorEmitInProgress
 _harnessDir
 _legacyWorkspaceSourceFingerprintForTests
 _resetAgentsForTests
@@ -650,9 +636,6 @@ clearPlanApprovalLegacyWindowsForMarker
 clearPlanApprovalReceipt
 clearPlanApprovalViolation
 clearProjectTypeAsked
-clearSessionIntentHandoff
-clearSessionIntentSwitch
-clearSessionIntentUuid
 clearSessionPlanApprovalBypass
 clearSessionRebindOffer
 clearSourceFailure
@@ -713,12 +696,10 @@ countCheckboxes
 createIntent
 creationHeartbeat
 crossActiveDirectiveBoundary
-currentFingerprintForm
 currentGitPathMode
 currentGuardRecoveryAskMarker
 currentPipelineLinkReceipts
 currentPipelineReuseEvidence
-currentSessionPath
 currentStageSourceBaseline
 currentSwarmAttemptObligations
 currentSwarmSourceMergeChain
@@ -737,7 +718,6 @@ defaultScope
 defaultScopeResolution
 deriveHarnessDir
 developerHandoffPaths
-dictatedReviewNotice
 discardSubagentInflight
 discoverSiblingRepos
 dispatchStep
@@ -748,7 +728,6 @@ dropLegacyPoisonNamingFreshAuthority
 dropSessionSelectionNotice
 earlierBoundarySources
 earlierBoundaryWorkspaceSources
-editedReviewNotice
 effectivePlanAction
 effectiveSupportAgents
 effectiveSupportAgentsForProject
@@ -832,11 +811,6 @@ gateWordsSinceUnitReview
 generatedRunnerSkill
 gitAlternateEntry
 gitCommitSourceListing
-gitHeadOid
-gitObjectDirectories
-gitObjectTypeByOid
-gitOidFromRef
-gitRepositoryObjectIdLength
 gitSourceClaimHeadAndTree
 gitSourceClaimIgnored
 gitSourceClaimRepoCache
@@ -1064,7 +1038,6 @@ loadScopeMetadata
 loadScopeMetadataAll
 loadStageGraph
 loadStageGraphAll
-looseGitObjectType
 lowerFenceRemedy
 lowerFenceSentence
 mainCheckoutChangeAllowed
@@ -1123,9 +1096,7 @@ nextStageClaimSha256
 nextStageInvocation
 nextTokenKind
 noReviewerFinishedSinceReview
-noReviewerNotice
 normalizeGenerationPath
-normalizeGitObjectId
 normalizeGuardRecoveryText
 normalizeLegacyGuardRecovery
 normalizeManifestSourcePath
@@ -1142,7 +1113,6 @@ noteRepoScopeAsked
 noteSourceFailure
 noteUnitsReposAsked
 objectListField
-offeredChoiceLabel
 offeredGuardRemedy
 openDecisionBlock
 openDecisionMenu
@@ -1158,8 +1128,6 @@ outOfDateRecord
 owedJumpBack
 owedPipelineLinks
 ownShardRows
-packedGitObjectLocation
-packedGitObjectType
 pairedReviewCompletions
 pairedReviewRecordForCompletion
 parkedRefPrefix
@@ -1187,12 +1155,10 @@ parseMemoryHeadings
 parseParkedStampInstant
 parsePluginCommand
 parseReScope
-parseRecordIntentKey
 parseRefsList
 parseReviewRecordBytes
 parseSourceListing
 parseStageFrontmatter
-parseStateStageSuffixes
 parseTeamBoardArgs
 parseUnitSourceListing
 parseWorkspaceCommand
@@ -1280,7 +1246,6 @@ protectedResponseFields
 protectedResponsePath
 protectedTargetDigest
 questionFilesInDir
-rawFingerprintForm
 rawGitReadDetail
 readActiveAuditShardEvents
 readActiveDirectiveMarker
@@ -1293,7 +1258,6 @@ readApprovedPlanCopy
 readBaselineSourceSnapshot
 readClaimGenerations
 readCommittedUnitSourceManifest
-readCurrentSessionId
 readGateWords
 readGuardRefusalRecord
 readHeartbeats
@@ -1321,8 +1285,6 @@ readProtectedQuestion
 readProtectedResponse
 readRecordedSourceCheckouts
 readReviewRecord
-readSessionIntentHandoff
-readSessionIntentUuid
 readSessionRebindOffer
 readShippedHarnessData
 readSourceSnapshot
@@ -1351,10 +1313,8 @@ recordGuardStoodAside
 recordHookDrop
 recordHookTrace
 recordHostHookCall
-recordIntentKey
 recordPreWorkflowHeartbeat
 recordRelativeFileName
-recordSessionIntentSwitch
 recordSessionPlanApprovalBypass
 recordSessionPresenceBypass
 recordStateText
@@ -1384,7 +1344,6 @@ relativeMemoryPath
 relativeSpaceRecordPrefix
 relayAsTextBlock
 remedyInteraction
-rememberRawFingerprint
 removeField
 removeHookStatusFile
 removePlanApprovalRuntimeRecord
@@ -1496,7 +1455,6 @@ runtimeCompileReport
 runtimeCompileSelf
 runtimeCompileTool
 runtimeGraphPath
-runtimeSessionHint
 runtimeSessionSegment
 safeIntentRecordName
 sameArtifactIdentity
@@ -1515,7 +1473,6 @@ scopeCostSummary
 scopeDefinitionGuardPolicy
 scopeGridOnProject
 scopeGridPath
-scopeGridStages
 scopeGuardPolicyDefault
 scopeMappingPath
 scopePathCovered
@@ -1537,7 +1494,6 @@ sensorsReadDir
 serializeReviewRecord
 serializeSourceListing
 serializeUnitSourceListing
-sessionIntentHandoffPath
 sessionPlanApprovalBypassRecorded
 sessionPresenceBypassRecorded
 sessionRebindOfferPath
@@ -1597,7 +1553,6 @@ sourceListingEntry
 sourceListingFieldDecode
 sourceListingFieldEncode
 sourceListingSha256
-sourcePathExcludedSinceRecorded
 sourcePathIsExcluded
 sourcePathIsRegistered
 sourcePathKey
@@ -1615,8 +1570,6 @@ splitFlagShapedArguments
 splitKiroCommandArgs
 splitSlugList
 splitSourcePathKey
-stableFileSha256
-stableFileShas
 stageAddedBack
 stageDeclaresSummaryQuestions
 stageDir
@@ -1762,10 +1715,8 @@ unitsRepoChangeAcceptance
 unitsRepoChangeLine
 unitsRepoChangeQuestion
 unitsReposAskPassedOver
-unknownRuntimeSessionWarning
 unlistedRecordForQuestion
 unmergedRootSettingsNotices
-unmetProducerInPlan
 unrecordedKiroCliSteers
 unresolvedTeamGateRemedy
 unsavedOutputsMessage
@@ -1779,7 +1730,6 @@ usesStageLevelPerUnitArtifacts
 uuidv7
 validActiveDirectiveGuardRemedies
 validConstructionPolicyChange
-validGitRefName
 validPlanApprovalLegacyOfferCandidate
 validScopes
 validSourceSnapshotFingerprint
@@ -1794,7 +1744,6 @@ visibleHeading
 visibleHtmlHeading
 visibleQuestionId
 visibleSetextHeading
-waitAtErrorEmitSelectionBarrier
 walkSourceCheckouts
 walkWorkspaceSource
 warnOfflineClaimBoundaryOnce
@@ -1845,7 +1794,6 @@ writeApprovedPlanCopy
 writeBaselineSourceSnapshot
 writeBaselineSourceSnapshotUnderStages
 writeClaimGeneration
-writeCurrentSessionId
 writeEngineErrorRelay
 writeEngineFileNoFollow
 writeGuardAgentContext
@@ -1865,8 +1813,6 @@ writeProjectHookStatusFile
 writeProtectedResponse
 writeRecordFileNoFollow
 writeRecordedSourceCheckouts
-writeSessionIntentHandoff
-writeSessionIntentUuid
 writeSessionPidAncestry
 writeSessionPidEntry
 writeSessionPidRecord

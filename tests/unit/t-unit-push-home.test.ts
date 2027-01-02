@@ -90,7 +90,7 @@ describe("at the home", () => {
     sharePlan(home);
     const trace = join(tempDir("trace"), "trace2.json");
     for (let step = 0; step < 3; step++) {
-      const directive = next(home.dir, { ...ENV, GIT_TRACE2_EVENT: trace });
+      const directive = next(home.dir, { ...ENV, GIT_TRACE2_EVENT: trace }, [], ORCH, { lookAgain: false });
       expect(directive.unit, JSON.stringify(directive)).toBe("orders");
     }
     // One look at the records in the chat: one fetch of the work's records.
@@ -750,7 +750,7 @@ describe("at the home", () => {
     expect(run(UNIT, ["push"], alice).status).toBe(0);
     fetchRecords(home.dir);
     renameSync(hosts["checkout-api"], `${hosts["checkout-api"]}-gone`);
-    const step = next(home.dir);
+    const step = next(home.dir, ENV, [], ORCH, { lookAgain: false });
     expect(step.kind, JSON.stringify(step)).toBe("print");
     expect(String(step.narration)).toContain("- refunds, payments space: built by alice, checkout-api not merged yet, billing not merged yet (0 of 2 merged)");
     expect((step.change_notices ?? []) as string[], JSON.stringify(step)).toEqual([
@@ -1776,6 +1776,8 @@ describe("the lead's Build and Test with changes in the work's repos", () => {
     const billing = join(home.dir, "billing");
     git(billing, ["update-ref", "refs/remotes/origin/develop", "refs/remotes/origin/main"]);
     git(billing, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop"]);
+    // Shared again, so the plan names develop for billing: the branch its Units merge into.
+    expect(run(UNIT, ["share", "--plan"], home.dir).status).toBe(0);
     expect(notices(gateOpened(home.dir))).toContain(changed.replace("so main there does not have them",
       "so main in checkout-api and develop in billing do not have them"));
   });

@@ -38,6 +38,20 @@ export function reviewManifestForms(
   return { fingerprint, raw: raw === fingerprint ? null : raw, older: [...older] };
 }
 
+/**
+ * Whether the documents of a stage moved since a review: the fingerprint its row
+ * recorded against theirs now. Null where either is missing, which says nothing
+ * of a change. `todaysForm` (currentFingerprintForm) knows an older form only
+ * once this process has made today's, so it is asked here, with `now` in hand.
+ */
+export function sumMovedSince(
+  recorded: string | null,
+  now: string | null,
+  todaysForm: (recorded: string | null) => string | null,
+): boolean | null {
+  return recorded === null || now === null ? null : todaysForm(recorded) !== now;
+}
+
 // A committed text file's bytes as its identity: CRLF reads as LF, so a
 // checkout that turns line endings (Git for Windows' default) is no change to
 // the work. Only a file Git itself converts is read this way; one it takes as
@@ -100,4 +114,29 @@ export function recordedDigestMatches(path: string, recorded: string): boolean {
   const bytes = readFileSync(path);
   const digest = (data: Buffer): string => `sha256:${createHash("sha256").update(data).digest("hex")}`;
   return digest(committedTextBytes(bytes)) === recorded || digest(bytes) === recorded;
+}
+
+// Fingerprints this process computed both in an older form (the raw bytes, as
+// recorded before line endings were read as LF; in the first map only, a
+// review's reviewManifestForms) and as read now. Only content this process
+// read, or found unchanged since an earlier walk read it
+// (aidlc-source-file-record.ts), is here, so a recorded older value maps to
+// the current form of the same content and nothing else.
+export const RAW_FINGERPRINTS = new Map<string, string>();
+const CURRENT_FINGERPRINTS = new Map<string, string>();
+export function rememberRawFingerprint(raw: string, current: string): void {
+  if (raw === current) return;
+  RAW_FINGERPRINTS.set(raw, current);
+  CURRENT_FINGERPRINTS.set(current, raw);
+}
+// A recorded fingerprint in its current form: the value as recorded, or, when
+// it was taken over raw line endings of content read here, that content's
+// current fingerprint.
+export function currentFingerprintForm(value: string | null): string | null {
+  return value === null ? null : RAW_FINGERPRINTS.get(value) ?? value;
+}
+// The raw-bytes form of a current fingerprint this process computed, if it
+// differs.
+export function rawFingerprintForm(value: string | null): string | null {
+  return value === null ? null : CURRENT_FINGERPRINTS.get(value) ?? null;
 }

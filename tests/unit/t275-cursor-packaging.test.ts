@@ -233,7 +233,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
 
   test("5: persona files are native-subagent-safe - no model pins, no tier leak", () => {
     const agents = readdirSync(join(ENGINE, "agents")).filter((f) => f.endsWith("-agent.md"));
-    expect(agents.length).toBe(14);
+    expect(agents.length).toBe(15);
     for (const f of agents) {
       const raw = readFileSync(join(ENGINE, "agents", f), "utf-8");
       const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
@@ -314,7 +314,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       "bun .cursor/tools/aidlc-log.ts answers --stage x",
       // Turning a recorded check back on, in the one form the skills name.
       ...RECORDABLE_PROJECT_BYPASSES.map((name) => `bun .cursor/tools/aidlc.ts config flags --clear-bypass ${name} --yes`),
-    ].map(withCopyLaunchOptions)) {
+    ].map((command) => withCopyLaunchOptions(command))) {
       expect(cursorShellEffect(cli, command), command).toBe("allow");
     }
     // The verbs and the scripts behind them fall to Cursor's own prompt.
@@ -353,7 +353,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
       // A file whose name only starts with a tool script's.
       "bun .cursor/tools/aidlc-log.tsx answers --stage x",
       "bun .cursor/tools/aidlc-log.ts.bak answers --stage x",
-    ].map(withCopyLaunchOptions).concat([
+    ].map((command) => withCopyLaunchOptions(command)).concat([
       // A launch without the copy install's two options, or with another
       // config file, would load a bunfig.toml the allow entry cannot see.
       "bun .cursor/tools/aidlc.ts engine orchestrate next",
@@ -792,7 +792,7 @@ describe("t275 dist/cursor packaging parity + shell shape", () => {
         readFileSync(join(project, ".cursor", "rules", "aidlc.mdc"), "utf-8"),
       ).toContain("aidlc/.aidlc-engine/active-memory/org.md");
       expect(readFileSync(join(project, "aidlc", ".aidlc-engine", "active-memory", "org.md"), "utf-8"))
-        .toStartWith("<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md.");
+        .toStartWith("<!-- AI-DLC keeps this copy in step with aidlc/spaces/team-b/memory/org.md: ");
       expect(
         readFileSync(join(project, ".cursor", "rules", "aidlc-onboarding.mdc"), "utf-8"),
       ).toContain("aidlc/spaces/<space>/memory/");

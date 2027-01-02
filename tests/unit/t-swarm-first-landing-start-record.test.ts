@@ -180,6 +180,39 @@ function landsAndCompletes(pd: string, between?: () => void): Run[] {
   return [...runs, approved, shown, done];
 }
 
+// The project is past the size it can be read to, now as when the stage started.
+describe("the plans of Units built side by side, in a project that cannot all be read", () => {
+  const next = (pd: string): string => runCheckpointTool(pd, "tools/aidlc-orchestrate.ts", ["next", "--project-dir", pd], undefined,
+    { ...ISOLATED_GIT_ENV, AIDLC_UNATTENDED: "0", AIDLC_TEST_SOURCE_MAX_ENTRIES: "40" }).out;
+  /** Both plans approved, and a folder that takes the project past the size. */
+  function tooLarge(): string {
+    const pd = fixture(UNITS, CHECK, false, null, "strict");
+    seedBoltDagBatches(pd, [UNITS]);
+    mkdirSync(join(pd, "data"), { recursive: true });
+    for (let at = 0; at < 60; at++) writeFileSync(join(pd, "data", `${at}.bin`), "x\n");
+    return pd;
+  }
+  const FIRST = "One thing first: I couldn't take a snapshot of your project before Code Generation started, so before I merge the first Unit " +
+    "I'll have to ask you to restart Code Generation";
+
+  test("strict: the first merge will stop, and they hear so before they decide to build", () => {
+    const pd = tooLarge();
+    const before = next(pd);
+    expect(before).toContain("Most of what it met is in data (60 files)");
+    expect(before).not.toContain("One thing first");
+    unbindable(pd);
+    expect(next(pd)).toContain(`${FIRST}, or to go ahead without that check. If you want it built anyway`);
+  });
+
+  test("a strict their team set: going ahead without the check is no way of theirs, and is not offered", () => {
+    const pd = tooLarge();
+    unbindable(pd);
+    const org = join(pd, "aidlc", "spaces", "default", "memory", "org.md");
+    writeFileSync(org, readFileSync(org, "utf-8").replace("## Guard Policy\n", "## Guard Policy\n\nMode: strict\n"));
+    expect(next(pd)).toContain(`${FIRST}. If you want it built anyway`);
+  });
+});
+
 describe("the record of what the stage started from is not on this machine", () => {
   for (const policy of ["strict", "off"]) {
     test(`${policy}: the first Unit lands with one line, the next with none, and the stage completes`, () => {

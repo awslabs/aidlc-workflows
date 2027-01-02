@@ -3,8 +3,10 @@
 // Every `next` used to send the stage's whole rule bundle, so a long
 // Construction run filled the chat with copies of the same memory files. The
 // engine now sends a short `rules_held` pointer instead, but only where the
-// chat provably holds that exact text, and the full text everywhere else. What
-// counts as proof was measured live on each tool:
+// chat provably holds that exact text, and the full text everywhere else. Where
+// the proof covers only some files of the bundle (Claude Code, Kiro IDE), a step
+// carries the text of the others beside the pointer (#4778). What counts as
+// proof was measured live on each tool:
 //
 //   - Kiro CLI (agent `resources` glob) and opencode (`instructions` glob) put
 //     the memory files in context on every request: an edit is seen at once and
@@ -18,7 +20,8 @@
 //     helper's start (includeHoldsRules).
 //   - Claude Code (the `.claude/rules/aidlc.md` @-import) loads them at startup,
 //     resume, clear, compact and fork, but not after a mid-chat edit, and it can
-//     clear old tool results with no hook. The proof is that each file of the
+//     clear old tool results with no hook, so a file edited mid-chat goes out
+//     with every step until the next load. The proof is that a file of the
 //     step's rules still has the hash the session start recorded for this chat.
 //     A resume may also carry older copies of a file edited since the chat's
 //     last load, so that file proves nothing; after a fork none does. An agent
@@ -35,7 +38,7 @@
 //     and reloads; a mid-chat edit is never read (live on 1.2.4). AI-DLC writes
 //     the memory text into that file (aidlc-includes.ts). The proof is that the
 //     chat's session start found the file as the memory files made it then and
-//     did not rewrite it, that each file of the step's rules is as it was then,
+//     did not rewrite it, that a file of the step's rules is as it was then,
 //     and that the file on disk is the memory text now (a helper Kiro starts now
 //     reads it). Kiro IDE gives the agent's shell no chat id, so which chat ran
 //     a command is known only from the process tree, where the latest chat to
@@ -58,7 +61,9 @@ import { CHAT_NAMING_HOSTS } from "./aidlc-record-core.ts";
 import {
   ACTIVE_MEMORY_DIR,
   activeMemoryCopyDrift,
+  agentRulesUnder,
   EARLIER_ACTIVE_MEMORY_DIR,
+  installedAgentRules,
   KIRO_IDE_STEERING,
   kiroIdeSteering,
 } from "./aidlc-includes.ts";
@@ -86,9 +91,19 @@ type LoadRecord = {
   transcript?: string;
 };
 
-/** The sentence a pointer step carries beside `rules_held`. */
-export const RULES_HELD_NOTE =
-  "This step's rules are the AI-DLC memory text already in your context; apply them to every file you write in this step.";
+/**
+ * The sentence a pointer step carries beside `rules_held`. `sent` names the
+ * files whose text the step still carries, because the chat holds an older copy
+ * of them or none.
+ */
+export function rulesHeldNote(sent: string[]): string {
+  if (sent.length === 0) {
+    return "This step's rules are the AI-DLC memory text already in your context; apply them to every file you write in this step.";
+  }
+  return `This step's rules are the AI-DLC memory text already in your context, except ${sent.join(", ")}: use the text sent with this step for ${
+    sent.length === 1 ? "that file, not an older copy of it" : "those files, not an older copy of them"
+  }. Apply all of these rules to every file you write in this step.`;
+}
 
 // What this chat's steps were handed. `last` is the bundle the last step named
 // (in full or by pointer): a step whose bundle differs gets the full text once,
@@ -168,16 +183,25 @@ function sha256File(path: string): string {
   }
 }
 
-function fileHashes(projectDir: string, rels: string[]): Record<string, string> {
-  return Object.fromEntries(rels.map((rel) => [rel, sha256File(join(projectDir, rel))]));
+// A rule path's hash. AI-DLC's own rules are a section of the stage protocol,
+// held by a chat as the text they had, so theirs is the section's text.
+function ruleHash(projectDir: string, rel: string): string {
+  const rules = agentRulesUnder(projectDir, rel);
+  return rules === null ? sha256File(join(projectDir, rel)) : sha256Text(rules.text);
 }
 
-// Each file of a step's rules is as the chat loaded it. The other files the
-// host loaded (another phase's file, a template that carries no rule) do not
-// decide what this step needs.
-function filesUnchanged(projectDir: string, files: Record<string, string> | undefined, paths: string[]): boolean {
-  return files !== undefined &&
-    paths.every((path) => Object.hasOwn(files, path) && files[path] === sha256File(join(projectDir, path)));
+function fileHashes(projectDir: string, rels: string[]): Record<string, string> {
+  return Object.fromEntries(rels.map((rel) => [rel, ruleHash(projectDir, rel)]));
+}
+
+// The files of a step's rules that are as the chat loaded them. A hash recorded
+// empty (a file that could not be read at the load) never counts. The other
+// files the host loaded (another phase's file, a template that carries no rule)
+// do not decide what this step needs.
+function filesUnchanged(projectDir: string, files: Record<string, string> | undefined, paths: string[]): string[] {
+  return files === undefined ? [] : paths.filter((path) =>
+    Object.hasOwn(files, path) && files[path] !== "" && files[path] === ruleHash(projectDir, path)
+  );
 }
 
 // AI-DLC's own records are plain JSON; the team's opencode.jsonc may hold
@@ -209,7 +233,10 @@ function memoryFileFor(rel: string, space: string): string {
 // The memory files the Claude @-import stub names, as project-relative paths.
 // The stub lives at .claude/rules/aidlc.md and imports each file of the copy
 // by a path relative to itself; the copy was made the memory files of `space`
-// before this is read.
+// before this is read. A copy of org.md that is as the files make it now starts
+// with AI-DLC's own rules, so they are imported too; an import of org.md itself
+// holds it without them. A copy the session start could not write is left out:
+// what the chat read there is not the memory file.
 function claudeImportedFiles(projectDir: string, harnessDir: string, space: string): string[] {
   const stub = join(projectDir, harnessDir, "rules", "aidlc.md");
   let text: string;
@@ -218,12 +245,23 @@ function claudeImportedFiles(projectDir: string, harnessDir: string, space: stri
   } catch {
     return [];
   }
+  const drift = new Map<string, string[]>();
+  const behind = (copy: string): string[] => {
+    const known = drift.get(copy) ?? activeMemoryCopyDrift(projectDir, space, copy.slice(0, -1));
+    drift.set(copy, known);
+    return known;
+  };
   const files: string[] = [];
   for (const line of text.split(/\r?\n/)) {
     const match = /^@(\S+\.md)\s*$/.exec(line.trim());
     if (!match) continue;
     const rel = toPosix(relative(projectDir, resolve(dirname(stub), match[1])));
-    if (!rel.startsWith("..")) files.push(memoryFileFor(rel, space));
+    if (rel.startsWith("..")) continue;
+    const copy = [COPY_DIR_REL, EARLIER_COPY_DIR_REL].find((dir) => rel.startsWith(dir));
+    if (copy !== undefined && behind(copy).includes(rel.slice(copy.length))) continue;
+    files.push(memoryFileFor(rel, space));
+    const rules = copy !== undefined && rel === `${copy}org.md` ? installedAgentRules(projectDir) : null;
+    if (rules !== null) files.push(rules.rel);
   }
   return files;
 }
@@ -356,7 +394,7 @@ function hostRunsThisChat(harness: string, sessionId: string): boolean {
       return env.KIRO_SESSION_ID === sessionId;
     case "kiro-ide":
       // Kiro CLI v3 names the chat; Kiro IDE's shell has no chat id, so
-      // chatHoldsRules checks every open turn instead.
+      // rulesHeldByChat checks every open turn instead.
       return env.KIRO_SESSION_ID ? env.KIRO_SESSION_ID === sessionId : true;
     case "opencode":
       return env.OPENCODE === "1";
@@ -404,12 +442,13 @@ export function noteKiroIdeTurn(projectDir: string, sessionId: string | undefine
   }
 }
 
-// Kiro IDE: whether this chat has an open turn and every other chat with an
-// open turn holds the files of `paths` as they are now too, so whichever of
-// them ran the command holds them.
-function openTurnsHold(projectDir: string, sid: string, space: string, paths: string[]): boolean {
+// Kiro IDE: the files of `paths` that every other chat with an open turn holds
+// as they are now too, so whichever of them ran the command holds them. None
+// when this chat has no open turn.
+function heldByOpenTurns(projectDir: string, sid: string, space: string, paths: string[]): string[] {
   const now = Date.now();
   let own = false;
+  let held = paths;
   for (const name of readdirSync(sessionsDir(projectDir))) {
     if (!name.endsWith(".turn-open")) continue;
     const other = name.slice(0, -".turn-open".length);
@@ -421,17 +460,18 @@ function openTurnsHold(projectDir: string, sid: string, space: string, paths: st
     const record = readJson<LoadRecord>(loadRecordPath(projectDir, other));
     if (
       record?.v !== 1 || record.harness !== "kiro-ide" || record.refresh !== "at-start" ||
-      record.stale === true || record.space !== space || !filesUnchanged(projectDir, record.files, paths)
+      record.stale === true || record.space !== space
     ) {
-      return false;
+      return [];
     }
+    held = filesUnchanged(projectDir, record.files, held);
   }
-  return own;
+  return own ? held : [];
 }
 
 /**
  * Remember what a run-stage just handed this chat: the bundle it named, and
- * whether it carried the full text (`held` false).
+ * whether the chat held all of it (`held` false when it carried any text).
  */
 export function noteRulesDelivered(
   projectDir: string,
@@ -609,12 +649,17 @@ function includeCovers(projectDir: string, record: LoadRecord, space: string, pa
   if (dir === "" || dir === EARLIER_COPY_DIR_REL) return false;
   const memory = memoryDirRel(space);
   if (dir === COPY_DIR_REL) {
+    // AI-DLC's own rules are in the copy of org.md, which starts with them.
     const behind = new Set(activeMemoryCopyDrift(projectDir, space));
+    const orgCopied = sha256File(join(projectDir, `${memory}org.md`)) !== "" && !behind.has("org.md");
     return paths.every((path) =>
-      path.startsWith(memory) && path.endsWith(".md") &&
-      sha256File(join(projectDir, path)) !== "" && !behind.has(path.slice(memory.length))
+      agentRulesUnder(projectDir, path) !== null
+        ? orgCopied
+        : path.startsWith(memory) && path.endsWith(".md") &&
+          sha256File(join(projectDir, path)) !== "" && !behind.has(path.slice(memory.length))
     );
   }
+  // An include of the memory files themselves holds org.md without AI-DLC's own rules.
   return paths.every((path) => path.startsWith(dir) && path.endsWith(".md"));
 }
 
@@ -623,7 +668,7 @@ function includeCovers(projectDir: string, record: LoadRecord, space: string, pa
  * started, puts the exact text of `paths` into every request that chat sends
  * now (Kiro CLI, opencode), and on opencode into a helper's it starts too. The
  * stage-rules hook reads it before it adds the rules to an opencode helper's
- * start; chatHoldsRules adds what the chat itself was handed.
+ * start; rulesHeldByChat adds what the chat itself was handed.
  */
 export function includeHoldsRules(
   projectDir: string,
@@ -643,8 +688,7 @@ export function includeHoldsRules(
 }
 
 // The files of `paths` a Claude Code chat's last load holds as they are now:
-// a current at-load record of that chat, each file's sha256 unchanged since. A
-// hash recorded empty (a file that could not be read at the load) never counts.
+// a current at-load record of that chat, each file's sha256 unchanged since.
 function heldAsLoaded(projectDir: string, record: LoadRecord | null, space: string, paths: string[]): string[] {
   if (
     record?.v !== 1 || record.harness !== "claude" || record.harness !== runtimeHarnessName(projectDir) ||
@@ -652,10 +696,7 @@ function heldAsLoaded(projectDir: string, record: LoadRecord | null, space: stri
   ) {
     return [];
   }
-  const files = record.files ?? {};
-  return paths.filter((path) =>
-    Object.hasOwn(files, path) && files[path] !== "" && files[path] === sha256File(join(projectDir, path))
-  );
+  return filesUnchanged(projectDir, record.files, paths);
 }
 
 /**
@@ -680,50 +721,53 @@ export function rulesHeldAsLoaded(
 }
 
 /**
- * True only when the chat this command runs in provably holds the exact text
- * of `paths` (the stage's bundle, `bundle` its digest) right now.
+ * The files of `paths` (the stage's bundle, `bundle` its digest) whose exact
+ * text the chat this command runs in provably holds right now. All or none on a
+ * tool whose proof is for the bundle as a whole (Kiro CLI, opencode, Codex).
  */
-export function chatHoldsRules(
+export function rulesHeldByChat(
   projectDir: string,
   sessionId: string | undefined,
   space: string,
   paths: string[],
   bundle: string,
-): boolean {
+): string[] {
   try {
     const sid = validSessionId(sessionId);
-    if (sid === null || paths.length === 0) return false;
+    if (sid === null || paths.length === 0) return [];
     const harness = runtimeHarnessName(projectDir);
-    if (!hostRunsThisChat(harness, sid)) return false;
+    if (!hostRunsThisChat(harness, sid)) return [];
     const record = readJson<LoadRecord>(loadRecordPath(projectDir, sid));
-    if (record?.v !== 1 || record.harness !== harness || record.space !== space) return false;
+    if (record?.v !== 1 || record.harness !== harness || record.space !== space) return [];
     const delivered = readDelivery(projectDir, sid);
     // The chat's first step, or the rules changed since its last step: the
     // text once, so the rules are in front of the agent (live on Kiro IDE, an
     // agent in a new chat once ignored a team rule its steering held).
-    if (delivered === null || delivered.last !== bundle) return false;
+    if (delivered === null || delivered.last !== bundle) return [];
     if (record.refresh === "at-start") {
-      if (record.stale === true || !record.steering || !filesUnchanged(projectDir, record.files, paths)) return false;
+      if (record.stale === true || !record.steering) return [];
       // A helper Kiro starts now reads the file on disk: it carries these files
       // as they are now.
       const { text, inlined } = kiroIdeSteering(projectDir, space);
-      if (!paths.every((path) => inlined.includes(path))) return false;
-      if (sha256File(join(projectDir, KIRO_IDE_STEERING)) !== sha256Text(text)) return false;
-      return process.env.KIRO_SESSION_ID ? true : openTurnsHold(projectDir, sid, space, paths);
+      if (!paths.every((path) => inlined.includes(path))) return [];
+      if (sha256File(join(projectDir, KIRO_IDE_STEERING)) !== sha256Text(text)) return [];
+      const held = filesUnchanged(projectDir, record.files, paths);
+      return process.env.KIRO_SESSION_ID ? held : heldByOpenTurns(projectDir, sid, space, held);
     }
-    if (record.refresh === "per-request") return includeCovers(projectDir, record, space, paths);
-    if (record.refresh === "at-load") return heldAsLoaded(projectDir, record, space, paths).length === paths.length;
+    if (record.refresh === "per-request") return includeCovers(projectDir, record, space, paths) ? paths : [];
+    if (record.refresh === "at-load") return heldAsLoaded(projectDir, record, space, paths);
     if (harness === "codex") {
       const full = delivered?.full;
-      if (full === undefined || full.bundle !== bundle || !record.transcript) return false;
-      if (!existsSync(record.transcript)) return false;
+      if (full === undefined || full.bundle !== bundle || !record.transcript) return [];
+      if (!existsSync(record.transcript)) return [];
       const since = rolloutHolds(record.transcript, bundle);
       const deliveredAt = Date.parse(full.at);
-      return since?.holds === true && Number.isFinite(deliveredAt) &&
+      const holds = since?.holds === true && Number.isFinite(deliveredAt) &&
         (since.compacted === null || since.compacted < deliveredAt);
+      return holds ? paths : [];
     }
-    return false;
+    return [];
   } catch {
-    return false;
+    return [];
   }
 }

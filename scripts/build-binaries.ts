@@ -503,7 +503,7 @@ function harnessRuntimeGate(
     sensors.status === 0 &&
       sensors.stdout.includes("required-sections") &&
       runners.status === 0 &&
-      runners.stdout.includes("30 runners") &&
+      runners.stdout.includes("31 runners") &&
       !runtimeCrash(output),
     {
       expected: `${distribution} packaged sensors and generated runners resolve`,
@@ -2447,10 +2447,14 @@ function buildTarget(target: TargetConfig): TargetResult {
   // in the person's project, so a repository they clone could otherwise set any
   // name the engine reads, or run its own code inside it. Its environment is the
   // host tool's; the project's files stay the project's.
+  // --splitting keeps each lazy import() of the dispatcher in a chunk of its own.
+  // In one bundle every start parses the whole engine, `--version` and a hook with
+  // nothing to do included.
   const args = [
     "build",
     ENTRY,
     "--compile",
+    "--splitting",
     "--no-compile-autoload-dotenv",
     "--no-compile-autoload-bunfig",
     "--outfile",

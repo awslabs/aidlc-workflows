@@ -279,10 +279,13 @@ more line, the count first:
 - Adds: <how many data-model elements no requirement asks for, then their names>; see Assumptions
 ```
 
+The question shows the `Touches` line whole, or only the plan's path where a
+question box is too small for it. It cuts every other Summary line at 200
+characters.
+
 When the Unit implements `UX` experience decisions, the Summary gets one more
 line, the count first, then in words the few decisions that shape the screens
-most, each with its ID. The question cuts a Summary line at 200 characters, so
-keep it under that:
+most, each with its ID. Keep it under 200 characters:
 
 ```
 - Experience: <7 decisions, among them one-page sign-in (UX1.1.1) and a failed save keeps what you typed (UX1.1.2)>
@@ -311,10 +314,11 @@ When both files from Step 2 are written, run `next`:
   choice (`--details 'Request Changes: <what they asked>'`, single-quoted); when
   their reply only picked Request Changes, ask what should change before you
   record it. When they approved and asked for a change ("approve,
-  but add a test for the empty cart"), make that change in the plan first (once
+  but add a test for the empty cart"), make that change in the plan (once
   they have replied, its plan and test instructions are open to you; code
-  waits), then record "Approve Plan": the approval covers the plan as it stands
-  then. When they also asked to stop for now, add `--park`. A question gets an
+  waits), then run `next`. When they also asked to stop for now, add `--park`;
+  after a change to the plan, which records no answer, run `{{INVOKE}} engine
+  orchestrate park --person-asked` in place of `next`. A question gets an
   answer, and their next reply decides; ask only when their intent is genuinely
   unclear. Then run `next`.
   When the person says they answered in the file, in whatever words they use
@@ -400,9 +404,10 @@ Turning it back on (`config set plan-approval on --message <id>`) is fine whenev
 
 #### When the workspace source cannot be read
 
-If `next` returns an error saying the workspace source cannot be bound, show it
-to the person. The fix is its first remedy: repair the source boundary it names
-(`{{INVOKE}} doctor` names the path; run it yourself), then run `next`. Only when the person asks you to build it
+If `next` returns an error saying that the project's files cannot be checked, show it
+to the person. The fix is to mend what it names (`{{INVOKE}} doctor` names the path; run it yourself). Where it offers
+to leave a folder or a file out, do it only when they say that it is not their code, with
+`{{INVOKE}} engine source leave-out <folder> --message <id>`; then run `next`. Only when the person asks you to build it
 anyway, in their reply to that error (never suggest it), record the break glass: this is the one
 case where you write the approval record yourself. Print the tags (use
 `--stage-level` instead of `--unit` for zero-Unit work):

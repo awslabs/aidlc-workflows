@@ -43,7 +43,7 @@ my-project/
 │   └── spaces/
 │       ├── default/              ★ the only space most people ever see
 │       │   ├── memory/           THE METHOD — how this team works (committed)
-│       │   │   ├── org.md          framework defaults
+│       │   │   ├── org.md          your organization's defaults
 │       │   │   ├── team.md         your team's practices  (adds to org)
 │       │   │   ├── project.md      project-specific practices (adds to org and team)
 │       │   │   ├── phases/         phase-scoped rules
@@ -276,8 +276,8 @@ Codex CLI, Kiro CLI (V2) and opencode, that work's checks (Plan Approval during 
 Generation, the review freeze) hold the chat from its first AI-DLC step there
 (`/aidlc`, an answer, a review you ask for, a setting you change), so a chat you opened in the same
 folder for something else runs your requests as in a folder with no workflow. On
-Cursor, GitHub Copilot and Kiro (Kiro IDE, or Kiro CLI started with `kiro-cli --v3`), a command cannot tell AI-DLC
-which chat it runs in, so there the checks hold the chat from the start. A worktree
+Cursor, GitHub Copilot and Kiro (Kiro IDE, or Kiro CLI started with `kiro-cli --v3`), the checks hold the chat
+from the start. A worktree
 AI-DLC made for the work, or a Unit claimed on this machine, holds the chat from
 the start on every host.
 
@@ -324,6 +324,14 @@ identity at all (your own terminal) keeps following the cursor.
 Once identity is known, an explicit space or intent selector wins, followed by
 that session's binding, then the shared `active-space` and `active-intent`
 cursors with the existing lone-intent and empty-workspace fallbacks.
+
+A fresh clone has no `active-space` cursor yet. When its default space holds no
+work and exactly one other space does (finished and archived work count), AI-DLC
+works in that space, and the first chat writes the cursor. New work you start
+there goes into that space, and so does a Unit you take there, which then follows
+that space's rules as its own. It is the same when the work in that space is
+finished or archived; no question then names the space before your new work goes
+there.
 
 For headless automation, set `AIDLC_SESSION_OVERRIDE` on the harness process,
 not on individual tool commands. Every spawned tool then inherits the same
@@ -513,7 +521,11 @@ The record of the work lives once, in `aidlc/`, not once per repo, so a change
 that touches both repos has one set of requirements and one audit trail. A
 command run from inside one of those repos, or from any folder of the workspace
 that is not set up itself, works on the workspace's `aidlc/` too, so nothing of
-AI-DLC's is written into the repo's files. In team work, AI-DLC also keeps who
+AI-DLC's is written into the repo's files. Once the workspace has an intent,
+`aidlc doctor` run in a repo that neither `repos.json` nor any intent's repos
+names yet says the workspace is above it and does not list it, and offers both
+ways: work from the workspace if the repo is part of it, or run `aidlc config`
+in the repo if it is a project of its own. In team work, AI-DLC also keeps who
 took each Unit, and the shared plan, on a code repository's remote, as git refs
 of its own beside the branches (or as branches, where the host refuses such
 refs); see [what AI-DLC keeps in a code repo](workshop-mode.md#teams-on-github-flow).
@@ -650,7 +662,11 @@ and one git tracks moves when you say yes to committing the update
 - An `org` key, which releases before 2.12 used to clone a repo with no `url`
   from `git@github.com:<org>/<name>.git`, is read and ignored.
 - `branch` selects the checkout for a new clone and is an advisory expectation
-  for a repo already on disk; omit it to use the repo's own default.
+  for a repo already on disk; omit it to use the repo's own default. A Unit
+  starts from, and is merged back into, the branch your team named for its
+  repo, else the repo's default branch
+  ([Teams across repos](workshop-mode.md#teams-across-repos)); this `branch`
+  stands in for that only when the lead has no clone of the repo.
 - A repo name is the name of one folder, with the characters a discovered folder
   may have (above).
 

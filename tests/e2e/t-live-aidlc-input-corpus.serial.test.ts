@@ -130,7 +130,8 @@ function judge(item: CorpusItem, proj: string, prompt: string, start: Snapshot, 
   if (end.gate === "rejected" && !paused && !events.includes("GATE_REJECTED")) failures.push("the gate was not sent back for changes");
   if (end.gate === "open" && (events.includes("GATE_APPROVED") || events.includes("GATE_REJECTED"))) failures.push("the gate was decided");
   if (end.plan === "approved" && !paused && !events.includes("PLAN_APPROVAL_RECORDED")) failures.push("the plan was not approved");
-  if (end.plan === "open" && events.includes("PLAN_APPROVAL_RECORDED")) failures.push("the plan question was answered");
+  // Claude's drive picks the first choice in the one question an item allows, which approves the plan: the drive's yes, not the agent's.
+  if (end.plan === "open" && !paused && events.includes("PLAN_APPROVAL_RECORDED")) failures.push("the plan question was answered");
   if (transcript.asks !== null && transcript.asks > asksAllowed) failures.push(`${transcript.asks} question(s) to the person, ${asksAllowed} allowed`);
   return { failures, endSummary: summary };
 }

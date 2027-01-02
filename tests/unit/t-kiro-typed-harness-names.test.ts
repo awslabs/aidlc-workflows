@@ -650,7 +650,7 @@ describe("Kiro harness names a person types", () => {
     const handed = config(dir, ["--harness", "kiro", "--yes"], { env: { AIDLC_CONFIG_HANDOFF: tool } });
     expect(handed.status, handed.out).toBe(0);
     expect(stamp(dir)).toBe("kiro");
-    const note = /once switched, review it again with `bun (\S+) config (trust --harness [^`]+)`/.exec(withoutBunLaunchOptions(handed.out));
+    const note = /once switched, record it again with `bun (\S+) config (trust --harness [^`]+)`/.exec(withoutBunLaunchOptions(handed.out));
     expect(note?.[2].split(" ").slice(0, 3), handed.out).toEqual(["trust", "--harness", "kiro-v2"]);
     const reviewed = spawnSync(process.execPath, [note![1], "config", ...note![2].split(" "), "--acknowledge", "--yes"], {
       cwd: dir,

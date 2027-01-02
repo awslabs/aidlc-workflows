@@ -497,7 +497,7 @@ describe("documentation parity derives current behavior from authored implementa
       const page = read("docs", "guide", "harnesses", "kiro.md");
       expect(page.indexOf(heading), `kiro.md has the heading ${heading}`).toBeGreaterThan(-1);
       const rest = page.slice(page.indexOf(heading) + heading.length);
-      // The next heading; the blocks' shell comments start with a single "# ".
+      // The next heading, of level 2 to 6, ends the section; no block in it holds a comment.
       const end = rest.search(/\n#{2,6} /);
       const section = end === -1 ? rest : rest.slice(0, end);
       const blocks = [...section.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1].trim());
@@ -510,13 +510,13 @@ describe("documentation parity derives current behavior from authored implementa
   }
 
   test("documented agent roster matches agent files and reviewer frontmatter", () => {
-    expect(agentNames.length).toBe(14);
+    expect(agentNames.length).toBe(15);
     expect(domainNames.length).toBe(11);
-    expect(reviewerNames.length).toBe(2);
+    expect(reviewerNames.length).toBe(3);
     expect(composerNames.length).toBe(1);
 
     const index = read("docs", "reference", "agents", "README.md");
-    const roster = sliceBetween(index, "## The 14 Agents", "## Shared Configuration");
+    const roster = sliceBetween(index, "## The 15 Agents", "## Shared Configuration");
     expect(agentTokens(roster)).toEqual(agentNames);
 
     for (const doc of [

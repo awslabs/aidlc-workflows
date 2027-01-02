@@ -58,6 +58,7 @@ import {
   offerText,
   ORCH,
   personsChat,
+  personsNext,
   type PlanHome,
   planFrom,
   planRefOf,
@@ -1544,6 +1545,75 @@ describe("a person's own worktree of the checkout that leads the work", () => {
     expect(planMadeElsewhere(session)).toBe(false);
     // A restored attempt made from that worktree sits in its own .aidlc/.
     expect(planMadeElsewhere(made(join(session, ".aidlc", "restored", "bolt-reporting-1"), false))).toBe(true);
+  });
+});
+
+// The lead's work built by teams, all of it in a named space with a project rule
+// of its own, and none in default: a teammate's clone opens in that space, as it
+// opens in default when the lead works there.
+describe("a clone of a lead whose work is in a named space", () => {
+  function teammateOfNamedSpace(space: string): string {
+    const hosts = { "checkout-api": codeHost("checkout-api"), billing: codeHost("billing"), "checkout-web": codeHost("checkout-web") };
+    const home = makeHome({ repos: hosts });
+    expect(run(STATE, ["set-unit-ownership", "team"], home.dir).status).toBe(0);
+    asLeadsOwnCheckout(home.dir);
+    const spaces = join(home.dir, "aidlc", "spaces");
+    mkdirSync(join(spaces, space));
+    renameSync(join(spaces, "default", "intents"), join(spaces, space, "intents"));
+    cpSync(join(spaces, "default", "memory"), join(spaces, space, "memory"), { recursive: true });
+    writeFileSync(join(spaces, space, "memory", "project.md"), "# Project overrides\n\n## Mandated\n\n- Every endpoint logs its caller.\n");
+    writeFileSync(join(home.dir, "aidlc", "active-space"), `${space}\n`);
+    commitAll(home.dir, "teams");
+    git(home.dir, ["push", "-q", "origin", "main"]);
+    const shared = run(UNIT, ["share", "--plan"], home.dir);
+    expect(shared.status, shared.out).toBe(0);
+    const clone = cloneOf(home.remote, "alice");
+    for (const [name, host] of Object.entries(hosts)) cloneCode(host, clone, name, "alice");
+    return clone;
+  }
+
+  test("status and the board at a terminal, before the clone's first chat, read the lead's work there", () => {
+    const alice = teammateOfNamedSpace("shop");
+    const before = git(alice, ["status", "--porcelain"]);
+
+    const status = run(UTILITY, ["status"], alice);
+    expect(status.status, status.out).toBe(0);
+    expect(status.stdout).toStartWith("AI-DLC Workflow Status");
+    expect(status.stdout).toContain("Status:         Waiting on the Units below");
+    const board = run(ORCH, ["team-board"], alice);
+    expect(board.status, board.out).toBe(0);
+    expect(board.stdout).toStartWith("Units of fixture:\n- refunds, open: waiting for someone to take it\n");
+    expect(status.stdout).toContain(board.stdout.trim());
+    // No space chosen, no chat bound, nothing git sees changed; the look keeps only
+    // its own ignored note of when it fetched the claims, as in the default space.
+    expect(existsSync(join(alice, "aidlc", "active-space"))).toBe(false);
+    expect(readdirSync(join(alice, "aidlc", ".aidlc-engine", "sessions"))).toEqual(["claims-fetched.json"]);
+    expect(git(alice, ["status", "--porcelain"])).toBe(before);
+  });
+
+  test("a chat there is offered the Units as in the lead's own space, and a take builds in it", () => {
+    const alice = teammateOfNamedSpace("shop");
+    const session = "01995100-0000-7000-8000-000000003606";
+    const started = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "session-start"], {
+      cwd: alice, encoding: "utf-8", env: { ...ENV, CLAUDE_PROJECT_DIR: alice, AIDLC_PROJECT_DIR: alice },
+      input: JSON.stringify({ hook_event_name: "SessionStart", source: "startup", session_id: session }),
+    });
+    expect(started.status, started.stderr).toBe(0);
+    const chat = personsChat(session);
+
+    const ask = personsNext(alice, chat, session);
+
+    expect(ask.ask_type, JSON.stringify(ask)).toBe("unit-take");
+    const choices = ask.choices as Array<{ label: string; command: string; detail?: string }>;
+    expect(choices.map((choice) => [choice.label, choice.detail])).toEqual([
+      ["Start refunds", "Nobody has taken it yet."],
+      ["Start checkout-ui", "Nobody has taken it yet."],
+    ]);
+    const words = /aidlc-unit\.ts (.*)$/.exec(choices[0].command)![1].match(/'[^']*'|\S+/g)!.map((word) => word.replace(/^'|'$/g, ""));
+    const took = run(UNIT, words, alice, chat);
+    expect(took.status, took.out).toBe(0);
+    expect(took.json).toMatchObject({ taken: true, unit: "refunds", team: "shop", space: "shop" });
+    expect(existsSync(join(buildDir(alice, "shop", "refunds"), "aidlc-state.md"))).toBe(true);
   });
 });
 

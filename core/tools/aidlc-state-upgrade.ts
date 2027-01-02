@@ -15,7 +15,7 @@ import { existsSync, lstatSync, readFileSync, renameSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { appendAuditEntryUnlocked } from "./aidlc-audit.ts";
 import { compareVersions, parseVersion, VERSION_ID } from "./aidlc-channel.ts";
-import { findStageBySlug, nextInScopeStage, runningWorkflows, setOrInsertField, workflowDisplayName } from "./aidlc-lib.ts";
+import { findStageBySlug, nextInScopeStage, readApplicableTeamUnitScopeStamp, runningWorkflows, setOrInsertField, workflowDisplayName } from "./aidlc-lib.ts";
 import { activeSpace, isReadOnlyEngineProbe, withAuditLock, writeFileAtomic } from "./aidlc-locks.ts";
 import { activeIntent, auditBlockField, getField, readAuditShardEvents, setField, stateFilePath, writeStateFile } from "./aidlc-record-core.ts";
 import { packageManagerForExecutable } from "./aidlc-install-paths.ts";
@@ -32,6 +32,7 @@ import {
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import { parseBoltDag } from "./aidlc-unit-dag.ts";
 import { HOME_LOCATION_FIELD } from "./aidlc-unit-teams.ts";
+import { parkedWhereItStands } from "./aidlc-testing-posture.ts";
 
 // -----------------------------------------------------------------------------
 // State-schema-version classification (shared by runtime + doctor)
@@ -118,6 +119,17 @@ export function classifyStateVersion(stateContent: string): StateVersionClassifi
       "and cannot be advanced safely. Finish this workflow on the prior shell. " +
       `Run \`${entrySkillInvocation()} --doctor\` for the full diagnosis.`,
   };
+}
+
+// Whether a plain `next` here answers the park: the work is parked where it
+// stands, at a State Version this build reads (any other is answered first),
+// and no Unit scope stamp routes this checkout's own Unit instead. The park
+// branch of routeNext reads it, and so does the Stop hook, which on a turn end
+// it settles asks the engine nothing. It sits here and not beside
+// parkedWhereItStands so the plan-approval guard loads no module for it.
+export function parkAnswersPlainNext(projectDir: string, stateContent: string): boolean {
+  return parkedWhereItStands(stateContent) && classifyStateVersion(stateContent).kind === "ok" &&
+    readApplicableTeamUnitScopeStamp(projectDir, stateContent) === null;
 }
 
 // The home recorded on a piece of work, and with it the version an older

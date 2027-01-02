@@ -1,9 +1,9 @@
 # Adding an Agent
 
 An agent is the *who* of the framework — a persona with a domain, a tool
-allowlist, and a tier. The 14 shipped agents comprise 11 domain experts
+allowlist, and a tier. The 15 shipped agents comprise 11 domain experts
 covering product, design, delivery, architecture, AWS platform, compliance,
-DevSecOps, development, quality, pipeline-deploy, and operations; two
+DevSecOps, development, quality, pipeline-deploy, and operations; three
 review-only agents; and the adaptive-workflows composer. When your team needs
 a domain the framework doesn't cover (a data-governance reviewer or a mobile
 specialist, say), you add a persona by dropping a single Markdown file into
@@ -180,7 +180,7 @@ Mirroring the reference recipe, here is the workflow end to end.
    (persona-prose-only) on Codex CLI, Cursor, GitHub Copilot, and both Kiro
    surfaces, which expose no per-agent cap key (the Codex TOML emit rewrites
    the persona's frontmatter citation, and the kiro agent JSONs never receive
-   the key - their schema fail-closes on unknown fields); the two review-only
+   the key - their schema fail-closes on unknown fields); the three review-only
    agents ship it today (see the reviewer personas' `## Turn Budget` section
    for the pairing convention).
    Write the body to match the shipped files' structure (Core Responsibilities,

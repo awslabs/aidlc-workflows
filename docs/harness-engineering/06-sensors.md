@@ -94,7 +94,7 @@ Six manifests ship under `.claude/sensors/`, each prefixed `aidlc-`:
 | `aidlc-claim-sources.md` | Gate | Every Intent Capture claim carries a resolvable source tag; registered description, scope, and memory values match authoritative inputs; retained assumptions exactly match explicit human confirmation |
 | `aidlc-required-sections.md` | Gate | The output carries the `##` headings of its template, when a team template applies (hand-authored, or shipped by a plugin — the team's own file wins); with no template nothing is required. A failure says in one sentence what is missing |
 | `aidlc-upstream-coverage.md` | Gate | The stage's deliverables (evaluated as a set) reference each upstream artifact the stage declares it requires (`required: true`) or marks `cited: true`, by slug, wikilink, or the producing stage's directory path |
-| `aidlc-traceability.md` | Gate: `**/{traceability.json,interaction-spec.md}` | Validates stable upstream IDs, statuses, deterministic targets, and derived business-rule orphans; on Refined Mockups' `interaction-spec.md`, that each `UX` ID names a story `stories.md` has |
+| `aidlc-traceability.md` | Gate: `**/{traceability.json,interaction-spec.md}` | Validates stable upstream IDs, statuses, deterministic targets, and derived business-rule orphans; on Refined Mockups' `interaction-spec.md`, that each `UX` ID names a story `stories.md` has, or is app-wide |
 | `aidlc-linter.md` | Write: `.ts` / `.js` | Wraps your configured linter (ESLint by default) |
 | `aidlc-type-check.md` | Write: `.ts` / `.tsx` | Wraps your configured type-checker (`tsc` by default) |
 
@@ -337,7 +337,7 @@ existing declared deliverable and dispatches only matching files; omitting
 code-quality sensors set it to code globs (`aidlc-linter.md` uses
 `**/*.{ts,js}`; `aidlc-type-check.md` uses `**/*.{ts,tsx}`) so they fire only on
 code writes and stay quiet on prose; the document-shape sensors scope to the
-artifact tree so they fire on any markdown artifact a stage writes.
+artifact tree so they check a stage's deliverables there at its gate.
 Decide the file shape your check is meaningful for, and write the narrowest glob
 that covers it. An empty `matches: ""` is rejected at parse time. A write-fired
 sensor must name the shape; a gate-fired sensor may omit the field to accept

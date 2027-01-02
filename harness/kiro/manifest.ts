@@ -28,6 +28,7 @@ const PERSONA_AGENTS = [
   "aidlc-developer-agent",
   "aidlc-product-lead-agent",
   "aidlc-architecture-reviewer-agent",
+  "aidlc-code-reviewer-agent",
   "aidlc-composer-agent",
   "aidlc-product-agent",
   "aidlc-design-agent",
@@ -207,6 +208,8 @@ const manifest: HarnessManifest = {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/.
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
+          // The variant 2.12.0 shipped, before the onboarding named a Unit's own diary.
+          "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
         ],
       },
     },
@@ -242,6 +245,7 @@ const manifest: HarnessManifest = {
     { src: "agents/aidlc-developer-agent.json", dst: "agents/aidlc-developer-agent.json" },
     { src: "agents/aidlc-product-lead-agent.json", dst: "agents/aidlc-product-lead-agent.json" },
     { src: "agents/aidlc-architecture-reviewer-agent.json", dst: "agents/aidlc-architecture-reviewer-agent.json" },
+    { src: "agents/aidlc-code-reviewer-agent.json", dst: "agents/aidlc-code-reviewer-agent.json" },
     { src: "agents/aidlc-composer-agent.json", dst: "agents/aidlc-composer-agent.json" },
     // Ensemble collaborator configs (2.5.0 roster closure): lean read+shell
     // delegation targets so any stage can flip to an ensemble topology here.

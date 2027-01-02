@@ -96,9 +96,10 @@ aidlc/spaces/<space>/knowledge/   # empty at bootstrap; create the subdirs you n
 
 Team knowledge files are curated reference material. DocumentKB is the companion
 catalog for documents the team already owns: vision documents, PRDs,
-requirements briefs, policies, contracts, PDFs, Word and Excel files, HTML pages,
-Markdown, CSV, and plain text. AI-DLC reads Word and Excel files and HTML pages
-itself (a workbook's every sheet, as a table; a page's text, without its markup),
+requirements briefs, policies, contracts, PDFs, Word, Excel and PowerPoint files, HTML
+pages, Markdown, CSV, and plain text. AI-DLC reads Word, Excel and PowerPoint files
+and HTML pages itself (a workbook's every sheet, as a table; a deck's every slide,
+with its speaker notes; a page's text, without its markup),
 and a PDF with `pdftotext` where it is installed, or with
 its own reader where it is not (see Reading PDFs below). See
 [Starting from an existing document](02-your-first-workflow.md#starting-from-an-existing-document)
@@ -170,8 +171,8 @@ asked. A document you name when you start the work is filed for that work;
 `knowledge dissociate <id> --intent` makes it the whole space's again.
 
 A file in `documents/` that is not in the knowledge base yet, or is in it with
-no text it can read (a type it has no reader for, such as an old `.xls` or a slide
-deck, or a scanned page), is named by AI-DLC in one line when work starts
+no text it can read (a type it has no reader for, such as an old `.xls` or
+`.ppt`, or a scanned page), is named by AI-DLC in one line when work starts
 or goes on, with what to do for each kind: add it with `sync`, or save a text
 copy (`.md`, `.txt` or `.csv`) beside it with the same name, then `sync`. Text
 is read as UTF-8 only: a `.txt` or `.csv` in another encoding (Excel's plain
@@ -197,9 +198,8 @@ itself with nothing to install (`show --json` names that reader
 `builtin-pdf`); install pdftotext later and the next `sync` reads those PDFs again
 with it. AI-DLC's own reader has known limits where pdftotext does better:
 words in Thai, Hindi and other scripts whose letters combine can come out with
-spaces inside them, and a PDF encrypted with AES-256, or an older one whose text
-is compressed the LZW or RunLength way, is not opened (`extraction_failed`, with
-the reason). Neither reader gets text from a scanned PDF (there is no
+spaces inside them, and a PDF encrypted with AES-256 is not opened
+(`extraction_failed`, with the reason). Neither reader gets text from a scanned PDF (there is no
 OCR) or from one that needs a password to open.
 
 Recovery is intentionally limited. If only `documentkb/index.json` is lost,
@@ -319,7 +319,7 @@ Error responses follow:
 |-------|-------|
 | Editing `.claude/agents/aidlc-architect-agent.md` | Add a file under `aidlc/spaces/<space>/knowledge/aidlc-architect-agent/` |
 | Editing `.claude/knowledge/aidlc-architect-agent/architecture-guide.md` | Add a file under `aidlc/spaces/<space>/knowledge/aidlc-architect-agent/` |
-| Putting everything in `knowledge/aidlc-shared/` | Use agent-specific directories unless the standard truly applies to all 14 agents |
+| Putting everything in `knowledge/aidlc-shared/` | Use agent-specific directories unless the standard truly applies to all 15 agents |
 | One large `company-standards.md` covering API, auth, data, and logging | Split into `api-gateway-standards.md`, `auth-standards.md`, etc. |
 
 ---

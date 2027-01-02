@@ -1,4 +1,4 @@
-// covers: file:agents/aidlc-architect-agent.md, file:agents/aidlc-architecture-reviewer-agent.md, file:agents/aidlc-aws-platform-agent.md, file:agents/aidlc-compliance-agent.md, file:agents/aidlc-composer-agent.md, file:agents/aidlc-delivery-agent.md, file:agents/aidlc-design-agent.md, file:agents/aidlc-developer-agent.md, file:agents/aidlc-devsecops-agent.md, file:agents/aidlc-operations-agent.md, file:agents/aidlc-pipeline-deploy-agent.md, file:agents/aidlc-product-agent.md, file:agents/aidlc-product-lead-agent.md, file:agents/aidlc-quality-agent.md (t216 projected model+effort contract)
+// covers: file:agents/aidlc-architect-agent.md, file:agents/aidlc-architecture-reviewer-agent.md, file:agents/aidlc-aws-platform-agent.md, file:agents/aidlc-code-reviewer-agent.md, file:agents/aidlc-compliance-agent.md, file:agents/aidlc-composer-agent.md, file:agents/aidlc-delivery-agent.md, file:agents/aidlc-design-agent.md, file:agents/aidlc-developer-agent.md, file:agents/aidlc-devsecops-agent.md, file:agents/aidlc-operations-agent.md, file:agents/aidlc-pipeline-deploy-agent.md, file:agents/aidlc-product-agent.md, file:agents/aidlc-product-lead-agent.md, file:agents/aidlc-quality-agent.md (t216 projected model+effort contract)
 //
 // t216 - shipped Claude agent model + effort frontmatter PROJECTION contract.
 //
@@ -41,6 +41,7 @@ const AGENTS = [
   "architect",
   "architecture-reviewer",
   "aws-platform",
+  "code-reviewer",
   "compliance",
   "composer",
   "delivery",
@@ -63,6 +64,7 @@ const EXPECTED: Record<Agent, { model: "inherit" | "sonnet"; effort: "medium" | 
   architect: { model: "inherit", effort: null },
   "architecture-reviewer": { model: "sonnet", effort: "medium" },
   "aws-platform": { model: "inherit", effort: null },
+  "code-reviewer": { model: "sonnet", effort: "medium" },
   compliance: { model: "inherit", effort: null },
   composer: { model: "inherit", effort: null },
   delivery: { model: "inherit", effort: null },
@@ -91,7 +93,7 @@ function keyValues(fm: string, key: string): string[] {
 }
 
 describe("t216 complete Claude agent tier-projection contract", () => {
-  test("shipped Claude roster is exactly the expected 14 agent files", () => {
+  test("shipped Claude roster is exactly the expected 15 agent files", () => {
     const shipped = readdirSync(AGENTS_DIR)
       .filter((name) => name.endsWith("-agent.md"))
       .sort();

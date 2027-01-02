@@ -1,11 +1,12 @@
-// covers: function:hookStandsOutside, function:hookOutsideGate, function:enterHookWorkflow, function:selectedRecordIsFinished, function:isolatedRunIsOpen, hook:aidlc-record-human-turn, hook:aidlc-plan-approval-guard, hook:aidlc-session-end, hook:aidlc-session-start
+// covers: function:hookStandsOutside, function:hookOutsideGate, function:enterHookWorkflow, function:selectedRecordIsFinished, function:isolatedRunIsOpen, hook:aidlc-record-human-turn, hook:aidlc-plan-approval-guard, hook:aidlc-session-end, hook:aidlc-session-start, subcommand:aidlc-utility:doctor
 //
 // A conversation that finished its work stays on that record, and a later
 // prompt is not part of it: the hooks that ask whether the conversation has
 // joined the work leave the finished record alone. Asking after it (status),
 // retiring it (archive), and bringing it back (unarchive) still do what the
-// person asked. A stage the person runs on its own there (`--single`) is live
-// work until it completes: its replies count, as on running work.
+// person asked, and doctor gives its report there with no rows of its own in
+// the finished record. A stage the person runs on its own there (`--single`)
+// is live work until it completes: its replies count, as on running work.
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -253,6 +254,57 @@ describe("finished work is not joined for a later prompt", () => {
     );
   }
 
+  test.each(["Running", "Completed", "Archived"] as const)(
+    "doctor records its own rows only while the selected work is running (%s)",
+    (status) => {
+      const { record, statePath } = seed(status);
+      // Doctor writes its rows only into an audit that exists.
+      appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj, record, "default");
+      const before = readAllAuditShards(proj, record, "default");
+      const stateBefore = readFileSync(statePath, "utf-8");
+      const doctor = util(["doctor", "--json"]);
+      const checks = (JSON.parse(doctor.stdout) as { data: { checks: Array<{ label: string }> } }).data.checks;
+      expect(checks.some((check) => check.label.startsWith("Paired sensor coverage")), doctor.stderr).toBe(true);
+      const after = readAllAuditShards(proj, record, "default");
+      if (status === "Running") {
+        expect(after).toContain("**Event**: GUARDRAIL_LOADED");
+        expect(after).toContain("**Event**: HEALTH_CHECKED");
+      } else {
+        expect(after).toBe(before);
+      }
+      expect(readFileSync(statePath, "utf-8")).toBe(stateBefore);
+    },
+  );
+
+  test.each(["Running", "Completed"] as const)(
+    "doctor follows the session's %s work when the shared cursor names another record",
+    (status) => {
+      const { record, statePath } = seed(status);
+      const other = createIntent(proj, "another piece of work", "default", "feature");
+      writeFileSync(
+        join(proj, "aidlc", "spaces", "default", "intents", other.dirName, "aidlc-state.md"),
+        readFileSync(statePath, "utf-8").replace(
+          `- **Status**: ${status}`,
+          `- **Status**: ${status === "Running" ? "Completed" : "Running"}`,
+        ),
+      );
+      setActiveIntentCursor(proj, other.dirName, "default");
+      appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj, record, "default");
+      appendAuditEntry("WORKFLOW_STARTED", { Scope: "feature" }, proj, other.dirName, "default");
+      const before = readAllAuditShards(proj, record, "default");
+      const otherBefore = readAllAuditShards(proj, other.dirName, "default");
+      const doctor = util(["doctor"]);
+      expect(doctor.stdout, doctor.stderr).toContain("AI-DLC doctor");
+      const after = readAllAuditShards(proj, record, "default");
+      if (status === "Running") {
+        expect(after).toContain("**Event**: HEALTH_CHECKED");
+      } else {
+        expect(after).toBe(before);
+      }
+      expect(readAllAuditShards(proj, other.dirName, "default")).toBe(otherBefore);
+    },
+  );
+
   test("status, archive, and unarchive still reach a completed record", () => {
     const { record, statePath } = seed("Completed");
     const status = util(["status"]);
@@ -333,6 +385,14 @@ describe("a stage run on its own on finished work is live until it completes", (
       expect(readAllAuditShards(proj, record, "default")).toContain(`**Event**: ${hook.event}`);
     });
   }
+
+  test("doctor records its own rows while the run is open on Completed work", () => {
+    const { record } = seed("Completed");
+    isolated(record, "STAGE_STARTED");
+    const doctor = util(["doctor"]);
+    expect(doctor.stdout, doctor.stderr).toContain("AI-DLC doctor");
+    expect(readAllAuditShards(proj, record, "default")).toContain("**Event**: HEALTH_CHECKED");
+  });
 
   test("a run open on another record does not make this finished one live", () => {
     const { record } = seed("Completed");

@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, isReadOnlyCommand, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceHoldingTheWork, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -58,14 +58,43 @@ export function readActiveIntentCursor(projectDir: string, space?: string): stri
   } catch {
     const main = mainCheckoutOfWorktree(projectDir);
     if (main === null) return null;
+    // A swarm Unit's worktree has no cursor of its own; the main checkout's can
+    // be moved to other work, or removed, by another chat while the Unit is
+    // built (#1274), so the Unit's own work comes first.
+    const unit = swarmUnitWorktreeRecord(projectDir, main, sp);
     try {
-      raw = readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
+      raw = unit ?? readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
     } catch {
       return null;
     }
   }
   if (raw.length > 0 && existsSync(join(dir, raw, "aidlc-state.md"))) return raw;
   return null;
+}
+
+// The record a swarm Unit's worktree was made for, read from the worktree
+// metadata `aidlc worktree create` wrote, when it names a record in `space`
+// and this folder is the Bolt worktree it names under `main`. Anything else,
+// an unreadable file included, is null: the caller falls back to the main
+// checkout's cursor. delegatedWorktreeIntent owns the full provenance check.
+function swarmUnitWorktreeRecord(projectDir: string, main: string, space: string): string | null {
+  const text = boundedGitMetadataText(join(projectDir, ".aidlc", "worktree-meta.json"), 64 * 1024);
+  if (text === null) return null;
+  let meta: Record<string, unknown>;
+  try {
+    meta = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(meta) || typeof meta.swarmUnit !== "string" || typeof meta.boltSlug !== "string" ||
+    typeof meta.intentRecord !== "string") return null;
+  const prefix = `aidlc/spaces/${space}/intents/`;
+  const name = meta.intentRecord.startsWith(prefix) ? meta.intentRecord.slice(prefix.length) : "";
+  if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) return null;
+  const expected = typeof meta.intentId8 === "string" && BOLT_INTENT_ID8_REGEX.test(meta.intentId8)
+    ? worktreePath(main, meta.intentId8, meta.boltSlug)
+    : meta.intentId8 === undefined ? legacyWorktreePath(main, meta.boltSlug) : null;
+  return expected !== null && canonicalPathKey(expected) === canonicalPathKey(projectDir) ? name : null;
 }
 
 // The active intent's RECORD directory NAME (`<slug>-<id8>`) for a space, or
@@ -131,6 +160,40 @@ export function resolveRecordDir(
 export function docsRoot(projectDir: string, intent?: string, space?: string): string {
   const resolved = resolveRecordDir(projectDir, intent, space);
   return resolved.dir ?? spaceRecordRoot(projectDir, resolved.space);
+}
+
+// Contribution-file evidence is owed only by the contribution-producing
+// topologies (subagent hub-and-spoke, mob mesh) AND only when the stage
+// actually has collaborators this run. Callers pass a node whose
+// `support_agents` is already the effective list (collaborators switch
+// applied), so an empty list, a lead-only run, owes nothing. Equivalent to
+// the historical "mob always, subagent-with-supports" form for the authored
+// graph (every authored mob has supports), but correct when the switch empties
+// the list. Pipeline owes link receipts, not contribution files, so it is out.
+export function requiresEnsembleEvidence(node: { mode?: string; support_agents?: readonly string[] }): boolean {
+  return (node.mode === "mob" || node.mode === "subagent") &&
+    (node.support_agents ?? []).length > 0;
+}
+
+// Where a stage's collaborators each write their note, `<agent>.md`.
+export function collaboratorNotesDir(recordDir: string, phase: string, slug: string): string {
+  return join(recordDir, phase, slug, "contributions");
+}
+
+export function collaboratorNotePath(notesDir: string, agent: string): string {
+  return join(notesDir, `${agent}.md`);
+}
+
+// At an open gate only (supportAgentsAtOpenGate): the gate of a stage that owes
+// notes opened with one of every declared collaborator or, for a lead that worked
+// alone, with none. With some of them there this cannot say, and answers no.
+export function notesSayLeadAlone(
+  projectDir: string,
+  stage: { slug: string; phase?: string; mode?: string; support_agents?: readonly string[] },
+): boolean {
+  if (!stage.phase || !requiresEnsembleEvidence(stage)) return false;
+  const notes = collaboratorNotesDir(docsRoot(projectDir), stage.phase, stage.slug);
+  return !(stage.support_agents ?? []).some((agent) => existsSync(collaboratorNotePath(notes, agent)));
 }
 
 // All record-local framework state lives here. Review audit references retain
@@ -470,6 +533,17 @@ export function listIntents(
   }
   return infos;
 }
+
+// The one other space whose work `target` names, by record dir or slug, when
+// `space` has no such work: what `intent <name>` switches to from a chat in
+// another space. Null when `space` has it, and with none or several others.
+export function otherSpaceWithWork(projectDir: string, target: string, space: string): string | null {
+  const has = (name: string): boolean =>
+    listIntents(projectDir, name, null).some((intent) => intent.dirName !== null && (intent.dirName === target || intent.slug === target));
+  if (has(space)) return null;
+  const others = listSpaces(projectDir).filter(({ name }) => name !== space && has(name));
+  return others.length === 1 ? others[0].name : null;
+}
 //
 // A conversation (one Claude Code `session_id`) works ONE intent at a time, but
 // the active-intent CURSOR is per-user, durable, and shared across sessions — so
@@ -569,9 +643,11 @@ export interface SessionBinding {
   source?: SessionBindingSource;
 }
 
+export const SESSION_BINDING_SUFFIX = ".binding.json";
+
 function sessionBindingPath(projectDir: string, sessionId: string): string {
   const recordPath = sessionRecordPath(projectDir, sessionId);
-  return recordPath ? `${recordPath}.binding.json` : "";
+  return recordPath ? `${recordPath}${SESSION_BINDING_SUFFIX}` : "";
 }
 
 // A record directory a session can select and keep: one path segment on this
@@ -652,6 +728,265 @@ export function writeSessionBinding(
       space, intent, boundAt: isoTimestamp(), ...(source ? { source } : {}),
     };
     writeFileSync(path, `${JSON.stringify(binding)}\n`, "utf-8");
+  } catch {
+    /* per-user runtime state; best-effort */
+  }
+}
+
+// Read the intent UUID this conversation last stamped, or null. Best-effort.
+export function readSessionIntentUuid(projectDir: string, sessionId: string): string | null {
+  const path = sessionRecordPath(projectDir, sessionId);
+  if (!path) return null;
+  try {
+    const raw = readFileSync(path, "utf-8").trim();
+    return raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+// Stamp the intent UUID this conversation is working into its session record.
+// Best-effort (per-user runtime state; a write failure degrades to "no offer on
+// the next resume", never breaks the hook). A blank uuid clears nothing — the
+// caller only stamps when an intent actually resolves.
+export function writeSessionIntentUuid(projectDir: string, sessionId: string, uuid: string): void {
+  const path = sessionRecordPath(projectDir, sessionId);
+  if (!path || !uuid) return;
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+    writeFileSync(path, `${uuid}\n`, "utf-8");
+  } catch {
+    /* per-user runtime state; best-effort */
+  }
+}
+
+// Clear a conversation's intent stamp when it deliberately continues on a
+// UUID-less legacy/orphan record. Without this, the old UUID keeps winning
+// usage ownership even though the live cursor no longer resolves to that
+// workflow.
+export function clearSessionIntentUuid(projectDir: string, sessionId: string): void {
+  const path = sessionRecordPath(projectDir, sessionId);
+  if (!path) return;
+  try {
+    unlinkSync(path);
+  } catch {
+    /* absent/unwritable per-user runtime state; best-effort */
+  }
+}
+
+export const SESSION_INTENT_HANDOFF_TTL_MS = 5 * 60 * 1000;
+
+export interface SessionIntentHandoff {
+  fromIntentUuid: string;
+  toIntentUuid: string;
+  issuedAtMs: number;
+  /** Set by `/aidlc intent` and `/aidlc space`; a creation receipt has none. */
+  via?: "switch";
+}
+
+// The `from` of a switch out of a session with no intent stamp, such as an
+// empty space or a fresh chat that picked no intent yet. It still crosses a
+// boundary, and no intent has this UUID, so nothing settles against it.
+export const NO_PRIOR_INTENT = "none";
+
+// The `to` of a switch into a space whose lone record the session only
+// selects (no stamp). No stamp ever equals it, so the Stop hook never ends a
+// turn on it, and a switch back to the turn's origin still cancels the chain.
+export const LONE_INTENT_PREFIX = "lone:";
+
+// The `to` of a switch onto a record with no intents.json row (hand-made,
+// migrated, or a damaged registry), which has no UUID to name it: the exact
+// space and record the session now selects. The Stop hook ends a selection
+// turn on it only when the session selects that record and carries no stamp.
+export const RECORD_INTENT_PREFIX = "record:";
+
+export function recordIntentKey(space: string, dirName: string): string {
+  return `${RECORD_INTENT_PREFIX}${space}/${dirName}`;
+}
+
+export function parseRecordIntentKey(key: string): { space: string; dirName: string } | null {
+  if (!key.startsWith(RECORD_INTENT_PREFIX)) return null;
+  const rest = key.slice(RECORD_INTENT_PREFIX.length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0 || slash === rest.length - 1) return null;
+  return { space: rest.slice(0, slash), dirName: rest.slice(slash + 1) };
+}
+
+function sessionIntentHandoffPath(projectDir: string, sessionId: string): string {
+  const recordPath = sessionRecordPath(projectDir, sessionId);
+  return recordPath ? `${recordPath}.handoff.json` : "";
+}
+
+// Record the exact intent boundary a session crossed by creating a second
+// intent or switching to another one. This receipt is transient and one-shot:
+// the Stop hook validates both UUIDs before allowing that turn to end, then
+// clears it.
+export function writeSessionIntentHandoff(
+  projectDir: string,
+  sessionId: string,
+  fromIntentUuid: string,
+  toIntentUuid: string,
+  via?: "switch",
+): void {
+  const path = sessionIntentHandoffPath(projectDir, sessionId);
+  if (!path || !fromIntentUuid || !toIntentUuid || fromIntentUuid === toIntentUuid) return;
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+    writeFileSync(
+      path,
+      `${JSON.stringify({
+        fromIntentUuid,
+        toIntentUuid,
+        issuedAtMs: Date.now(),
+        ...(via ? { via } : {}),
+      } satisfies SessionIntentHandoff)}\n`,
+      "utf-8",
+    );
+  } catch {
+    /* per-user runtime state; best-effort */
+  }
+}
+
+export function readSessionIntentHandoff(
+  projectDir: string,
+  sessionId: string,
+): SessionIntentHandoff | null {
+  const path = sessionIntentHandoffPath(projectDir, sessionId);
+  if (!path) return null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      "fromIntentUuid" in parsed &&
+      typeof (parsed as { fromIntentUuid?: unknown }).fromIntentUuid === "string" &&
+      "toIntentUuid" in parsed &&
+      typeof (parsed as { toIntentUuid?: unknown }).toIntentUuid === "string" &&
+      "issuedAtMs" in parsed &&
+      typeof (parsed as { issuedAtMs?: unknown }).issuedAtMs === "number"
+    ) {
+      const handoff = parsed as SessionIntentHandoff;
+      if (
+        handoff.fromIntentUuid.length > 0 &&
+        handoff.toIntentUuid.length > 0 &&
+        handoff.fromIntentUuid !== handoff.toIntentUuid &&
+        Number.isFinite(handoff.issuedAtMs)
+      ) {
+        return {
+          fromIntentUuid: handoff.fromIntentUuid,
+          toIntentUuid: handoff.toIntentUuid,
+          issuedAtMs: handoff.issuedAtMs,
+          ...(handoff.via === "switch" ? { via: "switch" as const } : {}),
+        };
+      }
+    }
+  } catch {
+    // Missing or malformed runtime receipt.
+  }
+  return null;
+}
+
+export function clearSessionIntentHandoff(projectDir: string, sessionId: string): void {
+  const path = sessionIntentHandoffPath(projectDir, sessionId);
+  if (!path) return;
+  try {
+    unlinkSync(path);
+  } catch {
+    /* absent/unwritable per-user runtime state; best-effort */
+  }
+}
+
+// `/aidlc intent` or `/aidlc space` moved the session from `priorUuid` (null:
+// no stamp) to `toUuid`. The receipt runs from the intent whose coordination
+// saw this turn's prompt: a fresh receipt left earlier keeps its `from`, and a
+// switch back to that intent crosses no boundary, so the receipt is cleared
+// instead of leaving a free stop on the intent being worked (#1263).
+export function recordSessionIntentSwitch(
+  projectDir: string,
+  sessionId: string,
+  priorUuid: string | null,
+  toUuid: string,
+): void {
+  const earlier = readSessionIntentHandoff(projectDir, sessionId);
+  const now = Date.now();
+  const chained = earlier !== null && earlier.issuedAtMs <= now &&
+    now - earlier.issuedAtMs <= SESSION_INTENT_HANDOFF_TTL_MS;
+  const from = chained ? earlier.fromIntentUuid : priorUuid ?? NO_PRIOR_INTENT;
+  if (from === toUuid) {
+    if (earlier) clearSessionIntentHandoff(projectDir, sessionId);
+    return;
+  }
+  writeSessionIntentHandoff(projectDir, sessionId, from, toUuid, "switch");
+}
+
+// Stage work handed to the session ends a switch's one-shot stop: from there
+// the Stop hook holds the loop on the destination as on any intent. A
+// creation's receipt is left as it is.
+// (The person's next prompt spends any receipt left from an earlier turn: see
+// the human-turn hook.)
+export function clearSessionIntentSwitch(projectDir: string): void {
+  try {
+    const sessionId = resolveWorkflowSelection(projectDir).sessionId ?? readCurrentSessionId(projectDir);
+    if (sessionId && readSessionIntentHandoff(projectDir, sessionId)?.via === "switch") {
+      clearSessionIntentHandoff(projectDir, sessionId);
+    }
+  } catch {
+    /* per-user runtime state; a receipt left behind expires on its own */
+  }
+}
+
+// The "current session" marker: a FIXED-name file inside the sessions dir naming
+// the most-recently-active session id. The per-session STAMP above is keyed by
+// session_id (which only the hook sees); a CLI tool like `/aidlc intent <slug>`
+// has no session_id, so it cannot re-stamp the live session's record on its own.
+// This marker is the bridge: the hook writes it on EVERY fire (so it always names
+// the live conversation), and the switch tool reads it to learn which session to
+// re-stamp. Lives beside the per-session records under `aidlc/.aidlc-engine/sessions/`
+// (kept out of git by the engine folder's .gitignore): per-user runtime state.
+export const CURRENT_SESSION_FILE = ".current-session";
+
+function currentSessionPath(projectDir: string): string {
+  return join(sessionsDir(projectDir), CURRENT_SESSION_FILE);
+}
+
+// Read the most-recently-active session id, or null. Best-effort.
+export function readCurrentSessionId(projectDir: string): string | null {
+  try {
+    const raw = readFileSync(currentSessionPath(projectDir), "utf-8").trim();
+    return raw.length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+// Where a conductor finds its own Runtime Session. The named live session is a
+// hint only: a human answer still binds only in the session it arrives from.
+export function runtimeSessionHint(projectDir: string): string {
+  const current = readCurrentSessionId(projectDir);
+  return (
+    "Use the exact value on this conversation's `AIDLC Runtime Session:` line from SessionStart context." +
+    (current ? ` The session most recently active in this project is ${current}.` : "")
+  );
+}
+
+// Advice, never a refusal: a prompt recorded for a session this project has
+// not seen can never receive the human's answer, so say so before it is shown.
+export function unknownRuntimeSessionWarning(projectDir: string, session: string): string | null {
+  const current = readCurrentSessionId(projectDir);
+  if (current === null || current === session || readSessionBinding(projectDir, session) !== null) return null;
+  return (
+    `Session "${session}" has not been active in this project, so the human's answer will not bind to this prompt. ` +
+    `${runtimeSessionHint(projectDir)} Record the decision again with that value before presenting the prompt.`
+  );
+}
+
+// Record the most-recently-active session id. Best-effort; no-op on a blank id
+// (a TTY/empty hook invocation has no session to record).
+export function writeCurrentSessionId(projectDir: string, sessionId: string): void {
+  if (validSessionId(sessionId) === null) return;
+  try {
+    mkdirSync(sessionsDir(projectDir), { recursive: true });
+    writeFileSync(currentSessionPath(projectDir), `${sessionId}\n`, "utf-8");
   } catch {
     /* per-user runtime state; best-effort */
   }
@@ -1203,7 +1538,10 @@ export function resolveChat(
   const chatId = helperSessionRoot(projectDir, id) ?? id;
   const existing = readSessionBinding(projectDir, chatId);
   const bind = options.bind ?? false;
-  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, bind) ?? existing };
+  // A command that only reports answers as first contact settles the chat, and
+  // leaves the settling to the chat's next step: it writes no binding.
+  const write = bind && !isReadOnlyCommand();
+  if (existing) return { chatId, binding: rejoinedByThisMachine(projectDir, chatId, existing, write) ?? existing };
   // Read-only: the chat keeps whatever the shared selection names, as before.
   if (!bind) return { chatId, binding: null };
   // A worker's own worktree already names the work it was prepared for, and
@@ -1221,10 +1559,10 @@ export function resolveChat(
       binding: { space: delegated.space, intent: delegated.intent, boundAt: isoTimestamp(), source: "worktree" },
     };
   }
-  const space = activeSpace(projectDir);
+  const space = spaceHoldingTheWork(projectDir);
   const resolved: WorkflowSelection = { space, intent: activeIntent(projectDir, space), sessionId: chatId, binding: null };
   const contact = classifyFirstContact(projectDir, resolved);
-  writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
+  if (write) writeSessionBinding(projectDir, chatId, contact.selection.space, contact.selection.intent, contact.source);
   // A record the binding cannot carry, or a write that failed, still answers
   // what the chat is on for this process.
   const binding = readSessionBinding(projectDir, chatId) ??
@@ -1537,7 +1875,7 @@ export function resolveWorkflowSelection(
     : null;
   const sessionId = chat?.chatId ?? null;
   const binding = chat?.binding ?? null;
-  const space = options.space ?? binding?.space ?? activeSpace(projectDir);
+  const space = options.space ?? binding?.space ?? spaceHoldingTheWork(projectDir);
   let intent: string | null;
   if (options.intent !== undefined) {
     intent = options.intent;
@@ -1731,16 +2069,15 @@ export function delegatedWorktreeIntent(projectDir: string): {
     : legacyWorktreePath(parent, meta.boltSlug);
   if ((meta.intentId8 !== undefined &&
     (typeof meta.intentId8 !== "string" || !BOLT_INTENT_ID8_REGEX.test(meta.intentId8))) ||
-    canonicalPathKey(expectedDir) !== child ||
-    relativeRecordDir(parent) !== meta.intentRecord) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    canonicalPathKey(expectedDir) !== child) {
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   assertNoSymlinkInChainOrThrow(parent, relative(parent, projectDir));
   const [, space, intent] = record;
   const intentUuid = listIntents(parent, space).find((entry) => entry.dirName === intent)?.uuid;
   if (meta.intentId8 !== undefined &&
     (!intentUuid || meta.intentId8 !== idSuffix(intentUuid))) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   const unreadable: string[] = [];
   const creations = maximalAttemptEvents(readAuditShardEvents(parent, intent, space, unreadable).filter(
@@ -3061,11 +3398,20 @@ export function stateWritesPath(statePath: string): string | null {
   }
 }
 
+// The words of a state command run inside a report's process (runStateCommand
+// in aidlc-state.ts), as a child would have them in process.argv from its
+// second word on; null outside such a call.
+let runningStateCommandArgv: readonly string[] | null = null;
+
+export function setRunningStateCommandArgv(argv: readonly string[] | null): void {
+  runningStateCommandArgv = argv;
+}
+
 // The command's own words (the tool file and its lowercase verbs), never its
 // arguments: those can carry a person's text.
 function stateWriterWords(): string | null {
   const words: string[] = [];
-  for (const [index, arg] of process.argv.slice(1).entries()) {
+  for (const [index, arg] of (runningStateCommandArgv ?? process.argv.slice(1)).entries()) {
     const word = index === 0 ? basename(arg) : arg;
     if (!/^[a-z][a-z0-9._-]{0,39}$/.test(word)) break;
     words.push(word);
@@ -3257,38 +3603,72 @@ export function isoTimestamp(): string {
 export const PERSON_ASKED_SKIP_REASON = "the person asked to skip it";
 
 // Whether a skip's reason is the person's: the engine's token, as the step
-// names it or with the agent's words after it (the person's why, which stays
-// in the record).
+// names it or with words after it: the person's own, which recompose and report copy
+// from the message they named the skip in, or the agent's.
 export function isPersonAskedSkipReason(reason: string | null | undefined): boolean {
   return reason?.startsWith(PERSON_ASKED_SKIP_REASON) === true;
+}
+
+// A skip's reason as a line the person reads, or the agent says, shows it: for
+// the person's own skip, the engine's token alone. Their words after it stay in
+// the record only.
+export function shownSkipReason(reason: string): string {
+  return isPersonAskedSkipReason(reason) ? PERSON_ASKED_SKIP_REASON : reason;
 }
 
 // Lines the person must hear that the engine puts on a step the agent passes
 // through without speaking (the print that creates the work, the reply to
 // "new project or existing code"). They are kept for this chat and said, in
-// order, with the next step the agent speaks from, then cleared. They belong to
+// order, with the next step the agent speaks from. That step marks them handed
+// and they ride no later step; the next step the agent speaks from clears them,
+// and until then a skip the agent reports of the stage it left, for any reason,
+// comes with bringBackHandedPersonLines, which sets them waiting again: the agent
+// left that step before the person wrote again. An older AI-DLC reading the
+// record says such a line once more. They belong to
 // the person's current turn, and a line still waiting when that turn ends is
 // carried into the next one (carryPendingPersonLines, from the prompt hook and
 // from creation), so one the person has not heard yet is not lost because they
-// answered something in between; an age past PENDING_PERSON_LINES_MAX_AGE_MS
-// ends the wait, and nothing surfaces in another chat. The same file keeps,
+// answered something in between; its age ends the wait (personLineAged), and
+// nothing surfaces in another chat. The same file keeps,
 // per work, the lines this chat has already heard that the engine would
 // otherwise repeat (a finished stage that is out of date).
 //
 // A line kept for the reply (forReply) comes from a checkpoint the agent
 // approved itself under Continue automatically, where the next step it speaks
-// from is still the middle of a long turn. It rides every step the agent speaks
-// from, so the step it stops on carries it whenever the turn ends, and goes
-// only once the person has written after a step carried it (the prompt hook's
-// carry); it has no age limit.
+// from is still the middle of a long turn, or from a Unit's checkpoint question
+// (withOpenPointsLine in aidlc-bolt.ts), where the question's box shows it. It
+// rides every step the agent speaks from, so the step it stops on carries it
+// whenever the turn ends, and goes only once the person has written after a step
+// carried it (the prompt hook's carry); it has no age limit.
 //
-// A line its writer marks `tool` is one a hook may show the person itself where
-// the host draws a hook's line (gateNoticesInBox): the hook takes it off this
-// record before it prints it, and no step hands out a line a hook is still to
-// show. Everywhere else, and to an engine that does not know the mark, it is an
-// ordinary line and rides a step.
+// A line its writer marks `tool`, and every line kept for the reply, is one a
+// hook may show the person itself where the host draws a hook's line
+// (gateNoticesInBox): the hook takes it off the waiting lines before it prints
+// it, and no step hands out a line a hook is still to show. There a box often ends the
+// turn with no message before it, so a line handed to the agent for its last
+// message was never read. Everywhere else, and to an engine that does not know
+// the mark, it is an ordinary line and rides a step.
+//
+// The agent is handed nothing of a line a hook shows, and the person may answer
+// it ("yes, fix them"). So the line stays in `said` behind SHOWN_MARK until they
+// write again, and the message hook hands it to the agent with what they wrote
+// (changeShownPersonLines). A line shown is not counted as heard. An older AI-DLC
+// keeps such an entry and says nothing of it.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
+// The opening words of the line on a build that starts without the check of the
+// project's files; aidlc-source-offer.ts builds the offer that waits from them.
+export const UNCHECKED_BUILD_LEAD = "Building without a check of the project's files: ";
+// Whether a waiting line has waited too long to be said. A line kept for the
+// reply never has. Nor has the offer to leave a folder out that a build's start
+// keeps: that build outlasts the limit in the very project the offer is for, and
+// the offer is what the line is for. It is the one line told by its words: a
+// second that wants no age is a matter of a mark in the record, which is the
+// maintainer's to decide by name.
+function personLineAged({ line, at, reply }: PendingPersonLine, now: number): boolean {
+  return reply !== true && !line.startsWith(UNCHECKED_BUILD_LEAD) && now - at > PENDING_PERSON_LINES_MAX_AGE_MS;
+}
 const PERSON_LINES_SAID_MAX = 20;
+const SHOWN_MARK = "shown\u0000";
 
 interface PendingPersonLine {
   line: string;
@@ -3297,7 +3677,8 @@ interface PendingPersonLine {
   turn: string;
   // Kept for the reply the person reads: said until the person writes again.
   reply?: true;
-  // A step carried this reply line in the turn it belongs to.
+  // A step carried this line in the turn it belongs to: a reply line keeps
+  // riding, an ordinary one rides no later step.
   handed?: true;
   // A hook may show it to the person itself.
   tool?: true;
@@ -3305,7 +3686,8 @@ interface PendingPersonLine {
 
 interface PendingPersonLines {
   lines: PendingPersonLine[];
-  // Lines this chat already heard on this work.
+  // Lines this chat already heard on this work, and behind SHOWN_MARK those a
+  // hook showed the person since they last wrote.
   said: string[];
 }
 
@@ -3339,7 +3721,7 @@ function readPendingPersonLines(path: string, turn: string, work: string, text?:
       if (!entry || typeof entry !== "object") return false;
       const { line, at, turn: lineTurn } = entry as Partial<PendingPersonLine>;
       if (typeof line !== "string" || typeof at !== "number") return false;
-      return lineTurn === turn && ((entry as PendingPersonLine).reply === true || now - at <= PENDING_PERSON_LINES_MAX_AGE_MS);
+      return lineTurn === turn && !personLineAged(entry as PendingPersonLine, now);
     });
     const said = saved.work === work && Array.isArray(saved.said)
       ? saved.said.filter((line): line is string => typeof line === "string")
@@ -3357,6 +3739,19 @@ function writePendingPersonLines(projectDir: string, path: string, work: string,
   }
   mkdirSync(sessionsDir(projectDir), { recursive: true });
   writeFileSync(path, `${JSON.stringify({ work, ...saved })}\n`, "utf-8");
+}
+
+function shownIn(said: readonly string[]): string[] {
+  return said.filter((entry) => entry.startsWith(SHOWN_MARK)).map((entry) => entry.slice(SHOWN_MARK.length));
+}
+
+// `said` with `shown` as its shown lines, after the heard ones: each once, in the
+// order last shown.
+function saidWithShown(said: readonly string[], shown: readonly string[]): string[] {
+  return [
+    ...said.filter((entry) => !entry.startsWith(SHOWN_MARK)),
+    ...shown.filter((line, index) => shown.lastIndexOf(line) === index).map((line) => `${SHOWN_MARK}${line}`),
+  ].slice(-PERSON_LINES_SAID_MAX);
 }
 
 // Keep the lines for the next step the agent speaks from. False when they
@@ -3388,25 +3783,76 @@ export function addPendingPersonLines(
   }
 }
 
+// One line kept for the reply that stands for several happenings (the stages
+// Construction finished over open review points): a later one replaces the line
+// still waiting, which `joins` knows by its words, with one that says them all.
+// `at` is when this one happened (Infinity adds none, to say the waiting line
+// anew); the line keeps the time of the first it stands for, and `build` gets
+// that time and says every one since, or null when there is nothing left to say.
+// False when it could not be kept, as above.
+export function joinReplyLine(
+  projectDir: string,
+  sessionId: string,
+  at: number,
+  joins: (line: string) => boolean,
+  build: (since: number) => string | null,
+): boolean {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path) return false;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const waits = (entry: PendingPersonLine): boolean => entry.reply === true && joins(entry.line);
+    const since = Math.min(at, ...saved.lines.filter(waits).map((entry) => entry.at));
+    if (since === Number.POSITIVE_INFINITY) return true;
+    const line = build(since);
+    const lines = [
+      ...saved.lines.filter((entry) => !waits(entry)),
+      ...(line === null ? [] : [{ line, at: since, turn, reply: true as const }]),
+    ];
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // The lines waiting for the next step the agent speaks from; with `replyOnly`
 // (a question the agent logs before asking it) only those kept for the reply,
 // with `ordinaryOnly` (the question box at a gate) only the others.
-// `said()` clears the ordinary lines handed out once the step carries them and
-// marks the reply lines carried, which keep riding the steps until the person
-// writes; until then every line stays waiting. What was written to the record
+// `said()` marks the lines handed out once the step carries them: an ordinary
+// one then rides no later step and goes with the next step that calls `said()`,
+// a reply line keeps riding the steps until the person writes; until then every
+// line stays waiting. What was written to the record
 // after the read (a line a command queued while its output was relayed, a
 // carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
-// the marked lines) leaves out every marked line kept for the reply, which the
-// gate's box or the Stop hook shows, and a marked line this command wrote, which
+// the marked lines) leaves out every line kept for the reply, which a hook shows
+// (showReplyLinesWithThisCall), and a marked line this command wrote, which
 // the shell hook after it shows; one an earlier command left (its hook did not
 // run, or waited beside an engine error) rides this step as any line does. `tool:
 // "only"` hands the marked ones to the hook, which takes them (`take()`) before
-// it prints them.
+// it prints them. `lead` keeps `tool` to the lines marked `tool` that open with
+// it, never one kept for the reply, where a hook shows only those. `carried` (a
+// prompt hook that ran `next` ahead of the agent
+// and wrote its step) keeps to the lines that step carried, queued by the time
+// that `next` ended: one of its notices, or within its narration (where a line
+// said as the stage comes is joined). `over` names a line with nothing left to
+// say (an offer whose folder is left out by now): this read does not hand it
+// out, and its `said()` takes it off the record. `which` keeps to the lines it
+// accepts; the others stay waiting as they are.
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
-  options: { replyOnly?: boolean; ordinaryOnly?: boolean; tool?: "leave" | "only" } = {},
-): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
+  options: {
+    replyOnly?: boolean;
+    ordinaryOnly?: boolean;
+    tool?: "leave" | "only";
+    lead?: string;
+    carried?: { notices: readonly string[]; narration: string; by: number };
+    over?: (line: string) => boolean;
+    which?: (line: string) => boolean;
+  } = {},
+): { lines: string[]; reply: boolean; said(): void; take(as?: { shown: (line: string) => boolean }): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const none = { lines: [], reply: false, said: () => {}, take: () => [] };
   if (!path || !existsSync(path)) return none;
@@ -3431,35 +3877,44 @@ export function pendingPersonLines(
   const saved = readPendingPersonLines(path, turn, work, read);
   // When this command started: a line written since is its own.
   const started = Date.now() - process.uptime() * 1000;
-  const hookShows = (entry: PendingPersonLine): boolean =>
-    entry.tool === true && (entry.reply === true || entry.at >= started);
+  const marked = (entry: PendingPersonLine): boolean => options.lead === undefined
+    ? entry.tool === true || entry.reply === true
+    : entry.tool === true && entry.line.startsWith(options.lead);
+  const hookShows = (entry: PendingPersonLine): boolean => marked(entry) && (entry.reply === true || entry.at >= started);
+  const leftBehind = (entry: PendingPersonLine): boolean =>
+    (entry.handed === true && entry.reply !== true) || options.over?.(entry.line) === true;
   const handed = saved.lines.filter((entry) =>
+    !leftBehind(entry) && options.which?.(entry.line) !== false &&
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
-    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));
+    (options.tool === undefined || (options.tool === "only" ? marked(entry) : !hookShows(entry))) &&
+    (options.carried === undefined ||
+      (entry.at <= options.carried.by &&
+        (options.carried.notices.includes(entry.line) || options.carried.narration.includes(entry.line)))));
+  const afterThisStep = (entry: PendingPersonLine): PendingPersonLine | null =>
+    leftBehind(entry) ? null : handed.includes(entry) ? { ...entry, handed: true as const } : entry;
   return {
     lines: handed.map((entry) => entry.line),
     // Whether a line kept for the reply is among them.
     reply: handed.some((entry) => entry.reply === true),
     said: () => {
-      // A record that could not be read is left as it is.
-      if (read === "") return;
+      // A record that could not be read is left as it is, and one this step
+      // changes nothing in.
+      if (read === "" || (handed.length === 0 && !saved.lines.some(leftBehind))) return;
       try {
-        const waiting = saved.lines
-          .filter((entry) => entry.reply === true || !handed.includes(entry))
-          .map((entry) => (entry.reply === true && handed.includes(entry) ? { ...entry, handed: true as const } : entry));
+        const waiting = saved.lines.map(afterThisStep).filter((entry): entry is PendingPersonLine => entry !== null);
         const now = record();
         if (now === read) {
           writePendingPersonLines(projectDir, path, work, { lines: waiting, said: saved.said });
           return;
         }
-        // Each entry as read becomes what `waiting` made of it (gone when it was
-        // handed, or out of this turn or past its age); an entry the read never
-        // saw, or one changed since, stays as it is now.
+        // Each entry as read becomes what `waiting` made of it (marked when this
+        // step hands it, gone when an earlier step did, or out of this turn or
+        // past its age); an entry the read never saw, or one changed since,
+        // stays as it is now.
         const becomes = new Map<string, Array<PendingPersonLine | null>>();
         for (const entry of saved.lines) {
           const key = JSON.stringify(entry);
-          const next = !handed.includes(entry) ? entry : entry.reply === true ? { ...entry, handed: true as const } : null;
-          becomes.set(key, [...(becomes.get(key) ?? []), next]);
+          becomes.set(key, [...(becomes.get(key) ?? []), afterThisStep(entry)]);
         }
         const seen = new Map<string, number>();
         for (const entry of entries(raw(read).lines)) {
@@ -3487,14 +3942,18 @@ export function pendingPersonLines(
         /* the next step says them again rather than never */
       }
     },
-    // The handed lines still on the record, taken off it before a hook prints
-    // them. The take holds the workspace's audit lock, so a second hook reads
+    // The handed lines still waiting on the record, taken off the waiting ones
+    // before a hook prints them. The take holds the workspace's audit lock, so a second hook reads
     // the record after the first wrote and finds them gone; a lock another
     // command still holds after a short wait (six tries, 20 ms apart) takes
     // nothing, and the lines wait for the next call. The record is rewritten in
     // place with what is on it then, a line written since the read included,
-    // less the lines taken, so a failure part way takes nothing.
-    take: () => {
+    // less the lines taken, so a failure part way takes nothing. `shown` says which
+    // of them the hook goes on to print, and those are kept as shown to the person;
+    // without it the take writes no mark: the log
+    // command's line was read by nobody, and a box's lines were marked as it was
+    // filled.
+    take: (as) => {
       if (read === "" || handed.length === 0) return [];
       try {
         return withAuditLock(projectDir, () => {
@@ -3519,9 +3978,10 @@ export function pendingPersonLines(
             taken.push((entry as PendingPersonLine).line);
           }
           if (taken.length === 0) return [];
+          const said = entries(current.said).filter((line): line is string => typeof line === "string");
           writePendingPersonLines(projectDir, path, typeof current.work === "string" ? current.work : work, {
             lines: kept,
-            said: entries(current.said).filter((line): line is string => typeof line === "string"),
+            said: as === undefined ? said : saidWithShown(said, [...shownIn(said), ...taken.filter(as.shown)]),
           });
           return taken;
         }, undefined, undefined, 5, 20);
@@ -3539,14 +3999,14 @@ export function pendingPersonLines(
  * agent asked of its own accord, which is how a switch line went unsaid on Kiro
  * CLI). Either way the line is still about what they just asked for, so it
  * follows them and the next step the agent speaks from says it. Each line keeps
- * the time it was first queued, so the age cap still ends an ordinary line's
- * wait; a line kept for the reply has none.
+ * the time it was first queued, so its age still ends its wait (personLineAged).
  */
 export function carryPendingPersonLines(
   projectDir: string,
   sessionId: string | null,
   // The person wrote (the prompt hook): a reply line a step carried in the turn
   // that just ended was said there, so it goes; one no step carried follows them.
+  // An ordinary line a step carried goes either way.
   options: { afterPrompt?: boolean } = {},
 ): void {
   if (!sessionId) return;
@@ -3555,14 +4015,16 @@ export function carryPendingPersonLines(
   try {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as { work?: unknown; lines?: unknown; said?: unknown };
     const now = Date.now();
+    const carried = (entry: PendingPersonLine): boolean =>
+      entry.handed === true && (options.afterPrompt === true || entry.reply !== true);
     const waiting = (Array.isArray(raw.lines) ? raw.lines : []).filter((entry): entry is PendingPersonLine =>
       entry !== null && typeof entry === "object" &&
       typeof (entry as PendingPersonLine).line === "string" &&
       typeof (entry as PendingPersonLine).at === "number" &&
-      ((entry as PendingPersonLine).reply === true || now - (entry as PendingPersonLine).at <= PENDING_PERSON_LINES_MAX_AGE_MS) &&
-      !(options.afterPrompt === true && (entry as PendingPersonLine).handed === true));
-    const dropped = options.afterPrompt === true &&
-      (Array.isArray(raw.lines) ? raw.lines : []).some((entry) => (entry as PendingPersonLine)?.handed === true);
+      !personLineAged(entry as PendingPersonLine, now) &&
+      !carried(entry as PendingPersonLine));
+    const dropped = (Array.isArray(raw.lines) ? raw.lines : [])
+      .some((entry) => entry !== null && typeof entry === "object" && carried(entry as PendingPersonLine));
     if (waiting.length === 0 && !dropped) return;
     const { turn, work } = personTurnAndWork(projectDir);
     // What this chat already heard belongs to the work it heard it on.
@@ -3583,6 +4045,78 @@ export function carryPendingPersonLines(
   }
 }
 
+// Where a hook shows the marked lines, the call that ends the turn in a question
+// (a question the agent logs before it asks it, one of the engine's own, or a
+// Construction checkpoint's) is
+// the last the person sees before they answer, so the lines kept for the reply
+// become lines this command wrote: the shell hook after it shows them, above the
+// box, and takes them (markedLinesMessage). Called once the call's output is
+// written; a line it cannot rewrite waits for the gate's box or the turn's end.
+// A Unit's own line (isOpenPointsLine) is about that Unit's question alone, and
+// that question's box shows it, so no call takes it but the `ask` that found it
+// too long for the box (`unitLine`); under another question it would be read as
+// that one's, maybe after the Unit was approved.
+export function showReplyLinesWithThisCall(
+  projectDir: string,
+  sessionId: string,
+  { unitLine = false }: { unitLine?: boolean } = {},
+): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const shows = (entry: PendingPersonLine): boolean => entry.reply === true && (unitLine || !isOpenPointsLine(entry.line));
+    if (!saved.lines.some(shows)) return;
+    const at = Date.now();
+    const lines = saved.lines.map((entry): PendingPersonLine =>
+      shows(entry) ? { line: entry.line, at, turn, tool: true } : entry);
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+  } catch {
+    // They wait for the gate's box or the turn's end.
+  }
+}
+
+// The opening words of the line Reverse Engineering's redo says; aidlc-jump.ts
+// builds that line from them (reverseEngineeringRedoNotice).
+export const REVERSE_ENGINEERING_REDO_LEAD = "Once you approve the code's documentation, we're back at ";
+
+// The opening words of the line on what a cut step goes without (tellMessagesLeftOut in aidlc-orchestrate.ts), the one
+// waiting line a hook shows in Codex's terminal (linesAHookShows in aidlc-plan-approval-ask.ts).
+export const MESSAGES_LEFT_OUT_LEAD = "What you wrote earlier was too much for AI-DLC to pass on in full, so your ";
+
+// The opening words of the line on the review points a plain Approve leaves open (openPointsLine in
+// aidlc-review-brief.ts). Among the lines kept for the reply only a Unit's checkpoint question has one.
+export const OPEN_POINTS_LEAD = "The review left ";
+export const isOpenPointsLine = (line: string): boolean => line.startsWith(OPEN_POINTS_LEAD);
+
+/**
+ * The agent left the step that carried these lines for a skip, for any reason,
+ * before they wrote again: the handed ordinary lines wait again for the next
+ * step the agent speaks from. A line `leaveOut`
+ * names (one about the skipped stage itself), handed or still waiting, goes.
+ */
+export function bringBackHandedPersonLines(
+  projectDir: string,
+  sessionId: string,
+  leaveOut: (line: string) => boolean,
+): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const lines = saved.lines
+      .filter((entry) => !leaveOut(entry.line))
+      .map((entry): PendingPersonLine => entry.handed !== true || entry.reply === true
+        ? entry
+        : { line: entry.line, at: entry.at, turn: entry.turn, ...(entry.tool === true ? { tool: true as const } : {}) });
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+  } catch {
+    /* the lines stay as they were */
+  }
+}
+
 // Count `lines` as heard in this chat on the selected work, so the engine does
 // not say them again there.
 export function markPersonLinesHeard(projectDir: string, sessionId: string, lines: readonly string[]): void {
@@ -3597,6 +4131,85 @@ export function markPersonLinesHeard(projectDir: string, sessionId: string, line
   } catch {
     /* unrecorded: the engine says it once more */
   }
+}
+
+/**
+ * The lines a hook showed the person in this chat, on the selected work, since they
+ * last wrote. `change` gives back those that stay so; the lines as they were
+ * before it come back. The change is made under the audit lock, with take()'s
+ * short wait: while another command holds it nothing changes and none come back,
+ * so they are there for the next call.
+ */
+export function changeShownPersonLines(
+  projectDir: string,
+  sessionId: string,
+  change: (shown: string[]) => string[],
+): string[] {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path) return [];
+  try {
+    // The record goes with its last line, so a line just taken off it may be marked with no file there.
+    const kept = (): string => existsSync(path) ? readFileSync(path, "utf-8") : "{}";
+    if (kept() === "{}" && change([]).length === 0) return [];
+    const { work } = personTurnAndWork(projectDir);
+    if (work === "none") return [];
+    const read = (): { lines: PendingPersonLine[]; before: string[]; shown: string[]; after: string[] } => {
+      const saved = JSON.parse(kept()) as { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      const before = saved.work === work ? (saved.said ?? []).filter((entry): entry is string => typeof entry === "string") : [];
+      const shown = shownIn(before);
+      return { lines: saved.lines ?? [], before, shown, after: saidWithShown(before, change(shown)) };
+    };
+    const now = read();
+    if (JSON.stringify(now.after) === JSON.stringify(now.before)) return now.shown;
+    return withAuditLock(projectDir, () => {
+      const { lines, after, shown } = read();
+      writePendingPersonLines(projectDir, path, work, { lines, said: after });
+      return shown;
+    }, undefined, undefined, 5, 20);
+  } catch {
+    return [];
+  }
+}
+
+export interface HeardIn {
+  chat: string;
+  // Marked as heard there.
+  said: boolean;
+  // Not shown there yet: the time from which such a line still waits.
+  waitsSince: number | null;
+}
+
+// The chats of this computer whose record holds a line `isOne` knows on the
+// selected work, marked as heard or waiting; `only` asks about one of them. The
+// one reader of another chat's record: it takes the file as written, a line of an
+// earlier turn too, and passes over one kept for other work.
+export function chatsThatHeard(projectDir: string, isOne: (line: string) => boolean, only?: string): HeardIn[] {
+  const { work } = personTurnAndWork(projectDir);
+  const suffix = ".person-lines";
+  let chats: string[];
+  try {
+    chats = only !== undefined
+      ? [only]
+      : readdirSync(sessionsDir(projectDir)).filter((name) => name.endsWith(suffix)).map((name) => name.slice(0, -suffix.length));
+  } catch {
+    return [];
+  }
+  return chats.flatMap((chat) => {
+    try {
+      const saved = JSON.parse(readFileSync(pendingPersonLinesPath(projectDir, chat), "utf-8")) as
+        { work?: unknown; lines?: PendingPersonLine[]; said?: unknown[] };
+      if (saved.work !== work) return [];
+      const said = (saved.said ?? []).some((line) => typeof line === "string" && !line.startsWith(SHOWN_MARK) && isOne(line));
+      const waiting = (saved.lines ?? []).filter((entry) => entry.handed !== true && isOne(entry.line));
+      if (!said && waiting.length === 0) return [];
+      // A line set to show with the call that ends the turn carries that call's
+      // time, not its own: it may stand for anything before it.
+      const since = waiting.map((entry) => entry.reply === true ? entry.at : 0);
+      return [{ chat, said, waitsSince: since.length === 0 ? null : Math.min(...since) }];
+    } catch {
+      return [];
+    }
+  });
 }
 
 // Whether this chat already heard `line` on the selected work.
@@ -3619,4 +4232,64 @@ export function personLineHeardThisTurn(projectDir: string, sessionId: string, l
 
 export function markPersonLineHeardThisTurn(projectDir: string, sessionId: string, line: string): void {
   markPersonLinesHeard(projectDir, sessionId, [turnKeyedPersonLine(projectDir, line)]);
+}
+
+// The stage plan a record carries, as each stage's EXECUTE or SKIP suffix in
+// Stage Progress, and the review stages that read another stage's code (Code
+// Review after Code Generation).
+
+// Each review stage, with the stage whose code it reads.
+// shortcut: an AI-DLC 2.8 to 2.11 tool refreshing to this release validates
+// its stage files and refuses a key it does not know, so code-review.md cannot
+// name the stage it reviews yet; move this to its frontmatter once those
+// releases no longer refresh from this one.
+const REVIEWED_STAGE: Readonly<Record<string, string>> = { "code-review": "code-generation" };
+
+// Each stage added to the stage graph after records were written, with the
+// stage whose row a record of that time already lists.
+const STAGES_ADDED_TO_PLANS: ReadonlyArray<readonly [string, string]> = [["code-review", "code-generation"]];
+
+/** The review stage that reads `slug`'s code, or null. */
+export function reviewStageOf(slug: string): string | null {
+  return Object.entries(REVIEWED_STAGE).find(([, reviewed]) => reviewed === slug)?.[0] ?? null;
+}
+
+/** The stage whose code the review stage `slug` reads, or null. A Unit that
+ *  skipped that stage has nothing for the review to read, so it skips the
+ *  review too, for the same reason. */
+export function reviewedStageOf(slug: string): string | null {
+  return REVIEWED_STAGE[slug] ?? null;
+}
+
+// Parse each stage's EXECUTE or SKIP suffix from Stage Progress. The suffix is
+// the approved plan action, independent of the checkbox run state.
+export function parseStateStageSuffixes(
+  content: string
+): Map<string, "EXECUTE" | "SKIP"> {
+  const out = new Map<string, "EXECUTE" | "SKIP">();
+  const regex = /^- \[[ xSR?-]\] (\S+)\s*—\s*(EXECUTE|SKIP)\b/gm;
+  let m: RegExpExecArray | null = regex.exec(content);
+  while (m !== null) {
+    // The regex's second capture group only matches "EXECUTE" or "SKIP";
+    // narrow via predicate so the Map.set call is fully typed.
+    const action = m[2];
+    if (action === "EXECUTE" || action === "SKIP") {
+      out.set(m[1], action);
+    }
+    m = regex.exec(content);
+  }
+  // A stage the graph gained after a record listed its plan is not in the plan
+  // the person approved: work started before Code Review existed lists Code
+  // Generation and no Code Review row, and carries on as it was approved. New
+  // work lists every stage, so its own row decides.
+  for (const [added, listedWith] of STAGES_ADDED_TO_PLANS) {
+    if (out.has(listedWith) && !out.has(added)) out.set(added, "SKIP");
+  }
+  // A plan that stops running the stage a review stage reads stops the review
+  // with it: there is no new code for the review to read. A skip the person
+  // asks for says so in its line (orchestrate's skip line).
+  for (const [review, reviewed] of Object.entries(REVIEWED_STAGE)) {
+    if (out.get(reviewed) === "SKIP" && out.get(review) === "EXECUTE") out.set(review, "SKIP");
+  }
+  return out;
 }

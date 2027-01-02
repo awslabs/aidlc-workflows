@@ -362,10 +362,11 @@ export function readUnitClaimRegistryCache(
   }
 }
 
+// `whole`: git's whole answer, past Bun's 1 MiB pipe cap, and a run that overflowed even that is a failed run.
 export function claimRegistryGit(
   projectDir: string,
   args: string[],
-  options: { localOnly?: boolean } = {},
+  options: { localOnly?: boolean; whole?: boolean } = {},
 ): { ok: boolean; stdout: string; stderr: string } {
   const result = spawnSync("git", args, {
     cwd: projectDir,
@@ -373,12 +374,30 @@ export function claimRegistryGit(
     env: options.localOnly
       ? { ...process.env, GIT_NO_LAZY_FETCH: "1" }
       : process.env,
+    ...(options.whole ? { maxBuffer: 512 * 1024 * 1024 } : {}),
   });
   return {
-    ok: result.status === 0,
+    ok: result.status === 0 && !(options.whole && result.error),
     stdout: result.stdout ?? "",
     stderr: result.stderr ?? "",
   };
+}
+
+// A file's text at a commit, kept for this command: a commit's content never changes, and one step reads the same
+// plan and the same Unit record at the same commit many times over (keptTextAt in aidlc-unit.ts, and the claim reads
+// below). Kept only when git found it at a full commit id; a commit that is not here yet can arrive with a fetch later
+// in the same command, so it is asked again. `read` is the caller's own git read and returns git's whole text for
+// that commit and path, or null: what one caller read serves the other.
+const textsAtCommit = new Map<string, string>();
+const FULL_COMMIT = /^[0-9a-f]{40}$/;
+
+export function keptTextAtCommit(pd: string, commit: string, path: string, read: () => string | null): string | null {
+  const key = `${pd}\0${commit}\0${path}`;
+  const kept = textsAtCommit.get(key);
+  if (kept !== undefined) return kept;
+  const text = read();
+  if (text !== null && FULL_COMMIT.test(commit)) textsAtCommit.set(key, text);
+  return text;
 }
 
 // With several remotes and none called origin (a lead who added a team's fork
@@ -500,9 +519,12 @@ function claimedUnitsSeenHere(projectDir: string, first = false): Set<string> {
     if (here === null || here.id8 !== id8 || here.onBranches !== onBranches) continue;
     prefix ??= claimPrefixOf(projectDir);
     // A claim commit's claim file, or a build-out record's unit.json, read for
-    // its status alone (recordView in aidlc-unit.ts reads a record whole).
+    // its status alone (recordView in aidlc-unit.ts reads every field of a record).
     const shown = here.kind === "address"
-      ? ((record) => (record.ok ? { text: record.stdout } : null))(claimRegistryGit(projectDir, ["show", `${oid}:${RECORD_FILE}`], { localOnly: true }))
+      ? ((text) => (text === null ? null : { text }))(keptTextAtCommit(projectDir, oid, RECORD_FILE, () => {
+        const record = claimRegistryGit(projectDir, ["show", `${oid}:${RECORD_FILE}`, "--"], { localOnly: true, whole: true });
+        return record.ok ? record.stdout : null;
+      }))
       : readClaimAt(projectDir, oid, prefix);
     if (!shown) continue;
     try {

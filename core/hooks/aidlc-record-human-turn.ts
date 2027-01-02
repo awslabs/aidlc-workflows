@@ -108,6 +108,8 @@ import {
 } from "../tools/aidlc-lib.ts";
 import { appendAuditEntryUnlocked, maskSecretShapes, saySecretMaskedOnce } from "../tools/aidlc-audit.ts";
 import { aidlcToolInvocation, runtimeHarnessName } from "../tools/aidlc-runtime-paths.ts";
+import { changeShownPersonLines } from "../tools/aidlc-record-core.ts";
+import { readStdinText } from "../tools/aidlc-stdin.ts";
 import { normalizeRetiredGuardPolicyField } from "../tools/aidlc-guard-switch.ts";
 import {
   type PlanApprovalPickerQuestion,
@@ -126,7 +128,8 @@ import { updateCommitAskedMark } from "../tools/aidlc-unit-teams.ts";
 import { claudeTurnKey, noteClaudeTurnPending } from "../tools/aidlc-claude-turn-origin.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
 import { openPlanQuestion } from "../tools/aidlc-question-store.ts";
-import { boxQuestionId, QUESTION_ID_FIELD, turnQuestionFields } from "../tools/aidlc-questions.ts";
+import { clearRefusalStreak } from "../tools/aidlc-refusal-streak.ts";
+import { boxQuestionId, boxQuestionRecommendations, QUESTION_ID_FIELD, turnQuestionFields } from "../tools/aidlc-questions.ts";
 import { aidlcEntryWords, isAidlcCommandPrompt, recommendedChoices } from "../tools/aidlc-reply-reader.ts";
 import { MESSAGE_PICKER_MAX_CHARS, MESSAGE_TEXT_MAX_CHARS, type NewMessage, saveMessage } from "../tools/aidlc-message-store.ts";
 
@@ -562,8 +565,28 @@ function pickedLabels(toolResponse: unknown): string[] {
 // line: Claude Code reads a single hook response, and two lines make it drop both.
 // The help a typed help request gets rides last, and only while the whole line
 // fits what a host takes from a hook (Claude Code keeps 10,000 characters of a
-// field); past that the agent runs the help itself, as with no hook.
+// field); past that the agent runs the help itself, as with no hook. Before it
+// come the lines a hook showed the person since they last wrote
+// (shownLinesNote), as many of the last shown as fit after the rest.
 const PROMPT_CONTEXT_MAX_CHARS = 9_500;
+
+// Which lines a hook showed the person that the agent was not handed: whole, in
+// the order shown, the oldest left out where they do not all fit in `room`. With
+// their message and not before, as it is what may answer one ("yes, fix them"
+// names nothing); the last sentence keeps the agent from saying the line again
+// or acting on it when their message is about something else.
+function shownLinesNote(lines: readonly string[], room: number): string | null {
+  for (let from = 0; from < lines.length; from++) {
+    const [one, ...more] = lines.slice(from);
+    const note = more.length === 0
+      ? `Before this message AI-DLC itself showed the person this line:\n${one}\n` +
+        "Their message may answer it. This line was shown to the person already; act on it only where their message asks for that."
+      : `Before this message AI-DLC itself showed the person these lines:\n${[one, ...more].join("\n")}\n` +
+        "Their message may answer them. These lines were shown to the person already; act on them only where their message asks for that.";
+    if (note.length <= room) return note;
+  }
+  return null;
+}
 
 // The help, handed to the agent with the person's own line when that line asks
 // for it and nothing else (the engine's own reading of a typed command), so the
@@ -594,8 +617,8 @@ async function run(input: string): Promise<number> {
   // adapter that asked for it (wants_first_step_note), the first-step note in
   // its own key, which it says its own way (opencode).
   const handover: {
-    help: string | null; event: "UserPromptSubmit" | "PostToolUse"; firstStepNote: string | null;
-  } = { help: null, event: "UserPromptSubmit", firstStepNote: null };
+    help: string | null; event: "UserPromptSubmit" | "PostToolUse"; firstStepNote: string | null; shown: string[];
+  } = { help: null, event: "UserPromptSubmit", firstStepNote: null, shown: [] };
   try {
     return await respond(input, notes, forThePerson, handover);
   } finally {
@@ -606,6 +629,8 @@ async function run(input: string): Promise<number> {
         // A line the person may miss never blocks their turn.
       }
     }
+    const shown = shownLinesNote(handover.shown, PROMPT_CONTEXT_MAX_CHARS - notes.join("\n").length - 1);
+    if (shown !== null) notes.push(shown);
     if (handover.help !== null && [...notes, handover.help].join("\n").length <= PROMPT_CONTEXT_MAX_CHARS) {
       notes.push(handover.help);
     }
@@ -619,7 +644,7 @@ async function respond(
   received: string,
   notes: string[],
   forThePerson: Array<() => void>,
-  handover: { help: string | null; event: "UserPromptSubmit" | "PostToolUse"; firstStepNote: string | null },
+  handover: { help: string | null; event: "UserPromptSubmit" | "PostToolUse"; firstStepNote: string | null; shown: string[] },
 ): Promise<number> {
 try {
   const projectDir = resolveProjectDirFromHook(import.meta.url);
@@ -774,6 +799,10 @@ try {
   if (promptSubmitted && sessionId) {
     try { clearSessionIntentHandoff(projectDir, sessionId); } catch { /* per-user runtime state */ }
   }
+  // The person wrote: the agent's run of identical refusals starts over, so its
+  // first try after their answer is never the one that stops the turn (#1344).
+  // An answer in a question box already did: the box's own call went through.
+  if (promptSubmitted && sessionId && turnOrigin.kind !== "host") clearRefusalStreak(projectDir, sessionId);
   // A conversation that has not joined the selected workflow is not a human at
   // its gates: it mints nothing there.
   // What the person said in it is still theirs: its message record (the chat's
@@ -922,6 +951,12 @@ try {
     idSaid = true;
     notes.push(`This message of the person's is on record as ${messageId}: a decision you record from it can ` +
       `name it with --message ${messageId}.`);
+    // With it go the lines a hook showed them since they last wrote, off the
+    // list. A box they answered comes back to the agent as it was shown (Claude
+    // Code 2.1.358), so what stood in it is not said again.
+    if (!sessionId) return;
+    const box = pickerQuestion?.question ?? "";
+    handover.shown = changeShownPersonLines(projectDir, sessionId, () => []).filter((line) => !box.includes(line));
   };
   if (outside) {
     // A turn the host made (its notice or brief) is nobody's words here either:
@@ -1130,7 +1165,8 @@ try {
               // open here in the question's own words.
               const id = boxQuestionId(projectDir, sessionId, question);
               if (id !== null) boxLogged = true;
-              const recommended = options === undefined ? [] : recommendedChoices(options);
+              const logged = id !== null && options !== undefined ? boxQuestionRecommendations(projectDir, id, options) : [];
+              const recommended = logged.length > 0 ? logged : recommendedChoices(options ?? []);
               appendAuditEntryUnlocked("QUESTION_REPLIED", {
                 ...(sessionId ? { Session: sessionId } : {}),
                 Question: question,
@@ -1190,5 +1226,5 @@ if (
   process.argv.includes("--internal-aidlc-record-human-turn") &&
   (process.env.AIDLC_INTERNAL_HUMAN_TURN_TOKEN ?? "") !== ""
 ) {
-  process.exit(await run(await Bun.stdin.text()));
+  process.exit(await run(await readStdinText()));
 }

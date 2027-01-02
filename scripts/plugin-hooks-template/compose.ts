@@ -122,6 +122,7 @@ interface InstalledAidlcLib {
     retryMs?: number,
   ) => boolean;
   releaseAuditLock?: (projectDir: string) => void;
+  markdownBlocks?: (content: string) => { lines: Array<{ kind: string }> };
 }
 interface InstalledStageSchema {
   validateStageFrontmatter?: (
@@ -152,12 +153,12 @@ const quoteArgument: (value: string) => string = await import(join(HARNESS_DIR, 
   .catch(() => (value: string) => value);
 // The installed tree's launch up to a tool's path, for a command compose names
 // for the agent: with a copy launch's two Bun options when the tree holds their
-// config file (copyLaunchPrefix), the spelling its allowlists pre-approve;
-// plain bun in a tree from before that file.
+// config file (copyLaunchPrefix), in the spelling of the harness the tree is,
+// the one its allowlists pre-approve; plain bun in a tree from before that file.
 const toolLaunch: string = await import(join(HARNESS_DIR, "tools", "aidlc-runtime-paths.ts"))
   .then((m) => typeof m.copyLaunchPrefix === "function" && typeof m.BUN_LAUNCH_CONFIG === "string" &&
       existsSync(join(HARNESS_DIR, "tools", m.BUN_LAUNCH_CONFIG))
-    ? m.copyLaunchPrefix(HARNESS_LEAF) as string
+    ? m.copyLaunchPrefix(HARNESS_LEAF, HARNESS_NAME) as string
     : "bun")
   .catch(() => "bun");
 // The installed tree's Bun options for a tool it runs (bunLaunchFlags: its
@@ -2150,6 +2151,32 @@ function mergeRequiredSections(content: string, items: string[], target: string,
   return content.slice(0, insertAt) + "required_sections:\n" + render(items) + "\n" + content.slice(insertAt);
 }
 
+// An anchor's section ends at a real heading, and starts at one if one has the name: a
+// `## ` line inside a fenced example is code. The installed engine's
+// markdownBlocks is the one Markdown block interpreter (AGENTS.md); an engine
+// from before it keeps the plain line match until it is upgraded.
+// The whole rule stands at anchorHeadings in aidlc-init.ts; the two stay alike.
+const installedMarkdownBlocks = (await installedAidlcLib())?.markdownBlocks;
+let headingLinesCache: { content: string; kinds: string[] | null } | null = null;
+function headingMatches(content: string, pattern: RegExp, from = 0): RegExpExecArray[] {
+  const found = [...content.matchAll(pattern)].filter((m) => m.index! >= from);
+  if (found.length === 0 || typeof installedMarkdownBlocks !== "function") return found;
+  if (headingLinesCache?.content !== content) {
+    let kinds: string[] | null = null;
+    try {
+      const own = installedMarkdownBlocks(content).lines;
+      const stage = content.replace(/<!-- plugin:([^\n]+) -->[\s\S]*?<!-- \/plugin:\1 -->/g, (block) => block.replace(/[^\r\n]/g, ""));
+      kinds = installedMarkdownBlocks(stage).lines.map((line, index) => (line.kind === "blank" ? own[index] : line).kind);
+    } catch { /* plain match */ }
+    headingLinesCache = { content, kinds };
+  }
+  const kinds = headingLinesCache.kinds;
+  if (!kinds) return found;
+  // markdownBlocks numbers lines after normalizing CR and CRLF to LF.
+  const real = found.filter((m) => kinds[content.slice(0, m.index).match(/\r\n?|\n/g)?.length ?? 0] === "heading");
+  return from > 0 ? real : [...real, ...found];
+}
+
 // Resolve a fragment anchor to a char offset. Anchors are validated + escaped
 // so a malformed anchor is skipped-with-log, never a thrown regex. A
 // valid anchor whose target heading is ABSENT also returns -1 but logs a distinct
@@ -2164,33 +2191,30 @@ function locateAnchor(content: string, anchor: string, target: string): number {
     // `want` — core ships combined headings (e.g. build-and-test's `### Step 4-8:`),
     // and `^### Step 8\b` would never match "Step 4-8". Scan all step headings.
     let hit: { index: number; length: number } | null = null;
-    for (const m of content.matchAll(/^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
+    for (const m of headingMatches(content, /^### Step (\d+)(?:-(\d+))?\b.*$/gm)) {
       const lo = Number(m[1]); const hi = m[2] ? Number(m[2]) : lo;
       if (want >= lo && want <= hi) { hit = { index: m.index!, length: m[0].length }; break; }
     }
     if (!hit) { recordDrop(`contribution to ${target}: ${kind}-step anchor "${anchor}" — no "### Step ${n}" heading found (a range like "### Step 4-8" counts); prose dropped`); return -1; }
     if (kind === "before") return hit.index;
-    const from = hit.index + hit.length;
-    const next = content.slice(from).search(/^#{2,3} /m);
-    return next === -1 ? content.length : from + next;
+    const next = headingMatches(content, /^#{2,3} /gm, hit.index + hit.length)[0];
+    return next ? next.index! : content.length;
   };
   if (anchor.startsWith("after-step:")) return stepAnchor("after");
   if (anchor.startsWith("before-step:")) return stepAnchor("before");
   if (anchor === "end-of-steps") {
-    const s = content.match(/^## Steps\b.*$/m);
+    const s = headingMatches(content, /^## Steps\b.*$/gm)[0];
     if (!s) { recordDrop(`contribution to ${target}: anchor "end-of-steps" — no "## Steps" section found; prose dropped`); return -1; }
-    const from = s.index! + s[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next === -1 ? content.length : from + next;
+    const next = headingMatches(content, /^## /gm, s.index! + s[0].length)[0];
+    return next ? next.index! : content.length;
   }
   if (anchor.startsWith("in:")) {
     const comp = anchor.slice(3);
     if (!/^[\w -]+$/.test(comp)) { recordDrop(`contribution to ${target}: bad in: anchor "${anchor}"`); return -1; }
-    const m = content.match(new RegExp(`^## ${escapeRegExp(comp)}\\b.*$`, "m"));
+    const m = headingMatches(content, new RegExp(`^## ${escapeRegExp(comp)}\\b.*$`, "gm"))[0];
     if (!m) { recordDrop(`contribution to ${target}: in: anchor "${anchor}" — no "## ${comp}" section found; prose dropped`); return -1; }
-    const from = m.index! + m[0].length;
-    const next = content.slice(from).search(/^## /m);
-    return next === -1 ? content.length : from + next;
+    const next = headingMatches(content, /^## /gm, m.index! + m[0].length)[0];
+    return next ? next.index! : content.length;
   }
   if (anchor === "after-preflight") {
     // Personas: right after the delegated-knowledge preflight the packager
@@ -3261,9 +3285,9 @@ try {
   // graph - expecting it there would force a futile recompile every session.
   const pluginSlugs = pluginStages.map((s) => s.slug).filter((s) => !composeDroppedStageSlugs.has(s));
   const graphPath = join(HARNESS_DIR, "tools", "data", "stage-graph.json");
-  const readGraph = (): Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean }> | null => {
+  const readGraph = (): Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean; runner?: boolean }> | null => {
     try {
-      return JSON.parse(readFileSync(graphPath, "utf-8")) as Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean }>;
+      return JSON.parse(readFileSync(graphPath, "utf-8")) as Array<{ slug?: string; plugin?: string; phase?: string; enabled?: boolean; runner?: boolean }>;
     } catch { return null; }
   };
   const graphMissingPluginStage = (() => {
@@ -3291,6 +3315,7 @@ try {
       s.plugin.length > 0 &&
       s.enabled !== false &&
       s.phase !== "initialization" &&
+      s.runner !== false &&
       !existsSync(join(SKILLS_DIR, s.slug, "SKILL.md"))
     );
   })();

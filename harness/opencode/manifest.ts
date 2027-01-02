@@ -13,7 +13,7 @@
 //     opencode never scans — and the shipped opencode.json registers
 //     `skills.paths: [".aidlc/skills"]` so skills are discovered there
 //     (live-verified).
-//   - .opencode/ carries ONLY natively-consumed emissions (emit.ts): the 14
+//   - .opencode/ carries ONLY natively-consumed emissions (emit.ts): the 15
 //     persona subagents (.opencode/agents/*.md, mode: subagent + projected
 //     tier keys), the /aidlc command (.opencode/command/aidlc.md), and the
 //     hook-adapter plugin (.opencode/plugin/aidlc-opencode-adapter.ts, the
@@ -125,6 +125,8 @@ const manifest: HarnessManifest = {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           // The variant 2.11.4 shipped, before AI-DLC's own files moved into aidlc/.aidlc-engine/.
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
+          // The variant 2.12.0 shipped, before the onboarding named a Unit's own diary.
+          "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
         ],
       },
     },

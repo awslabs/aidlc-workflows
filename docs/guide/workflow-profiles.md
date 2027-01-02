@@ -23,17 +23,17 @@ and gate counts; named alone, it first asks what the work is for.
 
 | Workflow profile | Best for | Stages | Depth | Test strategy | Start with |
 |------------------|----------|--------|-------|---------------|------------|
-| **Classic** | V1-style ceremony through Inception and Construction, ending at Build and Test | 15 / 30 | Standard | Standard | `/aidlc classic` |
-| **Express** | The lightest requirements-to-code-and-test path | 7 / 30 | Minimal | Minimal | `/aidlc express` |
-| **Feature** | A production feature using the complete lifecycle | 30 / 30 | Standard | Standard | `/aidlc feature` |
-| **Enterprise** | Regulated or high-assurance work with full traceability | 30 / 30 | Comprehensive | Comprehensive | `/aidlc enterprise` |
-| **MVP** | A real first product increment without the Operation phase | 20 / 30 | Standard | Standard | `/aidlc mvp` |
-| **Proof of concept** | Testing feasibility with the smallest useful implementation path | 5 / 30 | Minimal | Minimal | `/aidlc poc` |
-| **Bugfix** | A known defect that needs a focused fix and regression test | 6 / 30 | Minimal | Minimal | `/aidlc bugfix` |
-| **Refactor** | Improving existing code without changing product behavior | 7 / 30 | Minimal | Minimal | `/aidlc refactor` |
-| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 12 / 30 | Standard | Standard | `/aidlc infra` |
-| **Security patch** | A CVE or focused vulnerability response | 7 / 30 | Minimal | Minimal | `/aidlc security-patch` |
-| **Workshop** | A facilitated training or group delivery session | 23 / 30 | Standard | Minimal | `/aidlc workshop` |
+| **Classic** | V1-style ceremony through Inception and Construction, ending at Build and Test | 15 / 31 | Standard | Standard | `/aidlc classic` |
+| **Express** | The lightest requirements-to-code-and-test path | 7 / 31 | Minimal | Minimal | `/aidlc express` |
+| **Feature** | A production feature using the complete lifecycle | 31 / 31 | Standard | Standard | `/aidlc feature` |
+| **Enterprise** | Regulated or high-assurance work with full traceability | 31 / 31 | Comprehensive | Comprehensive | `/aidlc enterprise` |
+| **MVP** | A real first product increment without the Operation phase | 20 / 31 | Standard | Standard | `/aidlc mvp` |
+| **Proof of concept** | Testing feasibility with the smallest useful implementation path | 5 / 31 | Minimal | Minimal | `/aidlc poc` |
+| **Bugfix** | A known defect that needs a focused fix and regression test | 6 / 31 | Minimal | Minimal | `/aidlc bugfix` |
+| **Refactor** | Improving existing code without changing product behavior | 7 / 31 | Minimal | Minimal | `/aidlc refactor` |
+| **Infrastructure** | Environments, IaC, deployment foundations, or cost work | 12 / 31 | Standard | Standard | `/aidlc infra` |
+| **Security patch** | A CVE or focused vulnerability response | 7 / 31 | Minimal | Minimal | `/aidlc security-patch` |
+| **Workshop** | A facilitated training or group delivery session | 23 / 31 | Standard | Minimal | `/aidlc workshop` |
 
 Stage counts describe the static route. They count the stages after
 Initialization's three setup stages, which every profile runs first: the count
@@ -56,18 +56,19 @@ Classic is the implicit engine default when neither you nor
 flow, a rich task description may still receive an adaptive compose offer before
 anything is created. Classic uses Standard artifacts and tests. Walking-skeleton
 ceremony and summary confirmation are off. Sensors run and the learnings ritual runs.
-Reviews are advisory (one pass per stage, findings at the approval gate);
+Reviews are advisory (one pass per stage, findings at the approval gate; with Guard Policy off or relaxed the agent first fixes its own slips the review found and has them checked once);
 reviews of Units a swarm builds keep the stage's own class. Guard Policy defaults to off:
 plan re-approval, review freeze, state transition, and reviewer read scope stand aside
 for undirected work and record a `GUARD_STOOD_ASIDE` row each time; Plan Approval is
 still asked, by the engine. Human-turn authority and audit remain in force.
 
 Use `/aidlc --sensors on|off`, `/aidlc --learnings on|off`,
-`/aidlc --summary-confirmation on|off`, or `/aidlc --plan-approval on|off` to
-override the scope for an intent (only you turn plan approval off).
-`AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
-`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, and `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`
-force the respective ceremony off, even when the intent says on.
+`/aidlc --summary-confirmation on|off`, `/aidlc --plan-approval on|off`, or
+`/aidlc --collaborators on|off` to override the scope for an intent (only you turn
+plan approval off). `AIDLC_DISABLE_SENSORS=1`, `AIDLC_DISABLE_LEARNINGS=1`,
+`AIDLC_DISABLE_SUMMARY_CONFIRMATION=1`, `AIDLC_DISABLE_PLAN_APPROVAL_GUARD=1`, and
+`AIDLC_DISABLE_COLLABORATORS=1` force the respective ceremony off, even when the
+intent says on.
 
 Do not choose Classic when the problem itself is still unclear and would benefit
 from market research, feasibility analysis, or explicit scope discovery; choose
@@ -102,7 +103,7 @@ work. Its speed comes from intentionally removing those decision surfaces.
 **Choose Feature when:** you are building a production feature and want the
 complete lifecycle at practical depth.
 
-Feature runs all 30 stages after setup at Standard depth, from intent discovery through
+Feature runs all 31 stages after setup at Standard depth, from intent discovery through
 design, implementation, deployment, and feedback. It gives the workflow the
 widest opportunity to surface unknowns without the heavier documentation floor
 of Enterprise.
@@ -112,7 +113,7 @@ of Enterprise.
 **Choose Enterprise when:** the work is regulated, high risk, audit-sensitive,
 or requires formal compliance and operational evidence.
 
-Enterprise runs all 30 stages after setup at Comprehensive depth. It retains market,
+Enterprise runs all 31 stages after setup at Comprehensive depth. It retains market,
 compliance, security, design, observability, incident-response, and performance
 work because the cost of an undocumented decision is higher than the cost of
 the additional ceremony.
@@ -234,11 +235,12 @@ and you can explicitly grant or revoke autonomy during Construction.
 Approval policy and execution are separate. To fan out eligible Code Generation
 batches, explicitly choose stage-major order and swarm execution; guided and
 automatic batch completion are both supported. Unit-major stays serial.
-Plan Approval for every Unit, verification command selection, and pre-generation
-summary confirmation still need your answer; eligible swarm plans can share one
-**Approve Plans** presentation with individual receipts. The recorded,
+Verification command selection and, when it is on, pre-generation summary
+confirmation still need your answer, and so does Plan Approval for every Unit
+while [plan approval](13-customization.md#plan-approval) is on; eligible swarm plans can share one question with
+**Approve all**, with individual receipts. The recorded,
 human-authorized verification command is reused at every Unit/batch checkpoint;
-changing it requires a new human receipt. Failures still halt. Existing workflows retain their
+changing it requires a new human receipt. The failures Construction stops on ([Halt-and-ask on failure](04-phases-and-stages.md#halt-and-ask-on-failure)) still halt. Existing workflows retain their
 recorded iteration and legacy behavior when the new checkpoint/execution fields
 are absent. See [Construction commands](12-cli-commands.md#construction-order-and-execution).
 

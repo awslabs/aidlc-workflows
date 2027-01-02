@@ -222,19 +222,37 @@ export function bunLaunchFlags(toolsDir = MODULE_TOOLS_DIR, bun = !isCompiledExe
   return existsSync(config) ? [`--config=${config}`, "--no-env-file"] : ["--no-env-file"];
 }
 
-/** A copy install's launch up to its script, as it writes and prints it: `bun --config=<dir>/tools/<file> --no-env-file`. */
-export function copyLaunchPrefix(harnessDir: string): string {
-  return `bun --config=${harnessDir}/tools/${BUN_LAUNCH_CONFIG} --no-env-file`;
+// The harnesses whose copy launch writes its config argument in double quotes.
+// GitHub Copilot CLI on Windows asks about a command holding an unquoted
+// `--option=value` argument one command at a time, with no choice to stop
+// asking; quoted, it offers "don't ask again". Bun gets the same argument from
+// the double-quoted one in bash, PowerShell 7 and 5.1, cmd and Git Bash; single
+// quotes reach Bun whole in cmd.
+const QUOTED_LAUNCH_CONFIG_HARNESSES: ReadonlySet<string> = new Set(["copilot"]);
+
+/**
+ * A copy install's launch up to its script, as it writes and prints it for the
+ * harness named: `bun --config=<dir>/tools/<file> --no-env-file`, the config
+ * argument in double quotes for GitHub Copilot's tree.
+ */
+export function copyLaunchPrefix(harnessDir: string, harnessName?: string): string {
+  const config = `--config=${harnessDir}/tools/${BUN_LAUNCH_CONFIG}`;
+  const quoted = harnessName !== undefined && QUOTED_LAUNCH_CONFIG_HARNESSES.has(harnessName);
+  return `bun ${quoted ? `"${config}"` : config} --no-env-file`;
 }
 
 /**
  * `bun` as a command this tree prints launches a copied tool from the project
  * folder: with the two options in a copy tree (whose launch the packager wrote
- * into PROJECTED_INVOKE); plain in the source tree, which has no config file to
- * name, and in the native tree, whose own launch is `aidlc`.
+ * into PROJECTED_INVOKE), spelled for the harness the line is written for (a
+ * refresh that writes another tree names it in AIDLC_HARNESS_NAME); plain in
+ * the source tree, which has no config file to name, and in the native tree,
+ * whose own launch is `aidlc`.
  */
 export function bunLaunchFor(harnessDir: string): string {
-  return PROJECTED_INVOKE.startsWith("bun ") ? copyLaunchPrefix(harnessDir) : "bun";
+  return PROJECTED_INVOKE.startsWith("bun ")
+    ? copyLaunchPrefix(harnessDir, runtimeHarnessName(runtimeProjectDir(), harnessDir))
+    : "bun";
 }
 
 /**
@@ -299,6 +317,9 @@ export interface HarnessLocation {
   distribution?: string;
   mutable?: boolean;
   projectDir?: string;
+  /** On a native install, read the project's own copy of this data, as the engine's commands do. Only for the hook that
+   *  runs the project's checks: a guard keeps to the install's copy, so editing the project's does not change its answer. */
+  projectData?: boolean;
 }
 
 export interface ProjectHarness {
@@ -1337,6 +1358,30 @@ export function refuseLinkOnTheWay(projectDir: string, target: string): void {
   if (link !== null) throw new LinkedFolderError(link);
 }
 
+// The refusal of a team.md / project.md save that met a link on the way to
+// `rel` under `anchor`, or a hardlinked file: which one, that nothing was
+// saved, and that replacing it is the person's choice. A team may link its
+// memory folder or team.md to a shared folder on purpose, so the line never
+// tells the agent to replace the link. Null when neither is found.
+export function memoryLinkRefusal(anchor: string, rel: string, command: string): string | null {
+  const link = linkOnTheWay(anchor, join(anchor, rel));
+  if (link !== null) {
+    return `nothing was saved: ${link} is a link. AI-DLC saves team.md and project.md only into a plain ` +
+      "folder in this project, so it leaves the link as it is. A team may link it on purpose to share it, " +
+      `so replacing the link is the person's choice; if they replace it, run ${command} again.`;
+  }
+  let nlink = 1;
+  try {
+    nlink = lstatSync(join(anchor, rel)).nlink;
+  } catch {
+    // A missing file is not a hardlink.
+  }
+  if (nlink < 2) return null;
+  return `nothing was saved: ${rel} is a hardlink (the same file also has another name elsewhere). ` +
+    "AI-DLC saves team.md and project.md only as plain files in this project, so it leaves the file as it is. " +
+    `Replacing it with a plain copy is the person's choice; if they replace it, run ${command} again.`;
+}
+
 // --- The workspace's engine folder: aidlc/.aidlc-engine/ ---------------------
 //
 // AI-DLC's own machine-local files in a workspace (per-chat records, the clone
@@ -1387,7 +1432,7 @@ const LEGACY_NAMES: ReadonlyMap<string, string> = new Map(
 
 const SETTLED_ENGINE_FOLDERS = new Set<string>();
 
-function isRealFolder(path: string): boolean {
+export function isRealFolder(path: string): boolean {
   try {
     const stat = lstatSync(path);
     return stat.isDirectory() && !stat.isSymbolicLink();
@@ -1398,7 +1443,7 @@ function isRealFolder(path: string): boolean {
 
 // The folders from `root` down to `dir`, made where missing; false when one
 // of them is a link or not a folder, so nothing is written through it.
-function realFolderChain(root: string, dir: string): boolean {
+export function realFolderChain(root: string, dir: string): boolean {
   let path = root;
   for (const part of relative(root, dir).split(/[\\/]/).filter(Boolean)) {
     path = join(path, part);
@@ -1638,7 +1683,7 @@ export function resolveHarnessRoot(location: HarnessLocation = {}): string {
   const moduleRoot = moduleHarnessRoot(harnessDir);
   const packagedRoot = join(packagedDistributionRoot(harnessDir, distribution), harnessDir);
 
-  if (moduleRoot) return moduleRoot;
+  if (moduleRoot && !(location.projectData && isCompiledExecutable() && isAidlcHarnessRoot(projectRoot))) return moduleRoot;
   if (isAidlcHarnessRoot(projectRoot)) return projectRoot;
   if (existsSync(packagedRoot)) return packagedRoot;
   return packagedRoot;
@@ -1708,12 +1753,16 @@ export const SPACE_NAME_REGEX = /^[a-z][a-z0-9-]*$/;
 // whose folder exists under <workspace>/spaces/; anything else is the default
 // space.
 export function knownActiveSpace(workspaceRootDir: string, cursorText: string | null | undefined): string {
+  return namedKnownSpace(workspaceRootDir, cursorText) ?? "default";
+}
+
+export function namedKnownSpace(workspaceRootDir: string, cursorText: string | null | undefined): string | null {
   const name = (cursorText ?? "").trim();
-  if (!SPACE_NAME_REGEX.test(name)) return "default";
+  if (!SPACE_NAME_REGEX.test(name)) return null;
   try {
-    return statSync(join(workspaceRootDir, "spaces", name)).isDirectory() ? name : "default";
+    return statSync(join(workspaceRootDir, "spaces", name)).isDirectory() ? name : null;
   } catch {
-    return "default";
+    return null;
   }
 }
 

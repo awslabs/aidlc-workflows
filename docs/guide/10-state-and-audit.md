@@ -24,7 +24,7 @@ sidecar's final line ending.
 
 | Section | Purpose |
 |---------|---------|
-| **Project Information** | Project description, type (greenfield/brownfield) and who set it (`Project Type Source`: `workspace scan` or `you`), scope, start date, active agent |
+| **Project Information** | Project description, type (greenfield/brownfield) and who set it (`Project Type Source`: `workspace scan`, `you`, or `the plan you approved` when the composed plan you approved chose it), scope, start date, active agent |
 | **Scope Configuration** | Stages to execute, stages to skip (with reasons), depth level, test strategy, `Review Override`, and the per-intent settings: `Guard Policy`, `Guards Off` (fences lowered for this piece of work), `Guards On` (fences forced on above the policy word), `Sensors`, `Learnings`, `Summary Confirmation`, `Plan Approval`, `Collaborators`. The fence lines appear only when used and never include human presence, which has no per-work switch. |
 | **Workspace State** | Project root, detected languages, frameworks, build system |
 | **Execution Plan Summary** | Total stages, completed count, in-progress stage |
@@ -177,7 +177,7 @@ Events are organized into 27 categories:
 | **Artifact** | 3 | `ARTIFACT_CREATED`, `ARTIFACT_UPDATED` (write-audit-log hook), `ARTIFACT_REUSED` |
 | **Subagent** | 4 | `SUBAGENT_DISPATCHED` (deliver-stage-rules hook, or log-subagent for Cursor and Kiro IDE), `SUBAGENT_COMPLETED` (log-subagent hook), `SUBAGENT_PROMPT_UNMATCHED` (Copilot adapter, advisory), `REVIEW_VERDICT_DICTATED` (no longer written; earlier releases' plan-approval-guard hook. The reviewer's own `**Verdict Dictated:**` line now rides `REVIEW_COMPLETED`) |
 | **Reviewer Enforcement** | 2 | `REVIEWER_SCOPE_BLOCKED` (reviewer-scope hook), `REVIEW_FREEZE_BLOCKED` (review-freeze hook) |
-| **Plan Approval** | 4 | `PLAN_APPROVAL_BLOCKED`, `GUARD_DISABLED` (plan-approval-guard hook, or a fence you switched off for this piece of work), `ASKED_CHANGE_ALLOWED` (a change you asked for while nothing is built here, such as while your project waits on its Units, let through on your message, with your words), `UNIT_CHANGE_REQUESTED` (the message of yours that asked for a change to a Unit built and approved, named by the agent when your approval in the same message had used it) |
+| **Plan Approval** | 4 | `PLAN_APPROVAL_BLOCKED`, `GUARD_DISABLED` (plan-approval-guard hook, or a fence you switched off for this piece of work), `ASKED_CHANGE_ALLOWED` (a change you asked for while nothing is built here, such as while your project waits on its Units, let through on your message, with your words; or a collaborator sent again after your message, whose file replaced that of an earlier run that had not reported back), `UNIT_CHANGE_REQUESTED` (the message of yours that asked for a change to a Unit built and approved, named by the agent when your approval in the same message had used it) |
 | **Guard Refusals** | 2 | `STATE_TRANSITION_BLOCKED` (state-transition guard refused a delegated agent's lifecycle or routing command), `STAGE_RULES_BLOCKED` (stage rules refused for size, or a required rule file could not be read); each carries `Guard`, `Reason`, and the `Target`/`Session` it refused, one row per refusal |
 | **System Install** | 3 | `SYSTEM_INSTALL_BLOCKED` (a system package install, such as `sudo apt-get install`, that you had not asked for and your approved plan does not name, held until you say so), `SYSTEM_INSTALL_ALLOWED` (one let through on your message, with your words), `SYSTEM_INSTALL_REQUESTED` (the message of yours that asked for it, named by the agent when your approval in the same message had used it) |
 | **Documents** | 3 | `DOCUMENT_INDEXED`, `DOCUMENT_UPDATED`, `DOCUMENT_REMOVED` — space-level shard even when intent-scoped |
@@ -246,6 +246,12 @@ keeps that choice as `Recommended`: on the question's `Decision Recorded`
 entry when the logged choices carry the mark, and on the `Question Replied`
 entry when you answer in Claude Code's or Codex's question box, beside the
 box's `Options` and your `Reply`, so you can see whether you went with it.
+The agent can also name the recommended choices by their positions in the
+list (`log decision --recommended-options`), so a question in another language
+keeps its recommendation however its mark is written: the `Decision Recorded`
+entry then keeps the choices at those positions, and the `Question Replied`
+entry takes them when the box showed that question with the same choices in
+the same order.
 `log answers` lists a logged question's `Recommended` as `recommended` beside
 its `options` and your answer. Entries written before this have no
 `Recommended`, and read as they always did.
@@ -373,7 +379,7 @@ The state file and audit trail serve complementary purposes:
 |---------|-----------|-------------|
 | **Purpose** | Track current position and progress | Record full history of events |
 | **Read by** | Orchestrator (for routing and resume) | Users and auditors (for traceability) |
-| **Update pattern** | Overwritten at each state change | Append-only (never modified) |
+| **Update pattern** | Overwritten at each state change | Append-only: events are added, never edited, though a team Unit's claim can move rows out of its checkout's tracked shard into a local record, leaving in the shard only the rows `unit pin` accepts |
 | **Session resume** | Primary source for determining where to continue | Provides the original project description and decision context |
 | **Git policy** | Commit to version control | Commit (per-clone shards under `audit/`; no merge conflicts) |
 
@@ -384,6 +390,36 @@ cursor behavior. The audit trail also lets you trace every decision from intent
 through to production.
 
 If the state file is corrupted, you can reconstruct it from the audit trail by reviewing `STAGE_STARTED` and `STAGE_COMPLETED` events. See [Troubleshooting](15-troubleshooting.md) for repair instructions.
+
+---
+
+## Existing repositories
+
+Adopting AI-DLC in a repository that already has history raises three questions: what to commit, what happens when branches run work in parallel, and how several repositories fit in one workspace.
+
+### What to commit
+
+Which files stay out of git, and why, is in [What's committed and what's not](03-spaces-and-intents.md#whats-committed-and-whats-not); the `.gitignore` block `aidlc config` adds already lists them, so run `git status` and commit what it shows. What differs by harness is the shell `aidlc config` installs. Commit these so the team shares one setup:
+
+| Harness | Installed shell paths |
+|---------|-----------------------|
+| Claude Code | `.claude/`, `.mcp.json` (`.claude/settings.local.json` is ignored) |
+| Codex CLI | `.codex/`, `.agents/skills/` |
+| Kiro CLI | `.kiro/`, including `settings/mcp.json` |
+| Kiro IDE | `.kiro/` (`.kiro/steering/aidlc-active-memory.md` and `.kiro/agents/aidlc-scoped-review-*.md` are ignored) |
+| Cursor | `.cursor/` |
+| GitHub Copilot | `.aidlc/`, `.github/skills/`, `.github/agents/aidlc-*-agent.md`, `.github/hooks/aidlc.json`, `.vscode/settings.json` (two VS Code settings, each added only when your project does not set it) |
+| opencode | `.aidlc/`, `.opencode/`, `opencode.json` |
+
+On every harness the shared `aidlc/` record, `aidlc.settings.json` and AI-DLC's marked part of `.gitignore` are committed too, and so is its part of `AGENTS.md` (every harness but Claude Code) and of `.gitattributes` (every harness but Kiro). Setup details are in the [harness guides](harnesses/README.md).
+
+### Parallel branches
+
+Each clone writes its own audit shard, so branches that run different intents merge their audit trails without conflicts. If two clones advance the same intent, git can conflict in its `aidlc-state.md`; the next step handles it as described in [What's committed and what's not](03-spaces-and-intents.md#whats-committed-and-whats-not). The `STATE_FORKED`, `STATE_MERGED`, `AUDIT_FORKED` and `AUDIT_MERGED` events (see the [event taxonomy](#145-event-taxonomy)) are not about git branches: they record a Construction Bolt's worktree being given a copy of the intent's state and audit when it starts, and its state and audit entries being merged back when its gate is approved. Emitters and triggers are in [State Machine](../reference/12-state-machine.md).
+
+### Several repositories
+
+Put the code repos beside `aidlc/` in one workspace folder, each with its own `.git`, and run `aidlc config` in that folder, not inside a repo. The child folders with their own `.git` are the repos, and the record of the work lives once in `aidlc/`. The layout, the team setup and how an intent picks its repos are in [Several repos beside one `aidlc/`](03-spaces-and-intents.md#several-repos-beside-one-aidlc) and [Multiple repos in one intent](03-spaces-and-intents.md#multiple-repos-in-one-intent).
 
 ---
 

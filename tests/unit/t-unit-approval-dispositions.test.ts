@@ -1,6 +1,6 @@
 // covers: audit:GATE_APPROVED, audit:GATE_REJECTED, subcommand:aidlc-bolt:checkpoint, subcommand:aidlc-orchestrate:next,
 // subcommand:aidlc-orchestrate:report, subcommand:aidlc-log:review, function:approvalDispositionField,
-// function:rejectedFindingDispositionField
+// function:rejectedFindingDispositionField, function:gateOpenPointsLine
 //
 // #2208 part 2: what the record says about a Unit's open review findings when
 // Construction approves it. The Unit's own approval records them: Left open
@@ -13,6 +13,15 @@
 // again when the Unit is asked about again. A finding the person names as they
 // decide the Unit (a fix asked for, an acceptance, a rejection, a reopening) is
 // recorded on its row as at a stage's gate, on its approval or its rejection.
+//
+// What the person reads before that approval: `ask` hands on the line a
+// stage's gate says of the points a plain Approve leaves open, over every
+// review of the Unit, each point with its stage and what it says (the line may be
+// all the person reads of those reviews), and nothing when none is open. In
+// Claude Code's terminal the question box shows it under the question, since a
+// line under the call of `ask` was a page away by the time the box opened; past
+// the box's room it is shown under that call. Everywhere else the agent says it,
+// and the review brief keeps its own sentence on what a plain Approve leaves open.
 import {
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -20,7 +29,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import {
   AIDLC_SRC, cleanupTestProject, createTestProject, resetAidlcEnv,
@@ -31,8 +40,10 @@ import {
   artifactFilename, auditBlockField, findStageBySlug, latestMainWorkflowStageRunFloorForProject,
   readAllAuditShards, readAuditShardEvents, type AuditShardEvent,
 } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { mintProtectedQuestion } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
+import { addPendingPersonLines, pendingPersonLines, pendingPersonLinesPath } from "../../dist/claude/.claude/tools/aidlc-record-core.ts";
 import {
-  readReviewArtifactContexts, renderFindingsContext, REVIEW_FINDING_DISPOSITIONS_FIELD,
+  readReviewArtifactContexts, renderFindingsContext, REVIEW_FINDING_DISPOSITIONS_FIELD, unitLineGoesInBox,
 } from "../../dist/claude/.claude/tools/aidlc-review-brief.ts";
 
 // The stage's checks run once before its review or gate, and again at the gate
@@ -52,13 +63,18 @@ const STAGES = ["functional-design", "nfr-requirements", "nfr-design", "infrastr
 const SEPARATOR = "\u2014";
 
 type Options = {
+  scope?: "classic" | "feature";
   iteration?: "unit-major" | "stage-major";
   autonomous?: boolean;
   policy?: "off" | "strict";
 };
 
-// Classic, two Units, advisory reviews (one pass per stage), checkpoints on.
+// Classic (feature with Code Review as each Unit's last stage), two Units,
+// advisory reviews (one pass per stage), checkpoints on.
+const FEATURE_STAGES = [...STAGES, "code-review"];
 function fixture(options: Options = {}) {
+  const scope = options.scope ?? "classic";
+  const stages = scope === "feature" ? FEATURE_STAGES : STAGES;
   const p = createTestProject();
   projects.push(p);
   seedAidlcMemory(p);
@@ -67,7 +83,7 @@ function fixture(options: Options = {}) {
 - **Project**: Unit approval dispositions
 - **Project Type**: Greenfield
 - **Project Type Source**: you
-- **Scope**: classic
+- **Scope**: ${scope}
 - **State Version**: 8
 ## Runtime State
 - **Revision Count**: 0
@@ -86,7 +102,7 @@ function fixture(options: Options = {}) {
 - **Test Strategy**: Standard
 ## Stage Progress
 ### CONSTRUCTION PHASE
-${STAGES.map((stage) => `- [${stage === "functional-design" ? "-" : " "}] ${stage} ${SEPARATOR} EXECUTE`).join("\n")}
+${stages.map((stage) => `- [${stage === "functional-design" ? "-" : " "}] ${stage} ${SEPARATOR} EXECUTE`).join("\n")}
 - [ ] build-and-test ${SEPARATOR} EXECUTE
 ## Current Status
 - **Lifecycle Phase**: CONSTRUCTION
@@ -98,7 +114,7 @@ ${STAGES.map((stage) => `- [${stage === "functional-design" ? "-" : " "}] ${stag
   for (const unit of ["alpha", "beta"]) {
     writeFileSync(join(p, "src", `${unit}.ts`), `export const ${unit} = 1;\n`);
   }
-  appendAuditEntry("WORKFLOW_STARTED", { Scope: "classic" }, p);
+  appendAuditEntry("WORKFLOW_STARTED", { Scope: scope }, p);
   if (options.autonomous) appendAuditEntry("AUTONOMY_MODE_SET", { Mode: "autonomous" }, p);
   return p;
 }
@@ -137,14 +153,16 @@ function next(p: string): Beat {
   return result.directive as Beat;
 }
 
-function recordCommand(p: string) {
+// `length` pads the command to that many characters.
+function recordCommand(p: string, length = 0) {
   if (readFileSync(seededStateFile(p), "utf-8").includes("- **Construction Verification Command**:")) return;
   const script = join(seededRecordDir(p), "check.cjs");
   writeFileSync(script, "const fs=require('node:fs'); for(const unit of ['alpha','beta']) if(!fs.readFileSync('src/'+unit+'.ts','utf8').includes(unit))process.exit(1);");
   const quote = (value: string) => process.platform === "win32"
     ? `"${value.replaceAll('"', '""')}"`
     : `'${value.replaceAll("'", "'\\''")}'`;
-  const command = `${quote(process.execPath)} ${quote(script)}`;
+  const run = `${quote(process.execPath)} ${quote(script)}`;
+  const command = length === 0 ? run : `${run} ${"x".repeat(length - run.length - 1)}`;
   const identity = ["--stage", "code-generation", "--checkpoint", "verification-command", "--command", command, "--session", "t-dispositions-command"];
   const env = { ...process.env, AIDLC_SKIP_HUMAN_PRESENCE_GUARD: "1" };
   const decision = tool(p, "log", ["decision", ...identity, "--decision", "Use this command to verify each completed Unit?", "--options", "Approve,Request Changes"], env);
@@ -156,12 +174,12 @@ function recordCommand(p: string) {
   }
 }
 
-function checkpoint(p: string, unit: string, args: string[]) {
-  return tool(p, "bolt", ["checkpoint", "--unit", unit, "--kind", "unit", ...args]);
+function checkpoint(p: string, unit: string, args: string[], env?: NodeJS.ProcessEnv) {
+  return tool(p, "bolt", ["checkpoint", "--unit", unit, "--kind", "unit", ...args], env);
 }
 
-function checkpointed(p: string, unit: string, args: string[]) {
-  const result = checkpoint(p, unit, args);
+function checkpointed(p: string, unit: string, args: string[], env?: NodeJS.ProcessEnv) {
+  const result = checkpoint(p, unit, args, env);
   expect(result.status, result.out).toBe(0);
   return JSON.parse(result.stdout);
 }
@@ -169,15 +187,123 @@ function checkpointed(p: string, unit: string, args: string[]) {
 // The Unit's checkpoint verified and, when the person decides it, asked in
 // the session this returns.
 function askUnit(p: string, unit: string, autonomous: boolean): string {
+  const session = verifyUnit(p, unit, autonomous);
+  if (!autonomous) checkpointed(p, unit, ["--action", "ask", "--session", session]);
+  return session;
+}
+
+function verifyUnit(p: string, unit: string, autonomous: boolean): string {
   recordCommand(p);
   const verified = checkpointed(p, unit, ["--action", "verify"]);
   expect(verified.errors).toEqual([]);
   expect(verified.verified).toBe(true);
   expect(verified.human_required).toBe(!autonomous);
-  const session = `t-dispositions-${unit}`;
-  if (!autonomous) checkpointed(p, unit, ["--action", "ask", "--session", session]);
-  return session;
+  return `t-dispositions-${unit}`;
 }
+
+// The Unit's checkpoint verified and asked by a chat of Claude Code that enters
+// as `entrypoint` (its terminal is cli), and what `ask` returned to the agent.
+function askedFrom(p: string, unit: string, entrypoint: "cli" | "sdk-ts") {
+  const session = verifyUnit(p, unit, false);
+  const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_ENTRYPOINT: entrypoint };
+  delete env.AIDLC_UNATTENDED;
+  return { session, env, asked: checkpointed(p, unit, ["--action", "ask", "--session", session], env) as Record<string, unknown> };
+}
+
+// What the shell hook after a command shows the person, as Claude Code runs it.
+function shownAfterShell(p: string, session: string, env: NodeJS.ProcessEnv): string {
+  const result = spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", "rebuild-stage-graph"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p,
+    env: { ...env, AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p },
+    input: JSON.stringify({
+      hook_event_name: "PostToolUse", session_id: session, tool_name: "Bash", tool_input: { command: "git status --short" },
+      tool_response: { stdout: "", stderr: "", interrupted: false },
+    }),
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  return result.stdout;
+}
+
+// What Claude Code's hooks print around the chat's question box and at its turn's end.
+function hookRuns(p: string, session: string, env: NodeJS.ProcessEnv, name: string, payload: object) {
+  return spawnSync(process.execPath, [join(AIDLC_SRC, "tools/aidlc.ts"), "engine", "hook", name], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS), encoding: "utf-8", cwd: p,
+    env: { ...env, AIDLC_PROJECT_DIR: p, CLAUDE_PROJECT_DIR: p },
+    input: JSON.stringify({ session_id: session, cwd: p, ...payload }),
+  });
+}
+
+function hookPrints(p: string, session: string, env: NodeJS.ProcessEnv, name: string, payload: object): string {
+  const result = hookRuns(p, session, env, name, payload);
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  return result.stdout.trim();
+}
+
+const UNIT_QUESTION = "Verified with `bun check.cjs` (exit 0). Approve this completed alpha?";
+const boxOf = (question = UNIT_QUESTION, labels = ["Approve", "Request Changes"]) => ({
+  question, header: "Approval", multiSelect: false, options: labels.map((label) => ({ label, description: `${label} it` })),
+});
+
+// The box as Claude Code shows it, after the hook before it: as the agent wrote it when the hook prints nothing.
+function shownBox(p: string, session: string, env: NodeJS.ProcessEnv, box = boxOf()): ReturnType<typeof boxOf> {
+  const result = hookRuns(p, session, env, "guard-tool-call", {
+    hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] },
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
+  expect(result.stderr).toBe("");
+  const printed = result.stdout.trim();
+  if (printed === "") return box;
+  const { hookSpecificOutput: { updatedInput, permissionDecision } } = JSON.parse(printed);
+  expect(permissionDecision).toBeUndefined();
+  return updatedInput.questions[0];
+}
+
+// The hook's answer where it turns the box away: a deny with a sentence for the agent, and no box of its own.
+function turnedAway(p: string, session: string, env: NodeJS.ProcessEnv, box: ReturnType<typeof boxOf>, more: object = {}): Record<string, unknown> {
+  const result = hookRuns(p, session, env, "guard-tool-call", {
+    hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] }, ...more,
+  });
+  expect(result.status, `${result.stdout}${result.stderr}`).toBe(2);
+  const { hookSpecificOutput: { permissionDecisionReason: said, ...deny }, ...stop } = JSON.parse(result.stdout);
+  expect(deny).toEqual({ hookEventName: "PreToolUse", permissionDecision: "deny" });
+  return { said, ...stop };
+}
+
+const tooLong = (room: number): string =>
+  `With the open review points this question is too long for one box. Ask one question of at most ${room} characters, ` +
+  "with the same choices; say the rest in the chat.";
+const questionOf = (length: number): string => `${"The report of this Unit. ".repeat(100)}`.slice(0, length - UNIT_QUESTION.length) + UNIT_QUESTION;
+
+function answersBox(p: string, session: string, env: NodeJS.ProcessEnv, box: ReturnType<typeof boxOf>, answer: string): void {
+  const human: NodeJS.ProcessEnv = { ...env };
+  delete human.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+  hookPrints(p, session, human, "record-human-turn", {
+    hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] },
+    tool_response: { questions: [box], answers: { [box.question]: answer } },
+  });
+}
+
+const turnEnds = (p: string, session: string, env: NodeJS.ProcessEnv): string =>
+  hookPrints(p, session, env, "continue-workflow", { hook_event_name: "Stop", stop_hook_active: true });
+
+// Once the Unit is approved: not under the next question the agent logs, and not when the turn ends.
+function saysNothingMore(p: string, session: string, env: NodeJS.ProcessEnv): void {
+  const logged = tool(p, "log", ["decision", "--stage", "functional-design", "--session", session,
+    "--decision", "Should beta use the same store?", "--options", "Yes,No"], env);
+  expect(logged.status, logged.out).toBe(0);
+  expect(logged.out).not.toContain("The review left");
+  expect(shownAfterShell(p, session, env)).toBe("");
+  expect(turnEnds(p, session, env)).toBe("");
+}
+
+function briefShown(p: string, env: NodeJS.ProcessEnv, stage = "code-generation"): string {
+  const shown = tool(p, "review-brief", ["review", "--stage", stage, "--why", "first", "--unit", "alpha"], env);
+  expect(shown.status, shown.out).toBe(0);
+  return shown.stdout;
+}
+
+const unitQuestionsAsked = (p: string): number => readAuditShardEvents(p).filter((row) =>
+  row.event === "DECISION_RECORDED" && auditBlockField(row.block, "Checkpoint") === "Construction Unit Approval").length;
 
 // The Unit's checkpoint, as the conductor runs it: the person's Approve, or the
 // approval Construction records on its own when the person let it run.
@@ -201,11 +327,11 @@ function stageArtifact(p: string, slug: string, unit: string): string {
 
 // One review through the logger, as a real run records it: the request, the
 // reviewer's report in the slot it names, then the verdict. `open` is the one
-// Major finding the review raises; `still` reports R-01 as still applying, and
-// `fixed` as fixed.
+// Major finding the review raises, and `minor` the one Minor (the review still
+// says READY); `still` reports R-01 as still applying, and `fixed` as fixed.
 function reviewThroughLog(
   p: string, slug: string, unit: string, iteration: number,
-  report: { open?: string; still?: boolean; fixed?: boolean } = {},
+  report: { open?: string; minor?: string; still?: boolean; fixed?: boolean } = {},
 ) {
   const reviewer = findStageBySlug(slug)!.reviewer!;
   const args = ["review", "--stage", slug, "--reviewer", reviewer, "--unit", unit, "--iteration", String(iteration)];
@@ -224,6 +350,9 @@ function reviewThroughLog(
     ...(report.open !== undefined
       ? [`| Major | ${stageArtifact(p, slug, unit)} > ${report.open} | It is not covered. | Cover it. |`]
       : []),
+    ...(report.minor !== undefined
+      ? [`| Minor | ${stageArtifact(p, slug, unit)} > ${report.minor} | The name says too little. | Rename it. |`]
+      : []),
     "",
   ].join("\n"));
   const recorded = tool(p, "log", [...args, "--verdict", verdict]);
@@ -235,6 +364,15 @@ function reviewThroughLog(
 // the logger, then its completion. Alpha's Functional Design review leaves one
 // Major finding open, R-01.
 function buildUnit(p: string, unit: string, stages = STAGES, open: Record<string, string> = {}) {
+  buildReviewed(p, unit, stages, {
+    ...Object.fromEntries(Object.entries(open).map(([slug, said]) => [slug, { open: said }])),
+    ...(unit === "alpha" ? { "functional-design": { open: "rule 3" } } : {}),
+  });
+}
+
+function buildReviewed(
+  p: string, unit: string, stages: readonly string[], reports: Record<string, { open?: string; minor?: string }>,
+) {
   for (const slug of stages) {
     const stage = findStageBySlug(slug)!;
     const output = join(seededRecordDir(p), "construction", unit, slug);
@@ -247,9 +385,7 @@ function buildUnit(p: string, unit: string, stages = STAGES, open: Record<string
         stage: slug, unit, version: 1, writes: [{ path: `src/${unit}.ts` }],
       }));
     }
-    reviewThroughLog(p, slug, unit, 1, unit === "alpha" && slug === "functional-design"
-      ? { open: "rule 3" }
-      : open[slug] !== undefined ? { open: open[slug] } : {});
+    reviewThroughLog(p, slug, unit, 1, reports[slug] ?? {});
     const floor = latestMainWorkflowStageRunFloorForProject(p, slug, true, unit);
     appendAuditEntry("UNIT_COMPLETED", { Stage: slug, Unit: unit, "Run floor": floor }, p);
   }
@@ -292,6 +428,408 @@ function alphaFinding(p: string) {
     .flatMap((context) => context.findings)
     .map(({ id, status }) => ({ id, status }));
 }
+
+// The line a stage's gate says, for one point and for more, where no code is built after the Approve, each with its stage.
+const ONE_OPEN = "The review left one point open: Functional Design R-01 (major: It is not covered). If you just approve, I'll move on with " +
+  "it still open. Or type your approval and add what you want for it: that I should fix it, that you're fine living with " +
+  "it, or that it doesn't apply (and why).";
+// What the brief says of the same Approve where no box carries that line.
+const BRIEF_SENTENCE = "- **Approve** - move on with the open points still open. When you approve you can also type which ones " +
+  "I should fix, which you're fine living with, and which don't apply (and why).";
+const manyOpen = (points: string[]): string =>
+  `The review left ${points.length} points open: ${points.slice(0, -1).join(", ")} and ${points.at(-1)}. If you just ` +
+  "approve, I'll move on with them still open. Or type your approval and add which ones I should fix, which you're fine " +
+  "living with, and which don't apply (and why).";
+
+describe("t-unit-approval-dispositions: what the person reads before they approve a Unit", () => {
+  // Code Review's one pass says READY and leaves a Minor point, as most do.
+  test("a Minor point of Code Review is named before the question, and a plain Approve records it as Left open", () => {
+    const p = fixture({ scope: "feature" });
+    buildReviewed(p, "alpha", FEATURE_STAGES, { "code-review": { minor: "the handler" } });
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, asked } = askedFrom(p, "alpha", "sdk-ts");
+    expect(asked.change_notices).toEqual([
+      ONE_OPEN.replace("Functional Design R-01 (major: It is not covered)", "Code Review R-01 (The name says too little)"),
+    ]);
+    human(p, "Approve", session);
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"]).approved).toBe(true);
+    expect(unitApprovals(p, "alpha").map(recorded)).toEqual([[{
+      artifact: stageArtifact(p, "code-review", "alpha"), id: "R-01", status: "Left open",
+    }]]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Each stage's review numbers from R-01, so from four points on too each has
+  // its stage and what it says.
+  test("the points of several stages are named each with its stage, and from four on each with what it says", () => {
+    const p = fixture();
+    buildUnit(p, "alpha", STAGES, { "nfr-requirements": "latency", "nfr-design": "retries", "infrastructure-design": "the queue" });
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    // A Unit reported on its own here opens no gate, so the line comes with the question alone.
+    const reported = tool(p, "orchestrate", [
+      "report", "--stage", "code-generation", "--unit", "alpha", "--result", "awaiting-approval",
+    ]);
+    expect(reported.out).toContain("A Unit is not reported on its own in this work");
+    expect(reported.out).not.toContain("The review left");
+    const { session, env, asked } = askedFrom(p, "alpha", "sdk-ts");
+    expect(asked.change_notices).toEqual([manyOpen(
+      ["Functional Design", "NFR Requirements", "NFR Design", "Infrastructure Design"]
+        .map((stage) => `${stage} R-01 (major: It is not covered)`),
+    )]);
+    // The agent says it, so nothing is kept for a hook or a later step to say it again.
+    expect(existsSync(pendingPersonLinesPath(p, session))).toBe(false);
+    expect(shownAfterShell(p, session, { ...env, CLAUDE_CODE_ENTRYPOINT: "cli" })).toBe("");
+    human(p, "Approve, I'm fine with the ones on NFR and the queue", session);
+    expect(checkpointed(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve",
+      ...["nfr-requirements", "nfr-design", "infrastructure-design"]
+        .flatMap((slug) => ["--accept-finding", `${stageArtifact(p, slug, "alpha")}#R-01`]),
+    ]).approved).toBe(true);
+    expect(unitApprovals(p, "alpha").flatMap(recorded).map(({ status }) => status)).toEqual([
+      "Left open", "Accepted risk", "Accepted risk", "Accepted risk",
+    ]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("with no point open the question comes with nothing more", () => {
+    const p = fixture();
+    buildReviewed(p, "alpha", STAGES, {});
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env, asked } = askedFrom(p, "alpha", "sdk-ts");
+    expect(asked.question_id).toEqual(expect.any(String));
+    expect(asked).not.toHaveProperty("change_notices");
+    expect(askedFrom(p, "alpha", "cli").asked).not.toHaveProperty("change_notices");
+    expect(shownAfterShell(p, session, { ...env, CLAUDE_CODE_ENTRYPOINT: "cli" })).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A line under the call of `ask` was a page away by the time the box opened: the agent shows its report first.
+  test("in Claude Code's terminal the box shows the line under the question each time it is asked, and the brief leaves it to the box", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CODE_ENTRYPOINT: "cli" };
+    delete env.AIDLC_UNATTENDED;
+    const silent = (): void => expect(briefShown(p, env)).not.toContain("**Decision options:**");
+    silent();
+    const { session, asked } = askedFrom(p, "alpha", "cli");
+    expect(asked.question_id).toEqual(expect.any(String));
+    expect(asked).not.toHaveProperty("change_notices");
+    expect(shownAfterShell(p, session, env)).toBe("");
+    silent();
+    const inBox = { ...boxOf(), question: `${UNIT_QUESTION}\n\n${ONE_OPEN}` };
+    expect(shownBox(p, session, env)).toEqual(inBox);
+    // Closed with Esc, and answered with words that decide nothing: the same question comes back with it.
+    expect(shownBox(p, session, env)).toEqual(inBox);
+    answersBox(p, session, env, inBox, "what is rule 3?");
+    silent();
+    expect(shownBox(p, session, env)).toEqual(inBox);
+    // The answered box went back to the agent as shown, so its next question may hold the line already.
+    expect(shownBox(p, session, env, inBox)).toEqual(inBox);
+    answersBox(p, session, env, inBox, "Approve");
+    expect(turnEnds(p, session, env)).toBe("");
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"], env).approved).toBe(true);
+    expect(unitQuestionsAsked(p)).toBe(1);
+    expect(unitApprovals(p, "alpha").flatMap(recorded).map(({ id, status }) => `${id} ${status}`)).toEqual(["R-01 Left open"]);
+    expect(turnEnds(p, session, env)).toBe("");
+    // Approved, the Unit has no question to leave the sentence to: the brief is the same from everywhere.
+    expect(briefShown(p, env)).toBe(briefShown(p, { ...env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" }));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("in Claude Code's terminal a question asked in plain text has the line at the turn's end, and nothing says it after the approval", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+    expect(turnEnds(p, session, env)).toBe("");
+    // Asked twice with nothing shown between: one copy waits.
+    askedFrom(p, "alpha", "cli");
+    askedFrom(p, "alpha", "cli");
+    expect(pendingPersonLines(p, session).lines).toEqual([ONE_OPEN]);
+    // The person answers before the turn ends, so neither a box nor the turn's end said it: it is not said after the approval.
+    human(p, "approve, but fix R-01", session);
+    expect(checkpointed(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve",
+      "--fix-finding", `${stageArtifact(p, "functional-design", "alpha")}#R-01`,
+    ], env).approved).toBe(true);
+    expect(unitApprovals(p, "alpha").flatMap(recorded).map(({ id, status }) => `${id} ${status}`)).toEqual(["R-01 Fix requested"]);
+    saysNothingMore(p, session, env);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The question moves to the chat it is answered in, and the first chat goes on with its copy of the line.
+  test("in Claude Code's terminal a Unit approved from another chat: the chat that asked never says the line afterwards", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    const other = "t-dispositions-other-chat";
+    human(p, "Approve", other);
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", other, "--user-input", "Approve"], env).approved).toBe(true);
+    // They come back to the first chat, and what it kept for them follows into that turn.
+    human(p, "what is next?", session);
+    expect(pendingPersonLines(p, session).lines).toEqual([ONE_OPEN]);
+    saysNothingMore(p, session, env);
+    expect(pendingPersonLines(p, session).lines).toEqual([]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Claude Code 2.1.358 shows a question of 2,000 characters whole and opens no box for one past about 2,000. The brief
+  // left the line to this box, so the hook does not drop it: it turns the call away with the room the line leaves.
+  test.each([
+    { left: "one point", stages: STAGES, open: {} as Record<string, string>, line: ONE_OPEN, room: 1719 },
+    { left: "six points", stages: FEATURE_STAGES, open: {
+      "nfr-requirements": "latency", "nfr-design": "retries", "infrastructure-design": "the queue", "code-generation": "the loop", "code-review": "the handler",
+    }, line: manyOpen(["Functional Design", "NFR Requirements", "NFR Design", "Infrastructure Design", "Code Generation", "Code Review"]
+      .map((stage) => `${stage} R-01 (major: It is not covered)`)), room: 1496 },
+  ])("in Claude Code's terminal, with $left open, a question that fills the box beside the line is shown, and one character more is turned away with that number", ({ stages, open, line, room }) => {
+    const p = fixture(stages === STAGES ? {} : { scope: "feature" });
+    buildUnit(p, "alpha", stages, open);
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    const fills = boxOf(questionOf(room));
+    const shown = shownBox(p, session, env, fills);
+    expect(shown).toEqual({ ...fills, question: `${fills.question}\n\n${line}` });
+    expect(shown.question).toHaveLength(2000);
+    expect(turnedAway(p, session, env, boxOf(questionOf(room + 1)))).toEqual({ said: tooLong(room) });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // No answer comes to a call that was turned away: the line reaches the person by what the agent does next.
+  test.each(["asks again with a shorter question", "asks in plain text"])("in Claude Code's terminal a question too long for its box is turned away each time, and then the agent %s: the line once, and never after the approval", (then) => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    for (const length of [1900, 1800]) expect(turnedAway(p, session, env, boxOf(questionOf(length)))).toEqual({ said: tooLong(1719) });
+    expect(pendingPersonLines(p, session).lines).toEqual([ONE_OPEN]);
+    if (then === "asks in plain text") {
+      expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+      human(p, "Approve", session);
+    } else {
+      const inBox = { ...boxOf(), question: `${UNIT_QUESTION}\n\n${ONE_OPEN}` };
+      expect(shownBox(p, session, env)).toEqual(inBox);
+      answersBox(p, session, env, inBox, "Approve");
+    }
+    expect(turnEnds(p, session, env)).toBe("");
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"], env).approved).toBe(true);
+    expect(unitApprovals(p, "alpha").flatMap(recorded).map(({ id, status }) => `${id} ${status}`)).toEqual(["R-01 Left open"]);
+    saysNothingMore(p, session, env);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Nothing of the Stop hook stood on the screen of Claude Code 2.1.358 after such a stop, so the kept line goes out with the stop.
+  const STOPPED = "AI-DLC stopped the agent: it tried the same AskUserQuestion call 5 times in a row, and AI-DLC refused it each time for the same reason. " +
+    "Ask the agent why, or tell it what to do next.";
+  const same = boxOf(questionOf(1800));
+  const LANDED = "beta's work is in the shared line now.";
+  test.each([
+    { types: "approve", stopHook: false }, { types: "approve", stopHook: true }, { types: "why did it stop?", stopHook: false },
+  ])("in Claude Code's terminal the same question, too long for its box, asked five times in a row stops the turn with the line on the open points (Stop hook run after it: $stopHook), and the person types: $types", ({ types, stopHook }) => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    // Another line this chat keeps for the reply waits as it did.
+    expect(addPendingPersonLines(p, session, [LANDED], { forReply: true, tool: true })).toBe(true);
+    const again = (times: number): void => { for (let call = 0; call < times; call += 1) expect(turnedAway(p, session, env, same)).toEqual({ said: tooLong(1719) }); };
+    // Worded anew, it is another call, and the count starts over.
+    again(4);
+    expect(turnedAway(p, session, env, boxOf(questionOf(1801)))).toEqual({ said: tooLong(1719) });
+    again(4);
+    expect(pendingPersonLines(p, session).lines).toEqual([ONE_OPEN, LANDED]);
+    expect(turnedAway(p, session, env, same)).toEqual({ said: tooLong(1719), continue: false, stopReason: `${STOPPED}\n\n${ONE_OPEN}` });
+    expect(pendingPersonLines(p, session).lines).toEqual([LANDED]);
+    const other = JSON.stringify({ systemMessage: LANDED });
+    // A host that runs the Stop hook after such a stop shows what else was kept, and this line no second time.
+    if (stopHook) expect(turnEnds(p, session, env)).toBe(other);
+    human(p, types, session);
+    if (types !== "approve") {
+      // The agent answers and the turn ends: said once is enough. The question asked again, shorter, shows it in its box, as ever.
+      expect(turnEnds(p, session, env)).toBe(other);
+      const inBox = { ...boxOf(), question: `${UNIT_QUESTION}\n\n${ONE_OPEN}` };
+      expect(shownBox(p, session, env)).toEqual(inBox);
+      answersBox(p, session, env, inBox, "Approve");
+    }
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"], env).approved).toBe(true);
+    expect(unitApprovals(p, "alpha").flatMap(recorded).map(({ id, status }) => `${id} ${status}`)).toEqual(["R-01 Left open"]);
+    expect(turnEnds(p, session, env)).toBe(types === "approve" && !stopHook ? other : "");
+    saysNothingMore(p, session, env);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("in Claude Code's terminal another call, refused five times in a row while that question is open, stops with the words it always had, and the line stays kept", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    const trail = relative(p, join(seededRecordDir(p), "audit", "more.md")).replaceAll("\\", "/");
+    const refused = (): { stopReason?: string } => {
+      const result = hookRuns(p, session, env, "guard-tool-call", {
+        hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: `echo x >> ${trail}` },
+      });
+      expect(result.status, `${result.stdout}${result.stderr}`).toBe(2);
+      return JSON.parse(result.stdout);
+    };
+    for (let call = 0; call < 4; call += 1) expect(refused()).not.toHaveProperty("stopReason");
+    expect(refused().stopReason).toBe(STOPPED.replace("AskUserQuestion", "Bash"));
+    expect(pendingPersonLines(p, session).lines).toEqual([ONE_OPEN]);
+    expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Claude Code stops only the helper then, and the person may not see it.
+  test("in Claude Code's terminal a helper's fifth of that question reads as any other stop, and the line stays kept", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    for (let call = 0; call < 4; call += 1) turnedAway(p, session, env, same, { agent_id: "helper-1" });
+    expect(turnedAway(p, session, env, same, { agent_id: "helper-1" })).toEqual({ said: tooLong(1719), continue: false, stopReason: STOPPED });
+    expect(pendingPersonLines(p, session).lines).toEqual([ONE_OPEN]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test.each(["was shown as an earlier turn ended", "cannot be read"])("in Claude Code's terminal the stop on that question reads as any other where the kept line %s", (then) => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    if (then === "cannot be read") {
+      rmSync(pendingPersonLinesPath(p, session));
+      mkdirSync(pendingPersonLinesPath(p, session));
+    } else {
+      expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+    }
+    for (let call = 0; call < 4; call += 1) turnedAway(p, session, env, same);
+    expect(turnedAway(p, session, env, same)).toEqual({ said: tooLong(1719), continue: false, stopReason: STOPPED });
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("in Claude Code's terminal a long question goes out as written where the record of the work cannot be read", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    rmSync(seededStateFile(p));
+    mkdirSync(seededStateFile(p));
+    const long = boxOf(questionOf(1900));
+    expect(shownBox(p, session, env, long)).toEqual(long);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The question holds the whole check command (1,024 characters at most), so a long one leaves a line of several
+  // points no room beside it, however short the question the agent then writes.
+  test("in Claude Code's terminal a check command too long for the box and the line: the line under the call, the box as written, the brief's own sentence", () => {
+    const p = fixture({ scope: "feature" });
+    buildUnit(p, "alpha", FEATURE_STAGES, {
+      "nfr-requirements": "latency", "nfr-design": "retries", "infrastructure-design": "the queue", "code-generation": "the loop", "code-review": "the handler",
+    });
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    recordCommand(p, 1024);
+    const { session, env, asked } = askedFrom(p, "alpha", "cli");
+    expect(asked).not.toHaveProperty("change_notices");
+    const line = manyOpen(["Functional Design", "NFR Requirements", "NFR Design", "Infrastructure Design", "Code Generation", "Code Review"]
+      .map((stage) => `${stage} R-01 (major: It is not covered)`));
+    expect(shownAfterShell(p, session, env)).toBe(`${JSON.stringify({ systemMessage: line })}\n`);
+    expect(shownBox(p, session, env)).toEqual(boxOf());
+    expect(turnEnds(p, session, env)).toBe("");
+    expect(briefShown(p, env, "code-review")).toContain(BRIEF_SENTENCE);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // Asked by `ask`, by the box's hook and by the brief: a no leaves the line under the call and the brief its sentence.
+  test("in Claude Code's terminal, where the record of the work cannot be read, the line is not left to the box", () => {
+    const p = fixture();
+    const entry = process.env.CLAUDE_CODE_ENTRYPOINT;
+    process.env.CLAUDE_CODE_ENTRYPOINT = "cli";
+    try {
+      expect(unitLineGoesInBox(p, ONE_OPEN)).toBe(true);
+      // A folder in the state file's place: no read of it succeeds.
+      rmSync(seededStateFile(p));
+      mkdirSync(seededStateFile(p));
+      expect(unitLineGoesInBox(p, ONE_OPEN)).toBe(false);
+    } finally {
+      if (entry === undefined) delete process.env.CLAUDE_CODE_ENTRYPOINT;
+      else process.env.CLAUDE_CODE_ENTRYPOINT = entry;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("in Claude Code's terminal another box while the Unit's question stands is as the agent wrote it, and so is a batch's question", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    for (const labels of [["Nothing to add", "Add a rule"], ["Approve", "Edit the plan", "Reject"]]) {
+      const other = boxOf("Is there something to keep for next time?", labels);
+      expect(shownBox(p, session, env, other)).toEqual(other);
+    }
+    // The answer's reader takes a choice in any case and with the recommended mark, so the box is filled for it too.
+    // A choice more beside the two leaves it that Unit's question: the answer to any box is kept as its reply.
+    for (const labels of [["Approve", "Request Changes"], ["Approve (Recommended)", "Request changes"], ["Approve", "Request Changes", "Show me the code first"]]) {
+      expect(shownBox(p, session, env, boxOf(UNIT_QUESTION, labels)).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    }
+    expect(shownBox(p, session, { ...env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" })).toEqual(boxOf());
+    // However long the question is: only that Unit's own box, in the terminal, is ever turned away.
+    // Nor one that holds the line already, as an answered box comes back to the agent.
+    const long = questionOf(1900);
+    for (const [box, where] of [
+      [boxOf(`${long}\n\n${ONE_OPEN}`), env],
+      [boxOf(long, ["Nothing to add", "Add a rule"]), env], [boxOf(long), { ...env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts" }], [boxOf(long), { ...env, AIDLC_UNATTENDED: "1" }],
+    ] as const) expect(shownBox(p, session, where, box)).toEqual(box);
+    // Two questions in one box: as the agent wrote it, with no line, which the brief has left to the box.
+    expect(hookPrints(p, session, env, "guard-tool-call", {
+      hook_event_name: "PreToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [boxOf(), boxOf("Is there something to keep for next time?", ["Nothing to add", "Add a rule"])] },
+    })).toBe("");
+    expect(hookPrints(p, session, env, "guard-tool-call", {
+      hook_event_name: "PreToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [boxOf(long), boxOf("Is there something to keep for next time?", ["Nothing to add", "Add a rule"])] },
+    })).toBe("");
+    mintProtectedQuestion(p, {
+      kind: "checkpoint-approval", session, target: { kind: "batch", batch: 1, units: ["alpha", "beta"] }, choices: ["Approve", "Request Changes"],
+    });
+    const batch = boxOf("Verified with `bun check.cjs` (exit 0). Approve this completed batch?");
+    expect(shownBox(p, session, env, batch)).toEqual(batch);
+    expect(shownBox(p, session, env, boxOf(long))).toEqual(boxOf(long));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A line from an older question never waits beside the new one, nor after one with no point open.
+  test.each([
+    { left: "a new point", report: { fixed: true, minor: "rule 4" }, line: ONE_OPEN.replace("R-01 (major: It is not covered)", "R-02 (The name says too little)") },
+    { left: "no point", report: { fixed: true }, line: null },
+  ])("in Claude Code's terminal a Unit asked about again after a re-check that leaves $left has no line of the question before", ({ report, line }) => {
+    const p = fixture({ policy: "strict" });
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    askedFrom(p, "alpha", "cli");
+    editDocument(p, "functional-design", "alpha");
+    expect(next(p).construction_checkpoint?.rereview?.stage).toBe("functional-design");
+    reviewThroughLog(p, "functional-design", "alpha", 2, report);
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    expect(pendingPersonLines(p, session).lines).toEqual(line === null ? [] : [line]);
+    expect(shownBox(p, session, env).question).toBe(line === null ? UNIT_QUESTION : `${UNIT_QUESTION}\n\n${line}`);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("in Claude Code's terminal, where the line cannot be kept for the hook, the agent is handed it", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    // A folder in the file's place: neither read nor written.
+    mkdirSync(pendingPersonLinesPath(p, "t-dispositions-alpha"), { recursive: true });
+    const { session, env, asked } = askedFrom(p, "alpha", "cli");
+    expect(session).toBe("t-dispositions-alpha");
+    expect(asked.change_notices).toEqual([ONE_OPEN]);
+    expect(shownAfterShell(p, session, env)).toBe("");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The approval then decides the stages before it, as its row's Gate Stages say.
+  test("with the Unit's last stage skipped for every Unit, the points of the others are still named", () => {
+    const p = fixture({ scope: "feature" });
+    buildReviewed(p, "alpha", STAGES, { "functional-design": { open: "rule 3" } });
+    for (const unit of ["alpha", "beta"]) {
+      const skipped = tool(p, "state", ["skip", "code-review", "--unit", unit, "--reason", "not needed for this Unit"]);
+      expect(skipped.status, skipped.out).toBe(0);
+    }
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const { session, asked } = askedFrom(p, "alpha", "sdk-ts");
+    expect(asked.stages).toContain("code-review");
+    expect(asked.change_notices).toEqual([ONE_OPEN]);
+    human(p, "Approve", session);
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"]).approved).toBe(true);
+    const row = unitApprovals(p, "alpha").at(-1)!;
+    expect(auditBlockField(row.block, "Gate Stages")).toBe(STAGES.join(", "));
+    expect(recorded(row).map(({ status }) => status)).toEqual(["Left open"]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
 
 describe("t-unit-approval-dispositions: a Unit's findings on its own approval", () => {
   // The person saw alpha's open finding at alpha's checkpoint and approved the
@@ -401,6 +939,7 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(brief.stdout).toContain("**Review outcome:** No open findings remain.");
     expect(brief.stdout).toContain("| R-01 | Major | functional-spec.md > rule 3 | Accepted risk |");
     expect(brief.stdout).not.toContain("**Decision options:**");
+    expect(askedFrom(p, "alpha", "sdk-ts").asked).not.toHaveProperty("change_notices");
     approveUnit(p, "alpha", false);
     expect(next(p)).toMatchObject({ stage: "functional-design", unit: "beta" });
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
@@ -491,24 +1030,33 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     }]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
-  // The checkpoint's step says no line, so its brief's Approve choice says what
-  // a plain Approve leaves open and how to decide each point.
-  test("the brief at a Unit's checkpoint says what a plain Approve leaves open, and the work changed after its review apart", () => {
+  // An agent may drop the line it is handed, so the brief says what a plain
+  // Approve leaves open wherever no box shows it, before the question and after it.
+  test("the brief at a Unit's checkpoint says what a plain Approve leaves open, but where the box shows the line, and the work changed after its review everywhere", () => {
     const p = fixture();
     buildUnit(p, "alpha", STAGES, { "nfr-requirements": "latency" });
     expect(next(p).construction_checkpoint?.unit).toBe("alpha");
-    askUnit(p, "alpha", false);
-    const brief = () => {
-      const shown = tool(p, "review-brief", ["review", "--stage", "code-generation", "--why", "first", "--unit", "alpha"]);
-      expect(shown.status, shown.out).toBe(0);
-      return shown.stdout;
+    const from = (extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+      const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+      if (extra.AIDLC_UNATTENDED === undefined) delete env.AIDLC_UNATTENDED;
+      return env;
     };
-    expect(brief()).toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
-    editDocument(p, "nfr-requirements", "alpha");
+    const terminal = from({ CLAUDE_CODE_ENTRYPOINT: "cli" });
+    const elsewhere = [from({ CLAUDE_CODE_ENTRYPOINT: "sdk-ts" }), from({ CLAUDE_CODE_ENTRYPOINT: "cli", AIDLC_UNATTENDED: "1" })];
+    for (const env of elsewhere) expect(briefShown(p, env)).toContain(BRIEF_SENTENCE);
     askUnit(p, "alpha", false);
-    const changed = brief();
-    expect(changed).toContain("- **Approve** - move on with the work as it is now, including what was changed after the review (the review has not seen those changes); the other open points stay as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
-    expect(changed).not.toContain("- **Approve** - move on and leave the open points as they are: not fixed, and nothing decided about them. When you approve you can also type which ones I should fix, which you're fine living with, and which don't apply (and why).");
+    for (const env of elsewhere) {
+      expect(briefShown(p, env)).toContain("| R-01 | Major |");
+      expect(briefShown(p, env)).toContain(BRIEF_SENTENCE);
+    }
+    expect(briefShown(p, terminal)).toContain("| R-01 | Major |");
+    expect(briefShown(p, terminal)).not.toContain("**Decision options:**");
+    editDocument(p, "nfr-requirements", "alpha");
+    // The line names the one point the Approve still leaves open.
+    expect(askedFrom(p, "alpha", "sdk-ts").asked.change_notices).toEqual([ONE_OPEN]);
+    expect(briefShown(p, elsewhere[0])).toContain("- **Approve** - move on with the work as it is now, including what was changed after the " +
+      "review (the review has not seen those changes), and with the other points still open. When you approve you can also type which ones");
+    expect(briefShown(p, terminal)).toContain("- **Approve** - continue with the work as changed after review.");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // The agent named a finding the Unit does not have: the shared refusal
@@ -536,6 +1084,24 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(unitApprovals(p, "alpha").map(recorded)).toEqual([[{
       artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01", status: "Fix requested",
     }]]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // An approval has no revision feedback to leave, so the refusal of a
+  // reopening for a point the reviewer did not mark fixed does not point at one.
+  test("a reopening asked as the Unit is approved, for a point not marked fixed, is refused without pointing at a change request", () => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    const session = askUnit(p, "alpha", false);
+    human(p, "Approve, but R-01 isn't fixed, rule 3 still has no test", session);
+    const refused = checkpoint(p, "alpha", [
+      "--action", "approve", "--session", session, "--user-input", "Approve",
+      "--reopen-finding", "functional-spec#R-01=rule 3 still has no test",
+    ]);
+    expect(refused.status, refused.out).toBe(1);
+    expect(refused.out).toContain("only a Resolved (reviewer) finding can be reopened. Choose a resolved reviewer finding.");
+    expect(refused.out).not.toContain("leave ordinary revision feedback");
+    expect(unitApprovals(p, "alpha")).toEqual([]);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // A misspelled finding flag would otherwise be dropped and the point
@@ -631,5 +1197,121 @@ describe("t-unit-approval-dispositions: a Unit's findings on its own approval", 
     expect(unitRejections(p, "alpha").map(recorded)).toEqual([[{
       artifact: stageArtifact(p, "functional-design", "alpha"), id: "R-01", status: "Reopened: rule 3 still has no test",
     }]]);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+});
+
+// The line on the open points reaches the person through a hook, so the agent
+// hears of it with what they write next, as of any line a hook shows
+// (t-shown-lines-told-to-the-agent); and of none that nobody saw.
+describe("t-unit-approval-dispositions: in Claude Code's terminal the agent is told of the line the person saw", () => {
+  const told = (line: string): string => `Before this message AI-DLC itself showed the person this line:\n${line}\n` +
+    "Their message may answer it. This line was shown to the person already; act on it only where their message asks for that.";
+  // What the message hook hands the agent with it.
+  const handed = (p: string, session: string, env: NodeJS.ProcessEnv, payload: object): string => {
+    const human: NodeJS.ProcessEnv = { ...env };
+    delete human.AIDLC_SKIP_HUMAN_PRESENCE_GUARD;
+    const printed = hookPrints(p, session, human, "record-human-turn", payload);
+    return printed === "" ? "" : JSON.parse(printed).hookSpecificOutput?.additionalContext ?? "";
+  };
+  const types = (p: string, session: string, env: NodeJS.ProcessEnv, prompt: string): string =>
+    handed(p, session, env, { hook_event_name: "UserPromptSubmit", prompt });
+  const asked = (): { p: string; session: string; env: NodeJS.ProcessEnv } => {
+    const p = fixture();
+    buildUnit(p, "alpha");
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    return { p, ...askedFrom(p, "alpha", "cli") };
+  };
+
+  test("the box closed with Esc and words typed: told once, with those words", () => {
+    const { p, session, env } = asked();
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+    expect(types(p, session, env, "and rule 4 too")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the box answered: not told, as the box comes back to the agent as shown", () => {
+    const { p, session, env } = asked();
+    const box = shownBox(p, session, env);
+    expect(handed(p, session, env, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] },
+      tool_response: { questions: [box], answers: { [box.question]: "Approve" } },
+    })).not.toContain("The review left");
+    expect(types(p, session, env, "what is next?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the box replaced by another hook and answered without the line: not told, as nobody saw it", () => {
+    const { p, session, env } = asked();
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    const other = boxOf();
+    expect(handed(p, session, env, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [other] },
+      tool_response: { questions: [other], answers: { [other.question]: "what is rule 3?" } },
+    })).not.toContain("The review left");
+    expect(types(p, session, env, "and rule 4?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A folder in the record's place: neither read nor written.
+  test("the record of the lines cannot be read: the box shows the line all the same", () => {
+    const { p, session, env } = asked();
+    rmSync(pendingPersonLinesPath(p, session));
+    mkdirSync(pendingPersonLinesPath(p, session));
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the line too long for the box, shown under the call: told with the answer, as the box did not hold it", () => {
+    const p = fixture({ scope: "feature" });
+    buildUnit(p, "alpha", FEATURE_STAGES, {
+      "nfr-requirements": "latency", "nfr-design": "retries", "infrastructure-design": "the queue", "code-generation": "the loop", "code-review": "the handler",
+    });
+    expect(next(p).construction_checkpoint?.unit).toBe("alpha");
+    recordCommand(p, 1024);
+    const { session, env } = askedFrom(p, "alpha", "cli");
+    const line = (JSON.parse(shownAfterShell(p, session, env)) as { systemMessage: string }).systemMessage;
+    expect(line).toStartWith("The review left 6 points open: ");
+    const box = shownBox(p, session, env);
+    expect(box).toEqual(boxOf());
+    expect(handed(p, session, env, {
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [box] },
+      tool_response: { questions: [box], answers: { [box.question]: "fix them" } },
+    })).toContain(told(line));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the box turned away for its length: not told, as nobody saw it", () => {
+    const { p, session, env } = asked();
+    expect(turnedAway(p, session, env, boxOf(questionOf(1900)))).toEqual({ said: tooLong(1719) });
+    expect(types(p, session, env, "why does it take so long?")).not.toContain("The review left");
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the stop on the fifth such box shows the line: told with the words typed next", () => {
+    const { p, session, env } = asked();
+    for (let call = 0; call < 4; call += 1) turnedAway(p, session, env, boxOf(questionOf(1800)));
+    expect(turnedAway(p, session, env, boxOf(questionOf(1800))).stopReason).toContain(ONE_OPEN);
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("the line as the turn ends, for a question asked in plain text: told with the words typed next", () => {
+    const { p, session, env } = asked();
+    expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The record goes with its last line, so the box's line is marked where no file is left.
+  test("the line shown as a turn ended, and in the box asked once more, closed with Esc: told each time", () => {
+    const { p, session, env } = asked();
+    expect(turnEnds(p, session, env)).toBe(JSON.stringify({ systemMessage: ONE_OPEN }));
+    expect(types(p, session, env, "what is rule 3?")).toContain(told(ONE_OPEN));
+    expect(existsSync(pendingPersonLinesPath(p, session))).toBe(false);
+    expect(shownBox(p, session, env).question).toBe(`${UNIT_QUESTION}\n\n${ONE_OPEN}`);
+    expect(types(p, session, env, "fix it")).toContain(told(ONE_OPEN));
+    expect(existsSync(pendingPersonLinesPath(p, session))).toBe(false);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // The kept copy goes unsaid as the turn ends once the Unit is approved.
+  test("a line taken off unsaid after the approval: not told, as nobody saw it", () => {
+    const { p, session, env } = asked();
+    expect(types(p, session, env, "Approve")).not.toContain("The review left");
+    expect(checkpointed(p, "alpha", ["--action", "approve", "--session", session, "--user-input", "Approve"], env).approved).toBe(true);
+    expect(turnEnds(p, session, env)).toBe("");
+    expect(types(p, session, env, "what is next?")).not.toContain("The review left");
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 });

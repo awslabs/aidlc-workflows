@@ -7,6 +7,7 @@ import {
   runtimeHarnessDir,
   withoutBunLaunchOptions,
 } from "./aidlc-runtime-paths.ts";
+import { keepApprovalLine, type UnreadReview } from "./aidlc-source-words.ts";
 
 // The step a Construction policy refusal names. Built when said, so it names
 // the state tool of the tree the refusal runs in.
@@ -278,8 +279,9 @@ export function sameGuardOperation(left: unknown, right: unknown): boolean {
 
 export interface GuardRestartContinuation {
   operation: Extract<GuardRecoveryOperation, { kind: "restart-stage" }>;
-  // "reopen" is the restart a checkout scoped to a team Unit makes: the Unit's
-  // own reopen of the stage and every later per-Unit stage (`stages`, `unit`).
+  // "reopen" is the restart of a team Unit's step, made by a checkout scoped to
+  // that Unit or by the team's own checkout that works it: the Unit's own
+  // reopen of the stage and every later per-Unit stage (`stages`, `unit`).
   direction: "redo" | "backward" | "reopen";
   scope: string;
   stages?: string[];
@@ -290,8 +292,9 @@ export interface GuardRestartContinuation {
 // complete native command, not a shell invocation extracted from a larger
 // program: wrappers, redirections, extra commands and flags are not a reset.
 // The hook separately checks the human selection and resolves the direction
-// against the current effective plan before admitting this continuation. In a
-// checkout scoped to a team Unit the restart is that Unit's reopen,
+// against the current effective plan before admitting this continuation. For a
+// team Unit's step (in a checkout scoped to the Unit, or in the team's own
+// checkout that works it) the restart is that Unit's reopen,
 // `jump reopen --target <stage> --stages <list> --units <unit> --scope <scope>`,
 // or for the Unit's own step its redo, the same with `--via redo` before `--scope`.
 // A source install prints the same continuation as
@@ -408,7 +411,7 @@ export function guardOperationMatchesEngineArgs(
   });
 }
 
-export interface GuardRemedyWordingContext {
+export interface GuardRemedyWordingContext extends UnreadReview {
   code: string;
   // The stage's plain name, and with its Unit ("Code Generation for beta").
   stage: string;
@@ -456,8 +459,7 @@ export const GUARD_REMEDY_WORDING = {
     label: "Reopen the approved stage",
     description: (c.sourceUnbindable
       ? `${c.stage} is already approved, but I can't check the project's source files. I'll ` +
-        "reopen it and redo it from the top. To keep the approval instead, fix the list of " +
-        "source folders in .aidlc-source-paths.json so the files can be checked."
+        `reopen it and redo it from the top.${keepApprovalLine(c)}`
       : `${c.stage} is already approved. I'll reopen it and redo it from the top. To keep the ` +
         "approval instead, put the files back the way they were when it was reviewed.") +
       guardResetCost(c, "jump"),

@@ -2,15 +2,18 @@ import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aid
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import {
   answersEngineAsk,
+  composerPlanSeen,
   hasStoredMessages,
   proveMessage,
   requestMessageLead,
   requestMessageStep,
+  skipReasonWithTheirWords,
   type StoredMessage,
 } from "./aidlc-message-store.ts";
 import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  closeSync,
   constants as fsConstants,
   copyFileSync,
   cpSync,
@@ -18,8 +21,10 @@ import {
   lstatSync,
   mkdtempSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -38,12 +43,13 @@ import {
   extname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   sep,
 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
+import { describedOnApproval, QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
 import { sayWritesBeforePick } from "./aidlc-before-pick.ts";
 import { planApprovalAskState } from "./aidlc-plan-approval-ask.ts";
 import { shownSubagentInflightPath } from "./aidlc-subagent-inflight.ts";
@@ -52,6 +58,7 @@ import {
   appendAuditEntry,
   appendAuditEntryAtPathUnlocked,
   appendAuditEntryUnlocked,
+  auditForkedWorktree,
   maskSecretShapes,
   saySecretMaskedOnce,
 } from "./aidlc-audit.ts";
@@ -89,6 +96,8 @@ import {
   VALID_DEPTHS,
   VALID_TEST_STRATEGIES,
 } from "./aidlc-guard-switch.ts";
+import { doctorSourceOffer, sizeAlone, unreadSource } from "./aidlc-source-offer.ts";
+import { doctorSourceLine, leavingOutMends } from "./aidlc-source-words.ts";
 import { compareVersions, projectPinnedVersion, VERSION_ID } from "./aidlc-channel.ts";
 import { main as pluginBuildMain } from "./aidlc-plugin-build.ts";
 import { DROPPED_PLUGINS_FOLDER, droppedPluginRegistrations, unreadableDroppedPluginsNote } from "./aidlc-plugin-emit.ts";
@@ -129,6 +138,7 @@ import {
   saveComposedScope,
   memoryDirFor,
   planChangeStarvation,
+  projectTypeIsPlans,
   recompileForRuleFiles,
   ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
@@ -164,6 +174,7 @@ import {
   repoCloneable,
   noCloneAtSharedPlace,
   parseWorkspaceManifest,
+  readReposListFile,
   readWorkspaceRepos,
   REPOS_LOCAL_FILE,
   REPOS_LOCAL_PLACE,
@@ -174,7 +185,7 @@ import {
   type WorkspaceRepoEntry,
   withoutCredentials,
 } from "./aidlc-workspace-manifest.ts";
-import { isProjectSubmodule, parseGitmodules, projectInRepo, submoduleLeavesProjectRepo, submodulePath } from "./aidlc-git.ts";
+import { isProjectSubmodule, parseGitmodules, projectInRepo, submoduleLeavesProjectRepo, submodulePath, withIndexListing } from "./aidlc-git.ts";
 export { parseGitmodules };
 import {
   CloneFailure,
@@ -350,6 +361,7 @@ import {
   codekbScopeFingerprint,
   codekbSourceFingerprint,
   codekbStoreGeneration,
+  writeBufferAtomic,
   parseReScope,
   pipelineAttemptStartedAt,
   pipelineLinkEvidence,
@@ -460,6 +472,7 @@ import {
   mintIntentRecord,
   selectIntentForSession,
   resolveWorkflowSelection,
+  selectedRecordIsFinished,
   intentUuidForSelection,
   readStateFile,
   keepActiveDirectiveOverSettingWrite,
@@ -508,6 +521,7 @@ import {
   isScopeName,
   scopeArg,
   stateFilePath,
+  stateFilePathForSelection,
   commandAtPersonsTerminal,
   clearSessionIntentUuid,
   sourceBaselineAuditFields,
@@ -536,7 +550,11 @@ import {
   _resetStageGraphForTests,
   clearSessionRebindOffer,
   type AuditShardEvent,
+  attemptEventDefinitelyBefore,
+  boltSlugForUnit,
+  latestMainWorkflowStageRunFloorForProject,
   maximalAttemptEvents,
+  validateUnitName,
   idSuffix,
   lastWorkspaceSourceFailure,
   fillHookActivationText,
@@ -587,10 +605,13 @@ import {
   replaceWithStaged,
   sameDirectory,
   splitKiroCommandArgs,
+  asksForHelp,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
+import { unitRowMerged } from "./aidlc-unit-landing.ts";
 import {
   agentHostMark,
+  applicableTeamUnitScopeStamp,
   atATerminal,
   auditShardName,
   carriesAgentHostSign,
@@ -598,9 +619,11 @@ import {
   chatTookStep,
   readListedIntents,
   RECORD_ENTRY_FILE,
+  otherSpaceWithWork,
   relativeRecordDirForSelection,
   UNIT_SCOPE_FILE,
   worktreesDir,
+  type UnitScopeStamp,
 } from "./aidlc-record-core.ts";
 import { forgetRecordQuestions } from "./aidlc-questions.ts";
 import { GUARD_POLICY_GLOSS, isSwitchableGuardFence, SCOPE_GLOSS } from "./aidlc-guard-fences.ts";
@@ -614,6 +637,7 @@ import {
   stageLabel,
   staleStageNote,
 } from "./aidlc-validity.ts";
+import { keepSourceNotes } from "./aidlc-source-file-record.ts";
 import { AIDLC_VERSION } from "./aidlc-version.ts";
 import {
   contributionRecordError,
@@ -674,7 +698,7 @@ import {
   workspaceEngineFile,
 } from "./aidlc-runtime-paths.ts";
 import { KIRO_REPLY_TEE_ENV } from "./aidlc-kiro-ide-terminal.ts";
-import { ENGINE_DIR, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
+import { ENGINE_DIR, READ_ONLY_COMMAND_ENV, sayWhileWaitingForLocks, withWorkPinned } from "./aidlc-locks.ts";
 import { HARNESS_PRODUCT_NAMES } from "./aidlc-model-policy.ts";
 import { copyRuntimeUrl } from "./aidlc-release.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
@@ -847,8 +871,9 @@ let errorSelection: { intent?: string; space?: string } = {};
 // outside the workspace is kept for the reply (forReply), so every AI-DLC step
 // the agent speaks from in that turn carries it, a decision log included, and
 // the reply the turn ends on says it once, with no age limit; the agent may not
-// pass the command's own output on. With no chat it is printed after the add's
-// line.
+// pass the command's own output on. On Claude Code's interactive CLI a hook shows
+// it instead (showReplyLinesWithThisCall). With no chat it is printed after the
+// add's line.
 let stagingLeftChat: string | null = null;
 
 function stagingLeftToSay(projectDir: string): string[] {
@@ -1015,6 +1040,7 @@ Utilities:
   unit land <unit>  Land pinned content, fold state, and finalize receipts (explicit post-git release recovery supported)
   unit merge-status <unit>  Show the local pinned-merge transaction
   unit status       Show claimable, claimed, and dependency-blocked Units
+  unit amend --input <file> [--file <file with the new text>]  Send the lead's own change to a shared input, such as the requirements, to every team building with it, once the lead has seen the text
   compose "<task>"  Suggest a plan tailored to this task (mid-workflow: adjust the steps not yet run)
   compose --report <path>  Build a plan from a scan report (sort findings into a fix-and-ship run)
   --new-scope '<task>'  Build a custom plan even when a ready-made one matches
@@ -1116,6 +1142,71 @@ export function renderHelpText(): string {
 
 function handleHelp(): void {
   process.stdout.write(`${renderHelpText()}\n`);
+}
+
+// The flags of each verb that answers `<verb> --help`, phrased as the command
+// the agent runs. The handlers' own refusals print the same line, so a verb's
+// flags are written once.
+const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: string }> = {
+  detect: {
+    route: "workspace detect",
+    flags: "[--json]",
+    about: "Prints the project type, languages, frameworks, build system, and where scope data is read. Read-only.",
+  },
+  reclassify: {
+    route: "workspace reclassify",
+    flags: "--project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]",
+    about: "Records the project type the person said. Required: --project-type.",
+  },
+  "codekb-path": {
+    route: "workspace codekb",
+    flags: "[--repo <name>] [--json]",
+    about: "Prints the repo's codekb folder; with --json also the record, intent, staging folder, and staged files. Read-only.",
+  },
+  "codekb-scope-diff": {
+    route: "workspace codekb-scope-diff",
+    flags: "[--repo <name>] [--json] [--mint --paths <path,...> | --check <file> | --compare <file>]",
+    about: "With no mode, compares the stored codekb scan with the source now. --mint prints a fingerprint for the paths; " +
+      "--check checks a timestamp file written for publication; --compare compares a scope draft with the stored scan, then removes the draft.",
+  },
+  "codekb-snapshot": {
+    route: "workspace codekb-snapshot",
+    flags: "--paths <path,...> [--repo <name>] [--json]",
+    about: "Takes the store generation and source fingerprint a scan is built from, right before scanning. Required: --paths.",
+  },
+  "codekb-publish": {
+    route: "workspace codekb-publish",
+    flags: "--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir> [--repo <name>] [--json]",
+    about: "Publishes the staged scan into the codekb store. Required: --expect-store and --expect-source from codekb-snapshot, " +
+      "--staged containing the candidate files, and --paths covering every analyzed path.",
+  },
+  "project-description": {
+    route: "workspace project-description",
+    flags: "",
+    about: "Prints the project description the work was started with, as JSON. Read-only.",
+  },
+  "document-input": {
+    route: "workspace document-input",
+    flags: "[--onboard] [--include-ignored]",
+    about: "Reads the one file named in the record's document input request. --onboard copies a PDF, Word or Excel file into the knowledge base.",
+  },
+  recompose: {
+    route: "recompose",
+    flags: "[--skip <slug,...>] [--add <slug,...>] " +
+      "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
+      "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Changes which stages run, and the settings approved with them. Pass at least one --skip or --add. Repeat either flag to list more stages.",
+  },
+  "scope-save": {
+    route: "scope save",
+    flags: "--name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Saves the work's plan as a named scope. Required: --name.",
+  },
+};
+
+function utilityVerbUsage(verb: keyof typeof UTILITY_VERB_USAGE): string {
+  const { route, flags, about } = UTILITY_VERB_USAGE[verb];
+  return `Usage: ${aidlcDispatcherInvocation(route)}${flags === "" ? "" : ` ${flags}`}\n  ${about}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,21 +1590,27 @@ function activeWorkflowDependencyViolations(
 
 // The same check, with the plugin each dependency needs, for a command that
 // says what a selection change stops instead of refusing it.
+// `owners` names who owns each scope and stage when the caller has read them
+// from the project's own folders (plugin sync, which works on the project it
+// is given); without it they come from the install this tool runs from.
 export function activeWorkflowPluginDependencies(
   projectDir: string,
   enabled: ReadonlySet<string>,
+  owners?: { scopes: ReadonlyMap<string, string>; stages: ReadonlyMap<string, string> },
 ): Array<{ plugin: string; workflow: string; text: string }> {
   const violations: Array<{ plugin: string; workflow: string; text: string }> = [];
-  const scopeOwner = new Map<string, string>();
-  for (const [name, meta] of Object.entries(loadScopeMetadataAll())) {
-    scopeOwner.set(name, meta.plugin ?? "aidlc");
-  }
+  const scopeOwner = new Map<string, string>(owners?.scopes);
   // Mirror stageEnabledBySelection: initialization stages are always enabled,
   // so they can never strand a plan regardless of the selection.
-  const stageOwner = new Map<string, string>();
-  for (const stage of loadStageGraphAll()) {
-    if (stage.phase === "initialization") continue;
-    stageOwner.set(stage.slug, stage.plugin ?? "aidlc");
+  const stageOwner = new Map<string, string>(owners?.stages);
+  if (owners === undefined) {
+    for (const [name, meta] of Object.entries(loadScopeMetadataAll())) {
+      scopeOwner.set(name, meta.plugin ?? "aidlc");
+    }
+    for (const stage of loadStageGraphAll()) {
+      if (stage.phase === "initialization") continue;
+      stageOwner.set(stage.slug, stage.plugin ?? "aidlc");
+    }
   }
   for (const space of listSpaces(projectDir)) {
     for (const intent of listIntents(projectDir, space.name)) {
@@ -1591,7 +1688,7 @@ function handleSelectPlugins(projectDir: string, positional: string[], rulesLeve
     const knownSet = new Set(known);
     const unknown = [...new Set([...names, ...rulesLevels.keys()])].filter((name) => !knownSet.has(name));
     if (unknown.length > 0) {
-      die(`Unknown plugin name(s): ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
+      die(`Unknown plugin ${unknown.length === 1 ? "name" : "names"}: ${unknown.join(", ")}. Valid plugins: ${known.join(", ")}.`);
     }
     // A plugin kept in the list whose base is left out is paused: off for
     // everything that runs, still in the person's list.
@@ -2126,6 +2223,7 @@ const SHIPPED_AGENT_NAMES: Readonly<Record<string, string>> = {
   "aidlc-architect-agent": "Architect Agent",
   "aidlc-architecture-reviewer-agent": "Architecture Reviewer",
   "aidlc-aws-platform-agent": "AWS Platform Agent",
+  "aidlc-code-reviewer-agent": "Code Reviewer",
   "aidlc-compliance-agent": "Compliance Agent",
   "aidlc-composer-agent": "Composer Agent",
   "aidlc-delivery-agent": "Delivery Agent",
@@ -2193,16 +2291,22 @@ export function workHereRows(projectDir: string, space: string): string[] {
 
 // The work here while none is selected in this conversation (a teammate's
 // clone, a chat that has not joined it): each piece by name and where it
-// stands, then the two ways on. Null when no record is here.
+// stands, under a heading for each space that has some, the chat's own first,
+// then the two ways on. The archived line is about the chat's own space, the
+// one its command lists. Null when no record is here.
 function workHereStatus(projectDir: string, space: string): string | null {
-  const present = listIntents(projectDir, space, null).filter((intent) => intent.dirName !== null);
-  const rows = workHereRows(projectDir, space);
-  if (rows.length === 0) return null;
-  const archived = present.length - rows.length;
+  const lists = [space, ...listSpaces(projectDir).map(({ name }) => name).filter((name) => name !== space)]
+    .map((name) => ({ name, rows: workHereRows(projectDir, name) })).filter(({ rows }) => rows.length > 0);
+  if (lists.length === 0) return null;
   const entry = entrySkillInvocation();
-  return `No work is selected in this conversation. Work in this project${space === DEFAULT_SPACE ? "" : ` (space "${space}")`}:\n` +
-    rows.map((row) => `  ${row}\n`).join("") +
-    (archived > 0 ? `  (${archived} archived; ${entry} intent list --all shows ${archived === 1 ? "it" : "them"})\n` : "") +
+  const list = ({ name, rows }: { name: string; rows: string[] }): string => {
+    const archived = name !== space ? 0
+      : listIntents(projectDir, name, null).filter((intent) => intent.dirName !== null).length - rows.length;
+    return `Work in this project${name === DEFAULT_SPACE && name === space && lists.length === 1 ? "" : ` (space "${name}")`}:\n` +
+      rows.map((row) => `  ${row}\n`).join("") +
+      (archived > 0 ? `  (${archived} archived; ${entry} intent list --all shows ${archived === 1 ? "it" : "them"})\n` : "");
+  };
+  return `No work is selected in this conversation. ${lists.map(list).join("")}` +
     `\nTo carry on with one, or go back to one of its stages: ${entry} intent <record>\n` +
     `To start new work: ${entry} "build the auth service"\n`;
 }
@@ -2240,10 +2344,7 @@ async function handleStatus(projectDir: string, flags: Record<string, string>): 
     space: flags.space,
     intent: flags.intent,
   });
-  const sp =
-    selection.intent === null
-      ? join(intentsDir(projectDir, selection.space), "aidlc-state.md")
-      : stateFilePath(projectDir, selection.intent, selection.space);
+  const sp = stateFilePathForSelection(projectDir, selection);
   if (!existsSync(sp)) {
     process.stdout.write(
       (selection.intent === null ? workHereStatus(projectDir, selection.space) : null) ??
@@ -2708,6 +2809,18 @@ To get started:
     : null;
   const notInMainLines = ([["Not committed:", notInMain?.files], ["Not pushed:", notInMain?.commits]] as const)
     .map(([label, said]) => (said ? `${label.padEnd(15)} ${said}\n` : "")).join("");
+  // What a Unit's last review left open in a stage Construction finished by itself, a row a stage, while it is open.
+  // It reads the active work's record, as the rows above do.
+  let pointsOpen = "";
+  if (active.intent === selection.intent && active.space === selection.space) {
+    try {
+      const { leftOpenRows } = await import("./aidlc-review-brief.ts");
+      pointsOpen = leftOpenRows(projectDir, content)
+        .map((row, index) => `${(index === 0 ? "Points open:" : "").padEnd(15)} ${row}\n`).join("");
+    } catch {
+      // A record that cannot be read leaves the rows out; the rest of the status still shows.
+    }
+  }
   // Work an older AI-DLC recorded, brought up to this one in place: said here
   // on purpose, never in chat.
   const upgrade = stateUpgradeRecord(projectDir, selection.intent ?? undefined, selection.space);
@@ -2727,7 +2840,7 @@ Completion:     ${completed}/${total} stages (${pct}%)${skippedNote}
 
 Phase Progress:
 ${phaseProgress}
-${validityOutput ? `${validityOutput}\n` : ""}${lastLine}${nextLine}${alsoOpen}${arrivedLine}${yoursLine}${checkedInLine}${notInMainLines}${upgradedLine}`;
+${validityOutput ? `${validityOutput}\n` : ""}${lastLine}${nextLine}${pointsOpen}${alsoOpen}${arrivedLine}${yoursLine}${checkedInLine}${notInMainLines}${upgradedLine}`;
   process.stdout.write(board === null ? output : `${output}\n${board}\n`);
 }
 
@@ -4058,6 +4171,20 @@ export function firingHooksLastFired(projectDir: string, now = Date.now()): stri
 // A hook failure this recent is a doctor warning; an older one is history.
 const HOOK_FAILURE_RECENT_MS = 24 * 60 * 60 * 1000;
 
+// The reasons `emit` (aidlc-orchestrate.ts) records under active-directive when a
+// step it worked out is set aside, not handed to the agent. Doctor reads each such
+// line as one time a step was not passed on, so these words are written only
+// there: a branch that hands the step over later must not write them. Every
+// release since each was added writes the same words, so an older record reads
+// the same.
+export const STEP_NOT_PASSED_REASONS = {
+  overtakenNext: "tracked fresh next attempt was superseded before publication",
+  overtakenContinue: "tracked continue attempt was superseded before publication",
+  resumeWaits: "fresh next arrived while the resume question waits",
+} as const;
+
+const STEP_NOT_PASSED_WORDS: ReadonlySet<string> = new Set(Object.values(STEP_NOT_PASSED_REASONS));
+
 // Before the Stop hook wrote its normal waits and its interactive
 // recursion-guard release to continue-workflow.trace it wrote them to its
 // .drops file, each carrying one of these fixed fragments, which none of its
@@ -4126,6 +4253,62 @@ function hookDropEntry(hook: string, lines: readonly string[]): string {
     .slice(0, 3)
     .map(([reason, { count }]) => `${count}x "${reason}"`);
   return `${hook} x${lines.length} (last ${lastTs})${top.length > 0 ? `, top reasons: ${top.join(", ")}` : ""}`;
+}
+
+// A step line has a whole time and one of the fixed reasons, exactly; a torn
+// line stays with the hook rows, which already name one.
+function stepNotPassedLine(line: string): boolean {
+  return Number.isFinite(hookDropStamp(line)) &&
+    STEP_NOT_PASSED_WORDS.has(line.split("\t").slice(1).join(" ").trim());
+}
+
+// The row for steps `emit` worked out and set aside. The record holds when and
+// which fixed reason, never the cause, so the row says what can cause it; a
+// line is one time, and a retry of the same step is another. The file is named
+// for deleting only when it holds no other line, which the hook rows send the
+// person to read.
+function stepsNotPassedRow(lines: readonly string[], file: string, shared: boolean, sinceMs: number): DoctorCheck {
+  const times = (count: number): string => `${count} time${count === 1 ? "" : "s"}`;
+  const latest = Math.max(...lines.map(hookDropStamp));
+  const when = `${new Date(latest).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const inDay = lines.filter((line) => hookDropStamp(line) >= sinceMs).length;
+  const head = "Steps not passed to the agent: ";
+  if (inDay === 0) {
+    return { pass: true, label: `${head}none in the last day (${times(lines.length)} earlier, the latest at ${when}; nothing to do)` };
+  }
+  const waited = lines.filter((line) =>
+    line.split("\t").slice(1).join(" ").trim() === STEP_NOT_PASSED_REASONS.resumeWaits
+  ).length;
+  const overtaken = lines.length - waited;
+  const canCause =
+    "can happen when working out a step takes longer than GitHub Copilot will wait, so GitHub Copilot stops waiting before the step is ready, " +
+    "or when the chat moves on first (for example you send a new message, or GitHub Copilot compacts a long chat).";
+  const typeContinue = "type continue in the chat you are working in, and let it answer before you send anything else.";
+  const gitWarning =
+    "look in this report for a Git start time warning: if there is one, this machine is slow to start git, which makes steps take longer, and that warning says what to do.";
+  const earlierChat = "an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet";
+  const closing = shared
+    ? "This warning goes away by itself a day after the latest one."
+    : `This warning goes away by itself a day after the latest one, or sooner if you delete ${file}.`;
+  const fix = waited === 0
+    ? "Each time, AI-DLC had worked out the next step, but by the time it was ready it could not be passed on any more, so it was set aside. " +
+      `That ${canCause} If the work carried on afterwards, there is nothing to do. If it stopped, ${typeContinue} ` +
+      `If it happens again after that, ${gitWarning} ${closing}`
+    : overtaken === 0
+    ? `Each time, AI-DLC had worked out the next step, but ${earlierChat}, so the step was held back. ` +
+      "If that chat is still open and still asking, answer it there. If you cannot find it, type /aidlc --resume in the chat you are working in. " +
+      closing
+    : `Each time, AI-DLC had worked out the next step and did not pass it on. Of the ${lines.length} in all: ` +
+      `${times(overtaken)} it could not be passed on any more by the time it was ready; ${times(waited)} ${earlierChat}. ` +
+      `The first ${canCause} ` +
+      "If the earlier chat is still open and still asking, answer it there first (if you cannot find it, type /aidlc --resume in the chat you are working in). " +
+      `Then, if the work has stopped, ${typeContinue} If steps still cannot be passed on after that, ${gitWarning} ${closing}`;
+  return {
+    pass: false,
+    severity: "warn",
+    label: `${head}${times(inDay)} in the last day${inDay === lines.length ? "" : ` (${lines.length} in all)`}, the latest at ${when}`,
+    fix,
+  };
 }
 
 function harnessTreeProduct(tree: ProjectHarness): string | undefined {
@@ -4315,6 +4498,15 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
   return files;
 }
 
+// A registration file's value. Claude Code runs the hooks of a settings file that
+// starts with a byte order mark, so its two are read past it. Kiro CLI refuses
+// such an agent JSON file and Codex such a hooks.json, so every other file that
+// starts with one still counts as registering nothing.
+function hostRegistrationValue(projectDir: string, path: string): unknown {
+  const claudeSettings = ["settings.json", "settings.local.json"].some((name) => path === join(projectDir, ".claude", name));
+  return claudeSettings ? readJsonFile(path) : JSON.parse(readFileSync(path, "utf-8"));
+}
+
 // The native trust row's fix. A refresh names the harness: in a project already
 // set up, `config` alone at a terminal can walk the setup choices instead of
 // refreshing. The harness named is the one config reads the project as (its
@@ -4375,7 +4567,7 @@ function copyLaunchPreloadRow(projectDir: string): DoctorCheck | null {
     const files = [...hostRegistrationFiles(projectDir, harness, name), join(projectDir, harness, "settings.local.json")];
     const older = files.some((file) => {
       try {
-        return registrationCommands(JSON.parse(readFileSync(file, "utf-8"))).some((command) =>
+        return registrationCommands(hostRegistrationValue(projectDir, file)).some((command) =>
           launch.test(command) && !/aidlc-plugin-compose\.ts|[\\/]hooks[\\/]compose\.ts/.test(command) &&
           withoutBunLaunchOptions(command) === command
         );
@@ -4587,7 +4779,7 @@ export async function collectDoctorReport(
       for (const path of trustFiles) {
         if (!existsSync(path)) continue;
         try {
-          const parsed = JSON.parse(readFileSync(path, "utf-8"));
+          const parsed = hostRegistrationValue(projectDir, path);
           const before = commands.length;
           collectCommands(parsed);
           const allowed = (parsed as {
@@ -5912,6 +6104,9 @@ export async function collectDoctorReport(
         pass: false,
         severity: "warn",
         label: `This workflow was run in ${clones}${hosts.length > 0 ? ` (${hosts.join(", ")})` : ""}; this clone has no hook record for it yet`,
+        // The shared report carries this row without the machine names. No
+        // count: two clones can record the same name.
+        exportLabel: `This workflow was run in ${clones}; this clone has no hook record for it yet`,
         fix:
           "nothing to fix in this clone: its hooks record this workflow once you carry on with it here. " +
           `To check the hooks where it ran, run doctor in ${hosts.length > 1 ? "those clones" : "that clone"}`,
@@ -6012,8 +6207,10 @@ export async function collectDoctorReport(
   // a recent failure, so the person who runs doctor because
   // something went wrong today sees it without --verbose; it clears itself a
   // day later or when the file is deleted. A hook's normal decisions are in its
-  // .trace file, never counted.
+  // .trace file, never counted. Steps `emit` set aside (STEP_NOT_PASSED_REASONS)
+  // are not a hook's failures: they are counted apart, in a row of their own.
   const advisoryEntries: string[] = [];
+  let stepsNotPassed: { lines: string[]; file: string; shared: boolean } | null = null;
   const recentEntries: string[] = [];
   const recentFiles: string[] = [];
   const recentSinceMs = Date.now() - HOOK_FAILURE_RECENT_MS;
@@ -6024,9 +6221,12 @@ export async function collectDoctorReport(
       for (const f of dropFiles) {
         try {
           const hook = f.replace(".drops", "");
-          const lines = readFileSync(join(healthDir, f), "utf-8")
+          const read = readFileSync(join(healthDir, f), "utf-8")
             .split("\n")
             .filter((l) => l.trim().length > 0 && !legacyStopHookTraceLine(hook, l));
+          const steps = hook === "active-directive" ? read.filter(stepNotPassedLine) : [];
+          const lines = steps.length > 0 ? read.filter((l) => !stepNotPassedLine(l)) : read;
+          if (steps.length > 0) stepsNotPassed = { lines: steps, file: join(healthDir, f), shared: lines.length > 0 };
           if (lines.length === 0) continue;
           const reasons = lines.map((l) => l.split("\t").slice(1).join(" "));
           const degraded = reasons.filter((r) => r.includes("[degraded]"));
@@ -6088,6 +6288,9 @@ export async function collectDoctorReport(
         `after the latest failure, or when you delete ${recentFiles.length === 1 ? "the file" : "the files"}`,
     });
   }
+  if (stepsNotPassed) {
+    results.push(stepsNotPassedRow(stepsNotPassed.lines, stepsNotPassed.file, stepsNotPassed.shared, recentSinceMs));
+  }
 
   // 6c. Workspace source boundary. Plan Approval binds a plan to the source
   // fingerprint of the workspace; when that walk fails, a decision on a Code
@@ -6121,6 +6324,12 @@ export async function collectDoctorReport(
         planApprovalOff = false;
       }
       const builds = codeGenerationBuildsWithoutSource(projectDir, { unit: null }, planApprovalOff);
+      const unread = unreadSource(projectDir);
+      const alone = sizeAlone(unread);
+      const repair = (last: string): string => doctorSourceLine({
+        path: unread?.path ?? null, unnamed: alone !== null || leavingOutMends(failure),
+        offer: doctorSourceOffer(unread, alone), today: PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY, last,
+      });
       results.push({
         pass: false,
         label: `Workspace source boundary binds: no (${where})`,
@@ -6128,10 +6337,10 @@ export async function collectDoctorReport(
           ? `${planApprovalOff
             ? "Plan approval is off for this piece of work, so the plan is built as written, without a check of the project's files."
             : "The plan question is asked as usual, and the build starts without a check of the project's files."} ` +
-            PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY
+            repair("")
           : "Plan Approval decisions are refused while the source cannot be bound. " +
-            `${PLAN_APPROVAL_REPAIR_SOURCE_BOUNDARY_REMEDY} Last resort, only on your own word: ask the assistant ` +
-            "in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files.",
+            repair(" Last resort, only on your own word: ask the assistant " +
+              "in chat to build the plan anyway, and it is recorded as your approval with no check of the project's files."),
       });
     }
   }
@@ -6400,20 +6609,25 @@ export async function collectDoctorReport(
         }
       })
     );
-  if (teamClaimDiagnostics) {
-    try {
-    const overviewForIdentity = (
-      space: string,
-      intentUuid: string,
-    ): ReturnType<typeof cachedUnitClaimOverview> | null => {
-      const intent = listIntents(projectDir, space).find(
-        (candidate) =>
-          candidate.uuid === intentUuid &&
-          candidate.dirName !== null,
-      );
-      if (!intent?.dirName) return null;
+  // One work's claims as this checkout has them, never fetched; null when they do
+  // not read. Read once a run: each read asks git for every claim of the work.
+  const overviews = new Map<string, ReturnType<typeof cachedUnitClaimOverview> | null>();
+  const overviewForIdentity = (
+    space: string,
+    intentUuid: string,
+  ): ReturnType<typeof cachedUnitClaimOverview> | null => {
+    const key = `${space}/${intentUuid}`;
+    const read = overviews.get(key);
+    if (read !== undefined) return read;
+    let overview: ReturnType<typeof cachedUnitClaimOverview> | null = null;
+    const intent = listIntents(projectDir, space).find(
+      (candidate) =>
+        candidate.uuid === intentUuid &&
+        candidate.dirName !== null,
+    );
+    if (intent?.dirName) {
       try {
-        return localUnitClaimOverviewForIntent(projectDir, {
+        overview = localUnitClaimOverviewForIntent(projectDir, {
           space,
           intentUuid,
           stateContent: readStateFile(projectDir, intent.dirName, space),
@@ -6423,32 +6637,33 @@ export async function collectDoctorReport(
           ),
         });
       } catch {
-        return null;
+        // They do not read: null.
       }
-    };
+    }
+    overviews.set(key, overview);
+    return overview;
+  };
+  // A claim's stamp in a checkout is over once this repository's own claims show
+  // the Unit released or claimed again. A claim that cannot be read says nothing.
+  const claimSuperseded = (stamp: UnitScopeStamp): boolean => {
+    const current = overviewForIdentity(stamp.space, stamp.intent_uuid)?.claims.get(stamp.unit);
+    return current !== undefined && (
+      current.status === "released" ||
+      current.generation !== stamp.generation ||
+      current.nonce !== stamp.nonce
+    );
+  };
+  if (teamClaimDiagnostics) {
+    try {
     const stamp = readUnitScopeStamp(projectDir);
-    if (stamp) {
-      const overview = overviewForIdentity(
-        stamp.space,
-        stamp.intent_uuid,
-      );
-      const current = overview?.claims.get(stamp.unit);
-      if (
-        current &&
-        (
-          current.status === "released" ||
-          current.generation !== stamp.generation ||
-          current.nonce !== stamp.nonce
-        )
-      ) {
-        results.push({
-          pass: false,
-          label:
-            `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
-          fix:
-            `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
-        });
-      }
+    if (stamp && claimSuperseded(stamp)) {
+      results.push({
+        pass: false,
+        label:
+          `Unit claim stamp stale: ${stamp.unit} generation ${stamp.generation} is tombstoned or superseded`,
+        fix:
+          `the checkout stamp may linger after release; preserve any useful work, then delete ${join("aidlc", ".aidlc-engine", "units", "claimed.json")} and re-claim explicitly`,
+      });
     }
 
     const claimCache = readUnitClaimRegistryCache(projectDir);
@@ -6571,12 +6786,13 @@ export async function collectDoctorReport(
     return m ? m[1].trim() : null;
   };
 
-  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null };
+  type BoltDoctorRecord = { audit: string; events: AuditShardEvent[]; refs: string[]; recordPrefix: string | null; state: string };
   const selectedBoltRecord: BoltDoctorRecord = {
     audit: auditMd,
     events: auditShardEvents,
     refs: boltRefs,
     recordPrefix: relativeRecordDir(projectDir, doctorIntent, doctorSelection.space),
+    state: stateMd,
   };
   // A slug is terminated only when the causal frontier of its own lifecycle rows
   // is a single WORKTREE_MERGED/WORKTREE_DISCARDED. A slug may be re-created, so
@@ -6586,6 +6802,70 @@ export async function collectDoctorReport(
       (row.event === "WORKTREE_CREATED" || row.event === "WORKTREE_MERGED" || row.event === "WORKTREE_DISCARDED") &&
       auditBlockField(row.block, "Bolt slug") === slug));
     return frontier.length === 1 && frontier[0].event !== "WORKTREE_CREATED";
+  };
+  // The error row of a merge that landed and whose clean-up failed: the worktree
+  // tool guarantees both tags.
+  const landedButNotCleaned = (block: string, slug: string): boolean =>
+    MERGE_SUCCEEDED_TAG_REGEX.test(block) && block.match(SLUG_TAG_REGEX)?.[1] === slug;
+  // A Unit built side by side whose landing is still to come: `swarm finalize`
+  // takes it out of Bolt Refs and leaves its reviewed source in the worktree. Its
+  // latest convergence decides, in the stage attempt the landing takes
+  // (convergedSourceRecord in aidlc-worktree.ts). Only a landing or a discard after
+  // that ends the wait: a Unit sent back is built and lands again. A landing is
+  // its SWARM_SOURCE_MERGED row or, where it could not write one, the error row
+  // above; never WORKTREE_MERGED, which the merge writes before it lands anything
+  // and which stays when a hook or a clash stops it.
+  const boltAwaitingLanding = (record: BoltDoctorRecord, slug: string): boolean => {
+    const ofUnit = (row: AuditShardEvent): boolean => {
+      const unit = auditBlockField(row.block, "Unit name");
+      return unit !== null && validateUnitName(unit) === null && boltSlugForUnit(unit) === slug;
+    };
+    const created = maximalAttemptEvents(record.events.filter((row) =>
+      row.event === "WORKTREE_CREATED" && auditBlockField(row.block, "Bolt slug") === slug));
+    const converged = maximalAttemptEvents(record.events.filter((row) =>
+      row.event === "SWARM_UNIT_CONVERGED" && ofUnit(row)));
+    if (created.length !== 1 || converged.length !== 1 || !attemptEventDefinitelyBefore(created[0], converged[0])) {
+      return false;
+    }
+    const stage = auditBlockField(converged[0].block, "Stage");
+    if (
+      stage === null || stage !== getField(record.state, "Current Stage")?.trim() ||
+      auditBlockField(converged[0].block, "Run floor") !==
+        latestMainWorkflowStageRunFloorForProject(projectDir, stage, false, undefined, record.events)
+    ) return false;
+    // One whose order against the convergence cannot be told counts.
+    return !record.events.some((row) =>
+      ((row.event === "SWARM_SOURCE_MERGED" && ofUnit(row)) ||
+        (row.event === "ERROR_LOGGED" && landedButNotCleaned(row.block, slug)) ||
+        (row.event === "WORKTREE_DISCARDED" && auditBlockField(row.block, "Bolt slug") === slug)) &&
+      !attemptEventDefinitelyBefore(row, converged[0]));
+  };
+  // A worktree a Unit was claimed in (aidlc-worktree create, then a claim
+  // there) is that Unit's checkout while the claim is live. No Bolt Refs name it
+  // and no merge or discard closes it, and its local record keeps rows no
+  // commit carries, so it is in use, never an orphan to discard (#4618). A
+  // Bolt forked from a claimed checkout carries a copy of the stamp, so the
+  // fork row tells it apart: it stays an orphan once its Bolt Refs are gone. The
+  // claim is over once this project's state of the claimed work has the Unit
+  // merged (the worktree learns it only from a pull) or its claims show it
+  // released or claimed again; the worktree is then reported as any other left
+  // behind. A worktree with a claim whose log or claims cannot be read counts as
+  // in use: a discard is not offered on a guess.
+  const claimedWorktree = (record: BoltDoctorRecord, slug: string, wtDir: string): boolean => {
+    if (boltSlugTerminated(record, slug)) return false;
+    let stamp: UnitScopeStamp | null;
+    try {
+      stamp = applicableTeamUnitScopeStamp(wtDir);
+    } catch {
+      return false;
+    }
+    if (stamp === null || claimSuperseded(stamp)) return false;
+    if (unitRowMerged((boltDoctorRecord(stamp.intent_id8) ?? record).state, stamp.unit)) return false;
+    try {
+      return !auditForkedWorktree(wtDir);
+    } catch {
+      return true;
+    }
   };
   let boltIntentSelectors: Map<string, { intent: string; space: string } | null> | undefined;
   const boltRecords = new Map<string, BoltDoctorRecord | null>();
@@ -6618,6 +6898,7 @@ export async function collectDoctorReport(
       events: readAuditShardEvents(projectDir, selector.intent, selector.space),
       refs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
       recordPrefix: relativeRecordDir(projectDir, selector.intent, selector.space),
+      state,
     };
     boltRecords.set(intentId8, record);
     return record;
@@ -6648,8 +6929,10 @@ export async function collectDoctorReport(
     let observed = 0;
     const activeForks: string[] = [];
     const preservedByAbort: string[] = [];
+    const claimedHere: string[] = [];
     const orphanActive: string[] = []; // dir present but no audit/Bolt Refs trail
     const cleanupOrphans: string[] = []; // dir present, merge succeeded, cleanup failed
+    const awaitingLanding: string[] = []; // converged, its landing still to come
 
     // Helper: did this slug get aborted via `aidlc-bolt abort` (BOLT_FAILED
     // with `Reason: aborted` from multi-failure halt-and-ask)?
@@ -6693,17 +6976,22 @@ export async function collectDoctorReport(
           }
           continue;
         }
+        if (claimedWorktree(record, slug, join(worktreesDir, entry))) {
+          claimedHere.push(name);
+          continue;
+        }
+        // Before the rows below, which an earlier build of the Unit or a landing
+        // that was stopped may have left.
+        if (boltAwaitingLanding(record, slug)) {
+          awaitingLanding.push(name);
+          continue;
+        }
 
         // Cleanup-orphan: a WORKTREE_MERGED landed (or ERROR_LOGGED carries
         // [merge-succeeded:<sha>] on a post-merge cleanup failure) but the
-        // directory persists. The worktree primitive guarantees the tag.
-        const errBlocks = findAllEvents(record.audit, "ERROR_LOGGED");
-        const matchesMergeSucceeded = errBlocks.some((b) => {
-          const tag = b.block.match(MERGE_SUCCEEDED_TAG_REGEX);
-          if (!tag) return false;
-          const slugTag = b.block.match(SLUG_TAG_REGEX);
-          return slugTag !== null && slugTag[1] === slug;
-        });
+        // directory persists.
+        const matchesMergeSucceeded = findAllEvents(record.audit, "ERROR_LOGGED")
+          .some((b) => landedButNotCleaned(b.block, slug));
         if (matchesMergeSucceeded || findAllEvents(record.audit, "WORKTREE_MERGED", slug).length > 0) {
           cleanupOrphans.push(name);
           continue;
@@ -6726,7 +7014,9 @@ export async function collectDoctorReport(
     } else if (pass) {
       const segments: string[] = [];
       if (activeForks.length > 0) segments.push(`${activeForks.length} active fork${activeForks.length === 1 ? "" : "s"}: ${activeForks.join(", ")}`);
+      if (awaitingLanding.length > 0) segments.push(`${awaitingLanding.length} converged, awaiting landing: ${awaitingLanding.join(", ")}`);
       if (preservedByAbort.length > 0) segments.push(`${preservedByAbort.length} preserved-by-abort (awaiting resume): ${preservedByAbort.join(", ")}`);
+      if (claimedHere.length > 0) segments.push(`${claimedHere.length} holding a Unit claim: ${claimedHere.join(", ")}`);
       label = `Orphan worktrees: 0 (${segments.join(", ")})`;
     } else {
       const parts: string[] = [];
@@ -6836,6 +7126,7 @@ export async function collectDoctorReport(
     const worktreesDir = join(projectDir, ".aidlc", "worktrees");
     const orphan: string[] = [];
     const observed: string[] = [];
+    const awaitingLanding: string[] = [];
 
     if (existsSync(worktreesDir)) {
       for (const entry of readdirSync(worktreesDir)) {
@@ -6857,19 +7148,25 @@ export async function collectDoctorReport(
           : worktreePath(projectDir, intentId8, slug);
         const wtStatePath = worktreeStateFilePath(wtDir, record.recordPrefix);
         if (!existsSync(wtStatePath)) continue;
+        const inUse = record.refs.includes(slug) || claimedWorktree(record, slug, wtDir);
+        if (!inUse && boltAwaitingLanding(record, slug)) {
+          awaitingLanding.push(name);
+          continue;
+        }
         observed.push(name);
-        if (record.refs.includes(slug)) continue;
+        if (inUse) continue;
         if (findAllEvents(record.audit, "WORKTREE_DISCARDED", slug).length > 0) continue;
         orphan.push(name);
       }
     }
 
     if (orphan.length === 0) {
+      const segments: string[] = [];
+      if (observed.length > 0) segments.push(`${observed.length} active: ${observed.join(", ")}`);
+      if (awaitingLanding.length > 0) segments.push(`${awaitingLanding.length} converged, awaiting landing: ${awaitingLanding.join(", ")}`);
       results.push({
         pass: true,
-        label: observed.length === 0
-          ? "Orphan state files: 0 observed"
-          : `Orphan state files: 0 (${observed.length} active: ${observed.join(", ")})`,
+        label: segments.length === 0 ? "Orphan state files: 0 observed" : `Orphan state files: 0 (${segments.join(", ")})`,
       });
     } else {
       results.push({
@@ -7627,12 +7924,12 @@ export async function collectDoctorReport(
   // Manifest ids are bare ("required-sections"); a rule's pairing value is
   // aidlc-prefixed — strip "aidlc-" before matching (milestone-7b-frozen join).
   //
-  // Emits GUARDRAIL_LOADED once per doctor run — but ONLY when an audit trail
-  // already exists (cold-safe, see auditExists below); appendAuditEntry
+  // Emits GUARDRAIL_LOADED once per doctor run, but ONLY under the receipt
+  // gate (cold-safe, see writesReceipts below); appendAuditEntry
   // self-creates the audit shard/dir, so an unconditional emit on a pristine
   // project would create a record as a side effect, making --doctor NOT
   // read-only. Doctor runs on a fresh checkout before any workflow is created, so
-  // it must create nothing. On a project with a created intent the emit goes
+  // it must create nothing. Under the gate the emit goes
   // through appendDoctorReceipt (a busy lock skips it; a real write failure
   // still propagates).
   let pairedRuleCount: number | null = null;
@@ -7773,13 +8070,17 @@ export async function collectDoctorReport(
   results.push(...extraChecks);
   const reportResults = collapseLegacyPolicyChecks(results);
 
-  // Cold-safe gate: only emit audit when an audit trail already exists. On a
-  // pristine project (no audit shard / flat audit.md) doctor prints its health
-  // report and creates NOTHING — it stays a pure read-only diagnostic. On an
-  // initialized project both GUARDRAIL_LOADED and HEALTH_CHECKED emit as before.
-  const auditExists = auditShards(projectDir).length > 0;
+  // The receipt gate. Cold-safe: only emit audit when an audit trail already
+  // exists, so on a pristine project (no audit shard) doctor prints its health
+  // report and creates nothing. And finished work's record stays as the work
+  // left it: on Completed or Archived work with no stage run of its own open,
+  // the test every hook that writes into the record reads, doctor still reports
+  // and writes neither row. doctorSelection is the same resolution the append
+  // makes, so the test reads the record the rows would land in.
+  const writesReceipts =
+    auditShards(projectDir).length > 0 && !selectedRecordIsFinished(projectDir, doctorSelection);
 
-  if (auditExists && pairedRuleCount !== null) {
+  if (writesReceipts && pairedRuleCount !== null) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("GUARDRAIL_LOADED", {
       Scope: "all",
       Path: `${harnessDir()}/${rulesSubdir()}/`,
@@ -7800,10 +8101,8 @@ export async function collectDoctorReport(
     }
   }
 
-  // Audit only if audit.md already existed when doctor started (cold-safe —
-  // see auditExists above). A pristine project gets the stdout report and no
-  // file side effects; an initialized project records HEALTH_CHECKED as before.
-  if (auditExists) {
+  // HEALTH_CHECKED under the same receipt gate (writesReceipts above).
+  if (writesReceipts) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("HEALTH_CHECKED", {
       Request: `/aidlc --doctor`,
       Details: `${passed} passed, ${failed} failed`,
@@ -7858,6 +8157,8 @@ const SUBMODULE_INIT_REMEDY = "git submodule update --init --recursive";
 export { PROJECT_TYPE_SOURCE_FIELD, PROJECT_TYPE_SOURCE_HOME };
 export const PROJECT_TYPE_SOURCE_SCAN = "workspace scan";
 export const PROJECT_TYPE_SOURCE_PERSON = "you";
+// A type the plan the person approved carries over the scan's (projectTypeIsPlans).
+export const PROJECT_TYPE_SOURCE_PLAN = "the plan you approved";
 
 export { declaredProjectType };
 
@@ -7876,7 +8177,7 @@ function enumerateSubmodulePaths(entries: SubmoduleEntry[]): string {
   return `${paths.slice(0, 5).join(", ")} (+${paths.length - 5} more)`;
 }
 
-const LANG_BY_EXT: Record<string, string> = {
+export const LANG_BY_EXT: Record<string, string> = {
   ".ts": "TypeScript",
   ".tsx": "TypeScript",
   ".js": "JavaScript",
@@ -7896,6 +8197,18 @@ const LANG_BY_EXT: Record<string, string> = {
   ".hpp": "C++",
   ".swift": "Swift",
   ".php": "PHP",
+  ".dart": "Dart",
+  ".scala": "Scala",
+  ".ex": "Elixir",
+  ".exs": "Elixir",
+  ".lua": "Lua",
+  // Extensions are compared lowercased, so this is `.R` as well.
+  ".r": "R",
+  // Objective-C++ only: a `.m` file is as often MATLAB as Objective-C.
+  ".mm": "Objective-C",
+  ".sql": "SQL",
+  ".vue": "Vue",
+  ".svelte": "Svelte",
   // Scripts are code: installers, ops tooling and admin modules are often
   // nothing but shell or PowerShell.
   ".sh": "Shell",
@@ -8041,6 +8354,96 @@ function countFilesByLang(
         if (lang) counts[lang] = (counts[lang] || 0) + 1;
       }
     }
+  }
+}
+
+// YAML and JSON are mostly configuration, so infrastructure written in them is
+// recognised by what a file says, never by its extension: a CloudFormation or
+// SAM template, a Kubernetes manifest, a Helm chart's Chart.yaml.
+const INFRA_EXTENSIONS = new Set([".yaml", ".yml", ".json", ".template"]);
+// Read bounds: the head of a file, where these formats declare themselves, and
+// a cap on the files opened so a folder of thousands stays cheap to scan.
+const INFRA_HEAD_BYTES = 16 * 1024;
+const INFRA_MAX_FILES_READ = 500;
+
+function readHead(path: string): string {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(INFRA_HEAD_BYTES);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.toString("utf-8", 0, length).replace(/^\uFEFF/, "");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function infraLanguage(name: string, head: string): string | null {
+  if (name.endsWith(".json") || head.trimStart().startsWith("{")) {
+    return /"AWSTemplateFormatVersion"\s*:|"Transform"\s*:\s*\[?[^\]}]{0,200}?"AWS::Serverless/.test(head) ||
+      (/"Resources"\s*:/.test(head) && /"Type"\s*:\s*"AWS::/.test(head))
+      ? "CloudFormation"
+      : null;
+  }
+  if (
+    /^AWSTemplateFormatVersion\s*:/m.test(head) ||
+    /^Transform\s*:[^\n]*(\n[ \t-][^\n]*){0,5}?AWS::Serverless/m.test(head) ||
+    /^Resources\s*:[\s\S]*?\n[ \t]+Type\s*:\s*["']?AWS::/m.test(head)
+  ) {
+    return "CloudFormation";
+  }
+  if (!/^apiVersion\s*:/m.test(head)) return null;
+  if (name === "Chart.yaml") return "Kubernetes";
+  // Backstage's catalog file borrows the Kubernetes shape and deploys nothing.
+  if (/^apiVersion\s*:\s*["']?backstage\.io\//m.test(head)) return null;
+  return /^kind\s*:/m.test(head) ? "Kubernetes" : null;
+}
+
+// Its own walk, apart from the source-file sweeps: it reads `templates/`, where
+// CloudFormation and Helm keep their files, and a hit never stops a sweep from
+// descending to code further down. Level by level, so the files nearest the
+// root are read before the cap is reached; `cdk.out` is what `cdk synth` writes.
+function countInfraFiles(
+  root: string,
+  counts: Record<string, number>,
+  leftOut: ReadonlySet<string> = new Set(),
+): void {
+  let filesLeft = INFRA_MAX_FILES_READ;
+  let level: string[][] = [[]];
+  for (let depth = 0; depth <= NESTED_SCAN_MAX_DEPTH; depth++) {
+    const below: string[][] = [];
+    for (const parts of level) {
+      if (filesLeft === 0) return;
+      let entries: string[];
+      try {
+        entries = readdirSync(join(root, ...parts)).sort();
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        const lower = entry.toLowerCase();
+        if (entry.startsWith(".") || leftOut.has([...parts, entry].join("/"))) continue;
+        const full = join(root, ...parts, entry);
+        let st: import("node:fs").Stats;
+        try {
+          st = lstatSync(full);
+        } catch {
+          continue;
+        }
+        if (st.isDirectory()) {
+          const skipped = SCAN_EXCLUDE_LOWER.has(lower) || lower === "cdk.out" ||
+            (NESTED_SCAN_EXCLUDE.has(lower) && lower !== "templates");
+          if (!skipped) below.push([...parts, entry]);
+        } else if (st.isFile() && filesLeft > 0 && INFRA_EXTENSIONS.has(extname(lower))) {
+          filesLeft--;
+          const lang = infraLanguage(entry, readHead(full));
+          if (lang) counts[lang] = (counts[lang] || 0) + 1;
+        }
+      }
+    }
+    level = below;
   }
 }
 
@@ -8327,6 +8730,10 @@ export function detectWorkspace(projectDir: string, { ownCodeBeside }: { ownCode
 
   if (!brownfield) walkContainers(projectDir, [], 0);
 
+  const infraCounts: Record<string, number> = {};
+  countInfraFiles(projectDir, infraCounts, leftOut);
+  if (Object.keys(infraCounts).length > 0) brownfield = true;
+
   // A repo repos.json puts outside the workspace (beside it, say) is code of
   // this work too, which neither sweep above reaches: read as a nested hit is,
   // never named as a nested root (that list is the workspace's own folders).
@@ -8335,6 +8742,8 @@ export function detectWorkspace(projectDir: string, { ownCodeBeside }: { ownCode
       const dir = repoDir(projectDir, name);
       const inside = relative(resolve(projectDir), resolve(dir));
       if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) continue;
+      countInfraFiles(dir, infraCounts);
+      if (Object.keys(infraCounts).length > 0) brownfield = true;
       const sub = scanSignals(dir, 0);
       if (!sub.brownfield) {
         // Its code in folders below its root (one big repo's services and
@@ -8354,20 +8763,19 @@ export function detectWorkspace(projectDir: string, { ownCodeBeside }: { ownCode
   }
 
   // Language list: primary = highest count; secondary = >= 20% of primary count.
-  const sortedLangs = Object.entries(langCounts).sort((a, b) => b[1] - a[1]);
-  let languages: string;
-  if (sortedLangs.length === 0) {
-    languages = "Unknown";
-  } else {
-    const primary = sortedLangs[0][0];
-    const primaryCount = sortedLangs[0][1];
-    const threshold = Math.max(1, Math.floor(primaryCount * 0.2));
-    const extras = sortedLangs
-      .slice(1)
-      .filter(([, c]) => c >= threshold)
-      .map(([l]) => l);
-    languages = [primary, ...extras].join(", ");
-  }
+  // Infrastructure files never push a programming language off the list: those
+  // are measured against each other, infrastructure against the primary.
+  const byCount = (a: [string, number], b: [string, number]) => b[1] - a[1];
+  const atLeastFifth = (entries: [string, number][], of: number) =>
+    entries.filter(([, c]) => c >= Math.max(1, Math.floor(of * 0.2)));
+  const code = Object.entries(langCounts).sort(byCount);
+  const infra = Object.entries(infraCounts).sort(byCount);
+  const codeTop = code[0]?.[1] ?? 0;
+  const listed = [
+    ...atLeastFifth(code, codeTop),
+    ...atLeastFifth(infra, Math.max(codeTop, infra[0]?.[1] ?? 0)),
+  ].sort(byCount);
+  const languages = listed.map(([l]) => l).join(", ") || "Unknown";
 
   // Repo metadata: a .gitmodules with >= 1 valid submodule path declares code,
   // even when the submodule dirs are empty/uninitialized. Languages stay AS
@@ -8611,13 +9019,16 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // The requests this creation answers: its own and the one it was composed
   // from (a report-only or task-less composition), for the composer's scores.
   const answers: string[] = [];
+  let session: string | undefined;
+  let described = false;
   if (questionId !== undefined) {
-    const session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
+    session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
     if (answerAlreadyStarted(projectDir, questionId, session)) return;
     const question = readQuestion(projectDir, questionId);
     if (!question) die(QUESTION_UNAVAILABLE);
     answers.push(questionId, ...(question.composedFrom ? [question.composedFrom] : []));
     flags.arguments = question.text;
+    described = describedOnApproval(projectDir, question);
     flags.scope ||= question.proposedScope;
     // Depth, test strategy and review the person set in this chat before any
     // work existed, kept by the setter for the request this creation answers
@@ -8649,6 +9060,13 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       `Unknown scope: "${scope}". Valid scopes: ${[...validScopes()].join(", ")}.`
     );
   }
+  // The Request the work's first rows record. A Unit's build a take starts
+  // records the take's own request (the person's words of it, or that the take
+  // started it), and a plan composed with no request of theirs records the
+  // description the agent wrote for it as the plan's: never a /aidlc line nobody
+  // typed.
+  const startRequest = flags["take-request"] ??
+    (described ? `From the plan you approved: ${flags.arguments}` : `/aidlc ${flags.arguments || scope}`);
 
   const depthOverride = flags.depth;
   if (depthOverride && !Object.hasOwn(VALID_DEPTHS, depthOverride.toLowerCase())) {
@@ -8712,6 +9130,10 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   if (plannedStages.errors.length > 0) {
     die(`intent-create refused: ${plannedStages.errors.join(" ")}`);
   }
+  // A typed type the approved plan carries is the plan's, not the person's
+  // word; read before WORKFLOW_STARTED spends the composer's record.
+  const typeIsPlans = questionId !== undefined &&
+    projectTypeIsPlans(projectDir, answers, scope, flags["project-type"], planChanges, composerPlanSeen(projectDir, session ?? null));
   // The creation target. An explicit --space is the one selector creation takes:
   // the intent is created under that space, that space's memory layers govern
   // its Change Control, and the refusal rows land under that space (main seeds
@@ -8969,7 +9391,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       // the workspace was migrated into this intent (lands in the migrated
       // intent's audit shard — the cursor points there now). No state rebuild.
       appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-        Request: `/aidlc ${flags.arguments || scope}`,
+        Request: startRequest,
         Scope: scope,
         Details: `Migrated flat aidlc-docs/ into ${migration.intentDirName}`,
         ...(reviewOverride !== undefined
@@ -9088,6 +9510,9 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       writeFileSync(auditPath, `# AI-DLC Audit Log\n`, "utf-8");
     }
 
+    // The first walk of the project is this one: without its notes the first
+    // step after it would read every file again.
+    keepSourceNotes();
     // The record is listed last, so its repo set comes from this creation,
     // not from the registry.
     const startRecord = sourceBaselineAuditFields(
@@ -9102,10 +9527,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     // audit alone. Lands in the created intent's audit (relocated from --init).
     appendAuditEvent(projectDir, "WORKFLOW_STARTED", {
       Scope: scope,
-      // A Unit's build a take starts records the take's own request (the
-      // person's words of it, or that the take started it), never a /aidlc
-      // line nobody typed.
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       ...startRecord,
       ...(reviewOverride !== undefined
         ? {
@@ -9171,7 +9593,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
 
     const phaseDirDetail = `${runningPhases.size} in-scope phase dirs + verification/ + space-level knowledge/ ensured`;
     appendAuditEvent(projectDir, "WORKSPACE_SCAFFOLDED", {
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       Details: `${phaseDirDetail} (shell shipped by SEED)`,
     }, created.dirName, created.space);
     appendAuditEvent(projectDir, "STAGE_COMPLETED", {
@@ -9192,6 +9614,8 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       ceremonySetByPerson,
       composedPlan ? plannedStages.stages : null,
       startRecord,
+      typeIsPlans,
+      startRequest,
     );
     // The checks the person turned off for this work start off, set by them;
     // one they typed on starts on.
@@ -9273,6 +9697,10 @@ function handleIntentCreateStateBuild(
   composedPlan: Record<string, "EXECUTE" | "SKIP"> | null,
   // What the work started from (WORKFLOW_STARTED's Source Baseline).
   startRecord: Record<string, string>,
+  // The typed type is the approved plan's (projectTypeIsPlans).
+  typeIsPlans: boolean,
+  // The Request of the work's first rows (handleIntentCreate).
+  startRequest: string,
 ): void {
   const depthOverride = flags.depth;
   const testStrategyOverride = flags["test-strategy"];
@@ -9284,10 +9712,13 @@ function handleIntentCreateStateBuild(
   }, createdDir, createdSpace);
 
   const scan = detectWorkspace(projectDir);
-  // The person's word decides the type; the scan still fills in the stack.
+  // A typed type decides the type, the person's word or the plan they
+  // approved; the scan still fills in the stack.
   const declaredType = declaredProjectType(flags["project-type"]);
   const projectType = declaredType ?? scan.projectType;
-  const projectTypeSource = declaredType ? PROJECT_TYPE_SOURCE_PERSON : PROJECT_TYPE_SOURCE_SCAN;
+  const projectTypeSource = !declaredType
+    ? PROJECT_TYPE_SOURCE_SCAN
+    : typeIsPlans ? PROJECT_TYPE_SOURCE_PLAN : PROJECT_TYPE_SOURCE_PERSON;
   const uninitSubmodules = scan.submodules.filter((s) => !s.initialized);
   const submoduleRemedy =
     uninitSubmodules.length > 0
@@ -9559,7 +9990,7 @@ ${stageProgress}
   // only its creation stub, which `next` refuses to route, so an interrupted
   // creation never leaves a routable workflow without its initialization audit.
   appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-    Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+    Request: startRequest,
     "Project Type": projectType,
     [PROJECT_TYPE_SOURCE_FIELD]: projectTypeSource,
     Scope: scope,
@@ -9617,7 +10048,7 @@ ${stageProgress}
   process.stdout.write(
     `Intent created: ${createdDir} (space: ${createdSpace})
 State initialized: ${scope} scope, ${shownInScope} stages, ${effectiveDepth} depth
-${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${declaredType ? " (you said so)" : ""}
+${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${projectTypeSource === PROJECT_TYPE_SOURCE_PERSON ? " (you said so)" : ""}
 ${declaredType === "Brownfield" && scan.projectType !== "Brownfield" ? `${NO_CODE_FOUND_YET}\n` : ""}Languages: ${scan.languages}
 Frameworks: ${scan.frameworks}
 Build System: ${scan.buildSystem}
@@ -9859,7 +10290,7 @@ function handleIntent(
     return;
   }
   const selection = resolveWorkflowSelection(projectDir);
-  const space = selection.space;
+  const space = otherSpaceWithWork(projectDir, target, selection.space) ?? selection.space;
   const intents = listIntents(projectDir, space, selection.intent);
   const match = resolveIntentByName(intents, target, space);
   // Refuse before moving the cursor: a name the session binding cannot carry
@@ -9869,6 +10300,11 @@ function handleIntent(
       "That record directory cannot be selected: its name has a surrounding space, a control character, or a path separator. " +
         "Rename the directory (and its entry in intents.json), then select it again.",
     );
+  }
+  // The work is in another space: the chat goes there, as `space <name>` takes it.
+  if (space !== selection.space) {
+    setActiveSpaceCursor(projectDir, space);
+    refreshActiveMemory(projectDir, space);
   }
   setActiveIntentCursor(projectDir, match.dirName, space);
   // The selected work gets the engine mark new work gets from `intent create`,
@@ -9921,15 +10357,17 @@ function handleIntent(
   }
   // What the person sees after picking or switching: the work they are on now,
   // by the name they know it by.
-  const where = space === DEFAULT_SPACE ? "" : ` in space \`${space}\``;
+  const where = space === DEFAULT_SPACE && space === selection.space ? "" : ` in space \`${space}\``;
   // The way back, when this chat was on another record: by the name they know
   // it by, or its record dir when two records share the slug.
+  const there = space === selection.space ? intents : listIntents(projectDir, selection.space, selection.intent);
   const prior = selection.intent && selection.intent !== match.dirName
-    ? intents.find((i) => i.dirName === selection.intent)
+    ? there.find((i) => i.dirName === selection.intent)
     : undefined;
   const priorName = prior === undefined
     ? null
-    : intents.filter((i) => i.slug === prior.slug && i.dirName !== null).length > 1 ? prior.dirName : intentDisplayLabel(prior);
+    : space !== selection.space || intents.filter((i) => i.slug === prior.slug && i.dirName !== null).length > 1
+      ? prior.dirName : intentDisplayLabel(prior);
   const back = priorName === null ? "" : ` You were on \`${priorName}\`: \`${entrySkillInvocation()} intent ${priorName}\` goes back.`;
   process.stdout.write(`Now working on \`${intentDisplayLabel(match)}\`${where}.${back}\n`);
   if (kept.length > 0) process.stdout.write(`${kept.join("\n")}\n`);
@@ -10086,7 +10524,7 @@ function handleIntentLifecycle(
     );
   }
   const uuid = relisted?.uuid ?? match.uuid;
-  const { stage, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
+  const { standing, completed, boltRefs, wasArchived } = withAuditLock(projectDir, () => {
     return withAuditLock(projectDir, () => {
       const row = readIntentRegistry(projectDir, space).find((entry) =>
         recordDirMatches(entry, dirName),
@@ -10118,7 +10556,7 @@ function handleIntentLifecycle(
         writeStateFile(projectDir, content, dirName, space);
         updateIntentStatus(projectDir, dirName, ARCHIVED_INTENT_STATUS, space);
         return {
-          stage: currentStage,
+          standing: workStanding(state),
           completed: priorStatus === "Completed",
           boltRefs: parseRefsList(getField(state, "Bolt Refs") ?? ""),
           wasArchived: false,
@@ -10146,7 +10584,7 @@ function handleIntentLifecycle(
       }
       writeStateFile(projectDir, content, dirName, space);
       updateIntentStatus(projectDir, dirName, restoreCompleted ? "complete" : "in-flight", space);
-      return { stage: currentStage, completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
+      return { standing: workStanding(state), completed: restoreCompleted, boltRefs: [], wasArchived: stateArchived };
     }, dirName, space);
   });
   // The plan's end of team work led here whose plan is shared, said after the line.
@@ -10160,18 +10598,27 @@ function handleIntentLifecycle(
     const lines = archiveEndLines(projectDir, work, existsSync(dependencyPath) ? readFileSync(dependencyPath, "utf-8") : "");
     return lines.map((line) => `${line}\n`).join("");
   };
+  // The work by the name the person knows, the command by the name that finds
+  // it, and the space only when it is not the default one.
+  const invocation = entrySkillInvocation();
+  const workSlug = relisted?.slug ?? match.slug;
+  const subject = `\`${intentDisplayLabel({ slug: workSlug, dirName })}\`${space === DEFAULT_SPACE ? "" : ` in space \`${space}\``}`;
+  const typed = typedName(intents, workSlug, dirName);
   if (verb === "unarchive") {
-    const back = completed
-      ? `it is complete again and back in the default ${entrySkillInvocation()} intent list.`
-      : `it is in-flight again at "${stage}". Switch to it with ${entrySkillInvocation()} intent ${dirName}.`;
-    const name = intentDisplayLabel({ slug: relisted?.slug ?? match.slug, dirName });
-    const where = relisted === null || wasArchived
-      ? `Unarchived intent → ${dirName} (space: ${space}); ${back}`
-      : completed
-        ? "It is finished, as that commit had it."
-        : `It is in progress at "${stage}", as that commit had it; switch to it with \`${entrySkillInvocation()} intent ${typedName(intents, relisted?.slug ?? match.slug, dirName)}\`.`;
+    // After a line that named the work, the next says "It", with the space at its end.
+    const spaceAtEnd = space === DEFAULT_SPACE ? "" : `, in space \`${space}\``;
+    const place = standing === "" ? "" : ` ${standing}`;
+    const switchTo = `Switch to it with \`${invocation} intent ${typed}\`.`;
+    const complete = `is complete again and back in the default \`${invocation} intent list\``;
+    const where = relisted === null
+      ? completed ? `${subject} ${complete}.` : `${subject} is back in progress${place}. ${switchTo}`
+      : wasArchived
+        ? completed ? `It ${complete}${spaceAtEnd}.` : `It is back in progress${place}${spaceAtEnd}. ${switchTo}`
+        : completed
+          ? "It is finished, as that commit had it."
+          : `It is back in progress${place}${spaceAtEnd}, as that commit had it. ${switchTo}`;
     process.stdout.write(
-      (relisted === null ? "" : `\`${name}\` is back in your list of work.\n`) +
+      (relisted === null ? "" : `${subject} is back in your list of work.\n`) +
         `${where}\n` +
         (reasonGiven ? "The --reason was not recorded: only intent archive records a reason.\n" : "") +
         endLines(),
@@ -10193,12 +10640,12 @@ function handleIntentLifecycle(
     clearSessionIntentUuid(projectDir, sid);
   }
   process.stdout.write(
-    `Archived intent → ${dirName} (space: ${space}). Its record and audit trail stay on disk; ${entrySkillInvocation()} intent list --all shows it and ${entrySkillInvocation()} intent unarchive ${dirName} brings it back.\n` +
+    `${subject} is archived. Its record and audit trail stay on disk; \`${invocation} intent list --all\` shows it and \`${invocation} intent unarchive ${typed}\` brings it back.\n` +
       (completed
-        ? `It was complete, so it now leaves the default ${entrySkillInvocation()} intent list; unarchive brings it back as complete.\n`
+        ? `It was complete, so it now leaves the default ${invocation} intent list; unarchive brings it back as complete.\n`
         : "") +
       (boltRefs.length > 0
-        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); ${entrySkillInvocation()} intent unarchive ${dirName} brings that work back.\n`
+        ? `Its Bolt worktree(s) stay on disk as they are (${boltRefs.join(", ")}); \`${invocation} intent unarchive ${typed}\` brings that work back.\n`
         : "") +
       endLines(),
   );
@@ -11630,7 +12077,7 @@ function workspaceBesideFirstRepo(
   if (kept === undefined && (own === name || repos.entries.has(own))) return null;
   const written = mapping ?? clone?.manifest ?? null;
   const file = reposManifestPath(projectDir);
-  const raw = written?.raw ?? (existsSync(file) ? readFileSync(file, "utf-8") : null);
+  const raw = written?.raw ?? (existsSync(file) ? readReposListFile(file) : null);
   let next = written?.next ?? null;
   let entry: WorkspaceRepoEntry | null = null;
   let credentialLeftOut = false;
@@ -11725,7 +12172,7 @@ function plannedRepoPath(
   const address = url ?? originUrl(dir) ?? undefined;
   const kept = address === undefined ? undefined : withoutCredentials(address);
   const file = reposManifestPath(projectDir);
-  const raw = existsSync(file) ? readFileSync(file, "utf-8") : null;
+  const raw = existsSync(file) ? readReposListFile(file) : null;
   const next = workspaceManifestWith(raw, { name, path: shown, ...(kept === undefined ? {} : { url: kept }) });
   if (next === null) die(`${name} could not be added to repos.json, which has no repos list. Nothing was changed.`);
   // Its commit is offered at the next look (reposCommitOffer), never asked of the person here.
@@ -11790,7 +12237,7 @@ function pathEntryExists(path: string): boolean {
 // The repo names repos.json lists, or none when it is absent or unreadable.
 function workspaceManifestNames(projectDir: string): string[] {
   try {
-    return parseWorkspaceManifest(readFileSync(reposManifestPath(projectDir), "utf-8")).repos.map((repo) => repo.name);
+    return parseWorkspaceManifest(readReposListFile(reposManifestPath(projectDir))).repos.map((repo) => repo.name);
   } catch {
     return [];
   }
@@ -11815,14 +12262,13 @@ function plannedRepoClone(
 } {
   if (noCloneAtSharedPlace(projectDir, name)) die(`${repoNotThereLine(projectDir, name)} Nothing was changed.`);
   const path = reposManifestPath(projectDir);
-  const raw = existsSync(path) ? readFileSync(path, "utf-8") : null;
+  let raw: string | null = null;
   let manifest: WorkspaceManifest | null = null;
-  if (raw !== null) {
-    try {
-      manifest = parseWorkspaceManifest(raw);
-    } catch (err) {
-      die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
-    }
+  try {
+    raw = existsSync(path) ? readReposListFile(path) : null;
+    if (raw !== null) manifest = parseWorkspaceManifest(raw);
+  } catch (err) {
+    die(`${name} is not in this workspace yet, and repos.json cannot be read to clone it (${errorMessage(err)}). Nothing was changed.`);
   }
   const entry = manifest?.repos.find((repo) => repo.name === name);
   if (manifest !== null && entry !== undefined) {
@@ -12235,7 +12681,7 @@ function handleCodekbPath(projectDir: string, flags: Record<string, string>): vo
 // and content beyond the same 200k-character delivery cap used by DocumentKB.
 // Successful output carries DocumentKB's path/content trust notices in the
 // same JSON object as the bytes they govern. No state write or audit event,
-// except that `--onboard` copies a PDF or Word file into the knowledge base
+// except that `--onboard` copies a PDF, Word or Excel file into the knowledge base
 // (see onboardDocumentInput). The stage says the line naming which file it read
 // or copied as soon as it gets it.
 function handleProjectDescription(projectDir: string): void {
@@ -12276,7 +12722,7 @@ const DOCUMENT_INPUT_WALK_CAP = 50_000;
 // configuration, credential, or key file the person did not point at.
 const DOCUMENT_INPUT_EXTENSIONS = new Set([
   "md", "markdown", "txt", "text", "rst", "adoc", "asciidoc", "org", "html", "htm",
-  "pdf", "docx", "doc", "rtf", "odt",
+  "pdf", "docx", "doc", "rtf", "odt", "xlsx",
 ]);
 
 // Names a looked-up file is never offered under, in its own name or any folder
@@ -12409,7 +12855,7 @@ async function handleDocumentInput(
   } = kb;
   const onboarding = flags.onboard !== undefined;
   const form = onboarding ? "document-input --onboard" : "document-input";
-  // A PDF or Word file is usually larger than the direct text cap, so the
+  // A PDF, Word or Excel file is usually larger than the direct text cap, so the
   // onboarding form reads under DocumentKB's per-document cap instead. The
   // text it returns is still held to the same 200k-character cap.
   const documentInputByteCap = onboarding
@@ -12562,7 +13008,7 @@ async function handleDocumentInput(
         `cannot read ${JSON.stringify(portablePath)} directly: ${errorMessage(error)} ` +
           "The path is resolved from the project root. Provide one accessible regular file " +
           "inside the project" +
-          (onboarding ? "." : "; for a PDF or Word file, run document-input --onboard."),
+          (onboarding ? "." : "; for a PDF, Word or Excel file, run document-input --onboard."),
       );
     }
   })();
@@ -12572,16 +13018,16 @@ async function handleDocumentInput(
   // that takes its markup out is the knowledge base's.
   const direct = mime === "text/plain" || mime === "text/markdown" || (mime === "text/html" && kb.decodesAsUtf8(bytes));
   if (!direct) {
-    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME) {
+    if (mime !== "application/pdf" && mime !== kb.WORD_DOCX_MIME && mime !== kb.XLSX_MIME) {
       refuse(
         `${JSON.stringify(portablePath)} is ${mime}, not direct UTF-8 text, Markdown, PDF, ` +
-          "or Word, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
-          "or Word version.",
+          "Word or Excel, so its text cannot be read. Ask the person for a text, Markdown, PDF, " +
+          "Word or Excel version.",
       );
     }
     if (!onboarding) {
       refuse(
-        `${JSON.stringify(portablePath)} is a PDF or Word file, not direct UTF-8 text or ` +
+        `${JSON.stringify(portablePath)} is a PDF, Word or Excel file, not direct UTF-8 text or ` +
           "Markdown. Run document-input --onboard to add it to the knowledge base and read " +
           "its text.",
       );
@@ -12621,7 +13067,7 @@ async function handleDocumentInput(
   );
 }
 
-// `document-input --onboard`: a PDF or Word file the person named is copied
+// `document-input --onboard`: a PDF, Word or Excel file the person named is copied
 // into the active space's knowledge/documents/ and onboarded in-process by the
 // same `onboard` the knowledge command runs, so the person never runs a command
 // or types a document id. The bytes copied are the ones read above, bound to
@@ -13316,6 +13762,176 @@ function codekbTransactionRoot(
   );
 }
 
+// The scope fingerprint together with its manifest: the temporary index the
+// tree was written from, as `git ls-files -s -z` prints it (`<mode> <hash>
+// <stage>\t<path>\0` per file, paths as raw bytes). Both come from the SAME
+// index, so the manifest is exactly the tree's file list. The tree object
+// itself lives only in the scratch store and is gone once this returns, so
+// the manifest is what a later run diffs against (codekbScopeChangedFiles).
+export type CodekbScopeSnapshot = { fingerprint: string; manifest: Buffer };
+export function codekbScopeSnapshot(
+  repoDir: string,
+  paths: string[],
+  excludedPaths: string[] = [],
+  recorded: string | null = null,
+): CodekbScopeSnapshot | null {
+  const made = withIndexListing(() => codekbScopeFingerprint(repoDir, paths, excludedPaths, recorded));
+  return made === null ? null : { fingerprint: made.tree, manifest: made.listing };
+}
+
+// Where publish records the manifest of the fingerprint it just published:
+// one file per repo, beside the CodeKB transaction root and outside the store
+// (the store is exactly its nine artifacts). Per-clone state under aidlc/, so
+// a full-root fingerprint never hashes it (codekbFingerprintExcludes). Content
+// is checked against the store's fingerprint on every read, so a missing,
+// older or edited file can only cost a full rescan, never a wrong delta.
+export function codekbScopeManifestPath(projectDir: string, repo: string, space?: string): string {
+  const sp = resolveWorkflowSelection(projectDir, { space }).space;
+  const path = join(intentsDir(projectDir, sp), ".aidlc-codekb-scope-manifests", repo);
+  // Never read or written through a link, as the transaction folder beside it.
+  return assertNoSymlinkInChainOrThrow(realpathSync(projectDir), relative(projectDir, path));
+}
+
+// Read the recorded manifest, or null when there is none or the repo name
+// could name a path outside the manifest folder.
+export function readCodekbScopeManifest(projectDir: string, repo: string, space?: string): Buffer | null {
+  if (!isValidRepoName(repo)) return null;
+  try {
+    return readFileSync(codekbScopeManifestPath(projectDir, repo, space));
+  } catch {
+    return null;
+  }
+}
+
+// Record a manifest: written beside its final name and renamed over it, so a
+// reader sees the old file or the new one, never half of one.
+export function writeCodekbScopeManifest(
+  projectDir: string,
+  repo: string,
+  manifest: Buffer,
+  space?: string,
+): void {
+  if (!isValidRepoName(repo)) throw new Error(`invalid repo name: ${repo}`);
+  const path = codekbScopeManifestPath(projectDir, repo, space);
+  mkdirSync(dirname(path), { recursive: true });
+  writeBufferAtomic(path, manifest);
+}
+
+// The tree a manifest describes, rebuilt in a scratch index and object store
+// (never the repository's own): `update-index --index-info` reads the
+// manifest's own format, and `write-tree --missing-ok` hashes the entries
+// without needing their blobs, which may never have been in any store. The
+// manifest names each path from the scanned folder and the tree holds it from
+// the repository's top, so a folder inside its repository puts its own path in
+// front. Null when git refuses the manifest.
+export function codekbScopeManifestTree(repoDir: string, manifest: Buffer): string | null {
+  if (manifest.length === 0) return null;
+  const prefix = Buffer.from(projectInRepo(repoDir)?.prefix ?? "").toString("latin1");
+  const input = prefix === "" ? manifest : Buffer.from(
+    manifest.toString("latin1").replace(/(^|\0)([^\t\0]+\t)/g, (entry) => `${entry}${prefix}`),
+    "latin1",
+  );
+  const scratch = randomUUID();
+  const indexFile = join(tmpdir(), `.aidlc-scope-index-${scratch}`);
+  const objectDir = join(tmpdir(), `.aidlc-scope-objects-${scratch}`);
+  mkdirSync(objectDir, { recursive: true });
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile, GIT_OBJECT_DIRECTORY: objectDir };
+  try {
+    const load = spawnSync("git", ["update-index", "-z", "--index-info"], {
+      cwd: repoDir,
+      env,
+      input,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (load.status !== 0) return null;
+    const wt = spawnSync("git", ["write-tree", "--missing-ok"], { cwd: repoDir, env, encoding: "utf-8" });
+    if (wt.status !== 0) return null;
+    const hash = wt.stdout.trim();
+    return /^[0-9a-f]{40,64}$/.test(hash) ? hash : null;
+  } finally {
+    try {
+      unlinkSync(indexFile);
+    } catch {
+      // best-effort cleanup - a leaked temp index is inert
+    }
+    try {
+      rmSync(objectDir, { recursive: true, force: true });
+    } catch {
+      // best-effort cleanup - a leaked scratch store is inert (Windows EBUSY)
+    }
+  }
+}
+
+// A manifest as path -> "<mode> <hash>", keyed by the path's raw bytes (latin1
+// keeps every byte as one code unit, so keys compare in git's byte order).
+// Null on any record that is not a stage-0 `<mode> <hash> 0\t<path>` entry, or
+// on a path listed twice.
+function parseScopeManifest(manifest: Buffer): Map<string, string> | null {
+  const entries = new Map<string, string>();
+  for (const record of manifest.toString("latin1").split("\0")) {
+    if (record === "") continue;
+    const match = /^([0-7]{6}) ([0-9a-f]{40,64}) 0\t(.+)$/s.exec(record);
+    if (match === null || entries.has(match[3])) return null;
+    entries.set(match[3], `${match[1]} ${match[2]}`);
+  }
+  return entries;
+}
+
+// The per-file delta behind a STALE scope verdict: the analyzed-scope files that
+// changed between the store's recorded fingerprint and the current working tree,
+// the warm-rescan signal that lets reverse-engineering re-derive only what moved
+// instead of re-scanning the whole tree.
+//
+// The fingerprint trees are written to a scratch store that is removed once
+// they are hashed, so neither tree exists to diff later. The delta compares
+// manifests instead: the stored one publish recorded for the store's
+// fingerprint, and the current one from the SAME snapshot the caller drew its
+// CURRENT/STALE verdict from (no second write-tree, no window where a file
+// reverts between the two and yields STALE with an empty delta). A path is in
+// the delta when it was added, removed, or its mode or content hash changed; a
+// rename lists BOTH its old and new path, since a rescan must revisit both.
+//
+// The stored manifest is trusted only when the tree rebuilt from it IS the
+// stored fingerprint (content addressing makes that exact). Returns null
+// (delta unknown - callers fall back to a full rescan, never a silent or wrong
+// delta) when either fingerprint is absent or not a well-formed hash, there is
+// no stored manifest (a store published before manifests were recorded), the
+// manifest does not rebuild the stored fingerprint (older, edited, or a
+// fingerprint that is a commit rather than a tree), a manifest does not parse,
+// a changed path is not valid UTF-8 (a non-UTF-8 filename would corrupt a
+// targeted rescan), or the fingerprints differ yet no path does. Returns []
+// only when the two fingerprints match (the CURRENT case, not STALE).
+export function codekbScopeChangedFiles(
+  repoDir: string,
+  storedFingerprint: string | null,
+  storedManifest: Buffer | null,
+  current: CodekbScopeSnapshot | null,
+): string[] | null {
+  const isHash = (fp: string | null): fp is string =>
+    fp !== null && /^[0-9a-f]{40,64}$/.test(fp);
+  if (current === null || !isHash(storedFingerprint) || !isHash(current.fingerprint)) return null;
+  if (storedFingerprint === current.fingerprint) return [];
+  if (storedManifest === null) return null;
+  if (codekbScopeManifestTree(repoDir, storedManifest) !== storedFingerprint) return null;
+  const before = parseScopeManifest(storedManifest);
+  const after = parseScopeManifest(current.manifest);
+  if (before === null || after === null || after.size === 0) return null;
+  const changed = [...new Set([...before.keys(), ...after.keys()])]
+    .filter((path) => before.get(path) !== after.get(path))
+    .sort();
+  if (changed.length === 0) return null;
+  // git paths are bytes, not UTF-8. Decode strictly: a filename with invalid
+  // UTF-8 bytes (legal on Unix) must NOT be silently rewritten with replacement
+  // characters - a corrupted path would point a targeted rescan at a file that
+  // does not exist and leave the real change unscanned.
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    return changed.map((path) => decoder.decode(Buffer.from(path, "latin1")));
+  } catch {
+    return null;
+  }
+}
+
 function trustedCodekbRecoveryPath(
   projectReal: string,
   relativePath: string,
@@ -13687,11 +14303,12 @@ function handleCodekbPublish(
           `Re-scan the affected source, re-synthesize all nine artifacts, take a fresh snapshot, and retry.`,
       );
     }
-    const currentCandidateFingerprint = codekbScopeFingerprint(
+    const currentCandidate = codekbScopeSnapshot(
       repoDir,
       candidate.scope.analyzedPaths,
       excludes,
     );
+    const currentCandidateFingerprint = currentCandidate?.fingerprint ?? null;
     const candidateStale =
       candidate.scope.fingerprint !== currentCandidateFingerprint &&
       !(candidate.scope.fingerprint === null && currentCandidateFingerprint === null);
@@ -13728,6 +14345,19 @@ function handleCodekbPublish(
         throw error;
       }
       rmSync(backup, { recursive: true, force: true });
+      // The published fingerprint's file list, for a later STALE verdict's
+      // delta. Only when the candidate's fingerprint is this very snapshot:
+      // code that moved during the scan has no manifest of what was scanned,
+      // and its next delta is the full rescan.
+      if (!candidateStale && currentCandidate !== null) {
+        try {
+          writeCodekbScopeManifest(projectDir, repo, currentCandidate.manifest, space);
+        } catch (error) {
+          process.stderr.write(
+            `codekb-publish: published, but could not record the scope manifest (${errorMessage(error)})\n`,
+          );
+        }
+      }
       return {
         repo,
         published: `${relativeCodekbDir(projectDir, repo, space)}/`,
@@ -13767,7 +14397,13 @@ function handleCodekbPublish(
 // scope block and recompute the content fingerprint over its analyzed paths.
 //   NO_STORE       no store timestamp - first scan, nothing to guard
 //   CURRENT        fingerprint matches - the store's deep knowledge is exact
-//   STALE          analyzed paths changed since the store was built
+//   STALE          analyzed paths changed since the store was built. With
+//                  --json it carries a `changed_files` list (the per-file delta
+//                  between the stored fingerprint and the current tree) so a
+//                  warm rescan can re-derive only what moved; `changed_files:
+//                  null` means the delta was not computable and the full scope
+//                  should rescan. The list has no bound, so the plain answer,
+//                  which the stage reads into its chat, leaves it out.
 //   UNVERIFIED     scope parsed but no/uncomputable fingerprint (non-git)
 //   UNKNOWN_SCOPE  block absent (legacy store) or malformed
 //
@@ -13786,9 +14422,10 @@ function handleCodekbPublish(
 // INVALID with the parse error. Needs no store, so a first scan can check its
 // candidate before publication.
 //
-// Always exits 0 with the verdict in the output (read-only query - mirrors
-// codekb-path; refusals are for lifecycle verbs). No mkdir, no state write,
-// no audit. The one write: the compared repo's own `scope-draft-<repo>.md` in
+// Exits 0 with the verdict in the output (read-only query - mirrors
+// codekb-path), except a usage error, which is refused like any other with
+// exit 1. No mkdir and no state write; a verdict records no audit row. The one
+// write: the compared repo's own `scope-draft-<repo>.md` in
 // the active record's `inception/reverse-engineering/` is the stage's
 // temporary input, written only for this compare, so the compare removes it
 // whatever the verdict (no shell delete). `record` is the record the handler
@@ -13831,6 +14468,29 @@ function scannedThisAttempt(projectDir: string, repo: string): boolean {
   }
 }
 
+// The file --check or --compare names, read whole. A folder is refused here:
+// reading one fails with the runtime's own words, which name neither the flag
+// nor the path. A path with no root starts at the project folder, which need
+// not be the folder the command runs in, so a missing file names that folder,
+// last: the audit row swaps it for <project-dir> only before a separator, a
+// space or the end of the text (redactProjectDirPrefix).
+function scopeDiffFile(projectDir: string, flag: "check" | "compare", value: string): { path: string; text: string } {
+  const given = value !== "true" ? value : "";
+  if (!given) die(`codekb-scope-diff --${flag}: no file was given. Put the path of the file to ${flag} right after --${flag}.`);
+  const path = resolve(projectDir, given);
+  if (!existsSync(path)) {
+    const from = parse(given).root === ""
+      ? ". The path you gave was looked up starting from the project folder, so write it from that folder " +
+        `or give the full path. The project folder is ${resolve(projectDir)}`
+      : "";
+    die(`codekb-scope-diff --${flag}: file not found: ${path}${from}`);
+  }
+  if (statSync(path).isDirectory()) {
+    die(`codekb-scope-diff --${flag}: ${path} is a folder, not a file. Give the path of the file to ${flag}.`);
+  }
+  return { path, text: readFileSync(path, "utf-8") };
+}
+
 function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>): void {
   const asJson = flags.json === "true";
   const selection = resolveWorkflowSelection(projectDir);
@@ -13868,11 +14528,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   // timestamp written for it: does its scope block parse, and does its
   // fingerprint match the source now.
   if (flags.check !== undefined) {
-    const checkPath = flags.check && flags.check !== "true" ? resolve(projectDir, flags.check) : "";
-    if (!checkPath || !existsSync(checkPath)) {
-      die(`codekb-scope-diff --check: file not found: ${checkPath || "(missing path)"}`);
-    }
-    const checked = parseReScope(readFileSync(checkPath, "utf-8"));
+    const checked = parseReScope(scopeDiffFile(projectDir, "check", flags.check).text);
     if (!checked.ok) {
       emit(
         { verdict: "INVALID", reason: checked.reason, detail: checked.detail },
@@ -13912,13 +14568,10 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   let removed: { draft_removed?: true } = {};
   let removedLine = "";
   if (flags.compare !== undefined) {
-    const incomingPath = flags.compare && flags.compare !== "true" ? resolve(projectDir, flags.compare) : "";
-    if (!incomingPath || !existsSync(incomingPath)) {
-      die(`codekb-scope-diff --compare: file not found: ${incomingPath || "(missing path)"}`);
-    }
-    incomingText = readFileSync(incomingPath, "utf-8");
+    const incomingFile = scopeDiffFile(projectDir, "compare", flags.compare);
+    incomingText = incomingFile.text;
     const record = selection.intent === null ? null : recordDir(projectDir, selection.intent, space);
-    const draft = comparedScopeDraft(record, incomingPath, repo);
+    const draft = comparedScopeDraft(record, incomingFile.path, repo);
     if (draft !== null) {
       removeRecordFileNoFollow(draft.record, draft.rel);
       removed = { draft_removed: true };
@@ -13999,9 +14652,14 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
     );
     return;
   }
-  const currentFingerprint =
-    store.analyzedPaths.length > 0
-      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes)
+  // The plain answer names no file, so it takes no list.
+  const currentSnapshot = asJson
+    ? codekbScopeSnapshot(repoDir, store.analyzedPaths, fingerprintExcludes, store.fingerprint)
+    : null;
+  const currentFingerprint = asJson
+    ? currentSnapshot?.fingerprint ?? null
+    : store.analyzedPaths.length > 0
+      ? codekbScopeFingerprint(repoDir, store.analyzedPaths, fingerprintExcludes, store.fingerprint)
       : null;
   const scopeLines = store.analyzedPaths.map((p) => `  - ${p}`).join("\n");
   if (store.fingerprint === null || currentFingerprint === null) {
@@ -14027,6 +14685,16 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
       analyzed_paths: store.analyzedPaths,
       store_fingerprint: store.fingerprint,
       current_fingerprint: currentFingerprint,
+      ...(asJson && !current
+        ? {
+            changed_files: codekbScopeChangedFiles(
+              repoDir,
+              store.fingerprint,
+              readCodekbScopeManifest(projectDir, repo, space),
+              currentSnapshot,
+            ),
+          }
+        : {}),
     },
     current
       ? `CURRENT: the analyzed paths are unchanged since the store was built (intent: ${store.intent || "unrecorded"}, coverage: ${store.kind}):\n${scopeLines}`
@@ -14093,13 +14761,14 @@ export function projectTypeRecordedAsPersons(content: string, type: string): boo
     getField(content, PROJECT_TYPE_SOURCE_FIELD) === PROJECT_TYPE_SOURCE_PERSON;
 }
 
-// The work was set up as a new project by the scan (nobody said so), it has
-// not reached Construction, and the folder now scans as existing code. Returns
-// that scan so the question can say what was found; null otherwise.
+// The work was set up as a new project by the scan (nobody said so, and no
+// plan they approved), it has not reached Construction, and the folder now
+// scans as existing code. Returns that scan so the question can say what was
+// found; null otherwise.
 export function greenfieldWorkspaceGainedCode(projectDir: string, content: string): ScanResult | null {
   if (declaredProjectType(getField(content, "Project Type") ?? "") !== "Greenfield") return null;
   const source = getField(content, PROJECT_TYPE_SOURCE_FIELD);
-  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_HOME) return null;
+  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_PLAN || source === PROJECT_TYPE_SOURCE_HOME) return null;
   // Teams build this work: the code their Units merge is its own.
   if (homeLocation(content) !== null) return null;
   if (constructionHasStarted(content, recordDir(projectDir))) return null;
@@ -14157,8 +14826,7 @@ function projectTypeWords(type: string): string {
 // project, skips a Reverse Engineering that has not finished. One locked
 // write, audited first. Moving the workflow back to run it is `next`'s job.
 function handleReclassify(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("reclassify")}`);
   const allowed = new Set([
     "project-type", "intent", "space", "message", "person-words", "person-words-file", "then-rerun", "project-dir",
   ]);
@@ -15096,21 +15764,20 @@ function finishedWorkRecomposeRefusal(content: string, added: string[]): string 
 }
 
 function handleRecompose(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never => die(
-    `${message}\nUsage: recompose [--skip <slug,...>] [--add <slug,...>] ` +
-    "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
-    "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>] - repeat --skip/--add to list more stages.",
-  );
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("recompose")}`);
   const flips = { skip: new Set<string>(), add: new Set<string>() };
   // Settings approved together with the stage changes land in the same state
   // write, so one approval never leaves the plan half-applied.
   const settingKeys = new Set<ConfigKey>(["sensors", "learnings", "summary-confirmation", "collaborators", "review"]);
   const settings: IntentSettingsRequest = {};
-  // Why the plan changed, when the engine knows (a jump to a skipped stage).
+  // Why the plan changed, when the engine knows (a jump to a skipped stage, or
+  // the engine's own reason for a skip the person named).
   let reason: string | undefined;
   // The message of theirs that approved the settings, as the agent names it
-  // (--message): proved before the settings are recorded as theirs. Words from
-  // the form before it (--person-words, --person-words-file) are the agent's.
+  // (--message): proved before the settings are recorded as theirs. With no
+  // setting it is the message the person named their skip in, whose words the
+  // row keeps. Words from the form before it (--person-words,
+  // --person-words-file) are the agent's.
   const named: Record<string, string> = {};
   const allowed = new Set<string>([
     "skip", "add", "reason", "message", "person-words", "person-words-file", "intent", "space", "project-dir",
@@ -15147,7 +15814,12 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       settings[name as ConfigKey] = { value, source: "you" };
     }
   }
-  const asked = setterMessage(projectDir, named, false, { request: Object.keys(settings).length === 0 });
+  // With a setting, the message named proves the setting is theirs
+  // (setterMessage); with none, it only adds their words to the engine's reason
+  // for their skip (skipReasonWithTheirWords), which never refuses.
+  const noSettings = Object.keys(settings).length === 0;
+  const asked: ReturnType<typeof setterMessage> = noSettings ? {} : setterMessage(projectDir, named, false);
+  const recorded = reason !== undefined && noSettings ? skipReasonWithTheirWords(projectDir, reason, named.message) : reason;
   const skipList = [...flips.skip];
   const addList = [...flips.add];
   if (skipList.length === 0 && addList.length === 0) {
@@ -15378,7 +16050,7 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
           "Stages skipped": skipList.length > 0 ? skipList.join(", ") : "none",
           "Stages added": addList.length > 0 ? addList.join(", ") : "none",
           "Stages in Scope": String(executeStages.length),
-          ...(reason ? { Reason: reason } : {}),
+          ...(recorded ? { Reason: recorded } : {}),
           ...(isPersonAskedSkipReason(reason) || approvedAtCompose ? personGitNameField(projectDir) : {}),
         },
       },
@@ -15427,8 +16099,7 @@ function scopeNameTaken(name: string): boolean {
 }
 
 function handleScopeSave(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: scope-save --name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("scope-save")}`);
   const allowed = new Set(["name", "keywords", "intent", "space", "project-dir"]);
   for (const arg of rawArgs) {
     if (!arg.startsWith("--")) continue;
@@ -16302,8 +16973,20 @@ function handleResolveEnvScope(): void {
 export async function main(argv: string[]): Promise<void> {
   const rawArgs = argv;
   errorArgs = [...rawArgs];
+  // Help is answered before any flag is read or any turn settled: it changes
+  // nothing. Only the token right after the verb counts, so a flag value that
+  // reads like help is still the value.
+  if (asksForHelp(rawArgs)) {
+    handleHelp();
+    return;
+  }
+  if (rawArgs[0] !== undefined && Object.hasOwn(UTILITY_VERB_USAGE, rawArgs[0]) && asksForHelp(rawArgs.slice(1))) {
+    process.stdout.write(`${utilityVerbUsage(rawArgs[0])}\n`);
+    return;
+  }
   const { positional, flags, bareFlags, blankFlags } = parseArgs(rawArgs);
   const subcommand = positional[0];
+  if (subcommand === "status") process.env[READ_ONLY_COMMAND_ENV] = "1";
   const isIntentCreate =
     subcommand === "intent-create" ||
     subcommand === "init" ||
@@ -16417,7 +17100,7 @@ export async function main(argv: string[]): Promise<void> {
       break;
     // document-input - direct-document boundary used by Intent Capture and
     // Requirements Analysis. One path in, one trust-marked JSON object out;
-    // read-only except `--onboard`, which adds a PDF or Word file to the
+    // read-only except `--onboard`, which adds a PDF, Word or Excel file to the
     // knowledge base.
     case "document-input":
       await handleDocumentInput(projectDir, flags);

@@ -7,7 +7,7 @@ import {
 } from "../harness/test-budget.ts";
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { appendAuditEntry } from "../../dist/claude/.claude/tools/aidlc-audit.ts";
@@ -137,6 +137,20 @@ const tempDirs: string[] = [];
 afterEach(() => {
   while (tempDirs.length) cleanupTestProject(tempDirs.pop());
 });
+
+// The 2.5 s a file must be left alone before a walk notes it, and a margin.
+const SETTLE_MS = 2_600;
+
+function notesFolder(dir: string): string {
+  return join(dir, "aidlc", ".aidlc-engine", "source-files");
+}
+
+// Each notes file, by name, as it is on disk.
+function notesBytes(dir: string): Record<string, string> {
+  const folder = notesFolder(dir);
+  if (!existsSync(folder)) return {};
+  return Object.fromEntries(readdirSync(folder).map((name) => [name, readFileSync(join(folder, name), "utf-8")]));
+}
 
 interface Directive {
   kind?: string;
@@ -497,6 +511,41 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     expect(model.section).not.toContain("| merged |");
     const atHome = soloBuiltThenTeams(true);
     expect([...deriveTeamUnitProgressModel(atHome, state(atHome)).mergedUnits]).toEqual(["alpha"]);
+  });
+
+  // A walk notes a file it reads once the file has been left alone for 2.5 s,
+  // so the next walk need not read it again. With a Unit merged (here, built
+  // before teams) and a Code Generation review on record, the board walks the
+  // source; it reads those notes and keeps none, also as the first walk since
+  // the code changed.
+  test("the board at a home with a Unit built before teams reads the notes on the files and writes none, also as the first walk since they changed", () => {
+    const proj = seedProject({ ownership: "team" }, ["alpha", "beta"]);
+    writeFileSync(seededStateFile(proj), state(proj).replace("- **Unit Ownership**: team\n", "- **Unit Ownership**: team\n- **Home Location**: local\n"));
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "alpha.ts"), "export const alpha = 1;\n");
+    appendAuditEntry("UNIT_STARTED", { Unit: "alpha" }, proj);
+    coverUnit(proj, "alpha", "code-generation");
+    appendAuditEntry("UNIT_COMPLETED", { Stage: "code-generation", Unit: "alpha" }, proj);
+    logReviewReady(proj, "code-generation", "alpha", findStageBySlug("code-generation")!.reviewer!);
+    appendAuditEntry("GATE_APPROVED", { Stage: "code-generation", Unit: "alpha", "User Input": "Approve" }, proj);
+    appendAuditEntry("UNIT_OWNERSHIP_SET", { Mode: "team" }, proj);
+    const now = new Date();
+    utimesSync(join(proj, "src", "alpha.ts"), now, now);
+    Bun.sleepSync(SETTLE_MS);
+    const before = notesBytes(proj);
+    const traceDir = mkdtempSync(join(tmpdir(), "t324-walk-trace-"));
+    tempDirs.push(traceDir);
+    const trace = join(traceDir, "walks.txt");
+    const board = spawnSync(BUN, [ORCH, "team-board", "--project-dir", proj], {
+      timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      encoding: "utf-8",
+      env: { ...ENV, AIDLC_TEST_SOURCE_WALK_TRACE: trace },
+    });
+    const out = `${board.stdout ?? ""}${board.stderr ?? ""}`;
+    expect(board.status, out).toBe(0);
+    const walks = existsSync(trace) ? readFileSync(trace, "utf-8").split("\n").filter(Boolean).length : 0;
+    expect(walks, out).toBe(1);
+    expect(notesBytes(proj)).toEqual(before);
   });
 
   const dormantStates: Array<{
@@ -1187,6 +1236,61 @@ describe("t324 team-owned unit progress and per-unit gates", () => {
     expect(auditBlockField(row("GATE_REJECTED"), "Feedback")).toBe(typed);
     expect(auditBlockField(row("GATE_REJECTED"), "Conductor Summary")).toBe("Split the entities");
     expect(auditBlockField(row("STAGE_REVISING"), "Feedback")).toBe(typed);
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A question box's pick of Request Changes alone at a team Unit's gate is
+  // not yet a change request: the step asks what should change and ends the
+  // turn, and their answer is then recorded with the pick. The presence guard
+  // is off here, so the report passes its own Request Changes on as the
+  // reason, which says nothing more.
+  test("a team Unit gate's question box pick of Request Changes alone is not recorded yet; the words they then type are", () => {
+    const proj = seedProject({ ownership: "team" }, ["alpha"]);
+    settleBody(proj, runNext(proj));
+    expect(runNext(proj)).toMatchObject({ stage: "functional-design", unit: "alpha", gate: true });
+    const args = ["--stage", "functional-design", "--unit", "alpha"];
+    expect(runReport(proj, [...args, "--result", "awaiting-approval"]).kind).toBe("print");
+    const session = "01995000-7a11-7000-8000-0000000324ab";
+    const env: NodeJS.ProcessEnv = { ...ENV, AIDLC_SESSION_OVERRIDE: session, AIDLC_UNATTENDED: "0" };
+    delete env.AIDLC_SESSION_OVERRIDE_SOURCE;
+    const hook = (payload: Record<string, unknown>) => {
+      const turn = spawnSync(BUN, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "record-human-turn"], {
+        cwd: proj,
+        input: JSON.stringify({ session_id: session, ...payload }),
+        env: { ...env, CLAUDE_PROJECT_DIR: proj, AIDLC_PROJECT_DIR: proj },
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      });
+      expect(turn.status, turn.stderr).toBe(0);
+    };
+    const says = (prompt: string) => hook({ hook_event_name: "UserPromptSubmit", prompt });
+    const question = "Functional Design for alpha is ready. How would you like to proceed?";
+    const picks = (answer: string) => hook({
+      hook_event_name: "PostToolUse", tool_name: "AskUserQuestion",
+      tool_input: { questions: [{ question, options: [{ label: "Approve" }, { label: "Request Changes" }] }] },
+      tool_response: { answers: { [question]: answer } },
+    });
+    const reject = () => {
+      const rejected = spawnSync(BUN, [
+        ORCH, "report", ...args, "--result", "rejected", "--user-input", "Request Changes", "--project-dir", proj,
+      ], { env, encoding: "utf-8", timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS) });
+      return JSON.parse((rejected.stdout ?? "").trim()) as Directive & { ends_turn?: boolean };
+    };
+    const rejections = () => readAuditShardEvents(proj).filter((entry) => entry.event === "GATE_REJECTED");
+    picks("Request Changes");
+    const step = reject();
+    expect(step.kind, JSON.stringify(step)).toBe("print");
+    expect(step.message).toContain('Ask "What should change?", end the turn, and pass their answer.');
+    expect(step.ends_turn).toBe(true);
+    expect(rejections()).toHaveLength(0);
+    const typed = 'Split "alpha" & "beta" entities; keep the rules as they are.';
+    says(typed);
+    const recorded = reject();
+    expect(recorded.message, JSON.stringify(recorded)).toStartWith('Recorded rejected for unit "alpha" of "functional-design".');
+    // What they described is never asked again.
+    expect(recorded.message).not.toContain("What should change?");
+    expect(recorded.ends_turn).not.toBe(true);
+    expect(auditBlockField(rejections().at(-1)!.block, "Unit")).toBe("alpha");
+    expect(auditBlockField(rejections().at(-1)!.block, "Feedback")).toBe(`Request Changes\\n${typed}`);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
 
   // A teammate's Unit documents are in the checkout (the team's work arrives

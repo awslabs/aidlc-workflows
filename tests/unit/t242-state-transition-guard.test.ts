@@ -1,4 +1,4 @@
-// covers: hook:aidlc-state-transition-guard, subcommand:aidlc-state(lifecycle-owner-guard), file:hooks/aidlc-kiro-adapter.ts
+// covers: hook:aidlc-state-transition-guard, function:delegatedPowerShellCommand, subcommand:aidlc-state(lifecycle-owner-guard), file:hooks/aidlc-kiro-adapter.ts
 //
 // The state CLI owns the rule that only the engine changes a stage's status, in
 // every spelling; the hook keeps runtime integrity and a helper's lifecycle and
@@ -20,6 +20,7 @@ import {
   DELEGATE_ROLE_ADMITTED_VERBS,
   DELEGATED_STATE_MUTATIONS,
   delegatedLifecycleCommand,
+  delegatedPowerShellCommand,
   isLifecycleBoundaryCommand,
 } from "../../dist/claude/.claude/hooks/aidlc-state-transition-guard.ts";
 import { violatesRuntimeIntegrity } from "../../dist/claude/.claude/hooks/runtime-integrity.ts";
@@ -659,6 +660,90 @@ describe("t242 state-transition ownership guard", () => {
         "only the main workflow session can change stage status or routing",
       );
     }
+  });
+
+  // #4698: Claude Code on Windows runs commands through its PowerShell tool
+  // too; the tool-call group hands this guard such a call as Bash marked
+  // aidlc_shell "powershell", and the guard reads it as PowerShell reads it.
+  test("a delegated PowerShell command is read as PowerShell: engine lifecycle commands are refused, the rest pass", () => {
+    for (const [command, expected] of [
+      ["aidlc next --resume", "aidlc next"],
+      ["AIDLC.CMD next --resume", "aidlc next"],
+      ["& 'C:\\Users\\me\\AppData\\Local\\aidlc\\aidlc.cmd' next --resume", "aidlc next"],
+      ["$n = 1; aidlc --project-dir C:\\work\\p next --resume", "aidlc next"],
+      ["bun .claude\\tools\\AIDLC-ORCHESTRATE.TS report", "aidlc-orchestrate.ts report"],
+      ["Write-Output (aidlc next --resume)", "aidlc next"],
+      ["if ($true) { aidlc next --resume }", "aidlc next"],
+      ["Get-ChildItem | ForEach-Object { aidlc next --resume }", "aidlc next"],
+      ["a`idlc next --resume", "aidlc next"],
+      [". aidlc next --resume", "aidlc next"],
+      ["iex 'aidlc next --resume'", "aidlc next"],
+      ['pwsh -NoProfile -ExecutionPolicy Bypass -Command "aidlc next --resume"', "aidlc next"],
+      ["powershell aidlc next --resume", "aidlc next"],
+      ["cmd /c aidlc next --resume", "aidlc next"],
+      ["bash -c 'aidlc next --resume'", "aidlc next"],
+      ["& $engine next --resume", "dynamic executable beyond guard inspection"],
+      ["& (Get-Command aidlc) next --resume", "dynamic executable beyond guard inspection"],
+      ["iex $line", "dynamic shell command beyond guard inspection"],
+      ["pwsh -EncodedCommand YQBpAGQAbABjACAAbgBlAHgAdAA=", "encoded shell command beyond guard inspection"],
+      ["Start-Process aidlc -ArgumentList next", "execution wrapper beyond guard inspection"],
+      ["Set-Alias go aidlc; go next --resume", "execution wrapper beyond guard inspection"],
+      ["Set-Item -Path alias:go -Value aidlc; go next --resume", "execution wrapper beyond guard inspection"],
+      ['cmd /c"aidlc next --resume"', "aidlc next"],
+      ["cmd /c ai^dlc next --resume", "aidlc next"],
+      ["Start-Process cmd '/c a^idlc next --resume'", "execution wrapper beyond guard inspection"],
+      ["'aidlc next --resume' | iex", "dynamic shell command beyond guard inspection"],
+      ["'aidlc next --resume' | pwsh -Command -", "dynamic shell command beyond guard inspection"],
+      ["[Diagnostics.Process]::Start('aidlc','next --resume')", "execution wrapper beyond guard inspection"],
+      ["[scriptblock]::Create('aidlc next --resume').Invoke()", "execution wrapper beyond guard inspection"],
+      ["$ExecutionContext.InvokeCommand.InvokeScript('aidlc next --resume')", "execution wrapper beyond guard inspection"],
+      ["$a = @('next','--resume'); aidlc @a", "dynamic executable beyond guard inspection"],
+      ["& { aidlc next --resume }", "aidlc next"],
+    ] as const) {
+      expect(delegatedPowerShellCommand(command), command).toBe(expected);
+    }
+    for (const command of [
+      "aidlc status",
+      "bun .claude/tools/aidlc-orchestrate.ts status",
+      // A variable is PowerShell's, not a dynamic POSIX executable.
+      "$files = Get-ChildItem -Recurse src; Write-Output $files.Count",
+      "$env:NODE_ENV = 'test'; bun test",
+      "Get-Content aidlc/spaces/default/notes.md | Select-String next",
+      "Start-Process notepad",
+      "foreach ($f in Get-ChildItem) { Write-Output $f.Name }",
+      // A script block written out is read, not refused as a computed name.
+      "& { Get-ChildItem src }",
+      "$p = 'aidlc/spaces/default/notes.md'; Get-Content $p",
+    ]) {
+      expect(delegatedPowerShellCommand(command), command).toBeNull();
+    }
+    // The POSIX reading of Bash commands is unchanged.
+    expect(delegatedLifecycleCommand("aidlc next --resume")).toBe("aidlc next");
+    expect(delegatedLifecycleCommand("$files = 1")).toBe("dynamic executable beyond guard inspection");
+  });
+
+  test("the hook reads a delegated command marked as PowerShell the way PowerShell runs it", () => {
+    const run = (command: string, shell?: "powershell") =>
+      spawnSync(process.execPath, [HOOK], {
+        timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+        input: JSON.stringify({
+          hook_event_name: "PreToolUse",
+          tool_name: "Bash",
+          tool_input: { command },
+          agent_type: "aidlc-product-lead-agent",
+          ...(shell ? { aidlc_shell: shell } : {}),
+        }),
+        encoding: "utf-8",
+        env: unownedEnv(),
+      });
+    const refused = run("& 'C:\\tools\\AIDLC.CMD' next --resume", "powershell");
+    expect(refused.status, refused.stderr).toBe(2);
+    expect(refused.stderr).toContain("only the main workflow session can change stage status or routing");
+    const passed = run("$n = Get-ChildItem; Write-Output $n.Count", "powershell");
+    expect(passed.status, passed.stderr).toBe(0);
+    expect(passed.stderr).toBe("");
+    // Unmarked, the same line keeps the POSIX reading.
+    expect(run("$n = Get-ChildItem; Write-Output $n.Count").status).toBe(2);
   });
 
   test("large heredoc writes stay fast (whitespace-quadratic regression pin)", () => {
@@ -1388,6 +1473,71 @@ describe("t242 state-transition ownership guard", () => {
     ] as const) {
       const r = guard(tool_name, tool_input);
       expect(r.status, `${tool_name} ${JSON.stringify(tool_input)}`).toBe(0);
+    }
+  });
+
+  // Printed under the host's own frame, to the person and to the agent, so the
+  // cases hold the sentence whole and where it stands in the line.
+  const READ_STEP = "To read one of these files, use your file-reading tool or run `cat <file>` by itself, not inside code such as python -c or bash -c.";
+  const READ_STEP_IN_PLACE = `replace installed enforcement files. ${READ_STEP} Use the engine commands for workflow work.`;
+  const MESSAGES = "aidlc/.aidlc-engine/sessions/messages";
+  const MESSAGE = `${MESSAGES}/01995000-7a11-7000-8000-00000000c0de.json`;
+  const guardCall = (tool_name: string, tool_input: Record<string, unknown>, cwd?: string) =>
+    spawnSync(process.execPath, [HOOK], {
+      ...(cwd ? { cwd } : {}),
+      input: JSON.stringify({ hook_event_name: "PreToolUse", ...(cwd ? { cwd } : {}), tool_name, tool_input }),
+      encoding: "utf-8",
+      env: unownedEnv(),
+    });
+
+  test("the refusal of a record named in code says how to read it", () => {
+    for (const record of [MESSAGE, GATE_WORDS]) {
+      for (const command of [
+        `python3 -c "from pathlib import Path; print(Path('${record}').read_text())"`,
+        `node -e "console.log(require('node:fs').readFileSync('${record}', 'utf-8'))"`,
+        `bun -e "console.log(await Bun.file('${record}').text())"`,
+        `bash -c "cat ${record}"`,
+      ]) {
+        const r = guardCall("Bash", { command });
+        expect(r.status, command).toBe(2);
+        expect(r.stderr, command).toContain(READ_STEP_IN_PLACE);
+      }
+    }
+  });
+
+  test("the way to read a record is also said for a script that names it and for a read that moves into its folder and saves under a bare name", () => {
+    const project = createTestProject();
+    projects.push(project);
+    const line = `python3 -c "print(open('${MESSAGE}').read())"`;
+    writeFileSync(join(project, "read.sh"), `${line}\n`);
+    for (const [command, matched] of [
+      ["sh read.sh", null],
+      [`cat > again.sh <<'EOF'\n${line}\nEOF`, null],
+      // shellDirectoryRoots also reads the save from the folder the line moves
+      // into, so this read is refused as a write there. The row holds what the
+      // line then says, not that stop.
+      [`(cd ${MESSAGES} && cat a.json) > notes.json`, `Matched: ${MESSAGES}/notes.json.`],
+    ] as const) {
+      const r = guardCall("Bash", { command }, project);
+      expect(r.status, command).toBe(2);
+      expect(r.stderr, command).toContain(READ_STEP_IN_PLACE);
+      if (matched) expect(r.stderr, command).toContain(matched);
+      else expect(r.stderr, command).not.toContain("Matched:");
+    }
+  });
+
+  test("a plain read of a kept message passes with nothing said", () => {
+    for (const [tool_name, tool_input] of [
+      ["Read", { file_path: MESSAGE }],
+      ["Bash", { command: `cat ${MESSAGE}` }],
+      ["Bash", { command: `head -n 5 ${MESSAGE}` }],
+      ["Bash", { command: `tail -n 5 ${MESSAGE}` }],
+      ["Bash", { command: `grep -n text ${MESSAGE}` }],
+      ["Bash", { command: `sed -n '1,20p' ${MESSAGE}` }],
+      ["Bash", { command: `jq . ${MESSAGE}` }],
+    ] as const) {
+      const r = guardCall(tool_name, tool_input);
+      expect({ status: r.status, said: `${r.stdout}${r.stderr}` }, JSON.stringify(tool_input)).toEqual({ status: 0, said: "" });
     }
   });
 
@@ -2631,7 +2781,7 @@ describe("t242 state-transition ownership guard", () => {
   });
 
   test("non-initialization stages delegate lifecycle transitions and Learn writes through the conditional module", () => {
-    expect(NON_INITIALIZATION_STAGES).toHaveLength(30);
+    expect(NON_INITIALIZATION_STAGES).toHaveLength(31);
     for (const path of NON_INITIALIZATION_STAGES) {
       const body = readFileSync(path, "utf-8");
       const label = relative(REPO_ROOT, path);

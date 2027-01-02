@@ -20,6 +20,12 @@ produces:
 consumes:
   - artifact: components
     required: true
+  - artifact: architecture
+    required: false
+    conditional_on: brownfield
+  - artifact: component-inventory
+    required: false
+    conditional_on: brownfield
   - artifact: decisions
     required: false
   - artifact: requirements
@@ -42,7 +48,7 @@ scopes:
   - mvp
   - classic
   - workshop
-inputs: <record>/inception/domain-design/components.md, <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)
+inputs: <record>/inception/domain-design/components.md (if produced), brownfield code knowledge (architecture and component inventory), <record>/inception/requirements-analysis/requirements.md, <record>/inception/user-stories/stories.md (if produced), <record>/inception/refined-mockups/mockups.md and interaction-spec.md (if produced)
 outputs: unit-of-work.md, unit-of-work-dependency.md, unit-of-work-story-map.md, traceability.json (under this stage's record dir, engine-resolved)
 ---
 
@@ -58,11 +64,13 @@ NOTE: **Stage 2.7 produces the dependency DAG (topology). Stage 2.9 Delivery Pla
 
 ### Step 1: Load Prior Context
 
-- Read the component catalogue from `<record>/inception/domain-design/components.md` (the fenced `yaml` block plus the diagram, summary, and rationale)
+- Read the component catalogue from `<record>/inception/domain-design/components.md` (if produced: the fenced `yaml` block plus the diagram, summary, and rationale)
 - Read the Architecture Decision Records from `<record>/inception/domain-design/decisions.md` (if produced) — the boundary/ownership ADRs constrain how components may be grouped into units (a decision to keep two components separately deployable, for instance, forbids bundling them into one unit)
 - Read `<record>/inception/requirements-analysis/requirements.md`
 - Read `<record>/inception/user-stories/stories.md` (if produced)
 - Read `<record>/inception/refined-mockups/mockups.md` and `interaction-spec.md` (if produced) — they list the screens, controls and commands the stories are reached through, and each one needs a Unit that builds it
+
+When Domain Design was skipped because the changes modify only existing components, its catalogue is absent by design. Work from the requirements and the reverse-engineered code knowledge base at `aidlc/spaces/<active-space>/codekb/<repo>/` (the directory `codekb-path --repo <repo>` prints). Read the architecture and component inventory if present, and treat the existing code structure as the de-facto domain design. Never invent the content of a missing artifact.
 
 ### Step 2: Create Decomposition Plan with Questions
 
@@ -85,16 +93,21 @@ work) still belong to Delivery Planning; do not duplicate that interview here.
 
 ### Step 3: Collect and Analyze Answers
 
-Collect answers following stage-protocol.md §3 question flow (collect answers, write back to file).
+Collect answers following stage-protocol.md §3 question flow (collect answers, write back to file), but hold its consolidated summary until Step 4's plan approval is answered.
 - MANDATORY ambiguity analysis: scan for vague language, contradictions, missing details
 - Create follow-up questions if ANY ambiguity found
 - Resolve all ambiguities before proceeding
 
 ### Step 4: Get Plan Approval
 
-Present the decomposition plan to the user as a structured question:
-- Summarize the approach: unit boundary strategy, estimated unit count, dependency structure, and the proposed kind per unit (service/spec/ui/packaging/library) so the human confirms the design-artifact scope each unit will carry into Construction
-- Options: Approve Plan / Revise Plan
+The plan approval is the stage's last ordinary question. Append it to `units-generation-questions.md` as the next `## Q<n>` (the next unused number, with no trade), before the Consolidated Summary Confirmation, then ask it and record its answer like any other question:
+- Summarize the approach in the question: unit boundary strategy, estimated unit count, dependency structure, and the proposed kind per unit (service/spec/ui/packaging/library) so the human confirms the design-artifact scope each unit will carry into Construction
+- Options: Approve Plan / Revise Plan, lettered like any other question and ending with `X. Other (please specify)`
+- On Revise Plan, revise the plan from what they asked to change and ask it again as a new `## Q<n>` at the next number. When they named no change, first ask what should change, as a `## Q<n>` with a blank `[Answer]:`, and end the turn
+
+The same holds when the stage resumes with its questions already in the file: when the plan approval is not there yet, ask it before the Consolidated Summary Confirmation.
+
+When the step asks for the summary confirmation, present the consolidated summary only after the person approves the plan, with the approved plan among its bullets: that one confirmation covers the plan. Never add the plan approval after a Consolidated Summary Confirmation, or under a heading of its own: the engine refuses the stage's review for any section after the summary other than `Q<n>`, `Requested Changes Feedback` or one `Assumption Confirmation`, and a `Q<n>` there needs the summary confirmed again. Only a later revision of a plan whose summary was already confirmed follows the summary module's later-round rule.
 
 ---
 

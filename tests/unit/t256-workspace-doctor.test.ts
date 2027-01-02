@@ -669,10 +669,11 @@ describe("t256 workspace-doctor - advisory manifest rows", () => {
   });
 });
 
-// Every doctor run in a project with an audit trail writes its own entries
-// (Guardrail Loaded, Health Check) into this clone's audit log. Those entries
-// are doctor's receipt, not records a teammate needs, so the next run must not
-// count them as uncommitted records and tell the person to commit and push.
+// A doctor run in a project with an audit trail, on work not yet finished,
+// writes its own entries (Guardrail Loaded, Health Check) into this clone's
+// audit log. Those entries are doctor's receipt, not records a teammate needs,
+// so the next run must not count them as uncommitted records and tell the
+// person to commit and push.
 describe("t256 workspace-doctor - doctor's own audit log entries", () => {
   // A committed project laid out as the Claude install lays it out (managed
   // .gitignore included), with an intent whose audit log is committed.

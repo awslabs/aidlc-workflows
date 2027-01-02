@@ -1,4 +1,4 @@
-// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:leadingDirectoryChange, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
+// covers: hook:aidlc-review-freeze, file:hooks/aidlc-kiro-adapter.ts, hook:review-freeze-command, function:powerShellCommandWords, function:leadingDirectoryChange, function:certainMoves, function:exportsExecutableResolution, function:escapesOperator, function:freshReviewReceipts, function:producesArtifactFile, function:producesArtifactUnit, audit:REVIEW_FREEZE_BLOCKED, function:guardRefusalHookNote, function:pendingGuardRecoveryAsk, function:blockingSensorPicks
 //
 // t264 - the deterministic PreToolUse enforcement of the §12a terminal-receipt
 // ordering (the receipt-invalidation loop's hook half; the prose half is
@@ -62,6 +62,12 @@ import {
   shellCommandVariables,
   writeTargets,
 } from "../../dist/claude/.claude/hooks/aidlc-review-freeze.ts";
+import {
+  certainMoves,
+  escapesOperator,
+  exportsExecutableResolution,
+  powerShellCommandWords,
+} from "../../dist/claude/.claude/hooks/review-freeze-command.ts";
 import {
   auditBlockField,
   MESSAGE_FILL,
@@ -546,6 +552,32 @@ describe("t264 (a) judgeFreeze decision table", () => {
       .toEqual(["/a/e.md", "/a/f.md"].map(hostPath).sort());
   });
 
+  test("powerShellCommandWords: each command PowerShell runs, groups included, with its words as PowerShell hands them over", () => {
+    const read = (command: string) =>
+      powerShellCommandWords(command).map(({ name, words, dynamic }) => ({ name, words, dynamic }));
+    expect(read("& 'C:\\tools\\AIDLC.CMD' next --resume")).toEqual([
+      { name: "aidlc", words: ["next", "--resume"], dynamic: false },
+    ]);
+    expect(read("$n = a`idlc next")).toEqual([{ name: "aidlc", words: ["next"], dynamic: false }]);
+    expect(read("Get-Content -Path:a,b | Select-String x")).toEqual([
+      { name: "get-content", words: ["-Path", "a", "b"], dynamic: false },
+      { name: "select-string", words: ["x"], dynamic: false },
+    ]);
+    expect(read("Write-Output (aidlc status)")).toEqual([
+      { name: "write-output", words: ["(aidlc status)"], dynamic: false },
+      { name: "aidlc", words: ["status"], dynamic: false },
+    ]);
+    expect(read(". aidlc status")).toEqual([{ name: "aidlc", words: ["status"], dynamic: false }]);
+    expect(read("& $tool next")[0]).toMatchObject({ name: null, dynamic: true });
+    expect(read(". $tool next")[0]).toMatchObject({ name: null, dynamic: true });
+    expect(read("$x = 5")).toEqual([{ name: null, words: ["5"], dynamic: false }]);
+    // A script block written out is read with its commands, not as a computed name.
+    expect(read("& { aidlc status }").map(({ name, dynamic }) => ({ name, dynamic }))).toEqual([
+      { name: null, dynamic: false },
+      { name: "aidlc", dynamic: false },
+    ]);
+  });
+
   test("writeTargets: content cmdlets bind their path, never a value passed by name (#1639)", () => {
     const read = (shell: "posix" | "powershell") => (command: string): string[] =>
       writeTargets("Bash", { command }, "/p", shell)
@@ -783,6 +815,57 @@ describe("t264 (a) judgeFreeze decision table", () => {
     }
   });
 
+  // The plan-approval guard follows a `cd` to the project beside a tool named by
+  // a relative path only where every move on the line is certain.
+  test("certainMoves names where every directory change on a line leads, and nothing where one is not certain", () => {
+    const root = createTestProject();
+    tempDirs.push(root);
+    const dir = join(root, "proj");
+    const src = join(dir, "src");
+    mkdirSync(src, { recursive: true });
+    mkdirSync(`${dir}\u00a0`);
+    mkdirSync(`${dir},`);
+    for (const [command, shell, moves] of [
+      ["cat a; cat b", "posix", []],
+      [`cat a; cd '${dir}' && cat b`, "posix", [dir]],
+      [`cd '${dir}'; cat a | head -3\ncd '${src}'\ncat b`, "posix", [dir, src]],
+      [`cat a; cd '${dir},'; cat b`, "posix", [`${dir},`]],
+      [`Get-Content a; Set-Location '${dir}'; pushd '${src}'; cat b`, "powershell", [dir, src]],
+      // Git Bash's own spelling of the same folder.
+      ...(process.platform === "win32"
+        ? [[`cat a; cd /${dir[0].toLowerCase()}${dir.slice(2).replaceAll("\\", "/")}; cat b`, "posix", [dir]] as const]
+        : []),
+    ] as const) {
+      expect(certainMoves(command, root, shell), command).toEqual([...moves]);
+    }
+    for (const move of [
+      "cd proj", "cd ..", "cd", "cd -", "popd", "Pop-Location", `Push-Location '${dir}'`, `pushd '${dir}'`, `env cd '${dir}'`,
+      `cd '${join(root, "missing")}'`, `cd '${dir}:'`, `2>/dev/null cd '${dir}'`, `cd '${dir}*'`, `(cd '${dir}')`, `cd '${dir}'\u00a0`,
+    ]) {
+      expect(certainMoves(`cat a; ${move}; cat b`, root), move).toBeNull();
+      expect(certainMoves(`cat a; ${move}; cd '${dir}'; cat b`, root), move).toBeNull();
+    }
+    expect(certainMoves(`Get-Content a; & { Set-Location '${dir}' }; cat b`, root, "powershell")).toBeNull();
+  });
+
+  test("exportsExecutableResolution sees a line that sets where its later commands are looked for", () => {
+    for (const command of ["export PATH=/x; a", "cat a && export FOO=1 PATH=/x", "declare -x PATH=/x; a", "typeset PATHEXT=.X; a"]) {
+      expect(exportsExecutableResolution(command), command).toBe(true);
+    }
+    for (const command of ["export FOO=PATH=/x; a", "export PATH; a", "PATH=/x a", "echo export PATH=/x", "npm test"]) {
+      expect(exportsExecutableResolution(command), command).toBe(false);
+    }
+  });
+
+  test("escapesOperator sees an escaped operator outside quotes alone", () => {
+    for (const command of [String.raw`printf x\>&1`, String.raw`printf x\<&0`, String.raw`a \| b`, String.raw`a \; b`, String.raw`echo 'a'\&'b'`]) {
+      expect(escapesOperator(command), command).toBe(true);
+    }
+    for (const command of [String.raw`grep 'a\|b' f`, String.raw`grep "a\|b" f`, String.raw`grep -v '^\.claude/\|^aidlc/' f`, String.raw`echo a\ b`, "a | b; c", String.raw`echo "\\" ; b`]) {
+      expect(escapesOperator(command), command).toBe(false);
+    }
+  });
+
   test("writeTargets: a PowerShell command is read as PowerShell (#1639)", () => {
     const targets = (command: string): string[] =>
       writeTargets("Bash", { command }, "/p", "powershell")
@@ -1015,6 +1098,17 @@ function runHook(
   return { code: r.status ?? -1, stderr: r.stderr ?? "" };
 }
 
+/** Claude Code's one tool-call registration, as its settings.json runs it, over this tree's checks. */
+function runToolCallGroup(p: string, payload: Record<string, unknown>): { code: number; stderr: string } {
+  const r = spawnSync(BUN, [join(DIST_CLAUDE, "tools", "aidlc.ts"), "engine", "hook", "guard-tool-call"], {
+    timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+    input: JSON.stringify(payload),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: p },
+    encoding: "utf-8",
+  });
+  return { code: r.status ?? -1, stderr: r.stderr ?? "" };
+}
+
 function raArtifact(p: string): string {
   return join(seededRecordDir(p), "inception", "requirements-analysis", "requirements.md");
 }
@@ -1022,6 +1116,33 @@ function raArtifact(p: string): string {
 function writePayload(file: string): Record<string, unknown> {
   return { hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: file } };
 }
+
+describe("t264 (b) Claude Code's PowerShell tool (#4698)", () => {
+  test("after READY, a PowerShell write of the frozen artifact is refused through the tool-call group; a read runs", () => {
+    const p = projBeforeGate();
+    const file = raArtifact(p);
+    const powerShell = (command: string) => ({
+      hook_event_name: "PreToolUse",
+      tool_name: "PowerShell",
+      tool_input: { command },
+      cwd: p,
+    });
+    const write = `Set-Content -Path '${file}' -Value changed`;
+    expect(runToolCallGroup(p, powerShell(write)).code).toBe(0);
+
+    recordReview(p, "READY");
+    openGate(p);
+    const blocked = runToolCallGroup(p, powerShell(write));
+    expect(blocked.code).toBe(2);
+    expect(blocked.stderr).toContain("review-freeze");
+    const read = runToolCallGroup(p, powerShell(`Get-Content -Path '${file}'`));
+    expect(read.code, read.stderr).toBe(0);
+    // The Bash spelling is refused as before.
+    expect(
+      runToolCallGroup(p, { ...powerShell(`echo changed > '${file}'`), tool_name: "Bash" }).code,
+    ).toBe(2);
+  });
+});
 
 describe("t264 (b) shipped-hook lifecycle over a real ledger", () => {
   test("allow before any receipt; block after READY; release on GATE_REJECTED; re-block after fresh READY", () => {

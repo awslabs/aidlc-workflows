@@ -298,7 +298,9 @@ Four lead artifacts plus three spoke contributions are written to
 - `team-practices.md` -- descriptive, team-voice prose. Five sections matching
   `team.md` headings: Way of Working, Walking Skeleton, Testing Posture,
   Deployment, Code Style. Way of Working carries the
-  `Integration branch: <branch>` line team work reads and, when the team's
+  `Integration branch: <branch>` line team work reads and, for each other repo
+  of the work whose branch is not its default, an
+  `Integration branch (<repo>): <branch>` line, and, when the team's
   answer says how changes reach that branch, the
   `Changes reach main: by pull request|by direct push` line the share question
   reads; where the work's code
@@ -381,6 +383,9 @@ save also works in a space made by `space create`, whose `team.md` and
    It writes `project.md` first and `team.md` second and emits
    `PRACTICES_AFFIRMED`. If promotion fails, it emits `PRACTICES_OVERRIDE`,
    leaves the stage `[?]` with the gate open, and does not report approval.
+   A link on the way to either file (the `memory` folder or a folder above
+   it, or the file itself, dangling or not), or a hardlinked file, fails the
+   promotion before either file is written.
 8. **Verify Receipt, Then Report** -- Successful promotion atomically records
    `Practices Affirmed Timestamp` and the matching `PRACTICES_AFFIRMED` audit
    receipt. Then call
@@ -837,9 +842,9 @@ designs the refined mockups from the stories and requirements.
    `UX0.0.{n}` for an app-wide one every UI Unit owes, and its source: an
    answer (`[Q<n>]`), a document by its name on the documents card, a memory
    rule, or `[assumption]`. The `traceability` sensor checks at this stage's
-   gate that each ID names a story `stories.md` has. Design-system rows
-   separate where a component is observed in the code from the standard it
-   follows. When the work has screens to show, also write
+   gate that each ID names a story `stories.md` has, or is app-wide.
+   Design-system rows separate where a component is observed in the code from
+   the standard it follows. When the work has screens to show, also write
    `mockups-preview.html` (an optional output): one self-contained HTML file
    (inline CSS and SVG) showing each decided screen in each state, linked so
    the person can click through them with in-page anchors and CSS `:target`
@@ -866,7 +871,7 @@ All artifacts written to `<record>/inception/refined-mockups/`:
 | File                            | Contents                                                    |
 |---------------------------------|-------------------------------------------------------------|
 | `mockups.md`                    | Mid-to-high fidelity mockups per user story/screen          |
-| `interaction-spec.md`           | Interaction patterns, state management, transitions; one story-keyed `UX{x}.{y}.{n}` ID and source per experience decision, traced by Code Generation |
+| `interaction-spec.md`           | Interaction patterns, state management, transitions; one `UX` ID (story-keyed `UX{x}.{y}.{n}`, or app-wide `UX0.0.{n}`) and source per experience decision, traced by Code Generation |
 | `design-system-mapping.md`      | Component mapping to design system / component library       |
 | `accessibility-checklist.md`    | WCAG compliance checklist and requirements                   |
 | `mockups-preview.html`          | Optional: a self-contained, clickable preview of each decided screen in its states, when the work has screens; approved and fingerprinted with the other outputs when written |
@@ -884,11 +889,11 @@ Standard 2-option gate: **Approve** / **Request Changes**.
 - For mvp scope, this stage executes only if the project has UI.
 - The mockups, interaction specification, design-system mapping, and
   accessibility checklist are optional declared inputs to Construction's
-  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.6), so
+  Functional Design (3.1), Code Generation (3.5), and Build and Test (3.7), so
   their plans, workers, and reviewers receive the approved experience when
   this stage ran; Functional Design also reads the preview.
 - The accessibility checklist provides testable criteria that feed into Build
-  and Test (3.6).
+  and Test (3.7).
 
 ---
 
@@ -1050,7 +1055,9 @@ actual unit artifacts.
 ### Inputs
 
 - The component catalogue from Stage 2.6
-  (`<record>/inception/domain-design/components.md`)
+  (`<record>/inception/domain-design/components.md`), if produced
+- Brownfield code knowledge (`architecture.md` and `component-inventory.md`)
+  when present
 - `<record>/inception/requirements-analysis/requirements.md`
 - `<record>/inception/user-stories/stories.md` (if produced)
 - `<record>/inception/refined-mockups/mockups.md` and `interaction-spec.md`
@@ -1063,8 +1070,10 @@ actual unit artifacts.
 
 1. **Load Prior Context** -- Read all artifacts from
    `<record>/inception/domain-design/` (the consolidated `components.md`
-   component catalogue and the `decisions.md` ADR log). Read
-   requirements. Read user stories (if produced). Scope context comes from
+   component catalogue and the `decisions.md` ADR log), if produced. Read
+   requirements. When Domain Design was skipped by design, use the requirements
+   and existing code knowledge as the domain design; never invent the missing
+   catalogue. Read user stories (if produced). Scope context comes from
    `<record>/aidlc-state.md`.
 
 2. **Create Decomposition Plan with Questions** -- Create
@@ -1086,10 +1095,16 @@ actual unit artifacts.
    stage-protocol.md section 3 question flow. MANDATORY ambiguity analysis:
    scan for vague language, contradictions, missing details. Create follow-up
    questions if ANY ambiguity found. Resolve all ambiguities before proceeding.
+   The consolidated summary waits for Step 4.
 
-4. **Get Plan Approval** -- Present the decomposition plan to the user via
-   AskUserQuestion: summarize the approach (unit boundary strategy, estimated
-   unit count, dependency structure). Options: Approve Plan / Revise Plan.
+4. **Get Plan Approval** -- Ask the plan approval as the last ordinary
+   question, the next `## Q<n>` in `units-generation-questions.md`, before the
+   Consolidated Summary Confirmation: summarize the approach (unit boundary
+   strategy, estimated unit count, dependency structure, kind per unit).
+   Options: Approve Plan / Revise Plan. With summary confirmation on, the
+   summary comes after the approval and covers it, so the person confirms once
+   and the stage's review accepts the questions file. A resumed stage asks a
+   missing plan approval before the summary too.
 
 **PART 2: Generation**
 
@@ -1240,7 +1255,7 @@ order.
 Per the canonical Glossary in `stage-protocol.md`, a **Bolt** is the
 planned Construction delivery slice from this stage (2.9): one or more
 Units with a Definition of Done, a confidence hypothesis, and ownership.
-(Stages 3.6 build-and-test and 3.7 ci-pipeline run once at end across
+(Stages 3.7 build-and-test and 3.8 ci-pipeline run once at end across
 all Units, not per-Bolt.)
 
 Economic value cannot be derived from the DAG — AI agents can topologically
@@ -1262,8 +1277,10 @@ All Inception phase artifacts:
 
 - Requirements from Stage 2.3 (`<record>/inception/requirements-analysis/`)
 - User stories from Stage 2.4 (`<record>/inception/user-stories/`)
-- Domain design from Stage 2.6
+- Domain design from Stage 2.6, if produced
   (`<record>/inception/domain-design/`)
+- Brownfield code knowledge (`architecture.md` and `component-inventory.md`)
+  when present
 - Units from Stage 2.7 (`<record>/inception/units-generation/`)
 - Contract summary from Stage 2.8, if produced
   (`<record>/inception/contract-design/contract-summary.md`)
@@ -1273,8 +1290,10 @@ All Inception phase artifacts:
 ### Steps
 
 1. **Load Prior Context** -- Read all Inception phase artifacts: requirements,
-   user stories, domain design, units, the contract summary (if produced), and
-   team formation (if exists).
+   user stories, domain design (if produced), units, the contract summary (if
+   produced), and team formation (if exists). When Domain Design was skipped by
+   design, use the requirements and existing code knowledge as the domain
+   design; never invent the missing catalogue.
 
 2. **Generate Clarifying Questions** -- Create
    `<record>/inception/delivery-planning/delivery-planning-questions.md`
@@ -1389,7 +1408,7 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
 ### Notes
 
 - **Phase boundary stage.** This is the second of three phase boundary stages
-  (after 1.7 and before 3.7). The verification check validates
+  (after 1.7 and before 3.8). The verification check validates
   Requirements-to-Stories-to-Architecture alignment.
 - **Economic vs topological sequencing.** Stage 2.7 produces the dependency
   DAG (topological order falls out as descriptive geometry). Stage 2.9
@@ -1400,8 +1419,8 @@ Changes**. The user can override stage inclusion/exclusion at this gate.
   marker in `bolt-plan.md` does not change which Unit the engine runs first.
 - **Bolt ≠ sprint ≠ MMF.** Per the canonical Glossary, a Bolt is the
   planned Construction delivery slice from 2.9: one or more Units with a
-  Definition of Done, a confidence hypothesis, and ownership. Stages 3.6
-  (Build and Test) and 3.7 (CI Pipeline) run once after all Bolts.
+  Definition of Done, a confidence hypothesis, and ownership. Stages 3.7
+  (Build and Test) and 3.8 (CI Pipeline) run once after all Bolts.
   Sequencing heuristics (walking skeleton, WSJF) apply to Bolt order;
   they do not redefine what a Bolt is.
 - **Deliberate deviation from upstream.** The upstream reference calls this

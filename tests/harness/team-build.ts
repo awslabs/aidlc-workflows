@@ -25,6 +25,7 @@ import { loadGraph } from "../../dist/claude/.claude/tools/aidlc-graph.ts";
 import { stageValidationAuditFields, VALIDATION_BASIS_FIELD } from "../../dist/claude/.claude/tools/aidlc-validity.ts";
 import { rawFingerprintForm } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { asLeadsOwnCheckout } from "./team-unit-merge.ts";
+import { lookedAgain, looksAgainIn, type Taken } from "./look-again.ts";
 
 export const UNIT = join(AIDLC_SRC, "tools", "aidlc-unit.ts");
 export const ORCH = join(AIDLC_SRC, "tools", "aidlc-orchestrate.ts");
@@ -408,20 +409,36 @@ export const offerText = (text: unknown): string => String(text).replace(/ \([^(
  * `next`, with rules delivered in parts taken as the agent takes them, and the
  * agent's draft of a Unit's commit message taken as an agent that keeps today's
  * message does (unless `stopAtDraft`): checked each time, and never given
- * twice. `orch` is another tree's engine.
+ * twice. `orch` is another tree's engine. A step whose look at the team's
+ * repositories did not come back is taken once more after the person's bare
+ * /aidlc (look-again.ts), unless `lookAgain` is false; a call that stops at the
+ * draft is taken as it is, since the draft is given once, and so is a step of
+ * an unattended run, where the /aidlc earns no look.
  */
 export function next(
   cwd: string,
   env: NodeJS.ProcessEnv = ENV,
   args: string[] = [],
   orch = ORCH,
-  options: { stopAtDraft?: boolean } = {},
+  options: { stopAtDraft?: boolean; lookAgain?: boolean } = {},
 ): Record<string, unknown> {
+  const first = stepTaken(cwd, env, args, orch, options);
+  if (options.lookAgain === false || options.stopAtDraft || !looksAgainIn(env)) return first.step;
+  return lookedAgain(first, () => {
+    personTypesAidlc(cwd, env);
+    return stepTaken(cwd, env, args, orch, options);
+  }, args, cwd);
+}
+
+/** One `next` and every step it printed on the way: the rules' parts and the draft step, then the step it returns. */
+function stepTaken(cwd: string, env: NodeJS.ProcessEnv, args: string[], orch: string, options: { stopAtDraft?: boolean }): Taken {
+  const passed: Record<string, unknown>[] = [];
   let result = run(orch, ["next", ...args], cwd, env);
   let drafted = false;
   for (let parts = 0; parts < 50; parts++) {
     expect(result.status, result.out).toBe(0);
     const directive = JSON.parse(result.stdout) as Record<string, unknown>;
+    passed.push(directive);
     if (isDraftStep(directive) && !options.stopAtDraft) {
       expect(drafted, `the draft step came twice: ${result.stdout}`).toBe(false);
       expectDraftStep(cwd, directive);
@@ -429,10 +446,17 @@ export function next(
       result = run(orch, ["next"], cwd, env);
       continue;
     }
-    if (directive.kind !== "load-steering" || typeof directive.receipt !== "string") return directive;
+    if (directive.kind !== "load-steering" || typeof directive.receipt !== "string") return { step: directive, passed };
     result = run(orch, ["continue", directive.receipt], cwd, env);
   }
   throw new Error("rules never finished arriving");
+}
+
+/** The person's bare /aidlc through the prompt's hook: in the env's chat when it names one, else in no chat of its own. */
+function personTypesAidlc(dir: string, env: NodeJS.ProcessEnv): void {
+  const session = env.AIDLC_SESSION_OVERRIDE;
+  const said = hook(dir, env, { hook_event_name: "UserPromptSubmit", prompt: "/aidlc", ...(session ? { session_id: session } : {}) });
+  if (said.status !== 0) throw new Error(`the prompt's hook refused the person's /aidlc: ${said.out}`);
 }
 
 /** The agent's step to draft a Unit's commit message before its push question. */
@@ -755,10 +779,11 @@ export function personsChat(session: string): NodeJS.ProcessEnv {
   return chat;
 }
 
-// The person types /aidlc in their chat: the prompt's hook runs, then the step.
-export function personsNext(dir: string, chat: NodeJS.ProcessEnv, session: string): Record<string, unknown> {
+// The person types /aidlc in their chat: the prompt's hook runs, then the step
+// (taken as `next` takes it; `lookAgain: false` as there).
+export function personsNext(dir: string, chat: NodeJS.ProcessEnv, session: string, options: { lookAgain?: boolean } = {}): Record<string, unknown> {
   expect(hook(dir, chat, { hook_event_name: "UserPromptSubmit", session_id: session, prompt: "/aidlc" }).status).toBe(0);
-  return next(dir, chat);
+  return next(dir, chat, [], ORCH, options);
 }
 
 // One of Claude Code's hooks, as the host calls it in the person's project.
@@ -768,6 +793,20 @@ export function hook(dir: string, env: NodeJS.ProcessEnv, payload: Record<string
     cwd: dir, encoding: "utf-8", env: { ...env, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir }, input: JSON.stringify({ cwd: dir, ...payload }),
   });
   return { status: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+}
+
+// Claude Code's shell hook after the agent's Bash call, as the host runs it in the person's project: what it shows
+// the person, or "" when it shows nothing.
+export function shellHook(dir: string, env: NodeJS.ProcessEnv, session: string): string {
+  const r = spawnSync(process.execPath, [join(AIDLC_SRC, "tools", "aidlc.ts"), "engine", "hook", "rebuild-stage-graph"], {
+    cwd: dir, encoding: "utf-8", env: { ...env, CLAUDE_PROJECT_DIR: dir, AIDLC_PROJECT_DIR: dir },
+    input: JSON.stringify({
+      cwd: dir, hook_event_name: "PostToolUse", session_id: session, tool_name: "Bash",
+      tool_input: { command: "aidlc engine orchestrate next" }, tool_response: { stdout: "", stderr: "", interrupted: false },
+    }),
+  });
+  expect(r.status, `${r.stdout ?? ""}${r.stderr ?? ""}`).toBe(0);
+  return (r.stdout ?? "").trim();
 }
 
 // A team's commit message convention, as their own tools keep it: the first

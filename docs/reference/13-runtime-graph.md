@@ -343,8 +343,9 @@ transition-class emit, and every compile re-derives it from the whole log.
 Five recovery sources, in human read order:
 
 1. **Artefact tree** (`<record>/<phase>/<stage>/`) — what was produced.
-2. **memory.md** (`<record>/<phase>/<stage>/memory.md`) — what the
-   conductor chose to capture.
+2. **memory.md** (`<record>/<phase>/<stage>/memory.md`, or
+   `<record>/construction/<unit>/<stage>/memory.md` for one Unit's step) —
+   what the conductor chose to capture.
 3. **audit/ shards** — the canonical event log; what actually happened.
 4. **aidlc-state.md**: the active-stage cursor.
 5. **runtime-graph.json** — the materialised view; faster to query

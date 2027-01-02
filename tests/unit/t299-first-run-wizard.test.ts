@@ -2779,6 +2779,7 @@ describe("t299 first-run guidance helpers", () => {
   // Every tree but Cursor's ships hook-activation advice: each names the step
   // that got its hooks running live, which the generic restart advice is not.
   test("only Kiro IDE ships first-run steps and an editor name; every tree but Cursor's ships hook-activation advice", () => {
+    const ownHostStep: string[] = [];
     for (const harness of HARNESS_NAMES) {
       const root = join(RUNTIME, harness);
       const harnessDir = readdirSync(root).find((entry) =>
@@ -2798,10 +2799,11 @@ describe("t299 first-run guidance helpers", () => {
       const copilot = harness === "copilot";
       expect(Object.hasOwn(shipped, "hookActivation"), harness).toBe(harness !== "cursor");
       // The agent's own step needs a hook on its shell command that beats in
-      // the record before the engine runs (Kiro IDE's guard does, #2167). Only
-      // Kiro IDE, whose tree also runs in Kiro CLI, gives its own host a line.
+      // the record before the engine runs (Kiro IDE's guard does, #2167). Two
+      // trees run in two hosts and give one host its own line: Kiro IDE's (also
+      // Kiro CLI) and Copilot's, whose CLI marks every command it starts.
       expect(Object.hasOwn(shipped.hookActivation ?? {}, "agentStep"), harness).toBe(harness !== "cursor");
-      expect(Object.hasOwn(shipped.hookActivation ?? {}, "agentStepInHost"), harness).toBe(kiroIde);
+      if (Object.hasOwn(shipped.hookActivation ?? {}, "agentStepInHost")) ownHostStep.push(harness);
       // notRunYet needs a heartbeat on the first chat message: the human-turn
       // hook leaves one, and the Kiro IDE and Copilot adapters too.
       expect(Object.hasOwn(shipped.hookActivation ?? {}, "notRunYet"), harness).toBe(harness !== "cursor");
@@ -2813,6 +2815,7 @@ describe("t299 first-run guidance helpers", () => {
       expect(Object.hasOwn(shipped.hookActivation ?? {}, "startedInsideProject"), harness)
         .toBe(harness === "claude" || harness === "codex");
     }
+    expect(ownHostStep.sort()).toEqual(["copilot", "kiro-ide"]);
   });
 
   // Kiro's CLI-first lines (#3596) lead only outside Kiro IDE (neither its

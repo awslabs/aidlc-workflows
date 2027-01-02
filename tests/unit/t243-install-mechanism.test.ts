@@ -2,6 +2,7 @@
 // covers: file:core/tools/aidlc-transaction.ts, file:scripts/package.ts, file:core/tools/aidlc-distribution.ts
 
 import {
+  NATIVE_COMPILE_TIMEOUT_MS,
   NATIVE_FIXTURE_SETUP_TIMEOUT_MS,
   NATIVE_PROCESS_CLEANUP_TIMEOUT_MS,
   NATIVE_STARTUP_TIMEOUT_MS,
@@ -51,7 +52,10 @@ import {
   insertJsoncSetting,
   jsoncSettingValue,
   projectionFiles,
+  releaseBlocksCovering,
+  releaseBlocksPath,
   removeJsoncSetting,
+  rootBlockPath,
   sha256Bytes,
   unionBlocks,
   walkFiles,
@@ -1003,7 +1007,7 @@ describe("t243 project initialization", () => {
     expect(preview.status, preview.stdout + preview.stderr).toBe(0);
     expect(preview.stdout).toContain("(switches .kiro in place from kiro-v2 to kiro)");
     // The files go because the other row does not ship them, not because AI-DLC dropped them.
-    expect(preview.stdout).toContain("Will remove 18 files that kiro-v2 ships and kiro does not:");
+    expect(preview.stdout).toContain("Will remove 19 files that kiro-v2 ships and kiro does not:");
     expect(preview.stdout).not.toContain("no longer part of AI-DLC");
     expect(preview.stdout).toContain("conflict=0");
     const hookWarning =
@@ -2069,11 +2073,11 @@ describe("t243 project initialization", () => {
     ], project);
     expect(switched.status, switched.stdout + switched.stderr).toBe(0);
     expect(trust()).toBeUndefined();
-    const note = /The trust review recorded for kiro-v2 does not carry to kiro; once switched, review it again with `([^`]+)`\./.exec(
+    const note = /The trust acknowledgement recorded for kiro-v2 does not carry to kiro; once switched, record it again with `([^`]+)`\./.exec(
       switched.stdout,
     );
     expect(note?.[1]).toEndWith(" config trust --harness kiro");
-    // The command it names records the review as printed.
+    // The command it names records it as printed.
     const reviewed = runPrinted(`${note?.[1]} --acknowledge --yes`, project);
     expect(reviewed.status, reviewed.stdout + reviewed.stderr).toBe(0);
     expect(trust()).toEqual({ schemaVersion: 1, reviewed: true });
@@ -2572,6 +2576,79 @@ describe("t243 project initialization", () => {
     expect(initialized.stdout).toContain("managed block has no ownership baseline");
     expect(existsSync(join(project, ".claude"))).toBe(false);
   }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // A team commits .gitignore but not .kiro/, so a fresh clone holds Kiro's
+  // part with no Kiro install to own it (#4352). Adding Claude Code combines
+  // the two parts, with or without --force, and a later refresh keeps Kiro's
+  // lines while Kiro is still not installed there.
+  test("a fresh clone's .gitignore part from a harness that is not installed is combined, not refused", () => {
+    const shippedPart = (root: string): string =>
+      readFileSync(rootBlockPath(join(root, projectionFiles(root).descriptor.harnessDir), {
+        path: ".gitignore",
+        marker: "gitignore",
+        policy: "managed-block",
+      }), "utf-8");
+    const kiroPart = shippedPart(KIRO_IDE_RELEASE);
+    const combined = unionBlocks([
+      { distribution: "claude", text: shippedPart(CLAUDE_RELEASE) },
+      { distribution: "kiro-ide", text: kiroPart },
+    ]);
+    for (const extra of [[], ["--force"]]) {
+      const project = temp("aidlc-t243-fresh-clone-part-");
+      mkdirSync(join(project, ".git"));
+      writeFileSync(join(project, ".gitignore"), `mine.env\n\n# BEGIN AI-DLC:gitignore\n${kiroPart.trim()}\n# END AI-DLC:gitignore\n`);
+      const args = ["config", "--project-dir", project, "--from", CLAUDE_RELEASE, "--harness", "claude", "--mcp", "none"];
+      const added = run(INIT, [...args, ...extra], project);
+      expect(added.status, added.stdout + added.stderr).toBe(0);
+      const gitignore = readFileSync(join(project, ".gitignore"), "utf-8");
+      expect(gitignore).toBe(`mine.env\n\n# BEGIN AI-DLC:gitignore\n${combined}\n# END AI-DLC:gitignore\n`);
+      const record = JSON.parse(readFileSync(join(project, ".claude", "tools", "data", "aidlc-manifest.json"), "utf-8"));
+      expect(record.rootContributions[".gitignore"].combined).toEqual(["kiro-ide"]);
+
+      const refreshed = run(INIT, args, project);
+      expect(refreshed.status, refreshed.stdout + refreshed.stderr).toBe(0);
+      expect(readFileSync(join(project, ".gitignore"), "utf-8")).toBe(gitignore);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  test("every release tree lists each harness's shipped .gitignore part", () => {
+    const harnesses = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"];
+    const parts = Object.fromEntries(harnesses.map((name) => {
+      const root = join(REPO_ROOT, "dist-release", name);
+      const harnessRoot = join(root, projectionFiles(root).descriptor.harnessDir);
+      return [name, readFileSync(join(harnessRoot, "tools", "data", "root-blocks", "gitignore"), "utf-8")];
+    }));
+    for (const channel of ["dist", "dist-release"]) {
+      for (const name of harnesses) {
+        const root = join(REPO_ROOT, channel, name);
+        const harnessRoot = join(root, projectionFiles(root).descriptor.harnessDir);
+        expect(JSON.parse(readFileSync(releaseBlocksPath(harnessRoot, "gitignore"), "utf-8"))).toEqual(parts);
+      }
+    }
+  });
+
+  test("only a part made of whole harness parts of the release is recognized", () => {
+    const release = {
+      alpha: "# AI-DLC: local working files\ncommon/\nalpha/\n",
+      beta: "# AI-DLC: local working files\ncommon/\nbeta/\n",
+      gamma: "# AI-DLC: local working files\ncommon/\n",
+    };
+    // Another harness's part, alone or combined, in any order and with notes.
+    expect(releaseBlocksCovering("# notes\nbeta/\ncommon/", release.alpha, release)).toEqual([
+      { distribution: "beta", text: release.beta },
+    ]);
+    expect(releaseBlocksCovering("common/\nalpha/\nbeta/", release.gamma, release)).toEqual([
+      { distribution: "alpha", text: release.alpha },
+      { distribution: "beta", text: release.beta },
+    ]);
+    // A part whose lines this harness ships already adds no harness.
+    expect(releaseBlocksCovering("common/", release.alpha, release)).toEqual([]);
+    // A line the person added, or one of a harness's lines removed, is not a
+    // release's part; neither is an empty one.
+    expect(releaseBlocksCovering("common/\nbeta/\nmine/", release.alpha, release)).toBeNull();
+    expect(releaseBlocksCovering("beta/", release.alpha, release)).toBeNull();
+    expect(releaseBlocksCovering("", release.alpha, release)).toBeNull();
+  });
 
   test("adding a harness is refused while an installed sibling has no readable projection descriptor, even with --force", () => {
     const project = temp("aidlc-t243-sibling-missing-descriptor-");
@@ -7675,6 +7752,100 @@ describe("t243 release lifecycle", () => {
     }
   });
 
+  // Kiro IDE hands its hooks a cwd with a lower-case drive letter (`c:\...`)
+  // while `config --pin` registered `C:\...`; a drive letter is never
+  // case-sensitive on Windows, so either spelling finds the one registration.
+  test.skipIf(process.platform !== "win32")("a pin registered under one drive-letter case dispatches from the other", () => {
+    const machine = temp("aidlc-t243-pin-drive-machine-");
+    const project = temp("aidlc-t243-pin-drive-project-");
+    mkdirSync(join(project, ".git"));
+    const env = {
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+    };
+    expect(run(LIFECYCLE, [
+      "versions", "install", NEXT_VERSION, "--from", fixtureReleaseBytes(NEXT_VERSION),
+    ], project, env).status).toBe(0);
+    const upper = project[0].toUpperCase() + project.slice(1);
+    const lower = project[0].toLowerCase() + project.slice(1);
+    const pinned = run(INIT, ["config", "--pin", NEXT_VERSION, "--project-dir", lower], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    const pinsPath = join(machine, "pins.json");
+    const keys = () => Object.keys(JSON.parse(readFileSync(pinsPath, "utf-8")) as Record<string, string>);
+    expect(keys().every((key) => /^[A-Z]:/.test(key))).toBe(true);
+
+    const saved = {
+      root: process.env.AIDLC_INSTALL_ROOT,
+      bin: process.env.AIDLC_BIN_DIR,
+    };
+    process.env.AIDLC_INSTALL_ROOT = machine;
+    process.env.AIDLC_BIN_DIR = join(machine, "bin");
+    const runsNext = {
+      kind: "execute",
+      executable: join(machine, "versions", NEXT_VERSION, INSTALLED_EXECUTABLE),
+      version: NEXT_VERSION,
+    } as const;
+    try {
+      for (const key of [upper, lower]) {
+        writeFileSync(pinsPath, `${JSON.stringify({ [key]: NEXT_VERSION }, null, 2)}\n`);
+        for (const dir of [upper, lower]) {
+          expect(resolvePinnedDispatch(["engine", "status", "--project-dir", dir])).toEqual(runsNext);
+        }
+      }
+      // Both spellings already present are one registration, rewritten as one.
+      writeFileSync(pinsPath, `${JSON.stringify({ [upper]: NEXT_VERSION, [lower]: NEXT_VERSION }, null, 2)}\n`);
+      expect(resolvePinnedDispatch(["engine", "status", "--project-dir", lower])).toEqual(runsNext);
+      expect(run(INIT, ["config", "--pin", NEXT_VERSION, "--project-dir", lower], project, env).status).toBe(0);
+      expect(keys()).toHaveLength(1);
+    } finally {
+      if (saved.root === undefined) delete process.env.AIDLC_INSTALL_ROOT;
+      else process.env.AIDLC_INSTALL_ROOT = saved.root;
+      if (saved.bin === undefined) delete process.env.AIDLC_BIN_DIR;
+      else process.env.AIDLC_BIN_DIR = saved.bin;
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
+  // An older pinned release still looks for its registration by the spelling of
+  // the folder it is started in, so on Windows the launcher starts it with the
+  // drive letter `config --pin` registers. Elsewhere it hands on its own folder.
+  test("a pinned release starts in the launcher's folder: the drive letter upper-cased on Windows, no byte changed elsewhere", () => {
+    const machine = temp("aidlc-t243-pin-cwd-machine-");
+    // Off Windows a name may begin like a drive; it is no drive there.
+    const project = join(temp("aidlc-t243-pin-cwd-project-"), process.platform === "win32" ? "shop" : "c:shop");
+    mkdirSync(join(project, ".git"), { recursive: true });
+    const seen = join(machine, "started-in.txt");
+    const source = join(machine, "started-in.ts");
+    writeFileSync(source, 'require("node:fs").writeFileSync(process.env.AIDLC_T243_STARTED_IN, process.cwd());\n');
+    const binary = join(machine, INSTALLED_EXECUTABLE);
+    const built = spawnSync(BUN, ["build", "--compile", source, "--outfile", binary], {
+      encoding: "utf-8",
+      timeout: remainingOperationTimeoutMs(NATIVE_COMPILE_TIMEOUT_MS),
+    });
+    expect(built.status, built.stdout + built.stderr).toBe(0);
+    const release = temp("aidlc-t243-pin-cwd-release-");
+    writeReleaseFixture({ root: release, repoRoot: REPO_ROOT, version: NEXT_VERSION, binaryFrom: binary, distributions: ["claude"] });
+    const env = {
+      AIDLC_INSTALL_ROOT: machine,
+      AIDLC_BIN_DIR: join(machine, "bin"),
+      AIDLC_T243_STARTED_IN: seen,
+      // The folder the launcher is started in names the project, as in a Kiro IDE hook.
+      AIDLC_PROJECT_DIR: "",
+      CLAUDE_PROJECT_DIR: "",
+      KIRO_PROJECT_DIR: "",
+    };
+    const pinned = run(INIT, ["config", "--pin", NEXT_VERSION, "--from", release, "--project-dir", project], project, env);
+    expect(pinned.status, pinned.stdout + pinned.stderr).toBe(0);
+    const spellings = process.platform === "win32"
+      ? [project[0].toUpperCase() + project.slice(1), project[0].toLowerCase() + project.slice(1)]
+      : [project];
+    for (const folder of spellings) {
+      rmSync(seen, { force: true });
+      const started = run(DISPATCHER, ["engine", "status"], folder, env);
+      expect(started.status, started.stdout + started.stderr).toBe(0);
+      expect(readFileSync(seen, "utf-8"), folder).toBe(spellings[0]);
+    }
+  }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+
   test("fresh-clone pins require target and registry reconciliation before dispatch", () => {
     const release = fixtureReleaseBytes(NEXT_VERSION);
     const machine = temp("aidlc-t243-pin-reconcile-machine-");
@@ -9373,7 +9544,7 @@ describe("t243 projection channel", () => {
         copyFiles.filter((path) => /\.(md|mdc|json|toml|hook|ts)$/.test(path)))).join("\n");
       const releaseText = (await projectionTexts(release,
         walkFiles(release).filter((path) => /\.(md|mdc|json|toml|hook|ts)$/.test(path)))).join("\n");
-      expect(copyText).toContain(withCopyLaunchOptions(`bun ${manifest.harnessDir}/tools/aidlc.ts`));
+      expect(copyText).toContain(withCopyLaunchOptions(`bun ${manifest.harnessDir}/tools/aidlc.ts`, harness));
       expect(releaseText).not.toMatch(
         new RegExp(`\\bbun\\s+[^\\n]*${manifest.harnessDir.replace(".", "\\.")}/(?:tools|hooks)/aidlc`),
       );
@@ -9462,6 +9633,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
       },
       kiro: {
@@ -9497,6 +9669,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
       },
       "kiro-ide": {
@@ -9533,6 +9706,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
       },
       cursor: {
@@ -9557,6 +9731,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
         "install.ts": [
           "sha256:338e1d36257108ce908eb42992e87e5df7cf96003a45e04a72189e4d79110aba",
@@ -9584,6 +9759,7 @@ describe("t243 projection channel", () => {
           "sha256:6d3bf5865f1836575715ea93d0042b9d08bcab918cc9a17a142848fe44e88bc7",
           "sha256:04d7ca868197529d9839b62c902870157743c93a6c7fd134bcebcccc8a1d263f",
           "sha256:2aca14c7a5b75f3a4a12192b1e760f8b91b2287244f0d45aa7c4f947ed9d1e3e",
+          "sha256:1f14ed34e9d473a3e35dc828ab93d3fbe002ffd455b17240c31152afe0dd4f49",
         ],
         "opencode.json": [
           "sha256:3be60b2be72b7a423fdaa90fd7d0d9d19613875c05ad5f1a2b6e20fcb54cd1e5",
@@ -9634,6 +9810,9 @@ describe("t243 projection channel", () => {
           "sha256:a885fe6b7137ba16e0c24ce168b30ef5c780fe9991fc2d6bdff10cc15ad83c05",
           "sha256:7b09e1c003a983ea0c328b7935b2305f35efb8a0927a0bc9f0f7c21c6b3e13d4",
           "sha256:3788572f0e0e2517f972530a6c56c58bc5cfa247fa073ead67edad72558d14a2",
+          "sha256:9c7c200c0c81a80521a1e6e583406f4ee8c7ac0a88ebec831164720b424ab41d",
+          "sha256:c7ff84da21250d01ebcda751857e50b7b9d55b438adafa68b72eb540707d275f",
+          "sha256:3bf3e12954deda2f0bcfb279cad005d2b8403098a77c7a32f5c19bb6d7a1f9ef",
         ],
       },
     };

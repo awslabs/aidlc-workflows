@@ -541,7 +541,7 @@ describe("a solo home looks for a teammate's take only once its Unit walk has be
     // The bound is the cost of the look, not the speed of the box: the same step against a remote that answers at
     // once is the baseline, and the silent one may take the look's ceiling more, and a little. Its own home, since a
     // second step at the same Unit boundary makes no look.
-    const LOOK_CEILING_MS = 5_000; // QUIET_LOOK_CEILING_MS in core/tools/aidlc-unit.ts
+    const LOOK_CEILING_MS = 5_000; // the first wait of a quiet read, QUIET_READ_TIMEOUT_MS in core/tools/aidlc-unit.ts
     const timed = (dir: string) => {
       const { env } = traced();
       const started = Date.now();

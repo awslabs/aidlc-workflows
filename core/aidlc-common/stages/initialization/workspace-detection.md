@@ -46,6 +46,8 @@ It also never counts a file AI-DLC wrote whole into the folder, such as Cursor's
 
 Nested-project fallback: when NO top-level signal fires (the layout that would otherwise classify greenfield), the scanner performs a deterministic recursive walk of arbitrarily-named container directories, capped at three levels below the workspace root. At every level it skips the excluded directories above, sample/documentation directories, known source-directory names, hidden dirs, symlinks, and non-directories, then re-applies the same signal set at each visited directory (including that directory's own known-source-dir recursion). Every brownfield hit within the cap has its languages/frameworks/build system merged into the result and its slash-joined relative path recorded as the nested root; the walker does not descend below a hit. When at least one hit is found, every visited git repository (a directory holding `.git`) with no hit at or below it is recorded as a nested root too, so a parent folder of several repos names all of them even when one holds only files outside the language list (such as `index.html`); this never changes the classification. This catches layouts such as `services/api/src/main.py` while avoiding duplicate file counts. The fallback never runs when the root already has a source signal.
 
+Infrastructure files: a second walk, to three levels below the root, looks for CloudFormation and SAM templates, Kubernetes manifests and Helm charts. It reads `templates/` folders and skips hidden folders, `cdk.out/`, the excluded directories above and the sample/documentation directories. It reads the first 16 KB of at most 500 `.yaml`, `.yml`, `.json` or `.template` files, those nearest the root first.
+
 Scan signals:
 - Directory structure (top-level and key subdirectories)
 - Configuration files (package.json, pom.xml, build.gradle, Cargo.toml, pyproject.toml, etc.)
@@ -69,14 +71,16 @@ Classify based on the scanner's evidence:
 Signals are evaluated at the root first; if none fires, the nested-project fallback re-evaluates the same signals in candidate container directories up to three levels below the root (see Step 2).
 
 **Brownfield** — ANY of these indicators present:
-- Source code files exist (`.js`, `.ts`, `.jsx`, `.tsx`, `.py`, `.java`, `.go`, `.rs`, `.rb`, `.cs`, `.cpp`, `.c`, `.kt`, `.swift`, `.php`), scripts included (`.sh`, `.bash`, `.zsh`, `.ksh`, `.ps1`, `.psm1`), infrastructure code included (`.tf`, `.hcl`, `.bicep`; Terraform's `.terraform.lock.hcl` is not counted)
+- Source code files exist (`.js`, `.mjs`, `.cjs`, `.ts`, `.jsx`, `.tsx`, `.py`, `.java`, `.go`, `.rs`, `.rb`, `.cs`, `.cpp`, `.hpp`, `.c`, `.h`, `.kt`, `.swift`, `.php`, `.dart`, `.scala`, `.ex`, `.exs`, `.lua`, `.r` or `.R`, `.mm`, `.sql`, `.vue`, `.svelte`), scripts included (`.sh`, `.bash`, `.zsh`, `.ksh`, `.ps1`, `.psm1`), infrastructure code included (`.tf`, `.hcl`, `.bicep`; Terraform's `.terraform.lock.hcl` is not counted)
 - Application framework configuration detected (next.config, vite.config, angular.json, etc.)
 - Package manifest with application dependencies (package.json with non-dev deps, requirements.txt, Cargo.toml, go.mod, pom.xml, etc.)
 - Application source directories exist (src/, app/, lib/, pages/, components/)
+- Infrastructure written in YAML or JSON, recognised by content and never by extension alone: a CloudFormation or SAM template (`AWSTemplateFormatVersion`, an `AWS::Serverless` transform, or `Resources` with `AWS::` types), a Kubernetes manifest (top-level `apiVersion` and `kind`; YAML only, Backstage catalog files excluded), or a Helm chart (`Chart.yaml`)
 - A parseable `.gitmodules` at the workspace root with at least one submodule path entry (repo metadata declares code even when the submodule dirs are not yet initialized)
 
 **Greenfield** — ALL of these must be true:
 - No source code files in any recognized language
+- No CloudFormation or SAM template, Kubernetes manifest or Helm chart
 - No application framework configuration
 - No package manifest, OR manifest with only scaffolding/dev tooling
 - No application source directories
@@ -85,7 +89,7 @@ Does NOT make a project brownfield: README, .gitignore, LICENSE, editor configs,
 
 ### Step 4: Verify Classification
 
-The deterministic scanner applies the rules in Step 3 directly. The person's word on what the work is wins over the scan, and `Project Type Source` records who decided (`workspace scan` or `you`):
+The deterministic scanner applies the rules in Step 3 directly. The person's word on what the work is wins over the scan, and `Project Type Source` records who decided (`workspace scan`, `you`, or `the plan you approved` for a type the approved composed plan chose):
 
 - At the start, `/aidlc --project-type brownfield` (or `greenfield`) with the request sets the type; the scan still fills in languages, frameworks, and build system.
 - Later, when the person says in their own words that the work is on existing code, or is a new project (for example a `create-next-app` scaffold they intend to treat as new), run `{{INVOKE}} engine orchestrate next --project-type brownfield` (or `greenfield`). The engine scans the folder again, records the type as theirs, refreshes Workspace State, and for existing code records repos added since creation and puts Reverse Engineering back on the plan; when the workflow is already past it, Reverse Engineering runs next and the workflow then returns to the stage the person was on. Never edit `Project Type` by hand.

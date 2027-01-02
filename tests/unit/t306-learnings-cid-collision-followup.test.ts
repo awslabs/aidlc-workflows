@@ -8,7 +8,7 @@
 // legacyLineMatchesText) are not exported, so the contract is exercised
 // behaviourally through the process boundary exactly as t112/t199 do.
 //
-// TWELVE findings, one test group each:
+// THIRTEEN findings, one test group each:
 //   1. Same-intent repeat-stage collision (P1) — candidate ids restart at
 //      c1 on every surface() call, so two DIFFERENT learnings landing on
 //      the same positional c1 within the SAME intent must both persist,
@@ -42,6 +42,9 @@
 //      persist runs; syntactically valid ghost records must fail closed.
 //  12. The optional CLI slug must not override the stage bound into the
 //      selections file at surface time.
+//  13. A link on the way to team.md / project.md (the memory folder, or the
+//      file itself, dangling or not), or a hardlinked file, must refuse the
+//      persist before any audit row or write (#4379).
 //
 // Source under test (dist/claude/.claude/tools/aidlc-learnings.ts):
 //   cidMarker(intentSlug, slug, hash) => `<!-- cid:${intentSlug}:${slug}:${hash} -->`
@@ -64,7 +67,7 @@ import {
 import { afterEach, describe, expect, test, setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   AIDLC_SRC,
@@ -114,7 +117,7 @@ function selectionsFile(
   pd: string,
   name: string,
   text: string,
-  opts: { intent?: string | null; space?: string; candidateId?: string; loose?: boolean } = {},
+  opts: { intent?: string | null; space?: string; candidateId?: string; loose?: boolean; scope?: "project" | "team" } = {},
 ): string {
   const body = {
     stage_slug: STAGE_SLUG,
@@ -124,7 +127,7 @@ function selectionsFile(
       {
         candidate_id: opts.candidateId ?? CANDIDATE_ID,
         type: "learning",
-        scope: "project",
+        scope: opts.scope ?? "project",
         heading: "Corrections",
         text,
       },
@@ -871,5 +874,215 @@ describe("t306 aidlc-learnings persist/surface — #735 follow-up (PR #747 revie
       const practice = existsSync(practicePath) ? readFileSync(practicePath, "utf-8") : "";
       expect(practice).not.toContain(text);
     }, NATIVE_FIXTURE_SETUP_TIMEOUT_MS);
+  });
+});
+
+describe("finding #13 (#4379) — persist must not write team.md / project.md through a link", () => {
+  const DIR_LINK = process.platform === "win32" ? "junction" : "dir";
+  const REFUSED = "cannot persist selections: nothing was saved: ";
+  const memoryOf = (pd: string): string => join(pd, "aidlc", "spaces", DEFAULT_SPACE, "memory");
+  const memoryRel = join("aidlc", "spaces", DEFAULT_SPACE, "memory");
+
+  // The line names the link, leaves replacing it to the person (a team may
+  // share its memory through it on purpose), and gives one next step.
+  function expectRefused(pd: string, result: { status: number; out: string }, text: string): void {
+    expect(result.status, result.out).not.toBe(0);
+    expect(result.out).toContain(REFUSED);
+    expect(result.out).toContain("is the person's choice; if they replace it, run persist again.");
+    expect(result.out.split("again").length - 1, result.out).toBe(1);
+    expect(result.out).not.toContain("no path component");
+    expect(result.out).not.toContain("Copy the file");
+    expect(readAllAuditShards(pd)).not.toContain("RULE_LEARNED");
+    expect(readAllAuditShards(pd)).not.toContain(text);
+  }
+
+  test("a linked memory folder is refused and the folder it points at is left as it was", () => {
+    const pd = mkProject();
+    const memory = memoryOf(pd);
+    const outside = join(pd, "elsewhere");
+    mkdirSync(memory, { recursive: true });
+    writeFileSync(join(memory, "project.md"), "# Project overrides\n", "utf-8");
+    cpSync(memory, outside, { recursive: true });
+    rmSync(memory, { recursive: true });
+    symlinkSync(outside, memory, DIR_LINK);
+    const before = readFileSync(join(outside, "project.md"), "utf-8");
+    const text = "Must not follow a linked memory folder";
+
+    const result = runPersist(pd, selectionsFile(pd, "linked-memory", text));
+    expectRefused(pd, result, text);
+    expect(result.out).toContain(`${memoryRel} is a link.`);
+    expect(readFileSync(join(outside, "project.md"), "utf-8")).toBe(before);
+  });
+
+  test("a dangling memory folder link is refused and nothing is made where it points", () => {
+    const pd = mkProject();
+    const memory = memoryOf(pd);
+    const target = join(pd, "elsewhere", "missing-memory");
+    rmSync(memory, { recursive: true });
+    symlinkSync(target, memory, DIR_LINK);
+    const text = "Must not follow a dangling memory folder link";
+
+    const result = runPersist(pd, selectionsFile(pd, "dangling-memory", text));
+    expectRefused(pd, result, text);
+    expect(result.out).toContain(`${memoryRel} is a link.`);
+    expect(existsSync(target)).toBe(false);
+  });
+
+  for (const scope of ["project", "team"] as const) {
+    test(`a ${scope}.md that links to a file elsewhere is refused and neither file changes`, () => {
+      const pd = mkProject();
+      const file = join(memoryOf(pd), `${scope}.md`);
+      const outside = join(pd, "elsewhere");
+      mkdirSync(outside, { recursive: true });
+      const target = join(outside, `${scope}.md`);
+      writeFileSync(target, "# Elsewhere\n\n## Corrections\n- outside rule\n", "utf-8");
+      rmSync(file, { force: true });
+      symlinkSync(target, file);
+      const text = `Must not follow a linked ${scope}.md`;
+
+      const result = runPersist(pd, selectionsFile(pd, `linked-${scope}`, text, { scope }));
+      expectRefused(pd, result, text);
+      expect(result.out).toContain(`${join(memoryRel, `${scope}.md`)} is a link.`);
+      expect(readFileSync(target, "utf-8")).toBe("# Elsewhere\n\n## Corrections\n- outside rule\n");
+      // The link is left as it was: no copy of the outside file replaces it.
+      expect(lstatSync(file).isSymbolicLink()).toBe(true);
+    });
+
+    test(`a ${scope}.md hardlinked to a file elsewhere is refused and neither file changes`, () => {
+      const pd = mkProject();
+      const file = join(memoryOf(pd), `${scope}.md`);
+      if (!existsSync(file)) writeFileSync(file, `# ${scope}\n`, "utf-8");
+      const outside = join(pd, "elsewhere");
+      mkdirSync(outside, { recursive: true });
+      const target = join(outside, `${scope}.md`);
+      linkSync(file, target);
+      const before = readFileSync(target, "utf-8");
+      const text = `Must not write a hardlinked ${scope}.md`;
+
+      const result = runPersist(pd, selectionsFile(pd, `hardlinked-${scope}`, text, { scope }));
+      expectRefused(pd, result, text);
+      expect(result.out).toContain(`aidlc/spaces/${DEFAULT_SPACE}/memory/${scope}.md is a hardlink`);
+      expect(readFileSync(target, "utf-8")).toBe(before);
+      expect(readFileSync(file, "utf-8")).toBe(before);
+    });
+
+    test(`a dangling ${scope}.md link is refused and nothing is made where it points`, () => {
+      const pd = mkProject();
+      const file = join(memoryOf(pd), `${scope}.md`);
+      const target = join(pd, "elsewhere", `missing-${scope}.md`);
+      rmSync(file, { force: true });
+      symlinkSync(target, file);
+      const text = `Must not follow a dangling ${scope}.md link`;
+
+      const result = runPersist(pd, selectionsFile(pd, `dangling-${scope}`, text, { scope }));
+      expectRefused(pd, result, text);
+      expect(result.out).toContain(`${join(memoryRel, `${scope}.md`)} is a link.`);
+      expect(existsSync(target)).toBe(false);
+    });
+
+    test(`a plain ${scope}.md still gets the rule, and a missing one is made`, () => {
+      const pd = mkProject();
+      const file = join(memoryOf(pd), `${scope}.md`);
+      const text = `A plain ${scope}.md still learns`;
+      const first = runPersist(pd, selectionsFile(pd, `plain-${scope}`, text, { scope }));
+      expect(first.status, first.out).toBe(0);
+      expect(readFileSync(file, "utf-8")).toContain(text);
+
+      rmSync(file);
+      const again = `A missing ${scope}.md is made`;
+      const second = runPersist(pd, selectionsFile(pd, `missing-${scope}`, again, { scope, candidateId: "c2" }));
+      expect(second.status, second.out).toBe(0);
+      expect(lstatSync(file).isFile()).toBe(true);
+      expect(readFileSync(file, "utf-8")).toContain(again);
+    });
+  }
+});
+
+// persist puts a new file in the place of the project.md or team.md a kept
+// learning lands in, and the new file takes the permission bits of the one it
+// replaces: a file kept at 640 stays 640, and a read-only one takes the rule
+// and is read-only again.
+describe("persist keeps the mode of the rules file it replaces", () => {
+  const modeOf = (path: string): number => lstatSync(path).mode & 0o777;
+
+  // The space's rules file of `scope`, there with one heading line.
+  function rulesFile(pd: string, scope: "project" | "team"): string {
+    const memory = join(pd, "aidlc", "spaces", DEFAULT_SPACE, "memory");
+    mkdirSync(memory, { recursive: true });
+    const file = join(memory, `${scope}.md`);
+    writeFileSync(file, `# ${scope}\n`, "utf-8");
+    return file;
+  }
+
+  // The mode a file made now gets (0666 less the umask the tools run under too).
+  function newFileMode(pd: string): number {
+    const beside = join(pd, "a-new-file");
+    writeFileSync(beside, "");
+    return modeOf(beside);
+  }
+
+  // Windows keeps one part of a mode, a file's read-only mark: 600 and 640
+  // cannot be set or told apart there.
+  test.skipIf(process.platform === "win32")("a project.md set to 640 is 640 after a kept learning, and a team.md set to 600 after a team-scope one", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    const team = rulesFile(pd, "team");
+    chmodSync(project, 0o640);
+    chmodSync(team, 0o600);
+
+    const first = runPersist(pd, selectionsFile(pd, "mode-project", "The project rule keeps its file's mode"));
+    expect(first.status, first.out).toBe(0);
+    expect(readFileSync(project, "utf-8")).toContain("The project rule keeps its file's mode");
+    expect(modeOf(project)).toBe(0o640);
+
+    const second = runPersist(
+      pd,
+      selectionsFile(pd, "mode-team", "The team rule keeps its file's mode", { scope: "team", candidateId: "c2" }),
+    );
+    expect(second.status, second.out).toBe(0);
+    expect(readFileSync(team, "utf-8")).toContain("The team rule keeps its file's mode");
+    expect({ team: modeOf(team), project: modeOf(project) }).toEqual({ team: 0o600, project: 0o640 });
+  });
+
+  // Windows will not replace a file that carries the read-only mark: the save
+  // stops at such a file there, as it did before, so it has no mode to keep.
+  test.skipIf(process.platform === "win32")("a read-only project.md takes the kept learning and is read-only again", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    chmodSync(project, 0o444);
+    try {
+      // The file cannot be written before the save.
+      expect(modeOf(project) & 0o222).toBe(0);
+
+      const result = runPersist(pd, selectionsFile(pd, "read-only-project", "A read-only project.md still learns"));
+      expect(result.status, result.out).toBe(0);
+      expect(readFileSync(project, "utf-8")).toContain("A read-only project.md still learns");
+      expect(modeOf(project)).toBe(0o444);
+    } finally {
+      chmodSync(project, 0o644);
+    }
+  });
+
+  test("a project.md that is not there yet is made with the mode any new file gets", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    rmSync(project);
+
+    const result = runPersist(pd, selectionsFile(pd, "new-project", "A new project.md gets a new file's mode"));
+    expect(result.status, result.out).toBe(0);
+    expect(readFileSync(project, "utf-8")).toContain("A new project.md gets a new file's mode");
+    expect(modeOf(project)).toBe(newFileMode(pd));
+  });
+
+  test("a project.md with the mode a new file gets keeps it", () => {
+    const pd = mkProject();
+    const project = rulesFile(pd, "project");
+    const plain = newFileMode(pd);
+    chmodSync(project, plain);
+
+    const result = runPersist(pd, selectionsFile(pd, "plain-project", "A plain project.md keeps its mode"));
+    expect(result.status, result.out).toBe(0);
+    expect(readFileSync(project, "utf-8")).toContain("A plain project.md keeps its mode");
+    expect(modeOf(project)).toBe(plain);
   });
 });

@@ -732,7 +732,8 @@ describe("while the plan is not shared yet, each Unit nobody has taken says so",
   test("the plan's repository has no address here, or its host refuses the share: the board says the plan is not shared yet", () => {
     const unaddressed = teamsPushed(makeHome({ repos: { "checkout-api": "", billing: codeHost("billing") } }));
     const chat = chatOf("no-address");
-    expect(String(next(unaddressed.dir, chat).narration)).toStartWith("checkout-api has no remote here, so there is nowhere to put the plan yet.");
+    expect(String(next(unaddressed.dir, chat, [], ORCH, { lookAgain: false }).narration))
+      .toStartWith("checkout-api has no remote here, so there is nowhere to put the plan yet.");
     expect(String(next(unaddressed.dir, chat).narration)).toBe(every(WAITS));
     const hosts = codeRepos();
     // The plan's repository takes no ref of AI-DLC's.

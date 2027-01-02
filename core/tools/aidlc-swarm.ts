@@ -93,6 +93,7 @@
 //     (BOLT_FAILED paired with the BOLT_STARTED that `start --worktree` emitted).
 
 import { reviewedSourceMoved } from "./aidlc-swarm-source.ts";
+import { offerStep } from "./aidlc-source-words.ts";
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS, EXTENDED_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -874,6 +875,7 @@ function reviewerReceiptError(
         return { error: `worktree Plan Approval is no longer current: ${error instanceof Error ? error.message : String(error)}` };
       }
       if (delegatedBaseline !== null) {
+        delegatedBaseline = recordedSourceListingUnderCurrentBoundary(delegatedBaseline, currentListing);
         verifiedBaseListing = delegatedBaseline;
         for (const path of outside) {
           if (sourceListingEntriesEqual(currentListing.get(`\0${path}`), delegatedBaseline.get(`\0${path}`))) {
@@ -3290,6 +3292,7 @@ function handlePrepare(rest: string[]): void {
     );
   }
 
+  const step = offerStep(swarmChangeNotices.join("\n"));
   console.log(
     JSON.stringify(
       {
@@ -3299,6 +3302,7 @@ function handlePrepare(rest: string[]): void {
         concurrency: Number(concurrency),
         units: prepared,
         ...(swarmChangeNotices.length > 0 ? { change_notices: swarmChangeNotices } : {}),
+        ...(step === null ? {} : { offer_note: step }),
       },
       null,
       2

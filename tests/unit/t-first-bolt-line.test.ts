@@ -87,13 +87,13 @@ describe("the first Construction step names a Bolt only where code is built", ()
   test("a plan that builds code in Units still starts the first Bolt", () => {
     // Units Generation, done, counts among the stages: Functional Design is the second.
     expect(firstConstructionLine(["--scope", "feature"], "functional-design", true))
-      .toBe(`${BOLT_LINE} First step is Functional Design (stage 2 of 15).`);
+      .toBe(`${BOLT_LINE} First step is Functional Design (stage 2 of 16).`);
   });
 
   test("a jump over a Units Generation that never ran makes no Units: the ordinary line", () => {
     const line = firstConstructionLine(["--scope", "feature"], "functional-design");
     expect(line).not.toContain("Bolt");
-    expect(line).toBe("Now working on Functional Design (stage 1 of 14), wearing the architect hat.");
+    expect(line).toBe("Now working on Functional Design (stage 1 of 15), wearing the architect hat.");
   });
 
   test("a plan that builds code without Units starts no Bolt: security-patch gets the ordinary line", () => {
