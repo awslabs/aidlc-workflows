@@ -123,11 +123,12 @@ export type ProviderKind = "current" | "amazon-bedrock" | "builtin" | "other";
 
 // Kiro CLI and Kiro IDE provide their own model access. AI-DLC has no provider
 // decision to ask, write, or check for them, even when a legacy answer exists.
-export type BedrockOrientedHarness = Exclude<ModelHarness, "kiro" | "kiro-ide">;
+export type BedrockOrientedHarness = Exclude<ModelHarness, "kiro" | "kiro-ide" | "hermes">;
 
 const HARNESS_OWNED_MODEL_ACCESS: ReadonlySet<ModelHarness> = new Set<ModelHarness>([
   "kiro",
   "kiro-ide",
+  "hermes",
 ]);
 
 export function harnessOwnsModelAccess(
@@ -154,7 +155,7 @@ export function ownedModelAccessFact(product: string): string {
 export type ProviderMenuCopy = { bedrock: string };
 
 export function providerMenuCopy(
-  harness: BedrockOrientedHarness,
+  harness: ModelHarness,
 ): ProviderMenuCopy {
   switch (harness) {
     case "claude":
@@ -167,6 +168,11 @@ export function providerMenuCopy(
       return { bedrock: "record the manual Copilot BYOK provider setup" };
     case "cursor":
       return { bedrock: "record the manual Cursor provider setup" };
+    case "hermes":
+      return { bedrock: "record the manual Hermes Agent BYOK provider setup" };
+    case "kiro":
+    case "kiro-ide":
+      return { bedrock: "record the manual Kiro BYOK provider setup" };
   }
 }
 export type ProviderPendingStatus = "pending" | "done";
@@ -970,6 +976,12 @@ const HARNESS_CLI: Record<
     required: true,
     minimumVersion: "1.18.29",
     install: "Install or upgrade opencode to 1.18.29 or later; OpenCode 2 works too.",
+  },
+  hermes: {
+    command: "hermes",
+    required: false,
+    minimumVersion: "0.1.0",
+    install: "Install Hermes Agent CLI and ensure `hermes --version` works; Hermes-only installs may omit it.",
   },
 };
 
