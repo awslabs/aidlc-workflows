@@ -174,16 +174,27 @@ function shippedFiles(root: string): { program: string[]; options: ts.CompilerOp
   return { program, options: { ...main.options, noEmit: true }, scanned };
 }
 
-// One program per set of files, so the brand's scan reads the checker the words' scan has already filled.
-const programs = new Map<string, { program: ts.Program; scannedNames: Map<string, string> }>();
+// The last program built, so the brand's scan reads the checker the words' scan has already filled. Only the last: with
+// three held at once, a 7 GB macOS runner needed 372 s for the scan that takes 106 s this way.
+let latest: { key: string; program: ts.Program; scannedNames: Map<string, string> } | undefined;
 function pinProgram(options: { root?: string; files?: string[] }): { program: ts.Program; scannedNames: Map<string, string> } {
   const key = JSON.stringify([options.root ?? REPO_ROOT, options.files ?? null]);
-  let built = programs.get(key);
-  if (!built) {
-    built = buildPinProgram(options);
-    programs.set(key, built);
+  if (latest?.key !== key) {
+    latest = undefined;
+    latest = { key, ...buildPinProgram(options) };
   }
-  return built;
+  return latest;
+}
+// Every program here has the same options, so a file is read and parsed once for all of them.
+const parsedFiles = new Map<string, ts.SourceFile | undefined>();
+function pinHost(options: ts.CompilerOptions): ts.CompilerHost {
+  const host = ts.createCompilerHost(options);
+  const read = host.getSourceFile.bind(host);
+  host.getSourceFile = (name, ...rest) => {
+    if (!parsedFiles.has(name)) parsedFiles.set(name, read(name, ...rest));
+    return parsedFiles.get(name);
+  };
+  return host;
 }
 function buildPinProgram(options: { root?: string; files?: string[] }): { program: ts.Program; scannedNames: Map<string, string> } {
   const root = options.root ?? REPO_ROOT;
@@ -199,7 +210,7 @@ function buildPinProgram(options: { root?: string; files?: string[] }): { progra
     ({ program: programFiles, options: compilerOptions, scanned: shipped } = shippedFiles(root));
     scannedNames = new Map([...shipped].map(([file, name]) => [fileKey(file), name]));
   }
-  return { program: ts.createProgram(programFiles, compilerOptions), scannedNames };
+  return { program: ts.createProgram(programFiles, compilerOptions, pinHost(compilerOptions)), scannedNames };
 }
 
 /** The outermost named function `n` sits in, as a place names it (`file#name`). */
