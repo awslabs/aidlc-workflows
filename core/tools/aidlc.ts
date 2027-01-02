@@ -4656,9 +4656,14 @@ export async function main(rawArgv: string[]): Promise<void> {
       process.env.AIDLC_HARNESS_NAME = runtimeHarnessName();
     }
   }
+  // The recovery loads the engine library, so it is loaded only when an
+  // uninstall may be left to finish, or for a reinstall, which also clears what
+  // has no record in the temp folder.
   if (
     process.platform === "win32" &&
-    !["doctor", "--doctor", "uninstall"].includes(argv[0] ?? "")
+    !["doctor", "--doctor", "uninstall"].includes(argv[0] ?? "") &&
+    (argv[2] === "install-apply" ||
+      (await import("./aidlc-install-paths.ts")).windowsUninstallMayBeUnfinished())
   ) {
     try {
       const {
