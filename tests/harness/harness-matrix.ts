@@ -8,6 +8,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HARNESS_ROOT = join(REPO_ROOT, "harness");
 
 type ReviewerScopeRegistration =
+  | "antigravity-hooks"
   | "claude-settings"
   | "codex-hooks"
   | "copilot-hooks"
@@ -33,6 +34,7 @@ type HarnessCapabilities = {
     wiringFile: string | null;
   };
   memoryInclude:
+    | "antigravity-rule"
     | "claude-import"
     | "codex-engine"
     | "copilot-agents-md"
@@ -49,6 +51,27 @@ type HarnessCapabilities = {
 // explicit makes harness-specific test selection reviewable and prevents a new
 // manifest from inheriting an accidental default.
 const HARNESS_CAPABILITIES = {
+  antigravity: {
+    harnessDir: ".agents",
+    onboarding: {
+      mode: "manifest",
+      fills: "onboarding.fills.ts",
+      dist: "AGENTS.md",
+      harnessDist: ".agents/rules/aidlc-onboarding.md",
+    },
+    rootFiles: [".gitignore", "AGENTS.md"],
+    skillsRoot: ".agents/skills",
+    plugin: {
+      kind: "store",
+      manifestDir: ".agents-plugin",
+      marketplaceDir: ".agents-plugin",
+      wiringFile: "hooks/hooks.json",
+    },
+    memoryInclude: "antigravity-rule",
+    kiroAgentJson: false,
+    ideAgentTools: true,
+    reviewerScopeRegistration: "antigravity-hooks",
+  },
   claude: {
     harnessDir: ".claude",
     onboarding: {
@@ -294,9 +317,14 @@ function validateManifest(
         (file) => file.dst === "steering/aidlc-active-memory.md",
       ) ||
     (capabilities.memoryInclude === "claude-import") !==
-      manifest.harnessFiles.some((file) => file.dst === "rules/aidlc.md") ||
+      (manifest.harnessDir === ".claude" &&
+        manifest.harnessFiles.some((file) => file.dst === "rules/aidlc.md")) ||
+    (capabilities.memoryInclude === "antigravity-rule") !==
+      (manifest.harnessDir === ".agents" &&
+        manifest.harnessFiles.some((file) => file.dst === "rules/aidlc.md")) ||
     (capabilities.memoryInclude === "codex-engine") !==
-      (manifest.orchestratorSkillPath === ".agents/skills/aidlc/SKILL.md") ||
+      (manifest.harnessDir === ".codex" &&
+        manifest.orchestratorSkillPath === ".agents/skills/aidlc/SKILL.md") ||
     (capabilities.memoryInclude === "opencode-instructions") !==
       manifest.harnessFiles.some((file) => file.dst === "opencode.json") ||
     (capabilities.memoryInclude === "copilot-agents-md") !==

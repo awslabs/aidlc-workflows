@@ -1747,6 +1747,7 @@ export function agentHostMark(env: NodeJS.ProcessEnv = process.env): string | nu
 const AGENT_HOST_TERMINALS: Readonly<Record<string, string>> = Object.freeze({
   vscode: "VS Code",
   cursor: "Cursor",
+  antigravity: "Antigravity",
   kiro: "Kiro",
 });
 const AGENT_HOST_PREFIXES: Readonly<Record<string, string>> = Object.freeze({
@@ -1754,6 +1755,7 @@ const AGENT_HOST_PREFIXES: Readonly<Record<string, string>> = Object.freeze({
   CLAUDE_CODE_: "Claude Code",
   CODEX_: "Codex",
   CURSOR_: "Cursor",
+  ANTIGRAVITY_: "Antigravity",
   KIRO_: "Kiro",
   OPENCODE: "opencode",
   COPILOT_: "Copilot",
