@@ -535,7 +535,7 @@ jobs:
       - name: "Assume nightly Bedrock role"
         id: aws
         if: "matrix.family != 'release-contract'"
-        uses: aws-actions/configure-aws-credentials@451ce2a72e8d729a59ebeaacab82dbce58e7af4c # v6
+        uses: aws-actions/configure-aws-credentials@1368e44d581c565c6f945a0c2c5877c62ede1d97 # v6
         with:
           role-to-assume: "${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}"
           role-session-name: "aidlc-nightly-${{ matrix.slice }}-${{ runner.os }}"
@@ -698,7 +698,7 @@ jobs:
       - name: "Assume nightly Bedrock role"
         id: aws
         if: "matrix.family != 'release-contract'"
-        uses: aws-actions/configure-aws-credentials@451ce2a72e8d729a59ebeaacab82dbce58e7af4c # v6
+        uses: aws-actions/configure-aws-credentials@1368e44d581c565c6f945a0c2c5877c62ede1d97 # v6
         with:
           role-to-assume: "${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}"
           role-session-name: "aidlc-nightly-${{ matrix.slice }}-${{ runner.os }}"
@@ -858,7 +858,7 @@ jobs:
           fi
       - name: "Assume nightly Bedrock role"
         id: aws
-        uses: aws-actions/configure-aws-credentials@451ce2a72e8d729a59ebeaacab82dbce58e7af4c # v6
+        uses: aws-actions/configure-aws-credentials@1368e44d581c565c6f945a0c2c5877c62ede1d97 # v6
         with:
           role-to-assume: "${{ secrets.AWS_AI_PR_REVIEW_ROLE_ARN }}"
           role-session-name: "aidlc-nightly-${{ matrix.slice }}-Windows"
