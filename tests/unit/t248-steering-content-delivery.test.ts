@@ -2198,7 +2198,7 @@ describe("t248 deterministic steering delivery", () => {
       ".claude/knowledge/aidlc-shared/audit-format.md",
     );
     expect(paths).not.toContain(
-      ".claude/knowledge/aidlc-product-agent/functional-design-guide.md",
+      ".claude/knowledge/aidlc-product-agent/user-story-patterns.md",
     );
     expect(paths).not.toContain(
       ".claude/knowledge/aidlc-product-agent/corner-checklist.md",

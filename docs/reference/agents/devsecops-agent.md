@@ -61,7 +61,6 @@ Path: `.claude/knowledge/aidlc-devsecops-agent/`
 | File | Content |
 |------|---------|
 | devsecops-pipeline-patterns.md | Security pipeline integration patterns (SAST, DAST, IaC scanning) |
-| nfr-requirements-guide.md | Security-focused NFR requirements methodology |
 | security-guide.md | Application and cloud security methodology |
 | threat-modelling-stride.md | STRIDE threat modelling methodology and templates |
 

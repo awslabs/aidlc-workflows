@@ -74,8 +74,10 @@ Path: `.claude/knowledge/aidlc-architect-agent/`
 | architecture-guide.md | Architecture methodology and design process |
 | architecture-patterns.md | Architectural style patterns (microservices, modular monolith, event-driven, serverless) |
 | ddd-patterns.md | Domain-driven design patterns (bounded contexts, aggregates, entities, value objects) |
+| functional-design-guide.md | Functional design methodology |
 | nfr-design-guide.md | Non-functional requirements design methodology |
 | nfr-design-patterns.md | Technical patterns for NFR implementation (caching, circuit breakers, resilience) |
+| nfr-requirements-guide.md | Non-functional requirements methodology |
 
 ### Team (Tier 2)
 
