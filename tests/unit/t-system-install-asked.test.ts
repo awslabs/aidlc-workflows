@@ -128,6 +128,8 @@ describe("a system package install nobody asked for", () => {
     // A command that only looks, and the test run itself, are not installs.
     expect(guardBash(proj, "apt-cache policy python3-pytest").code).toBe(0);
     expect(guardBash(proj, "python3 -m pytest -q").code).toBe(0);
+    // Nor is a file written with such a line in it.
+    expect(guardBash(proj, `cat > setup.sh <<'EOF'\n${PYTEST}\nEOF`).code).toBe(0);
 
     expect(reply(proj, "yes, go ahead and install it").status).toBe(0);
     const ran = guardBash(proj, PYTEST);
@@ -576,6 +578,11 @@ describe("which shell lines install a system package", () => {
     ["choco install python -y", ["python"]],
     ["scoop install git", ["git"]],
     ["sudo dpkg -i ./tool.deb", ["./tool.deb"]],
+    ["bash <<'EOF'\nbrew install jq\nEOF", ["jq"]],
+    ["cat <<'EOF' | bash\nbrew install jq\nEOF", ["jq"]],
+    ["cat > README.md <<'EOF'\n# Setup\nEOF\nbrew install jq", ["jq"]],
+    ["cat > setup.sh <<'EOF'\nbrew install jq\nEOF\nbash setup.sh", ["jq"]],
+    ["tee setup.sh <<'EOF' && sh setup.sh\nbrew install jq\nEOF", ["jq"]],
   ])("%s installs %p", (command, packages) => {
     expect(systemInstalls(command).map((install) => install.packages)).toEqual([packages]);
   });
@@ -592,6 +599,8 @@ describe("which shell lines install a system package", () => {
     "pip install pytest",
     "python3 -m pytest -q",
     "npm install",
+    "cat > README.md <<'EOF'\n# Setup\n\nbrew install jq\nEOF",
+    "tee setup.sh <<'EOF'\nsudo apt-get install -y jq\nEOF",
   ])("%s installs nothing", (command) => {
     expect(systemInstalls(command)).toEqual([]);
   });

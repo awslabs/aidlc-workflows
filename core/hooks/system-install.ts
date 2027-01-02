@@ -36,7 +36,7 @@ import {
   projectPlanApprovalContent,
   readTestingContract,
 } from "../tools/aidlc-testing-posture.ts";
-import { shellCommandInvocationDetails } from "./review-freeze-command.ts";
+import { heredocReading, shellCommandInvocationDetails } from "./review-freeze-command.ts";
 
 // The OS package managers, each with the names its family goes by (a plan that
 // says "with apt" names an `apt-get` install) and the word that makes it
@@ -102,6 +102,10 @@ function installed(name: string, args: readonly string[]): SystemInstall | null 
 
 /** The system package installs a shell line runs, read with the shared lexer (`sudo`, `env` and the like unwrapped). */
 export function systemInstalls(command: string): SystemInstall[] {
+  // A heredoc that is only written to a file installs nothing. A line that also
+  // runs another command is read whole: it may run that file.
+  const written = shellCommandInvocationDetails(heredocReading(command).text);
+  if (written.every(({ name }) => name === "cat" || name === "tee")) return [];
   const found: SystemInstall[] = [];
   for (const invocation of shellCommandInvocationDetails(command)) {
     const install = installed(invocation.name.replace(/\.ps1$/i, ""), invocation.args);
