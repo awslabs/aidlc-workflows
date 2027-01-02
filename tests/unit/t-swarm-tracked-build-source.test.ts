@@ -13,7 +13,7 @@
 // changed, stay out without a word.
 
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readlinkSync, symlinkSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { boltSlugForUnit } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
@@ -87,7 +87,7 @@ describe("a Unit that changes a tracked file under build/", () => {
     expect(readFileSync(join(child, TOOL), "utf-8")).toBe("export const tool = 2;\n");
   });
 
-  test("in a run nobody attends, the line stops there and names the file for the report", () => {
+  test("in a run nobody attends, the line stops there and names the file for the report, with no way on to take", () => {
     const pd = project();
     const child = started(pd);
     writeFileSync(join(child, TOOL), "export const tool = 2;\n");
@@ -96,6 +96,29 @@ describe("a Unit that changes a tracked file under build/", () => {
     expect(detail).toContain("Only the person can say whether it is the project's code, and nobody attends this run: " +
       "stop here and name the file in your report.");
     expect(detail).not.toContain("so ask them");
+    expect(detail).not.toContain("git restore");
+    expect(detail).not.toContain(".aidlc-source-paths.json");
+    expect(detail).toContain("The worktree is kept");
+  });
+
+  test.skipIf(process.platform === "win32")("a tracked link named dist the Unit points elsewhere stops the check, and the way back puts it back", () => {
+    const pd = project((code) => {
+      for (const version of ["v1", "v2"]) {
+        mkdirSync(join(code, "src", "alpha", version), { recursive: true });
+        writeFileSync(join(code, "src", "alpha", version, "a.ts"), `export const a = "${version}";\n`);
+      }
+      symlinkSync("v1", join(code, "src", "alpha", "dist"));
+    });
+    const child = started(pd);
+    rmSync(join(child, "src", "alpha", "dist"));
+    symlinkSync("v2", join(child, "src", "alpha", "dist"));
+    const stopped = checked(pd);
+    expect(stopped.detail).toContain("changes to tracked file src/alpha/dist would not land");
+    expect(stopped.detail).toContain('for example {"version":1,"paths":["src/alpha/dist"]}');
+
+    followWayBack(child, stopped.detail ?? "");
+    expect(readlinkSync(join(child, "src", "alpha", "dist"))).toBe("v1");
+    expect(checked(pd).code).toBe(0);
   });
 
   test("listing the file in the worktree's registry, as the line says, lands the change and not the output beside it", () => {
@@ -220,6 +243,23 @@ describe("a change the Unit committed under build/", () => {
 });
 
 describe("a way round the check", () => {
+  test("a committed new file taken out of Git but not committed yet still says to commit that", () => {
+    const pd = project();
+    const child = started(pd);
+    const added = "src/alpha/build/new.ts";
+    writeFileSync(join(child, added), "export const fresh = 1;\n");
+    git(child, ["add", "--", added]);
+    git(child, [...ID, "commit", "-qm", "worker: new"]);
+    git(child, ["rm", "-q", "--cached", "--", added]);
+
+    const stopped = checked(pd);
+    expect(stopped.detail).toContain(`run git rm -q --cached --ignore-unmatch -- ${added} there, then commit that`);
+    expect(stopped.detail).not.toContain("off the Unit's source manifest");
+    followWayBack(child, stopped.detail ?? "");
+    git(child, [...ID, "commit", "-qm", "worker: leave the new file out"]);
+    expect(checked(pd).code).toBe(0);
+  });
+
   test("a committed edit put back but not committed still stops the check, and the landing never takes it", () => {
     const pd = project();
     const child = started(pd);

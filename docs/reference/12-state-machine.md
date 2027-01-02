@@ -727,12 +727,15 @@ disk but not committed still counts, since the commit would land; a
 never-added file there counts when the Unit's source manifest names it by name
 (a folder entry does not claim the build output under it); an edit under
 `assume-unchanged` or `skip-worktree` counts, and so does a same-size edit in
-the second the index was written; and a change to the executable
+the second the index was written; a tracked symbolic link with one of those
+names counts as well; and a change to the executable
 bit alone counts where `core.fileMode` is on (never on Windows). A file whose
 bytes and mode are what Git would check out is untouched, whatever a
 line-ending rule or filter makes of it, and an untracked Git repository a build
 cloned there is output. The refusal names the files (ten, then how many
-more), says the call is the person's, and gives both ways on: list the files
+more), says the call is the person's, and, when someone attends the run,
+gives both ways on (a run nobody attends names the files for its report and
+stops): list the files
 (past ten, their folders) in the `.aidlc-source-paths.json` at the root of the
 Unit's worktree, with its existing entries
 (`{"version":1,"paths":["src/web/build/tool.ts"]}`; it lands with the Unit, so
@@ -741,7 +744,7 @@ run the check, the review and finalize again, or leave the files out with `git
 restore --staged --worktree` (from the start commit for a committed change,
 from the Source Commit at a landing; for a submodule, a `git submodule update`
 after it, and `git update-index --no-skip-worktree` before it for a
-skip-worktree file), `git rm --cached --ignore-unmatch` for a new file, and past ten
+skip-worktree file), `git rm --cached --ignore-unmatch` for a new file (committed or not), and past ten
 files the same two on their folders where nothing else there differs, taking
 a never-added file off the source manifest, and at the check committing that
 where the change was committed. The worktree stays. A bypassed convergence

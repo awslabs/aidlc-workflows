@@ -21,6 +21,7 @@ import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmdirSy
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { quoted } from "./aidlc-brought-files.ts";
+import { humanTurnMintAllowed } from "./aidlc-git-name.ts";
 import { theirCallLine } from "./aidlc-source-words.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { listingStands, namesPathOutside } from "./aidlc-source-output-tree.ts";
@@ -775,8 +776,12 @@ function droppedUnderBoundary(
   };
   const changed = (specs: string[], filter: string) =>
     listed(["diff", "--cached", "--name-only", "--no-renames", `--diff-filter=${filter}`, landsFrom], specs);
-  const conditional = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "MDT");
-  const added = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "A");
+  // A link itself named build, dist and the like is a boundary the walk stops
+  // at, and the shape puts it back to HEAD too (excludedSymlinkPathspecs).
+  const links = identity.excludedSymlinkPathspecs.filter((spec) =>
+    (SOURCE_FINGERPRINT_CONDITIONAL_NAMES as readonly string[]).includes(spec.slice(spec.lastIndexOf("/") + 1)));
+  const conditional = changed([...SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, ...links], "MDT");
+  const added = changed([...SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, ...links], "A");
   // An untracked Git repository is listed as `dir/`, where `add -A` stages `dir`.
   const untracked = claimedUntracked === false ? [] : listed(["ls-files", "--others", "--exclude-standard"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
     Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")))?.map((path) => path.replace(/\/$/, "")) ?? null;
@@ -855,7 +860,14 @@ export function sourceBoundaryDroppedTrackedPaths(
       `/${path}`.includes(`/${SOURCE_FINGERPRINT_CONDITIONAL_NAMES[at]}/`)));
     // A sparse checkout's add skips files outside its cone without a word.
     const sparse = git(["config", "--type=bool", "core.sparseCheckout"], process.env).stdout.trim() === "true";
-    const staged = present.length === 0 ? null : git(["add", "-A", ...(sparse ? ["--sparse"] : []), "--", ...present]);
+    const linked = git(["ls-files", "-s", "-z", "--", ...SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map((name) => `:(glob)**/${name}`)]);
+    if (linked.status !== 0) return failed("Git could not list the worktree's files", linked);
+    const links = linked.stdout.split("\0").filter((entry) => entry.startsWith("120000 "))
+      .map((entry) => entry.slice(entry.indexOf("\t") + 1))
+      .filter((path) => (SOURCE_FINGERPRINT_CONDITIONAL_NAMES as readonly string[]).includes(path.slice(path.lastIndexOf("/") + 1)))
+      .map((path) => `:(top,literal)${path}`);
+    const specs = [...present, ...links];
+    const staged = specs.length === 0 ? null : git(["add", "-A", ...(sparse ? ["--sparse"] : []), "--", ...specs]);
     if (staged && staged.status !== 0) return failed("Git could not read the worktree's files", staged);
     const inWorktree = shaped(claimed);
     if ("error" in inWorktree) return inWorktree;
@@ -995,7 +1007,7 @@ export function droppedTrackedPathsMessage(
     const parts = path.split("/");
     const at = parts.findIndex((part, index) =>
       index < parts.length - 1 && (SOURCE_FINGERPRINT_CONDITIONAL_NAMES as readonly string[]).includes(part));
-    return parts.slice(0, at + 1).join("/");
+    return at === -1 ? path : parts.slice(0, at + 1).join("/");
   }))].sort();
   const git = (args: string[]) =>
     spawnSync("git", ["-C", worktree, ...args, "--", ...folders], { encoding: "utf-8", maxBuffer: GIT_BUFFER, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS });
@@ -1016,9 +1028,11 @@ export function droppedTrackedPathsMessage(
   // git restore and git rm leave a skip-worktree entry alone, so its bit goes first.
   const skipped = new Set((git(["ls-files", "-v", "-z"]).stdout ?? "").split("\0")
     .filter((entry) => /^[Ss] /.test(entry)).map((entry) => entry.slice(2)));
-  const unlisted = paths.filter((path) => !had.has(path) && untracked.has(path));
+  // An untracked file HEAD still holds was committed new and taken out of Git
+  // since: leaving it out is still a commit, not a manifest edit.
+  const unlisted = paths.filter((path) => !had.has(path) && untracked.has(path) && !committed.has(path));
   const back = paths.filter((path) => had.has(path));
-  const fresh = paths.filter((path) => !had.has(path) && !untracked.has(path));
+  const fresh = paths.filter((path) => !had.has(path) && (!untracked.has(path) || committed.has(path)));
   const source = atLanding || back.some((path) => committed.has(path)) ? ` --source=${landsFrom}` : "";
   const argv = (files: readonly string[]): string | null => {
     const args = files.map(quoted);
@@ -1074,12 +1088,15 @@ export function droppedTrackedPathsMessage(
   const listKeep = paths.length <= SHOWN_PATHS
     ? "so list it in the Unit's source manifest"
     : `so list it, and every file under ${folders.length === 1 ? "that folder" : "those folders"}, in the Unit's source manifest`;
+  const ways =
+    `To keep ${one ? "the change" : "the changes"}, add ${keepWhat} ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
+    `Unit's worktree ${worktree}, with any entries already there, for example {"version":1,"paths":${JSON.stringify(keep)}}; ` +
+    `it lands with the Unit, ${listKeep}, then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. `;
   return (
     `changes to ${unlisted.length === 0 ? "tracked " : ""}file${one ? "" : "s"} ${shownPaths(paths)} ${fate}: AI-DLC leaves folders named ` +
     `${SOURCE_FINGERPRINT_CONDITIONAL_NAMES.join(", ")} out of the code it reviews and lands, as build output. ` +
-    `${theirCallLine(`${one ? "it is" : "they are"} the project's code`, `name ${one ? "the file" : "the files"}`)} To keep ` +
-    `${one ? "the change" : "the changes"}, add ${keepWhat} ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
-    `Unit's worktree ${worktree}, with any entries already there, for example {"version":1,"paths":${JSON.stringify(keep)}}; ` +
-    `it lands with the Unit, ${listKeep}, then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. The worktree is kept`
+    `${theirCallLine(`${one ? "it is" : "they are"} the project's code`, `name ${one ? "the file" : "the files"}`)} ` +
+    // A run nobody attends takes neither way on: both are the person's call.
+    (humanTurnMintAllowed() ? ways : "") + "The worktree is kept"
   );
 }
