@@ -134,7 +134,6 @@ import {
   readOrchestratorLauncherOptions,
   normalizeDriveLetter,
   recordCopilotHumanSequence,
-  recordHookDrop,
   recordPreWorkflowHeartbeat,
   resolveWorkflowSelection,
   noteHelperSession,
@@ -147,6 +146,7 @@ import {
   validSessionId,
   writeSessionPidAncestry,
 } from "../tools/aidlc-lib.ts";
+import { recordFailedCoreHook } from "../tools/aidlc-hook-failure.ts";
 import { writeChatUnlessNamed } from "../tools/aidlc-record-core.ts";
 import { appendCoordinationStoodAside, appendSubagentPromptUnmatched } from "../tools/aidlc-audit.ts";
 import { patchTargets } from "./review-freeze-command.ts";
@@ -475,7 +475,7 @@ export async function run(
   // Every core hook's stderr is kept: the guard hooks' block channel (exit 2 +
   // the reason on stderr) must survive the pipe so it can be converted to the
   // Copilot deny JSON, and a hook that fails any other way still fails open
-  // but leaves its reason where doctor reads it (failedCoreHookDrop).
+  // but leaves its reason where doctor reads it (recordFailedCoreHook).
   function runCoreWithStderr(
     hookFile: string,
     stdin: string,
@@ -505,7 +505,7 @@ export async function run(
         : projectEnv,
     });
     const stderr = r.stderr?.toString() ?? "";
-    failedCoreHookDrop(hook, r.exitCode, r.signalCode ?? null, stderr, forwardedSessionId(stdin));
+    recordFailedCoreHook(projectDir, "Copilot", hook, { code: r.exitCode, signal: r.signalCode, stderr }, forwardedSessionId(stdin));
     return {
       stdout: r.stdout?.toString() ?? "",
       stderr,
@@ -525,7 +525,7 @@ export async function run(
     const here = await runHookHere(join(HOOKS_DIR, hookFile), stdin, projectPins);
     if (here === null) return runCoreWithStderr(hookFile, stdin);
     const hook = hookFile.replace(/^aidlc-|\.ts$/g, "");
-    failedCoreHookDrop(hook, here.code, null, here.stderr, forwardedSessionId(stdin));
+    recordFailedCoreHook(projectDir, "Copilot", hook, here, forwardedSessionId(stdin));
     return here;
   }
 
@@ -539,38 +539,6 @@ export async function run(
       // Not JSON: this event's session.
     }
     return sessionId;
-  }
-
-  // Exit 0 is success and exit 2 is a hook's deny or block. Any other exit or
-  // a signal is a failure the host never shows: record the hook, the exit, and
-  // the error line (Bun's `error:` line, else the last line) for doctor. The
-  // line is the hook's own text, so a severity tag in it is neutralized: only
-  // the hook that writes a drop decides whether doctor fails on it.
-  function failedCoreHookDrop(
-    hook: string,
-    exitCode: number | null,
-    signalCode: string | null,
-    stderr: string,
-    hookSessionId: string,
-  ): void {
-    if (exitCode === 0 || exitCode === 2) return;
-    const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
-    const line = (lines.find((entry) => /^(?:\w*Error|error):/.test(entry)) ??
-      lines.filter((entry) => !/^Bun v\d/.test(entry)).at(-1) ?? "no error output")
-      .replace(/\[(degraded|advisory)\]/gi, "($1)");
-    const how = exitCode === null ? `was stopped by ${signalCode ?? "a signal"}` : `exited ${exitCode}`;
-    // The record that session works in, not the shared cursor's, so doctor
-    // shows the failure beside the workflow it hit.
-    let intent: string | undefined;
-    let space: string | undefined;
-    try {
-      const selection = resolveWorkflowSelection(projectDir, hookSessionId ? { sessionId: hookSessionId } : {});
-      intent = selection.intent ?? undefined;
-      space = intent ? selection.space : undefined;
-    } catch {
-      // No resolvable record: the default one takes the line.
-    }
-    recordHookDrop(projectDir, hook, `${hook} ${how} under the Copilot adapter: ${line.slice(0, 240)}`, intent, space);
   }
 
   // The one deny dialect both surfaces honor (difference #4). stdout JSON,

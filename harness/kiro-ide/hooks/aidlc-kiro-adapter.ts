@@ -176,6 +176,7 @@ import {
   runHookHere,
   validSessionId,
 } from "../tools/aidlc-lib.ts";
+import { recordFailedCoreHook } from "../tools/aidlc-hook-failure.ts";
 import { settleClaudeTurnsFirst } from "../tools/aidlc-claude-turn-pending.ts";
 import {
   approvalFingerprint,
@@ -4121,13 +4122,27 @@ function runCore(
       ? { ...env, AIDLC_INTERNAL_HUMAN_TURN_TOKEN: authorityToken }
       : env,
   });
+  const stderr = r.stderr?.toString() ?? "";
+  noteFailure(hookFile, input, { code: r.exitCode, signal: r.signalCode, stderr });
   return {
     stdout: new TextDecoder("utf-8").decode(
       r.stdout ?? new Uint8Array(),
     ),
-    stderr: r.stderr?.toString() ?? "",
+    stderr,
     code: r.exitCode ?? 0,
   };
+}
+
+// Kiro shows the person nothing of a core hook that fails on its own, and the
+// call goes ahead, so its reason goes where doctor reads it, in the workflow of
+// the session the hook ran for.
+function noteFailure(
+  hookFile: string,
+  input: Record<string, unknown>,
+  result: { code: number | null; signal?: string; stderr: string },
+): void {
+  const session = typeof input.session_id === "string" ? input.session_id : undefined;
+  recordFailedCoreHook(projectDir, "Kiro IDE", hookFile.replace(/^aidlc-|\.ts$/g, ""), result, session);
 }
 
 // As on Codex, Copilot and Cursor: a child loads the whole engine again, so as
@@ -4143,7 +4158,10 @@ async function runCoreHere(
   if (!claudeTurnsSettled && process.env.AIDLC_COMPILED_EXECUTABLE) settleClaudeTurnsFirst(projectDir);
   claudeTurnsSettled = true;
   const pins = { AIDLC_PROJECT_DIR: projectDir, CLAUDE_PROJECT_DIR: projectDir };
-  return (await runHookHere(join(HOOKS_DIR, hookFile), JSON.stringify(input), pins)) ?? runCore(hookFile, input);
+  const here = await runHookHere(join(HOOKS_DIR, hookFile), JSON.stringify(input), pins);
+  if (here === null) return runCore(hookFile, input);
+  noteFailure(hookFile, input, here);
+  return here;
 }
 
 // The turn's end is judged on what its last write or command did.
