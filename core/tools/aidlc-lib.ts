@@ -21015,7 +21015,7 @@ interface WorkspaceSourceExclusionContext {
   exactPaths: string[];
 }
 
-function worktreeSourceExclusionContext(
+export function worktreeSourceExclusionContext(
   projectDir: string,
 ): WorkspaceSourceExclusionContext | null {
   const metaPath = join(projectDir, ".aidlc", "worktree-meta.json");
@@ -21061,7 +21061,7 @@ function worktreeSourceExclusionContext(
   return { carriesWorkspaceShell: false, exactPaths };
 }
 
-function sourceGitExclusionPathspecs(
+export function sourceGitExclusionPathspecs(
   carriesWorkspaceShell: boolean,
   repoDir?: string,
 ): string[] {
@@ -21167,7 +21167,7 @@ const SOURCE_FINGERPRINT_HARD_EXCLUDED_FILES = new Set<string>([
 // vim's first swap names (.swp, .swo, .swn, .swm) and editor `~` backups. The
 // range stops at m so a real `.swf` asset stays source.
 const SOURCE_FINGERPRINT_EDITOR_ARTIFACT_RE = /(?:\.sw[m-p]|~)$/;
-function sourceFingerprintHardExcludedFile(name: string): boolean {
+export function sourceFingerprintHardExcludedFile(name: string): boolean {
   return (
     SOURCE_FINGERPRINT_HARD_EXCLUDED_FILES.has(name) ||
     name.startsWith(".coverage.") ||
@@ -21301,7 +21301,7 @@ export function recordedSourceListingUnderCurrentBoundary(
 ): WorkspaceSourceListing {
   return listingUnderBoundary(recorded, current, then);
 }
-const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
+export const SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS =
   SOURCE_FINGERPRINT_HARD_EXCLUDED_NAMES.map(
     (name) => `:(glob)**/${name}/**`,
   );
@@ -21322,7 +21322,7 @@ export const SOURCE_FINGERPRINT_CONDITIONAL_NAMES = [
 const SOURCE_FINGERPRINT_CONDITIONAL_DIRS = new Set<string>(
   SOURCE_FINGERPRINT_CONDITIONAL_NAMES,
 );
-const SOURCE_FINGERPRINT_CONDITIONAL_GLOBS =
+export const SOURCE_FINGERPRINT_CONDITIONAL_GLOBS =
   SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map(
     (name) => `:(glob)**/${name}/**`,
   );
@@ -22123,8 +22123,6 @@ function sourceSnapshotPathBatches(
 export interface SourceSnapshotIndexShape {
   externalSymlinkPaths: string[];
   includedRegularPaths: Set<string>;
-  /** Files HEAD or the worktree's index tracks under build/, dist/ and the like that differ from what lands. */
-  droppedTrackedPaths: string[];
 }
 
 /** Paths staged against HEAD that the walk excludes by name, as literal pathspecs. */
@@ -22170,13 +22168,6 @@ export function shapeSourceSnapshotIndex(
   indexFile: string,
   carriesWorkspaceShell: boolean,
   recordBase: string | null = null,
-  // The commit droppedTrackedPaths compares with: the Source Commit at a landing.
-  landsFrom = "HEAD",
-  // Untracked files there that count as the Unit's (its source manifest names
-  // them); false where the index is a commit's, so every added file counts.
-  claimedUntracked: readonly string[] | false = [],
-  // False where only droppedTrackedPaths is wanted: the index is left as it is.
-  shapesIndex = true,
 ): SourceSnapshotIndexShape | null {
   const hasWorktreeContext = existsSync(
     join(repoDir, ".aidlc", "worktree-meta.json"),
@@ -22203,33 +22194,6 @@ export function shapeSourceSnapshotIndex(
     ...SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS,
     ...SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
   ];
-  // Generated output is normally untracked, so a file HEAD or the worktree's
-  // own index tracks under a conditional name is the Unit's work this reset
-  // would drop silently (sourceBoundaryDroppedTrackedPaths). What another rule
-  // leaves out (AI-DLC's own paths, a registry exclude, a .NET or dependency
-  // output) is that rule's.
-  const listed = (args: string[], specs: string[], gitEnv: NodeJS.ProcessEnv = env) => {
-    const run = spawnSync("git", ["-C", repoDir, ...args, "-z", "--", ...specs], { env: gitEnv, encoding: "utf-8", maxBuffer: 512 * 1024 * 1024 });
-    return run.status === 0 ? run.stdout.split("\0").filter(Boolean) : null;
-  };
-  const changed = (specs: string[], filter: string) =>
-    listed(["diff", "--cached", "--name-only", "--no-renames", `--diff-filter=${filter}`, landsFrom], specs);
-  const conditional = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "MDT");
-  const added = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "A");
-  // An untracked Git repository is listed as `dir/`, where `add -A` stages `dir`.
-  const untracked = claimedUntracked === false ? [] : listed(["ls-files", "--others", "--exclude-standard"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
-    Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")))?.map((path) => path.replace(/\/$/, "")) ?? null;
-  const otherwise = changed(staticExcluded.filter((spec) => !SOURCE_FINGERPRINT_CONDITIONAL_GLOBS.includes(spec)), "ADMT");
-  if (conditional === null || added === null || untracked === null || otherwise === null) return null;
-  const output = new Set(untracked.filter((path) => !(claimedUntracked || []).includes(path)));
-  const ruled = new Set(otherwise);
-  const outputs = sourceIdentity.excludedOutputPathspecs.map((spec) => spec.replace(":(top,literal)", ""));
-  const droppedTrackedPaths = [...conditional, ...added.filter((path) => !output.has(path))].sort().filter((path) =>
-    !ruled.has(path) && !sourceFingerprintHardExcludedFile(basename(path)) &&
-    ![...outputs, ...sourceIdentity.registeredSnapshotPaths].some((entry) => path === entry || path.startsWith(`${entry}/`)));
-  if (!shapesIndex) {
-    return { externalSymlinkPaths: sourceIdentity.externalSymlinkPaths, includedRegularPaths: new Set(sourceIdentity.includedRegularPaths), droppedTrackedPaths };
-  }
   if (staticExcluded.length > 0) {
     const restored = spawnSync(
       "git",
@@ -22349,7 +22313,6 @@ export function shapeSourceSnapshotIndex(
   return {
     externalSymlinkPaths: sourceIdentity.externalSymlinkPaths,
     includedRegularPaths: new Set(sourceIdentity.includedRegularPaths),
-    droppedTrackedPaths,
   };
 }
 
@@ -22868,7 +22831,7 @@ export function isSourceFileName(name: string): boolean {
   return SOURCE_FILE_EXTENSION.test(name) || SOURCE_FILE_BASENAME.test(name);
 }
 
-function filesystemSourceIdentity(
+export function filesystemSourceIdentity(
   root: string,
   carriesWorkspaceShell: boolean,
   // Paths below the root the walk leaves out: a top-level name (the roof's

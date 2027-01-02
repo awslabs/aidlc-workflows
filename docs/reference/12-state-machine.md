@@ -739,8 +739,8 @@ Unit's worktree, with its existing entries
 the Unit's source manifest lists it, and for a folder every file under it) and
 run the check, the review and finalize again, or leave the files out with `git
 restore --staged --worktree` (from the start commit for a committed change,
-from the Source Commit at a landing; `git submodule update --init` after it for
-a submodule, and `git update-index --no-skip-worktree` before it for a
+from the Source Commit at a landing; for a submodule, a `git submodule update`
+after it, and `git update-index --no-skip-worktree` before it for a
 skip-worktree file), `git rm --cached --ignore-unmatch` for a new file, and past ten
 files the same two on their folders where nothing else there differs, taking
 a never-added file off the source manifest, and at the check committing that

@@ -21,6 +21,7 @@ import { copyFileSync, existsSync, lstatSync, readdirSync, readFileSync, rmdirSy
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { quoted } from "./aidlc-brought-files.ts";
+import { theirCallLine } from "./aidlc-source-words.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
 import { listingStands, namesPathOutside } from "./aidlc-source-output-tree.ts";
 import {
@@ -65,7 +66,6 @@ import {
   resolveReviewClass,
   SOURCE_FINGERPRINT_CONDITIONAL_NAMES,
   SOURCE_FINGERPRINT_REGISTRY,
-  shapeSourceSnapshotIndex,
   sortAttemptEvents,
   sourceChangedOutsideAidlc,
   sourceClaimCovers,
@@ -79,6 +79,12 @@ import {
   usesStageLevelPerUnitArtifacts,
   withRepoBaselineAdditions,
   workspaceSourceFailureSuffix,
+  SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
+  SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS,
+  filesystemSourceIdentity,
+  sourceFingerprintHardExcludedFile,
+  sourceGitExclusionPathspecs,
+  worktreeSourceExclusionContext,
   writeBaselineSourceSnapshot,
 } from "./aidlc-lib.ts";
 import { getField, readStateFile } from "./aidlc-record-core.ts";
@@ -736,6 +742,55 @@ const CONDITIONAL_PATHSPECS = SOURCE_FINGERPRINT_CONDITIONAL_NAMES.map((name) =>
 const GIT_BUFFER = 512 * 1024 * 1024;
 
 /**
+ * The files the Source Commit's shape (shapeSourceSnapshotIndex, which owns the
+ * list it resets) would put back to HEAD under a conditional name although the
+ * index at `indexFile` has them changed against `landsFrom`, or added: generated
+ * output is normally untracked, so such a file is the Unit's work. What another
+ * rule leaves out (AI-DLC's own paths, a registry exclude, a .NET or dependency
+ * output, a file excluded by name) is that rule's. `claimedUntracked` are the
+ * untracked files there that count as the Unit's; false where the index is a
+ * commit's, so every added file counts. Null where the boundary cannot be read.
+ */
+function droppedUnderBoundary(
+  worktree: string,
+  indexFile: string,
+  landsFrom: string,
+  claimedUntracked: readonly string[] | false,
+): string[] | null {
+  const context = existsSync(join(worktree, ".aidlc", "worktree-meta.json")) ? worktreeSourceExclusionContext(worktree) : undefined;
+  if (context === null) return null;
+  const carriesShell = context?.carriesWorkspaceShell ?? true;
+  const identity = filesystemSourceIdentity(worktree, carriesShell);
+  if (identity === null) return null;
+  const otherRules = [
+    ...sourceGitExclusionPathspecs(carriesShell, worktree),
+    ...[...new Set(identity.harnessShellDirs)].sort().map((path) => `${path}/`),
+    ...SOURCE_FINGERPRINT_HARD_EXCLUDED_GLOBS,
+  ];
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  const listed = (args: string[], specs: string[], gitEnv: NodeJS.ProcessEnv = env) => {
+    const run = spawnSync("git", ["-C", worktree, ...args, "-z", "--", ...specs],
+      { env: gitEnv, encoding: "utf-8", maxBuffer: GIT_BUFFER, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS });
+    return run.status === 0 ? run.stdout.split("\0").filter(Boolean) : null;
+  };
+  const changed = (specs: string[], filter: string) =>
+    listed(["diff", "--cached", "--name-only", "--no-renames", `--diff-filter=${filter}`, landsFrom], specs);
+  const conditional = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "MDT");
+  const added = changed(SOURCE_FINGERPRINT_CONDITIONAL_GLOBS, "A");
+  // An untracked Git repository is listed as `dir/`, where `add -A` stages `dir`.
+  const untracked = claimedUntracked === false ? [] : listed(["ls-files", "--others", "--exclude-standard"], SOURCE_FINGERPRINT_CONDITIONAL_GLOBS,
+    Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "GIT_INDEX_FILE")))?.map((path) => path.replace(/\/$/, "")) ?? null;
+  const otherwise = changed(otherRules, "ADMT");
+  if (conditional === null || added === null || untracked === null || otherwise === null) return null;
+  const output = new Set(untracked.filter((path) => !(claimedUntracked || []).includes(path)));
+  const ruled = new Set(otherwise);
+  const outputs = identity.excludedOutputPathspecs.map((spec) => spec.replace(":(top,literal)", ""));
+  return [...conditional, ...added.filter((path) => !output.has(path))].sort().filter((path) =>
+    !ruled.has(path) && !sourceFingerprintHardExcludedFile(path.slice(path.lastIndexOf("/") + 1)) &&
+    ![...outputs, ...identity.registeredSnapshotPaths].some((entry) => path === entry || path.startsWith(`${entry}/`)));
+}
+
+/**
  * The tracked files under those folders that `worktree` changed against
  * `landsFrom`: the commit the Unit started from at the check (unitStartCommit),
  * the Source Commit at a landing. `claims` is the Unit's source manifest: an
@@ -752,14 +807,14 @@ export function sourceBoundaryDroppedTrackedPaths(
   const indexFile = join(tmpdir(), `aidlc-source-dropped-${process.pid}-${randomUUID().slice(0, 8)}`);
   const env = { ...process.env, GIT_INDEX_FILE: indexFile };
   const git = (args: string[], gitEnv: NodeJS.ProcessEnv = env, input?: string) =>
-    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, encoding: "utf-8", maxBuffer: GIT_BUFFER, input });
+    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, encoding: "utf-8", maxBuffer: GIT_BUFFER, input, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS });
   const failed = (step: string, run: ReturnType<typeof git>) =>
     ({ error: `${step}: ${(run.stderr || run.stdout || `exit ${run.status}`).trim().split("\n")[0]}` });
   const shaped = (claimedUntracked: readonly string[] | false) => {
-    const shape = shapeSourceSnapshotIndex(worktree, indexFile, true, null, landsFrom, claimedUntracked, false);
+    const shape = droppedUnderBoundary(worktree, indexFile, landsFrom, claimedUntracked);
     return shape === null
       ? { error: `the worktree's code could not be read the way a landing reads it${workspaceSourceFailureSuffix()}` }
-      : { paths: shape.droppedTrackedPaths };
+      : { paths: shape };
   };
   try {
     const untracked = git(["ls-files", "-z", "--others", "--exclude-standard", "--", ...CONDITIONAL_PATHSPECS], process.env);
@@ -835,7 +890,7 @@ function checkOutAs(worktree: string, commit: string, paths: readonly string[]):
   const untouched = new Set<string>();
   if (paths.length === 0) return { paths: untouched };
   const git = (args: string[], input?: string, gitEnv: NodeJS.ProcessEnv = process.env) =>
-    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, maxBuffer: GIT_BUFFER, input });
+    spawnSync("git", ["-C", worktree, ...args], { env: gitEnv, maxBuffer: GIT_BUFFER, input, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS });
   const setting = (key: string) => git(["config", "--type=bool", key]).stdout.toString().trim();
   const autocrlf = git(["config", "core.autocrlf"]).stdout.toString().trim().toLowerCase();
   const converts = autocrlf === "true" || autocrlf === "input";
@@ -888,20 +943,22 @@ export function droppedTrackedPathsUnknown(worktree: string, error: string): str
  * The commit a Unit's worktree started from: the base prepare recorded, or,
  * where the worktree has since taken in more of the branch it lands on
  * (prepare's approval transfer may fast-forward a kept worktree; the Unit may
- * merge it in), the commit it shares with that branch. Never the project
- * checkout's HEAD as such: the person may have another branch checked out.
+ * merge it in), the commit it shares with that branch. The branch is read in
+ * the worktree, which shares its repository's branches: the project folder may
+ * be no repository at all, its code in one beside the records. Never the
+ * project checkout's HEAD as such: the person may have another branch out.
  */
 export function unitStartCommit(projectDir: string, worktree: string, landingBranch: string | null = null): string {
   const git = (cwd: string, args: string[]) => {
-    const run = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8" });
+    const run = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf-8", timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS });
     return run.status === 0 ? run.stdout.trim() : "";
   };
   const recorded = boltWorktreeBaseCommit(worktree);
-  const tip = landingBranch === null ? "" : git(projectDir, ["rev-parse", "--verify", "-q", `refs/heads/${landingBranch}^{commit}`]);
+  const tip = landingBranch === null ? "" : git(worktree, ["rev-parse", "--verify", "-q", `refs/heads/${landingBranch}^{commit}`]);
   const shared = tip === "" ? "" : git(worktree, ["merge-base", "HEAD", tip]);
   if (recorded !== null && git(worktree, ["cat-file", "-t", recorded]) === "commit") {
     const later = shared !== "" && shared !== recorded &&
-      spawnSync("git", ["-C", worktree, "merge-base", "--is-ancestor", recorded, shared]).status === 0;
+      spawnSync("git", ["-C", worktree, "merge-base", "--is-ancestor", recorded, shared], { timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS }).status === 0;
     return later ? shared : recorded;
   }
   if (shared !== "") return shared;
@@ -941,7 +998,7 @@ export function droppedTrackedPathsMessage(
     return parts.slice(0, at + 1).join("/");
   }))].sort();
   const git = (args: string[]) =>
-    spawnSync("git", ["-C", worktree, ...args, "--", ...folders], { encoding: "utf-8", maxBuffer: GIT_BUFFER });
+    spawnSync("git", ["-C", worktree, ...args, "--", ...folders], { encoding: "utf-8", maxBuffer: GIT_BUFFER, timeout: DEFAULT_SUBPROCESS_TIMEOUT_MS });
   const listed = (run: ReturnType<typeof git>): Set<string> | null =>
     run.status === 0 ? new Set(run.stdout.split("\0").filter(Boolean).map((path) => path.replace(/\/$/, ""))) : null;
   const tree = git(["ls-tree", "-r", "-z", landsFrom]);
@@ -1020,7 +1077,7 @@ export function droppedTrackedPathsMessage(
   return (
     `changes to ${unlisted.length === 0 ? "tracked " : ""}file${one ? "" : "s"} ${shownPaths(paths)} ${fate}: AI-DLC leaves folders named ` +
     `${SOURCE_FINGERPRINT_CONDITIONAL_NAMES.join(", ")} out of the code it reviews and lands, as build output. ` +
-    `Whether ${one ? "it is" : "they are"} the project's code is the person's call, so ask them. To keep ` +
+    `${theirCallLine(`${one ? "it is" : "they are"} the project's code`, `name ${one ? "the file" : "the files"}`)} To keep ` +
     `${one ? "the change" : "the changes"}, add ${keepWhat} ${SOURCE_FINGERPRINT_REGISTRY} at the root of the ` +
     `Unit's worktree ${worktree}, with any entries already there, for example {"version":1,"paths":${JSON.stringify(keep)}}; ` +
     `it lands with the Unit, ${listKeep}, then run ${rerun}. To leave ${one ? "it" : "them"} out, ${leaveOut}. The worktree is kept`

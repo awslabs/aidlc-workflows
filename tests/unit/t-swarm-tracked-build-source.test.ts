@@ -15,14 +15,14 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { boltSlugForUnit } from "../../dist/claude/.claude/tools/aidlc-lib.ts";
 import { droppedTrackedPathsMessage, sourceBoundaryDroppedTrackedPaths } from "../../dist/claude/.claude/tools/aidlc-swarm-source.ts";
 import { codeGenerationRecordDir } from "../../dist/claude/.claude/tools/aidlc-testing-posture.ts";
 import { NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS } from "../harness/test-budget.ts";
 import {
-  cleanupCheckpointFixtures, fixtureWithSource, git, prepare, reviewRevisedSource, runCheckpointTool, swarm, wt,
-  writeUnitSource,
+  approvePlan, CHECK, cleanupCheckpointFixtures, fixture, fixtureWithSource, git, prepare, reviewRevisedSource,
+  runCheckpointTool, swarm, wt, writeUnitSource,
 } from "../harness/swarm-checkpoint.ts";
 
 setDefaultTimeout(NATIVE_MULTI_WORKTREE_CASE_TIMEOUT_MS);
@@ -85,6 +85,17 @@ describe("a Unit that changes a tracked file under build/", () => {
     );
     expect(stopped.detail).toContain(`run git restore --staged --worktree -- ${TOOL} there`);
     expect(readFileSync(join(child, TOOL), "utf-8")).toBe("export const tool = 2;\n");
+  });
+
+  test("in a run nobody attends, the line stops there and names the file for the report", () => {
+    const pd = project();
+    const child = started(pd);
+    writeFileSync(join(child, TOOL), "export const tool = 2;\n");
+    const run = swarm(pd, ["check", "alpha"], { ...process.env, AIDLC_UNATTENDED: "1" });
+    const detail = JSON.parse(run.out).detail as string;
+    expect(detail).toContain("Only the person can say whether it is the project's code, and nobody attends this run: " +
+      "stop here and name the file in your report.");
+    expect(detail).not.toContain("so ask them");
   });
 
   test("listing the file in the worktree's registry, as the line says, lands the change and not the output beside it", () => {
@@ -306,6 +317,44 @@ describe("a project that commits its dist/", () => {
 });
 
 describe("what is not the Unit's", () => {
+  test("in a code repository beside the records, a build/ fix committed while a Unit waits is still on main after the landing", () => {
+    const pd = fixture(["alpha"], CHECK, false, "app", "off"); // records in pd, code in the repository pd/app
+    const app = join(pd, "app");
+    const web = "src/web/build/build-web.ts";
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    };
+    const commit = (repo: string, message: string) => {
+      git(repo, ["add", "-A", "--", "src"]);
+      git(repo, ["commit", "-qm", message]);
+    };
+    put(join(app, web), "export const web = 1;\n");
+    commit(app, "a tracked file under build/");
+    approvePlan(pd, "alpha", "first");
+    expect(prepare(pd).code).toBe(0);
+
+    // The person, on main, while the Unit waits.
+    put(join(app, web), "export const web = 7;\n");
+    put(join(app, "src/other.ts"), "export const other = 5;\n");
+    commit(app, "my fix");
+    approvePlan(pd, "alpha", "revised");
+    expect(prepare(pd).code).toBe(0); // moves the waiting worktree forward to main
+
+    // The Unit writes src/alpha.ts and its two records, nothing else.
+    put(join(wt(pd), "src/alpha.ts"), "export const alpha = 6;\n");
+    put(join(codeGenerationRecordDir(wt(pd), "alpha"), "code-summary.md"), "# alpha\n");
+    put(join(codeGenerationRecordDir(wt(pd), "alpha"), "traceability.json"), "{}\n");
+    const check = swarm(pd, ["check", "alpha"]);
+    expect(check.code, check.out).toBe(0);
+    reviewRevisedSource(pd);
+    expect(swarm(pd, ["finalize", "--batch", "1", "--units", "alpha", "--claimed", "alpha"]).code).toBe(0);
+    const merged = runCheckpointTool(pd, "tools/aidlc-worktree.ts",
+      ["merge", "--slug", "alpha", "--target", "main", "--strategy", "squash", "--project-dir", pd]);
+    expect(merged.code, `${merged.out}\n${merged.err}`).toBe(0);
+    expect(readFileSync(join(app, web), "utf-8")).toBe("export const web = 7;\n");
+  });
+
   test("a build/ change the person committed stays theirs while their checkout is on another branch", () => {
     const pd = project();
     writeFileSync(join(pd, TOOL), "export const tool = 7;\n");
