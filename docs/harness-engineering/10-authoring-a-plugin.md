@@ -625,9 +625,12 @@ there, writes `plugin-compose-<key>.json` and hash-proven
 transaction engine. A fault restores all files, modes, stamps, and ownership
 records. `--prune-missing` is intentionally stricter: it requires a proved full
 host inventory, `--yes` in automation, and unchanged owned hashes; local or
-unowned bytes are refused. At a terminal it asks nothing: it names the plugins
-it prunes and how to get them back (reinstall in the host, then sync), then
-prunes.
+unowned bytes are refused. It also refuses while unfinished work still needs a
+plugin it would remove (the work runs under the plugin's scope, or a stage of
+the plugin is still ahead of it), naming each piece of work as `plugin select`
+does: finish or archive that work first, or reinstall the plugin. At a terminal
+it asks nothing: it names the plugins it prunes and how to get them back
+(reinstall in the host, then sync), then prunes.
 
 ### Project selection
 

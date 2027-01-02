@@ -560,6 +560,61 @@ describe("t224 plugin selection - install chooses visible plugin surfaces", () =
     expect(result.stderr).toContain("test-pro-integration");
   });
 
+  // The other way a plugin leaves a project: it is gone from the host's list
+  // and `plugin list` names `plugin sync --prune-missing` to remove what it
+  // added. A live run pruned a plugin whose stage a piece of work was waiting
+  // at: select-plugins had refused the same change a moment before, prune
+  // removed the stage, doctor reported nothing, and the work could no longer
+  // carry on, skip the stage or jump past it.
+  test("plugin sync --prune-missing refuses to strand an active workflow, as select-plugins does", () => {
+    const proj = join(tmp, "strand-prune");
+    composePluginFixture({
+      plugin: PLUGIN,
+      harness: "claude",
+      projectDir: proj,
+      pluginBuilt,
+    });
+    seedActiveWorkflow(proj, "feature", `- [ ] test-pro-integration ${"\u2014"} EXECUTE`);
+    // The host lists its plugins, and this one is no longer among them.
+    const registry = join(tmp, "strand-prune-installed.json");
+    const settings = join(tmp, "strand-prune-settings.json");
+    writeFileSync(registry, '{"version":2,"plugins":{}}\n');
+    writeFileSync(settings, "{}\n");
+    const prune = () =>
+      spawnSync(BUN, [join(proj, ".claude", "tools", "aidlc-plugin.ts"), "sync", "--prune-missing", "--yes", "--project-dir", proj], {
+        cwd: proj,
+        encoding: "utf-8",
+        timeout: remainingOperationTimeoutMs(NATIVE_RUNTIME_CASE_TIMEOUT_MS),
+        env: {
+          ...process.env,
+          CLAUDE_PROJECT_DIR: proj,
+          AIDLC_HARNESS_DIR: ".claude",
+          AIDLC_CLAUDE_PLUGIN_REGISTRY: registry,
+          AIDLC_CLAUDE_SETTINGS: settings,
+        },
+      });
+    const stage = join(proj, ".claude", "aidlc-common", "stages", "construction", "test-pro-integration.md");
+    const before = surfaceSnapshot(join(proj, ".claude"));
+
+    const refused = prune();
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("plugin sync --prune-missing refused: removing test-pro would strand 1 active workflow");
+    expect(refused.stderr).toContain('has pending stage "test-pro-integration" owned by plugin "test-pro"');
+    expect(refused.stderr).toContain("Complete or archive the workflow(s) first");
+    expect(refused.stderr).toContain("To keep the plugin instead, leave it as it is, or install it in your host again.");
+    // Nothing was removed.
+    expect(existsSync(stage)).toBe(true);
+    expect(surfaceSnapshot(join(proj, ".claude"))).toEqual(before);
+
+    // The step the refusal names lets the same command through.
+    const archived = runUtility(proj, ["intent", "archive", "strand-probe-deadbeef", "--reason", "its plugin is gone"]);
+    expect(archived.status, archived.stderr).toBe(0);
+    const pruned = prune();
+    expect(pruned.status, pruned.stderr).toBe(0);
+    expect(pruned.stdout).toContain("pruned 1 missing plugin(s)");
+    expect(existsSync(stage)).toBe(false);
+  });
+
   // config project is the person's own choice, so it is done while work is
   // open; the line says which work stops until the plugin is on again.
   test("config project turning off a plugin open work needs is done and says which work stops", () => {
