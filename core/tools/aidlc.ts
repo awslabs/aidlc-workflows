@@ -4664,6 +4664,7 @@ export async function main(rawArgv: string[]): Promise<void> {
       const {
         describeWindowsUninstallFailure,
         recoverWindowsUninstallContinuations,
+        windowsUninstallResumedLine,
         windowsUninstallStillFinishingLine,
       } = await import("./aidlc-windows-uninstall.ts");
       // A failed continuation does not block other commands: the fence still
@@ -4678,11 +4679,11 @@ export async function main(rawArgv: string[]): Promise<void> {
           argv,
           3,
           recovery.resumed > 0
-            ? `resumed ${recovery.resumed} pending Windows uninstall continuation(s); this command was not run${
-              recovery.retriedFailures.length > 0
-                ? ` (last attempt ${recovery.retriedFailures.map(describeWindowsUninstallFailure).join("; ")})`
-                : ""
-            }`
+            ? windowsUninstallResumedLine(
+              recovery.resumed,
+              reinstalling ? "install" : "other",
+              recovery.retriedFailures.map(describeWindowsUninstallFailure),
+            )
             : windowsUninstallStillFinishingLine(recovery.finishesAt, Date.now(), reinstalling ? "install" : "other"),
         );
         return;

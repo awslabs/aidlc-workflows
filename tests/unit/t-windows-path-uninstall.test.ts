@@ -33,6 +33,7 @@ import {
   WINDOWS_UNINSTALL_RUNNING_GRACE_MS,
   windowsUninstallContinuationState,
   windowsUninstallFinishesAt,
+  windowsUninstallResumedLine,
   windowsUninstallStillFinishingLine,
   type WindowsPathRegistration,
   type WindowsUninstallJournal,
@@ -781,6 +782,29 @@ describe("Windows uninstall continuation states", () => {
       .toBe("the last AI-DLC uninstall is still finishing; it needs nothing more and is done in a minute.");
     expect(windowsUninstallStillFinishingLine(windowsUninstallFinishesAt(running(8_000)), soon, "uninstall"))
       .toBe("the last AI-DLC uninstall is still finishing; it needs nothing more and is done in 2 minutes.");
+  });
+
+  test("an interrupted uninstall that recovery relaunched is said in plain words, one or several, and only a reinstall is told to run again", () => {
+    // The retried cleanup can fail again in the background, so the line says how to tell it is done.
+    const done = "It is done when the aidlc command is no longer found; if aidlc still runs after a few minutes, aidlc doctor shows what is left.";
+    expect(windowsUninstallResumedLine(1, "uninstall"))
+      .toBe(`AI-DLC is finishing the uninstall that was interrupted earlier. ${done}`);
+    expect(windowsUninstallResumedLine(2, "uninstall"))
+      .toBe(`AI-DLC is finishing 2 uninstalls that were interrupted earlier. ${done}`);
+    expect(windowsUninstallResumedLine(1, "uninstall", ["x failed"]))
+      .toBe(`AI-DLC is finishing the uninstall that was interrupted earlier (last attempt x failed). ${done}`);
+    expect(windowsUninstallResumedLine(1, "other"))
+      .toBe("AI-DLC is finishing the uninstall that was interrupted earlier, so this command was not run.");
+    expect(windowsUninstallResumedLine(1, "install"))
+      .toBe("AI-DLC is finishing the uninstall that was interrupted earlier. Nothing was changed; run the installer again in a minute.");
+    // A failure kept from the last attempt sits inside the first sentence, so the line still ends with its next step.
+    expect(windowsUninstallResumedLine(1, "install", ["x failed"]))
+      .toBe("AI-DLC is finishing the uninstall that was interrupted earlier (last attempt x failed). Nothing was changed; run the installer again in a minute.");
+    expect(windowsUninstallResumedLine(1, "other", ["a", "b"]))
+      .toBe("AI-DLC is finishing the uninstall that was interrupted earlier (last attempt a; b), so this command was not run.");
+    for (const command of ["install", "uninstall", "other"] as const) {
+      for (const n of [1, 2]) expect(windowsUninstallResumedLine(n, command)).not.toMatch(/\(s\)|continuation/);
+    }
   });
 
   test("only a UAC-elevated window is warned, and uninstall asks no question", () => {
